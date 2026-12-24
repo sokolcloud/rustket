@@ -1,7 +1,8 @@
 //! A random walk of one room against the real reading code (rule B): the
 //! connection is cut, messages come live or are missed and filled in by a
 //! sync, older pages load, the user scrolls, jumps and leaves the screen,
-//! marks fail. The host of the walk follows the guide's one rule: when the
+//! marks fail, and so do first pages; some rooms were never read (no last seen
+//! time). The host of the walk follows the guide's one rule: when the
 //! snapshot it lays out has another `viewing`, it forgets what it reported
 //! and reports the rows on screen. It lays snapshots out late and one after
 //! the other, and at times it reports the rows of an old layout again. A list at
@@ -9,8 +10,9 @@
 //! does); only the user's jump hides and shows the room.
 //!
 //! No automatic mark may go out while the oldest message from someone else
-//! the server holds as unread was never on screen, and at the end no room
-//! stays unread whose rows were all shown.
+//! the server holds as unread was never on screen (in a room never read:
+//! while the first page is not loaded), and at the end no room stays unread
+//! whose rows were all shown.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -64,6 +66,7 @@ struct Walk {
     // The server.
     clock: i64,
     history: Vec<Message>,
+    /// 0: never read, the subscription has none.
     ls: i64,
     // The connection.
     up: bool,
@@ -122,9 +125,14 @@ impl Walk {
             w.history.push(m);
         }
         let read = w.rng.below(20);
-        w.ls = ts(&w.history[read]);
+        if !seed.is_multiple_of(3) {
+            w.ls = ts(&w.history[read]);
+        }
         w.subscription();
-        w.page();
+        // A room never read is walked before its first page is in.
+        if w.ls > 0 {
+            w.page();
+        }
         w.settle();
         w.lay_out();
         w
@@ -170,7 +178,7 @@ impl Walk {
             t: RoomType::Channel,
             open: true,
             alert,
-            ls: RcDate::from_millis(self.ls),
+            ls: RcDate::from_millis(self.ls).filter(|_| self.ls > 0),
             updated_at: RcDate::from_millis(self.clock),
             ..Default::default()
         };
@@ -197,8 +205,16 @@ impl Walk {
         self.actor.rooms.rooms[RID].read.in_flight
     }
 
-    /// A mark went out: the first unread message was on screen.
+    fn loaded(&self) -> bool {
+        self.actor.ws.timeline(RID).unwrap().pagination.loaded
+    }
+
+    /// A mark went out: the first unread message was on screen, or the room
+    /// was never read and its first page is loaded.
     fn judge(&self) {
+        if self.ls == 0 && self.loaded() {
+            return;
+        }
         // Until an announced message comes, nothing tells it from the ones
         // the user asked to mark; once it was seen it counts as any other.
         let unread = [false, true].map(|a| self.first_unread(a));
@@ -291,7 +307,7 @@ impl Walk {
         self.late.clear();
         let timeline = self.actor.ws.timeline(RID).unwrap();
         // The loaded window only, as `chat.syncMessages` since its time.
-        let oldest = timeline.oldest().map_or(0, ts);
+        let oldest = timeline.oldest().map_or(i64::MAX, ts);
         let missed =
             |m: &&Message| ts(m) >= oldest && timeline.get(&m.id).is_none_or(|i| i.is_pending());
         let updated: Vec<Message> = self.history.iter().filter(missed).cloned().collect();
@@ -311,8 +327,12 @@ impl Walk {
         on_reconnect(&mut self.actor, false);
     }
 
+    /// The next older page; a first one fails at times.
     fn page(&mut self) {
-        let oldest = self.actor.ws.timeline(RID).and_then(|t| t.oldest());
+        let first = !self.loaded();
+        let timeline = self.actor.ws.timeline(RID).unwrap();
+        let loading = timeline.pagination.loading_before;
+        let oldest = timeline.oldest().filter(|_| !first);
         let below = oldest.map_or(i64::MAX, ts);
         let mut older: Vec<Message> = self
             .history
@@ -327,9 +347,15 @@ impl Walk {
             .rev()
             .find(|&i| i == 0 || ts(&older[i - 1]) < ts(&older[i]))
             .unwrap_or(0);
-        if let Some(cursor) = self.actor.ws.begin_load_older(RID) {
-            let page = older.split_off(from);
-            self.actor.ws.finish_load_older(RID, cursor, Ok(page));
+        // A reconnect asked for the first page already: this is its answer.
+        let asked = loading.then(|| HistoryCursor::new(RID, PAGE as u32));
+        if let Some(cursor) = asked.or_else(|| self.actor.ws.begin_load_older(RID)) {
+            let page = if first && self.rng.below(3) == 0 {
+                Err("the walk".to_owned())
+            } else {
+                Ok(older.split_off(from))
+            };
+            self.actor.ws.finish_load_older(RID, cursor, page);
         }
     }
 
@@ -598,7 +624,9 @@ impl Walk {
         self.settle();
         self.synced();
         self.settle();
-        while self.actor.ws.timeline(RID).unwrap().unloaded_after(self.ls) {
+        while !self.loaded()
+            || self.ls > 0 && self.actor.ws.timeline(RID).unwrap().unloaded_after(self.ls)
+        {
             self.page();
             self.settle();
         }

@@ -633,12 +633,24 @@ impl RoomView {
     /// Whether the user can see the newest messages: the room is shown,
     /// its timeline is at the bottom (not the frozen view while scrolled
     /// up), not under the E2E cover, not covered by an expanded thread and
-    /// not waiting for its first unread message to be seen
+    /// not waiting for its first page ([`Self::awaiting_first_page`]) nor
+    /// for its first unread message to be seen
     /// ([`Self::awaiting_first_unread`]). The automatic read mark only
     /// runs then (like the web's `attemptMarkAsRead`), and never while the
     /// offline cache is shown.
     pub fn readable(&self, ws: &Workspace) -> bool {
-        self.timeline_shown(ws) && self.timeline.at_bottom() && !self.awaiting_first_unread(ws)
+        self.timeline_shown(ws)
+            && self.timeline.at_bottom()
+            && !self.awaiting_first_page(ws)
+            && !self.awaiting_first_unread(ws)
+    }
+
+    /// The first history page is not loaded (on its way, or it failed), so
+    /// nothing of the room was on screen: no automatic mark, unless
+    /// `UiPrefs::mark_read_on_open`. [`Self::awaiting_first_unread`] says so
+    /// only of a room with a last seen time.
+    fn awaiting_first_page(&self, ws: &Workspace) -> bool {
+        !self.mark_on_open && ws.timeline(&self.rid).is_some_and(|t| !t.pagination.loaded)
     }
 
     /// The room's timeline is on screen and not covered (see
@@ -1748,6 +1760,7 @@ mod tests {
         };
         unread_sub(ctx.workspace, 1, None);
         let (mut rv, _) = RoomView::open(&mut ctx);
+        first_page(&mut rv, &mut ctx, Vec::new());
         ctx.workspace.apply_message(from_bob("a", 1_000_000));
         assert!(!rv.marking_read, "opened hidden: not read");
         let _ = rv.set_visible(false, &mut ctx);
@@ -1933,6 +1946,45 @@ mod tests {
         assert!(!rv.marking_read, "hidden");
         let _ = rv.set_visible(true, &mut ctx);
         assert!(rv.marking_read);
+    }
+
+    /// A room nobody of this account has read (no last seen time) is not
+    /// marked while its first page is on its way or failed: no message of it
+    /// was on screen. Once the page is in it is.
+    #[test]
+    fn a_room_never_read_waits_for_its_first_page() {
+        let mut ws = workspace();
+        let mut sub = ws.subscription("R1").unwrap().clone();
+        sub.ls = None;
+        sub.unread = 2;
+        sub.alert = true;
+        ws.apply_subscription(rustket_core::Change::Updated, sub);
+        let sid = ServerId("s".into());
+        let url = ServerUrl::parse("http://chat.test").unwrap();
+        let images = Images::new(None);
+        let prefs = UiPrefs::default();
+        let mut ctx = UpdateCtx {
+            server_id: &sid,
+            server: &url,
+            rid: "R1",
+            workspace: &mut ws,
+            session: None,
+            images: &images,
+            prefs: &prefs,
+        };
+        let (mut rv, _) = RoomView::open(&mut ctx);
+        ctx.workspace.reset_room_timelines("R1");
+        let (c, t) = ctx.workspace.begin_load_older_ticket("R1").unwrap();
+        let _ = rv.set_visible(true, &mut ctx);
+        assert!(!rv.marking_read, "marked while the first page loads");
+        let failed = Err("no answer".to_owned());
+        let _ = rv.update(Message::HistoryPage(c, t, failed), &mut ctx);
+        let _ = rv.set_visible(true, &mut ctx);
+        assert!(!rv.marking_read, "marked after the first page failed");
+        let (c, t) = ctx.workspace.begin_load_older_ticket("R1").unwrap();
+        let _ = rv.update(Message::HistoryPage(c, t, Ok(unread_page())), &mut ctx);
+        let _ = rv.set_visible(true, &mut ctx);
+        assert!(rv.marking_read, "not marked once the page is in");
     }
 
     /// Unread messages that all fit on screen at the bottom are marked read
@@ -3304,6 +3356,7 @@ mod tests {
             prefs: &prefs,
         };
         let (mut rv, _) = RoomView::open(&mut ctx);
+        first_page(&mut rv, &mut ctx, Vec::new());
         let _ = rv.set_visible(true, &mut ctx);
         assert!(rv.marking_read);
         let _ = rv.update(Message::MarkedRead(Ok(())), &mut ctx);
@@ -3401,6 +3454,7 @@ mod tests {
             prefs: &prefs,
         };
         let (mut rv, _) = RoomView::open(&mut ctx);
+        first_page(&mut rv, &mut ctx, Vec::new());
         let _ = rv.set_visible(true, &mut ctx);
         let _ = rv.update(Message::MarkedRead(Ok(())), &mut ctx);
         ctx.workspace.apply_message(from_bob("b", 2_000_000));
@@ -3439,6 +3493,7 @@ mod tests {
             prefs: &prefs,
         };
         let (mut rv, _) = RoomView::open(&mut ctx);
+        first_page(&mut rv, &mut ctx, Vec::new());
         let _ = rv.set_visible(true, &mut ctx);
         let _ = rv.update(Message::MarkedRead(Ok(())), &mut ctx);
         // Resync: the timeline is reset, the subscription says unread=1.

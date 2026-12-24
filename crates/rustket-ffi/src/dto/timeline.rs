@@ -127,13 +127,13 @@ pub enum RoomReading {
     /// a mark can go out: a mark that failed offline is tried again at the
     /// next change). Also a room unread only by its threads, a room whose
     /// unread state the user dismissed with `mark_read`, and a room without
-    /// a last seen time.
+    /// a last seen time whose first page is loaded.
     NotWaiting,
     /// Row (c): the first unread message (`first_unread_id`) has not been on
     /// screen in this viewing: report rows with `message_shown`.
     FirstUnread,
-    /// Row (b): unread messages may be older than the loaded page: page back
-    /// with `load_older`.
+    /// Row (b): unread messages may be older than the loaded page, or the
+    /// first page is not loaded: page back with `load_older`.
     OlderMessages,
     /// Row (a): the room catches up after a reconnect or a resume (at every
     /// lost connection). Short as a rule (until the resync is in): a bar not

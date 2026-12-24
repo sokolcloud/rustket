@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use rustket_core::cache::TimelineKey;
 use rustket_ffi::{
     Connection, FfiError, MessageBody, Refusal, Room, TimelineSnapshot, VideoCallAgain,
     VideoCallCard, VideoCallLink, VideoCallOffer, VideoCallOptions, VideoCallState,
@@ -25,6 +26,7 @@ use support::find::{Scripted, serve_rooms};
 use support::mock_rc::{Gate, MockRc, Reply, UID};
 use support::proxied;
 use support::rooms::*;
+use support::saved::wait_saved_rows;
 
 /// Bounds a window in which something must not happen.
 const QUIET_WINDOW: Duration = Duration::from_millis(300);
@@ -511,7 +513,9 @@ fn a_saved_row_asks_nothing() {
     let obs = RoomRec::new();
     let room = open(&account, QUIET, &obs).unwrap();
     obs.wait_timeline("the first page", |t| row(t, "m-c1").is_some());
-    // What is shown is on the disk when a suspension returned.
+    // A suspension waits only a moment for a cache that is still being opened
+    // or written.
+    wait_saved_rows(&dirs, &sid, &TimelineKey::room(QUIET), "m-c1");
     let r = rk.clone();
     call("suspend", async move { r.suspend().await }).unwrap();
     drop((room, obs, rk, account));

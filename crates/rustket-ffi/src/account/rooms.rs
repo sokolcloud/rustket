@@ -1815,6 +1815,7 @@ fn page_done(
         }
     };
     let shown_before = dto::shown_count(&actor.ws, rid);
+    let first = actor.ws.timeline(rid).is_some_and(|t| !t.pagination.loaded);
     // A page of an earlier timeline (reset, closed, reopened) is dropped.
     if !actor
         .ws
@@ -1857,6 +1858,9 @@ fn page_done(
         reveal::fail(actor, rid, None, &e);
         return;
     }
+    if first {
+        first_page_in(actor, rid);
+    }
     // A page that shows nothing new (thread replies, hidden system
     // messages): the next one at once, up to the end of the chain.
     let empty = shown_after <= shown_before
@@ -1877,6 +1881,17 @@ fn page_done(
         .unwrap_or_default();
     for w in waiters {
         answer(actor, w, Ok(true));
+    }
+}
+
+/// The first page of `rid` is in: the mark its opening asked for, held until
+/// now ([`readable`]), goes out also when no loaded message asks for one
+/// ([`wants_auto_read`], read at the end of the batch).
+fn first_page_in(actor: &mut Actor, rid: &str) {
+    follow_timeline(actor, rid);
+    follow_first(actor, rid);
+    if show_due(actor, rid) && !wants_auto_read(actor, rid) && readable(actor, rid) {
+        auto_read(actor, rid, "first page");
     }
 }
 
@@ -2604,8 +2619,8 @@ fn first_unread(actor: &Actor, rid: &str) -> reading::FirstUnread {
 /// nor may still get them (its first page not loaded while the account is
 /// not connected: the core's condition for reading them, which come a batch
 /// after the open) and, under rule B, the room does not wait for its first
-/// unread message to be seen (`reading`). Every automatic mark asks this
-/// first.
+/// page or for its first unread message to be seen (`reading`). Every
+/// automatic mark asks this first.
 fn readable(actor: &Actor, rid: &str) -> bool {
     let Some(room) = actor.rooms.rooms.get(rid).filter(|r| r.visible()) else {
         return false;

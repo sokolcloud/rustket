@@ -11,6 +11,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use rustket_core::ServerId;
+use rustket_core::cache::TimelineKey;
 use rustket_core::e2e::{pending_passphrase_secret, private_key_secret};
 use rustket_core::secrets::SERVICE;
 use rustket_ffi::{
@@ -22,6 +23,7 @@ use serde_json::{Value, json};
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, UID, fixture};
 use support::rooms::{ENC, RoomsMock};
+use support::saved::wait_saved_rows;
 use support::{block_on_foreign, proxied};
 
 /// Key generation and PBKDF2 run unoptimised in the test build.
@@ -2715,16 +2717,12 @@ fn a_failed_encrypted_message_is_not_restored() {
     let id = send(&w.room, marker).unwrap();
     w.obs.wait_timeline("failed", |t| failed_row(t, &id));
     let (dirs, sid, store, mock) = (w.s.dirs.clone(), w.s.sid.clone(), w.store.clone(), w.mock);
-    // Saved at a suspension, as the app saves before it may be killed; a
-    // suspension waits only a moment for a cache that is still being opened.
-    wait_until("the offline cache's file", || {
-        !saved_bytes(&dirs, &sid).is_empty()
-    });
+    // The room is saved, then the app is suspended, as before it may be
+    // killed (a suspension waits only a moment for a cache that is still
+    // being opened or written).
+    wait_saved_rows(&dirs, &sid, &TimelineKey::room(ENC), "o-1");
     let rk = w.s.rk.clone();
     block_on_foreign(async move { rk.suspend().await }).unwrap();
-    wait_until("the room saved", || {
-        contains(&saved_bytes(&dirs, &sid), "o-1")
-    });
     drop((w.room, w.obs, w.s));
     assert!(!contains(&saved_bytes(&dirs, &sid), marker));
 

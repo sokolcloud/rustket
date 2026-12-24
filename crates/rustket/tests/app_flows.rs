@@ -1359,6 +1359,16 @@ fn room_msg(app: &App, sid: &ServerId, rid: &str, m: rustket::room::Message) -> 
     Message::Room(sid.clone(), app.servers[sid].generation, rid.into(), m)
 }
 
+/// The first history page of `rid`, one old message, is in: before it a room
+/// that is not read yet is not marked read.
+fn first_page(app: &mut App, sid: &ServerId, rid: &str) -> iced::Task<Message> {
+    let ws = &mut app.servers.get_mut(sid).unwrap().workspace;
+    let (cursor, ticket) = ws.begin_load_older_ticket(rid).unwrap();
+    let page = vec![rc_msg("h0", rid, T0 - 50, "B")];
+    let page = rustket::room::Message::HistoryPage(cursor, ticket, Ok(page));
+    app.update(room_msg(app, sid, rid, page))
+}
+
 fn set_unread(app: &mut App, sid: &ServerId, rid: &str, unread: u64, at: i64) {
     let e = ev(
         app,
@@ -1538,6 +1548,7 @@ async fn mark_unread_sticks() {
     use rustket::room::timeline::{Act, Message as Tm};
     let dir = tempfile::tempdir().unwrap();
     let (mut app, sid) = loaded_app(dir.path());
+    let _ = first_page(&mut app, &sid, "r1");
     // `subscriptions.read` of the open finished (results are not run here).
     let read_done =
         |app: &App| room_msg(app, &sid, "r1", rustket::room::Message::MarkedRead(Ok(())));
@@ -1925,6 +1936,7 @@ async fn open_room_is_not_reset_when_the_delta_failed() {
 async fn unread_elsewhere_after_own_message_is_kept() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, sid) = loaded_app(dir.path());
+    let _ = first_page(&mut app, &sid, "r1");
     let read_done =
         |app: &App| room_msg(app, &sid, "r1", rustket::room::Message::MarkedRead(Ok(())));
     let _ = app.update(read_done(&app));
@@ -2173,6 +2185,7 @@ fn marked_read(outs: &[Message], sid: &ServerId, rid: &str) -> bool {
 async fn hidden_room_is_marked_read_only_when_shown_again() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, sid) = loaded_app(dir.path());
+    let _ = first_page(&mut app, &sid, "r1");
     let read_done =
         |app: &App| room_msg(app, &sid, "r1", rustket::room::Message::MarkedRead(Ok(())));
     let _ = app.update(read_done(&app));
@@ -2262,11 +2275,13 @@ fn background_servers_last_room_waits_for_the_server() {
     let task = app.update(m);
     assert!(!app.servers[&s2].rooms.contains_key("x1"));
     assert!(!marked_read(&outputs_within(task, 1000), &s2, "x1"));
-    // Shown: opened and read.
+    // Shown: opened, and read once its messages are loaded.
     let task = app.update(Message::Rail(rustket::workspace::rail::Message::Select(
         s2.clone(),
     )));
     assert!(app.servers[&s2].rooms.contains_key("x1"));
+    assert!(!marked_read(&outputs_within(task, 1000), &s2, "x1"));
+    let task = first_page(&mut app, &s2, "x1");
     assert!(marked_read(&outputs_within(task, 1000), &s2, "x1"));
 }
 

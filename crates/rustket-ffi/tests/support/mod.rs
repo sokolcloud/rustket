@@ -8,6 +8,7 @@ pub mod find;
 pub mod live;
 pub mod mock_rc;
 pub mod rooms;
+pub mod saved;
 pub mod search;
 pub mod search_all;
 

@@ -8,14 +8,11 @@
 
 mod support;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustket_core::ServerId;
-use rustket_core::cache::{
-    CacheDb, CachedState, FILE_NAME, SCHEMA_VERSION, TimelineKey, server_dir,
-};
+use rustket_core::cache::{CacheDb, CachedState, FILE_NAME, TimelineKey};
 use rustket_ffi::{
     Account, AccountPhase, AccountSnapshot, HostDirs, PresenceStatus, RoomListSnapshot, Rustket,
     SignedOutReason,
@@ -24,18 +21,11 @@ use serde_json::{Value, json};
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, UID, WAIT, fixture};
 use support::rooms::shown;
+use support::saved::*;
 use support::{block_on_foreign, proxied};
 
 /// The room the second run's load no longer has.
 const DROPPED: &str = "6aef4adcf7fd70825211750c";
-
-/// The account's offline cache directory.
-fn saved_dir(dirs: &HostDirs, sid: &str) -> PathBuf {
-    server_dir(
-        &Path::new(&dirs.data_dir).join("offline"),
-        &ServerId(sid.to_owned()),
-    )
-}
 
 /// Waits (at most [`WAIT`]) until the saved state of `sid` satisfies `cond`.
 /// The database is opened anew for each look and closed at once, so that
@@ -43,63 +33,6 @@ fn saved_dir(dirs: &HostDirs, sid: &str) -> PathBuf {
 /// its deletion).
 fn wait_saved(dirs: &HostDirs, sid: &str, cond: impl Fn(&CachedState) -> bool) {
     wait_saved_db(dirs, sid, UID, |db| db.load_state().is_ok_and(|s| cond(&s)));
-}
-
-/// A read-only connection to the saved data in `dir`, once it is a complete
-/// cache of user `uid`: the schema at the core's version and the user's
-/// marker, the last thing the core's open writes (`CacheDb::try_open`).
-/// Never creates, migrates or writes. `Err` says what the look saw (never
-/// the marker's value).
-fn complete_cache(dir: &Path, uid: &str) -> Result<rusqlite::Connection, String> {
-    use rusqlite::{OpenFlags, OptionalExtension};
-
-    let path = dir.join(FILE_NAME);
-    if !path.exists() {
-        return Err("no file".to_owned());
-    }
-    let conn = rusqlite::Connection::open_with_flags(
-        &path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|e| format!("read-only open failed: {e}"))?;
-    conn.busy_timeout(Duration::from_millis(100))
-        .map_err(|e| format!("busy timeout not set: {e}"))?;
-    let version: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .map_err(|e| format!("schema version not read: {e}"))?;
-    if version != SCHEMA_VERSION {
-        return Err(format!("schema version {version}, not {SCHEMA_VERSION}"));
-    }
-    let marker: Option<String> = conn
-        .query_row("SELECT value FROM meta WHERE key = 'user_id'", [], |r| {
-            r.get(0)
-        })
-        .optional()
-        .map_err(|e| format!("user marker not read: {e}"))?;
-    match marker {
-        None => Err("schema complete, no user marker".to_owned()),
-        Some(m) if m != uid => Err("the user marker of another user".to_owned()),
-        Some(_) => Ok(conn),
-    }
-}
-
-/// Waits (at most [`WAIT`]) until a look at the saved data of `sid` (its
-/// directory given to `look`) answers `Ok`; on a timeout says what the last
-/// look saw.
-fn wait_look(dirs: &HostDirs, sid: &str, look: impl Fn(&Path) -> Result<(), String>) {
-    let dir = saved_dir(dirs, sid);
-    let deadline = Instant::now() + WAIT;
-    loop {
-        let seen = match look(&dir) {
-            Ok(()) => return,
-            Err(seen) => seen,
-        };
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for saved data; the last look: {seen}"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 /// Waits (at most [`WAIT`]) until the saved data of `sid`, a complete cache
@@ -118,37 +51,6 @@ fn wait_saved_db(dirs: &HostDirs, sid: &str, uid: &str, cond: impl Fn(&CacheDb) 
             Err("opened, condition not met".to_owned())
         }
     });
-}
-
-/// Whether the saved rows of `key` in `dir`, a complete cache of [`UID`],
-/// hold message `id`. Read on the read-only connection of
-/// [`complete_cache`]: the core's `load_timeline` stamps the timeline's use
-/// (a write), so this look reads the rows itself.
-fn saved_row(dir: &Path, key: &TimelineKey, id: &str) -> Result<(), String> {
-    let conn = complete_cache(dir, UID)?;
-    // The core's `TimelineKey::db_key`.
-    let tl = match &key.tmid {
-        Some(tmid) => format!("{}/{tmid}", key.rid),
-        None => key.rid.clone(),
-    };
-    let found: bool = conn
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM messages WHERE tl = ?1 AND id = ?2)",
-            [tl.as_str(), id],
-            |r| r.get(0),
-        )
-        .map_err(|e| format!("saved rows not read: {e}"))?;
-    if found {
-        Ok(())
-    } else {
-        Err("read, the row not saved".to_owned())
-    }
-}
-
-/// Waits (at most [`WAIT`]) until the saved rows of `key` hold message `id`
-/// ([`saved_row`]).
-fn wait_saved_rows(dirs: &HostDirs, sid: &str, key: &TimelineKey, id: &str) {
-    wait_look(dirs, sid, |dir| saved_row(dir, key, id));
 }
 
 /// Waits (at most [`WAIT`]) until `file` is gone; on a timeout says which

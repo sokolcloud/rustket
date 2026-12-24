@@ -88,7 +88,9 @@
 //! asked for since its last seen time (which covers what was there then: a
 //! message that came later is waited for from there on, and the mark that
 //! failed is not repeated over it) and a last seen time to measure from
-//! ([`awaiting_first_unread`], which answers with a [`Wait`]):
+//! ([`awaiting_first_unread`], which answers with a [`Wait`]). A room without
+//! a last seen time waits only for its first page (on its way, or failed), as
+//! row (b): before it nothing of the room was on screen.
 //!
 //! | Row | The timeline and the session | Rule B |
 //! |-----|------------------------------|--------|
@@ -191,7 +193,8 @@ pub(super) struct FirstUnread {
     /// newer than that time: the row after the unread divider when the room
     /// was shown (rows the timeline does not show never count).
     at: Option<Position>,
-    /// Unread messages may be older than the loaded history.
+    /// Unread messages may be older than the loaded history; without `ls`:
+    /// the first page is not loaded.
     not_loaded: bool,
     /// The time the first unread is measured from (ms).
     from: i64,
@@ -232,8 +235,12 @@ pub(super) fn first_unread(ws: &Workspace, rid: &str, marked: Option<i64>) -> Fi
         .subscription(rid)
         .and_then(|s| s.ls)
         .map(|d| d.timestamp_millis());
-    let (Some(ls), Some(t)) = (ls, ws.timeline(rid)) else {
-        return FirstUnread::default();
+    let t = ws.timeline(rid);
+    let (Some(ls), Some(t)) = (ls, t) else {
+        return FirstUnread {
+            not_loaded: t.is_none_or(|t| !t.pagination.loaded),
+            ..FirstUnread::default()
+        };
     };
     let from = marked.map_or(ls, |m| m.max(ls));
     let me = ws.user_id().unwrap_or_default();
@@ -435,12 +442,13 @@ impl Dismissed {
 pub(super) enum Wait {
     /// Nothing: an automatic mark may go out (rows (c) once covered, (d),
     /// (e) once the server answered with nothing; or the room is not
-    /// unread, was dismissed with `mark_read`, has no last seen time or no
-    /// timeline).
+    /// unread, was dismissed with `mark_read`, or has no last seen time and
+    /// its first page is loaded).
     No,
     /// Row (a): a catch-up is outstanding.
     CatchingUp,
-    /// Row (b): unread messages may be older than the loaded page.
+    /// Row (b): unread messages may be older than the loaded page, or the
+    /// first page is not loaded.
     NotLoaded,
     /// Row (c): the first unread was not between the reports yet.
     FirstUnread,
@@ -465,7 +473,7 @@ pub(super) enum Row {
     /// row (b) with no such row loaded): the automatic retry of the mark
     /// waits, the user is shown no wait.
     DismissedMissing(Wait),
-    /// No last seen time or no timeline: nothing to wait for.
+    /// No last seen time, the first page loaded: nothing to wait for.
     Unmeasured,
     /// (a)
     CatchingUp,
@@ -512,7 +520,7 @@ impl Row {
             Self::NotUnread => "not unread",
             Self::Dismissed => "dismissed by mark_read",
             Self::DismissedMissing(_) => "dismissed by mark_read, messages may be missing",
-            Self::Unmeasured => "no last seen time or timeline",
+            Self::Unmeasured => "no last seen time",
             Self::CatchingUp => "(a) catching up",
             Self::NotLoaded => "(b) not loaded",
             Self::Covered => "(c) first unread in the range",
@@ -528,8 +536,8 @@ impl Row {
 /// Rule B's row (the desktop's `RoomView::awaiting_first_unread`), read
 /// from the module doc's table for room `rid`: unread (`unread`, or only
 /// `alert` where the server counts mentions only, without unread threads),
-/// a last seen time and a timeline (without them nothing waits: a room
-/// nobody of this account has read yet, such as a new group, is marked as
+/// a last seen time (without one, a room nobody of this account has read yet,
+/// such as a new group, waits for its first page only and is then marked as
 /// under rule A, as on the desktop), not `dismissed` by an explicit mark
 /// with nothing newer since (`now` is measured from what that mark covered,
 /// `ReadState::covered`; an unread state that changed since says that
@@ -555,7 +563,7 @@ pub(super) fn judge(
     if sub.unread == 0 && (!sub.alert || sub.has_unread_threads()) {
         return Row::NotUnread;
     }
-    if !now.measured {
+    if !now.measured && !now.not_loaded {
         return Row::Unmeasured;
     }
     let state = unread_state(ws, rid);

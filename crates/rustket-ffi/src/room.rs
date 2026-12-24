@@ -322,9 +322,10 @@ impl Room {
     /// bring is waited for as above; if nothing explains the state (the
     /// message was deleted, the user renamed the room) the room is marked,
     /// then or when it can be. A question that failed is asked again, after
-    /// the wait, at the next sync, reconnect or show. Nothing is waited for
-    /// without a last seen time (such as a new group), or when the unread
-    /// messages are loaded but none is shown (hidden system messages).
+    /// the wait, at the next sync, reconnect or show. Without a last seen
+    /// time (such as a new group) only the first page is waited for; nothing
+    /// is waited for when the unread messages are loaded but none is shown
+    /// (hidden system messages).
     /// `Room.mark_read` never waits.
     pub fn set_visible(&self, visible: bool) {
         self.post(RoomCmd::Visible {

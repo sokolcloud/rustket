@@ -18,7 +18,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use rustket_ffi::room::Room;
-use rustket_ffi::{FfiError, Rustket, TimelineSnapshot};
+use rustket_ffi::{FfiError, RoomReading, Rustket, TimelineSnapshot};
 use serde_json::{Value, json};
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, UID};
@@ -1205,15 +1205,9 @@ fn only_a_visible_handles_report_counts() {
     wait_reads(&s.mock, MAIN, 1);
 }
 
-/// A room without a last seen time (nobody of this account read it yet,
-/// such as a group someone else just made) is marked on show, as on the
-/// desktop. Seen to catch: a wait without `ls`.
-#[test]
-fn room_without_last_seen_time_is_marked_on_show() {
-    if proxied() {
-        return;
-    }
-    let s = setup_b("read-b-no-ls");
+/// `MAIN` unread and without a last seen time, under rule B.
+fn setup_no_ls(name: &str) -> Setup {
+    let s = setup_b(name);
     let mut sub = sub_event(MAIN);
     sub.as_object_mut().unwrap().remove("ls");
     sub["unread"] = json!(2);
@@ -1226,9 +1220,106 @@ fn room_without_last_seen_time_is_marked_on_show() {
             .flat_map(|s| &s.rooms)
             .any(|r| r.rid == MAIN && r.indicator.marked)
     });
+    s
+}
+
+/// `MAIN` of [`setup_no_ls`] opened while its first page fails, then shown.
+fn shown_without_a_page(s: &Setup) -> (Arc<Room>, Arc<RoomRec>) {
+    s.rooms.history_fail.store(1, Ordering::SeqCst);
+    let obs = RoomRec::new();
+    let room = open(&s.account, MAIN, &obs).unwrap();
+    let t = obs.wait_timeline("the failed first page", |t| {
+        t.history_error.is_some() && !t.loading_before
+    });
+    assert!(!t.first_page_loaded);
+    room.set_visible(true);
+    no_more_reads(&s.mock, &room, MAIN, 0);
+    assert_eq!(room.snapshot().reading, RoomReading::OlderMessages);
+    (room, obs)
+}
+
+/// A room without a last seen time (nobody of this account read it yet,
+/// such as a group someone else just made) is marked on show, as on the
+/// desktop. Seen to catch: a wait without `ls`.
+#[test]
+fn room_without_last_seen_time_is_marked_on_show() {
+    if proxied() {
+        return;
+    }
+    let s = setup_no_ls("read-b-no-ls");
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
     wait_reads(&s.mock, MAIN, 1);
+}
+
+/// A room without a last seen time whose first page failed while the account
+/// is connected is not marked: no message of it was on screen. Another
+/// change of the subscription and a live message do not mark it either; the
+/// page asked for again does, once. Seen red: marked when shown.
+#[test]
+fn a_room_never_read_waits_for_its_failed_first_page() {
+    if proxied() {
+        return;
+    }
+    let s = setup_no_ls("read-b-no-ls-failed");
+    let (room, obs) = shown_without_a_page(&s);
+    push_message(&s.mock, live_message(MAIN, "m-new", T0 + 600_000, "new"));
+    let mut sub = sub_event(MAIN);
+    sub.as_object_mut().unwrap().remove("ls");
+    sub["unread"] = json!(3);
+    sub["alert"] = json!(true);
+    sub["_updatedAt"] = json!({"$date": T0 + 600_001});
+    stream_sub(&s.mock, sub);
+    obs.wait_timeline("the live message", |t| row(t, "m-new").is_some());
+    no_more_reads(&s.mock, &room, MAIN, 0);
+    assert_eq!(older(&room), Ok(true));
+    wait_reads(&s.mock, MAIN, 1);
+    assert!(room.snapshot().first_page_loaded);
+    no_more_reads(&s.mock, &room, MAIN, 1);
+}
+
+/// The same, with the page brought by a reconnect and no action of the host.
+/// Seen red: marked when shown.
+#[test]
+fn a_room_never_read_is_marked_after_a_reconnect_brought_its_page() {
+    if proxied() {
+        return;
+    }
+    let s = setup_no_ls("read-b-no-ls-reconnect");
+    let (room, obs) = shown_without_a_page(&s);
+    s.account.reconnect();
+    obs.wait_timeline("the first page", |t| t.first_page_loaded);
+    wait_reads(&s.mock, MAIN, 1);
+    no_more_reads(&s.mock, &room, MAIN, 1);
+}
+
+/// The same with a page that is only slow: nothing until it is in, then the
+/// mark, also when the page is empty (no message of it asks for the mark).
+/// Seen red: marked when shown; and, waiting for the page, never marked
+/// without `first_page_in`.
+#[test]
+fn a_room_never_read_waits_for_its_slow_first_page() {
+    if proxied() {
+        return;
+    }
+    let s = setup_no_ls("read-b-no-ls-slow");
+    s.rooms
+        .history
+        .lock()
+        .unwrap()
+        .get_mut(MAIN)
+        .unwrap()
+        .clear();
+    let gate = Gate::new();
+    *s.rooms.history_gate.lock().unwrap() = Some(gate.clone());
+    let obs = RoomRec::new();
+    let room = open(&s.account, MAIN, &obs).unwrap();
+    room.set_visible(true);
+    no_more_reads(&s.mock, &room, MAIN, 0);
+    gate.open();
+    obs.wait_timeline("the first page", |t| t.first_page_loaded);
+    wait_reads(&s.mock, MAIN, 1);
+    no_more_reads(&s.mock, &room, MAIN, 1);
 }
 
 /// Under rule A a report only records what was seen: after a failed
