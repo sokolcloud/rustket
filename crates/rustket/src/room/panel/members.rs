@@ -1,16 +1,16 @@
 //! Room members (`rooms.membersOrderedByRole`, `im.members` in group DMs): search, online/all filter,
 //! roles; a click opens the user's profile.
 
-use iced::widget::{column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::{Paginated, RoomType, UserSummary};
-use rust_i18n::t;
 use rustket_core::permissions;
 use rustket_core::room_details;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, font_medium};
-use rustket_ui::widget::{ChipKind, chip, ellipsis, presence_dot, primary_button};
+use rustket_ui::widget::{ChipKind, chip, ellipsis, presence_dot, primary_button, text};
 
 use super::api;
 use super::common;

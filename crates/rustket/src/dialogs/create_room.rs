@@ -8,12 +8,12 @@ pub use rustket_core::create_room::names;
 
 use std::time::Duration;
 
-use iced::widget::{button, column, container, row, text, toggler};
+use crate::i18n::t;
+use iced::widget::{button, column, container, row, toggler};
 use iced::{Alignment, Element, Length, Subscription, Task};
 use rocketchat::RestClient;
 use rocketchat::models::{RoomSummary, RoomType, UserSummary};
 use rocketchat::rest::CreateRoom as CreateParams;
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::create_room::extra_data as extra;
 pub use rustket_core::create_room::{Kind, Request, allowed, create};
@@ -23,7 +23,8 @@ use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL};
 use rustket_ui::widget::{
-    AvatarShape, arrow_keys, avatar, dialog, primary_button, secondary_button, text_field,
+    AvatarShape, arrow_keys, avatar, dialog, primary_button, prose, secondary_button, text,
+    text_field,
 };
 use serde_json::json;
 
@@ -667,7 +668,7 @@ impl CreateRoom {
                     column![
                         text(t!("create_room.from_message")).size(TEXT_CAPTION),
                         container(
-                            text(excerpt.as_str())
+                            prose(excerpt.as_str())
                                 .size(TEXT_SMALL)
                                 .style(style::text_secondary)
                         )

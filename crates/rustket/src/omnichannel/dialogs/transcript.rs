@@ -4,15 +4,15 @@
 //! it now through the visitor endpoint (`livechat/transcript` with the
 //! visitor token).
 
-use iced::widget::{column, text};
+use crate::i18n::t;
+use iced::widget::column;
 use iced::{Element, Length, Task};
 use rocketchat::models::{Room, Visitor};
-use rust_i18n::t;
 use rustket_core::omnichannel::permissions::settings;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_3, TEXT_BODY, TEXT_SMALL};
 use rustket_ui::widget::{
-    danger_button, dialog, primary_button, secondary_button, spinner, text_field,
+    danger_button, dialog, primary_button, secondary_button, spinner, text, text_field,
 };
 
 use super::Outcome;

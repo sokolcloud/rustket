@@ -2830,3 +2830,20 @@ fn refused_join_reads_as_joined() {
         [Effect::Toast(BannerKind::Error, _, _)]
     ));
 }
+
+/// The empty composer names its room without characters that turn the line's
+/// direction; the name itself stays as the server has it.
+#[test]
+fn the_placeholder_names_the_room_cleaned() {
+    let mut env = Env::new("s");
+    env.ws.apply_room(
+        rustket_core::Change::Updated,
+        room("R1", "gen\u{202E}eral", RoomType::Channel),
+    );
+    env.ws.apply_subscription(
+        rustket_core::Change::Updated,
+        sub("R1", "gen\u{202E}eral", RoomType::Channel),
+    );
+    let shown = Composer::new("R1").placeholder_text(&env.ws);
+    assert!(shown.contains("#general"), "{shown:?}");
+}

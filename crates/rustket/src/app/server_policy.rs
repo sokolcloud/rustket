@@ -5,9 +5,9 @@
 //! adding and removing, and the plain policy screens. The standing of a server is
 //! decided in `crate::policy::servers` only.
 
+use crate::i18n::t;
 use iced::Task;
 use rocketchat::{Credentials, ServerUrl};
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_core::accounts::late_token;
 use rustket_core::secrets::secret_key;

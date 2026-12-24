@@ -167,7 +167,7 @@ pub(crate) fn link(url: &str) -> Option<Link> {
             .map(str::to_owned)
             .or_else(|| (u.scheme() == "mailto").then(|| u.path().to_owned()))
     });
-    let host = rustket_ui::widget::sanitize_bidi(host.as_deref().unwrap_or(&url)).into_owned();
+    let host = rustket_ui::widget::shown_label(host.as_deref().unwrap_or(&url)).into_owned();
     Some(Link {
         host: tail(&host, HOST_CHARS),
         url: url.into(),

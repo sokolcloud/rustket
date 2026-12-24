@@ -10,9 +10,9 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use iced::widget::{button, column, container, row, text};
+use crate::i18n::t;
+use iced::widget::{button, column, container, row};
 use iced::{Alignment, Element, Length, Task};
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_core::mention_groups::{
     self, MAX_GROUP_MEMBERS, MAX_GROUP_NAME_CHARS, MentionGroupEdit, MentionGroupError,
@@ -22,7 +22,7 @@ use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_CAPTION, font_semibold};
 use rustket_ui::widget::{
-    danger_button, divider, ghost_button, icon_button_with, primary_button, secondary_button,
+    danger_button, divider, ghost_button, icon_button_with, primary_button, secondary_button, text,
     text_field,
 };
 

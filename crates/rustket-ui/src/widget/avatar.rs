@@ -1,9 +1,10 @@
 //! Avatars: image or initials on a deterministic colour, with presence/badge overlays.
 
-use iced::widget::{container, image, stack, text};
+use iced::widget::{container, image, stack};
 use iced::{Color, Element, Length, Theme, alignment, border};
 
 use super::presence::{Presence, presence_dot};
+use crate::widget::text;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::emoji::{EMOJI_FONT, first_emoji, is_emoji_grapheme};

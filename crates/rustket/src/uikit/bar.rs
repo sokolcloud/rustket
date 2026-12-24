@@ -2,16 +2,16 @@
 //! panel (`room::panel::Kind::App(view_id)`), with its own header (app icon,
 //! title, close) and stretched footer buttons.
 
-use iced::widget::{column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 use rocketchat::uikit::Surface;
-use rust_i18n::t;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{
     HEADER_HEIGHT, SPACE_2, SPACE_4, TEXT_SMALL, TEXT_SUBTITLE, font_semibold,
 };
-use rustket_ui::widget::{divider, ellipsis, icon_button};
+use rustket_ui::widget::{divider, ellipsis, icon_button, text};
 
 use super::modal::{app_icon, footer_button, title_text, view_env};
 use super::render;

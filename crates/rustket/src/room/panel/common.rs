@@ -1,12 +1,12 @@
 //! Pieces shared by the header and the panels: room actions (favorite, hide,
 //! leave, delete, mark read), error texts and small view helpers.
 
+use crate::i18n::t;
 use chrono::Local;
-use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_input};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, text_input};
 use iced::{Alignment, Element, Length, Theme};
 use rocketchat::RcDate;
 use rocketchat::models::UserStatus;
-use rust_i18n::t;
 use rustket_core::room_list;
 use rustket_core::workspace::Workspace;
 use rustket_ui::icon::{self, Icon};
@@ -16,8 +16,8 @@ use rustket_ui::theme::{
     font_semibold, tokens,
 };
 use rustket_ui::widget::{
-    AvatarShape, BannerKind, Presence, avatar, ellipsis, empty_state, loading_placeholder,
-    secondary_button,
+    AvatarShape, BannerKind, Presence, avatar, ellipsis, empty_state, loading_placeholder, prose,
+    secondary_button, shown_label, shown_name, text, text::is_blank,
 };
 
 use crate::error::Failure;
@@ -208,9 +208,9 @@ pub fn date_time_label(ts: RcDate, ctx: &ViewCtx<'_>) -> String {
 /// user prefers it).
 pub fn user_display(ws: &Workspace, use_real: bool, username: &str, name: Option<&str>) -> String {
     let _ = ws;
-    match name.filter(|n| use_real && !n.trim().is_empty()) {
-        Some(n) => n.to_owned(),
-        None => username.to_owned(),
+    match name.filter(|n| use_real && !is_blank(n)) {
+        Some(n) => shown_name(n).into_owned(),
+        None => shown_name(username).into_owned(),
     }
 }
 
@@ -306,7 +306,7 @@ pub fn search_field_submit<'a, M: Clone + 'a>(
     on_input: impl Fn(String) -> M + 'a,
     on_submit: Option<M>,
 ) -> Element<'a, M> {
-    text_input(&placeholder, value)
+    text_input(&shown_label(&placeholder), value)
         .on_input(on_input)
         .on_submit_maybe(on_submit)
         .size(TEXT_BODY)
@@ -389,7 +389,7 @@ pub fn field<'a, M: 'a>(label: String, content: impl Into<Element<'a, M>>) -> El
 
 /// Plain selectable-looking text block.
 pub fn body_text<'a, M: 'a>(s: &str) -> Element<'a, M> {
-    text(s.to_owned()).size(TEXT_BODY).into()
+    prose(s.to_owned()).size(TEXT_BODY).into()
 }
 
 /// A clickable list row.

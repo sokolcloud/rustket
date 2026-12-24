@@ -2,13 +2,15 @@
 //! again whenever `crate::legal::TERMS_VERSION` is bumped. It covers the
 //! whole window until the user agrees (or quits).
 
-use iced::widget::text::Wrapping;
-use iced::widget::{Text, column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4, SPACE_6, TEXT_BODY, TEXT_TITLE, font_semibold};
+use rustket_ui::widget::text;
+use rustket_ui::widget::text::Text;
+use rustket_ui::widget::text::Wrapping;
 use rustket_ui::widget::{primary_button, secondary_button};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

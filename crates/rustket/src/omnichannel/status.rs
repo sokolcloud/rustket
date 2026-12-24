@@ -3,17 +3,17 @@
 //! `me.statusLivechat` (re-read from `/me` after the server's `userData`
 //! event), never the local click.
 
-use iced::widget::{button, container, row, text, toggler};
+use crate::i18n::t;
+use iced::widget::{button, container, row, toggler};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::{AgentStatus, UserStatus};
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::omnichannel::permissions::{self as perm, settings};
 use rustket_core::permissions::has_permission;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_CAPTION};
-use rustket_ui::widget::{BannerKind, ellipsis};
+use rustket_ui::widget::{BannerKind, ellipsis, text};
 
 use crate::component::{Action, Ctx, Effect};
 use crate::error::Res;

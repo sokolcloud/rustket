@@ -4,16 +4,16 @@
 //! Reschedule and Delete (and Send all / Delete all). Closing it leaves them
 //! in the Drafts & scheduled view, marked as not sent.
 
-use iced::widget::{column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_ui::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_SMALL, font_semibold};
 use rustket_ui::widget::{
-    danger_button, dialog, ellipsis, icon_button_with, primary_button, sanitize_bidi,
-    secondary_button,
+    danger_button, dialog, ellipsis, icon_button_with, primary_button, prose, secondary_button,
+    text,
 };
 
 use crate::later::when::{self, WhenPicker};
@@ -132,7 +132,7 @@ pub fn view<'a, M: Clone + 'a>(
                         ellipsis(it.place).size(TEXT_SMALL).font(font_semibold()),
                     ]
                     .spacing(SPACE_1),
-                    text(sanitize_bidi(&it.preview).into_owned())
+                    prose(it.preview.clone())
                         .size(TEXT_BODY)
                         .wrapping(text::Wrapping::WordOrGlyph),
                 ]
@@ -199,7 +199,7 @@ mod tests {
                 );
                 // The window's narrowest width: the dialog is narrower still.
                 let o = overflow(v, 480.0, 600.0);
-                let shown = sanitize_bidi(preview);
+                let shown = rustket_ui::widget::shown_text(preview);
                 let over: Vec<_> = o
                     .overdrawn
                     .iter()

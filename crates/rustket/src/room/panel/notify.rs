@@ -3,15 +3,15 @@
 
 use std::fmt;
 
-use iced::widget::{column, container, pick_list, scrollable, text, toggler};
+use crate::i18n::t;
+use iced::widget::{column, container, pick_list, scrollable, toggler};
 use iced::{Element, Length};
-use rust_i18n::t;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, font_semibold,
 };
-use rustket_ui::widget::primary_button;
+use rustket_ui::widget::{primary_button, shown_label, text};
 
 use super::api::{self, Alert, CustomSound, NotificationPrefs};
 use super::common;
@@ -83,7 +83,7 @@ struct Choice<T> {
 
 impl<T> fmt::Display for Choice<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.label)
+        f.write_str(&shown_label(&self.label))
     }
 }
 

@@ -2,9 +2,9 @@
 //! enable/disable/reset dialogs (§7.9), the room body states shown instead
 //! of the timeline (§10) and the composer notices (§7.6).
 
-use iced::widget::{column, container, row, text, tooltip};
+use crate::i18n::t;
+use iced::widget::{column, container, row, tooltip};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::e2e::{AccountE2eState, E2eManagerError};
 use rustket_ui::icon::{self, Icon};
@@ -14,7 +14,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     BannerKind, MenuEntry, MenuItem, danger_button, dialog, ghost_button, primary_button,
-    secondary_button,
+    secondary_button, text,
 };
 
 use super::RoomRequest;

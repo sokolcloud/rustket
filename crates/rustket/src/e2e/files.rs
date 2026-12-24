@@ -15,9 +15,9 @@
 
 use std::sync::{Mutex, OnceLock};
 
+use crate::i18n::t;
 use rocketchat::ServerUrl;
 use rocketchat::models::MessageAttachment;
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::e2e::files::{FileItemState, FileRegistry};
 

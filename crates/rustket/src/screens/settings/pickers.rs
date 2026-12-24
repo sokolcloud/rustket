@@ -2,13 +2,13 @@
 //! list with "Open … folder", "Import…" and "Reload", and below it what is
 //! wrong with the selected file.
 
-use iced::widget::{Column, column, pick_list, row, text};
+use crate::i18n::t;
+use iced::widget::{Column, column, pick_list, row};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_core::config::{Language, UiPrefs};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, TEXT_BODY, TEXT_CAPTION};
-use rustket_ui::widget::{BannerKind, banner, secondary_button};
+use rustket_ui::widget::{BannerKind, banner, secondary_button, text};
 
 use super::Message;
 use super::widgets::{Choice, field};

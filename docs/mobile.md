@@ -76,11 +76,15 @@ locale files (`crates/rustket/locales`) with named arguments as there
 (`%{text}`, `%{author}`, …), an argument possibly itself a `LocalizedText`. A
 plural group crosses as its base key plus a `Count` argument. Two keys are
 mobile-only (`mobile.text`, `mobile.preview.named`). The apps resolve them
-with the generated strings (Localisation). Names, previews and other
-server-controlled single-line labels arrive without bidi controls; message
-text keeps them, except a link's label and an image's alternative text,
-which lose them (an override could make a label read as another address
-than the one it opens) and are judged for the host hint without them.
+with the generated strings (Localisation). Names, previews and every span of
+a text (a message's, an attachment's, code too) arrive without the controls that
+turn the direction of what follows them (U+202A to U+202E, U+2066 to U+2069),
+without other control characters but tabs, and with a line break for every other
+paragraph separator: one rule, the desktop's too (`rustket_core::shown_text`).
+The marks U+200E, U+200F and U+061C stay in what people write; the first letter
+of a line sets the direction of the whole line, and each mark counts as one, so
+names, titles, labels and the text of a link arrive without them
+(`shown_label`). A link's label is judged for the host hint in this form.
 
 Errors: `FfiError` (`Internal`, `InvalidArgument`, `Unsupported`,
 `NotInitialized`, `InvalidUrl`, `Network`, `Timeout`, `Certificate { host }`,
@@ -1144,9 +1148,9 @@ the notice.
   keep (a timestamp's range fallback: as many UTF-16 units, up to three
   bytes each), a timestamp's range fallback is charged to its text and row
   for what it encodes beyond what the text already paid for, shown or not,
-  and what a link's or a picture's label reads is charged to the text and
-  row also when it is not shown (a blank label dropped for its target, the
-  bidi controls taken out). What is still read whole, or read without its
+  and what a node reads is charged to the text and row also when it is not
+  shown (a blank label dropped for its target, the direction controls taken
+  out of any span or plain line). What is still read whole, or read without its
   row being charged for it, once per publish (each linear in the message's
   own size):
   - the server's parsed tree itself (the protocol crate parses every

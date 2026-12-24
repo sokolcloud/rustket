@@ -1,7 +1,7 @@
 //! Buttons: primary/secondary/danger/ghost with optional icon and loading state,
 //! plus square icon buttons with a tooltip.
 
-use iced::widget::{Button, Space, button, row, text};
+use iced::widget::{Button, Space, button, row};
 use iced::{Alignment, Element, Length, Padding, Theme};
 
 use super::focus_ring::focus_ring;
@@ -10,6 +10,7 @@ use super::spinner::spinner;
 use crate::icon::{self, Icon};
 use crate::style;
 use crate::theme::{SPACE_2, TEXT_BODY, font_medium};
+use crate::widget::text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ButtonKind {

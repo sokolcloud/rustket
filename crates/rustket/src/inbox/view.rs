@@ -4,11 +4,11 @@
 
 use std::time::Instant;
 
-use iced::widget::{Column, column, container, row, scrollable, space, text};
+use crate::i18n::t;
+use iced::widget::{Column, column, container, row, scrollable, space};
 use iced::{Alignment, Element, Length};
 use rocketchat::ServerUrl;
 use rocketchat::models::Message as RcMessage;
-use rust_i18n::t;
 use rustket_core::config::UiPrefs;
 use rustket_core::inbox::feeds::FeedState;
 use rustket_core::inbox::{ActivityFilter, ActivityItem, PendingMentions, Tier, UnreadRoom};
@@ -23,8 +23,8 @@ use rustket_ui::theme::{
 use rustket_ui::widget::{
     AvatarShape, BadgeCap, BadgeKind, BadgePlace, ButtonSize, MessageRowProps, TooltipPosition,
     avatar, badge, badge_in, divider, dot, dot_in, ellipsis, empty_state, header_bar, icon_button,
-    icon_button_with, message_row, message_toolbar, modal_keyed, primary_button, secondary_button,
-    spinner, tooltip,
+    icon_button_with, message_row, message_toolbar, modal_keyed, primary_button, prose, prose_line,
+    secondary_button, shown_name, spinner, text, tooltip,
 };
 
 use super::{InboxKind, InboxScreen, InboxState, Msg, ROOMS_PAGE};
@@ -754,7 +754,8 @@ impl InboxScreen {
         group: bool,
     ) -> Element<'static, Msg> {
         let ws = c.workspace;
-        let mut place = c.room_name(rid);
+        // The room leads the line and does not turn it.
+        let mut place = shown_name(&c.room_name(rid)).into_owned();
         if let Some(t) = tmid {
             let title = thread_title(ws, t);
             place = format!("{place} · {}", t!("inbox.in_thread", title = title));
@@ -767,9 +768,12 @@ impl InboxScreen {
             BadgeKind::Mention
         };
         let place = container(
-            row![kind_dot(kind), caption(place)]
-                .spacing(SPACE_2)
-                .align_y(Alignment::Center),
+            row![
+                kind_dot(kind),
+                prose(place).size(TEXT_CAPTION).style(style::text_secondary)
+            ]
+            .spacing(SPACE_2)
+            .align_y(Alignment::Center),
         )
         .padding([SPACE_1, SPACE_4]);
         let (mark, mark_tip, reply_tmid) = match tmid {
@@ -889,7 +893,7 @@ impl InboxScreen {
             kind_dot(kind),
             icon::sized(Icon::MessageCircle, 16.0).style(style::text_secondary),
             column![
-                ellipsis(title).size(TEXT_BODY).font(font_semibold()),
+                prose_line(title).size(TEXT_BODY).font(font_semibold()),
                 caption(meta),
             ]
             .spacing(2)

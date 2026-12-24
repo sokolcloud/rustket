@@ -15,7 +15,7 @@ pub(super) type Paragraph = <iced::Renderer as adv_text::Renderer>::Paragraph;
 #[derive(Debug, Default)]
 pub struct Core {
     pub(super) paragraph: Paragraph,
-    /// The plain text of all spans (line separators normalised to `\n`).
+    /// The plain text of all spans (cleaned: every paragraph separator is a `\n`).
     pub(super) text: String,
     /// Byte offset where each `\n`-separated line starts.
     pub(super) lines: Vec<usize>,
@@ -210,16 +210,6 @@ pub(super) fn line_starts(text: &str) -> Vec<usize> {
         .collect()
 }
 
-/// Normalises paragraph separators to `\n` so lines match the shaped buffer
-/// (`\r\n` becomes one `\n`). Borrowed when there is nothing to change.
-pub(super) fn normalize_breaks(text: &str) -> std::borrow::Cow<'_, str> {
-    const SEPARATORS: [char; 6] = ['\r', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'];
-    if !text.contains(SEPARATORS) {
-        return text.into();
-    }
-    text.replace("\r\n", "\n").replace(SEPARATORS, "\n").into()
-}
-
 /// The char boundary at or before `i`, within `text`.
 pub(super) fn floor_boundary(text: &str, i: usize) -> usize {
     let mut i = i.min(text.len());
@@ -260,14 +250,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn line_starts_and_breaks() {
+    fn finds_line_starts() {
         assert_eq!(line_starts("ab\ncd\n"), [0, 3, 6]);
         assert_eq!(line_starts(""), [0]);
-        assert_eq!(normalize_breaks("a\r\nb\rc\u{2029}d"), "a\nb\nc\nd");
-        assert!(matches!(
-            normalize_breaks("plain\ntext"),
-            std::borrow::Cow::Borrowed(_)
-        ));
     }
 
     #[test]

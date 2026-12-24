@@ -1,10 +1,10 @@
 //! Custom user statuses (docs/admin.md §9): list, create/edit (always both
 //! `name` and `statusType`: an omitted type clears it) and delete.
 
+use crate::i18n::t;
 use iced::widget::{column, container, pick_list, row};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::models::{CustomUserStatus, Paginated, UserStatus};
-use rust_i18n::t;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4, TEXT_BODY};

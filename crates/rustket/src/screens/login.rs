@@ -4,7 +4,8 @@
 
 use std::time::{Duration, Instant};
 
-use iced::widget::{button, column, container, row, rule, text};
+use crate::i18n::t;
+use iced::widget::{button, column, container, row, rule};
 use iced::{Alignment, Background, Border, Color, Element, Length, Task, Theme};
 use rocketchat::auth::{TwoFactorCode, browser_login_url};
 use rocketchat::models::{LoginServiceConfig, ServerInfo, User};
@@ -13,7 +14,6 @@ use rocketchat::tls::Fingerprint;
 use rocketchat::{
     Credentials, Error as RcError, RestClient, ServerUrl, TlsContext, TwoFactorMethod,
 };
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_core::cleartext::insecure_url;
 use rustket_ui::icon::Icon;
@@ -23,7 +23,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     BannerKind, above, banner, dialog, ghost_button, primary_button, secondary_button, spinner,
-    text_field,
+    text, text_field,
 };
 
 use crate::deeplink::{PendingKind, PendingLogin};
@@ -273,7 +273,7 @@ pub struct Pending {
 /// Untrusted text (e.g. from a deep link) for display: control and bidi
 /// characters removed, one line, at most `max` characters, quoted.
 pub fn quote_untrusted(s: &str, max: usize) -> String {
-    let clean = rustket_ui::widget::sanitize_bidi(s);
+    let clean = rustket_ui::widget::shown_text(s);
     let mut out: String = clean
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -1057,7 +1057,7 @@ impl Login {
                 text(self.rules.notice())
                     .size(TEXT_CAPTION)
                     .style(style::text_secondary)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    .wrapping(rustket_ui::widget::text::Wrapping::WordOrGlyph),
             ]
             .spacing(SPACE_1)
             .align_y(Alignment::Center)
@@ -1310,7 +1310,7 @@ impl Login {
                 banner(BannerKind::Warning, t!("login.http_warning"), None),
                 text(question)
                     .size(TEXT_BODY)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    .wrapping(rustket_ui::widget::text::Wrapping::WordOrGlyph),
                 container(answers).align_right(Length::Fill),
             ]
             .spacing(SPACE_3),

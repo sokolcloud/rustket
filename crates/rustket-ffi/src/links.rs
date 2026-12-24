@@ -25,7 +25,7 @@ use crate::account::{AccountShared, Cmd};
 use crate::dto::account::{AccountNotice, LinkOutcome, LoginOutcome};
 use crate::dto::find::RoomTarget;
 use crate::dto::rich::MAX_URL_LEN;
-use crate::dto::text::{MAX_ID_LEN, sanitize_bidi};
+use crate::dto::text::{MAX_ID_LEN, shown_label};
 use crate::{AppShared, FfiError, Rustket, runtime};
 
 /// The room the path of a link names (`link_room`). No `Debug`: a link's
@@ -269,7 +269,7 @@ fn token_claimed(e: &Entry, id: u64, credentials: &Credentials, now: Instant) ->
 /// sender, so bidi-cleaned, escaped to one line and cut at
 /// [`LINK_ERROR_MAX`] characters (`…` marks the cut).
 fn link_error_reason(error: &str) -> String {
-    let safe = log_safe(sanitize_bidi(error));
+    let safe = log_safe(shown_label(error));
     if safe.chars().count() <= LINK_ERROR_MAX {
         return safe;
     }

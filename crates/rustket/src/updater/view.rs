@@ -1,16 +1,16 @@
 //! The update card in the corner, the Settings "Updates" data and the
 //! translated error texts. Strings: `locales/updater.yml` (`updater.*`).
 
-use iced::widget::{button, column, container, progress_bar, row, space, text};
+use crate::i18n::t;
+use iced::widget::{button, column, container, progress_bar, row, space};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, font_semibold,
 };
 use rustket_ui::widget::{
-    ButtonSize, focus_ring, icon_button_with, primary_button, secondary_button,
+    ButtonSize, focus_ring, icon_button_with, primary_button, secondary_button, text,
 };
 
 use super::UpdateError;

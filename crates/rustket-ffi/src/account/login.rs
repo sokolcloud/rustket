@@ -29,7 +29,7 @@ use crate::dto::account::{
     AccountNotice, AccountPhase, LoginOptions, LoginOutcome, LoginScreen, TwoFactorMethod,
     TwoFactorPrompt,
 };
-use crate::dto::text::sanitize_bidi;
+use crate::dto::text::shown_label;
 use crate::error::{ErrorInfo, ErrorKind};
 use crate::secrets::Secrets;
 use crate::{AppShared, FfiError, runtime};
@@ -430,7 +430,7 @@ pub(super) fn screen(actor: &Actor) -> Option<LoginScreen> {
         .as_ref()
         .map_or(actor.site_name.as_str(), |m| m.site_name.as_str());
     Some(LoginScreen {
-        site_name: sanitize_bidi(site_name).into_owned(),
+        site_name: shown_label(site_name).into_owned(),
         options: l.meta.as_ref().map(LoginOptions::from),
         options_error: l.options_error.clone(),
         busy: l.request.is_some() || l.poll_waiter.is_some(),

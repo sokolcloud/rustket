@@ -9,18 +9,15 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::i18n::t;
 use chrono::{DateTime, Local, TimeZone};
 use iced::font::Style as FontStyle;
 use iced::widget::scrollable::{Direction, Scrollbar};
-use iced::widget::text::{Span, Wrapping};
-use iced::widget::{
-    Column, Row, button, column, container, image, row, scrollable, space, span, text,
-};
+use iced::widget::{Column, Row, button, column, container, image, row, scrollable, space, span};
 use iced::{Alignment, Color, Element, Font, Length, Padding, border};
 use rocketchat::RcDate;
 use rocketchat::models::md::{Block, CodeLine, Inline, ListItem, Root, TableCell, TimestampValue};
 use rocketchat::models::{ChannelRef, Mention, Message};
-use rust_i18n::t;
 use rustket_core::emoji::ResolvedEmoji;
 use rustket_ui::Tokens;
 use rustket_ui::emoji::{EMOJI_FONT, segments};
@@ -32,7 +29,10 @@ use rustket_ui::theme::{
     font_regular, font_semibold, indicator_look, radius_sm,
 };
 use rustket_ui::widget::selectable::rich;
-use rustket_ui::widget::{TooltipPosition, divider, tooltip};
+use rustket_ui::widget::text::{Span, Wrapping, is_blank, label_cow, shown_cow};
+use rustket_ui::widget::{
+    TooltipPosition, divider, shown_label, shown_name, shown_text, text, tooltip,
+};
 use serde_json::Value;
 
 use super::fold::{BLOCK_COST, CELL_COST, Spent};
@@ -241,6 +241,13 @@ impl<'r, 'a> Cx<'r, 'a> {
         p
     }
 
+    /// [`Cx::take`] of `s` as it is shown: what looks for links and words in
+    /// a text, or compares it with an address, sees what the reader sees.
+    /// Charged for what was read.
+    fn shown<'s>(&self, s: &'s str) -> Cow<'s, str> {
+        shown_text(self.take(s))
+    }
+
     /// `s` cut to `max` characters while the part is folded.
     fn clip<'s>(&self, s: &'s str, max: usize) -> &'s str {
         if !self.clips.get() {
@@ -283,7 +290,13 @@ impl<'r, 'a> Cx<'r, 'a> {
         if n < full {
             s.text = Cow::Owned(s.text[..n].to_owned());
         }
-        out.push(s);
+        s.text = shown_cow(std::mem::take(&mut s.text));
+        if let Some(RenderMsg::OpenUrl(_)) = s.link {
+            s.text = label_cow(s.text);
+        }
+        if !s.text.is_empty() {
+            out.push(s);
+        }
     }
 
     /// Whether `src` is the permalink of one of the message's quotes.
@@ -499,7 +512,7 @@ pub(super) fn plain_paragraph(msg: &Message, rc: &RenderCtx<'_>, chars: usize) -
     let cx = Cx::new(rc, &msg.id, None).with_highlights(msg);
     cx.start_part(chars, false);
     let mut spans = Vec::new();
-    push_linkified(&mut spans, cx.take(&msg.msg), &Fmt::default(), &cx);
+    push_linkified(&mut spans, &cx.shown(&msg.msg), &Fmt::default(), &cx);
     (paragraph(spans, TEXT_BODY), cx.spent_of(chars))
 }
 
@@ -511,7 +524,7 @@ pub(super) fn mrkdwn_paragraph(text: &str, cx: &Cx<'_, '_>, size: f32, bold: boo
         bold,
         ..Fmt::default()
     };
-    mrkdwn_spans(&mut spans, cx.take(text), &fmt, cx, 0);
+    mrkdwn_spans(&mut spans, &cx.shown(text), &fmt, cx, 0);
     paragraph(spans, size)
 }
 
@@ -975,8 +988,18 @@ fn styled(text: String, fmt: &Fmt, emoji: bool) -> Sp {
     s
 }
 
+/// `text` as `fmt` shows it: what opens an address is a label, and no mark in
+/// it turns the address around.
+fn link_text<'t>(text: &'t str, fmt: &Fmt) -> Cow<'t, str> {
+    match fmt.link {
+        Some(RenderMsg::OpenUrl(_)) => shown_label(text),
+        _ => Cow::Borrowed(text),
+    }
+}
+
 /// Text with emoji runs in the colour emoji font.
 fn push_text(out: &mut Vec<Sp>, text: &str, fmt: &Fmt) {
+    let text = &*link_text(text, fmt);
     if text.is_empty() {
         return;
     }
@@ -1022,7 +1045,7 @@ fn push_marked(out: &mut Vec<Sp>, text: &str, fmt: &Fmt, cx: &Cx<'_, '_>) {
         push_text(out, &text[last..r.start], fmt);
         let word = &text[r.clone()];
         out.push(if rc {
-            rc_highlight_word(word, cx.t, fmt)
+            rc_highlight_word(&link_text(word, fmt), cx.t, fmt)
         } else {
             highlight_word(word, cx.t, fmt)
         });
@@ -1071,9 +1094,9 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
     match node {
         Inline::PlainText { value } => {
             if cx.trim_next.replace(false) {
-                push_marked(out, cx.take(value.trim_start()), fmt, cx);
+                push_marked(out, &cx.shown(value.trim_start()), fmt, cx);
             } else {
-                push_marked(out, cx.take(value), fmt, cx);
+                push_marked(out, &cx.shown(value), fmt, cx);
             }
         }
         Inline::Bold { value } => {
@@ -1126,9 +1149,10 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
             value: rocketchat::models::md::Plain { value },
         }
         | Inline::InlineKatex { value } => {
-            let code = cx.take(value);
+            let code = cx.shown(value);
+            let code = link_text(&code, fmt);
             if !code.is_empty() {
-                out.push(code_span(code, t, fmt));
+                out.push(code_span(&code, t, fmt));
             }
         }
         Inline::Link { value } => {
@@ -1139,7 +1163,7 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
                 label.iter().all(|i| {
                     let mut s = String::new();
                     i.plain_text(&mut s);
-                    s.trim().is_empty()
+                    is_blank(&s)
                 })
             };
             if cx.is_quote_link(src) && blank() {
@@ -1157,10 +1181,10 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
             for i in label {
                 push_inline(out, i, &f, cx);
             }
-            let empty = out[before..].iter().all(|s| s.text.trim().is_empty());
+            let empty = out[before..].iter().all(|s| is_blank(&s.text));
             if empty {
                 out.truncate(before);
-                push_text(out, cx.take(src), &f);
+                push_text(out, &cx.shown(src), &f);
             } else {
                 let shown: String = out[before..].iter().map(|s| s.text.as_ref()).collect();
                 push_link_host(out, &shown, src, &f, cx);
@@ -1180,12 +1204,8 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
                 .as_slice()
                 .iter()
                 .for_each(|i| i.plain_text(&mut label));
-            let shown = if label.trim().is_empty() {
-                src.clone()
-            } else {
-                label
-            };
-            push_text(out, cx.take(&format!("🖼 {shown}")), &f);
+            let shown = if is_blank(&label) { src.clone() } else { label };
+            push_text(out, &cx.shown(&format!("🖼 {shown}")), &f);
         }
         Inline::MentionUser { value } => cx.push(out, mention_user(&value.value, cx, fmt)),
         Inline::MentionChannel { value } => {
@@ -1195,7 +1215,7 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
             } else {
                 cx.push(
                     out,
-                    span(format!("#{}", mention_name(name)))
+                    span(format!("#{}", shown_name(&mention_name(name))))
                         .font(fmt.semibold())
                         .color(t.link)
                         .link(RenderMsg::OpenRoom(name.to_owned())),
@@ -1212,7 +1232,7 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
                     if is_grammar_emoji(u) {
                         cx.push(out, styled(u.clone(), fmt, true));
                     } else {
-                        push_text(out, cx.take(u), fmt);
+                        push_text(out, &cx.shown(u), fmt);
                     }
                 }
                 (_, Some(code)) => match emoji_piece(&code, cx.rc) {
@@ -1252,7 +1272,7 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
         Inline::Unknown(v) => {
             let mut s = String::new();
             unknown_text(v, &mut s, 0);
-            push_text(out, cx.take(&s), fmt);
+            push_text(out, &cx.shown(&s), fmt);
         }
     }
 }
@@ -1290,7 +1310,7 @@ fn mention_user(name: &str, cx: &Cx<'_, '_>, fmt: &Fmt) -> Sp {
             .exact
             .get(name)
             .and_then(|m| m.name.as_deref())
-            .filter(|n| !n.trim().is_empty())
+            .filter(|n| !is_blank(n))
             .unwrap_or(name)
     } else {
         name
@@ -1300,15 +1320,12 @@ fn mention_user(name: &str, cx: &Cx<'_, '_>, fmt: &Fmt) -> Sp {
     } else {
         (t.mention_bg, t.mention_fg)
     };
-    let mut s = span(format!(
-        "@{}",
-        rustket_ui::widget::sanitize_bidi(&mention_name(shown))
-    ))
-    .font(fmt.semibold())
-    .color(fg)
-    .background(bg)
-    .border(border::rounded(radius_sm()))
-    .padding([0, 2]);
+    let mut s = span(format!("@{}", shown_name(&mention_name(shown))))
+        .font(fmt.semibold())
+        .color(fg)
+        .background(bg)
+        .border(border::rounded(radius_sm()))
+        .padding([0, 2]);
     if !special {
         s = s.link(RenderMsg::OpenUser(name.to_owned()));
     }
@@ -1329,23 +1346,20 @@ fn rc_mention_user(name: &str, cx: &Cx<'_, '_>, fmt: &Fmt) -> Sp {
         ""
     };
     let chip = |shown: &str, color: Color| {
-        span(format!(
-            "{symbol}{}",
-            rustket_ui::widget::sanitize_bidi(&mention_name(shown))
-        ))
-        .font(fmt.styled(font_medium()))
-        .color(color)
-        .strikethrough(fmt.strike)
+        span(format!("{symbol}{}", shown_name(&mention_name(shown))))
+            .font(fmt.styled(font_medium()))
+            .color(color)
+            .strikethrough(fmt.strike)
     };
     if name == "all" || name == "here" {
         return chip(name, t.rc_mention_all);
     }
     let Some(m) = cx.mentions().resolve(name) else {
-        return styled(format!("@{}", mention_name(name)), fmt, false);
+        return styled(format!("@{}", shown_name(&mention_name(name))), fmt, false);
     };
     let mine = cx.rc.workspace.user_id().is_some_and(|id| id == m.id);
     let shown = if cx.rc.use_real_names {
-        m.name.as_deref().filter(|n| !n.trim().is_empty())
+        m.name.as_deref().filter(|n| !is_blank(n))
     } else {
         m.username.as_deref()
     }
@@ -1369,26 +1383,19 @@ fn rc_mention_user(name: &str, cx: &Cx<'_, '_>, fmt: &Fmt) -> Sp {
 /// "#" only with `mentionsWithSymbol`; otherwise plain "#name".
 fn rc_mention_channel(name: &str, cx: &Cx<'_, '_>, fmt: &Fmt) -> Sp {
     let Some(c) = cx.channel(name) else {
-        return styled(format!("#{}", mention_name(name)), fmt, false);
+        return styled(format!("#{}", shown_name(&mention_name(name))), fmt, false);
     };
     let symbol = if cx.rc.workspace.mentions_with_symbol() {
         "#"
     } else {
         ""
     };
-    let shown = c
-        .fname
-        .as_deref()
-        .filter(|n| !n.trim().is_empty())
-        .unwrap_or(name);
-    span(format!(
-        "{symbol}{}",
-        rustket_ui::widget::sanitize_bidi(&mention_name(shown))
-    ))
-    .font(fmt.styled(font_medium()))
-    .color(cx.t.rc_mention_channel)
-    .strikethrough(fmt.strike)
-    .link(RenderMsg::OpenRoom(name.to_owned()))
+    let shown = c.fname.as_deref().filter(|n| !is_blank(n)).unwrap_or(name);
+    span(format!("{symbol}{}", shown_name(&mention_name(shown))))
+        .font(fmt.styled(font_medium()))
+        .color(cx.t.rc_mention_channel)
+        .strikethrough(fmt.strike)
+        .link(RenderMsg::OpenRoom(name.to_owned()))
 }
 
 /// Longest `unicode` of an emoji node set in the emoji font.
@@ -1621,7 +1628,7 @@ fn big_emoji(list: &[Inline], cx: &Cx<'_, '_>) -> El {
                     EmojiPiece::Unicode(u) => {
                         rich::<RenderMsg, RenderMsg>(vec![span(u).font(EMOJI_FONT)])
                             .size(TEXT_EMOJI_LARGE)
-                            .line_height(iced::widget::text::LineHeight::Relative(1.2))
+                            .line_height(text::LineHeight::Relative(1.2))
                             .wrapping(Wrapping::None)
                             .joiner(std::mem::take(&mut joiner))
                             .into()
@@ -1646,7 +1653,8 @@ fn big_emoji(list: &[Inline], cx: &Cx<'_, '_>) -> El {
 }
 
 fn code_block(language: Option<&str>, lines: &[CodeLine], cx: &Cx<'_, '_>, idx: usize) -> El {
-    let all: Vec<&str> = lines.iter().map(|l| l.value.value.as_str()).collect();
+    // Cleaned here and not only where it is drawn: Copy gives what is shown.
+    let all: Vec<Cow<'_, str>> = lines.iter().map(|l| shown_text(&l.value.value)).collect();
     let code = all.join("\n");
     // Big blocks fold to their first lines; Copy still copies everything.
     let foldable = cx.rc.interactive && super::fold::code_folds(all.len());

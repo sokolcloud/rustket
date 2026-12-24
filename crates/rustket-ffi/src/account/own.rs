@@ -45,7 +45,7 @@ use crate::dto::own::{
     self as dto, OwnProfile, PasswordPolicy as PolicyRecord, ProfileEdits, StatusClear,
     StatusOptions,
 };
-use crate::dto::text::{MAX_LABEL, label};
+use crate::dto::text::{MAX_LABEL, label, line};
 use crate::dto::upload::FileToSend;
 use crate::error::{ErrorInfo, Refusal};
 
@@ -420,7 +420,7 @@ fn step(actor: &Actor, write: StatusWrite) -> Result<Option<(RestClient, Sent)>,
             // as `Me.status_text` shows it): nothing to send.
             if own_status::text_cut(ws) {
                 let mine = own_status::my_text(ws);
-                if text == mine.trim() || text == label(&mine, MAX_LABEL) {
+                if text == mine.trim() || text == line(&mine, MAX_LABEL) {
                     return Ok(None);
                 }
             }

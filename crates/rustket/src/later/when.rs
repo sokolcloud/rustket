@@ -4,14 +4,14 @@
 //! the Later view's dialogs, the composer's "Schedule message" and the
 //! Drafts view (`crate::drafts`), and the custom pause (`crate::quiet`).
 
+use crate::i18n::t;
 use chrono::{DateTime, Datelike, Local, NaiveDate};
-use iced::widget::{button, column, row, text, text_input};
+use iced::widget::{button, column, row, text_input};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_core::reminders::{self, Preset};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL};
-use rustket_ui::widget::{danger_button, primary_button, secondary_button};
+use rustket_ui::widget::{danger_button, primary_button, secondary_button, text};
 
 /// Hour the due-date presets use.
 pub const DUE_HOUR: u32 = 18;

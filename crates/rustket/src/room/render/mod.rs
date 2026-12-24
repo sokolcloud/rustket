@@ -36,6 +36,7 @@ use rustket_ui::theme::{Mode, SPACE_1};
 use super::ViewCtx;
 use crate::images::Images;
 
+pub(crate) use attachments::file_label;
 pub use linkify::{MAX_URL_LEN, find_links, safe_url};
 pub(crate) use md::mention_is_mine;
 pub use md::{EmojiPiece, emoji_element, emoji_piece, format_timestamp};
@@ -380,7 +381,7 @@ pub fn message_body_with(msg: &Message, rc: &RenderCtx<'_>) -> Element<'static, 
     }
     // One text selection over the whole body (text, attachments, blocks).
     rustket_ui::widget::selectable::scope(col)
-        .copy_label(rust_i18n::t!("room_render.copy"))
+        .copy_label(crate::i18n::t!("room_render.copy"))
         .into()
 }
 
@@ -492,7 +493,7 @@ fn more_less(
     let active = rc.interactive || rc.state.expands;
     let link = |label: std::borrow::Cow<'_, str>, on: Option<RenderMsg>| {
         button(
-            iced::widget::text(label.into_owned())
+            rustket_ui::widget::text(label.into_owned())
                 .size(rustket_ui::theme::TEXT_SMALL)
                 .font(rustket_ui::theme::font_semibold()),
         )
@@ -503,13 +504,13 @@ fn more_less(
     let mut r = row![].spacing(rustket_ui::theme::SPACE_3);
     if more {
         r = r.push(link(
-            rust_i18n::t!("room_render.show_more"),
+            crate::i18n::t!("room_render.show_more"),
             active.then(|| RenderMsg::ShowMore(mid.to_owned(), key)),
         ));
     }
     if less && active {
         r = r.push(link(
-            rust_i18n::t!("room_render.show_less"),
+            crate::i18n::t!("room_render.show_less"),
             Some(RenderMsg::ToggleExpanded(mid.to_owned(), key)),
         ));
     }
@@ -683,7 +684,8 @@ pub fn plain_text(msg: &Message) -> String {
             .or_else(|| a.title.clone())
             .unwrap_or_default();
     }
-    s
+    // Copied as it is shown.
+    rustket_ui::widget::text::shown_cow(s.into()).into_owned()
 }
 
 /// Whether [`plain_text`] of `msg` is only a beginning: its body was cut,

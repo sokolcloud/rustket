@@ -1,11 +1,13 @@
 //! Timeline pieces: separators, reactions, emoji.
 
-use iced::widget::{Text, button, container, row, rule, text};
+use iced::widget::{button, container, row, rule};
 use iced::{Alignment, Element, Theme};
 
 use super::misc::divider;
 use crate::style;
 use crate::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_CAPTION, font_bold, font_semibold, tokens};
+use crate::widget::text;
+use crate::widget::text::Text;
 
 /// Centred date label between two lines ("Today", "12 March 2026").
 pub fn date_separator<'a, Message: 'a>(label: impl Into<String>) -> Element<'a, Message> {

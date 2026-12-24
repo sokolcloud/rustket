@@ -1,12 +1,12 @@
 //! Confirmations: "Move to the queue" (§13, `inquiries.returnAsInquiry`) and
 //! "Place chat On-Hold" (§15, EE `room.onHold`).
 
-use iced::widget::{column, text};
+use crate::i18n::t;
+use iced::widget::column;
 use iced::{Element, Task};
-use rust_i18n::t;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_3, TEXT_BODY, TEXT_SMALL};
-use rustket_ui::widget::{dialog, primary_button, secondary_button};
+use rustket_ui::widget::{dialog, primary_button, secondary_button, text};
 
 use super::Outcome;
 use crate::error::Res;

@@ -2,10 +2,10 @@
 
 use std::time::{Duration, Instant};
 
+use crate::i18n::t;
 use iced::Task;
 use rocketchat::session::{ChangeKind, SessionEvent};
 use rocketchat::{RcDate, RestClient};
-use rust_i18n::t;
 use rustket_core::notify::large_room;
 use rustket_core::sync::{After, Fetch, SyncSince, driver};
 use rustket_core::workspace::ConnectionState;

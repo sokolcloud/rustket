@@ -8,15 +8,14 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use iced::widget::text::Wrapping;
-use iced::widget::{Column, button, column, container, image, row, space, text};
+use crate::i18n::t;
+use iced::widget::{Column, button, column, container, image, row, space};
 use iced::{Alignment, Element, Length, Theme, border};
 use rocketchat::models::Message as RcMessage;
 use rocketchat::uikit::{
     Actionable, CalloutVariant, Element as El, InfoCardRow, LayoutBlock, PreviewBlock, Slot,
     Surface, TextObject,
 };
-use rust_i18n::t;
 use rustket_core::uikit::{Permit, Scratch, ViewState, element_permit};
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
@@ -24,6 +23,8 @@ use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL, font_semibold,
     radius_md, radius_sm, tokens,
 };
+use rustket_ui::widget::text;
+use rustket_ui::widget::text::Wrapping;
 use rustket_ui::widget::{divider, ellipsis};
 use serde_json::Value;
 

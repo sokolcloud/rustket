@@ -1,8 +1,8 @@
 //! Sending: messages, edits, slash commands, retries and the outbox requests.
 
+use crate::i18n::t;
 use iced::Task;
 use rocketchat::models::{OutgoingMessage, RoomType};
-use rust_i18n::t;
 pub(super) use rustket_core::permissions::{can_join, needs_join_code};
 use rustket_core::timeline::{DeliveryState, TimelineItem, WaitFor};
 use rustket_core::{ServerId, Workspace};

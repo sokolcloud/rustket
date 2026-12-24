@@ -2,8 +2,8 @@
 //! server view, and "Mark all as read" (Shift+Esc) through the read queue
 //! (`crate::reads`).
 
+use crate::i18n::t;
 use iced::Task;
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_core::reads::{Done, ReadReq};
 use rustket_core::room_list;

@@ -3,9 +3,10 @@
 //! `command` messages (`connected`, `promptTranscript`, `survey`) are never
 //! shown, like in the web client.
 
+use crate::i18n::t;
 use rocketchat::models::{Message, TransferScope};
-use rust_i18n::t;
-use rustket_ui::widget::sanitize_bidi;
+use rustket_ui::widget::shown_name;
+use rustket_ui::widget::text::is_blank;
 use serde_json::Value;
 
 /// Whether `m` is never shown in a message list (`t == "command"`).
@@ -14,7 +15,7 @@ pub fn hidden(m: &Message) -> bool {
 }
 
 fn clean(s: &str) -> String {
-    sanitize_bidi(s).into_owned()
+    shown_name(s).into_owned()
 }
 
 fn str_at<'a>(v: Option<&'a Value>, path: &[&str]) -> Option<&'a str> {
@@ -22,7 +23,7 @@ fn str_at<'a>(v: Option<&'a Value>, path: &[&str]) -> Option<&'a str> {
     for p in path {
         cur = cur.get(p)?;
     }
-    cur.as_str().filter(|s| !s.trim().is_empty())
+    cur.as_str().filter(|s| !is_blank(s))
 }
 
 /// `name || username` of a `{name, username}` object.

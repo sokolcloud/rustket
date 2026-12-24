@@ -365,6 +365,28 @@ fn a_cut_text_sent_back_sends_nothing() {
     assert!(!me.status_text_cut);
 }
 
+/// The marks Hebrew and Arabic need stay in the own status, so that an edit
+/// of it keeps them; a cut one passed back unchanged still sends nothing.
+#[test]
+fn a_status_keeps_its_direction_marks() {
+    let words = "\u{200F}C++ \u{200F}!";
+    let Some(s) = setup("own-marks", json!({"statusText": words}), |_| {}) else {
+        return;
+    };
+    assert_eq!(s.me().status_text.as_deref(), Some(words));
+    let long = words.repeat(100);
+    let s = setup("own-marks-cut", json!({"statusText": long}), |_| {}).unwrap();
+    let me = s.me();
+    assert!(me.status_text_cut);
+    let shown = me.status_text.unwrap();
+    assert!(
+        shown.starts_with(words) && shown.ends_with('…'),
+        "{shown:?}"
+    );
+    assert_eq!(s.text(&shown, StatusClear::Current), Ok(()));
+    assert!(s.sent().is_empty());
+}
+
 /// "Clear after" goes as `expiresAt` where the server clears statuses, and
 /// the state shows it; a time not in the future and an offset out of range
 /// are refused before sending.

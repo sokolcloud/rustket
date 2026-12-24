@@ -139,7 +139,10 @@ mod tests {
 
     #[test]
     fn disclaimer_matches_the_english_text() {
-        assert_eq!(rust_i18n::t!("legal.disclaimer", locale = "en"), DISCLAIMER);
+        assert_eq!(
+            crate::i18n::t!("legal.disclaimer", locale = "en"),
+            DISCLAIMER
+        );
     }
 
     #[test]

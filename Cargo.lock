@@ -5420,6 +5420,7 @@ dependencies = [
  "iced_runtime",
  "iced_tiny_skia",
  "lucide-icons",
+ "rustket-core",
  "thiserror 2.0.21",
  "tiny-skia",
  "toml 1.2.1+spec-1.1.0",

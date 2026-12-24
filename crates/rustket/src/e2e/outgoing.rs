@@ -1,9 +1,9 @@
 //! Sending into encrypted rooms (§7.6, §7.8): when to encrypt, when to block,
 //! and the encrypted forms of messages, edits and uploads.
 
+use crate::i18n::t;
 use rocketchat::RestClient;
 use rocketchat::models::Message;
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::e2e::files::{self, UploadError};
 use rustket_core::e2e::outgoing::{self, Blocked, EditRefusal, SendRefusal, UploadRefusal};

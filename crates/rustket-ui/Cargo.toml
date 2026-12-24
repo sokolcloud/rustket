@@ -9,6 +9,8 @@ license.workspace = true
 [dependencies]
 iced = { version = "0.14", features = ["tokio", "image-without-codecs", "advanced", "lazy", "qr_code"] }
 lucide-icons = { version = "1.70", features = ["iced"] }
+# The rule for texts that are shown (`shown_text`), shared with the mobile facade.
+rustket-core = { path = "../rustket-core" }
 thiserror = "2.0.21"
 toml = "1.2.1"
 unicode-properties = "0.1"

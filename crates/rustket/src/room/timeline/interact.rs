@@ -9,10 +9,10 @@
 
 use std::cell::Ref;
 
+use crate::i18n::t;
 use chrono::Utc;
 use iced::Element;
 use rocketchat::models::Message as RcMessage;
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::moderation::report_description;
 use rustket_core::timeline::{DeliveryState, TimelineItem};

@@ -124,7 +124,7 @@ pub fn check_file(path: &Path) -> Result<(), LoadError> {
 
 /// Why theme file `file` cannot be used, in the UI language.
 pub fn load_error_text(e: &LoadError, file: &str) -> String {
-    use rust_i18n::t;
+    use crate::i18n::t;
     match e {
         LoadError::NotFound => t!("settings.theme_not_found", file = file),
         LoadError::Read(e) => t!("settings.theme_unreadable", error = e),

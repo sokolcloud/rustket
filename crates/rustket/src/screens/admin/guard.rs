@@ -3,15 +3,15 @@
 //! sent as its SHA-256), and the same call is replayed with the code. The
 //! password/code is dropped right after the retry and never logged.
 
-use iced::widget::{column, text};
+use crate::i18n::t;
+use iced::widget::column;
 use iced::{Element, Task};
 use rocketchat::auth::TwoFactorCode;
 use rocketchat::models::admin::{AdminUser, SettingChange, UserUpdate};
 use rocketchat::{Error as RcError, TwoFactorChallenge, TwoFactorMethod};
-use rust_i18n::t;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_3, TEXT_BODY};
-use rustket_ui::widget::{dialog, primary_button, secondary_button, text_field};
+use rustket_ui::widget::{dialog, primary_button, secondary_button, text, text_field};
 
 use super::Message;
 use crate::component::Ctx;

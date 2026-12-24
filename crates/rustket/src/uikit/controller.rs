@@ -4,14 +4,15 @@
 //! answers back and reports what the app has to do ([`Effect`]). No iced
 //! state here: the app glue runs the returned tasks and effects.
 
+use rustket_ui::widget::text::is_blank;
 use std::time::{Duration, Instant};
 
+use crate::i18n::t;
 use iced::Task;
 use iced::widget::text_editor;
 use rocketchat::RestClient;
 use rocketchat::models::Message as RcMessage;
 use rocketchat::uikit::{Confirm, Element as El, LayoutBlock, UserInteraction};
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::room_list::Avatar;
 use rustket_core::uikit::{InteractionResult, UiKitChange, UiKitToast, Unconfirmed, ViewTarget};
@@ -324,7 +325,7 @@ async fn suggestions(
                 Some(Suggestion {
                     label: u
                         .name
-                        .filter(|n| !n.trim().is_empty())
+                        .filter(|n| !is_blank(n))
                         .unwrap_or_else(|| username.clone()),
                     detail: Some(format!("({username})")),
                     avatar: Some(Avatar::User {

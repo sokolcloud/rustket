@@ -1,12 +1,12 @@
 //! Custom sounds (docs/admin.md §8): paged list, multipart create/update (MP3
 //! or WAV, typed by file name, at most 5 MiB) and delete.
 
+use crate::i18n::t;
 use iced::widget::{column, container, row};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::models::Paginated;
 use rocketchat::models::admin::CustomSound;
 use rocketchat::rest::admin::MAX_SOUND_BYTES;
-use rust_i18n::t;
 use rustket_ui::icon::Icon;
 use rustket_ui::theme::{SPACE_3, SPACE_4};
 use rustket_ui::widget::{danger_button, primary_button, secondary_button};

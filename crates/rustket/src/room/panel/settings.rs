@@ -1,15 +1,17 @@
 //! Room settings (`rooms.saveRoomSettings`, `rooms.changeArchivationState`),
 //! each field gated by the permission the server checks.
 
-use iced::widget::{column, scrollable, text, text_editor, toggler};
+use crate::i18n::t;
+use iced::widget::{column, scrollable, text_editor, toggler};
 use iced::{Element, Length};
-use rust_i18n::t;
 use rustket_core::room_admin;
 use rustket_core::workspace::{Changes, Workspace};
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, font_medium};
-use rustket_ui::widget::{BannerKind, above, banner, primary_button, secondary_button, text_field};
+use rustket_ui::widget::{
+    BannerKind, above, banner, primary_button, secondary_button, text, text_field,
+};
 
 use super::api::RoomSettings;
 use super::common;

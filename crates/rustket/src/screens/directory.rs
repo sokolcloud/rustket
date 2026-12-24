@@ -8,13 +8,13 @@ pub mod open;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use iced::widget::{button, column, container, row, text};
+use crate::i18n::t;
+use iced::widget::{button, column, container, row};
 use iced::{Alignment, Element, Length, Subscription, Task};
 use rocketchat::RcDate;
 #[cfg(test)]
 use rocketchat::models::DirectoryEntry;
 use rocketchat::rest::{DIRECTORY_PAGE_SIZE, DirectoryQuery, Query};
-use rust_i18n::t;
 use rustket_core::room_list::Avatar;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
@@ -23,7 +23,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     AvatarShape, BannerKind, avatar, banner, ellipsis, empty_state, give_way, loading_placeholder,
-    secondary_button,
+    prose_line, secondary_button, shown_name, text,
 };
 #[cfg(test)]
 use serde_json::{Value, json};
@@ -476,13 +476,13 @@ impl Directory {
         .spacing(SPACE_1)
         .align_y(Alignment::Center);
         let sub_line = match e.kind {
-            EntryKind::User => e.username.as_ref().map(|u| format!("@{u}")),
+            EntryKind::User => e.username.as_ref().map(|u| format!("@{}", shown_name(u))),
             _ => e.topic.clone(),
         };
         let mut info = column![title].spacing(2);
         if let Some(s) = sub_line {
             info = info.push(
-                ellipsis(s)
+                prose_line(s)
                     .size(TEXT_SMALL)
                     .style(|t: &iced::Theme| Some(rustket_ui::tokens(t).text_secondary)),
             );
@@ -550,7 +550,7 @@ fn stat<'a>(i: Icon, label: String, width: f32) -> Element<'a, Message> {
         text(label)
             .size(TEXT_CAPTION)
             .style(style::text_secondary)
-            .wrapping(iced::widget::text::Wrapping::None)
+            .wrapping(rustket_ui::widget::text::Wrapping::None)
     ]
     .spacing(SPACE_1)
     .align_y(Alignment::Center)

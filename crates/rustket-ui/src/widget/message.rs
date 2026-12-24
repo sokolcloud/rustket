@@ -2,7 +2,7 @@
 //! these functions provide the Rocket.Chat row structure, hover behaviour and
 //! states (sequential, highlighted, pending, failed).
 
-use iced::widget::{Column, button, container, row, space, stack, text};
+use iced::widget::{Column, button, container, row, space, stack};
 use iced::{Alignment, Element, Length, Padding, Theme, alignment, border};
 
 use super::ellipsis::ellipsis;
@@ -15,6 +15,7 @@ use crate::theme::{
     IndicatorLook, SPACE_1, SPACE_2, SPACE_5, TEXT_BODY, TEXT_CAPTION, TEXT_MICRO, font_bold,
     font_regular, font_semibold, indicator_look, radius_sm, tokens,
 };
+use crate::widget::text;
 
 /// Width of the avatar column (avatar 36 + gap).
 pub const GUTTER: f32 = 48.0;
@@ -851,7 +852,7 @@ mod overflow_tests {
                 for (name, c) in long_contents() {
                     // A plain text stands in for the app's markdown body,
                     // which lays out control characters itself.
-                    let b: String = super::super::sanitize_bidi(&c)
+                    let b: String = super::super::shown_text(&c)
                         .chars()
                         .map(|ch| if ch.is_control() { ' ' } else { ch })
                         .collect();

@@ -4,7 +4,7 @@ use rocketchat::models::{LoginServiceConfig, LoginServiceKind as RcServiceKind, 
 use rustket_core::config::ServerEntry;
 use rustket_core::login::{LoginMeta, ServerProbe, saml_returns_by_link};
 
-use super::text::sanitize_bidi;
+use super::text::shown_label;
 use crate::error::ErrorInfo;
 
 /// A configured server and who is signed in there.
@@ -42,7 +42,7 @@ impl AccountInfo {
         Self {
             server_id: entry.id.as_str().to_owned(),
             url: entry.url.clone(),
-            name: sanitize_bidi(&entry.display_name).into_owned(),
+            name: shown_label(&entry.display_name).into_owned(),
             username: entry.username.clone(),
             signed_in,
             server_version: None,
@@ -71,7 +71,7 @@ impl ServerCandidateInfo {
         Self {
             url: probe.url.as_str().to_owned(),
             version: probe.info.best_version().map(str::to_owned),
-            site_name: sanitize_bidi(&probe.meta.site_name).into_owned(),
+            site_name: shown_label(&probe.meta.site_name).into_owned(),
             login: LoginOptions::from(&probe.meta),
             existing_server_id,
         }
@@ -174,7 +174,7 @@ impl LoginService {
         };
         Self {
             name: s.service_name().to_owned(),
-            label: sanitize_bidi(&s.button_label()).into_owned(),
+            label: shown_label(&s.button_label()).into_owned(),
             kind,
             button_color: color(&s.button_color),
             text_color: color(&s.button_label_color),

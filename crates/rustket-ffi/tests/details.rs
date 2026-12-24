@@ -972,7 +972,7 @@ fn cards_are_bounded() {
         200,
         json!({"user": {"_id": CAPTURED_BOB, "username": "bob", "name": "n".repeat(1 << 20),
                         "bio": format!("line\n\n\n{}", "b ".repeat(512 * 1024)),
-                        "statusText": format!("busy\n{}", "s".repeat(1 << 20)),
+                        "statusText": format!("busy\u{200F}\n{}", "s".repeat(1 << 20)),
                         "roles": roles, "utcOffset": 5.5}, "success": true}),
     ));
     let mut holders: Vec<Value> = (0..10_000)
@@ -990,7 +990,7 @@ fn cards_are_bounded() {
     assert!(bio.starts_with("line\n\nb b"));
     assert_eq!(bio.chars().count(), 1000);
     let status = card.status_text.unwrap();
-    assert!(status.starts_with("busy s") && !status.contains('\n'));
+    assert!(status.starts_with("busy\u{200F} s") && !status.contains('\n'));
     assert_eq!(status.chars().count(), 300);
     assert_eq!(card.roles.len(), 32);
     assert_eq!(card.roles[0], "role-0");

@@ -247,6 +247,63 @@ pub fn texts<M>(view: Element<'_, M>) -> Vec<String> {
     texts.0
 }
 
+/// Everything `view`, laid out at 600x4000, holds to draw: the plain texts,
+/// the labels iced draws itself, and what a selection of all would copy.
+pub fn drawn<M>(mut view: Element<'_, M>) -> Vec<String> {
+    use iced::advanced::layout::{Layout, Limits};
+    use iced::advanced::widget::{Id, Operation};
+    use iced::{Rectangle, Size};
+    use rustket_ui::widget::selectable::{Copied, SelectAll};
+    type Plain = iced::advanced::text::paragraph::Plain<
+        <iced::Renderer as iced::advanced::text::Renderer>::Paragraph,
+    >;
+
+    struct Texts(Vec<String>);
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _: Option<&Id>, _: Rectangle, text: &str) {
+            self.0.push(text.to_owned());
+        }
+    }
+    fn walk(tree: &Tree, out: &mut Vec<String>) {
+        if tree.tag == Tag::of::<Plain>() {
+            out.push(tree.state.downcast_ref::<Plain>().content().to_owned());
+        }
+        for c in &tree.children {
+            walk(c, out);
+        }
+    }
+
+    let renderer = renderer();
+    let mut tree = Tree::new(&view);
+    let limits = Limits::new(Size::ZERO, Size::new(600.0, 4000.0));
+    let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+    let mut texts = Texts(Vec::new());
+    let mut copied = Copied::default();
+    let ops: [&mut dyn Operation; 3] = [&mut texts, &mut SelectAll, &mut copied];
+    for op in ops {
+        view.as_widget_mut()
+            .operate(&mut tree, Layout::new(&node), &renderer, op);
+    }
+    let mut out = texts.0;
+    out.extend(copied.texts);
+    walk(&tree, &mut out);
+    out
+}
+
+/// No text of `drawn` holds a direction control or a paragraph separator,
+/// and each of `words` stands in one of them.
+pub fn assert_shown(what: &str, drawn: &[String], words: &[&str]) {
+    for t in drawn {
+        assert_eq!(rustket_ui::widget::shown_text(t), t.as_str(), "{what}");
+    }
+    for w in words {
+        assert!(drawn.iter().any(|t| t.contains(w)), "{what}: {w} {drawn:?}");
+    }
+}
+
 /// [`texts`] of each of `views`, built one after the other on the cache of
 /// the one before, as the app rebuilds its view: a `lazy` whose key did not
 /// change keeps what it built before.

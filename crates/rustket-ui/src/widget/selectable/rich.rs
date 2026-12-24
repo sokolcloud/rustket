@@ -8,14 +8,14 @@ use iced::advanced::text::{Paragraph as _, Renderer as _, Span};
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
 use iced::alignment;
-use iced::widget::text::{Alignment, LineHeight, Shaping, Wrapping};
 use iced::{
     Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Size, Theme, Vector, mouse,
 };
 
 use super::DRAG_THRESHOLD;
-use super::core::{Core, Paragraph, normalize_breaks};
+use super::core::{Core, Paragraph};
 use crate::theme::tokens;
+use crate::widget::text::{Alignment, LineHeight, Shaping, Wrapping, shown_spans};
 
 /// A selectable rich text block (see the module docs).
 pub struct Rich<'a, Link, Message> {
@@ -34,23 +34,15 @@ pub struct Rich<'a, Link, Message> {
     on_link_click: Option<Box<dyn Fn(Link) -> Message + 'a>>,
 }
 
-/// A selectable rich text block of `spans`. Line separators in the spans are
-/// normalised to `\n`.
+/// A selectable rich text block of `spans`, the text of each as
+/// [`crate::widget::shown_text`] gives it: the lines match the shaped buffer,
+/// and what is copied is what is drawn.
 pub fn rich<'a, Link, Message>(spans: Vec<Span<'static, Link, Font>>) -> Rich<'a, Link, Message>
 where
     Link: Clone + 'static,
 {
-    let spans = spans
-        .into_iter()
-        .map(|mut s| {
-            if let std::borrow::Cow::Owned(t) = normalize_breaks(&s.text) {
-                s.text = t.into();
-            }
-            s
-        })
-        .collect();
     Rich {
-        spans,
+        spans: shown_spans(spans),
         size: None,
         line_height: LineHeight::default(),
         width: Length::Shrink,

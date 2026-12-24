@@ -224,7 +224,7 @@ pub fn error_text(e: &DlError) -> String {
         DlError::OverAnnounced => "room_render.dl_error_over_announced",
         DlError::ForeignLimit => "room_render.dl_error_foreign_limit",
     };
-    rust_i18n::t!(key).into_owned()
+    crate::i18n::t!(key).into_owned()
 }
 
 #[derive(Debug)]
@@ -566,7 +566,7 @@ fn open_or_reveal(path: &Path, bundled: Option<&Path>, with: &Opener) -> Result<
         return (with.open)(path).map_err(quiet);
     }
     (with.reveal)(path).map_err(quiet)?;
-    Err(rust_i18n::t!("room_render.shown_in_folder").into_owned())
+    Err(crate::i18n::t!("room_render.shown_in_folder").into_owned())
 }
 
 /// Opens `path` with the desktop's default application when it is a folder,
@@ -1123,7 +1123,7 @@ mod tests {
         }
         std::fs::write(path("empty.txt"), b"").unwrap();
         std::fs::create_dir(path("themes.d")).unwrap();
-        let shown = Err(rust_i18n::t!("room_render.shown_in_folder").into_owned());
+        let shown = Err(crate::i18n::t!("room_render.shown_in_folder").into_owned());
         for (name, want, called) in [
             ("a.pdf", Ok(()), Some("open a.pdf")),
             ("p.png", shown.clone(), Some("reveal p.png")),

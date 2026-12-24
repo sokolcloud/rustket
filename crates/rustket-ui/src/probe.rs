@@ -219,9 +219,10 @@ pub(crate) fn renderer() -> iced::Renderer {
 
 #[cfg(test)]
 mod tests {
-    use iced::widget::{container, text};
+    use iced::widget::container;
 
     use super::*;
+    use crate::widget::text;
 
     // The two checks see the defect they exist for: an unwrapped line wider
     // than its box.

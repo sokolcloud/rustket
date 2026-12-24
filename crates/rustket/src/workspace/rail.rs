@@ -2,9 +2,9 @@
 //! buttons. Under the Rocket.Chat scheme the badges and tooltips follow the
 //! desktop app's workspace tabs. Strings: `locales/rail.yml`.
 
+use crate::i18n::t;
 use iced::widget::{Column, column, container, scrollable, space, stack};
 use iced::{Alignment, Element, Length, Theme, border};
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_core::indicators::RcSignal;
 use rustket_core::room_list::WorkspaceSignal;

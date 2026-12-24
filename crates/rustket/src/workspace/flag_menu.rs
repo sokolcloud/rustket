@@ -2,8 +2,8 @@
 //! thread panel: a caption, one checked item per color (with its swatch and
 //! the user's name) and "Remove flag". Strings: `locales/sidebar.yml`.
 
+use crate::i18n::t;
 use rocketchat::models::RoomType;
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::flags::{FlagColor, Flags, valid_id};
 use rustket_ui::icon::Icon;

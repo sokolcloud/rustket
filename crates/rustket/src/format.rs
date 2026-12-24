@@ -1,8 +1,8 @@
 //! Formatting helpers for times, dates, counts and one-line text previews.
 
+use crate::i18n::t;
 use chrono::{DateTime, Datelike, Local, TimeZone};
 use rocketchat::RcDate;
-use rust_i18n::t;
 
 /// Sidebar time: `14:05` today, `Yesterday`, weekday within a week, else date.
 pub fn short_time(ts: RcDate, now: DateTime<Local>, clock_24h: bool) -> String {

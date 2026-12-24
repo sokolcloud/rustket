@@ -6,8 +6,8 @@
 //! file adds the screen, what it leaves behind and the keys that act on
 //! view state and on the OS.
 
+use crate::i18n::t;
 use iced::Task;
-use rust_i18n::t;
 use rustket_ui::widget::BannerKind;
 
 use super::{App, Screen};
@@ -905,7 +905,7 @@ mod tests {
         assert_eq!(a.toasts.len(), 1);
         assert_eq!(
             a.toasts[0].title,
-            rust_i18n::t!("policy.launch_at_login_failed")
+            crate::i18n::t!("policy.launch_at_login_failed")
         );
         let _ = a.update(Message::Go(crate::message::Go::Nav(
             crate::component::Nav::Settings,

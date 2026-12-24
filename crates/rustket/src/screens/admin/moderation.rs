@@ -2,23 +2,24 @@
 //! reported users, the details of one user's reports, and the web's action
 //! sequences (delete message + dismiss, delete all + deactivate + dismiss, …).
 
-use iced::widget::{button, column, container, row, text};
+use iced::widget::{button, column, container, row};
 use iced::{Element, Length, Task};
 use rocketchat::models::{Message as ChatMessage, MessageAttachment, Paginated, md};
 use std::collections::{HashMap, HashSet};
 
+use crate::i18n::t;
 use rocketchat::models::admin::{
     ModerationReport, ReportedMessage, ReportedMessagesRow, UserReportedMessages,
     UserReportsByUser, UserReportsRow,
 };
 use rocketchat::rest::admin::{ModerationFilter, Page as RestPage};
-use rust_i18n::t;
 use rustket_core::permissions::has_permission;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SMALL, font_medium};
 use rustket_ui::widget::{
-    ChipKind, chip, danger_button, dialog, ellipsis, ghost_button, secondary_button,
+    ChipKind, chip, danger_button, dialog, ellipsis, ghost_button, prose, secondary_button, text,
+    text::is_blank,
 };
 
 use super::common::{
@@ -307,7 +308,7 @@ impl Report {
         Self {
             id: r.id,
             username: by.username.map(|u| one_line(&u)).filter(|u| !u.is_empty()),
-            name: by.name.map(|n| one_line(&n)).filter(|n| !n.is_empty()),
+            name: by.name.map(|n| one_line(&n)).filter(|n| !is_blank(n)),
             ts: r.ts,
             reason: Shown::new(
                 r.description.as_deref().unwrap_or_default(),
@@ -1374,7 +1375,7 @@ fn foot<'a>(lines: Vec<String>, button: Option<(String, Msg)>) -> Element<'a, Me
             .size(TEXT_SMALL)
             .style(style::text_secondary)
             // Thai has no blanks between words.
-            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            .wrapping(rustket_ui::widget::text::Wrapping::WordOrGlyph)
             .into()
     }))
     .spacing(SPACE_1);
@@ -1393,7 +1394,7 @@ fn shown_text<'a>(
     cut: impl Into<String>,
 ) -> iced::widget::Column<'a, Message> {
     let part = limit.part(id, t);
-    let mut c = column![text(part.to_owned()).size(TEXT_SMALL)].spacing(SPACE_1);
+    let mut c = column![prose(part.to_owned()).size(TEXT_SMALL)].spacing(SPACE_1);
     if part.len() < t.text.len() {
         c = c.push(ghost_button(
             t!("room_render.show_more"),
@@ -1672,6 +1673,28 @@ mod tests {
         let state = messages([refusing]);
         assert_eq!(state.covered(&all), Some(counts(5, 5)));
         assert!(!state.question(&all).1.contains(&wording));
+    }
+
+    /// What people wrote keeps its direction marks; a name has none, and one
+    /// of which nothing is seen has no line.
+    #[test]
+    fn reported_words_keep_their_marks() {
+        let words = "\u{200F}C++ \u{200F}!";
+        let page = json!({"messages": [reported("r1", json!({"_id": "M", "msg": words}))],
+            "count": 1, "offset": 0, "total": 1});
+        let all = dialog_texts(&messages([page]));
+        assert_eq!(count(&all, words), 1, "{all:?}");
+        let by = |name: &str| {
+            let mut r = report("r1", words);
+            r["reportedBy"]["name"] = name.into();
+            dialog_texts(&user_reports([
+                json!({"reports": [r], "count": 1, "offset": 0, "total": 1}),
+            ]))
+        };
+        let all = by("\u{200F}Bob");
+        assert_eq!((count(&all, words), count(&all, "Bob")), (1, 1), "{all:?}");
+        let unseen = by("\u{200F}");
+        assert_eq!(unseen.len(), all.len() - 1, "{unseen:?}");
     }
 
     fn count(texts: &[String], s: &str) -> usize {

@@ -3,11 +3,11 @@
 //! only lays it out, with live samples drawn by the sidebar's own widgets.
 //! Strings: `locales/help.yml` (`help.*`).
 
+use crate::i18n::t;
 use chrono::{DateTime, Local, TimeZone};
-use iced::widget::{Column, Row, column, container, row, space, text};
+use iced::widget::{Column, Row, column, container, row, space};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::UserStatus;
-use rust_i18n::t;
 use rustket_core::config::{AppConfig, IndicatorScheme, Theme as ThemePref, ThreadsMode};
 use rustket_core::indicators::RcBadge;
 use rustket_ui::icon::{self, Icon};
@@ -18,8 +18,8 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     AvatarSource, BadgeCap, BadgeKind, BadgePlace, RailIcon, WorkspaceBadge, badge, badge_in, dot,
-    dot_in, inert, room_list_item, title_bar_workspace, title_bar_workspace_with, unread_separator,
-    workspace_rail_item, workspace_rail_item_with,
+    dot_in, inert, room_list_item, text, title_bar_workspace, title_bar_workspace_with,
+    unread_separator, workspace_rail_item, workspace_rail_item_with,
 };
 
 use super::widgets::{action_row, caption, section};

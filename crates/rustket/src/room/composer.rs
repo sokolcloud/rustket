@@ -23,10 +23,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::i18n::t;
 use iced::widget::text_editor;
 use iced::{Subscription, Task};
 use rocketchat::models::{RoomSummary, SlashCommand, UserSummary};
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::permissions;
 use rustket_core::typing::{TypingAction, TypingThrottle, USER_TYPING};

@@ -2,9 +2,9 @@
 //! `users.generatePersonalAccessToken`, `users.regeneratePersonalAccessToken`,
 //! `users.removePersonalAccessToken`; the last three may ask for 2FA).
 
-use iced::widget::{column, container, row, text, toggler};
+use crate::i18n::t;
+use iced::widget::{column, container, row, toggler};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_core::permissions;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
@@ -13,7 +13,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     BannerKind, ChipKind, above, banner, chip, danger_button, dialog, divider, ghost_button,
-    loading_placeholder, primary_button, secondary_button, text_field,
+    loading_placeholder, primary_button, secondary_button, text, text_field,
 };
 
 use super::api::{self, PersonalToken};
@@ -268,7 +268,7 @@ impl Tokens {
                 .size(TEXT_CAPTION)
                 .style(style::text_secondary),
             text(format!("…{}", tok.last_token_part))
-                .wrapping(iced::widget::text::Wrapping::None)
+                .wrapping(rustket_ui::widget::text::Wrapping::None)
                 .font(font_mono())
                 .size(TEXT_CAPTION)
                 .style(style::text_secondary),
@@ -364,7 +364,7 @@ impl Tokens {
                     text(v)
                         .font(font_mono())
                         .size(TEXT_SMALL)
-                        .wrapping(iced::widget::text::Wrapping::None),
+                        .wrapping(rustket_ui::widget::text::Wrapping::None),
                 )
                 .padding([SPACE_2, SPACE_3])
                 .width(Length::Fill)

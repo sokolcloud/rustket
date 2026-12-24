@@ -2,11 +2,11 @@
 //! elements with `confirm` (§2.2), both drawn over the whole window by the
 //! app (`overlay`).
 
-use iced::widget::{column, container, row, scrollable, space, text};
+use crate::i18n::t;
+use iced::widget::{column, container, row, scrollable, space};
 use iced::{Alignment, Element, Length};
 use rocketchat::ServerUrl;
 use rocketchat::uikit::{Confirm, Element as El, Surface, TextObject};
-use rust_i18n::t;
 use rustket_core::config::UiPrefs;
 use rustket_core::uikit::OpenView;
 use rustket_core::{ServerId, Workspace};
@@ -17,7 +17,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     AvatarShape, AvatarSource, ButtonKind, action_button, avatar, dialog, ellipsis,
-    icon_button_with, sanitize_bidi,
+    icon_button_with, shown_label, text,
 };
 
 use super::elements::Editors;
@@ -227,7 +227,7 @@ pub fn view<'a>(
 
 /// The title string of a view (i18n applied, one line).
 pub fn title_text(env: &Env<'_>, t: &TextObject) -> String {
-    sanitize_bidi(&tx::string(env, t, None)).into_owned()
+    shown_label(&tx::string(env, t, None)).into_owned()
 }
 
 /// The confirmation dialog of an element with `confirm`.

@@ -26,11 +26,11 @@ pub mod workspace;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use iced::widget::{button, column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{button, column, container, row, scrollable};
 use iced::{Alignment, Element, Length, Subscription, Task};
 use rocketchat::models::admin::LicenseInfo;
 use rocketchat::session::SessionEvent;
-use rust_i18n::t;
 use rustket_core::admin::server_i18n::{ServerI18n, ServerI18nCache};
 use rustket_core::admin::{AdminSection, VisibleSection, visible_sections};
 use rustket_ui::icon::{self, Icon};
@@ -40,7 +40,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     ChipKind, chip, danger_button, dialog, divider, ellipsis, empty_state, icon_button,
-    modal_keyed, primary_button, secondary_button,
+    modal_keyed, primary_button, secondary_button, text,
 };
 
 use crate::component::{Action, Ctx, Effect, ViewCtx};
@@ -661,7 +661,7 @@ impl Admin {
                     c.title.clone(),
                     text(c.body.clone())
                         .size(TEXT_BODY)
-                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                        .wrapping(rustket_ui::widget::text::Wrapping::WordOrGlyph),
                     vec![
                         secondary_button(t!("admin.cancel"), Some(Message::Confirmed(false)))
                             .into(),
@@ -908,6 +908,74 @@ mod fallback_tests {
         assert!(offers_browser(AdminSection::Engagement, false));
         assert_eq!(offers_browser(AdminSection::Engagement, true), !mas);
         assert_eq!(offers_browser(AdminSection::Subscription, false), !mas);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod drawn_tests {
+    use super::*;
+    use crate::tree_probe::{assert_shown, drawn};
+
+    /// Room names in the list and in the question before a room is deleted,
+    /// role names of the user form: drawn without the characters that turn
+    /// a line's direction or end a paragraph.
+    #[test]
+    fn nothing_drawn_holds_direction_controls() {
+        rust_i18n::set_locale("en");
+        let (sid, url) = (
+            rustket_core::ServerId("s".into()),
+            rocketchat::ServerUrl::parse("http://localhost:3000").unwrap(),
+        );
+        let mut ws = rustket_core::Workspace::new();
+        ws.apply_role(
+            rustket_core::Change::Updated,
+            serde_json::from_value(serde_json::json!({
+                "_id": "x1", "name": "gue\u{202E}st", "scope": "Users",
+                "description": "",
+            }))
+            .unwrap(),
+        );
+        let images = crate::images::Images::new(None);
+        let config = rustket_core::config::AppConfig::default();
+        let i18n = ServerI18n::default();
+        let v = V {
+            ctx: ViewCtx {
+                server_id: &sid,
+                server: &url,
+                workspace: &ws,
+                images: &images,
+                config: &config,
+                connected: true,
+                now: std::time::Instant::now(),
+            },
+            i18n: &i18n,
+            license: None,
+        };
+
+        let room: rocketchat::models::admin::AdminRoom =
+            serde_json::from_value(serde_json::json!({
+                "_id": "r1", "t": "c", "name": "gen\u{202E}eral\u{2029}x",
+            }))
+            .unwrap();
+        let mut rooms = rooms::State::new();
+        rooms.list.items = vec![room.clone()];
+        rooms.list.total = 1;
+        rooms.list.loaded = true;
+        assert_shown("rooms", &drawn(rooms.view(&v)), &["general"]);
+
+        rooms.form = Some(rooms::Form::of(room, false));
+        let mut admin = Admin::new();
+        common::with_test_cx(|cx| {
+            let _ = rooms.update(rooms::Msg::Delete, cx);
+            admin.confirm = cx.confirm.take();
+        });
+        let (_, question) = admin.overlay(&v).unwrap();
+        assert_shown("delete question", &drawn(question), &["general"]);
+
+        let mut users = users::State::new();
+        users.dialog = Some(users::Dialog::Form(Box::default()));
+        assert_shown("user form", &drawn(users.overlay(&v).unwrap()), &["guest"]);
     }
 }
 

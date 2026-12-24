@@ -17,7 +17,7 @@ use rustket_core::room_list::{Avatar, RoomListItem};
 
 use super::account::PresenceStatus;
 use super::room_list::{RoomKind, avatar_url, cut_id};
-use super::text::{MAX_ID_LEN, MAX_LABEL, MAX_LINE, label, sanitize_bidi};
+use super::text::{MAX_ID_LEN, MAX_LABEL, MAX_LINE, label, line, shown_label};
 
 /// The most rows of each kind `Account.find` answers.
 pub(crate) const MAX_FOUND: usize = 50;
@@ -44,11 +44,14 @@ pub struct UserRow {
 }
 
 impl UserRow {
-    /// `None` for a user without a user name, or with an id or user name
-    /// longer than an id may be.
+    /// `None` for a user without a user name, with an id or user name longer
+    /// than an id may be, or with a user name that cannot be shown as it is.
     pub(crate) fn of(u: &UserSummary, server: &ServerUrl) -> Option<Self> {
         let username = u.username.as_deref()?;
-        if u.id.len() > MAX_ID_LEN || username.len() > MAX_ID_LEN {
+        if u.id.len() > MAX_ID_LEN
+            || username.len() > MAX_ID_LEN
+            || shown_label(username) != username
+        {
             return None;
         }
         Some(Self {
@@ -107,7 +110,7 @@ impl FoundRoom {
             rid: item.rid.clone(),
             kind: item.kind.into(),
             title: label(&item.display_name, MAX_LABEL),
-            name: sanitize_bidi(cut_id(&item.name)).into_owned(),
+            name: shown_label(cut_id(&item.name)).into_owned(),
             avatar_url: avatar_url(server, &item.avatar, &item.rid),
             joined: true,
             hidden,
@@ -131,7 +134,7 @@ impl FoundRoom {
             rid: r.id.clone(),
             kind: summary_kind(r),
             title: label(title, MAX_LABEL),
-            name: sanitize_bidi(cut_id(r.name.as_deref().unwrap_or_default())).into_owned(),
+            name: shown_label(cut_id(r.name.as_deref().unwrap_or_default())).into_owned(),
             avatar_url: avatar_url(
                 server,
                 &Avatar::Room {
@@ -325,12 +328,12 @@ impl DirectoryRow {
             id: item.id.clone(),
             kind: item.kind.into(),
             title: label(item.title(), MAX_LABEL),
-            name: sanitize_bidi(cut_id(&item.name)).into_owned(),
+            name: shown_label(cut_id(&item.name)).into_owned(),
             username: username.map(str::to_owned),
             topic: item
                 .topic
                 .as_deref()
-                .map(|t| label(t, MAX_LINE))
+                .map(|t| line(t, MAX_LINE))
                 .filter(|t| !t.is_empty()),
             users_count: item.users_count,
             rooms_count: item.rooms_count,
@@ -493,6 +496,9 @@ mod tests {
         let mut long = u.clone();
         long.username = Some("b".repeat(MAX_ID_LEN + 1));
         assert_eq!(UserRow::of(&long, &server()), None);
+        let mut turned = u.clone();
+        turned.username = Some("al\u{202E}ice".into());
+        assert_eq!(UserRow::of(&turned, &server()), None);
         let mut none = u;
         none.username = None;
         assert_eq!(UserRow::of(&none, &server()), None);

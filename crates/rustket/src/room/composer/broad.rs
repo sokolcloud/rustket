@@ -2,15 +2,15 @@
 //! the check (permissions, room type, member count) and the dialog, shared
 //! by the composer and the upload dialog's message.
 
+use crate::i18n::t;
 use iced::Element;
-use iced::widget::{column, text};
+use iced::widget::column;
 use rocketchat::models::RoomType;
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::permissions;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, TEXT_BODY, TEXT_SMALL};
-use rustket_ui::widget::{primary_button, secondary_button};
+use rustket_ui::widget::{primary_button, secondary_button, text};
 
 use super::text::broad_mentions;
 

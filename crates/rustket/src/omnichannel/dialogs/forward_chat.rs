@@ -2,16 +2,17 @@
 //! available agent or to another department, with an optional comment.
 //! Exactly one target is sent.
 
-use iced::widget::{Column, button, column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{Column, button, column, container, row, scrollable};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::models::{Department, ForwardChat, ForwardTarget, LivechatAgent, Paginated, Room};
 use rocketchat::rest::{AgentQuery, DepartmentQuery};
-use rust_i18n::t;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL};
 use rustket_ui::widget::{
-    ellipsis, presence_dot, primary_button, secondary_button, spinner, text_field,
+    ellipsis, presence_dot, primary_button, secondary_button, spinner, text, text::is_blank,
+    text_field,
 };
 
 use super::Outcome;
@@ -250,7 +251,7 @@ impl ForwardDialog {
                         let label = a
                             .name
                             .clone()
-                            .filter(|n| !n.trim().is_empty())
+                            .filter(|n| !is_blank(n))
                             .unwrap_or_else(|| username.clone());
                         let sub = row![
                             presence_dot(presence_of(a.status.unwrap_or_default()), 8.0),

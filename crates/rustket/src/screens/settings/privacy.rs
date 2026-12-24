@@ -2,12 +2,12 @@
 //! whether they may go to a file), what the profile shares, hidden words,
 //! the offline cache, the image cache and the diagnostic log file.
 
-use iced::widget::{container, row, text};
+use crate::i18n::t;
+use iced::widget::{container, row};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_core::secrets::SecretBackend;
 use rustket_ui::theme::{SPACE_3, TEXT_BODY};
-use rustket_ui::widget::{BannerKind, banner, secondary_button};
+use rustket_ui::widget::{BannerKind, banner, secondary_button, text};
 
 use super::widgets::{action_row, caption, field, section, segmented, switch, switch_with};
 use super::{
@@ -138,7 +138,7 @@ fn log_folder_row<'a>() -> Element<'a, Message> {
         .unwrap_or_default();
     row![
         caption(path)
-            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            .wrapping(rustket_ui::widget::text::Wrapping::WordOrGlyph)
             .width(Length::Fill),
         secondary_button(
             t!("settings.show_log_folder").into_owned(),

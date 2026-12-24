@@ -6,13 +6,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
+use crate::i18n::t;
 use chrono::{DateTime, Datelike, Local, Utc};
 use iced::advanced::widget::operation::{Operation, Outcome};
 use iced::widget::scrollable::Viewport;
 use iced::widget::{column, lazy};
 use iced::{Element, Length, Rectangle, Task, Vector};
 use rocketchat::models::Message as RcMessage;
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::moderation::AuthorMark;
 use rustket_core::timeline::{
@@ -910,10 +910,11 @@ pub(crate) fn with_jump_button<'a, M: Clone + 'a>(
     list: Element<'a, M>,
     jump: Option<(String, M)>,
 ) -> Element<'a, M> {
-    use iced::widget::{button, container, row as hrow, space, stack, text};
+    use iced::widget::{button, container, row as hrow, space, stack};
     use rustket_ui::icon::{self, Icon};
     use rustket_ui::style;
     use rustket_ui::theme::{SPACE_2, SPACE_4, TEXT_SMALL};
+    use rustket_ui::widget::text;
     let layer: Element<'a, M> = match jump {
         Some((label, on_press)) => {
             let jump = button(
@@ -951,9 +952,9 @@ mod tests {
     /// ended.
     #[test]
     fn anchored_row_keeps_the_list_width() {
-        use iced::widget::{container, scrollable, space, text};
+        use iced::widget::{container, scrollable, space};
         use iced_runtime::user_interface::{Cache, UserInterface};
-        use rustket_ui::widget::{MessageRowProps, keyed_list, message_row};
+        use rustket_ui::widget::{MessageRowProps, keyed_list, message_row, text};
 
         struct Find(iced::widget::Id, Option<Rectangle>);
         impl Operation for Find {

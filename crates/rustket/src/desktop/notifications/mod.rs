@@ -18,12 +18,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use crate::i18n::t;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use iced::{Subscription, Task};
 use rocketchat::session::DesktopNotification;
 use rocketchat::{RcDate, ServerUrl};
-use rust_i18n::t;
 use rustket_core::config::UiPrefs;
 use rustket_core::notify::{
     IncomingNotification, NotificationMessage, NotificationPayload, NotificationPrefs,
@@ -31,6 +31,7 @@ use rustket_core::notify::{
 };
 use rustket_core::room_list::Avatar;
 use rustket_core::{ServerId, Workspace};
+use rustket_ui::widget::text::{shown_cow, shown_name};
 
 use super::Request;
 use crate::images::Images;
@@ -116,6 +117,14 @@ pub trait Notifier: Send + Sync + 'static {
     fn listens(&self) -> bool {
         false
     }
+}
+
+/// Shows `n` through `backend`: every notification of the app goes this way.
+/// Its texts are cleaned as those of the window are.
+pub fn post(backend: &dyn Notifier, mut n: Outgoing) -> BoxFuture<'static, Event> {
+    n.title = shown_name(&n.title).into_owned();
+    n.body = shown_cow(std::mem::take(&mut n.body).into()).into_owned();
+    backend.show(n)
 }
 
 /// The platform's notification backend.
@@ -651,7 +660,7 @@ impl Notifications {
 
     fn run(&self, target: Option<Target>, seq: u64, out: Outgoing) -> Task<super::Message> {
         let sound = out.sound.clone();
-        Task::perform(self.backend.show(out), move |event| {
+        Task::perform(post(&*self.backend, out), move |event| {
             super::Message::Notifications(Message::Shown {
                 target: target.clone(),
                 seq,
@@ -883,6 +892,39 @@ mod tests {
             }
         }))
         .unwrap()
+    }
+
+    /// Names and words of members stand in a notification as in the window;
+    /// what else it carries is untouched.
+    #[test]
+    fn notifications_are_cleaned() {
+        let mock = MockNotifier::default();
+        let out = |title: &str, body: &str| Outgoing {
+            replaces: None,
+            title: title.into(),
+            body: body.into(),
+            image: None,
+            sound: None,
+            actions: vec![(ACTION_DEFAULT.to_owned(), "Open".to_owned())],
+            timeout: TIMEOUT_DEFAULT,
+            urgency: URGENCY_NORMAL,
+        };
+        let shown = post(
+            &mock,
+            out("\u{200F}bo\u{202E}b", "pay\u{2066} me\u{2029}now"),
+        );
+        let _ = futures::executor::block_on(shown);
+        let _ = futures::executor::block_on(post(&mock, out("שלום", "a\nb \u{200F}!")));
+        let all = mock.shown.lock().unwrap();
+        assert_eq!(
+            (all[0].title.as_str(), all[0].body.as_str()),
+            ("bob", "pay me\nnow")
+        );
+        assert_eq!(
+            (all[1].title.as_str(), all[1].body.as_str()),
+            ("שלום", "a\nb \u{200F}!")
+        );
+        assert_eq!(all[0].actions.len(), 1);
     }
 
     fn workspace() -> Workspace {

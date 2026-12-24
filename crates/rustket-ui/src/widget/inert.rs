@@ -193,7 +193,7 @@ mod tests {
     fn inert_content_is_not_focusable_and_drops_clicks() {
         let el = |inert_it: bool| -> Element<'static, u8> {
             let b = crate::widget::focus_ring(
-                button(iced::widget::text("x"))
+                button(crate::widget::text("x"))
                     .width(100)
                     .height(40)
                     .on_press(1u8),

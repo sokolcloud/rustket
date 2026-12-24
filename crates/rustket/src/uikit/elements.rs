@@ -5,16 +5,16 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use crate::i18n::t;
 use chrono::{Datelike, NaiveDate};
 use iced::widget::{
-    Column, button, checkbox, column, container, mouse_area, row, scrollable, space, text,
-    text_editor, text_input, toggler,
+    Column, button, checkbox, column, container, mouse_area, row, scrollable, space, text_editor,
+    text_input, toggler,
 };
 use iced::{Alignment, Element, Length, Theme, border};
 use rocketchat::uikit::{
     Actionable, Element as El, Icon as UiIcon, OptionGroup, TextObject, UiOption,
 };
-use rust_i18n::t;
 use rustket_core::room_list::Avatar;
 use rustket_core::uikit::Permit;
 use rustket_ui::icon::{self, Icon};
@@ -25,7 +25,8 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     AvatarShape, ButtonKind, ButtonSize, MenuEntry, MenuItem, Placement, TooltipPosition,
-    action_button, avatar, ellipsis, icon_button_with, popover, scrolling_menu, tooltip,
+    action_button, avatar, ellipsis, icon_button_with, popover, scrolling_menu, shown_label, text,
+    tooltip,
 };
 use serde_json::Value;
 
@@ -689,7 +690,7 @@ fn people_select(
     };
     let query = s.texts.get(&key).cloned().unwrap_or_default();
     let field = text_input(
-        placeholder.map_or("", |p| env.take(tx::clip(&p.text))),
+        &shown_label(placeholder.map_or("", |p| env.take(tx::clip(&p.text)))),
         &query,
     )
     .on_input_maybe(enabled.then(|| {

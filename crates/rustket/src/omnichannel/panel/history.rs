@@ -2,17 +2,17 @@
 //! (`omnichannel/contacts.history`), and one past chat read-only with search
 //! (`livechat/{rid}/messages`, oldest first).
 
-use iced::widget::{Column, column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{Column, column, container, row, scrollable};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::models::{Message as RcMessage, Paginated, Room};
 use rocketchat::rest::LivechatPage;
-use rust_i18n::t;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL, font_semibold,
 };
-use rustket_ui::widget::{ChipKind, chip, divider, ellipsis};
+use rustket_ui::widget::{ChipKind, chip, divider, ellipsis, shown_name, text, text::is_blank};
 
 use super::PanelKind;
 use super::info::source_icon;
@@ -255,8 +255,8 @@ impl HistoryPanel {
         let author = m
             .alias
             .clone()
-            .filter(|a| !a.trim().is_empty())
-            .or_else(|| m.u.name.clone().filter(|n| !n.trim().is_empty()))
+            .filter(|a| !is_blank(a))
+            .or_else(|| m.u.name.clone().filter(|n| !is_blank(n)))
             .or_else(|| m.u.username.clone())
             .unwrap_or_default();
         let body: Element<'a, Msg> = if m.is_system() {
@@ -276,7 +276,9 @@ impl HistoryPanel {
         container(
             column![
                 row![
-                    text(author).size(TEXT_SMALL).font(font_semibold()),
+                    text(shown_name(&author).into_owned())
+                        .size(TEXT_SMALL)
+                        .font(font_semibold()),
                     text(common::time_label(m.ts, ctx))
                         .size(TEXT_CAPTION)
                         .style(style::text_hint),

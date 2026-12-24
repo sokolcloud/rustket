@@ -1,14 +1,16 @@
 //! Mailer (docs/admin.md §12) and e-mail inboxes (§16).
 
-use iced::widget::{column, container, row, text, text_editor};
+use crate::i18n::t;
+use iced::widget::{column, container, row, text_editor};
 use iced::{Element, Length, Task};
 use rocketchat::models::Paginated;
 use rocketchat::models::admin::{EmailInbox, EmailInboxServer, MailerRequest};
-use rust_i18n::t;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SMALL, font_mono};
-use rustket_ui::widget::{BannerKind, banner, danger_button, primary_button, secondary_button};
+use rustket_ui::widget::{
+    BannerKind, banner, danger_button, primary_button, secondary_button, text,
+};
 
 use super::common::{
     Confirm, Cx, List, ListMsg, Step, card, col, err_text, field, form_dialog, input, list_view,

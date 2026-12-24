@@ -58,10 +58,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crate::i18n::t;
 use iced::Task;
 use rocketchat::models::{Message as RcMessage, OutgoingMessage};
 use rocketchat::{RcDate, RestClient};
-use rust_i18n::t;
 pub use rustket_core::cache::account::cached_later;
 use rustket_core::cache::account::{
     AccountCache, Epoch, OpenOutcome, Pass, PurgeJob, PurgedDirs, Restored, SeedAsk, apply_seed,

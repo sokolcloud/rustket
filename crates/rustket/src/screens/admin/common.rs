@@ -4,14 +4,14 @@
 
 use std::time::Duration;
 
+use crate::i18n::t;
 use chrono::{Local, TimeZone};
-use iced::widget::{button, column, container, row, space, text, text_input, toggler};
+use iced::widget::{button, column, container, row, space, text_input, toggler};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::RcDate;
 use rocketchat::models::Paginated;
 use rocketchat::models::admin::LicenseInfo;
 use rocketchat::rest::admin::{Page as RestPage, Sort};
-use rust_i18n::t;
 use rustket_core::admin::server_i18n::ServerI18n;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
@@ -21,7 +21,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     BannerKind, above, banner, dialog, divider, ellipsis, ghost_button, icon_button,
-    loading_placeholder, primary_button, secondary_button,
+    loading_placeholder, primary_button, secondary_button, shown_label, text,
 };
 
 use super::Message;
@@ -369,7 +369,7 @@ pub fn search_bar<'a, M: Clone + 'a>(
     reload: M,
 ) -> Element<'a, M> {
     row![
-        text_input(&placeholder, value)
+        text_input(&shown_label(&placeholder), value)
             .on_input(on_input)
             .padding([6, 10])
             .size(TEXT_BODY)
@@ -710,7 +710,7 @@ pub fn back_row<'a, M: Clone + 'a>(
 /// A selectable-looking read-only value (secrets, URLs) in monospace.
 /// A disabled input showing `value` (for disabled selects and the like).
 pub fn disabled_value<'a, M: Clone + 'a>(value: String) -> Element<'a, M> {
-    text_input("", &value)
+    text_input("", &shown_label(&value))
         .padding([6, 10])
         .size(TEXT_BODY)
         .style(style::text_input)

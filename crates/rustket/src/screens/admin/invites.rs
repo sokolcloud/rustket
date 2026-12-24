@@ -1,11 +1,11 @@
 //! Invites (docs/admin.md §6): all stored invites (bare array), links rebuilt
 //! like the server does, removal.
 
+use crate::i18n::t;
 use iced::widget::{column, row};
 use iced::{Element, Task};
 use rocketchat::RcDate;
 use rocketchat::models::admin::Invite;
-use rust_i18n::t;
 use rustket_core::admin::invites::{InviteUrlSettings, invite_link};
 use rustket_ui::icon::Icon;
 use rustket_ui::theme::{SPACE_1, SPACE_4};

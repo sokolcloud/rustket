@@ -19,13 +19,13 @@ pub mod settings;
 pub mod thread;
 pub mod user_info;
 
+use crate::i18n::t;
 use iced::widget::{column, container, row};
 use iced::{Alignment, Element, Length, Subscription, Task};
-use rust_i18n::t;
 use rustket_core::workspace::{Changes, Workspace};
 use rustket_ui::icon::Icon;
 use rustket_ui::theme::{SPACE_2, SPACE_4, TEXT_SUBTITLE, font_semibold};
-use rustket_ui::widget::{divider, ellipsis, icon_button};
+use rustket_ui::widget::{divider, icon_button, prose_line};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{Action, Effect, UpdateCtx, ViewCtx};
@@ -774,7 +774,7 @@ impl Panel {
             _ => t!(kind.i18n_key()).into_owned(),
         };
         head = head.push(
-            ellipsis(title)
+            prose_line(title)
                 .size(TEXT_SUBTITLE)
                 .font(font_semibold())
                 .width(Length::Fill),

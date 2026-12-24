@@ -4,8 +4,8 @@
 //! language bundle (raw `labelI18n` as fallback); `variant: danger` is
 //! applied everywhere.
 
+use crate::i18n::t;
 use rocketchat::models::{ActionButton, Message as RcMessage};
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::uikit::{ButtonQuery, visible_buttons};
 use rustket_ui::icon::Icon;

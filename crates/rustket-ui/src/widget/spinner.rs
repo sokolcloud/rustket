@@ -8,7 +8,7 @@ use iced::advanced::renderer;
 use iced::advanced::widget::{self, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
 use iced::time::Instant;
-use iced::widget::{column, container, text};
+use iced::widget::{column, container};
 use iced::{
     Alignment, Color, Element, Event, Length, Rectangle, Size, Theme, border, mouse, window,
 };
@@ -16,6 +16,7 @@ use iced::{
 use crate::icon::{self, Icon};
 use crate::style;
 use crate::theme::{SPACE_2, SPACE_3, TEXT_BODY, TEXT_SUBTITLE, font_semibold};
+use crate::widget::text;
 
 thread_local! {
     /// The window is hidden (the widgets run on its thread).

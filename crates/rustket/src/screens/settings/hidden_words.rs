@@ -1,13 +1,13 @@
 //! The "Hidden words" card (Privacy tab): phrases whose messages are
 //! collapsed in every room (`rustket_core::word_filter`).
 
-use iced::widget::{column, row, text};
+use crate::i18n::t;
+use iced::widget::{column, row};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_core::word_filter::{AddError, MAX_PHRASE_CHARS, MAX_PHRASES};
 use rustket_ui::icon::Icon;
 use rustket_ui::theme::{SPACE_1, SPACE_2, TEXT_BODY};
-use rustket_ui::widget::{icon_button, secondary_button, text_field};
+use rustket_ui::widget::{icon_button, secondary_button, text, text_field};
 
 use super::widgets::{caption, section, switch};
 use super::{Message, Settings, SettingsView};

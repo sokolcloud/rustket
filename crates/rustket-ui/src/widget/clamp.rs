@@ -16,13 +16,13 @@ use iced::advanced::renderer;
 use iced::advanced::text::{self as adv_text, Paragraph as _, Renderer as _};
 use iced::advanced::widget::{self, Operation, Tree, Widget, tree};
 use iced::alignment;
-use iced::widget::text::{LineHeight, Shaping, Wrapping};
 use iced::{Color, Element, Font, Length, Pixels, Rectangle, Size, Theme, mouse};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::ellipsis::{Ellipsis, ellipsis, normalize};
+use super::ellipsis::{Ellipsis, normalize, prose_line};
 use crate::emoji::owned_spans;
 use crate::theme::{TEXT_BODY, font_regular};
+use crate::widget::text::{LineHeight, Shaping, Wrapping, shown_cow};
 
 type FontVersion = iced::advanced::graphics::text::Version;
 type Paragraph = <iced::Renderer as adv_text::Renderer>::Paragraph;
@@ -46,7 +46,7 @@ pub struct Clamp<'a> {
 /// Creates a clamped multi-line label that fills the available width.
 pub fn clamp<'a>(content: impl Into<Cow<'a, str>>) -> Clamp<'a> {
     Clamp {
-        content: content.into(),
+        content: shown_cow(content.into()),
         lines: 2,
         size: TEXT_BODY,
         font: font_regular(),
@@ -359,7 +359,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Clamp<'_> {
                 (None, _) => Last::None,
                 (Some(_), Some(x)) => Last::Cut(x),
                 (Some(at), None) => {
-                    let tail = ellipsis(tail_text(&state.text, at, info.rtl))
+                    let tail = prose_line(tail_text(&state.text, at, info.rtl))
                         .size(size)
                         .font(font);
                     let tree = match std::mem::take(&mut state.last) {

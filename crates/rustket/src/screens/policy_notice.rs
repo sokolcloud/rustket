@@ -2,14 +2,14 @@
 //! configured server the policy suspends, and no server at all while the
 //! user may not add one. Strings: `locales/policy.yml` (`policy.*`).
 
-use iced::widget::{column, text};
+use crate::i18n::t;
+use iced::widget::column;
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_core::policy::Policy;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_3, TEXT_BODY};
-use rustket_ui::widget::{danger_button, ghost_button, secondary_button};
+use rustket_ui::widget::{danger_button, ghost_button, secondary_button, text};
 
 use crate::policy::servers::Suspension;
 

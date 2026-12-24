@@ -16,7 +16,7 @@ use rustket_core::link_preview::preview_data;
 use rocketchat::models::md;
 
 use super::rich::{MAX_URL_LEN, RichContext, RichText, TextSource, attachment_text, safe_url};
-use super::text::{MAX_ID_LEN, MAX_LABEL, cut_at, is_blank_text, label, sanitize_bidi};
+use super::text::{MAX_ID_LEN, MAX_LABEL, cut_at, is_blank_text, label, line, shown_label};
 
 /// How deep attachments nest as the desktop shows them: a message's own
 /// (depth 0), a quote's attachments (1) and theirs (2).
@@ -755,7 +755,7 @@ fn link_preview(u: &MessageUrl) -> Option<AttachmentContent> {
     let d = preview_data(u)?;
     let description = d
         .description
-        .map(|t| label(&t, MAX_LABEL))
+        .map(|t| line(&t, MAX_LABEL))
         .filter(|t| !t.is_empty());
     let title = d
         .title
@@ -786,7 +786,7 @@ fn file_name(raw: &str) -> Option<String> {
     // are read for each.
     let raw = cut_at(raw, 16 * 200);
     // `clean_file_name` gives `download` when nothing is left.
-    let clean = clean_file_name(&sanitize_bidi(raw));
+    let clean = clean_file_name(&shown_label(raw));
     (clean != "download" || raw.trim() == "download").then_some(clean)
 }
 

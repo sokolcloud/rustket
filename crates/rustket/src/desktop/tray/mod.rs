@@ -22,9 +22,9 @@ pub(crate) use native::install_menu_handler;
 #[cfg(all(unix, not(target_os = "macos")))]
 use std::sync::Arc;
 
+use crate::i18n::t;
 use iced::{Subscription, Task};
 use rocketchat::models::UserStatus;
-use rust_i18n::t;
 use rustket_core::indicators::{IndicatorScheme, RcSignal};
 use rustket_core::room_list::{BadgeVariant, WorkspaceSignal};
 use tokio::sync::watch;

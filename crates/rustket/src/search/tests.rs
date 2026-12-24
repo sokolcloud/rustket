@@ -255,7 +255,7 @@ fn a_search_answer_too_large_is_said_so() {
     note_failure(&mut run, &Failure::from(rocketchat::Error::BodyTooLarge));
     run.finish(&Target::All, Err(LoadFailure::Other), t0, &mut pacing);
     assert!(run.stopped);
-    let too_large = rust_i18n::t!("errors.response_too_large").into_owned();
+    let too_large = crate::i18n::t!("errors.response_too_large").into_owned();
     assert_eq!(stopped_texts(&run), (too_large.clone(), too_large));
     let mut other = SearchRun::new(2, "q".into(), Backend::Global, Vec::new(), 0, false);
     note_failure(&mut other, &Failure::from(rocketchat::Error::Refused));

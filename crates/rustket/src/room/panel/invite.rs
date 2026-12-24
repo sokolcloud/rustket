@@ -1,17 +1,19 @@
 //! Add users to the room (`users.autocomplete` → `channels.invite` /
 //! `groups.invite`) and the room's invite link (`findOrCreateInvite`).
 
-use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_input};
+use crate::i18n::t;
+use iced::widget::{button, column, container, pick_list, row, scrollable, text_input};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::models::UserSummary;
-use rust_i18n::t;
 use rustket_core::permissions;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, font_medium, font_semibold,
 };
-use rustket_ui::widget::{arrow_keys, ellipsis, icon_button, primary_button, secondary_button};
+use rustket_ui::widget::{
+    arrow_keys, ellipsis, icon_button, primary_button, secondary_button, shown_label, text,
+};
 
 use super::api::{self, Invite as InviteLink};
 use super::common;
@@ -88,7 +90,7 @@ struct Choice {
 
 impl std::fmt::Display for Choice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.label)
+        f.write_str(&shown_label(&self.label))
     }
 }
 
@@ -441,7 +443,7 @@ impl Invite {
                 Some(l) => {
                     col = col.push(
                         row![
-                            text_input("", &l.url)
+                            text_input("", &shown_label(&l.url))
                                 .size(TEXT_BODY)
                                 .padding([7, 10])
                                 .style(style::text_input),

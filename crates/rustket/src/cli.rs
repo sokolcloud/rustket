@@ -7,7 +7,7 @@
 
 use std::ffi::OsStr;
 
-use rust_i18n::t;
+use crate::i18n::t;
 
 pub const BIN: &str = "rustket";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

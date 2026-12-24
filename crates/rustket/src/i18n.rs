@@ -2,7 +2,7 @@
 //!
 //! Bundled strings live in `locales/<component>.yml` (rust-i18n `_version: 2`,
 //! one file per component, one line per bundled locale under each key). Use
-//! `rust_i18n::t!("component.key")` everywhere a user sees text.
+//! this module's `t!("component.key")` everywhere a user sees text.
 //!
 //! External locale files (`crate::locales`, `docs/locales/README.md`) are
 //! installed here with [`install`]; the [`Overrides`] backend that
@@ -10,12 +10,55 @@
 //! a file overrides a bundled locale key by key and a key missing everywhere
 //! falls back to English.
 
+use rustket_ui::widget::{shown_label, shown_name, shown_text};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, PoisonError, RwLock};
 
 use rustket_core::config::Language;
+
+/// `rust_i18n::t!` for every sentence of the app: what stands in it is put on
+/// one line and cannot turn the sentence around ([`arg`]).
+macro_rules! sentence {
+    (@args $key:expr; [$($done:tt)*];) => {
+        ::rust_i18n::t!($key, $($done)*)
+    };
+    (@args $key:expr; [$($done:tt)*]; locale = $locale:expr $(, $($rest:tt)*)?) => {
+        $crate::i18n::t!(@args $key; [$($done)* locale = $locale,]; $($($rest)*)?)
+    };
+    (@args $key:expr; [$($done:tt)*]; $name:ident = $value:expr $(, $($rest:tt)*)?) => {
+        $crate::i18n::t!(
+            @args $key;
+            [$($done)* $name = $crate::i18n::arg(stringify!($name), &($value)),];
+            $($($rest)*)?
+        )
+    };
+    ($key:expr $(,)?) => {
+        ::rust_i18n::t!($key)
+    };
+    ($key:expr, $($args:tt)+) => {
+        $crate::i18n::t!(@args $key; []; $($args)+)
+    };
+}
+pub(crate) use sentence as t;
+
+/// The value of the argument `name` as it stands in a sentence: a name on one
+/// line ([`shown_name`]). An error, a path and a command keep their spaces;
+/// `text` and `title` (of a thread: its first words) are what somebody wrote
+/// and keep their marks too.
+pub(crate) fn arg(name: &str, value: &dyn std::fmt::Display) -> String {
+    let value = value.to_string();
+    let shown = match name {
+        "text" | "title" => shown_text(&value),
+        "error" | "reason" | "path" | "file" | "command" | "list" | "keys" => shown_label(&value),
+        _ => shown_name(&value),
+    };
+    match shown {
+        Cow::Borrowed(s) if s.len() == value.len() => value,
+        s => s.into_owned(),
+    }
+}
 
 /// How a locale picks the `_one`/`_few`/`_many` variant of a plural key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -346,6 +389,27 @@ pub fn tr_dyn(key: &str, fallback: &str) -> String {
 #[allow(clippy::unwrap_used)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A name in a sentence of the app is one line and turns nothing; an error
+    /// keeps its lines, what somebody wrote its marks.
+    #[test]
+    fn what_stands_in_a_sentence_is_cleaned() {
+        rust_i18n::set_locale("en");
+        let name = "\u{200F}Mallory\n\u{2029} Smith\u{61C}";
+        assert_eq!(
+            t!("teams.delete_confirm_none", team = name),
+            "Mallory Smith will be deleted. Its rooms are kept as normal rooms."
+        );
+        assert_eq!(
+            t!("teams.delete_confirm_none", locale = "es", team = name),
+            "Se eliminará Mallory Smith. Sus salas se conservan como salas normales."
+        );
+        assert_eq!(arg("error", &"a\n  b\u{200F}\u{1B}"), "a\n  b");
+        assert_eq!(arg("text", &"a \u{200F}!\u{202E}"), "a \u{200F}!");
+        assert_eq!(arg("title", &"C++\u{200F}!"), "C++\u{200F}!");
+        assert_eq!(arg("n", &12), "12");
+        assert_eq!(arg("name", &"ש Dana"), "ש Dana");
+    }
 
     /// Bundled locales whose yml lines must be complete (non-empty text for
     /// every key). The others are checked only where a line exists.

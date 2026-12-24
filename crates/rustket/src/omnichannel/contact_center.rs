@@ -4,12 +4,12 @@
 //! Shown in place of the room area; a chat opens like any room (closed
 //! chats read-only).
 
-use iced::widget::{Column, column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{Column, column, container, row, scrollable};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::RestClient;
 use rocketchat::models::{Contact, Paginated, Room};
 use rocketchat::rest::{LivechatPage, LivechatRoomsQuery};
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::omnichannel::permissions as perm;
 use rustket_core::permissions::has_permission;
@@ -19,7 +19,7 @@ use rustket_ui::theme::{
     HEADER_HEIGHT, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, TEXT_SUBTITLE,
     font_semibold,
 };
-use rustket_ui::widget::{ChipKind, chip, divider, ellipsis, icon_button};
+use rustket_ui::widget::{ChipKind, chip, divider, ellipsis, icon_button, text};
 
 use crate::error::{Failure, Res};
 use crate::room::panel::common::{filter_pills, list_row, load_more, search_field};

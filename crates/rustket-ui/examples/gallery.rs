@@ -12,15 +12,15 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use iced::widget::{
-    Column, button, checkbox, column, container, pick_list, row, scrollable, space, text,
-    text_input, toggler,
+    Column, button, checkbox, column, container, pick_list, row, scrollable, space, text_input,
+    toggler,
 };
 use iced::{Alignment, Element, Length, Subscription, Task, Theme, keyboard};
 
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{self, *};
-use rustket_ui::widget::*;
+use rustket_ui::widget::{text, *};
 
 fn load_theme(path: &str) {
     let file = std::fs::read_to_string(path)

@@ -12,7 +12,7 @@ use super::budget_tests::{Fx, copied, labels};
 use super::message_key;
 
 fn en(key: &str) -> String {
-    rust_i18n::t!(key, locale = "en").into_owned()
+    crate::i18n::t!(key, locale = "en").into_owned()
 }
 
 /// Every note a mark can add, in English.
@@ -27,7 +27,7 @@ fn notes() -> Vec<String> {
     .map(|k| en(k))
     .collect();
     for form in ["one", "few", "many"] {
-        let t = rust_i18n::t!(
+        let t = crate::i18n::t!(
             format!("room_render.attachments_hidden_{form}"),
             locale = "en",
             count = 3

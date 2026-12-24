@@ -3,10 +3,10 @@
 //! SLA and priority. The room document comes from the workspace (live);
 //! visitor and department are loaded.
 
-use iced::widget::{Column, column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{Column, column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::{Department, SourceType, Visitor};
-use rust_i18n::t;
 use rustket_core::omnichannel::permissions as perm;
 use rustket_core::omnichannel::room::{
     ChannelDetail, ChannelLabel, InfoField, can_edit_room_info, info_fields, now,
@@ -16,7 +16,7 @@ use rustket_core::workspace::Changes;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SMALL, font_semibold};
-use rustket_ui::widget::{ChipKind, chip, divider, ellipsis, presence_dot, secondary_button};
+use rustket_ui::widget::{ChipKind, chip, divider, ellipsis, presence_dot, secondary_button, text};
 
 use super::PanelKind;
 use crate::error::Res;

@@ -8,10 +8,11 @@ use iced::widget::pick_list as w_pick_list;
 use iced::widget::scrollable as w_scrollable;
 use iced::widget::text_input as w_text_input;
 use iced::widget::toggler as w_toggler;
-use iced::widget::{button, container, overlay, text};
+use iced::widget::{button, container, overlay};
 use iced::{Background, Border, Color, Shadow, Theme, Vector, border};
 
 use crate::theme::{RADIUS_PILL, Tokens, radius_lg, radius_md, radius_sm, tokens};
+use crate::widget::text;
 
 fn bg(color: Color) -> Option<Background> {
     Some(Background::Color(color))

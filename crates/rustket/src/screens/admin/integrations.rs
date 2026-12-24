@@ -2,20 +2,20 @@
 //! type filter, search and pages; the editor with the script editor, webhook
 //! URL and curl example; the outgoing history with replay and clear.
 
-use iced::widget::{button, column, container, pick_list, row, text, text_editor};
+use crate::i18n::t;
+use iced::widget::{button, column, container, pick_list, row, text_editor};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::models::Paginated;
 use rocketchat::models::admin::{
     Integration, IntegrationHistory, IntegrationParams, IntegrationType, OutgoingEvent, RetryDelay,
 };
-use rust_i18n::t;
 use rustket_core::permissions::has_any_permission;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SMALL, font_medium, font_mono};
 use rustket_ui::widget::{
     BannerKind, above, banner, danger_button, ghost_button, icon_button, primary_button,
-    secondary_button,
+    secondary_button, text,
 };
 
 use super::common::{

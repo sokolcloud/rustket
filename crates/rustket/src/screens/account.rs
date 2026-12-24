@@ -13,12 +13,12 @@ pub mod two_factor;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use iced::widget::{button, column, container, row, text};
+use crate::i18n::t;
+use iced::widget::{button, column, container, row};
 use iced::{Element, Length, Subscription, Task};
-use rust_i18n::t;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SUBTITLE, font_semibold};
-use rustket_ui::widget::{BannerKind, loading_placeholder, modal_keyed};
+use rustket_ui::widget::{BannerKind, loading_placeholder, modal_keyed, text};
 
 use crate::component::{Action, Ctx, Effect, ViewCtx};
 use crate::error::Res;

@@ -2,8 +2,8 @@
 //! updates per server and turns its effects into app actions. The logic
 //! lives in `crate::uikit::controller`.
 
+use crate::i18n::t;
 use iced::{Element, Task};
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_ui::widget::BannerKind;
 

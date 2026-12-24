@@ -2,17 +2,17 @@
 //! full "Wrap up conversation" form when a comment or tags are required or a
 //! transcript can be requested, a simple confirmation otherwise.
 
-use iced::widget::{checkbox, column, row, text};
+use crate::i18n::t;
+use iced::widget::{checkbox, column, row};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::models::{CloseChat, Department, LicenseInfo, Room, TranscriptEmail, Visitor};
-use rust_i18n::t;
 use rustket_core::omnichannel::permissions::{self as perm, settings};
 use rustket_core::permissions::has_permission;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_SMALL};
 use rustket_ui::widget::{
-    ChipKind, chip, danger_button, dialog, icon_button, secondary_button, text_field,
+    ChipKind, chip, danger_button, dialog, icon_button, secondary_button, text, text_field,
 };
 
 use super::Outcome;

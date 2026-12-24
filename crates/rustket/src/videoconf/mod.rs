@@ -15,6 +15,7 @@ pub mod view;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use crate::i18n::t;
 use iced::{Subscription, Task};
 use rocketchat::RestClient;
 use rocketchat::models::{
@@ -23,7 +24,6 @@ use rocketchat::models::{
 };
 use rocketchat::rest::videoconf::provider_error;
 use rocketchat::session::SessionEvent;
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_core::videoconf::{
     CallCommand, CallManager, CallNotice, CallsProblem, call_url, capabilities_to_keep,

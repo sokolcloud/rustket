@@ -4,9 +4,9 @@
 
 use std::collections::HashMap;
 
+use crate::i18n::t;
 use futures::future::BoxFuture;
 use futures::{FutureExt, StreamExt};
-use rust_i18n::t;
 
 use super::super::sound::{self, OsSound, Platform, Route, Toast};
 use super::{Event, Message, Notifier, Outgoing, Signal};

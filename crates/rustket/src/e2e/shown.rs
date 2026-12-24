@@ -10,9 +10,9 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use crate::i18n::t;
 use rocketchat::ServerUrl;
 use rocketchat::models::Message;
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::e2e::shown::{Hooks, Shown};
 

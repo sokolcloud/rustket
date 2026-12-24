@@ -2,14 +2,16 @@
 
 use std::fmt;
 
-use iced::widget::{column, pick_list, row, text, toggler};
+use crate::i18n::t;
+use iced::widget::{column, pick_list, row, toggler};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::User;
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4, TEXT_BODY};
-use rustket_ui::widget::{BannerKind, banner, primary_button, secondary_button, text_field};
+use rustket_ui::widget::{
+    BannerKind, banner, primary_button, secondary_button, shown_label, text, text_field,
+};
 use serde_json::{Map, Value, json};
 
 use super::{Message, api, section};
@@ -220,7 +222,7 @@ pub struct Choice {
 
 impl fmt::Display for Choice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.label)
+        f.write_str(&shown_label(&self.label))
     }
 }
 

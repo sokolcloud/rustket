@@ -1,10 +1,10 @@
 //! Call popups (incoming / outgoing, stacked bottom-right over everything) and
 //! the call dialogs (start, no provider, call information).
 
-use iced::widget::{Column, column, container, row, space, text, toggler};
+use crate::i18n::t;
+use iced::widget::{Column, column, container, row, space, toggler};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::VideoConfCapabilities;
-use rust_i18n::t;
 use rustket_core::room_list::{self, Avatar};
 use rustket_core::videoconf::{CallState, InfoState, call_state};
 use rustket_core::{ServerId, Workspace};
@@ -15,7 +15,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     AvatarShape, avatar, danger_button, dialog, icon_button_with, modal, primary_button,
-    secondary_button,
+    secondary_button, text,
 };
 
 use super::{Dialog, Message, block, provider_error_text};
@@ -363,10 +363,10 @@ pub fn layer<'a>(app: &'a App, base: Element<'a, AppMsg>) -> Element<'a, AppMsg>
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use iced::widget::{button, container, text};
+    use iced::widget::{button, container};
     use iced::{Element, Length, Point, Size, mouse};
     use iced_runtime::user_interface::{Cache, UserInterface};
-    use rustket_ui::widget::{BannerKind, Toast};
+    use rustket_ui::widget::{BannerKind, Toast, text};
 
     #[derive(Debug, Clone, PartialEq)]
     enum Msg {

@@ -3,15 +3,15 @@
 //! voters in a tooltip. A click toggles the user's reaction for the option.
 //! Strings: `locales/poll.yml` (`poll.*`).
 
-use iced::widget::{button, column, container, progress_bar, row, text};
+use crate::i18n::t;
+use iced::widget::{button, column, container, progress_bar, row};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::Message as RcMessage;
-use rust_i18n::t;
 use rustket_core::poll;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_CAPTION, font_semibold};
-use rustket_ui::widget::{TooltipPosition, sanitize_bidi, tooltip};
+use rustket_ui::widget::{TooltipPosition, prose, shown_name, text, tooltip};
 
 use super::interact::Msg as Message;
 use super::row::Env;
@@ -43,7 +43,7 @@ pub(crate) fn card(env: &Env<'_>, m: &RcMessage, can_vote: bool) -> Option<El> {
     let mut col = column![
         row![
             icon::sized(Icon::ChartColumn, 16.0).style(style::text_link),
-            text(p.question.clone())
+            prose(p.question.clone())
                 .size(TEXT_BODY)
                 .font(font_semibold())
                 .width(Length::Fill),
@@ -57,7 +57,7 @@ pub(crate) fn card(env: &Env<'_>, m: &RcMessage, can_vote: bool) -> Option<El> {
         let keycap = emoji_element::<Message>(emoji_piece(v.reaction, &rc), 16.0);
         let mut line = row![
             keycap,
-            text(option.clone()).size(TEXT_BODY).width(Length::Fill)
+            prose(option.clone()).size(TEXT_BODY).width(Length::Fill)
         ]
         .spacing(SPACE_2)
         .align_y(Alignment::Center);
@@ -120,7 +120,7 @@ fn voters_line(env: &Env<'_>, v: &poll::OptionVotes) -> Option<String> {
         .iter()
         .take(TOOLTIP_NAMES)
         .map(|u| {
-            sanitize_bidi(&common::user_display(
+            shown_name(&common::user_display(
                 env.ws,
                 real,
                 &u.username,

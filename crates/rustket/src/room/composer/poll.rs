@@ -2,14 +2,14 @@
 //! of `rustket_core::poll` (`docs/polls.md`) and, optionally, adds the
 //! option reactions once it is sent so voters can click them in any client.
 
-use iced::widget::{checkbox, column, row, scrollable, text, text_input};
+use crate::i18n::t;
+use iced::widget::{checkbox, column, row, scrollable, text_input};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_core::poll::{self, MAX_OPTIONS, MIN_OPTIONS, PollError};
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_CAPTION, TEXT_SMALL};
-use rustket_ui::widget::{dialog, icon_button_with, primary_button, secondary_button};
+use rustket_ui::widget::{dialog, icon_button_with, primary_button, secondary_button, text};
 
 /// Id of the question field (focused when the dialog opens).
 pub const QUESTION_ID: &str = "poll-question";

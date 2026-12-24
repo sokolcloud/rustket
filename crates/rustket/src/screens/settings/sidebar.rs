@@ -6,9 +6,9 @@
 
 use std::collections::BTreeSet;
 
-use iced::widget::{Space, checkbox, column, container, pick_list, row, text};
+use crate::i18n::t;
+use iced::widget::{Space, checkbox, column, container, pick_list, row};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_core::config::{SidebarSort, ThreadsMode, UiPrefs};
 use rustket_core::room_list::SectionKind;
 use rustket_core::sidebar_layout::{
@@ -18,7 +18,8 @@ use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_CAPTION, font_semibold};
 use rustket_ui::widget::{
-    danger_button, divider, ghost_button, icon_button, primary_button, secondary_button, text_field,
+    danger_button, divider, ghost_button, icon_button, primary_button, secondary_button, text,
+    text_field,
 };
 
 use rustket_core::ServerId;

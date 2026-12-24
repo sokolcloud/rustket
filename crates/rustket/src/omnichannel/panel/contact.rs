@@ -3,16 +3,16 @@
 //! the link to its chat history. Falls back to the visitor
 //! (`livechat/visitors.info`) for rooms without a contact.
 
-use iced::widget::{Column, column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{Column, column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::{Contact, Visitor};
-use rust_i18n::t;
 use rustket_core::omnichannel::permissions as perm;
 use rustket_core::permissions::has_permission;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SMALL, font_semibold};
-use rustket_ui::widget::{ChipKind, chip, divider, ellipsis, secondary_button};
+use rustket_ui::widget::{ChipKind, chip, divider, ellipsis, secondary_button, text};
 
 use super::PanelKind;
 use super::info::{channel_text, source_icon};

@@ -8,14 +8,14 @@
 use std::cell::RefCell;
 use std::sync::{LazyLock, RwLock};
 
-use iced::widget::{button, column, container, row, scrollable, text, text_input};
+use crate::i18n::t;
+use iced::widget::{button, column, container, row, scrollable, text_input};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::ServerUrl;
-use rust_i18n::t;
 use rustket_core::emoji::{self, CategoryKind, EmojiCategory, ResolvedEmoji};
 use rustket_core::{Dirty, ServerId, Workspace};
 use rustket_ui::theme::{SPACE_1, SPACE_2, TEXT_CAPTION};
-use rustket_ui::widget::{TooltipPosition, emoji_text, tooltip};
+use rustket_ui::widget::{TooltipPosition, emoji_text, text, tooltip};
 use rustket_ui::{Icon, icon, style};
 
 use crate::images::{ImageRequest, Images};

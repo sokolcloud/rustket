@@ -329,8 +329,8 @@ impl App {
         for (room, count) in dropped {
             tasks.push(self.toast(
                 rustket_ui::widget::BannerKind::Warning,
-                rust_i18n::t!("scheduled.dropped_title"),
-                rust_i18n::t!("scheduled.dropped_body", room = room, count = count),
+                crate::i18n::t!("scheduled.dropped_title"),
+                crate::i18n::t!("scheduled.dropped_body", room = room, count = count),
             ));
         }
         tasks.push(self.quiet_tick());

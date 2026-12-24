@@ -6,10 +6,10 @@
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use iced::widget::{button, column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{button, column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::Room;
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::bookmarks::{self, Bookmark};
 use rustket_core::permissions::room_edit_locks;
@@ -17,8 +17,8 @@ use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_CAPTION, TEXT_SMALL};
 use rustket_ui::widget::{
-    TooltipPosition, dialog, divider, icon_button_with, primary_button, sanitize_bidi,
-    secondary_button, text_field, tooltip,
+    TooltipPosition, dialog, divider, icon_button_with, primary_button, secondary_button,
+    shown_label, text, text_field, tooltip,
 };
 
 /// Characters of a chip's label.
@@ -151,7 +151,7 @@ pub fn bar<'a, M: Clone + 'a>(
     let mut chips: Vec<Element<'a, M>> = Vec::new();
     for b in links {
         // Titles come from other users' text; the URL is normalized.
-        let label = sanitize_bidi(&bookmarks::label(b, LABEL_CHARS)).into_owned();
+        let label = shown_label(&bookmarks::label(b, LABEL_CHARS)).into_owned();
         let content = row![
             icon::sized(Icon::Link2, 12.0).style(style::text_secondary),
             text(label)
@@ -164,7 +164,7 @@ pub fn bar<'a, M: Clone + 'a>(
             .padding([2.0, SPACE_2])
             .style(style::button_reaction(false))
             .on_press(open(b.url.clone()));
-        let tip = sanitize_bidi(&b.url).into_owned();
+        let tip = shown_label(&b.url).into_owned();
         chips.push(tooltip(chip, tip, TooltipPosition::Bottom));
     }
     // One line whatever the number of links (it sits above the timeline

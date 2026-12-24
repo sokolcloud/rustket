@@ -25,7 +25,9 @@ use crate::account::push::PushCmd;
 use crate::dto::push::{PushNote, PushNoteKind, PushTokenKind};
 use crate::dto::rich::MAX_URL_LEN;
 use crate::dto::room_list::RoomKind;
-use crate::dto::text::{MAX_ID_LEN, MAX_LABEL, MAX_LINE, label, sanitize_bidi};
+use crate::dto::text::{
+    MAX_ID_LEN, MAX_LABEL, MAX_LINE, is_blank, label, line, shown_label, shown_name,
+};
 use crate::{FfiError, Rustket};
 
 /// The longest token value taken, in bytes.
@@ -241,7 +243,7 @@ pub(crate) fn push_accounts(config: &AppConfig) -> Vec<PushAccount> {
     let names: Vec<_> = config
         .servers
         .iter()
-        .map(|e| sanitize_bidi(&e.display_name))
+        .map(|e| shown_label(&e.display_name))
         .collect();
     config
         .servers
@@ -278,7 +280,7 @@ pub(crate) fn read_note(
     let top = |key: &str| data.get(key).map(String::as_str);
     let title = top("title").and_then(|t| some(label(t, MAX_LABEL)));
     // The server sends the message's source: without the link of a quote.
-    let text = top("message").and_then(|t| some(label(&without_quote_links(t), MAX_LINE)));
+    let text = top("message").and_then(|t| some(line(&without_quote_links(t), MAX_LINE)));
     let group = top("notId").map_or(0, group_of);
     let Some(ejson) = top("ejson") else {
         if title.is_none() && text.is_none() {
@@ -345,6 +347,26 @@ pub(crate) fn read_note(
     let sender_field = |key: &str| sender.and_then(|s| s.get(key)).and_then(Value::as_str);
     let name = |n: &str| some(label(n, MAX_LABEL));
     let owned_id = |s: &str| id(s).map(str::to_owned);
+    // In a channel the server puts the sender before the words: a name, which
+    // does not turn the line.
+    let named = [
+        field("senderName"),
+        sender_field("name"),
+        sender_field("username"),
+    ];
+    let text = top("message").map(without_quote_links).and_then(|t| {
+        let said = named.into_iter().flatten().find_map(|n| {
+            let said = t.strip_prefix(n)?;
+            let words = said.strip_prefix(": ").filter(|_| !n.is_empty())?;
+            // One of which nothing is seen gives way to the username.
+            let shown = [Some(n), sender_field("username")];
+            Some(match shown.into_iter().flatten().find(|n| !is_blank(n)) {
+                Some(n) => format!("{}{said}", shown_name(n)),
+                None => words.to_owned(),
+            })
+        });
+        some(line(said.as_deref().unwrap_or(&t), MAX_LINE))
+    });
     Some(PushNote {
         account_id: Some(account.id),
         account_name: Some(account.name),
@@ -901,6 +923,33 @@ mod tests {
         assert_eq!(text(quote), None);
         let other = "[ ](https://example.com/x) agreed";
         assert_eq!(text(other).as_deref(), Some(other));
+    }
+
+    /// The sender's name before the words does not turn the line; the words
+    /// keep their marks.
+    #[test]
+    fn a_name_before_the_words_is_a_name() {
+        let mut d = full();
+        d[0] = ejson(json!({"senderName": "\u{200F}Mallory\u{200F}"}));
+        d[1] = ("title", "\u{200F}general".into());
+        d[2] = (
+            "message",
+            "\u{200F}Mallory\u{200F}: \u{200F}שלום!\u{200F}".into(),
+        );
+        let n = note(&d).unwrap();
+        assert_eq!(n.title.as_deref(), Some("general"));
+        assert_eq!(n.sender_name.as_deref(), Some("Mallory"));
+        assert_eq!(n.text.as_deref(), Some("Mallory: \u{200F}שלום!\u{200F}"));
+        // A name of which nothing is seen gives way to the username.
+        let text = |sender: Value| {
+            let mut d = full();
+            d[0] = ejson(json!({"senderName": "\u{200F}", "sender": sender}));
+            d[2] = ("message", "\u{200F}: hi".into());
+            note(&d).unwrap().text
+        };
+        let named = json!({"_id": "u2", "username": "bob"});
+        assert_eq!(text(named).as_deref(), Some("bob: hi"));
+        assert_eq!(text(json!({"_id": "u2"})).as_deref(), Some("hi"));
     }
 
     #[test]

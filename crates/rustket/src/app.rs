@@ -31,11 +31,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::i18n::t;
 use iced::{Task, Theme};
 use rocketchat::models::User;
 use rocketchat::rest::LoginResult;
 use rocketchat::{Credentials, ServerUrl};
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_core::config::{AppConfig, IndicatorScheme, Theme as ThemePref, TokenKind, UiPrefs};
 use rustket_core::indicators::{RcSignal, rc_workspace_signal};
@@ -1741,6 +1741,6 @@ mod tests {
         assert_eq!(app.toasts.len(), toasts + 1);
         let toast = app.toasts.last().unwrap();
         assert_eq!(toast.kind, rustket_ui::widget::BannerKind::Error);
-        assert_eq!(toast.title, rust_i18n::t!("settings.log_folder_failed"));
+        assert_eq!(toast.title, crate::i18n::t!("settings.log_folder_failed"));
     }
 }

@@ -2,8 +2,8 @@
 //! `text: "<sender>: "` and the encrypted `content`; the text is replaced by
 //! the decrypted message, or by "Encrypted message" when it cannot be read.
 
+use crate::i18n::t;
 use rocketchat::session::DesktopNotification;
-use rust_i18n::t;
 use rustket_core::Workspace;
 
 /// The notification with its text decrypted (unchanged when it is not

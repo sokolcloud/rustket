@@ -4,9 +4,9 @@
 //! built in `settings/<tab>.rs`; this file keeps the state, the messages, the
 //! update and the tab frame. Strings: `locales/settings.yml` (`settings.*`).
 
+use crate::i18n::t;
 use iced::widget::{Column, container};
 use iced::{Element, Length, Subscription, Task};
-use rust_i18n::t;
 use rustket_core::config::{
     AppConfig, Density, IndicatorScheme, Language, SidebarSort, Theme as ThemePref, ThreadsMode,
     UiPrefs, ZOOM_RANGE,
@@ -1680,7 +1680,7 @@ mod tests {
         // Never a process-wide switch: a test running beside this one
         // would read Russian.
         assert_eq!(
-            rust_i18n::t!("settings.size_gb", locale = "ru", n = 2),
+            crate::i18n::t!("settings.size_gb", locale = "ru", n = 2),
             "2 ГБ"
         );
     }

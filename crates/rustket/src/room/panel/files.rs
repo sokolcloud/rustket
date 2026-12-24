@@ -1,14 +1,14 @@
 //! Files of the room (`channels.files` / `groups.files` / `im.files`) with a
 //! type filter, name search and download through a save dialog.
 
-use iced::widget::{column, mouse_area, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{column, mouse_area, row, scrollable};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::Paginated;
-use rust_i18n::t;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, font_medium};
-use rustket_ui::widget::{ellipsis, icon_button};
+use rustket_ui::widget::{ellipsis, icon_button, text};
 
 use super::api::{self, FILE_TYPES, FileItem};
 use super::common;
@@ -243,7 +243,7 @@ impl Files {
                     };
                     let name: Element<'a, Msg> = match open {
                         Some(m) => mouse_area(
-                            ellipsis(f.name.clone())
+                            ellipsis(crate::room::render::file_label(&f.name))
                                 .size(TEXT_BODY)
                                 .font(font_medium())
                                 .style(|theme| Some(rustket_ui::theme::tokens(theme).link)),
@@ -251,7 +251,7 @@ impl Files {
                         .interaction(iced::mouse::Interaction::Pointer)
                         .on_press(Msg::View(ViewerMsg::Render(m)))
                         .into(),
-                        None => ellipsis(f.name.clone())
+                        None => ellipsis(crate::room::render::file_label(&f.name))
                             .size(TEXT_BODY)
                             .font(font_medium())
                             .into(),

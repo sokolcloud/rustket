@@ -4,11 +4,11 @@
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
-use iced::widget::{column, container, mouse_area, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{column, container, mouse_area, row, scrollable};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::md::{Block, Inline};
 use rocketchat::models::{Message as RcMessage, MessageAttachment, Paginated, RoomType};
-use rust_i18n::t;
 use rustket_core::room_list::{self, PreviewKind};
 use rustket_core::thread_index::follows;
 use rustket_core::workspace::{Changes, Workspace};
@@ -19,7 +19,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     AvatarShape, BadgePlace, TooltipPosition, avatar, clamp, divider, dot_in, ellipsis,
-    icon_button_with, tooltip,
+    icon_button_with, text, tooltip,
 };
 
 use super::api::{self, MessageList, ThreadFilter};
@@ -36,7 +36,11 @@ use crate::room::{Action, Effect, UpdateCtx, ViewCtx};
 pub fn system_text(ws: &Workspace, m: &RcMessage, use_real: bool) -> String {
     let p = room_list::preview(ws, m, RoomType::Channel, false, use_real);
     let arg = p.text.unwrap_or_default();
-    let s = t!(p.i18n_key.as_str(), text = arg).into_owned();
+    let s = t!(
+        p.i18n_key.as_str(),
+        text = rustket_ui::widget::shown_name(&arg)
+    )
+    .into_owned();
     if s.ends_with(p.i18n_key.as_str()) {
         t!("preview.system.generic").into_owned()
     } else {

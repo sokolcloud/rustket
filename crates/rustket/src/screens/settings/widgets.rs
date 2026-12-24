@@ -3,13 +3,13 @@
 
 use std::fmt;
 
-use iced::widget::{button, column, container, row, text, toggler};
+use iced::widget::{button, column, container, row, toggler};
 use iced::{Alignment, Element, Length};
 use rustket_ui::style;
 use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, TEXT_SUBTITLE, font_semibold,
 };
-use rustket_ui::widget::{divider, focus_ring, secondary_button};
+use rustket_ui::widget::{divider, focus_ring, secondary_button, shown_label, text};
 
 use super::Message;
 
@@ -22,7 +22,7 @@ pub(super) struct Choice<T> {
 
 impl<T> fmt::Display for Choice<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.label)
+        f.write_str(&shown_label(&self.label))
     }
 }
 
@@ -141,7 +141,7 @@ pub(super) fn managed_line<'a>(label: String) -> Element<'a, Message> {
         text(label)
             .size(TEXT_CAPTION)
             .style(style::text_secondary)
-            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            .wrapping(rustket_ui::widget::text::Wrapping::WordOrGlyph),
     ]
     .spacing(SPACE_1)
     .align_y(Alignment::Center)
@@ -167,7 +167,7 @@ pub(super) fn action_row<'a>(
 }
 
 /// A secondary caption line.
-pub(super) fn caption<'a>(s: String) -> iced::widget::Text<'a> {
+pub(super) fn caption<'a>(s: String) -> rustket_ui::widget::text::Text<'a> {
     text(s).size(TEXT_CAPTION).style(style::text_secondary)
 }
 

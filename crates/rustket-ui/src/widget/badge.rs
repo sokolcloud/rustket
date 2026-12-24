@@ -1,9 +1,10 @@
 //! Unread/mention counters.
 
-use iced::widget::{container, space, text};
+use iced::widget::{container, space};
 use iced::{Color, Element, Shadow, Theme, Vector, border};
 
 use crate::theme::{IndicatorLook, TEXT_MICRO, Tokens, font_bold, indicator_look, tokens};
+use crate::widget::text;
 
 /// The colour of a badge. Room and thread rows get their kind from
 /// `rustket_core::room_list` (`BadgeVariant`, the one ranking: Mention >

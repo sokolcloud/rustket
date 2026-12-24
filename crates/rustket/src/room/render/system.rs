@@ -3,11 +3,11 @@
 //! role/discussion types); unknown types get a generic text. The key and
 //! arguments come from `rustket_core::system_text`.
 
+use crate::i18n::t;
 use rocketchat::models::Message;
-use rust_i18n::t;
 use rustket_core::system_text::{Arg, describe};
 use rustket_ui::icon::Icon;
-use rustket_ui::widget::sanitize_bidi;
+use rustket_ui::widget::shown_name;
 
 pub use rustket_core::system_text::is_hidden;
 
@@ -45,7 +45,7 @@ pub fn system_text_in(m: &Message, real_names: bool, loc: &str) -> String {
         .into_iter()
         .map(|(name, arg)| {
             let value = match arg {
-                Arg::Text(s) => cut(sanitize_bidi(&s).into_owned()),
+                Arg::Text(s) => cut(shown_name(&s).into_owned()),
                 Arg::Key(k) => t!(k, locale = loc).into_owned(),
             };
             (name, value)

@@ -3,12 +3,12 @@
 //! role), the roles list with the role editor (protected roles keep name and
 //! scope) and the users in a role.
 
-use iced::widget::{button, checkbox, column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{button, checkbox, column, container, row, scrollable};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::models::admin::{PermissionDef, RoleParams, UserInRole};
 use rocketchat::models::{Paginated, Permission, Role};
 use rocketchat::session::ChangeKind;
-use rust_i18n::t;
 use rustket_core::admin::server_i18n::ServerI18n;
 use rustket_core::permissions::has_permission;
 use rustket_ui::icon::Icon;
@@ -17,7 +17,7 @@ use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_CAPTION, TEXT_SMALL, font_semibold,
 };
 use rustket_ui::widget::{
-    BannerKind, above, banner, dialog, icon_button, primary_button, secondary_button,
+    BannerKind, above, banner, dialog, icon_button, primary_button, secondary_button, text,
 };
 
 use super::common::{

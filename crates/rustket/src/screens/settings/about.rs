@@ -1,11 +1,12 @@
 //! About tab: updates (with the `self-update` feature), the version, the
 //! developer, support and legal links (`crate::legal`).
 
+use crate::i18n::t;
 use iced::Element;
-use iced::widget::{button, row, text};
-use rust_i18n::t;
+use iced::widget::{button, row};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_4, TEXT_BODY};
+use rustket_ui::widget::text;
 
 use super::widgets::{caption, link, section};
 use super::{Message, SettingsView};

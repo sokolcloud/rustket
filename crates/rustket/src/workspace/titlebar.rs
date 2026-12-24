@@ -13,18 +13,18 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::i18n::t;
 use iced::widget::scrollable::{Direction as ScrollDirection, Scrollbar};
-use iced::widget::{Row, column, container, mouse_area, row, scrollable, space, text};
+use iced::widget::{Row, column, container, mouse_area, row, scrollable, space};
 use iced::window::Direction;
 use iced::{Alignment, Element, Length, Point, Subscription, mouse};
-use rust_i18n::t;
 use rustket_core::config::{AppConfig, CONFIG_FILE};
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, TEXT_SMALL};
 use rustket_ui::widget::{
     MenuEntry, MenuItem, TITLE_BAR_HEIGHT, TITLE_BAR_ITEM, WindowControlLabels, context_menu,
-    divider, title_bar_button, title_bar_workspace_marked, window_controls,
+    divider, text, title_bar_button, title_bar_workspace_marked, window_controls,
 };
 
 use super::rail::{self, RailEntry};

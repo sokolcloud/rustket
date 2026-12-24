@@ -2,12 +2,12 @@
 //! hover toolbar and context menu. Everything is owned (`'static`) so rows
 //! can live inside `lazy`.
 
+use crate::i18n::t;
 use chrono::{DateTime, Local, TimeZone, Utc};
-use iced::widget::{button, checkbox, column, container, mouse_area, row, space, text};
+use iced::widget::{button, checkbox, column, container, mouse_area, row, space};
 use iced::{Alignment, Element};
 use rocketchat::models::Message as RcMessage;
 use rocketchat::{RcDate, ServerUrl};
-use rust_i18n::t;
 use rustket_core::config::IndicatorScheme;
 use rustket_core::config::UiPrefs;
 use rustket_core::e2e::outgoing::Blocked;
@@ -21,8 +21,8 @@ use rustket_ui::theme::{SPACE_1, TEXT_CAPTION, TEXT_SMALL, font_semibold};
 use rustket_ui::widget::{
     AvatarShape, AvatarSource, BadgeKind, ChipKind, MESSAGE_AVATAR, MenuEntry, MessageRowProps,
     Placement, ReadMark, TooltipPosition, avatar, chip, context_menu, discussion_summary, ellipsis,
-    icon_button_with, message_row, message_toolbar, popover_menu, reaction_pill, sanitize_bidi,
-    system_message_row, thread_summary_kind, tooltip,
+    icon_button_with, message_row, message_toolbar, popover_menu, reaction_pill, shown_name,
+    shown_text, system_message_row, text, text::is_blank, thread_summary_kind, tooltip,
 };
 
 use super::actions::{self, Act};
@@ -126,16 +126,16 @@ pub(crate) fn author_name(m: &RcMessage, real_names: bool) -> String {
     let name = m
         .alias
         .as_deref()
-        .filter(|a| !a.trim().is_empty())
+        .filter(|a| !is_blank(a))
         .or_else(|| {
             real_names
                 .then_some(m.u.name.as_deref())
                 .flatten()
-                .filter(|n| !n.trim().is_empty())
+                .filter(|n| !is_blank(n))
         })
         .or(m.u.username.as_deref())
         .unwrap_or_default();
-    sanitize_bidi(name).into_owned()
+    shown_name(name).into_owned()
 }
 
 /// Which of the images row `m` shows are loaded (or answered with
@@ -364,7 +364,7 @@ fn reactions(env: &Env<'_>, m: &RcMessage, can_react: bool) -> Option<El> {
             pill,
             t!(
                 "room_timeline.reacted_with",
-                users = sanitize_bidi(&who),
+                users = who,
                 emoji = key.as_str()
             )
             .into_owned(),
@@ -542,7 +542,7 @@ pub(crate) fn thread_parent_excerpt(env: &Env<'_>, m: &RcMessage) -> Option<Stri
         s.truncate(cut);
         s.push('…');
     }
-    Some(sanitize_bidi(&s).into_owned())
+    Some(shown_text(&s).into_owned())
 }
 
 /// "Replied in thread: <parent>" above a thread reply shown in the room; opens
@@ -556,7 +556,7 @@ fn thread_context(tmid: &str, excerpt: String) -> El {
     button(
         row![
             icon::sized(Icon::MessageCircle, 14.0).style(style::text_hint),
-            rustket_ui::widget::ellipsis(label)
+            rustket_ui::widget::prose_line(label)
                 .width(iced::Length::Shrink)
                 .size(TEXT_CAPTION)
                 .style(|theme: &iced::Theme| style::text_hint(theme).color),
@@ -761,12 +761,11 @@ pub(crate) fn build(
             ChipKind::Primary,
         ));
     }
-    if let Some(u) = m.u.username.as_deref().filter(|u| {
-        m.alias
-            .as_deref()
-            .is_some_and(|a| !a.trim().is_empty() && a != *u)
-            && !u.is_empty()
-    }) {
+    if let Some(u) =
+        m.u.username.as_deref().filter(|u| {
+            m.alias.as_deref().is_some_and(|a| !is_blank(a) && a != *u) && !u.is_empty()
+        })
+    {
         p.author_badges.push(
             ellipsis(format!("@{u}"))
                 .size(TEXT_CAPTION)
@@ -788,7 +787,7 @@ pub(crate) fn build(
     p.edited_label = match (&m.edited_by, m.edited_at) {
         (Some(by), Some(at)) => t!(
             "room_timeline.edited_by",
-            user = sanitize_bidi(by.username.as_deref().unwrap_or_default()),
+            user = by.username.as_deref().unwrap_or_default(),
             time = crate::format::short_time(at, Local::now(), env.prefs.clock_24h)
         )
         .into_owned(),
@@ -1234,7 +1233,7 @@ mod tests {
         assert_eq!(reactors_tip(&r(3, false), 3, true), "u0, u1, u2");
         assert_eq!(reactors_tip(&r(3, true), 3, true), "N0, N1, N2");
         assert_eq!(reactors_tip(&r(3, true), 3, false), "u0, u1, u2");
-        let more = rust_i18n::t!("room_render.reactions_more", count = 4980).into_owned();
+        let more = crate::i18n::t!("room_render.reactions_more", count = 4980).into_owned();
         let tip = reactors_tip(&r(5000, false), 5000, false);
         assert_eq!(tip.matches(", ").count(), 19, "{tip}");
         assert!(
@@ -1552,6 +1551,364 @@ mod tests {
             item.message.temp = Some(true);
             let row = build(&env, &item, flags, None, Utc::now());
             assert_eq!(glyphs(row), (false, false), "{:?}", item.state);
+        }
+    }
+
+    /// Names and words of members in every kind of row are drawn without the
+    /// characters that turn a line's direction or end a paragraph.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn nothing_drawn_holds_direction_controls() {
+        use crate::tree_probe::{assert_shown, drawn, hover_texts};
+        rust_i18n::set_locale("en");
+        let mut parts = Parts::new();
+        parts.prefs.use_real_names = Some(true);
+        let env = parts.env();
+        let from = |v: serde_json::Value| TimelineItem {
+            message: serde_json::from_value(v).unwrap(),
+            state: DeliveryState::Sent,
+        };
+        let row = |item: &TimelineItem| build(&env, item, RowFlags::default(), None, Utc::now());
+        let author = serde_json::json!({
+            "_id": "u2", "username": "u\u{202E}2", "name": "Na\u{2066}me\u{2029}d"
+        });
+        let mut base = serde_json::json!({
+            "_id": "m1", "rid": "r1", "ts": "2026-12-01T10:00:00.000Z", "u": author,
+        });
+        let mut with = |more: serde_json::Value| {
+            let all = base.as_object_mut().unwrap();
+            for k in ["t", "msg", "attachments", "blocks", "reactions"] {
+                all.remove(k);
+            }
+            all.extend(more.as_object().unwrap().clone());
+            from(base.clone())
+        };
+
+        let poll = with(serde_json::json!({
+            "msg": "\u{1F4CA} Ques\u{202E}tion\n1\u{FE0F}\u{20E3} fi\u{2067}rst\n\
+                    2\u{FE0F}\u{20E3} sec\u{2029}ond",
+            "reactions": {":one:": {"usernames": ["vo\u{202E}ter"]}},
+        }));
+        assert_shown(
+            "poll",
+            &drawn(row(&poll)),
+            &["Question", "first", "sec\nond"],
+        );
+        let mut tips: Vec<String> = Vec::new();
+        for y in (0..200).step_by(6) {
+            let at = iced::Point::new(200.0, y as f32);
+            tips.extend(hover_texts(row(&poll), 600.0, 400.0, at));
+        }
+        assert_shown("tooltip", &tips, &["voter"]);
+
+        let renamed = with(serde_json::json!({"t": "r", "msg": "ro\u{202E}om"}));
+        assert_shown("system row", &drawn(row(&renamed)), &["room"]);
+        let added = with(serde_json::json!({"t": "au", "msg": "so\u{2066}me\u{2029}one"}));
+        assert_shown("system row", &drawn(row(&added)), &["some"]);
+
+        let card = with(serde_json::json!({
+            "msg": "bo\u{202E}dy",
+            "attachments": [{
+                "author_name": "wri\u{202E}ter", "title": "hea\u{2067}ding",
+                "title_link": "https://a.b/c", "text": "wor\u{202A}ds",
+                "pretext": "bef\u{202B}ore",
+                "fields": [{"title": "fie\u{202D}ld", "value": "val\u{2069}ue"}],
+            }],
+        }));
+        assert_shown(
+            "card",
+            &drawn(row(&card)),
+            &[
+                "Name", "body", "writer", "heading", "words", "before", "field", "value",
+            ],
+        );
+        let file = with(serde_json::json!({
+            "msg": "",
+            "attachments": [{
+                "type": "file", "title": "bill\u{202E}fdp.exe",
+                "title_link": "/file-upload/f1/x", "title_link_download": true,
+            }],
+        }));
+        assert_shown("file", &drawn(row(&file)), &["billfdp.exe"]);
+
+        let plain = |t: &str| serde_json::json!({"type": "plain_text", "text": t});
+        let app = with(serde_json::json!({
+            "msg": "",
+            "blocks": [
+                {"type": "callout", "title": plain("no\u{202E}te"),
+                 "text": plain("ca\u{2066}ll\u{2029}out")},
+                {"type": "section", "text": plain("sec\u{202E}tion")},
+                {"type": "context", "elements": [plain("con\u{202E}text")]},
+                {"type": "actions", "elements": [
+                    {"type": "button", "appId": "a", "actionId": "b", "text": plain("bu\u{202E}tton")},
+                    {"type": "static_select", "appId": "a", "actionId": "s",
+                     "placeholder": plain("cho\u{202E}ose"), "options": []},
+                    {"type": "checkbox", "appId": "a", "actionId": "c", "options": [
+                        {"text": plain("ti\u{202E}ck"), "value": "1"}]},
+                ]},
+            ],
+        }));
+        assert_shown(
+            "callout",
+            &drawn(row(&app)),
+            &[
+                "note",
+                "call\nout",
+                "section",
+                "context",
+                "button",
+                "choose",
+            ],
+        );
+
+        let mut reacted = with(serde_json::json!({"msg": "x"}));
+        reacted.message.reactions = Some(
+            [(
+                ":no\u{202E}ne:".to_owned(),
+                rocketchat::models::Reaction {
+                    usernames: vec!["bob".into()],
+                    names: None,
+                },
+            )]
+            .into(),
+        );
+        assert_shown("reaction", &drawn(row(&reacted)), &["none"]);
+    }
+
+    /// The marks that set the direction of a line stay in what people write
+    /// and are gone from names, file names and the text of a link.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn no_mark_turns_a_name_or_a_link() {
+        use crate::tree_probe::{drawn, hover_texts};
+        rust_i18n::set_locale("en");
+        let mut parts = Parts::new();
+        parts.prefs.use_real_names = Some(true);
+        let env = parts.env();
+        let item = |name: &str, more: serde_json::Value| {
+            let mut m = serde_json::json!({
+                "_id": "m1", "rid": "r1", "ts": "2026-12-01T10:00:00.000Z", "msg": "",
+                "u": {"_id": "u2", "username": "mallory", "name": name},
+            });
+            m.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            TimelineItem {
+                message: serde_json::from_value(m).unwrap(),
+                state: DeliveryState::Sent,
+            }
+        };
+        let row = |i: &TimelineItem| build(&env, i, RowFlags::default(), None, Utc::now());
+        let one = |what: &str, i: &TimelineItem, shown: &str| {
+            let all = drawn(row(i));
+            assert!(
+                all.iter().any(|d| d == shown),
+                "{what}: {shown:?} in {all:?}"
+            );
+        };
+        for mark in ["\u{200F}", "\u{200E}", "\u{61C}"] {
+            let marked = |s: &str| format!("{mark}{s}{mark}");
+            let mallory = marked("Mallory");
+
+            // Links: written as one, with a label, in code, in a card.
+            let url = format!("https://evil.example/{mark}https://bank.example/login");
+            let node = |label: serde_json::Value| {
+                serde_json::json!({"md": [{"type": "PARAGRAPH", "value": [{
+                    "type": "LINK", "value": {
+                        "src": {"type": "PLAIN_TEXT", "value": "https://evil.example/"},
+                        "label": [label],
+                    },
+                }]}], "msg": "x"})
+            };
+            let plain = serde_json::json!({"type": "PLAIN_TEXT", "value": marked(&url)});
+            let code = serde_json::json!({"type": "INLINE_CODE", "value": plain});
+            let bold = serde_json::json!({"type": "BOLD", "value": [plain]});
+            for label in [plain, code, bold] {
+                let all = drawn(row(&item("Eve", node(label)))).concat();
+                assert!(
+                    all.contains("https://evil.example/https://bank.example/login"),
+                    "{all:?}"
+                );
+                assert!(!all.contains(mark), "{all:?}");
+            }
+            let card = serde_json::json!({"attachments": [{
+                "title": marked(&url), "title_link": "https://evil.example/",
+                "author_name": mallory, "text": format!("a{mark}!"),
+            }]});
+            let card = item("Eve", card);
+            one(
+                "title",
+                &card,
+                "https://evil.example/https://bank.example/login",
+            );
+            one("author", &card, "Mallory");
+            one("the card's words", &card, &format!("a{mark}!"));
+            let page = serde_json::json!({"msg": "x", "urls": [{
+                "url": "https://a.example/",
+                "meta": {"ogTitle": marked("Page"), "ogDescription": format!("{mark}C++ {mark}!")},
+            }]});
+            let page = item("Eve", page);
+            one("a page's title", &page, "Page");
+            one("its description", &page, &format!("{mark}C++ {mark}!"));
+
+            // Names.
+            let hello = item(&mallory, serde_json::json!({"msg": format!("hi{mark}.")}));
+            one("author", &hello, "Mallory");
+            one("words", &hello, &format!("hi{mark}."));
+            let topic = serde_json::json!({
+                "t": "room_changed_topic", "msg": format!("{mark}Alice\n Smith{mark}"),
+            });
+            let topic = drawn(row(&item(&mallory, topic))).concat();
+            assert!(
+                topic.contains("Alice Smith") && !topic.contains(mark),
+                "{topic:?}"
+            );
+            let renamed = serde_json::json!({"t": "r", "msg": marked("general")});
+            let renamed = drawn(row(&item(&mallory, renamed))).concat();
+            assert!(
+                renamed.contains("general") && !renamed.contains(mark),
+                "{renamed:?}"
+            );
+            let mention = serde_json::json!({
+                "msg": "@bob", "mentions": [{"_id": "u3", "username": "bob", "name": marked("Bob\nB")}],
+                "md": [{"type": "PARAGRAPH", "value": [
+                    {"type": "MENTION_USER", "value": {"type": "PLAIN_TEXT", "value": "bob"}}]}],
+            });
+            let mention = drawn(row(&item("Eve", mention))).concat();
+            assert!(
+                mention.contains("Bob B") && !mention.contains(mark),
+                "{mention:?}"
+            );
+            let poll = item(
+                "Eve",
+                serde_json::json!({
+                    "msg": format!("\u{1F4CA} One{mark}?\n1\u{FE0F}\u{20E3} a{mark}!\n2\u{FE0F}\u{20E3} b"),
+                    "reactions": {":one:": {"usernames": [marked("ann")]}},
+                }),
+            );
+            one("question", &poll, &format!("One{mark}?"));
+            one("option", &poll, &format!("a{mark}!"));
+            let mut tips: Vec<String> = Vec::new();
+            for y in (0..200).step_by(6) {
+                let at = iced::Point::new(200.0, y as f32);
+                tips.extend(hover_texts(row(&poll), 600.0, 400.0, at));
+            }
+            let tips = tips.concat();
+            assert!(tips.contains("ann") && !tips.contains(mark), "{tips:?}");
+
+            // Files: the end of the name is the kind of file.
+            let file = |title: &str| {
+                item(
+                    "Eve",
+                    serde_json::json!({"attachments": [{
+                        "type": "file", "title": title,
+                        "title_link": "/file-upload/f1/x", "title_link_download": true,
+                    }]}),
+                )
+            };
+            one(
+                "file",
+                &file(&format!("{mark}report.pdf{mark}.exe")),
+                "report.pdf.exe",
+            );
+        }
+        let nameless = serde_json::json!({"attachments": [{
+            "type": "file", "title": "\u{202E}",
+            "title_link": "/file-upload/f1/x", "title_link_download": true,
+        }]});
+        one("file", &item("Eve", nameless), "File");
+        // An honest name is shown as it is.
+        for name in [
+            ".gitignore",
+            "a/b",
+            "می\u{200C}خواهم.pdf",
+            "\u{1F469}\u{200D}\u{1F4BB} cv.pdf",
+            "report v1:2.txt",
+        ] {
+            let file = serde_json::json!({
+                "type": "file", "title": name,
+                "title_link": "/file-upload/f1/x", "title_link_download": true,
+            });
+            let mut picture = file.clone();
+            picture["image_url"] = "/file-upload/f1/x".into();
+            for a in [file, picture] {
+                one(
+                    "file",
+                    &item("Eve", serde_json::json!({"attachments": [a]})),
+                    name,
+                );
+            }
+        }
+        // A letter that is seen stays.
+        one(
+            "author",
+            &item("ש Dana", serde_json::json!({"msg": "x"})),
+            "ש Dana",
+        );
+    }
+
+    /// A message whose sender's name shows nothing is signed with the
+    /// username.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_message_always_has_an_author() {
+        let mut parts = Parts::new();
+        parts.prefs.use_real_names = Some(true);
+        let env = parts.env();
+        for blank in [
+            "\u{202E}",
+            "\u{200B}",
+            "\u{3164}",
+            "\u{2800} \u{FFA0}",
+            "\u{200F}",
+        ] {
+            for (t, msg) in [(None, "hi"), (Some("room_changed_topic"), "new")] {
+                let mut item = own("m1", msg, DeliveryState::Sent);
+                item.message.t = t.map(str::to_owned);
+                item.message.u.username = Some("mallory".into());
+                item.message.u.name = Some(blank.into());
+                let all = crate::tree_probe::drawn(build(
+                    &env,
+                    &item,
+                    RowFlags::default(),
+                    None,
+                    Utc::now(),
+                ))
+                .concat();
+                assert!(all.contains("mallory"), "{blank:?}: {all:?}");
+                // An alias of which nothing is seen is none.
+                item.message.alias = Some(blank.into());
+                let all = crate::tree_probe::drawn(build(
+                    &env,
+                    &item,
+                    RowFlags::default(),
+                    None,
+                    Utc::now(),
+                ))
+                .concat();
+                assert!(all.contains("mallory"), "{blank:?}: {all:?}");
+            }
+        }
+    }
+
+    /// Texts of people who write from right to left, joined emoji, line
+    /// breaks and Thai are drawn as they were written.
+    #[test]
+    fn honest_texts_are_drawn_as_written() {
+        let parts = Parts::new();
+        let env = parts.env();
+        for t in [
+            "שלום 123 world 45",
+            "مرحبا 2026 Rust",
+            "עברית\u{200F}! \u{200E}(abc)\u{61C} 1",
+            "\u{1F469}\u{200D}\u{1F4BB} \u{2764}\u{FE0F} ok",
+            "one\ntwo\n\nthree",
+            "สวัสดีครับ ผมชื่อ",
+        ] {
+            let item = own("m1", t, DeliveryState::Sent);
+            let el = build(&env, &item, RowFlags::default(), None, Utc::now());
+            let all = crate::tree_probe::drawn(el);
+            assert!(all.iter().any(|d| d.contains(t)), "{t:?}: {all:?}");
         }
     }
 

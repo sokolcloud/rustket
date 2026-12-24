@@ -5,12 +5,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::i18n::t;
 use iced::Task;
-use rust_i18n::t;
 use rustket_core::ServerId;
 
 use crate::desktop::notifications::{
-    ACTION_DEFAULT, Event, Notifier, Outgoing, Signal, TIMEOUT_NEVER, URGENCY_CRITICAL,
+    ACTION_DEFAULT, Event, Notifier, Outgoing, Signal, TIMEOUT_NEVER, URGENCY_CRITICAL, post,
 };
 
 /// Key of the "Accept" action.
@@ -76,7 +76,7 @@ impl CallNotifier {
             urgency: URGENCY_CRITICAL,
         };
         let (sid, call_id) = (sid.clone(), call_id.to_owned());
-        Task::perform(backend.show(out), move |e| {
+        Task::perform(post(&*backend, out), move |e| {
             Msg::Shown(sid.clone(), call_id.clone(), e)
         })
     }

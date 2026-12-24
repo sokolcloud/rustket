@@ -4,8 +4,8 @@
 
 use std::time::{Duration, Instant};
 
+use crate::i18n::t;
 use iced::{Element, Task};
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_core::later::{LaterEdit, LaterError, LaterStatus, ts_ms};
 use rustket_core::reminders::{ReminderEdit, ReminderError};

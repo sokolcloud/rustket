@@ -3,10 +3,10 @@
 //! leave …).
 //! Strings: `locales/room_header.yml` (`room_header.*`).
 
+use crate::i18n::t;
 use iced::widget::{column, container, mouse_area, row};
 use iced::{Alignment, Element, Length, Subscription, Theme};
 use rocketchat::models::{RoomType, UserStatus};
-use rust_i18n::t;
 use rustket_core::config::IndicatorScheme;
 use rustket_core::permissions;
 use rustket_core::room_list;
@@ -19,7 +19,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     BadgeCap, BadgeKind, BadgePlace, ChipKind, MenuEntry, MenuItem, Placement, chip, divider,
-    ellipsis, icon_button_with, popover, popover_menu, presence_dot,
+    ellipsis, icon_button_with, popover, popover_menu, presence_dot, prose_line,
 };
 
 use super::panel::common::{self, RoomAction, RoomActionView};
@@ -836,7 +836,7 @@ impl Header {
         let line = announcement_line(ws, &self.rid, ctx.prefs.clock_24h)?;
         let content = row![
             icon::sized(Icon::Megaphone, 14.0),
-            ellipsis(line)
+            prose_line(line)
                 .size(TEXT_SMALL)
                 .style(|t: &Theme| Some(tokens(t).info_fg)),
         ]
@@ -952,7 +952,7 @@ impl Header {
                 .filter(|t| !t.is_empty())
                 .map(|one_line| -> Element<'a, Message> {
                     mouse_area(
-                        ellipsis(one_line)
+                        prose_line(one_line)
                             .size(TEXT_CAPTION)
                             .style(|t: &Theme| Some(tokens(t).text_secondary)),
                     )
@@ -972,7 +972,7 @@ impl Header {
             Some(
                 row![
                     presence_dot(common::presence_of(status), 8.0),
-                    ellipsis(text_)
+                    prose_line(text_)
                         .size(TEXT_CAPTION)
                         .style(|t: &Theme| Some(tokens(t).text_secondary)),
                 ]

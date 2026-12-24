@@ -1,16 +1,16 @@
 //! Room information: avatar, name, badges, topic / announcement / description
 //! (rendered like messages) and room actions.
 
-use iced::widget::{column, container, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{column, container, scrollable};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::{Message as RcMessage, RoomType};
-use rust_i18n::t;
 use rustket_core::room_list;
 use rustket_core::workspace::{Changes, Workspace};
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_TITLE, font_semibold};
-use rustket_ui::widget::{ChipKind, divider};
+use rustket_ui::widget::{ChipKind, divider, text};
 
 use super::Kind;
 use super::common::{self, RoomAction, RoomActionView};

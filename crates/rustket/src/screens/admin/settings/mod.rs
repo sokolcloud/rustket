@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::i18n::t;
 use iced::widget::text_editor;
 use iced::{Element, Subscription, Task};
 use rocketchat::models::Setting;
@@ -22,7 +23,6 @@ use rocketchat::models::admin::{
     SettingEventAction, SettingPatch, SettingType,
 };
 use rocketchat::session::ChangeKind;
-use rust_i18n::t;
 use rustket_core::admin::AdminSection;
 use rustket_core::admin::settings_editor::{
     DeltaRequest, EditContext, EditSession, GroupIndex, GroupPage, OMITTED, SettingsStore,

@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rust_i18n::t;
+use crate::i18n::t;
 use rustket_core::config::Language;
 
 /// What is imported.

@@ -4,16 +4,17 @@
 //! the policy: no server, no secret store, no writable config. Strings:
 //! `locales/policy.yml` (`policy.*`).
 
-use iced::widget::text::Wrapping;
-use iced::widget::{Column, column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{Column, column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_core::policy::{Blocking, Policy, UpdateMode};
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, TEXT_BODY, TEXT_CAPTION, TEXT_TITLE, font_semibold,
 };
+use rustket_ui::widget::text;
+use rustket_ui::widget::text::Wrapping;
 use rustket_ui::widget::{ghost_button, primary_button, secondary_button};
 
 use crate::policy::page;
@@ -39,11 +40,11 @@ pub fn offers_update(mode: Option<UpdateMode>) -> bool {
     mode == Some(UpdateMode::Prompt)
 }
 
-fn wrapped<'a>(s: String) -> iced::widget::Text<'a> {
+fn wrapped<'a>(s: String) -> rustket_ui::widget::text::Text<'a> {
     text(s).size(TEXT_BODY).wrapping(Wrapping::WordOrGlyph)
 }
 
-fn secondary<'a>(s: String) -> iced::widget::Text<'a> {
+fn secondary<'a>(s: String) -> rustket_ui::widget::text::Text<'a> {
     text(s)
         .size(TEXT_CAPTION)
         .style(style::text_secondary)

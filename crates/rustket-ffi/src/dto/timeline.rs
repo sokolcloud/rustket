@@ -33,7 +33,7 @@ use super::letter_avatar::LetterAvatar;
 use super::rich::{MAX_TEXT_WEIGHT, MAX_URL_LEN, RichContext, RichText, rich_text_charged};
 use super::room_list::{AVATAR_PX, BadgeVariant, Indicator, RoomKind, avatar_url};
 use super::text::{
-    LocalizedText, MAX_ID_LEN, MAX_LABEL, MAX_LINE, TextValue, cut_at, label, sanitize_bidi,
+    LocalizedText, MAX_ID_LEN, MAX_LABEL, MAX_LINE, TextValue, cut_at, label, line, shown_label,
 };
 use crate::account::calls::cards::CallCards;
 use crate::error::{ErrorInfo, ErrorKind};
@@ -747,7 +747,7 @@ fn excerpt(shown: &Shown, parent: &Message) -> String {
     if !shows_text(shown, parent) {
         return String::new();
     }
-    label(
+    line(
         &super::search::one_line_source(parent, EXCERPT_SOURCE_CHARS),
         EXCERPT_CHARS,
     )
@@ -952,7 +952,7 @@ pub(crate) fn thread_title(parent: Option<&Message>, shown: &Shown) -> Localized
         core_list::ThreadTitle::Encrypted => LocalizedText::new("preview.encrypted"),
         core_list::ThreadTitle::Loading => LocalizedText::new(KEY_THREAD),
         core_list::ThreadTitle::Text(t) => {
-            let value = label(&t, EXCERPT_CHARS);
+            let value = line(&t, EXCERPT_CHARS);
             if value.is_empty() {
                 LocalizedText::new(KEY_THREAD)
             } else {
@@ -1174,7 +1174,7 @@ pub(crate) fn header(
             .room
             .as_ref()
             .and_then(|r| r.topic.as_deref())
-            .map(|t| label(t, MAX_LINE))
+            .map(|t| line(t, MAX_LINE))
             .filter(|t| !t.is_empty()),
         send,
         can_react: permissions::can_react(ws, rid),
@@ -1531,7 +1531,7 @@ fn reactions(m: &Message, ws: &Workspace, url: &ServerUrl) -> (Vec<ReactionStub>
                 key: code.clone(),
                 emoji: match &resolved {
                     Some(ResolvedEmoji::Unicode(u)) => (*u).to_owned(),
-                    _ => sanitize_bidi(code).into_owned(),
+                    _ => shown_label(code).into_owned(),
                 },
                 image_url: resolved.as_ref().and_then(|e| e.custom_url(url)),
                 count: u32::try_from(own_state::reaction_count(m, code)).unwrap_or(u32::MAX),

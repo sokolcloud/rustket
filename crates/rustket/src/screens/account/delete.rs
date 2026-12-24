@@ -5,14 +5,14 @@
 //! (`users.deleteOwnAccount`, `confirmRelinquish`). On success the account
 //! is signed out here without revoking its (already deleted) token.
 
-use iced::widget::{column, row, text};
+use crate::i18n::t;
+use iced::widget::{column, row};
 use iced::{Element, Length};
 use rocketchat::LastOwnerRooms;
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, TEXT_SMALL};
-use rustket_ui::widget::{BannerKind, banner, danger_button, secondary_button, text_field};
+use rustket_ui::widget::{BannerKind, banner, danger_button, secondary_button, text, text_field};
 
 use super::{Message, section};
 use crate::component::{Action, Ctx, Effect};

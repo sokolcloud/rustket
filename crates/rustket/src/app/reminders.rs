@@ -127,7 +127,7 @@ fn now_ms() -> i64 {
 /// never shown.
 fn body_of(m: &rocketchat::models::Message) -> Option<String> {
     if crate::e2e::shown::undecrypted(m) {
-        return Some(rust_i18n::t!("desktop.encrypted_body").into_owned());
+        return Some(crate::i18n::t!("desktop.encrypted_body").into_owned());
     }
     let text = crate::room::render::excerpt(m, BODY_SOURCE_CHARS);
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -154,7 +154,7 @@ impl App {
             .map(|e| room_list::display_name(&s.workspace, e, real))
             .unwrap_or_default();
         match tmid {
-            Some(_) => rust_i18n::t!("later.thread_in", room = room.as_str()).into_owned(),
+            Some(_) => crate::i18n::t!("later.thread_in", room = room.as_str()).into_owned(),
             None => room,
         }
     }
@@ -584,7 +584,7 @@ mod tests {
             t: Some("e2e".into()),
             ..Default::default()
         };
-        let hidden = Some(rust_i18n::t!("desktop.encrypted_body").into_owned());
+        let hidden = Some(crate::i18n::t!("desktop.encrypted_body").into_owned());
         assert_eq!(body_of(&enc), hidden);
         // Not decrypted here: the server's text (an old format's
         // ciphertext, or plaintext next to an envelope) is not shown.

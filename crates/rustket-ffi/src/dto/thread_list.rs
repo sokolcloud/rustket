@@ -13,7 +13,7 @@ use rustket_core::indicators::{IndicatorScheme, ThreadMarks};
 use rustket_core::room_list::{self as core_list, PreviewKind as CorePreview};
 
 use super::room_list::{AVATAR_PX, RoomPreview};
-use super::text::{MAX_ID_LEN, label};
+use super::text::{MAX_ID_LEN, line};
 use super::timeline::{Author, FollowState, Participant, ThreadMark, author_of, ts_ms};
 use crate::error::ErrorInfo;
 
@@ -128,7 +128,7 @@ pub(crate) fn list_row(
     p.own = false;
     p.author = None;
     if p.kind == CorePreview::Text {
-        p.text = Some(label(
+        p.text = Some(line(
             &super::search::one_line_source(m, PREVIEW_SOURCE_CHARS),
             PREVIEW_CHARS,
         ));

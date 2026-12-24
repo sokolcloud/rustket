@@ -5,9 +5,10 @@
 //! Built from the core's form and rules (`rustket_core::room_admin`:
 //! `RoomSettings`, its `Locked` texts, `Allowed::compute`) and nothing else.
 //! What an editable field shows is exactly what the room holds: a name of
-//! at most 300 characters on one line, a topic, announcement or description
-//! of at most 2,000 characters with no control character but line feed,
-//! carriage return and tab, and no bidi control, as the room has it. Any
+//! at most 300 characters on one line (with the direction marks it has), a
+//! topic, announcement or description of at most 2,000 characters with no
+//! control character but line feed, carriage return and tab, and no bidi
+//! control, as the room has it. Any
 //! other text is shown as `RoomDetails` shows it (the name as a label, the
 //! texts as paragraphs, cut) and locked, so that a save never writes a
 //! reworked or cut text over the room's own; what the host passes in is
@@ -20,7 +21,7 @@ use rustket_core::Workspace;
 use rustket_core::room_admin::{self as core, Allowed};
 
 use super::details::MAX_ROOM_TEXT;
-use super::text::{MAX_LABEL, is_bidi_control, label, paragraphs};
+use super::text::{MAX_LABEL, is_direction_control, label, line, paragraphs};
 use crate::FfiError;
 
 /// Archiving the room, as offered (`Room.set_archived`).
@@ -217,8 +218,14 @@ pub(crate) fn form(ws: &Workspace, rid: &str) -> (RoomSettings, Option<core::Roo
     let (topic, own_topic) = text(&raw.topic);
     let (announcement, own_announcement) = text(&raw.announcement);
     let (description, own_description) = text(&raw.description);
-    let name = label(&raw.name, MAX_LABEL);
-    let own_name = !over(&raw.name, MAX_LABEL) && name == raw.name;
+    // A name with the marks Hebrew and Arabic need is the room's own: the
+    // field edits it as it is, everything else shows it as a label.
+    let own_name = !over(&raw.name, MAX_LABEL) && line(&raw.name, MAX_LABEL) == raw.name;
+    let name = if own_name {
+        raw.name.clone()
+    } else {
+        label(&raw.name, MAX_LABEL)
+    };
     let shown = RoomSettings {
         name,
         topic,
@@ -243,9 +250,12 @@ pub(crate) fn form(ws: &Workspace, rid: &str) -> (RoomSettings, Option<core::Roo
 }
 
 /// A character an editable text does not keep as it is: a control
-/// character but line feed, carriage return and tab, a bidi control.
+/// character but line feed, carriage return and tab, a direction control, a paragraph
+/// separator.
 fn not_kept(c: char) -> bool {
-    is_bidi_control(c) || (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    is_direction_control(c)
+        || c == '\u{2029}'
+        || (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
 }
 
 /// `Room.settings`.

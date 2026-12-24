@@ -6,8 +6,12 @@
 //! argument (`typing.and_others` with `count`), never with a `_one`/`_many`
 //! suffix: the host's plural rules pick the form.
 
-use std::borrow::Cow;
 use std::fmt;
+
+pub(crate) use rustket_core::shown_text::is_direction_control;
+use rustket_core::shown_text::is_direction_mark;
+/// The one rule for a text that is shown, the desktop's too.
+pub(crate) use rustket_core::shown_text::{is_blank, shown_label, shown_name, shown_text};
 
 /// An i18n key with its arguments. An argument may itself be localised ("You:
 /// %{text}" wraps the key of the body).
@@ -101,10 +105,10 @@ impl TextLabel {
         }
     }
 
-    /// The server's text, with bidi controls removed ([`sanitize_bidi`]).
+    /// The server's text as it is shown ([`shown_label`]).
     pub(crate) fn verbatim(text: &str) -> Self {
         Self::Verbatim {
-            text: sanitize_bidi(text).into_owned(),
+            text: shown_label(text).into_owned(),
         }
     }
 }
@@ -122,13 +126,22 @@ pub(crate) const MAX_LINE: usize = 1000;
 /// an id cannot be cut, so a longer one is not used at all.
 pub(crate) const MAX_ID_LEN: usize = 255;
 
-/// `s` as a one-line label: bidi controls removed, runs of white space
+/// `s` as a one-line label, as [`shown_label`] cleans it: runs of white space
 /// collapsed to one space, trimmed, and at most `max_chars` characters, the
 /// last of them `…` when it was cut. It reads at most `16 * max_chars` bytes
 /// of `s`; what lies past that counts as cut. A label of which nothing is
-/// shown (white space and bidi controls only, as far as it reads) is empty,
-/// even when it was cut.
+/// seen ([`is_blank`], as far as it reads) is empty, even when it was cut.
 pub(crate) fn label(s: &str, max_chars: usize) -> String {
+    one_line(s, max_chars, true)
+}
+
+/// The start of a text somebody wrote (a message, a topic) as [`label`] makes
+/// it, but with the direction marks Hebrew and Arabic need, as [`shown_text`].
+pub(crate) fn line(s: &str, max_chars: usize) -> String {
+    one_line(s, max_chars, false)
+}
+
+fn one_line(s: &str, max_chars: usize, drop_marks: bool) -> String {
     if max_chars == 0 {
         return String::new();
     }
@@ -137,8 +150,12 @@ pub(crate) fn label(s: &str, max_chars: usize) -> String {
     let head = if cut { cut_at(s, read) } else { s };
     let mut out = String::new();
     let mut count = 0;
-    'words: for word in head.split_whitespace() {
-        let mut chars = word.chars().filter(|c| !is_bidi_control(*c)).peekable();
+    // The other separators of paragraphs ([`shown_text`]) end a word too.
+    let gap = |c: char| c.is_whitespace() || matches!(c, '\u{1C}'..='\u{1E}');
+    let hidden =
+        |c: char| is_direction_control(c) || c.is_control() || (drop_marks && is_direction_mark(c));
+    'words: for word in head.split(gap) {
+        let mut chars = word.chars().filter(|c| !hidden(*c)).peekable();
         if chars.peek().is_none() {
             continue;
         }
@@ -159,8 +176,11 @@ pub(crate) fn label(s: &str, max_chars: usize) -> String {
             count += 1;
         }
     }
-    // Nothing shown is nothing cut: a label of only white space or bidi
-    // controls is empty, however long.
+    // Nothing shown is nothing cut: a label of which nothing is seen is
+    // empty, however long.
+    if is_blank(&out) {
+        return String::new();
+    }
     if cut && !out.is_empty() {
         if count == max_chars {
             out.pop();
@@ -184,6 +204,8 @@ pub(crate) fn paragraphs(s: &str, max_chars: usize) -> String {
     let read = max_chars.saturating_mul(16);
     let mut cut = s.len() > read;
     let head = if cut { cut_at(s, read) } else { s };
+    // Every separator of paragraphs is a line end.
+    let head = shown_text(head);
     let mut out = String::new();
     let mut count = 0;
     // Line ends since the last line that showed something.
@@ -191,10 +213,7 @@ pub(crate) fn paragraphs(s: &str, max_chars: usize) -> String {
     'lines: for line in head.split('\n') {
         let mut shown = false;
         for word in line.split_whitespace() {
-            let mut chars = word
-                .chars()
-                .filter(|c| !is_bidi_control(*c) && !c.is_control())
-                .peekable();
+            let mut chars = word.chars().peekable();
             if chars.peek().is_none() {
                 continue;
             }
@@ -251,7 +270,7 @@ pub(crate) const BLANK_READ: usize = 256 * 1024;
 /// Whether `s` is blank as far as [`BLANK_READ`] reaches: a megabyte of
 /// white space is not trimmed whole.
 pub(crate) fn is_blank_text(s: &str) -> bool {
-    cut_at(s, BLANK_READ).trim().is_empty()
+    is_blank(cut_at(s, BLANK_READ))
 }
 
 /// `s` without its leading white space, of which at most [`BLANK_READ`]
@@ -273,32 +292,17 @@ pub(crate) fn trim_bounded(s: &str) -> &str {
     &s[..s.len() - (tail.len() - tail.trim_end().len())]
 }
 
-pub(crate) fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
-
-/// Removes bidi embedding, override and isolate controls, which can make a
-/// name or a preview render reversed or spoof another text ("\u{202E}gnp.exe").
-/// Apply it to server-controlled single-line labels: names, site names,
-/// previews. The same filter as the desktop's `rustket_ui::widget::sanitize_bidi`
-/// (that crate pulls in iced, so it is not a dependency here).
-pub(crate) fn sanitize_bidi(text: &str) -> Cow<'_, str> {
-    if text.chars().any(is_bidi_control) {
-        Cow::Owned(text.chars().filter(|c| !is_bidi_control(*c)).collect())
-    } else {
-        Cow::Borrowed(text)
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use super::*;
 
     #[test]
     fn bidi_controls_are_removed() {
-        assert_eq!(sanitize_bidi("\u{202E}gnp.exe"), "gnp.exe");
-        assert_eq!(sanitize_bidi("a\u{2066}b\u{2069}c\u{202A}"), "abc");
-        assert!(matches!(sanitize_bidi("plain ✓ שלום"), Cow::Borrowed(_)));
+        assert_eq!(shown_text("\u{202E}gnp.exe"), "gnp.exe");
+        assert_eq!(shown_text("a\u{2066}b\u{2069}c\u{202A}"), "abc");
+        assert!(matches!(shown_text("plain ✓ שלום"), Cow::Borrowed(_)));
         assert_eq!(
             TextLabel::verbatim("\u{202D}Team"),
             TextLabel::Verbatim {
@@ -310,7 +314,7 @@ mod tests {
     /// `attachment::label` before this round: the whole input flattened,
     /// then cut.
     fn old_label(s: &str) -> String {
-        let flat = sanitize_bidi(s)
+        let flat = shown_text(s)
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
@@ -333,6 +337,22 @@ mod tests {
             assert_eq!(label(&format!("{long}x"), MAX_LABEL), "", "{blank:?}");
         }
         assert_eq!(label(&format!(" {}", "x".repeat(16 * MAX_LABEL)), 3), "xx…");
+    }
+
+    /// A mark at the start of a line turns the whole line: names have none,
+    /// the start of a message keeps its own.
+    #[test]
+    fn labels_have_no_direction_marks() {
+        for mark in ["\u{200E}", "\u{200F}", "\u{61C}"] {
+            let raw = format!("{mark}Alice\n Smith{mark}\u{8}!");
+            assert_eq!(label(&raw, 300), "Alice Smith!");
+            assert_eq!(line(&raw, 300), format!("{mark}Alice Smith{mark}!"));
+        }
+        for blank in ["\u{200F}", "\u{200B}", "\u{3164}", "\u{2800} \u{FFA0}"] {
+            assert_eq!(label(blank, 300), "", "{blank:?}");
+            assert!(is_blank_text(blank), "{blank:?}");
+        }
+        assert_eq!(label("ש Dana", 300), "ש Dana");
     }
 
     #[test]
@@ -403,6 +423,10 @@ mod tests {
 
     #[test]
     fn paragraphs_keep_their_line_breaks_and_are_bounded() {
+        assert_eq!(
+            paragraphs("a\u{2029}b\u{85}c\rd\u{B}e\u{1D}f", 99),
+            "a\nb\nc\nd\ne\nf"
+        );
         assert_eq!(
             paragraphs("  one\u{202E}  two \r\n\n\n\tthree\u{7}\nfour  \n\n", 100),
             "one two\n\nthree\nfour"

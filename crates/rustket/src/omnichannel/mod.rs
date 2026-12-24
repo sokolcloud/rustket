@@ -29,6 +29,7 @@ pub mod system;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use crate::i18n::t;
 use iced::Task;
 use rocketchat::models::{
     AgentDepartment, CannedResponse, CustomFieldDef, Inquiry, LicenseInfo, Paginated, Priority,
@@ -38,7 +39,6 @@ use rocketchat::rest::LivechatPage;
 use rocketchat::session::{
     StreamWatch, canned_responses_subscription, inquiry_queue_subscriptions,
 };
-use rust_i18n::t;
 use rustket_core::omnichannel::permissions::settings;
 use rustket_core::omnichannel::queue::SnapshotToken;
 use rustket_core::omnichannel::{OmnichannelState, OmnichannelUpdate};

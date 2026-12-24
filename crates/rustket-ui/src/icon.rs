@@ -17,8 +17,8 @@
 
 use iced::Font;
 use iced::alignment;
-use iced::widget::Text;
-use iced::widget::text::LineHeight;
+
+use crate::widget::text::{LineHeight, Text, text};
 
 pub use lucide_icons::Icon;
 
@@ -36,7 +36,7 @@ pub fn icon<'a>(icon: Icon) -> Text<'a> {
 
 /// Creates an icon glyph of the given size.
 pub fn sized<'a>(icon: Icon, size: f32) -> Text<'a> {
-    Text::new(char::from(icon).to_string())
+    text(char::from(icon))
         .font(ICON_FONT)
         .size(size)
         .line_height(LineHeight::Relative(1.0))

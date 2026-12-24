@@ -3,12 +3,12 @@
 
 use std::time::Instant;
 
+use crate::i18n::t;
 use chrono::{DateTime, Local};
-use iced::widget::{button, checkbox, column, container, row, scrollable, text};
+use iced::widget::{button, checkbox, column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 use rocketchat::ServerUrl;
 use rocketchat::models::Message as RcMessage;
-use rust_i18n::t;
 use rustket_core::config::UiPrefs;
 use rustket_core::later::LaterStatus;
 use rustket_core::room_list::{self, Avatar};
@@ -21,8 +21,8 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     AvatarShape, MessageRowProps, TooltipPosition, avatar, danger_button, dialog, empty_state,
-    header_bar, icon_button, icon_button_with, message_row, message_toolbar, modal_keyed,
-    secondary_button, tooltip,
+    header_bar, icon_button, icon_button_with, message_row, message_toolbar, modal_keyed, prose,
+    secondary_button, text, tooltip,
 };
 
 use super::{Dialog, LaterView, Msg};
@@ -578,7 +578,7 @@ fn excerpt(c: &Ctx<'_>, mid: &str) -> Element<'static, Msg> {
         Some(m) => crate::room::ForwardRef::of(m).excerpt,
         None => String::new(),
     };
-    text(line)
+    prose(line)
         .size(TEXT_SMALL)
         .style(style::text_secondary)
         .into()

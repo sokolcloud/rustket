@@ -6,11 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Instant;
 
+use crate::i18n::t;
 use iced::widget::{Column, column, container, lazy, row, scrollable, text_input};
 use iced::{Alignment, Element, Length};
 use rocketchat::ServerUrl;
 use rocketchat::models::UserStatus;
-use rust_i18n::t;
 use rustket_core::config::{Density, UiPrefs};
 use rustket_core::config::{SidebarSort, ThreadsMode};
 use rustket_core::flags::{FlagColor, FlagEdit};
@@ -28,7 +28,7 @@ use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_BODY};
 use rustket_ui::widget::{
     BadgeCap, BadgeKind, BadgePlace, MenuEntry, MenuItem, Presence, RoomListItemProps,
     TooltipPosition, badge_in, context_menu, empty_state, icon_button, keyed_list, reorder_area,
-    room_list_item, section_header_full, section_header_rc, spinner, tooltip,
+    room_list_item, section_header_full, section_header_rc, shown_name, spinner, tooltip,
 };
 
 use crate::format::{count_u32, short_time};
@@ -1389,7 +1389,7 @@ fn progress_status((done, total): (usize, usize)) -> Element<'static, Message> {
     .into_owned();
     let content = row![
         spinner(10.0),
-        iced::widget::text(format!("{done}/{total}"))
+        rustket_ui::widget::text(format!("{done}/{total}"))
             .size(rustket_ui::theme::TEXT_MICRO + 1.0)
             .style(style::text_hint),
     ]
@@ -1545,7 +1545,7 @@ pub(crate) fn pinned_row_in<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let mut r = row![
         icon::sized(icon_, 16.0).style(style::text_secondary),
-        iced::widget::text(label.clone())
+        rustket_ui::widget::text(label.clone())
             .size(TEXT_BODY)
             .width(Length::Fill),
     ]
@@ -1814,9 +1814,10 @@ pub(crate) fn thread_kind_in(
 /// "+N": thread rows left out by the limit, explained in a tooltip.
 fn hidden_status(hidden: usize, limit: u32) -> Element<'static, Message> {
     let full = t!("sidebar.threads_hidden_tip", count = hidden, limit = limit).into_owned();
-    let content = iced::widget::text(t!("sidebar.threads_hidden", count = hidden).into_owned())
-        .size(rustket_ui::theme::TEXT_MICRO + 1.0)
-        .style(style::text_hint);
+    let content =
+        rustket_ui::widget::text(t!("sidebar.threads_hidden", count = hidden).into_owned())
+            .size(rustket_ui::theme::TEXT_MICRO + 1.0)
+            .style(style::text_hint);
     tooltip(content, full, TooltipPosition::Bottom)
 }
 
@@ -1899,6 +1900,7 @@ fn thread_row_props(t: &ThreadListItem, ctx: &SidebarCtx<'_>) -> RoomListItemPro
     } else {
         rustket_ui::widget::Density::Extended
     };
+    p.title_is_prose = true;
     p.subtitle = Some(if t.tcount > 0 {
         let replies = t!("sidebar.thread_replies", count = t.tcount).into_owned();
         t!(
@@ -2247,7 +2249,7 @@ pub fn preview_text(p: &Preview) -> String {
         PreviewKind::Text => p.text.clone().unwrap_or_default(),
         PreviewKind::System => {
             let arg = p.text.clone().unwrap_or_default();
-            let s = rust_i18n::t!(p.i18n_key.as_str(), text = arg).into_owned();
+            let s = t!(p.i18n_key.as_str(), text = shown_name(&arg)).into_owned();
             if s.ends_with(p.i18n_key.as_str()) {
                 t!("preview.system.generic").into_owned()
             } else {
@@ -2257,7 +2259,7 @@ pub fn preview_text(p: &Preview) -> String {
         _ => {
             let label = tr_dyn(&p.i18n_key, &t!("preview.attachment"));
             match p.text.as_deref() {
-                Some(name) if !name.is_empty() => format!("{label}: {name}"),
+                Some(name) if !name.is_empty() => format!("{label}: {}", shown_name(name)),
                 _ => label,
             }
         }
@@ -2291,9 +2293,9 @@ pub fn typing_text(l: &TypingLabel) -> String {
     };
     let key = l.activity.i18n_key();
     if l.count > 1 {
-        rust_i18n::t!(format!("{key}_many"), names = names).into_owned()
+        crate::i18n::t!(format!("{key}_many"), names = names).into_owned()
     } else {
-        rust_i18n::t!(key, names = names).into_owned()
+        crate::i18n::t!(key, names = names).into_owned()
     }
 }
 

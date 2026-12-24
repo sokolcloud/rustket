@@ -1,8 +1,9 @@
 use super::{KeyedColumn, keyed_list_keys};
+use crate::widget::text;
 use iced::advanced::layout;
 use iced::advanced::renderer;
 use iced::advanced::widget::{Tree, Widget, tree};
-use iced::widget::{container, lazy, sensor, space, text};
+use iced::widget::{container, lazy, sensor, space};
 use iced::{Element, Length, Rectangle, Size, Theme, mouse};
 use std::cell::Cell;
 

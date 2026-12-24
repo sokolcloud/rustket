@@ -1,12 +1,12 @@
 //! Message actions (hover toolbar, "more" menu, right-click menu) and their
 //! permission gating; permalinks.
 
+use crate::i18n::t;
 use chrono::{DateTime, Utc};
 use rocketchat::ServerUrl;
 use rocketchat::models::Message;
 #[cfg(test)]
 use rocketchat::models::RoomType;
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::actions as core;
 use rustket_ui::icon::Icon;

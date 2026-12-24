@@ -1,10 +1,12 @@
 //! Labelled text field with help/error text.
 
-use iced::widget::{column, text, text_input};
+use iced::widget::{column, text_input};
 use iced::{Element, Length};
 
 use crate::style;
 use crate::theme::{SPACE_1, TEXT_BODY, TEXT_CAPTION, font_medium};
+use crate::widget::text;
+use crate::widget::text::label_cow;
 
 /// Text field builder; convert into an `Element` when done.
 pub struct TextField<'a, Message> {
@@ -43,8 +45,10 @@ pub fn text_field<'a, Message>(
 }
 
 impl<'a, Message> TextField<'a, Message> {
+    /// Shown in the empty field, cleaned; the value is the user's to edit and
+    /// stays as it is.
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
-        self.placeholder = placeholder.into();
+        self.placeholder = label_cow(placeholder.into().into()).into_owned();
         self
     }
 
@@ -120,5 +124,17 @@ impl<'a, Message: Clone + 'a> From<TextField<'a, Message>> for Element<'a, Messa
             col = col.push(text(help).size(TEXT_CAPTION).style(style::text_hint));
         }
         col.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The placeholder is cleaned, the value a person edits is not touched.
+    #[test]
+    fn the_placeholder_is_cleaned_and_the_value_kept() {
+        let f = text_field("", "a\u{202E}b", |_: String| ()).placeholder("na\u{202E}me");
+        assert_eq!((f.placeholder.as_str(), f.value), ("name", "a\u{202E}b"));
     }
 }

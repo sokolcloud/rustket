@@ -25,13 +25,13 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::i18n::t;
 use iced::futures::SinkExt;
 use iced::{Subscription, Task};
 use rocketchat::SessionEvent;
 use rocketchat::e2e::{RoomE2eKeyRequest, Zeroizing};
 use rocketchat::models::{Message as RcMessage, Room, RoomType, Subscription as RcSub};
 use rocketchat::session::ChangeKind;
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_core::e2e::{AccountE2eState, E2eConfig, E2eEvent, E2eManager, E2eSettings};
 use rustket_core::secrets::SecretStore;

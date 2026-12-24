@@ -3,10 +3,10 @@
 
 use std::time::{Duration, Instant};
 
+use crate::i18n::t;
 use iced::Task;
 use rocketchat::rest::{TeamRef, UserLookup};
 use rocketchat::{Error, RestClient};
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_core::mention_groups::{MentionGroupEdit, MentionGroupError};
 use rustket_ui::widget::BannerKind;

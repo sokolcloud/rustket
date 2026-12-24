@@ -2,13 +2,13 @@
 //! create/update (the stored extension comes from the part's MIME type) and
 //! delete.
 
-use iced::widget::{column, container, image, row, text};
+use crate::i18n::t;
+use iced::widget::{column, container, image, row};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::models::{CustomEmoji, Paginated};
-use rust_i18n::t;
 use rustket_ui::icon::Icon;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, font_medium};
-use rustket_ui::widget::{danger_button, primary_button, secondary_button};
+use rustket_ui::widget::{danger_button, primary_button, secondary_button, text};
 
 use super::common::{
     Confirm, Cx, List, ListMsg, Picked, Step, col, err_text, field, form_dialog, input, list_view,

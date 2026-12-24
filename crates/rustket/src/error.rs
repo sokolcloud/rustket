@@ -3,7 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use rust_i18n::t;
+use crate::i18n::t;
 
 /// A `rocketchat::Error` that can travel inside a (cloneable) iced message.
 #[derive(Clone)]

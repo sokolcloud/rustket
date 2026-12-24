@@ -12,7 +12,7 @@ use crate::workspace::Workspace;
 /// zero-width characters and every other Unicode format (Cf) character,
 /// plus the line and paragraph separators (Zl, Zp), U+180E, U+2065 and the
 /// whole tag block (including its unassigned code points).
-fn is_format_char(c: char) -> bool {
+pub(crate) fn is_format_char(c: char) -> bool {
     use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
     matches!(
         c.general_category(),

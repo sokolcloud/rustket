@@ -8,12 +8,12 @@
 
 use std::time::Duration;
 
+use crate::i18n::t;
 use chrono::{Local, Utc};
 use iced::widget::scrollable::Viewport;
-use iced::widget::{button, checkbox, column, container, row, scrollable, sensor, space, text};
+use iced::widget::{button, checkbox, column, container, row, scrollable, sensor, space};
 use iced::{Alignment, Element, Length, Padding, Subscription, Task};
 use rocketchat::models::{Message as RcMessage, Paginated};
-use rust_i18n::t;
 use rustket_core::compose::{also_send_default, also_send_preference};
 use rustket_core::timeline::{DeliveryState, PAGE_SIZE, PageTicket, TimelineItem};
 use rustket_core::workspace::Changes;
@@ -21,7 +21,7 @@ use rustket_core::{Workspace, reads};
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_4, TEXT_CAPTION, TEXT_SMALL, font_semibold};
-use rustket_ui::widget::{divider, icon_button_with, keyed_list, spinner};
+use rustket_ui::widget::{divider, icon_button_with, keyed_list, spinner, text};
 
 use super::common;
 use crate::error::Res;

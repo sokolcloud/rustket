@@ -8,7 +8,7 @@ use rustket_core::emoji::ResolvedEmoji;
 use rustket_core::own_state::{self, OwnState};
 
 use super::room_list::AVATAR_PX;
-use super::text::{MAX_ID_LEN, MAX_LABEL, label, sanitize_bidi};
+use super::text::{MAX_ID_LEN, MAX_LABEL, label, shown_label};
 
 /// One thing the user may do with a message now, in the order a menu lists
 /// them. Later versions add kinds: give each its own entry (no `else`
@@ -188,7 +188,7 @@ pub(crate) fn who_reacted(
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| label(username, MAX_LABEL));
             users.push(Reactor {
-                username: sanitize_bidi(username).into_owned(),
+                username: shown_label(username).into_owned(),
                 name: shown,
                 avatar_url: url.avatar_user(username, Some(AVATAR_PX)),
             });
@@ -198,7 +198,7 @@ pub(crate) fn who_reacted(
             key: key.clone(),
             emoji: match &resolved {
                 Some(ResolvedEmoji::Unicode(u)) => (*u).to_owned(),
-                _ => sanitize_bidi(key).into_owned(),
+                _ => shown_label(key).into_owned(),
             },
             image_url: resolved.as_ref().and_then(|e| e.custom_url(url)),
             count: u32::try_from(count).unwrap_or(u32::MAX),

@@ -7,17 +7,17 @@
 
 use std::collections::BTreeSet;
 
-use iced::widget::{checkbox, column, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{checkbox, column, row, scrollable};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::{Room, RoomType, TeamRoomOfUser};
 use rocketchat::rest::{Page, TeamRef};
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::permissions::{has_permission, ids};
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_CAPTION};
-use rustket_ui::widget::{danger_button, dialog, ellipsis, primary_button, secondary_button};
+use rustket_ui::widget::{danger_button, dialog, ellipsis, primary_button, secondary_button, text};
 
 use crate::error::Res;
 use crate::room::UpdateCtx;

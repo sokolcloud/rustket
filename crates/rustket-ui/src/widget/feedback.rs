@@ -1,6 +1,6 @@
 //! Banners (connection state, certificate warnings…).
 
-use iced::widget::{button, container, row, text};
+use iced::widget::{button, container, row};
 use iced::{Alignment, Color, Element, Length, Theme, border};
 
 use crate::icon::{self, Icon};
@@ -8,6 +8,7 @@ use crate::style;
 use crate::theme::{
     SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, Tokens, font_semibold, radius_sm, tokens,
 };
+use crate::widget::text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum BannerKind {
@@ -115,15 +116,12 @@ pub fn status_strip<'a, Message: Clone + 'a>(
     action: Option<(String, Message)>,
 ) -> Element<'a, Message> {
     let lead = leading.unwrap_or_else(|| icon::sized(kind.icon(), 14.0).into());
-    // A line holding a bidi control is not broken (cosmic-text), so the
-    // controls go.
-    let message = super::ellipsis::sanitize_bidi(&message.into()).into_owned();
     // The lead stays beside the text; the action goes under the text when
     // both do not fit on one line.
     let mut content = row![
         row![
             lead,
-            text(message)
+            text(message.into())
                 .size(TEXT_BODY - 1.0)
                 .font(font_semibold())
                 .wrapping(text::Wrapping::WordOrGlyph)

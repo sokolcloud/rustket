@@ -2,15 +2,15 @@
 //! read-only license summary and banners (§19); with `raw` the "Reports" page
 //! (the statistics JSON, §1).
 
-use iced::widget::{column, container, row, text};
+use crate::i18n::t;
+use iced::widget::{column, container, row};
 use iced::{Element, Length, Task};
 use rocketchat::models::ServerInfo;
 use rocketchat::models::admin::{Banner, Instance, LicenseInfo, Statistics};
-use rust_i18n::t;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4, TEXT_CAPTION, TEXT_SMALL, font_mono};
-use rustket_ui::widget::{BannerKind, banner, dialog, loading_placeholder, secondary_button};
+use rustket_ui::widget::{BannerKind, banner, dialog, loading_placeholder, secondary_button, text};
 
 use super::common::{Cx, card, date, kv, num, size, title_row, yes_no_text};
 use super::{Message, V};

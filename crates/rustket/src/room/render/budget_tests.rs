@@ -1267,3 +1267,29 @@ fn large_ordinary_messages_are_whole() {
     assert_eq!(count(&copied(&msg, &fx), 'w'), 400 + 200);
     assert_eq!(show_more(&labels(&msg, &fx)), 0);
 }
+
+/// "Copy" of a code block gives the characters that are shown: no direction
+/// control, line ends and tabs as written.
+#[test]
+fn copied_code_is_the_shown_code() {
+    let line = |t: &str| {
+        serde_json::json!({
+            "type": "CODE_LINE", "value": {"type": "PLAIN_TEXT", "value": t}
+        })
+    };
+    let m = with_md(serde_json::json!([{
+        "type": "CODE", "language": "ru\u{202E}st",
+        "value": [line("a\u{202E} = \u{2066}b\u{2069};"), line("\tif c {\u{200F}"), line("x\u{2029}y")],
+    }]));
+    let fx = Fx::new();
+    let shown = copied(&m, &fx);
+    rust_i18n::set_locale("en");
+    let label = crate::i18n::t!("room_render.copy").into_owned();
+    let messages = crate::tree_probe::click_text(message_body_with(&m, &fx.rc()), &label).unwrap();
+    let [RenderMsg::Copy(code)] = &messages[..] else {
+        panic!("{} messages", messages.len());
+    };
+    assert_eq!(code, "a = b;\n\tif c {\u{200F}\nx\ny");
+    assert_eq!(shown.trim_end(), code);
+    assert!(labels(&m, &fx).contains(&"rust".to_owned()));
+}

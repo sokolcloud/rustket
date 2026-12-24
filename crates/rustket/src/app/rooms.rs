@@ -3,8 +3,8 @@
 
 use std::time::Instant;
 
+use crate::i18n::t;
 use iced::Task;
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_ui::widget::BannerKind;
 

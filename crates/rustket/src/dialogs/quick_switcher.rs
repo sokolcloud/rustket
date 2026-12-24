@@ -9,10 +9,10 @@
 use std::cell::RefCell;
 use std::time::Duration;
 
-use iced::widget::{button, column, container, row, text, text_input};
+use crate::i18n::t;
+use iced::widget::{button, column, container, row, text_input};
 use iced::{Alignment, Element, Length, Subscription, Task};
 use rocketchat::models::{RoomType, SpotlightResult};
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::find::{Candidate, Limits, candidates};
 use rustket_core::indicators::{IndicatorScheme, RcBadge};
@@ -23,7 +23,7 @@ use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL};
 use rustket_ui::widget::{
     AvatarShape, BadgeCap, BadgeKind, BadgePlace, TooltipPosition, avatar, badge, badge_in, dialog,
-    dot, kbd, row_colors, row_fonts, spinner, tooltip,
+    dot, kbd, row_colors, row_fonts, spinner, text, tooltip,
 };
 
 use crate::component::{Action, Ctx, Effect, ViewCtx};
@@ -508,7 +508,7 @@ impl QuickSwitcher {
                 };
                 (
                     icon::sized(kind_icon, 14.0).style(move |theme: &iced::Theme| {
-                        iced::widget::text::Style {
+                        rustket_ui::widget::text::Style {
                             color: Some(colors(theme).icon),
                         }
                     }),

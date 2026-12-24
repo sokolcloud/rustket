@@ -1,10 +1,11 @@
 //! Small decorations: tooltips, chips/tags, keyboard hints, dividers.
 
-use iced::widget::{Column, column, container, row, text, tooltip as iced_tooltip};
+use iced::widget::{Column, column, container, row, tooltip as iced_tooltip};
 use iced::{Alignment, Element, Length, Theme, border};
 
 use crate::style;
 use crate::theme::{TEXT_CAPTION, TEXT_MICRO, font_mono, font_semibold, radius_sm, tokens};
+use crate::widget::text;
 
 pub use iced::widget::tooltip::Position as TooltipPosition;
 

@@ -557,8 +557,9 @@ fn dump_file(code: &str, path: Option<&Path>) -> Result<Dump, String> {
         .as_ref()
         .filter(|(_, f)| !f.warnings.is_empty())
         .map(|(p, f)| {
-            let mut msg = rust_i18n::t!("settings.locale_warnings", file = p.display().to_string())
-                .into_owned();
+            let mut msg =
+                crate::i18n::t!("settings.locale_warnings", file = p.display().to_string())
+                    .into_owned();
             for w in &f.warnings {
                 msg.push_str("\n• ");
                 msg.push_str(&warning_text(w, code));
@@ -568,14 +569,14 @@ fn dump_file(code: &str, path: Option<&Path>) -> Result<Dump, String> {
     let template =
         dump_template(code, file.as_ref().map(|(_, f)| f.as_ref())).ok_or_else(|| {
             let list: Vec<&str> = i18n::BUNDLED.iter().map(|b| b.code).collect();
-            rust_i18n::t!("cli.unknown_locale", code = code, list = list.join(", ")).into_owned()
+            crate::i18n::t!("cli.unknown_locale", code = code, list = list.join(", ")).into_owned()
         })?;
     Ok(Dump { template, warnings })
 }
 
 /// Why the locale file `file` cannot be used, in the UI language.
 pub fn load_error_text(e: &LoadError, file: &str) -> String {
-    use rust_i18n::t;
+    use crate::i18n::t;
     match e {
         LoadError::NotFound => t!("settings.locale_not_found", file = file),
         LoadError::Read(e) => t!("settings.locale_unreadable", file = file, error = e),
@@ -593,7 +594,7 @@ pub fn load_error_text(e: &LoadError, file: &str) -> String {
 /// A warning of locale `code`'s file in the UI language (key paths stay as
 /// written).
 pub fn warning_text(w: &LocaleWarning, code: &str) -> String {
-    use rust_i18n::t;
+    use crate::i18n::t;
     match w {
         LocaleWarning::UnknownKey(k) => t!("settings.theme_w_unknown", key = k),
         LocaleWarning::BadValue { key, value } => {
@@ -864,7 +865,7 @@ bye = ""
         let sign_in = format!(
             "# en: \"{}\"\n\"login.sign_in\" = \"{}\"\n",
             english["login.sign_in"],
-            rust_i18n::t!("login.sign_in", locale = "ru")
+            crate::i18n::t!("login.sign_in", locale = "ru")
         );
         assert!(ru.contains(&sign_in), "{sign_in}");
         let f = LocaleFile::parse(&ru, english).unwrap();

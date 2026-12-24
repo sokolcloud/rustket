@@ -3,11 +3,11 @@
 
 use std::time::Instant;
 
+use crate::i18n::t;
 use iced::Task;
 use rocketchat::models::User;
 use rocketchat::rest::{LoginRequest, LoginResult};
 use rocketchat::{Credentials, RestClient, ServerUrl, TlsContext};
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_core::accounts::account_secret_keys;
 use rustket_core::config::{PinnedCertificate, ServerEntry, TokenKind};

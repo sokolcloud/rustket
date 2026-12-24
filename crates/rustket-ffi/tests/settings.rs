@@ -1164,7 +1164,7 @@ fn texts_are_the_rooms_own() {
 }
 
 /// A text with a control character other than a line feed, a carriage
-/// return or a tab (U+0007, the bidi override U+202E) is shown in its
+/// return or a tab (U+0007, the bidi override U+202E) or a separator of paragraphs (U+2029) is shown in its
 /// display form and locked: a save that gives another value for it is
 /// refused with nothing asked, one that gives the value shown is no change.
 #[test]
@@ -1177,6 +1177,7 @@ fn texts_with_control_characters_are_locked() {
     room_changed(&s, MAIN, |r| {
         r["topic"] = json!("ring\u{7}bell");
         r["announcement"] = json!("\u{202E}gnp.exe");
+        r["description"] = json!("one\u{2029}two");
     });
     wait_until("the texts", || {
         settings(&main).is_ok_and(|g| g.topic != "The topic")
@@ -1184,8 +1185,8 @@ fn texts_with_control_characters_are_locked() {
     let got = settings(&main).unwrap();
     assert_eq!(got.topic, "ringbell");
     assert_eq!(got.announcement, "gnp.exe");
-    assert!(got.locks.topic && got.locks.announcement);
-    assert!(!got.locks.description);
+    assert_eq!(got.description, "one\ntwo");
+    assert!(got.locks.topic && got.locks.announcement && got.locks.description);
     for c in [
         RoomSettingsChanges {
             topic: Some("ring\u{7}bell!".into()),
@@ -1195,12 +1196,17 @@ fn texts_with_control_characters_are_locked() {
             announcement: Some("other".into()),
             ..changes()
         },
+        RoomSettingsChanges {
+            description: Some("one\ntwo!".into()),
+            ..changes()
+        },
     ] {
         assert_eq!(save(&main, c), Err(refused(Refusal::NotAllowed)));
     }
     let same = RoomSettingsChanges {
         topic: Some(got.topic),
         announcement: Some(got.announcement),
+        description: Some(got.description),
         ..changes()
     };
     assert_eq!(save(&main, same), Ok(()));
@@ -1554,6 +1560,44 @@ fn a_long_name_is_locked() {
     let got = settings(&main).unwrap();
     assert!(got.name.chars().count() <= 300);
     assert!(got.locks.name);
+}
+
+/// A name with the marks Hebrew and Arabic need is the room's own: shown as
+/// it is, editable, and untouched by a save of another field.
+#[test]
+fn a_name_with_direction_marks_is_editable() {
+    if proxied() {
+        return;
+    }
+    let (s, _routes, _actions) = setup_settings("settings-marked-name", false);
+    let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
+    for name in ["פרויקט C++\u{200F}", "\u{200F}Rustket צוות"] {
+        room_changed(&s, MAIN, |r| {
+            r["name"] = json!(name);
+            r["fname"] = json!(name);
+        });
+        wait_until("the name", || {
+            settings(&main).is_ok_and(|g| g.name.contains(name.trim_matches('\u{200F}')))
+        });
+        let got = settings(&main).unwrap();
+        assert_eq!(got.name, name);
+        assert!(!got.locks.name);
+        // The name as shown is no change; another field goes out alone.
+        let before = posted(&s.mock, SAVE_PATH);
+        let c = RoomSettingsChanges {
+            name: Some(got.name),
+            topic: Some(format!("about {name}")),
+            ..changes()
+        };
+        s.account
+            .set_room_action_wait_for_tests(Duration::from_millis(300));
+        assert_eq!(save(&main, c), Ok(()));
+        assert_eq!(posted(&s.mock, SAVE_PATH), before + 1);
+        let sent = s.mock.wait_request(|r| {
+            r.is("POST", SAVE_PATH) && r.json()["roomTopic"] == format!("about {name}")
+        });
+        assert_eq!(sent.json().get("roomName"), None);
+    }
 }
 
 /// The server's "not for this kind of room" codes are `NotAllowed`.

@@ -2,7 +2,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use iced::widget::{column, container, row, scrollable, space, text};
+use iced::widget::{column, container, row, scrollable, space};
 use iced::{Alignment, Element, Length, Theme, border};
 
 use super::button::icon_button_with;
@@ -14,6 +14,7 @@ use crate::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6, TEXT_BODY, TEXT_TITLE, font_semibold,
     tokens,
 };
+use crate::widget::text;
 
 /// Shows `overlay` centred over `base` on a dimmed backdrop, as a real iced
 /// overlay: it is drawn after the whole tree and blocks all input to `base`
@@ -229,7 +230,7 @@ fn toast_card<'a, Message: Clone + 'a>(
     }
     let accent = icon::sized(kind.icon(), 18.0).style(move |theme: &Theme| {
         let t = tokens(theme);
-        iced::widget::text::Style {
+        crate::widget::text::Style {
             color: Some(match kind {
                 BannerKind::Info => t.link,
                 BannerKind::Success => t.success_text,

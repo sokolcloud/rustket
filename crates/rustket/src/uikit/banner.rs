@@ -2,13 +2,13 @@
 //! room area; block actions emit and close it, the X sends `viewClosed`.
 //! Unlike the web, a banner whose title is a text object is shown too.
 
-use iced::widget::{column, container, row, text};
+use crate::i18n::t;
+use iced::widget::{column, container, row};
 use iced::{Alignment, Element, Length, Theme, border};
 use rocketchat::uikit::{StrOrText, Surface};
-use rust_i18n::t;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::theme::{SPACE_2, SPACE_3, TEXT_BODY, font_semibold, radius_md, tokens};
-use rustket_ui::widget::icon_button_with;
+use rustket_ui::widget::{icon_button_with, text};
 
 use super::modal::AppCtx;
 use super::render::{self, Env};

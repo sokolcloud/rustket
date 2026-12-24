@@ -2,9 +2,9 @@
 
 use std::time::Instant;
 
-use iced::widget::{column, container, row, text};
+use crate::i18n::t;
+use iced::widget::{column, container, row};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_core::config::IndicatorScheme;
 use rustket_core::room_list;
 use rustket_core::workspace::ConnectionState;
@@ -17,7 +17,7 @@ use rustket_ui::theme::{
 use rustket_ui::widget::{
     AvatarShape, AvatarSource, BannerKind, Toast, above, avatar, banner, dialog, empty_state,
     loading_placeholder, modal_keyed, primary_button, secondary_button, spinner, split,
-    status_strip, toasts_with, window_frame, window_titled,
+    status_strip, text, toasts_with, window_frame, window_titled,
 };
 
 use super::{App, Modal, Screen};
@@ -510,7 +510,7 @@ impl App {
                             text(host)
                                 .font(font_mono())
                                 .size(TEXT_BODY)
-                                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                                .wrapping(rustket_ui::widget::text::Wrapping::WordOrGlyph),
                         )
                         .padding(SPACE_2)
                         .width(Length::Fill)
@@ -534,7 +534,7 @@ impl App {
                 text(t!("deeplink.add_server_body", server = url.as_str()))
                     .size(TEXT_BODY)
                     // The end of a long address names its owner.
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    .wrapping(rustket_ui::widget::text::Wrapping::WordOrGlyph),
                 vec![
                     secondary_button(t!("app.cancel"), Some(Message::CloseModal)).into(),
                     primary_button(

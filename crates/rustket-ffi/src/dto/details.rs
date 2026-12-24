@@ -28,7 +28,7 @@ use super::people::{BlockAction, Blocking, MemberActions, block_offered, member_
 use super::rich::MAX_URL_LEN;
 use super::room_list::{AVATAR_PX, RoomKind, avatar_url, cut_id};
 use super::settings::{ArchiveAction, archive_action};
-use super::text::{MAX_ID_LEN, MAX_LABEL, label, paragraphs, sanitize_bidi};
+use super::text::{MAX_ID_LEN, MAX_LABEL, label, line, paragraphs, shown_label};
 use super::timeline::{Author, dm_partner};
 
 /// Rows a page of members or files holds at most (the desktop's panels page
@@ -217,7 +217,7 @@ pub(crate) fn details(ws: &Workspace, url: &ServerUrl, rid: &str, real_names: bo
     RoomDetails {
         rid: rid.to_owned(),
         name: label(&core_list::display_name(ws, entry, real_names), MAX_LABEL),
-        room_name: sanitize_bidi(cut_id(entry.name())).into_owned(),
+        room_name: shown_label(cut_id(entry.name())).into_owned(),
         kind: kind.into(),
         avatar_url: avatar_url(url, &avatar, rid),
         topic: text(room.and_then(|r| r.topic.as_ref())),
@@ -232,7 +232,7 @@ pub(crate) fn details(ws: &Workspace, url: &ServerUrl, rid: &str, real_names: bo
         favorite: core::is_favorite(ws, rid),
         dm_username: partner
             .filter(|u| u.len() <= MAX_ID_LEN)
-            .map(|u| sanitize_bidi(u).into_owned()),
+            .map(|u| shown_label(u).into_owned()),
         actions: RoomActions {
             favorite: allowed(RoomAction::Favorite(true)),
             hide: allowed(RoomAction::Hide),
@@ -667,7 +667,7 @@ pub(crate) fn bounded_roles<'a>(roles: impl Iterator<Item = &'a String>) -> Vec<
     roles
         .filter(|r| !r.is_empty() && r.len() <= MAX_ID_LEN)
         .take(MAX_ROLES)
-        .map(|r| sanitize_bidi(r).into_owned())
+        .map(|r| shown_label(r).into_owned())
         .collect()
 }
 
@@ -712,7 +712,7 @@ pub(crate) fn card(
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| label(username, MAX_LABEL));
     let status_text = core::user_status_text(ws, &user.id, user.status_text.as_deref())
-        .map(|s| label(&s, MAX_LABEL))
+        .map(|s| line(&s, MAX_LABEL))
         .filter(|s| !s.is_empty());
     let member =
         rid.and_then(|rid| member_actions(ws, rid, &user.id, username, room_roles.as_deref()));

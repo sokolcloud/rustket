@@ -1,17 +1,18 @@
 //! "Add a workspace": URL entry, server check, certificate prompt.
 //! Strings: `locales/add_server.yml`.
 
-use iced::widget::{column, container, text};
+use crate::i18n::t;
+use iced::widget::{column, container};
 use iced::{Element, Length, Task};
 use rocketchat::tls::Fingerprint;
 use rocketchat::{CertificateInfo, ServerUrl};
-use rust_i18n::t;
 use rustket_core::cleartext::insecure_url;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4, TEXT_CAPTION, font_mono};
 use rustket_ui::widget::{
-    BannerKind, above, banner, dialog, ghost_button, primary_button, secondary_button, text_field,
+    BannerKind, above, banner, dialog, ghost_button, primary_button, secondary_button, text,
+    text_field,
 };
 
 use super::cert::CertView;

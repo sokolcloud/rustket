@@ -23,12 +23,12 @@ pub mod viewer;
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
+use crate::i18n::t;
 use chrono::Local;
 use iced::widget::scrollable::{RelativeOffset, Viewport};
-use iced::widget::{button, column, container, row as hrow, scrollable, sensor, space, text};
+use iced::widget::{button, column, container, row as hrow, scrollable, sensor, space};
 use iced::{Alignment, Element, Length, Padding, Subscription, Task};
 use rocketchat::RcDate;
-use rust_i18n::t;
 use rustket_core::config::IndicatorScheme;
 use rustket_core::reads::SeenCount;
 use rustket_core::workspace::Changes;
@@ -36,7 +36,7 @@ use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_CAPTION, TEXT_SMALL};
 use rustket_ui::widget::{
-    BadgeKind, BannerKind, empty_state, keyed_list, loading_placeholder, spinner,
+    BadgeKind, BannerKind, empty_state, keyed_list, loading_placeholder, spinner, text,
 };
 
 use super::render::system;

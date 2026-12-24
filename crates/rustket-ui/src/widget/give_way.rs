@@ -200,12 +200,12 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for GiveWay<'_, Message> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use iced::widget::{row, text};
+    use iced::widget::row;
     use iced::{Alignment, Length};
 
     use super::*;
     use crate::probe::{bounds_at, check, long_contents, renderer};
-    use crate::widget::ellipsis;
+    use crate::widget::{ellipsis, text};
 
     // Content that fits is placed exactly as by a centred row.
     #[test]

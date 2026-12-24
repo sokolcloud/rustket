@@ -59,10 +59,10 @@ mod tests {
     use super::*;
     use crate::tree_probe::focus_after;
     use iced::advanced::widget::Id as WId;
-    use iced::widget::{button, column, container, space, text, text_input};
+    use iced::widget::{button, column, container, space, text_input};
     use iced::{Element, Event, Size, keyboard, mouse};
     use iced_runtime::user_interface::{Cache, UserInterface};
-    use rustket_ui::widget::{focus_cycle, focus_region, focus_ring, menu_nav};
+    use rustket_ui::widget::{focus_cycle, focus_region, focus_ring, menu_nav, text};
 
     #[derive(Debug, Clone, PartialEq)]
     enum M {

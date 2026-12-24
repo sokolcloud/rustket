@@ -1,6 +1,6 @@
 //! Sidebar building blocks: room rows, section headers, workspace rail items.
 
-use iced::widget::{button, column, container, row, space, stack, text};
+use iced::widget::{button, column, container, row, space, stack};
 use iced::{Alignment, Color, Element, Font, Length, Theme, border};
 
 use super::avatar::{AvatarShape, AvatarSource, avatar, face};
@@ -8,7 +8,7 @@ use super::badge::{
     BadgeCap, BadgeKind, BadgePlace, WorkspaceAt, WorkspaceBadge, badge, badge_in, dot,
     workspace_badge,
 };
-use super::ellipsis::ellipsis;
+use super::ellipsis::{ellipsis, prose_line};
 use super::flag::{FlagMark, flag_mark, flag_swatch};
 use super::focus_ring::focus_ring;
 use super::give_way::give_way;
@@ -20,6 +20,7 @@ use crate::theme::{
     IndicatorLook, RADIUS_PILL, SPACE_1, SPACE_2, TEXT_BODY, TEXT_CAPTION, TEXT_MICRO, Tokens,
     font_bold, font_medium, font_regular, font_semibold, indicator_look, radius_lg, tokens,
 };
+use crate::widget::text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Density {
@@ -35,6 +36,9 @@ pub enum Density {
 pub struct RoomListItemProps<Message> {
     pub avatar: AvatarSource,
     pub title: String,
+    /// The title is what people wrote (a thread's first words), not a name:
+    /// it keeps its direction marks.
+    pub title_is_prose: bool,
     /// Last message preview (extended mode only).
     pub subtitle: Option<String>,
     /// Formatted time of the last message.
@@ -73,6 +77,7 @@ impl<Message> RoomListItemProps<Message> {
         Self {
             avatar,
             title: title.into(),
+            title_is_prose: false,
             subtitle: None,
             time: None,
             badge: None,
@@ -226,8 +231,13 @@ pub fn room_list_item<'a, Message: Clone + 'a>(
             }),
         );
     }
-    title_row = title_row.push(
+    let title = if p.title_is_prose {
+        prose_line(p.title.clone())
+    } else {
         ellipsis(p.title.clone())
+    };
+    title_row = title_row.push(
+        title
             .size(TEXT_BODY)
             .font(title_font)
             .style(move |theme: &Theme| Some(colors(theme).title)),
@@ -267,7 +277,7 @@ pub fn room_list_item<'a, Message: Clone + 'a>(
                 .style(|theme: &Theme| Some(tokens(theme).link))
                 .into()
         } else {
-            let preview = ellipsis(p.subtitle.clone().unwrap_or_default())
+            let preview = prose_line(p.subtitle.clone().unwrap_or_default())
                 .size(TEXT_CAPTION + 1.0)
                 .style(move |theme: &Theme| Some(colors(theme).preview));
             match preview_font {

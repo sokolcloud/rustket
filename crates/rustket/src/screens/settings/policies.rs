@@ -2,10 +2,9 @@
 //! the top of every tab. The content is `crate::policy::page`'s model of the
 //! policy; this file lays it out. Strings: `locales/policy.yml` (`policy.*`).
 
-use iced::widget::text::Wrapping;
-use iced::widget::{Column, button, column, container, row, text};
+use crate::i18n::t;
+use iced::widget::{Column, button, column, container, row};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_core::policy::{
     Blocking, CoerceError, InvalidReason, Policy, ReportRow, RowStatus, SourceId, SourceInfo,
     display_text,
@@ -15,6 +14,8 @@ use rustket_ui::style;
 use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, font_mono, font_semibold,
 };
+use rustket_ui::widget::text;
+use rustket_ui::widget::text::Wrapping;
 use rustket_ui::widget::{focus_ring, secondary_button};
 
 use super::widgets::{caption, section};
@@ -149,7 +150,7 @@ fn tr(key: &str) -> String {
     t!(key).into_owned()
 }
 
-fn wrapped<'a>(s: String) -> iced::widget::Text<'a> {
+fn wrapped<'a>(s: String) -> rustket_ui::widget::text::Text<'a> {
     text(s).size(TEXT_BODY).wrapping(Wrapping::WordOrGlyph)
 }
 
@@ -166,7 +167,7 @@ pub(crate) fn source_label(id: &SourceId) -> String {
 }
 
 /// A source's raw id, on one line.
-fn source_id<'a>(id: &SourceId) -> iced::widget::Text<'a> {
+fn source_id<'a>(id: &SourceId) -> rustket_ui::widget::text::Text<'a> {
     text(display_text(&id.to_string()))
         .size(TEXT_CAPTION)
         .font(font_mono())

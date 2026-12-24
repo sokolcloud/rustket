@@ -9,18 +9,18 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use crate::i18n::t;
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use iced::widget::{column, container, image, progress_bar, row, text, text_input};
+use iced::widget::{column, container, image, progress_bar, row, text_input};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::RestClient;
 use rocketchat::rest::{Bytes, ProgressFn, UploadRequest, UploadSource};
-use rust_i18n::t;
 use rustket_core::files::mime_for;
 use rustket_core::settings::Settings;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_CAPTION, TEXT_SMALL};
 use rustket_ui::widget::{
-    BannerKind, ellipsis, icon_button_with, primary_button, secondary_button,
+    BannerKind, ellipsis, icon_button_with, primary_button, secondary_button, text,
 };
 use rustket_ui::{Icon, icon, style};
 

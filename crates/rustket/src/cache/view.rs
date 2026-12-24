@@ -1,14 +1,14 @@
 //! The offline connection strip and the Settings → Storage row.
 
+use crate::i18n::t;
 use chrono::{Local, TimeZone};
-use iced::widget::{column, row, text};
+use iced::widget::{column, row};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::md::TimestampValue;
-use rust_i18n::t;
 use rustket_core::workspace::ConnectionState;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_3, TEXT_BODY, TEXT_CAPTION};
-use rustket_ui::widget::{BannerKind, secondary_button, spinner, status_strip};
+use rustket_ui::widget::{BannerKind, secondary_button, spinner, status_strip, text};
 
 use crate::workspace::ServerState;
 

@@ -4,15 +4,14 @@
 use std::ops::Range;
 use std::time::Instant;
 
+use crate::i18n::t;
 use chrono::{DateTime, Local};
 use iced::widget::{
-    button, column, container, lazy, mouse_area, rich_text, row, scrollable, space, span, text,
-    text_input,
+    button, column, container, lazy, mouse_area, row, scrollable, space, span, text_input,
 };
 use iced::{Alignment, Element, Length};
 use rocketchat::ServerUrl;
 use rocketchat::models::{Message as RcMessage, RoomType};
-use rust_i18n::t;
 use rustket_core::config::UiPrefs;
 use rustket_core::room_list::{self, Avatar};
 use rustket_core::search::{Backend, Has, Origin, format_date};
@@ -24,8 +23,8 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     AvatarShape, MessageRowProps, Placement, TooltipPosition, avatar, ellipsis, empty_state,
-    give_way, header_bar, icon_button, icon_button_with, message_row, popover, sanitize_bidi,
-    secondary_button, spinner, tooltip,
+    give_way, header_bar, icon_button, icon_button_with, message_row, popover, rich_text,
+    secondary_button, shown_text, spinner, text, tooltip,
 };
 
 use super::{Msg, PICKER_ID, Picker, Provider, QUERY_ID, SearchState, SearchView};
@@ -331,7 +330,7 @@ impl SearchView {
         match p {
             Picker::From => {
                 for (u, name) in &self.suggestions {
-                    let shown = sanitize_bidi(name).into_owned();
+                    let shown = shown_text(name).into_owned();
                     col = col.push(picker_item(format!("@{u}"), shown, Msg::AddFrom(u.clone())));
                 }
             }
@@ -340,7 +339,7 @@ impl SearchView {
                     let secondary = if shown == name {
                         String::new()
                     } else {
-                        sanitize_bidi(shown).into_owned()
+                        shown_text(shown).into_owned()
                     };
                     col = col.push(picker_item(
                         format!("#{name}"),
@@ -531,7 +530,7 @@ impl SearchView {
         container(
             row![
                 icon::sized(glyph, 14.0).style(style::text_secondary),
-                text(sanitize_bidi(&c.room_name(rid)).into_owned())
+                text(shown_text(&c.room_name(rid)).into_owned())
                     .size(TEXT_SMALL)
                     .font(font_semibold()),
                 text(n.to_string())
@@ -613,7 +612,7 @@ impl SearchView {
             }
             let mut p = MessageRowProps::new(
                 avatar(src.clone(), 32.0, AvatarShape::Rounded),
-                sanitize_bidi(&name).into_owned(),
+                shown_text(&name).into_owned(),
                 time.clone(),
                 body,
             );

@@ -2,16 +2,16 @@
 //! pages), the edit dialog (`rooms.saveRoomSettings` with dirty fields plus
 //! `default`/`favorite`, archive as a separate call) and deletion.
 
-use iced::widget::{button, column, row, text};
+use crate::i18n::t;
+use iced::widget::{button, column, row};
 use iced::{Alignment, Element, Task};
 use rocketchat::models::admin::{AdminRoom, AdminRoomType, FavoriteSetting, RoomSettingsUpdate};
 use rocketchat::models::{Paginated, RoomType};
-use rust_i18n::t;
 use rustket_core::permissions::{RoomEditLocks, room_edit_locks_of};
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SMALL, font_medium};
-use rustket_ui::widget::danger_button;
+use rustket_ui::widget::{danger_button, text};
 
 use super::common::{
     Confirm, Cx, List, ListMsg, Step, date, err_text, field, form_dialog, input, kv, list_view,

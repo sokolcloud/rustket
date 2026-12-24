@@ -2,16 +2,17 @@
 //! the app's settings form (labels from the app's own translations), its logs
 //! and uninstall. Installing from the marketplace opens the browser.
 
-use iced::widget::{button, column, container, pick_list, row, text};
+use crate::i18n::t;
+use iced::widget::{button, column, container, pick_list, row};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::models::{AppInfo, AppLogs, AppLogsQuery, AppSetting, AppsCount, LanguageMap};
-use rust_i18n::t;
 use rustket_core::permissions::has_permission;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SMALL, font_medium, font_mono};
 use rustket_ui::widget::{
     BannerKind, ChipKind, above, banner, chip, danger_button, primary_button, secondary_button,
+    shown_label, text,
 };
 use serde_json::Value;
 
@@ -624,6 +625,6 @@ struct Choice {
 
 impl std::fmt::Display for Choice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.label)
+        f.write_str(&shown_label(&self.label))
     }
 }

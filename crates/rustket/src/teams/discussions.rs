@@ -4,16 +4,16 @@
 //! the list (the server unsets `drid`); the timeline marks its message as
 //! deleted ([`deleted_label`]).
 
-use iced::widget::{column, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{column, row, scrollable};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::{Message, Paginated};
 use rocketchat::rest::Page;
-use rust_i18n::t;
 use rustket_core::workspace::Changes;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, font_medium};
-use rustket_ui::widget::ellipsis;
+use rustket_ui::widget::{ellipsis, text};
 
 use crate::error::Res;
 use crate::room::panel::paged::{LoadState, PageReq, Paged};

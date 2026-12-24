@@ -1,15 +1,15 @@
 //! Notifications tab: desktop notifications, preview, sound and a test;
 //! message reminders; pausing (busy while paused, working hours).
 
+use crate::i18n::t;
 use chrono::Weekday;
-use iced::widget::{checkbox, column, container, pick_list, row, text};
+use iced::widget::{checkbox, column, container, pick_list, row};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_core::config::REMINDER_MORNING_HOURS;
 use rustket_core::quiet::DayHours;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, TEXT_BODY, TEXT_CAPTION};
-use rustket_ui::widget::secondary_button;
+use rustket_ui::widget::{secondary_button, text};
 
 use rustket_core::policy::LockedPref;
 

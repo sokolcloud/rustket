@@ -4,10 +4,10 @@
 //! E2E keys (`users.resetE2EKey`, second factor through the account prompt;
 //! the server revokes every login token, so the app logs out).
 
-use iced::widget::{column, row, text};
+use crate::i18n::t;
+use iced::widget::{column, row};
 use iced::{Alignment, Element, Length};
 use rocketchat::e2e::Zeroizing;
-use rust_i18n::t;
 use rustket_core::e2e::AccountE2eState;
 use rustket_core::e2e::passphrase::{PassphraseRule, passphrase_rules};
 use rustket_ui::icon::{self, Icon};
@@ -17,7 +17,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     BannerKind, ChipKind, above, banner, chip, danger_button, primary_button, secondary_button,
-    text_field,
+    text, text_field,
 };
 
 use super::two_factor::{self, Op};

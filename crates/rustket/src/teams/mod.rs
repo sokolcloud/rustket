@@ -13,9 +13,9 @@ pub mod discussions;
 pub mod info;
 pub mod members;
 
+use crate::i18n::t;
 use iced::Element;
 use rocketchat::models::RoomType;
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::teams;
 use rustket_core::workspace::Changes;
@@ -129,9 +129,10 @@ pub fn back_link_with<'a, M: Clone + 'a>(
     on: M,
     topic: Element<'a, M>,
 ) -> Element<'a, M> {
-    use iced::widget::{mouse_area, row, text};
+    use iced::widget::{mouse_area, row};
     use rustket_ui::icon::{self, Icon};
     use rustket_ui::theme::{TEXT_CAPTION, tokens};
+    use rustket_ui::widget::text;
     let label = rustket_ui::widget::ellipsis(t!("teams.back_to_team", team = team).into_owned())
         .width(iced::Length::Shrink)
         .size(TEXT_CAPTION)

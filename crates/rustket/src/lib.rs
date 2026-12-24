@@ -33,6 +33,8 @@ pub use rustket_core::deeplink;
 pub mod desktop;
 pub mod dialogs;
 pub mod drafts;
+#[cfg(test)]
+mod drawn_sources;
 pub mod e2e;
 pub mod error;
 pub mod focus;

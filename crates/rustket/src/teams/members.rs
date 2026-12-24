@@ -4,11 +4,11 @@
 //! the main room (they post the system messages and broadcast `roles-change`,
 //! unlike `teams.updateMember`), and the two-step "remove from team" dialog.
 
-use iced::widget::{column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::{Paginated, RoomType, TeamMember, UserStatus};
 use rocketchat::rest::{MemberFilter, Page, TeamRef};
-use rust_i18n::t;
 use rustket_core::teams;
 use rustket_core::workspace::Changes;
 use rustket_ui::icon::Icon;
@@ -16,7 +16,7 @@ use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, font_medium};
 use rustket_ui::widget::{
     ChipKind, MenuEntry, MenuItem, Placement, chip, dialog, ellipsis, icon_button_with,
-    popover_menu, presence_dot, primary_button, secondary_button, text_field,
+    popover_menu, presence_dot, primary_button, secondary_button, text, text_field,
 };
 
 use super::chooser::{self, Chooser, Flow, Outcome};

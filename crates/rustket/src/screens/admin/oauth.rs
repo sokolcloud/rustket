@@ -3,10 +3,10 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::i18n::t;
 use iced::widget::{column, container, row};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::models::admin::OAuthApp;
-use rust_i18n::t;
 use rustket_ui::icon::Icon;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4};
 use rustket_ui::widget::{danger_button, icon_button, primary_button};

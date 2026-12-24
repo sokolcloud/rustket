@@ -40,7 +40,7 @@ use super::signout::{self, SignOutCmd, SignOutDone};
 use super::view::{self, ViewCmd, ViewState};
 use crate::dto::account::{Abilities, AccountNotice, AccountPhase, AccountSnapshot, Me};
 use crate::dto::room_list::AVATAR_PX;
-use crate::dto::text::{MAX_ID_LEN, MAX_LABEL, label};
+use crate::dto::text::{MAX_ID_LEN, MAX_LABEL, label, line};
 use crate::dto::upload::UploadsSummary;
 use crate::{AppShared, FfiError, runtime};
 
@@ -403,7 +403,7 @@ impl Actor {
             status_text: me
                 .status_text
                 .as_deref()
-                .map(|t| label(t, MAX_LABEL))
+                .map(|t| line(t, MAX_LABEL))
                 .filter(|t| !t.is_empty()),
             status_expires_at_ms: self
                 .ws

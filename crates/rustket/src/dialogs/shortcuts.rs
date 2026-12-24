@@ -1,14 +1,14 @@
 //! The keyboard shortcuts cheat sheet (Ctrl/Cmd+/, status menu "Keyboard
 //! shortcuts", Settings), built from `crate::keymap::GROUPS`. Stateless.
 
-use iced::widget::{column, row, text};
+use crate::i18n::t;
+use iced::widget::{column, row};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_ui::style;
 use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, font_semibold,
 };
-use rustket_ui::widget::{dialog, kbd, secondary_button};
+use rustket_ui::widget::{dialog, kbd, secondary_button, text};
 
 use crate::keymap::{self, ESCAPE_CLOSE_LABEL, ESCAPE_LABEL};
 use crate::message::Message;

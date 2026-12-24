@@ -245,7 +245,7 @@ impl Room {
             epoch: 0,
             version: 0,
             header: RoomHeader {
-                name: crate::dto::text::sanitize_bidi(self.rid_str()).into_owned(),
+                name: crate::dto::text::shown_label(self.rid_str()).into_owned(),
                 kind: RoomKind::Channel,
                 avatar_url: String::new(),
                 topic: None,

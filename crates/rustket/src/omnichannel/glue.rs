@@ -5,10 +5,10 @@
 
 use std::time::Duration;
 
+use crate::i18n::t;
 use iced::{Element, Task};
 use rocketchat::models::{AgentStatus, Room, RoomType, UserStatus};
 use rocketchat::session::{ChangeKind, OmnichannelEvent, SessionEvent};
-use rust_i18n::t;
 use rustket_core::{Change, ServerId, Workspace};
 use rustket_ui::widget::BannerKind;
 

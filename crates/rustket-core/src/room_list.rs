@@ -12,6 +12,7 @@ use rocketchat::models::{
 use crate::config::{SidebarSort, UiPrefs};
 use crate::flags::FlagColor;
 use crate::indicators::{IndicatorScheme, RcBadge, rc_badge};
+use crate::shown_text::is_blank;
 use crate::sidebar_layout::{GroupType, Layout, MAX_STARRED_THREADS, SectionId, ThreadsMode};
 use crate::workspace::{RoomEntry, Workspace};
 
@@ -472,7 +473,8 @@ fn is_group_dm(e: &RoomEntry) -> bool {
 /// Room display name following Rocket.Chat's `roomCoordinator.getRoomName`.
 pub fn display_name(ws: &Workspace, e: &RoomEntry, use_real_names: bool) -> String {
     let name = e.name();
-    let fname = e.fname();
+    // A name of which nothing is seen is none.
+    let fname = e.fname().filter(|f| !is_blank(f));
     let s = match e.room_type() {
         RoomType::Direct => {
             if use_real_names {
@@ -669,12 +671,15 @@ pub fn preview(
     use_real_names: bool,
 ) -> Preview {
     let own = ws.user_id().is_some_and(|id| id == m.u.id);
+    let name = m.u.name.as_deref().filter(|n| !is_blank(n));
+    let username = m.u.username.as_deref();
     let author_name = if use_real_names {
-        m.u.name.clone().or(m.u.username.clone())
+        name.or(username)
     } else {
-        m.u.username.clone().or(m.u.name.clone())
+        username.or(name)
     }
-    .or(m.alias.clone());
+    .or(m.alias.as_deref())
+    .map(str::to_owned);
     let author = (!own && (room_type != RoomType::Direct || group_dm))
         .then_some(author_name)
         .flatten();

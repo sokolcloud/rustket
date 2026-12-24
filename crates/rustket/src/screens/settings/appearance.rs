@@ -1,13 +1,13 @@
 //! Appearance tab: theme, mode, density, zoom, names, avatars, clock,
 //! renderer and title bar.
 
-use iced::widget::{button, row, text};
+use crate::i18n::t;
+use iced::widget::{button, row};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_core::config::{Density, IndicatorScheme, Theme as ThemePref, ZOOM_RANGE};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, TEXT_BODY, TEXT_SUBTITLE};
-use rustket_ui::widget::{focus_ring, secondary_button};
+use rustket_ui::widget::{focus_ring, secondary_button, text};
 
 use super::pickers::theme_picker;
 use super::widgets::{field, section, segmented, switch, switch_with};

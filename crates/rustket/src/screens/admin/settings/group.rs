@@ -1,9 +1,9 @@
 //! Views of the settings editor: the group list with search, a group page
 //! with tabs and (collapsible) sections, the save bar, and the dialogs.
 
-use iced::widget::{button, column, container, row, text};
+use crate::i18n::t;
+use iced::widget::{button, column, container, row};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_core::admin::settings_editor::GroupPage;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
@@ -12,7 +12,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     BannerKind, above, banner, dialog, ghost_button, loading_placeholder, primary_button,
-    secondary_button,
+    secondary_button, text,
 };
 
 use super::super::common::{back_row, input, muted, search_bar, strip_tags, title_row};

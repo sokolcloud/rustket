@@ -5,9 +5,9 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::i18n::t;
 use iced::{Element, Task};
 use rocketchat::rest::HistoryOptions;
-use rust_i18n::t;
 use rustket_core::inbox::feeds::FEED_PAGE;
 use rustket_core::inbox::load::{self, Fetch, LoadFailure, Next};
 use rustket_core::reads::ReadReq;

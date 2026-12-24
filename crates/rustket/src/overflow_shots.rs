@@ -4,9 +4,10 @@
 
 use std::path::Path;
 
-use iced::widget::{column, row, space, text};
+use iced::widget::{column, row, space};
 use iced::{Element, Length};
 use rustket_ui::widget as w;
+use rustket_ui::widget::text;
 
 use crate::tree_probe::{long_contents, shoot};
 

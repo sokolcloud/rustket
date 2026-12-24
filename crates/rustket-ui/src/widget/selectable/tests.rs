@@ -724,8 +724,8 @@ fn click_area_rows_ignore_drags_and_links() {
 
 #[test]
 fn shortcuts_yield_after_a_press_the_scope_did_not_see() {
-    use crate::widget::hover_box;
-    use iced::widget::{button, container, text};
+    use crate::widget::{hover_box, text};
+    use iced::widget::{button, container};
     let view = || -> El {
         press_guard(hover_box(
             scope(blocks(&["alpha beta", "gamma"])),

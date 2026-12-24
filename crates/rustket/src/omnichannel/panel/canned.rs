@@ -2,14 +2,14 @@
 //! may use, filtered by scope and text; "Use" inserts the text into the
 //! composer. Without the license module the panel explains why it is empty.
 
-use iced::widget::{Column, column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{Column, column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::{CannedResponse, CannedScope};
-use rust_i18n::t;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_SMALL, font_semibold};
-use rustket_ui::widget::{ChipKind, chip, divider, secondary_button};
+use rustket_ui::widget::{ChipKind, chip, divider, prose, secondary_button, text};
 
 use crate::room::panel::common::{self, filter_pills, search_field};
 use crate::room::{Action, ComposeIntent, Effect, UpdateCtx, ViewCtx};
@@ -108,7 +108,7 @@ impl CannedPanel {
                         ]
                         .spacing(SPACE_2)
                         .align_y(Alignment::Center),
-                        text(r.text.clone())
+                        prose(r.text.clone())
                             .size(TEXT_SMALL)
                             .style(style::text_secondary),
                     ]

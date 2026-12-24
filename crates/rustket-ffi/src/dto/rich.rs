@@ -3,6 +3,7 @@
 //! Compose `AnnotatedString`. Built from the message's `md` tree
 //! (`@rocket.chat/message-parser`), or from `msg` when there is no usable tree.
 
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, Ref, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -13,8 +14,8 @@ use rocketchat::models::md::{self, Block, Inline, ListItem};
 use rustket_core::emoji::{EmojiRegistry, ResolvedEmoji};
 
 use super::text::{
-    MAX_ID_LEN, MAX_LABEL, cut_at, is_bidi_control, is_blank_text, label, sanitize_bidi,
-    trim_bounded, trim_start_bounded,
+    MAX_ID_LEN, MAX_LABEL, cut_at, is_blank_text, is_direction_control, label, shown_label,
+    shown_text, trim_bounded, trim_start_bounded,
 };
 
 /// The text of a message, top to bottom.
@@ -142,8 +143,8 @@ pub(crate) struct RichContext<'a> {
 /// A body whose tree the gate dropped (`md_dropped`) is such plain text too:
 /// the desktop parses it for its formatting, the facade does not (it would
 /// parse every such row again on every publish).
-/// Message text is multi-line user text: bidi controls are kept (names in
-/// mentions are labels and lose them). The `[ ](permalink)` link of a quote
+/// Every span is cleaned ([`shown_text`]): no direction control, no paragraph
+/// separator but `\n`. The `[ ](permalink)` link of a quote
 /// or forward is left out: its attachment shows it. The result weighs at
 /// most `limit` (see [`weight`]; at least [`MIN_WEIGHT`]): a longer text is
 /// cut and ends with a `…` span. Also what it is charged (see [`render`])
@@ -159,13 +160,12 @@ pub(crate) fn rich_text_charged(
     let Some(root) = tree else {
         // A quote reply on its way has no tree yet: its quote links are not
         // shown (the echo's quote attachments show them).
-        let (text, cut) = if m.temp == Some(true) {
-            plain_cut(without_quote_lines(&m.msg), limit)
+        let msg = if m.temp == Some(true) {
+            without_quote_lines(&m.msg)
         } else {
-            plain_cut(&m.msg, limit)
+            &m.msg
         };
-        let charged = weight(&text);
-        return (text, charged, cut);
+        return plain_cut(msg, limit);
     };
     let source = Source {
         msg: &m.msg,
@@ -210,11 +210,16 @@ fn render(
 ) -> (RichText, usize, bool) {
     let mut w = Walker::new(source, cx, limit);
     w.blocks(root, 0, false);
-    let cut = w.meter.is_cut();
-    let text = RichText { blocks: w.out };
+    charged(w.out, &w.meter, limit)
+}
+
+/// `blocks` as a text, what it is charged and whether it was cut, once
+/// `meter` has weighed them within `limit`.
+fn charged(blocks: Vec<TextBlock>, meter: &Meter, limit: usize) -> (RichText, usize, bool) {
+    let text = RichText { blocks };
     let shown = weight(&text);
-    let charged = shown.max(shown.saturating_add(w.meter.unshown.get()).min(limit));
-    (text, charged, cut)
+    let charged = shown.max(shown.saturating_add(meter.unshown.get()).min(limit));
+    (text, charged, meter.is_cut())
 }
 
 /// The bytes UniFFI writes for a string: its length (4) and its UTF-8.
@@ -316,6 +321,12 @@ impl Meter {
         self.cut.get()
     }
 
+    /// Takes `cost` for what was read and is not shown.
+    fn unshown(&self, cost: usize) {
+        self.left.set(self.left.get().saturating_sub(cost));
+        self.unshown.set(self.unshown.get().saturating_add(cost));
+    }
+
     /// Takes the weight of a block of `kind`; false (and the text cut) when
     /// it does not fit, or the text is cut already.
     fn open(&self, kind: &BlockKind) -> bool {
@@ -373,22 +384,28 @@ impl Meter {
     }
 }
 
-/// One paragraph of plain text per line of `text`, weighing at most
-/// `limit` (at least [`MIN_WEIGHT`]).
-pub(crate) fn plain_within(text: &str, limit: usize) -> RichText {
-    plain_cut(text, limit).0
-}
-
-/// [`plain_within`] and whether it was cut (it ends with the mark).
-fn plain_cut(text: &str, limit: usize) -> (RichText, bool) {
+/// One paragraph of plain text per line of `text`, cleaned
+/// ([`shown_text`]), weighing at most `limit` (at least [`MIN_WEIGHT`]);
+/// what it is charged (its weight and what the cleaning took out) and
+/// whether it was cut (it ends with the mark).
+fn plain_cut(text: &str, limit: usize) -> (RichText, usize, bool) {
     let meter = Meter::new(limit);
     let mut blocks = Vec::new();
     if text.is_empty() {
-        return (RichText { blocks }, false);
+        return charged(blocks, &meter, limit);
     }
-    // Every byte of a line costs at least a byte, its line break too: the
-    // meter is out before `limit` bytes, so nothing past them is scanned.
-    let text = cut_at(text, limit);
+    // Every byte costs at least a byte, a line break and what is taken out
+    // too: the meter is out before `limit` bytes, so nothing past them is
+    // scanned.
+    let read = cut_at(text, limit);
+    let text = shown_text(read);
+    if let Cow::Owned(_) = text {
+        let controls = read.matches(|c: char| {
+            is_direction_control(c)
+                || (c.is_control() && !matches!(c, '\t'..='\r' | '\u{1C}'..='\u{1E}' | '\u{85}'))
+        });
+        meter.unshown(controls.map(str::len).sum());
+    }
     for line in text.split('\n') {
         // Not cut yet (the loop ends at a cut): the mark goes in a
         // paragraph of its own.
@@ -400,13 +417,12 @@ fn plain_cut(text: &str, limit: usize) -> (RichText, bool) {
             });
             break;
         }
-        let line = line.strip_suffix('\r').unwrap_or(line);
         let mut spans = Vec::new();
         if !line.is_empty() {
             meter.span(
                 &mut spans,
                 TextSpan {
-                    text: cut_at(line, limit).to_owned(),
+                    text: line.to_owned(),
                     ..TextSpan::default()
                 },
             );
@@ -420,7 +436,7 @@ fn plain_cut(text: &str, limit: usize) -> (RichText, bool) {
             break;
         }
     }
-    (RichText { blocks }, meter.is_cut())
+    charged(blocks, &meter, limit)
 }
 
 /// `[ ](permalink)` of a quote or forward: a blank label and the target
@@ -506,9 +522,8 @@ pub(crate) fn attachment_text(
         links: Links::Given(&src.links),
     };
     let plain = |text: &str| {
-        let rich = plain_within(text, limit);
-        let w = weight(&rich);
-        (rich, w)
+        let (r, c, _) = plain_cut(text, limit);
+        (r, c)
     };
     let (rich, charged) = match src.md {
         Some(root) if usable(&root) => {
@@ -540,7 +555,7 @@ pub(crate) fn attachment_text(
 /// One paragraph of plain text per line of `text`.
 #[cfg(test)]
 pub(crate) fn plain(text: &str) -> RichText {
-    plain_within(text, usize::MAX)
+    plain_cut(text, usize::MAX).0
 }
 
 /// The URL to open for a link target: `http`, `https` and `mailto` (any
@@ -567,7 +582,11 @@ fn parse_link(src: &str) -> Option<url::Url> {
         return None;
     }
     let src = src.trim();
-    if src.is_empty() || src.chars().any(|c| c.is_control() || is_bidi_control(c)) {
+    if src.is_empty()
+        || src
+            .chars()
+            .any(|c| c.is_control() || is_direction_control(c))
+    {
         return None;
     }
     let lower = src.to_ascii_lowercase();
@@ -623,21 +642,21 @@ struct Style {
     strike: bool,
     spoiler: bool,
     link: Option<Rc<str>>,
-    /// Inside a link's label (or an inline picture's), which is judged and
-    /// shown without bidi controls, as names are: an override could make it
-    /// read as another address than the one it opens.
-    label: bool,
 }
 
 impl Style {
+    /// The span of `text`, cleaned: a control in one span would turn the
+    /// ones after it, and a link would read as another address than the one
+    /// it opens. A text a member can fill with what is taken out is charged
+    /// for what was read ([`Walker::read_span`], [`Meter::span_costing`]).
     fn span(&self, text: &str) -> TextSpan {
-        let text = if self.label {
-            sanitize_bidi(text).into_owned()
-        } else {
-            text.to_owned()
-        };
         TextSpan {
-            text,
+            // What opens an address is a label: no mark in it turns it around.
+            text: match self.link {
+                Some(_) => shown_label(text),
+                None => shown_text(text),
+            }
+            .into_owned(),
             bold: self.bold,
             italic: self.italic,
             strike: self.strike,
@@ -721,24 +740,27 @@ impl Walker<'_, '_> {
         cut_at(s, self.meter.left.get())
     }
 
-    /// The span of `read` (what a node's text can still keep) in `style`:
-    /// inside a label, whose bidi controls are taken out, charged for the
-    /// bytes read rather than for what is left of them.
+    /// The span of `read` (what a node's text can still keep) in `style`,
+    /// charged for the bytes read rather than for what the cleaning leaves
+    /// of them.
     fn read_span(&self, out: &mut Vec<TextSpan>, style: &Style, read: &str, code: bool) {
         let span = TextSpan {
             code,
             ..style.span(read)
         };
-        if style.label {
-            self.meter.span_costing(out, span, read.len());
-        } else {
-            self.meter.span(out, span);
-        }
+        self.meter.span_costing(out, span, read.len());
     }
 
     /// A node shown as plain text: `prefix`, what can still be kept of
     /// `value`, and `suffix` when nothing of `value` was cut.
-    fn as_text(&self, prefix: &str, value: &str, suffix: &str, style: &Style) -> TextSpan {
+    fn as_text(
+        &self,
+        out: &mut Vec<TextSpan>,
+        prefix: &str,
+        value: &str,
+        suffix: &str,
+        style: &Style,
+    ) {
         let kept = self.room(value);
         let mut text = String::with_capacity(prefix.len() + kept.len() + suffix.len());
         text.push_str(prefix);
@@ -746,7 +768,7 @@ impl Walker<'_, '_> {
         if kept.len() == value.len() {
             text.push_str(suffix);
         }
-        style.span(&text)
+        self.read_span(out, style, &text, false);
     }
 
     /// The UTF-16 units of `msg` encoded so far, after encoding in bulk from
@@ -875,17 +897,13 @@ impl Walker<'_, '_> {
         if !self.open(&kind, depth) {
             return;
         }
+        let style = Style {
+            spoiler,
+            ..Style::default()
+        };
         let mut spans = Vec::new();
-        self.meter.span(
-            &mut spans,
-            TextSpan {
-                // Never more than can be kept: the rest is cut anyway.
-                text: cut_at(text, self.meter.left.get()).to_owned(),
-                code: true,
-                spoiler,
-                ..TextSpan::default()
-            },
-        );
+        // Never more than can be kept: the rest is cut anyway.
+        self.read_span(&mut spans, &style, self.room(text), true);
         self.push(kind, depth, spans);
     }
 
@@ -1077,7 +1095,6 @@ impl Walker<'_, '_> {
                 }
                 let inner = Style {
                     link: safe_url(src).map(Rc::from),
-                    label: true,
                     ..style.clone()
                 };
                 let before = out.len();
@@ -1118,7 +1135,7 @@ impl Walker<'_, '_> {
                     .as_slice()
                     .iter()
                     .for_each(|i| i.plain_text(&mut alt));
-                let alt = sanitize_bidi(&alt).into_owned();
+                let alt = shown_text(&alt).into_owned();
                 let blank = is_blank_text(&alt);
                 let hint = if blank {
                     None
@@ -1128,7 +1145,6 @@ impl Walker<'_, '_> {
                 let text = if blank { src } else { alt.as_str() };
                 let inner = Style {
                     link: safe_url(src).map(Rc::from),
-                    label: true,
                     ..style.clone()
                 };
                 self.read_span(out, &inner, self.room(text), false);
@@ -1137,30 +1153,17 @@ impl Walker<'_, '_> {
                 }
             }
             // A name longer than an id can be names nobody: plain text.
-            Inline::MentionUser { value } if value.value.len() > MAX_ID_LEN => self
-                .meter
-                .span(out, self.as_text("@", &value.value, "", style)),
-            Inline::MentionUser { value } => {
-                self.meter.span(out, self.mention_user(&value.value, style))
+            Inline::MentionUser { value } if value.value.len() > MAX_ID_LEN => {
+                self.as_text(out, "@", &value.value, "", style);
             }
-            Inline::MentionChannel { value } if value.value.len() > MAX_ID_LEN => self
-                .meter
-                .span(out, self.as_text("#", &value.value, "", style)),
-            Inline::MentionChannel { value } => self.meter.span(
-                out,
-                TextSpan {
-                    mention: Some(MentionRef {
-                        kind: MentionKind::Room,
-                        target: value.value.clone(),
-                    }),
-                    ..style.span(&format!("#{}", sanitize_bidi(&value.value)))
-                },
-            ),
-            Inline::Emoji(e) => {
-                if let Some(span) = self.emoji(e, style) {
-                    self.meter.span(out, span);
-                }
+            Inline::MentionUser { value } => self.mention_user(out, &value.value, style),
+            Inline::MentionChannel { value } if value.value.len() > MAX_ID_LEN => {
+                self.as_text(out, "#", &value.value, "", style);
             }
+            Inline::MentionChannel { value } => {
+                self.mention(out, MentionKind::Room, &value.value, &value.value, style);
+            }
+            Inline::Emoji(e) => self.emoji(out, e, style),
             Inline::Color { value } => self.meter.span(
                 out,
                 style.span(&format!("#{:02x}{:02x}{:02x}", value.r, value.g, value.b)),
@@ -1177,7 +1180,7 @@ impl Walker<'_, '_> {
                 // A `PLAIN_TEXT` node, or a `[start, end]` range of `msg`.
                 let given = fallback.as_ref().and_then(|f| {
                     if let Some(v) = f.get("value").and_then(|v| v.as_str()) {
-                        return Some(cut_at(v, self.meter.left.get()).to_owned());
+                        return Some(self.room(v).to_owned());
                     }
                     let range = f.as_array()?;
                     let start = range.first()?.as_u64()?;
@@ -1195,9 +1198,10 @@ impl Walker<'_, '_> {
                 // than its meter had and its text showed.
                 let read = given.as_ref().map_or(0, String::len).max(units_read);
                 let text = given
-                    .filter(|t| !t.trim().is_empty())
+                    .filter(|t| !is_blank_text(t))
                     .or_else(|| date.map(|d| d.to_iso()))
                     .unwrap_or_else(|| self.room(&value.timestamp).to_owned());
+                let read = read.max(text.len());
                 let span = TextSpan {
                     timestamp_ms: date.map(|d| d.timestamp_millis()),
                     ..style.span(&text)
@@ -1220,7 +1224,28 @@ impl Walker<'_, '_> {
         })
     }
 
-    fn mention_user(&self, name: &str, style: &Style) -> TextSpan {
+    /// A mention of `target`, shown as `shown` after its sign.
+    fn mention(
+        &self,
+        out: &mut Vec<TextSpan>,
+        kind: MentionKind,
+        target: &str,
+        shown: &str,
+        style: &Style,
+    ) {
+        let sign = if kind == MentionKind::Room { '#' } else { '@' };
+        let text = format!("{sign}{shown}");
+        let span = TextSpan {
+            mention: Some(MentionRef {
+                kind,
+                target: target.to_owned(),
+            }),
+            ..style.span(&text)
+        };
+        self.meter.span_costing(out, span, text.len());
+    }
+
+    fn mention_user(&self, out: &mut Vec<TextSpan>, name: &str, style: &Style) {
         let kind = match name {
             "all" => MentionKind::All,
             "here" => MentionKind::Here,
@@ -1245,17 +1270,10 @@ impl Walker<'_, '_> {
                 names.get(name).and_then(Option::as_deref)
             })
             .flatten();
-        let shown = resolved.unwrap_or(name);
-        TextSpan {
-            mention: Some(MentionRef {
-                kind,
-                target: name.to_owned(),
-            }),
-            ..style.span(&format!("@{}", sanitize_bidi(shown)))
-        }
+        self.mention(out, kind, name, resolved.unwrap_or(name), style);
     }
 
-    fn emoji(&self, e: &md::Emoji, style: &Style) -> Option<TextSpan> {
+    fn emoji(&self, out: &mut Vec<TextSpan>, e: &md::Emoji, style: &Style) {
         let value = e.value.as_ref().map(|v| v.value.as_str());
         let fields = [e.unicode.as_deref(), e.short_code.as_deref(), value];
         if fields.iter().flatten().any(|f| f.len() > MAX_ID_LEN) {
@@ -1263,13 +1281,16 @@ impl Walker<'_, '_> {
             // a shortcode keeps its colons (the closing one unless it is cut).
             let unicode = e.unicode.as_deref().filter(|u| !u.is_empty());
             if let Some(u) = unicode {
-                return Some(self.as_text("", u, "", style));
+                return self.as_text(out, "", u, "", style);
             }
             let code = [e.short_code.as_deref(), value]
                 .into_iter()
                 .flatten()
-                .find(|f| !f.is_empty())?;
-            return Some(self.as_text(":", code, ":", style));
+                .find(|f| !f.is_empty());
+            if let Some(code) = code {
+                self.as_text(out, ":", code, ":", style);
+            }
+            return;
         }
         let code = e
             .short_code
@@ -1277,7 +1298,7 @@ impl Walker<'_, '_> {
             .or(e.value.as_ref().map(|v| v.value.as_str()))
             .map(|c| c.trim().trim_matches(':'))
             .filter(|c| !c.is_empty());
-        let given = e.unicode.as_deref().filter(|u| !u.is_empty());
+        let given = e.unicode.as_deref().filter(|u| !is_blank_text(u));
         let (shortcode, unicode, image_url) = match (given, code) {
             (Some(u), code) => {
                 let shortcode = match code {
@@ -1297,17 +1318,19 @@ impl Walker<'_, '_> {
                 }
                 None => (code.to_owned(), None, None),
             },
-            (None, None) => return None,
+            (None, None) => return,
         };
         let text = unicode.clone().unwrap_or_else(|| format!(":{shortcode}:"));
-        Some(TextSpan {
+        // At most `MAX_ID_LEN` each: cleaned like the text they stand for.
+        let span = TextSpan {
             emoji: Some(EmojiRef {
-                shortcode,
-                unicode,
+                shortcode: shown_text(&shortcode).into_owned(),
+                unicode: unicode.map(|u| shown_text(&u).into_owned()),
                 image_url,
             }),
             ..style.span(&text)
-        })
+        };
+        self.meter.span_costing(out, span, text.len());
     }
 }
 
@@ -1885,7 +1908,7 @@ pub(crate) mod tests {
         // Plain text: after its block (9) and a span's fixed part (13), 11
         // bytes are left, which end in the middle of the sixth `я`.
         let limit = MIN_WEIGHT + 9 + 13 + 11;
-        let p = plain_within(&"я".repeat(100), limit);
+        let p = plain_cut(&"я".repeat(100), limit).0;
         assert!(weight(&p) <= limit);
         assert_eq!(flat(&p), format!("{}…", "я".repeat(5)));
     }
@@ -2198,7 +2221,7 @@ pub(crate) mod tests {
         assert_eq!(spans.last().map(|s| s.text.as_str()), Some(MARK));
     }
 
-    /// `plain_within` before its text was cut ahead of the split.
+    /// [`plain_cut`] before its text was cut ahead of the split.
     fn plain_uncut(text: &str, limit: usize) -> RichText {
         let meter = Meter::new(limit);
         let mut blocks = Vec::new();
@@ -2266,7 +2289,7 @@ pub(crate) mod tests {
         for text in &lines {
             for limit in limits {
                 assert_eq!(
-                    plain_within(text, limit),
+                    plain_cut(text, limit).0,
                     plain_uncut(text, limit),
                     "{limit}"
                 );
@@ -2652,9 +2675,9 @@ pub(crate) mod tests {
     }
 
     /// A link's label (and an image's alternative text) loses its bidi
-    /// controls, as names do, and is judged without them: a label that an
-    /// override makes read as another address gets the host hint. Plain
-    /// text keeps them. Seen to catch: the label kept as given (A-17).
+    /// controls and is judged without them: a label that reads as another
+    /// address once they are gone gets the host hint. So does the text
+    /// around it, whose controls would turn the label.
     #[test]
     fn link_labels_lose_bidi_controls() {
         let blocks = render(para(json!([
@@ -2671,7 +2694,7 @@ pub(crate) mod tests {
                 "src": plain("https://evil.example/login"),
                 "label": plain("\u{2067}https://bank.example")
             }},
-            plain(" \u{202E}kept"),
+            plain(" \u{202E}after"),
         ])));
         let texts: Vec<&str> = blocks[0].spans.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(
@@ -2683,14 +2706,120 @@ pub(crate) mod tests {
                 "https://plain.example/z",
                 "https://bank.example",
                 " (evil.example)",
-                " \u{202E}kept",
+                " after",
             ]
         );
     }
 
-    /// What a label reads is charged to the text, also what is not shown: a
-    /// blank label's spans (dropped for the target) and the bidi controls
-    /// taken out of a label, a blank label's shown target and a blank-alt
+    /// What opens an address is a label: no mark at the start of the line or
+    /// inside turns it around. The words around it keep theirs.
+    #[test]
+    fn a_link_has_no_direction_marks() {
+        for mark in ["\u{200E}", "\u{200F}", "\u{61C}"] {
+            let raw = format!("{mark}https://a.example/{mark}https://b.example/x");
+            let words = format!("{mark}ab{mark}!");
+            let blocks = raw_render(json!([{"type": "PARAGRAPH", "value": [
+                plain(&words),
+                link("https://a.example/", json!([plain(&raw)])),
+                link("https://a.example/", json!([{"type": "BOLD", "value": [plain(&raw)]}])),
+                link("https://a.example/", json!([{"type": "INLINE_CODE", "value": plain(&raw)}])),
+                link("https://a.example/", json!([plain(mark)])),
+            ]}]));
+            let spans = &blocks[0].spans;
+            assert_eq!(
+                (spans[0].text.as_str(), &spans[0].link),
+                (words.as_str(), &None)
+            );
+            let linked: Vec<_> = spans.iter().filter(|s| s.link.is_some()).collect();
+            assert_eq!(linked.len(), 4, "{spans:?}");
+            for s in &linked[..3] {
+                assert_eq!(s.text, "https://a.example/https://b.example/x");
+            }
+            assert_eq!(linked[3].text, "https://a.example/");
+        }
+    }
+
+    /// No span of any node, in a tree or in plain lines, holds a direction
+    /// control or another paragraph separator than a line break; what honest
+    /// texts hold stays.
+    #[test]
+    fn plain_spans_lose_direction_controls() {
+        let raw = "a\u{202E}b\u{2066}c\u{2069}\u{2029}d\u{85}e\u{1D}f";
+        let code = |t: &str| json!({"type": "CODE_LINE", "value": plain(t)});
+        let cell = json!({"type": "TABLE_CELL", "value": [plain(raw)]});
+        let blocks = raw_render(json!([
+            {"type": "PARAGRAPH", "value": [
+                plain(raw),
+                {"type": "BOLD", "value": [plain(raw)]},
+                {"type": "SPOILER", "value": [plain(raw)]},
+                {"type": "INLINE_CODE", "value": plain(raw)},
+                {"type": "INLINE_KATEX", "value": raw},
+                {"type": "MENTION_USER", "value": plain(raw)},
+                {"type": "MENTION_USER", "value": plain(&raw.repeat(20))},
+                {"type": "MENTION_CHANNEL", "value": plain(raw)},
+                {"type": "MENTION_CHANNEL", "value": plain(&raw.repeat(20))},
+                {"type": "EMOJI", "unicode": raw},
+                {"type": "EMOJI", "unicode": raw.repeat(20)},
+                {"type": "EMOJI", "shortCode": raw},
+                {"type": "EMOJI", "shortCode": raw.repeat(20)},
+                {"type": "TIMESTAMP", "value": {"timestamp": raw, "format": "f"}},
+                {"type": "TIMESTAMP", "value": {"timestamp": "1", "format": "f"},
+                    "fallback": plain(raw)},
+                link("https://a.example", json!([plain(raw)])),
+            ]},
+            {"type": "HEADING", "level": 1, "value": [plain(raw)]},
+            {"type": "BIG_EMOJI", "value": [{"type": "EMOJI", "shortCode": raw}]},
+            {"type": "CODE", "language": raw, "value": [code(raw), code("next")]},
+            {"type": "KATEX", "value": raw},
+            {"type": "TABLE", "value": {"header": [cell], "rows": []}},
+            {"type": "QUOTE", "value": [{"type": "PARAGRAPH", "value": [plain(raw)]}]},
+            {"type": "ORDERED_LIST", "value": [{"type": "LIST_ITEM", "value": [plain(raw)]}]},
+            {"type": "TASKS", "value": [{"type": "TASK", "status": true, "value": [plain(raw)]}]},
+        ]));
+        let clean = |t: &str| {
+            !t.contains(|c: char| {
+                is_direction_control(c)
+                    || matches!(c, '\r' | '\u{1C}'..='\u{1E}' | '\u{85}' | '\u{2029}')
+            })
+        };
+        let mut seen = 0;
+        for b in &blocks {
+            if let BlockKind::Code { language: Some(l) } = &b.kind {
+                assert_eq!(l, "abc d e f");
+            }
+            for s in &b.spans {
+                seen += 1;
+                assert!(clean(&s.text) && s.text.contains("abc\nd\ne\nf"), "{s:?}");
+                if let Some(e) = &s.emoji {
+                    assert!(clean(&e.shortcode), "{e:?}");
+                    assert!(clean(e.unicode.as_deref().unwrap_or_default()), "{e:?}");
+                }
+            }
+        }
+        assert_eq!(seen, 24);
+        // Plain lines: a separator starts a paragraph, as a line break does.
+        let lines = plain_cut("a\u{202E}b\r\nc\u{2029}\u{2066}d", 1000).0;
+        assert_eq!(
+            lines.blocks,
+            [p(vec![s("ab")]), p(vec![s("c")]), p(vec![s("d")])]
+        );
+        // Honest texts: numbers and Latin words among Hebrew and Arabic, the
+        // marks that are letters of their direction, joined emoji, Thai, tabs.
+        for text in [
+            "שלום 123 world, מה שלומך? (abc) 45%\u{200F}!",
+            "مرحبا 123 world، \u{61C}45\u{200E}",
+            "👩\u{200D}💻 ❤\u{FE0F} 1\u{FE0F}\u{20E3}",
+            "สวัสดีครับ",
+            "\tlet x = 1;",
+        ] {
+            assert_eq!(raw_render(para(json!([plain(text)]))), [p(vec![s(text)])]);
+            assert_eq!(plain_cut(text, 1000).0.blocks, [p(vec![s(text)])]);
+        }
+    }
+
+    /// What a node reads is charged to the text, also what is not shown: a
+    /// blank label's spans (dropped for the target) and the direction controls
+    /// taken out of a label and of every other text, a blank label's shown target and a blank-alt
     /// picture's shown address. F1 charged neither.
     #[test]
     fn label_reads_are_charged() {
@@ -2719,6 +2848,54 @@ pub(crate) mod tests {
             "src": {"type": "PLAIN_TEXT", "value": bidi}, "label": plain("")}}]));
         let raw = rich_text_charged(&raw_message(picture), &cx, MAX_TEXT_WEIGHT).1;
         assert!(raw >= bidi.len());
+        // Every other node that shows a member's text.
+        let mut nodes = vec![
+            plain(&bidi),
+            json!({"type": "INLINE_CODE", "value": plain(&bidi)}),
+            json!({"type": "INLINE_KATEX", "value": bidi}),
+            json!({"type": "BOLD", "value": [plain(&bidi)]}),
+            json!({"type": "MENTION_USER", "value": plain(&bidi)}),
+            json!({"type": "MENTION_CHANNEL", "value": plain(&bidi)}),
+            json!({"type": "EMOJI", "unicode": bidi}),
+            json!({"type": "EMOJI", "shortCode": bidi, "value": plain(&bidi)}),
+            json!({"type": "TIMESTAMP", "value": {"timestamp": "x", "format": "f"},
+                "fallback": plain(&bidi)}),
+        ];
+        nodes = nodes.into_iter().map(|n| para(json!([n]))).collect();
+        nodes.push(json!([{"type": "KATEX", "value": bidi}]));
+        nodes.push(json!([{"type": "CODE", "language": "none", "value": [
+            {"type": "CODE_LINE", "value": plain(&bidi)}]}]));
+        nodes.push(json!([{"type": "TABLE", "value": {"rows": [], "header": [
+            {"type": "TABLE_CELL", "value": [plain(&bidi)]}]}}]));
+        for md in nodes {
+            let what = md[0].to_string().chars().take(80).collect::<String>();
+            let (text, c, _) = rich_text_charged(&raw_message(md), &cx, MAX_TEXT_WEIGHT);
+            assert!(c >= bidi.len(), "{what}: {c}");
+            assert!(weight(&text) < 200, "{what}");
+        }
+        // Short ones, many of them (a mention's name, an emoji's code).
+        let short = "\u{202E}".repeat(80);
+        for node in [
+            json!({"type": "MENTION_USER", "value": plain(&short)}),
+            json!({"type": "MENTION_CHANNEL", "value": plain(&short)}),
+            json!({"type": "EMOJI", "shortCode": short}),
+        ] {
+            let c = rich_text_charged(&raw_message(para(json!([node]))), &cx, MAX_TEXT_WEIGHT).1;
+            assert!(c >= short.len(), "{node}: {c}");
+        }
+        // Plain lines (no tree), and cut there: nothing past the limit counts.
+        let mut m = raw_message(json!([]));
+        m.md = None;
+        m.msg = format!("{bidi}end");
+        assert!(rich_text_charged(&m, &cx, MAX_TEXT_WEIGHT).1 >= bidi.len());
+        let (text, c, cut) = rich_text_charged(&m, &cx, 1000);
+        assert!(cut && c == 1000, "{c}");
+        assert_eq!(
+            text,
+            RichText {
+                blocks: vec![p(vec![mark_span()])]
+            }
+        );
         // A label that is shown is charged as before: what it weighs.
         let shown = para(json!([link("https://e.example/x", json!([plain("site")]))]));
         let (text, c, _) = rich_text_charged(&message(shown), &cx, MAX_TEXT_WEIGHT);

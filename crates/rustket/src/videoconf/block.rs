@@ -7,10 +7,10 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use iced::widget::{column, container, row, space, text};
+use crate::i18n::t;
+use iced::widget::{column, container, row, space};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::{Message, VideoConference};
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::room_list::Avatar;
 use rustket_core::videoconf::{
@@ -19,7 +19,9 @@ use rustket_core::videoconf::{
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_CAPTION, font_semibold};
-use rustket_ui::widget::{AvatarShape, avatar, icon_button_with, primary_button, secondary_button};
+use rustket_ui::widget::{
+    AvatarShape, avatar, icon_button_with, primary_button, secondary_button, text,
+};
 
 use super::CallAction;
 use crate::room::render::{RenderCtx, RenderMsg};

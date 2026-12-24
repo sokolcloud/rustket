@@ -1,11 +1,12 @@
 //! General tab: language, window and startup, keyboard, messages,
 //! `rocketchat://` links.
 
-use iced::widget::{column, text};
+use crate::i18n::t;
+use iced::widget::column;
 use iced::{Element, Length};
-use rust_i18n::t;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, TEXT_BODY};
+use rustket_ui::widget::text;
 
 use super::pickers::language_picker;
 use super::widgets::{action_row, caption, section, switch, switch_with};

@@ -9,8 +9,8 @@ pub mod edit;
 pub mod history;
 pub mod info;
 
+use crate::i18n::t;
 use iced::Element;
-use rust_i18n::t;
 use rustket_core::workspace::Changes;
 
 use crate::room::{Action, UpdateCtx, ViewCtx};

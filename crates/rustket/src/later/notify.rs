@@ -8,12 +8,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::i18n::t;
 use iced::Task;
-use rust_i18n::t;
 use rustket_core::ServerId;
 
 use crate::desktop::notifications::{
-    ACTION_DEFAULT, Event, Notifier, Outgoing, Signal, TIMEOUT_NEVER, URGENCY_NORMAL,
+    ACTION_DEFAULT, Event, Notifier, Outgoing, Signal, TIMEOUT_NEVER, URGENCY_NORMAL, post,
 };
 use crate::desktop::sound::RcSound;
 use crate::room::render::plural;
@@ -92,7 +92,7 @@ impl ReminderNotifier {
         self.shown.insert(key.clone(), None);
         self.backend = Some(Arc::clone(&backend));
         let sound = out.sound.clone();
-        Task::perform(backend.show(out), move |e| {
+        Task::perform(post(&*backend, out), move |e| {
             Msg::Shown(key.clone(), e, sound.clone())
         })
     }

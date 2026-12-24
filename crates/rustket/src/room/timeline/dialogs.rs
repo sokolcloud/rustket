@@ -4,11 +4,11 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
-use iced::widget::{button, column, container, image, row, scrollable, text, text_input};
+use crate::i18n::t;
+use iced::widget::{button, column, container, image, row, scrollable, text_input};
 use iced::{Alignment, ContentFit, Element, Length};
 use rocketchat::RcDate;
 use rocketchat::models::ReadReceipt;
-use rust_i18n::t;
 use rustket_core::reactions::{self, ReactionGroup, Reactor};
 use rustket_core::receipts::{Readers, ReceiptsFailure};
 use rustket_ui::icon::Icon;
@@ -18,7 +18,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     AvatarShape, avatar, danger_button, dialog, ellipsis, icon_button_with, loading_placeholder,
-    reaction_pill, sanitize_bidi, secondary_button,
+    prose, reaction_pill, secondary_button, shown_name, text, text::is_blank,
 };
 
 use super::interact::Msg as Message;
@@ -321,7 +321,7 @@ pub fn remind<'a>(
     dialog(
         t!("room_timeline.remind_title").into_owned(),
         column![
-            text(excerpt).size(TEXT_SMALL).style(style::text_secondary),
+            prose(excerpt).size(TEXT_SMALL).style(style::text_secondary),
             picker
                 .view(now, ctx.prefs.morning_hour(), ctx.prefs.clock_24h)
                 .map(Message::Remind),
@@ -350,11 +350,7 @@ pub fn report(description: &str, busy: bool) -> Element<'static, Message> {
 /// "Report user": why, sent to the workspace's moderators.
 pub fn report_user(username: &str, description: &str, busy: bool) -> Element<'static, Message> {
     report_dialog(
-        t!(
-            "moderation.report_user_title",
-            user = sanitize_bidi(username)
-        )
-        .into_owned(),
+        t!("moderation.report_user_title", user = shown_name(username)).into_owned(),
         t!("moderation.report_user_body").into_owned(),
         description,
         busy,
@@ -451,8 +447,8 @@ pub fn reactions<'a>(
     } in rows
     {
         let shown =
-            sanitize_bidi(&common::user_display(ctx.workspace, real, username, name)).into_owned();
-        let secondary = if real && name.is_some_and(|n| !n.trim().is_empty()) {
+            shown_name(&common::user_display(ctx.workspace, real, username, name)).into_owned();
+        let secondary = if real && name.is_some_and(|n| !is_blank(n)) {
             format!("@{username}")
         } else {
             name.unwrap_or_default().to_owned()
@@ -462,7 +458,7 @@ pub fn reactions<'a>(
         let mut names = column![ellipsis(shown).size(TEXT_BODY).font(font_semibold())];
         if !secondary.trim().is_empty() {
             names = names.push(
-                ellipsis(sanitize_bidi(&secondary).into_owned())
+                ellipsis(shown_name(&secondary).into_owned())
                     .size(TEXT_SMALL)
                     .style(|theme: &iced::Theme| style::text_secondary(theme).color),
             );
@@ -538,8 +534,8 @@ fn reader_names(r: &ReadReceipt, real: bool, ctx: &ViewCtx<'_>) -> (String, Opti
     let Some(user) = r.user.as_ref() else {
         return (t!("room_timeline.receipts_unknown_user").into_owned(), None);
     };
-    let name = user.name.as_deref().filter(|n| !n.trim().is_empty());
-    match user.username.as_deref().filter(|u| !u.trim().is_empty()) {
+    let name = user.name.as_deref().filter(|n| !is_blank(n));
+    match user.username.as_deref().filter(|u| !is_blank(u)) {
         Some(username) => {
             let shown = common::user_display(ctx.workspace, real, username, name);
             let second = (real && name.is_some()).then(|| format!("@{username}"));
@@ -564,12 +560,12 @@ fn reader_row<'a>(
     ctx: &ViewCtx<'a>,
 ) -> Element<'a, Message> {
     let (shown, second) = reader_names(r, real, ctx);
-    let shown = sanitize_bidi(&shown).into_owned();
+    let shown = shown_name(&shown).into_owned();
     let username = r
         .user
         .as_ref()
         .and_then(|u| u.username.as_deref())
-        .filter(|u| !u.trim().is_empty());
+        .filter(|u| !is_blank(u));
     let face = match username {
         Some(u) => common::user_avatar(ctx, u, &shown, 28.0),
         None => avatar(
@@ -589,7 +585,7 @@ fn reader_row<'a>(
     let mut names = column![ellipsis(shown).size(TEXT_BODY).font(font_semibold())];
     if let Some(second) = second {
         names = names.push(
-            ellipsis(sanitize_bidi(&second).into_owned())
+            ellipsis(shown_name(&second).into_owned())
                 .size(TEXT_SMALL)
                 .style(|theme: &iced::Theme| style::text_secondary(theme).color),
         );
@@ -887,8 +883,8 @@ fn member_row<'a>(
     ctx: &ViewCtx<'a>,
 ) -> Element<'a, Message> {
     let m = &n.member;
-    let name = m.name.as_deref().filter(|s| !s.trim().is_empty());
-    let username = m.username.as_deref().filter(|u| !u.trim().is_empty());
+    let name = m.name.as_deref().filter(|s| !is_blank(s));
+    let username = m.username.as_deref().filter(|u| !is_blank(u));
     let (shown, second) = match username {
         Some(u) => (
             common::user_display(ctx.workspace, real, u, name),
@@ -902,7 +898,7 @@ fn member_row<'a>(
             None,
         ),
     };
-    let shown = sanitize_bidi(&shown).into_owned();
+    let shown = shown_name(&shown).into_owned();
     let face = match username {
         Some(u) => common::user_avatar(ctx, u, &shown, 28.0),
         None => avatar(
@@ -920,7 +916,7 @@ fn member_row<'a>(
     let mut names = column![ellipsis(shown).size(TEXT_BODY).font(font_semibold())];
     if let Some(second) = second {
         names = names.push(
-            ellipsis(sanitize_bidi(&second).into_owned())
+            ellipsis(shown_name(&second).into_owned())
                 .size(TEXT_SMALL)
                 .style(|theme: &iced::Theme| style::text_secondary(theme).color),
         );
@@ -1513,5 +1509,26 @@ mod tests {
         let texts = crate::tree_probe::texts(reactions(&reacted, None, &parts.ctx()));
         assert!(texts.contains(&"13000".to_owned()), "{texts:?}");
         assert!(!texts.contains(&"12000".to_owned()), "{texts:?}");
+    }
+
+    /// The names in the list of who reacted are drawn cleaned.
+    #[test]
+    fn nothing_drawn_holds_direction_controls() {
+        let m = rocketchat::models::Message {
+            id: "m1".into(),
+            rid: "r".into(),
+            reactions: Some(
+                serde_json::from_value(serde_json::json!({
+                    ":no\u{202E}ne:": {"usernames": ["b\u{2066}ob\u{2029}by"]},
+                }))
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+        let mut reacted = Reacted::default();
+        reacted.follow(Some(&m));
+        let parts = Parts::new(false);
+        let drawn = crate::tree_probe::drawn(reactions(&reacted, None, &parts.ctx()));
+        crate::tree_probe::assert_shown("reactions", &drawn, &["none", "bob"]);
     }
 }

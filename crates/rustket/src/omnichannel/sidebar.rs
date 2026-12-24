@@ -2,9 +2,9 @@
 //! chats" (manual selection queue, rows are inquiries, not subscriptions),
 //! "Chats in progress" and "On hold" (the generic omnichannel section split).
 
+use crate::i18n::t;
 use iced::Element;
 use iced::widget::Column;
-use rust_i18n::t;
 use std::collections::BTreeSet;
 
 use rustket_core::indicators::{IndicatorScheme, RcBadge, rc_collapsed};

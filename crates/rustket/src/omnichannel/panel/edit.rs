@@ -7,10 +7,10 @@
 
 use std::collections::BTreeMap;
 
-use iced::widget::{Column, column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{Column, column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::SaveRoomInfo;
-use rust_i18n::t;
 use rustket_core::omnichannel::permissions as perm;
 use rustket_core::omnichannel::room::can_edit_room_info;
 use rustket_core::permissions::{RoomEditLocks, has_permission, room_edit_locks};
@@ -18,7 +18,7 @@ use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_SMALL};
 use rustket_ui::widget::{
-    ChipKind, chip, divider, icon_button, primary_button, secondary_button, text_field,
+    ChipKind, chip, divider, icon_button, primary_button, secondary_button, text, text_field,
 };
 
 use super::PanelKind;

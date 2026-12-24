@@ -352,7 +352,7 @@ pub fn query() -> Query {
 /// registered (a desktop file, a registry key).
 pub fn register_current() -> Result<String, String> {
     #[cfg(target_os = "macos")]
-    return Err(rust_i18n::t!("handler.bundle").into_owned());
+    return Err(crate::i18n::t!("handler.bundle").into_owned());
     #[cfg(not(target_os = "macos"))]
     {
         let (exe, _) = current_executable()?;

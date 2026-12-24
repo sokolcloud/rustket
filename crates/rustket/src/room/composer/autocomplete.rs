@@ -3,10 +3,10 @@
 //! emoji tables, cached commands); server results are merged in as they
 //! arrive and stale ones are dropped by sequence number.
 
-use iced::widget::{button, column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{button, column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::RoomType;
-use rust_i18n::t;
 pub use rustket_core::compose::suggest::{
     GROUP_PREVIEW, Item, MAX_ITEMS, group_footer, match_commands, match_emoji, match_rooms,
     match_users, remote_rooms, remote_users, wants_remote,
@@ -15,7 +15,7 @@ use rustket_core::compose::suggest::{is_command_text_key, merge_items};
 use rustket_core::emoji::ResolvedEmoji;
 use rustket_core::room_list::Avatar;
 use rustket_ui::theme::{SPACE_1, SPACE_2, TEXT_CAPTION, TEXT_SMALL};
-use rustket_ui::widget::{AvatarShape, avatar, ellipsis, emoji_text, give_way};
+use rustket_ui::widget::{AvatarShape, avatar, ellipsis, emoji_text, give_way, text};
 use rustket_ui::{Icon, icon, style};
 
 use super::text::{Trigger, TriggerKind};

@@ -4,11 +4,11 @@
 //! quick actions and their dialogs. Owned by `RoomView` as `omni`; inert for
 //! other rooms.
 
+use crate::i18n::t;
 use chrono::Local;
-use iced::widget::{container, row, text};
+use iced::widget::{container, row};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::models::{Contact, Room, RoomType, Subscription};
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::omnichannel::OmnichannelState;
 use rustket_core::omnichannel::permissions as perm;
@@ -22,7 +22,7 @@ use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4, TEXT_SMALL};
 use rustket_ui::widget::{
-    BannerKind, TooltipPosition, icon_button_with, primary_button, secondary_button, tooltip,
+    BannerKind, TooltipPosition, icon_button_with, primary_button, secondary_button, text, tooltip,
 };
 
 use super::dialogs::{self, Dialog, Outcome};

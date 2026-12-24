@@ -777,7 +777,7 @@ mod tests {
         }
         for loc in crate::i18n::tests::BUNDLED_COMPLETE {
             for k in &keys {
-                assert_ne!(rust_i18n::t!(*k, locale = *loc), *k, "{k} ({loc})");
+                assert_ne!(crate::i18n::t!(*k, locale = *loc), *k, "{k} ({loc})");
             }
         }
     }

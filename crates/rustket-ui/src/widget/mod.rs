@@ -30,6 +30,7 @@ mod side_panel;
 mod sidebar;
 mod spinner;
 mod split;
+pub mod text;
 mod timeline;
 mod window_chrome;
 
@@ -47,7 +48,7 @@ pub use button::{
     icon_button_with, primary_button, secondary_button,
 };
 pub use clamp::{Clamp, clamp};
-pub use ellipsis::{Ellipsis, ellipsis, sanitize_bidi};
+pub use ellipsis::{Ellipsis, ellipsis, prose_line};
 pub use enter_key::enter_key;
 pub use feedback::{BannerKind, banner, status_strip};
 pub use flag::{FlagMark, flag_glyph, flag_mark, flag_swatch};
@@ -86,6 +87,7 @@ pub use sidebar::{
 };
 pub use spinner::{empty_state, loading_placeholder, rest_spinners, spinner, spinner_colored};
 pub use split::{HANDLE_WIDTH, split};
+pub use text::{prose, rich_text, shown_label, shown_name, shown_text, text};
 pub use timeline::{date_separator, emoji_text, reaction_pill, unread_separator};
 pub use window_chrome::{
     RESIZE_EDGE, TITLE_BAR_HEIGHT, TITLE_BAR_ITEM, WINDOW_CONTROL_WIDTH, WindowControlLabels,

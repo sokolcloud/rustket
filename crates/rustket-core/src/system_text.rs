@@ -6,10 +6,13 @@
 use rocketchat::models::Message;
 use serde_json::Value;
 
+use crate::shown_text::is_blank;
+
 /// An argument of a [`Described`] text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Arg {
-    /// Text from the server; callers remove bidi controls before showing it.
+    /// Text from the server; callers show it through
+    /// [`crate::shown_text::shown_text`].
     Text(String),
     /// The text of another i18n key.
     Key(&'static str),
@@ -92,22 +95,13 @@ pub const KEYS: &[&str] = &[
 /// Author of a system message as shown in its text.
 fn actor(m: &Message, real_names: bool) -> String {
     let name = if real_names {
-        m.u.name.as_deref().filter(|n| !n.trim().is_empty())
+        m.u.name.as_deref().filter(|n| !is_blank(n))
     } else {
         None
     };
     name.or(m.u.username.as_deref())
         .unwrap_or_default()
         .to_owned()
-}
-
-/// Whether `s` is empty once bidi embedding/override/isolate controls
-/// (U+202A–U+202E, U+2066–U+2069) are removed and it is trimmed: callers show
-/// [`Arg::Text`] without those controls.
-fn is_blank(s: &str) -> bool {
-    s.chars().all(|c| {
-        c.is_whitespace() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-    })
 }
 
 /// The text of system message `m`.

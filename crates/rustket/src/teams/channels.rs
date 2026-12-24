@@ -5,11 +5,11 @@
 
 use std::collections::BTreeSet;
 
-use iced::widget::{checkbox, column, container, row, scrollable, text, toggler};
+use crate::i18n::t;
+use iced::widget::{checkbox, column, container, row, scrollable, toggler};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::{Paginated, Room, RoomType};
 use rocketchat::rest::{CreateRoom, Page, TeamRef};
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::teams;
 use rustket_core::workspace::Changes;
@@ -18,7 +18,7 @@ use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, font_medium};
 use rustket_ui::widget::{
     ChipKind, MenuEntry, MenuItem, Placement, arrow_keys, chip, danger_button, dialog, ellipsis,
-    icon_button_with, popover_menu, primary_button, secondary_button, text_field,
+    icon_button_with, popover_menu, primary_button, secondary_button, text, text_field,
 };
 
 use super::chooser::can_delete_child;

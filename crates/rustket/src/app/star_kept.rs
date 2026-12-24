@@ -8,9 +8,9 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
+use crate::i18n::t;
 use iced::Task;
 use rocketchat::models::Message as RcMessage;
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_core::later::{LaterEdit, LaterStatus, ts_ms};
 use rustket_ui::widget::BannerKind;

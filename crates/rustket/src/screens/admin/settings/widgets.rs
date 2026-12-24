@@ -2,14 +2,13 @@
 //! (inline Markdown), alert, reset button, EE/env notes, validation error
 //! and remote-change conflict.
 
-use iced::widget::text::Span;
+use crate::i18n::t;
 use iced::widget::{
-    Row, button, checkbox, column, container, image, pick_list, rich_text, row, slider, span, text,
-    text_editor, text_input,
+    Row, button, checkbox, column, container, image, pick_list, row, slider, span, text_editor,
+    text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Font, Length};
 use rocketchat::models::admin::{SettingDef, SettingType};
-use rust_i18n::t;
 use rustket_core::admin::server_i18n::LANGUAGES;
 use rustket_core::admin::timespan::TimeUnit;
 use rustket_ui::icon::Icon;
@@ -19,8 +18,9 @@ use rustket_ui::theme::{
     font_semibold,
 };
 use rustket_ui::widget::{
-    BannerKind, ChipKind, banner, chip, ghost_button, icon_button, secondary_button,
+    BannerKind, ChipKind, banner, chip, ghost_button, icon_button, secondary_button, shown_label,
 };
+use rustket_ui::widget::{rich_text, text, text::Span};
 use serde_json::Value;
 
 use super::super::common::{disabled_value, readonly, strip_tags};
@@ -168,7 +168,7 @@ pub struct Choice {
 
 impl std::fmt::Display for Choice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.label)
+        f.write_str(&shown_label(&self.label))
     }
 }
 
@@ -435,7 +435,7 @@ pub fn setting<'a>(
                 let (sid, key) = (id.to_owned(), o.key.clone());
                 r = r.push(
                     checkbox(on)
-                        .label(strip_tags(i18n.option_label(o)))
+                        .label(shown_label(&strip_tags(i18n.option_label(o))).into_owned())
                         .size(16)
                         .text_size(TEXT_SMALL)
                         .style(style::checkbox)
@@ -779,7 +779,7 @@ fn text_box<'a>(
     secure: bool,
     font: Option<Font>,
 ) -> Element<'a, Message> {
-    let mut i = text_input(placeholder.unwrap_or(""), value)
+    let mut i = text_input(&shown_label(placeholder.unwrap_or("")), value)
         .padding([6, 10])
         .size(TEXT_BODY)
         .secure(secure)
@@ -859,7 +859,7 @@ pub fn markdown<'a>(src: &str, size: f32, _block: bool) -> Element<'a, Message> 
                 match parsed {
                     Some((j, k)) => {
                         push_plain(&mut spans, before);
-                        let label = after[..j].to_owned();
+                        let label = shown_label(&after[..j]).into_owned();
                         let url = after[j + 2..k].to_owned();
                         spans.push(
                             span(label)

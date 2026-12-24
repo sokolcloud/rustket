@@ -4,11 +4,11 @@
 
 use std::time::Duration;
 
-use iced::widget::{column, container, row, text};
+use crate::i18n::t;
+use iced::widget::{column, container, row};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::auth::TwoFactorCode;
 use rocketchat::models::User;
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::permissions::{ProfileEditLocks, own_profile_locks};
 use rustket_core::profile;
@@ -17,7 +17,7 @@ use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_CAPTION, TEXT_SMALL};
 use rustket_ui::widget::{
-    AvatarShape, BannerKind, avatar, banner, ghost_button, primary_button, secondary_button,
+    AvatarShape, BannerKind, avatar, banner, ghost_button, primary_button, secondary_button, text,
     text_field,
 };
 use serde_json::{Map, Value};

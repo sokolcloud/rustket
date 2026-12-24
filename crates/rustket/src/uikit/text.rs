@@ -5,12 +5,12 @@
 use std::rc::Rc;
 
 use iced::Element;
-use iced::widget::{space, text};
+use iced::widget::space;
 use rocketchat::models::md::Block;
 use rocketchat::uikit::TextObject;
 use rustket_ui::style;
 use rustket_ui::theme::{TEXT_BODY, TEXT_CAPTION};
-use rustket_ui::widget::sanitize_bidi;
+use rustket_ui::widget::{prose, shown_label};
 
 use super::render::Env;
 use super::{UiKitMsg, mrkdwn};
@@ -29,7 +29,7 @@ pub fn clip(s: &str) -> &str {
 /// `s` as one line of at most `max` characters, "…" after what was cut.
 pub fn one_line(s: &str, max: usize) -> String {
     let clipped = clip(s);
-    let line = sanitize_bidi(clipped)
+    let line = shown_label(clipped)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
@@ -51,12 +51,12 @@ pub fn string(env: &Env<'_>, t: &TextObject, app_id: Option<&str>) -> String {
 
 /// A label (buttons, fields): markup is not parsed.
 pub fn label(env: &Env<'_>, t: &TextObject, app_id: Option<&str>) -> String {
-    sanitize_bidi(env.take(&string(env, t, app_id))).into_owned()
+    shown_label(env.take(&string(env, t, app_id))).into_owned()
 }
 
 /// Like [`label`] where one line of it is shown (placeholders, captions).
 pub fn line(env: &Env<'_>, t: &TextObject, app_id: Option<&str>) -> String {
-    sanitize_bidi(env.take(clip(&string(env, t, app_id)))).into_owned()
+    shown_label(env.take(clip(&string(env, t, app_id)))).into_owned()
 }
 
 /// The [`one_line`] of a title.
@@ -69,7 +69,7 @@ pub fn title(env: &Env<'_>, t: &TextObject, app_id: Option<&str>, max: usize) ->
 /// The label of an option in an open list or menu, which lies over the
 /// message and takes nothing from its budget.
 pub fn option(env: &Env<'_>, t: &TextObject) -> String {
-    sanitize_bidi(clip(&string(env, t, None))).into_owned()
+    shown_label(clip(&string(env, t, None))).into_owned()
 }
 
 /// `s` parsed as far as the budget can show it. The renderer cuts what does
@@ -105,9 +105,7 @@ pub fn body(env: &Env<'_>, t: &TextObject, app_id: Option<&str>) -> Element<'sta
         if !env.charge(BLOCK_COST) {
             return space().into();
         }
-        text(sanitize_bidi(env.take(&s)).into_owned())
-            .size(TEXT_BODY)
-            .into()
+        prose(env.take(&s).to_owned()).size(TEXT_BODY).into()
     }
 }
 
@@ -128,7 +126,7 @@ pub fn small(env: &Env<'_>, t: &TextObject, app_id: Option<&str>) -> Element<'st
         env.spend(spent);
         el.map(|r| UiKitMsg::Render(Box::new(r)))
     } else {
-        text(sanitize_bidi(env.take(&s)).into_owned())
+        prose(env.take(&s).to_owned())
             .size(TEXT_CAPTION)
             .style(style::text_hint)
             .into()

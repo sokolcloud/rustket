@@ -9,7 +9,7 @@ use iced::widget::column;
 use rocketchat::models::RoomType;
 use rustket_core::{ServerId, Workspace};
 use rustket_ui::theme::{TEXT_CAPTION, TEXT_SMALL, font_semibold};
-use rustket_ui::widget::ellipsis;
+use rustket_ui::widget::{ellipsis, prose_line};
 
 /// `(shortcut, text)` suggestions for `!query` in room `rid`; empty outside
 /// omnichannel rooms or without the canned responses feature.
@@ -42,7 +42,7 @@ pub fn item_view<'a, M: 'a>(shortcut: &'a str, body: &'a str) -> Element<'a, M> 
         ellipsis(format!("!{shortcut}"))
             .size(TEXT_SMALL)
             .font(font_semibold()),
-        ellipsis(first)
+        prose_line(first)
             .size(TEXT_CAPTION)
             .style(|t: &iced::Theme| Some(rustket_ui::tokens(t).text_secondary)),
     ]

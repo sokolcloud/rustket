@@ -6,9 +6,9 @@
 
 use std::path::PathBuf;
 
+use crate::i18n::t;
 use iced::{Element, Task};
 use rocketchat::models::Message as RcMessage;
-use rust_i18n::t;
 use rustket_ui::widget::BannerKind;
 
 use super::actions;

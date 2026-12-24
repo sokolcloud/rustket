@@ -19,7 +19,7 @@ use rustket_core::room_list::RoomListItem;
 use super::find::RoomTarget;
 use super::rich::{is_quote_link, quote_links_of, without_quote_lines};
 use super::room_list::{RoomKind, avatar_url};
-use super::text::{MAX_ID_LEN, MAX_LABEL, MAX_LINE, label};
+use super::text::{MAX_ID_LEN, MAX_LABEL, MAX_LINE, label, line};
 use super::timeline::{Author, author_of, shown_filter, ts_ms};
 
 /// Hits a page asks for and holds at most (the desktop's panel pages by 25).
@@ -331,7 +331,7 @@ pub(crate) fn hit(
     let text = if !readable {
         String::new()
     } else {
-        label(&one_line_source(m, SOURCE_CHARS), MAX_LINE)
+        line(&one_line_source(m, SOURCE_CHARS), MAX_LINE)
     };
     let files = match &m.files {
         Some(f) if !f.is_empty() => f.len(),

@@ -2,18 +2,18 @@
 //! members, leave, convert to channel, delete). For a plain channel or group
 //! the same panel offers "Convert to team" (§2.2).
 
-use iced::widget::{column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::{RoomType, Team, TeamType};
 use rocketchat::rest::TeamRef;
-use rust_i18n::t;
 use rustket_core::permissions;
 use rustket_core::teams;
 use rustket_core::workspace::Changes;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_3, SPACE_4, TEXT_BODY, TEXT_TITLE, font_semibold};
-use rustket_ui::widget::{ChipKind, chip, primary_button};
+use rustket_ui::widget::{ChipKind, chip, primary_button, text};
 
 use super::chooser::{self, Chooser, Flow, Outcome};
 use crate::error::Res;

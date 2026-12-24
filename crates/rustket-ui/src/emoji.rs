@@ -6,10 +6,14 @@
 //! may contain emoji.
 
 use iced::Font;
-use iced::widget::text::{Rich, Span};
-use iced::widget::{rich_text, span};
+use iced::widget::span;
 use unicode_properties::{EmojiStatus, UnicodeEmoji};
 use unicode_segmentation::UnicodeSegmentation;
+
+use crate::widget::{
+    rich_text,
+    text::{Rich, Span},
+};
 
 /// System colour emoji font.
 pub const EMOJI_FONT: Font = Font::with_name("Noto Color Emoji");

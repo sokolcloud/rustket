@@ -5,13 +5,14 @@ use iced::advanced::overlay;
 use iced::advanced::renderer;
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
-use iced::widget::{button, column, container, row, scrollable, space, text};
+use iced::widget::{button, column, container, row, scrollable, space};
 use iced::{
     Alignment, Element, Event, Length, Point, Rectangle, Size, Theme, Vector, border, keyboard,
     mouse,
 };
 
 use super::popover::{Placement, popover};
+use crate::widget::text;
 
 use super::ellipsis::ellipsis;
 use super::focus_ring::{ScrollFix, ScrollTrack};

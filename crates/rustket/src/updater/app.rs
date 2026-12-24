@@ -3,8 +3,8 @@
 
 use std::path::PathBuf;
 
+use crate::i18n::t;
 use iced::{Subscription, Task};
-use rust_i18n::t;
 use rustket_ui::widget::BannerKind;
 
 use super::download::{DlEvent, download};

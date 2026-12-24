@@ -2,18 +2,19 @@
 //! details dialog with its actions, the create/edit form, and the last-owner
 //! confirmation (`confirmRelinquish`).
 
-use iced::widget::{Column, button, checkbox, column, container, row, text};
+use crate::i18n::t;
+use iced::widget::{Column, button, checkbox, column, container, row};
 use iced::{Alignment, Element, Task};
 use rocketchat::models::Paginated;
 use rocketchat::models::admin::{AdminUser, LastOwnerDetails, NewUser, UserUpdate, UsersFilter};
 use rocketchat::rest::UserLookup;
-use rust_i18n::t;
 use rustket_core::permissions::{ProfileEditLocks, has_permission, profile_locks_of};
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SMALL, font_medium};
 use rustket_ui::widget::{
     ChipKind, chip, danger_button, dialog, ghost_button, primary_button, secondary_button,
+    shown_label, text,
 };
 
 use super::common::{
@@ -1171,7 +1172,7 @@ fn form_view<'a>(f: &'a Form, v: &V<'a>, smtp: bool) -> Element<'a, Message> {
         let on = f.roles.contains(&r.id);
         let id = r.id.clone();
         let mut b = checkbox(on)
-            .label(r.name.clone())
+            .label(shown_label(&r.name).into_owned())
             .size(16)
             .text_size(TEXT_SMALL)
             .style(style::checkbox);

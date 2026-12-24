@@ -2,10 +2,10 @@
 
 use std::collections::HashSet;
 
+use crate::i18n::t;
 use chrono::{DateTime, Local};
-use iced::widget::{button, column, container, row, scrollable, text, text_editor};
+use iced::widget::{button, column, container, row, scrollable, text_editor};
 use iced::{Alignment, Element, Length};
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::config::UiPrefs;
 use rustket_core::room_list;
@@ -16,7 +16,7 @@ use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SMALL, font_semibold};
 use rustket_ui::widget::{
     danger_button, dialog, ellipsis, empty_state, header_bar, icon_button, icon_button_with,
-    modal_keyed, primary_button, sanitize_bidi,
+    modal_keyed, primary_button, prose, shown_name, text,
 };
 
 use super::{Dialog, DraftsView, Msg, preview};
@@ -46,7 +46,7 @@ pub fn place(ws: &Workspace, prefs: &UiPrefs, rid: &str, tmid: Option<&str>) -> 
     // Display names are other users' text: no bidi controls in a label.
     let room = ws
         .room(rid)
-        .map(|e| sanitize_bidi(&room_list::display_name(ws, e, real)).into_owned())
+        .map(|e| shown_name(&room_list::display_name(ws, e, real)).into_owned())
         .unwrap_or_default();
     match tmid {
         Some(_) => t!("later.thread_in", room = room.as_str()).into_owned(),
@@ -171,7 +171,7 @@ impl DraftsView {
             ]
             .spacing(SPACE_1)
             .align_y(Alignment::Center),
-            text(sanitize_bidi(&preview(&m.msg, PREVIEW_CHARS)).into_owned())
+            prose(preview(&m.msg, PREVIEW_CHARS))
                 .size(TEXT_BODY)
                 .wrapping(text::Wrapping::WordOrGlyph),
         ]
@@ -298,7 +298,7 @@ fn draft_row(c: &Ctx<'_>, rid: &str, tmid: Option<&str>, text_: &str) -> Element
         ]
         .spacing(SPACE_1)
         .align_y(Alignment::Center),
-        text(sanitize_bidi(&preview(text_, PREVIEW_CHARS)).into_owned())
+        prose(preview(text_, PREVIEW_CHARS))
             .size(TEXT_BODY)
             .wrapping(text::Wrapping::WordOrGlyph),
     ]

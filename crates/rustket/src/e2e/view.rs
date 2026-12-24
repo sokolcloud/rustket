@@ -1,10 +1,10 @@
 //! Account banner and modals (§10), and the message placeholders used by
 //! the shared renderer.
 
-use iced::widget::{column, container, row, text};
+use crate::i18n::t;
+use iced::widget::{column, container, row};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::Message as RcMessage;
-use rust_i18n::t;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{
@@ -12,7 +12,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     BannerKind, banner as info_banner, danger_button, dialog, ghost_button, primary_button,
-    secondary_button, status_strip, text_field,
+    secondary_button, status_strip, text, text_field,
 };
 
 use super::shown::{self, State};

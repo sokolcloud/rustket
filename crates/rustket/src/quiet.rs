@@ -3,15 +3,15 @@
 //! custom pause dialog, and their labels. The app wiring is in
 //! `app/quiet.rs`. Strings: `locales/quiet.yml` (`quiet.*`).
 
+use crate::i18n::t;
 use chrono::{DateTime, Local};
 use iced::Element;
-use iced::widget::{checkbox, column, text};
+use iced::widget::{checkbox, column};
 use rocketchat::models::UserStatus;
-use rust_i18n::t;
 use rustket_core::quiet::{ClearAfter, PausePreset, Quiet, StatusExpiry, StatusHold};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_3, TEXT_SMALL};
-use rustket_ui::widget::dialog;
+use rustket_ui::widget::{dialog, text};
 
 use crate::error::Res;
 use crate::later::when::{self, Kind, WhenPicker};

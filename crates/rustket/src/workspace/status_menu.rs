@@ -8,11 +8,11 @@
 //! (`Workspace::status_expiry_on_server`). Owner: desktop agent. Strings:
 //! `locales/status_menu.yml` (`status_menu.*`), `locales/quiet.yml`.
 
-use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_input};
+use crate::i18n::t;
+use iced::widget::{button, column, container, pick_list, row, scrollable, text_input};
 use iced::{Alignment, Element, Length, Subscription, Task, Theme};
 use rocketchat::RcDate;
 use rocketchat::models::UserStatus;
-use rust_i18n::t;
 use rustket_core::config::AppConfig;
 use rustket_core::quiet::{ClearAfter, PausePreset, StatusExpiry};
 use rustket_core::room_list::Avatar;
@@ -24,7 +24,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     AvatarShape, BannerKind, Placement, avatar, divider, ellipsis, focus_ring, menu_nav, popover,
-    presence_dot, text_field,
+    presence_dot, shown_label, text, text_field,
 };
 
 use crate::component::{Action, Ctx, Effect, Nav, ViewCtx};
@@ -97,7 +97,7 @@ impl std::fmt::Display for ClearChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Preset(c) => f.write_str(&crate::quiet::clear_label(*c)),
-            Self::Until(_, label) => f.write_str(label),
+            Self::Until(_, label) => f.write_str(&shown_label(label)),
             Self::Custom => f.write_str(&t!("later.preset_custom")),
         }
     }

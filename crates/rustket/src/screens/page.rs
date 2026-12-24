@@ -1,14 +1,14 @@
 //! Shared frame of full-page screens (settings, account, directory, admin).
 
-use iced::widget::{Row, button, column, container, responsive, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{Row, button, column, container, responsive, row, scrollable};
 use iced::{Alignment, Element, Length, Theme};
-use rust_i18n::t;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_4, SPACE_6, TEXT_BODY, TEXT_CAPTION, TEXT_TITLE, font_semibold, tokens,
 };
-use rustket_ui::widget::{divider, empty_state, focus_ring, icon_button};
+use rustket_ui::widget::{divider, empty_state, focus_ring, icon_button, text};
 
 /// The page body's scrollable.
 pub const SCROLL_ID: &str = "page-scroll";

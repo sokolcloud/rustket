@@ -40,9 +40,9 @@ impl Platform {
     /// Notifications, Help Q1).
     pub fn dnd_text(self) -> String {
         match self {
-            Platform::Linux => rust_i18n::t!("settings.sound_dnd_linux"),
-            Platform::Windows => rust_i18n::t!("settings.sound_dnd_windows"),
-            Platform::MacOs => rust_i18n::t!("settings.sound_dnd_macos"),
+            Platform::Linux => crate::i18n::t!("settings.sound_dnd_linux"),
+            Platform::Windows => crate::i18n::t!("settings.sound_dnd_windows"),
+            Platform::MacOs => crate::i18n::t!("settings.sound_dnd_macos"),
         }
         .into_owned()
     }

@@ -1,8 +1,8 @@
 //! Routing of app-level components (settings, account, directory, dialogs,
 //! status menu, desktop integration) and their effects.
 
+use crate::i18n::t;
 use iced::Task;
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_core::config::IndicatorScheme;
 use rustket_core::indicators::RcSignal;

@@ -6,10 +6,10 @@
 //! module, so Community servers answer "enterprise feature" and the section
 //! says it is not available); "Delete my account" (`super::delete`).
 
-use iced::widget::{column, container, qr_code, row, text};
+use crate::i18n::t;
+use iced::widget::{column, container, qr_code, row};
 use iced::{Alignment, Color, Element, Length};
 use rocketchat::models::Enabled;
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
@@ -19,7 +19,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     BannerKind, ChipKind, above, banner, chip, danger_button, dialog, ghost_button, primary_button,
-    secondary_button, text_field,
+    secondary_button, text, text_field,
 };
 
 use super::api::{self, TotpSetup};

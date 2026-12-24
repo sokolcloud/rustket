@@ -8,7 +8,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
-use rust_i18n::t;
+use crate::i18n::t;
 use rustket_core::policy::{self, Context, Os, Policy, RowStatus, Snapshot, SourceId};
 
 pub mod managed;

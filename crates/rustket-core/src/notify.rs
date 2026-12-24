@@ -17,6 +17,8 @@
 use rocketchat::models::{RoomType, UserRef, UserStatus, lone_quote_address, without_quote_links};
 use serde::{Deserialize, Serialize};
 
+use crate::shown_text::{is_blank, shown_name};
+
 pub mod large_room;
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -188,9 +190,22 @@ pub fn evaluate(n: &IncomingNotification, ctx: &NotifyContext<'_>) -> Option<Not
         let said = p.sender.iter().flat_map(|s| [&s.name, &s.username]);
         let said = said
             .flatten()
+            .filter(|n| !n.is_empty())
             .find_map(|n| text.strip_prefix(n.as_str())?.strip_prefix(": "))
             .unwrap_or(text);
-        let who = &text[..text.len() - said.len()];
+        // The name leads the line and does not turn it; one of which nothing
+        // is seen gives way to the username.
+        let who = text[..text.len() - said.len()].strip_suffix(": ");
+        let username = p.sender.as_ref().and_then(|s| s.username.as_deref());
+        let who = who
+            .and_then(|name| {
+                [Some(name), username]
+                    .into_iter()
+                    .flatten()
+                    .find(|n| !is_blank(n))
+            })
+            .map(|name| format!("{}: ", shown_name(name)))
+            .unwrap_or_default();
         // Nothing but a quote: "name: " with nothing after it would say
         // less than the address. Without a name the body stays blank and the
         // UI has its own text for that.
@@ -277,6 +292,26 @@ mod tests {
         );
         assert_eq!(body(only, only), "");
         assert_eq!(body("", only), "");
+    }
+
+    /// The sender's name before the words does not turn the line; the words
+    /// keep their marks.
+    #[test]
+    fn a_name_before_the_words_is_a_name() {
+        let mut n = sample();
+        let name = "\u{200F}Mallory\nSmith\u{200F}";
+        n.payload.sender.as_mut().unwrap().name = Some(name.into());
+        n.text = format!("{name}: \u{200F}שלום!\u{200F}");
+        assert_eq!(
+            evaluate(&n, &ctx()).unwrap().body.unwrap(),
+            "Mallory Smith: \u{200F}שלום!\u{200F}"
+        );
+        // A name of which nothing is seen gives way to the username.
+        n.payload.sender.as_mut().unwrap().name = Some("\u{200F}".into());
+        n.text = "\u{200F}: hi".into();
+        assert_eq!(evaluate(&n, &ctx()).unwrap().body.unwrap(), "bob: hi");
+        n.payload.sender.as_mut().unwrap().username = None;
+        assert_eq!(evaluate(&n, &ctx()).unwrap().body.unwrap(), "hi");
     }
 
     #[test]

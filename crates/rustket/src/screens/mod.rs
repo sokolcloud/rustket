@@ -12,10 +12,11 @@ pub mod policy_notice;
 pub mod settings;
 pub mod terms;
 
-use iced::widget::{column, container, text};
+use iced::widget::{column, container};
 use iced::{Alignment, Element, Length};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_6, TEXT_BODY, TEXT_HEADLINE, font_semibold};
+use rustket_ui::widget::text;
 
 /// Width of the centred cards that stand alone in the window: the add-server,
 /// login and terms screens.

@@ -3,16 +3,18 @@
 //! e-mail code or the password, and the same operation is repeated with the
 //! `x-2fa-code` / `x-2fa-method` headers.
 
-use iced::widget::{column, row, text};
+use crate::i18n::t;
+use iced::widget::{column, row};
 use iced::{Alignment, Element, Task};
 use rocketchat::auth::TwoFactorCode;
 use rocketchat::models::User;
 use rocketchat::{Error as RcError, TwoFactorChallenge, TwoFactorMethod};
-use rust_i18n::t;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, TEXT_BODY, TEXT_CAPTION};
-use rustket_ui::widget::{dialog, ghost_button, primary_button, secondary_button, text_field};
+use rustket_ui::widget::{
+    dialog, ghost_button, primary_button, secondary_button, text, text_field,
+};
 use serde_json::Value;
 
 use super::{Message, api};

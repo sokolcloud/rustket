@@ -17,10 +17,10 @@
 use std::cell::RefCell;
 use std::sync::{LazyLock, Mutex};
 
+use crate::i18n::t;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use rocketchat::models::UserStatus;
-use rust_i18n::t;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 

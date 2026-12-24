@@ -12,7 +12,8 @@ use std::time::Duration;
 use futures::channel::mpsc;
 use futures::{FutureExt as _, SinkExt as _, StreamExt as _};
 use ksni::TrayMethods as _;
-use rust_i18n::t;
+
+use crate::i18n::t;
 
 use super::super::dbus::{self, RETRY};
 

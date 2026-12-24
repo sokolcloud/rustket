@@ -2,8 +2,8 @@
 //! place of the room area, applying its requests to the workspace and the
 //! outbox, and the dialog of scheduled messages not sent on time.
 
+use crate::i18n::t;
 use iced::{Element, Task};
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_ui::widget::BannerKind;
 

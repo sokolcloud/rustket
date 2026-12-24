@@ -164,7 +164,7 @@ thread_local! {
 
 #[cfg(target_os = "macos")]
 fn build() -> Option<tray_icon::menu::Menu> {
-    use rust_i18n::t;
+    use crate::i18n::t;
     use tray_icon::menu::accelerator::{Accelerator, Code, Modifiers};
     use tray_icon::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 

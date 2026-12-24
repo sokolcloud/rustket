@@ -72,6 +72,7 @@ pub mod secrets;
 pub mod service_sync;
 pub mod session;
 pub mod settings;
+pub mod shown_text;
 pub mod sidebar_layout;
 pub mod sync;
 pub mod system_text;

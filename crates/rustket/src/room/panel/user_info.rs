@@ -1,11 +1,11 @@
 //! User profile (`users.info`) with direct message / mention and, when
 //! permitted in this room, moderation actions.
 
-use iced::widget::{column, container, row, scrollable, text};
+use crate::i18n::t;
+use iced::widget::{column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::{RoomType, User};
 use rocketchat::rest::UserLookup;
-use rust_i18n::t;
 use rustket_core::permissions;
 use rustket_core::workspace::{Changes, Workspace};
 use rustket_core::{room_admin, room_details};
@@ -14,7 +14,7 @@ use rustket_ui::style;
 use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_SMALL, TEXT_TITLE, font_semibold,
 };
-use rustket_ui::widget::{ChipKind, divider, presence_dot};
+use rustket_ui::widget::{ChipKind, divider, presence_dot, prose, text};
 
 use super::api::{self, Role, RoomRole, UserAction};
 use super::common;
@@ -158,14 +158,8 @@ fn report_card<'a>(username: &str, r: &'a ReportDraft) -> Element<'a, Msg> {
     let ready = !r.busy && !r.description.trim().is_empty();
     container(
         column![
-            text(
-                t!(
-                    "moderation.report_user_title",
-                    user = rustket_ui::widget::sanitize_bidi(username)
-                )
-                .into_owned()
-            )
-            .font(font_semibold()),
+            text(t!("moderation.report_user_title", user = username).into_owned())
+                .font(font_semibold()),
             text(t!("moderation.report_user_body").into_owned())
                 .size(TEXT_SMALL)
                 .style(style::text_secondary),
@@ -607,7 +601,7 @@ impl UserInfo {
             container(
                 row![
                     presence_dot(common::presence_of(status), 10.0),
-                    text(status_text.unwrap_or_else(|| common::status_label(status)))
+                    prose(status_text.unwrap_or_else(|| common::status_label(status)))
                         .size(TEXT_SMALL)
                         .style(style::text_secondary),
                 ]

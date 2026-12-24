@@ -3,13 +3,14 @@
 //! message itself never depends on one, so a forged mark in the cache can
 //! add a line but hide nothing.
 
-use iced::widget::{row, text};
+use crate::i18n::t;
+use iced::widget::row;
 use iced::{Alignment, Element};
 use rocketchat::models::Message;
-use rust_i18n::t;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, TEXT_CAPTION, TEXT_SMALL};
+use rustket_ui::widget::text;
 
 type El = Element<'static, super::RenderMsg>;
 

@@ -3,18 +3,21 @@
 
 use std::sync::Arc;
 
+use crate::i18n::t;
 use chrono::Local;
-use iced::widget::{Column, button, column, container, image, progress_bar, row, space, text};
+use iced::widget::{Column, button, column, container, image, progress_bar, row, space};
 use iced::{Alignment, Color, ContentFit, Element, Length, Padding, Theme, border};
 use rocketchat::models::{AttachmentField, Message, MessageAttachment, MessageUrl};
-use rust_i18n::t;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL, font_bold, font_semibold,
     radius_md, radius_sm, tokens,
 };
-use rustket_ui::widget::{AvatarShape, AvatarSource, TooltipPosition, avatar, ellipsis, tooltip};
+use rustket_ui::widget::{
+    AvatarShape, AvatarSource, TooltipPosition, avatar, ellipsis, prose, text, text::is_blank,
+    tooltip,
+};
 
 use super::fold::{self, Budget, Shown};
 use super::md::{Cx, blocks_for, format_date_with, mrkdwn_paragraph, quote};
@@ -26,7 +29,7 @@ use crate::images::is_server_avatar;
 type El = Element<'static, RenderMsg>;
 
 fn clean(s: &str) -> String {
-    rustket_ui::widget::sanitize_bidi(s).into_owned()
+    rustket_ui::widget::shown_label(s).into_owned()
 }
 
 /// Largest image box in the timeline.
@@ -210,9 +213,20 @@ fn description(a: &MessageAttachment, cx: &Cx<'_, '_>) -> Option<El> {
     }
 }
 
+/// The name of a file as it is shown: as its sender gave it, on one line and
+/// without what would turn its end around; a word for one of which nothing is
+/// seen. What is written to the disk has a name of its own
+/// (`rustket_core::files::safe_file_name`).
+pub(crate) fn file_label(name: &str) -> String {
+    if is_blank(name) {
+        return t!("room_render.file").into_owned();
+    }
+    rustket_ui::widget::shown_name(name).into_owned()
+}
+
 /// File name line above an image with a collapse toggle.
 fn media_title(a: &MessageAttachment, idx: usize, collapsed: bool, cx: &Cx<'_, '_>) -> El {
-    let name = clean(a.title.as_deref().unwrap_or_default());
+    let name = a.title.as_deref().map(file_label).unwrap_or_default();
     let mut r = row![
         ellipsis(name)
             .size(TEXT_CAPTION)
@@ -456,8 +470,10 @@ fn file_card(a: &MessageAttachment, msg: &Message, cx: &Cx<'_, '_>) -> El {
         Media::Video => Icon::FileVideo,
         Media::File => file_icon(mime.as_deref(), &name),
     };
+    // The file keeps the name the server gave; this one is only shown.
+    let name = file_label(&name);
     let mut info = column![
-        ellipsis(clean(&name))
+        ellipsis(name.clone())
             .size(TEXT_BODY)
             .font(font_semibold())
             .width(Length::Fill)
@@ -910,7 +926,7 @@ fn link_preview(u: &MessageUrl, d: PreviewData, idx: usize, cx: &Cx<'_, '_>) -> 
     let mut col = column![head].spacing(SPACE_1).width(Length::Fill);
     if !collapsed {
         if let Some(title) = &d.title {
-            let label: iced::widget::Text<'static> = text(clean(cx.take(title)))
+            let label: rustket_ui::widget::text::Text<'static> = text(clean(cx.take(title)))
                 .size(TEXT_BODY)
                 .font(font_semibold());
             let title_el: El = match &target {
@@ -926,7 +942,7 @@ fn link_preview(u: &MessageUrl, d: PreviewData, idx: usize, cx: &Cx<'_, '_>) -> 
         if let Some(desc) = &d.description {
             let short = super::char_prefix(desc, 300);
             col = col.push(
-                text(cx.take(short).to_owned())
+                prose(cx.take(short).to_owned())
                     .size(TEXT_SMALL)
                     .style(style::text_secondary),
             );

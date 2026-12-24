@@ -12,7 +12,8 @@ use rustket_core::room_list::{
 
 use super::account::PresenceStatus;
 use super::text::{
-    LocalizedText, MAX_ID_LEN, MAX_LABEL, TextLabel, TextValue, label, sanitize_bidi,
+    LocalizedText, MAX_ID_LEN, MAX_LABEL, TextLabel, TextValue, label, shown_label, shown_name,
+    shown_text,
 };
 
 /// Avatar size asked of the server, in pixels: room-list avatars are drawn at
@@ -429,11 +430,15 @@ impl From<CorePreview> for PreviewKind {
 impl RoomPreview {
     /// The line the desktop's `preview_text` builds, as keys and arguments.
     pub(crate) fn of(p: &Preview) -> Self {
+        let words = |s: &str| TextValue::Text {
+            value: shown_text(s).into_owned(),
+        };
+        // A name inside a sentence.
         let text = |s: &str| TextValue::Text {
-            value: sanitize_bidi(s).into_owned(),
+            value: shown_name(s).into_owned(),
         };
         let body = match p.kind {
-            CorePreview::Text => text(p.text.as_deref().unwrap_or_default()),
+            CorePreview::Text => words(p.text.as_deref().unwrap_or_default()),
             // Always with `text`, empty when the message has none (a cleared
             // topic): the locale strings of these keys expect it.
             CorePreview::System => TextValue::Localized {
@@ -535,7 +540,7 @@ impl RoomRow {
             rid: item.rid.clone(),
             kind: item.kind.into(),
             name: label(&item.display_name, MAX_LABEL),
-            room_name: sanitize_bidi(cut_id(&item.name)).into_owned(),
+            room_name: shown_label(cut_id(&item.name)).into_owned(),
             avatar_url: avatar_url(server, &item.avatar, &item.rid),
             indicator: Indicator::of(item, scheme),
             favorite: item.favorite,

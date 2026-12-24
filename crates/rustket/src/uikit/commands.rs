@@ -6,10 +6,10 @@
 
 use std::time::Instant;
 
+use crate::i18n::t;
 use iced::Task;
 use rocketchat::models::{Message as RcMessage, UserRef};
 use rocketchat::{RcDate, RestClient};
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::uikit::trust::ROCKET_CAT;
 

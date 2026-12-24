@@ -1,11 +1,11 @@
 //! Composer view and its key bindings.
 
+use crate::i18n::t;
 use iced::keyboard::{self, key};
 use iced::widget::text_editor::{self, Binding, KeyPress};
-use iced::widget::{button, column, container, row, space, text as label, text_input};
+use iced::widget::{button, column, container, row, space, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Theme};
 use rocketchat::models::RoomType;
-use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::permissions::{self, PostBlock};
 use rustket_ui::theme::{
@@ -13,7 +13,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     Placement, TooltipPosition, above, danger_button, ellipsis, icon_button_with, modal, popover,
-    primary_button, secondary_button, tooltip,
+    primary_button, prose_line, secondary_button, shown_name, text as label, tooltip,
 };
 use rustket_ui::{Icon, icon, style};
 
@@ -215,7 +215,7 @@ impl Composer {
             ctx.prefs.clock_24h,
         )?;
         let real = ctx.workspace.use_real_names(ctx.prefs.use_real_names);
-        let user = rustket_ui::widget::sanitize_bidi(&crate::room::panel::common::user_display(
+        let user = shown_name(&crate::room::panel::common::user_display(
             ctx.workspace,
             real,
             username,
@@ -293,7 +293,7 @@ impl Composer {
         )
     }
 
-    fn placeholder(&self, ws: &Workspace) -> String {
+    pub(super) fn placeholder_text(&self, ws: &Workspace) -> String {
         if self.tmid.is_some() {
             return t!("room_composer.placeholder_thread").into_owned();
         }
@@ -321,7 +321,7 @@ impl Composer {
         };
         iced::widget::text_editor(&self.content)
             .id(self.editor_id.clone())
-            .placeholder(self.placeholder(ctx.workspace))
+            .placeholder(self.placeholder_text(ctx.workspace))
             .on_action(Message::Editor)
             .key_binding(move |kp| key_binding(kp, keys))
             .padding([10, 12])
@@ -527,7 +527,7 @@ fn bar<'a>(ic: Icon, title: String, detail: String, on_close: Message) -> Elemen
                     .size(TEXT_CAPTION)
                     .font(font_semibold())
                     .width(Length::Shrink),
-                ellipsis(detail)
+                prose_line(detail)
                     .size(TEXT_CAPTION)
                     .style(|t: &Theme| Some(tokens(t).text_secondary)),
             ]

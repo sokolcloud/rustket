@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::i18n::t;
 use iced::Task;
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_core::accounts::{Restore, drop_signed_out, read_tokens, restore};
 use rustket_core::e2e::E2E_SECRET_PREFIX;

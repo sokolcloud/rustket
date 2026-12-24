@@ -16,12 +16,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::i18n::t;
 use iced::widget::{column, container, opaque, row, space, stack};
 use iced::{Element, Length, Subscription, Task};
 use rocketchat::rest::HistoryCursor;
 use rocketchat::session::RoomWatch;
 use rocketchat::{RestClient, ServerUrl};
-use rust_i18n::t;
 use rustket_core::config::UiPrefs;
 pub use rustket_core::permissions::preview_blocked;
 pub(crate) use rustket_core::reads::mark_clears;
@@ -1592,9 +1592,8 @@ impl RoomView {
 /// "N unread messages" with "Jump to first unread" and "Mark as read"
 /// (Rocket.Chat's `UnreadMessagesIndicator`), at the top of the timeline.
 fn unread_bar<'a>(count: Option<u64>) -> Element<'a, Message> {
-    use iced::widget::text;
     use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_SMALL};
-    use rustket_ui::widget::{ButtonSize, ghost_button, secondary_button};
+    use rustket_ui::widget::{ButtonSize, ghost_button, secondary_button, text};
     let label = match count {
         Some(count) => t!(
             format!("room_timeline.unread_count_{}", render::plural(count)),
@@ -3416,7 +3415,7 @@ mod tests {
         strip: bool,
         dialog: bool,
     ) -> Element<'a, Message> {
-        use iced::widget::text;
+        use rustket_ui::widget::text;
         let strip = strip.then(|| text("offline").into());
         let base = rustket_ui::widget::above(strip, 0.0, rv.view(ctx)).into();
         let overlay = dialog.then(|| (String::from("app"), text("dialog").into()));

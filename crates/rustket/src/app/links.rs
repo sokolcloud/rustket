@@ -2,11 +2,11 @@
 
 use std::time::Instant;
 
+use crate::i18n::t;
 use iced::Task;
 use rocketchat::auth::parse_deep_link;
 use rocketchat::rest::LoginRequest;
 use rocketchat::{Credentials, RestClient, ServerUrl};
-use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_ui::widget::BannerKind;
 

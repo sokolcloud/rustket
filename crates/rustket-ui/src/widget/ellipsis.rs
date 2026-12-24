@@ -8,12 +8,12 @@ use iced::advanced::renderer;
 use iced::advanced::text::{self as adv_text, Paragraph as _, Renderer as _};
 use iced::advanced::widget::{self, Operation, Widget, tree};
 use iced::alignment;
-use iced::widget::text::{LineHeight, Shaping, Wrapping};
 use iced::{Color, Element, Font, Length, Pixels, Rectangle, Size, Theme, mouse};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::emoji::owned_spans;
 use crate::theme::{TEXT_BODY, font_regular};
+use crate::widget::text::{LineHeight, Shaping, Wrapping, label_cow, shown_cow, shown_label};
 
 type FontVersion = iced::advanced::graphics::text::Version;
 type Paragraph = <iced::Renderer as adv_text::Renderer>::Paragraph;
@@ -36,9 +36,20 @@ pub struct Ellipsis<'a> {
 }
 
 /// Creates a truncating single-line label (fills the available width by default).
+/// The start of what people wrote goes through [`prose_line`].
 pub fn ellipsis<'a>(content: impl Into<Cow<'a, str>>) -> Ellipsis<'a> {
+    one_line(label_cow(content.into()))
+}
+
+/// [`ellipsis`] of something people wrote (a preview, a topic): with the marks
+/// Hebrew and Arabic need ([`shown_cow`]).
+pub fn prose_line<'a>(content: impl Into<Cow<'a, str>>) -> Ellipsis<'a> {
+    one_line(shown_cow(content.into()))
+}
+
+fn one_line(content: Cow<'_, str>) -> Ellipsis<'_> {
     Ellipsis {
-        content: content.into(),
+        content,
         size: TEXT_BODY,
         font: font_regular(),
         width: Length::Fill,
@@ -82,26 +93,9 @@ fn line_height() -> LineHeight {
     LineHeight::Relative(1.3)
 }
 
-/// Bidi embedding/override/isolate controls (U+202A–U+202E, U+2066–U+2069).
-fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
-
-/// Removes bidi embedding/override/isolate controls, which can make a display name
-/// or preview render reversed or spoof another text ("\u{202E}gnp.exe").
-/// [`ellipsis`] applies it automatically; use it for other single-line labels.
-pub fn sanitize_bidi(text: &str) -> Cow<'_, str> {
-    if text.chars().any(is_bidi_control) {
-        Cow::Owned(text.chars().filter(|c| !is_bidi_control(*c)).collect())
-    } else {
-        Cow::Borrowed(text)
-    }
-}
-
-/// Collapses whitespace runs to single spaces, trims, drops bidi controls and caps
-/// the grapheme count. Returns the normalized text and whether it was cut.
+/// Collapses whitespace runs to single spaces, trims and caps the grapheme count
+/// of a cleaned text ([`shown_cow`]). Returns the normalized text and whether it was cut.
 pub(crate) fn normalize(content: &str) -> (String, bool) {
-    let content = sanitize_bidi(content);
     let mut out = String::with_capacity(content.len().min(1024));
     let mut count = 0;
     let mut pending_space = false;
@@ -148,7 +142,7 @@ fn shape(text: &str, size: f32, font: Font) -> Paragraph {
 /// Width of `text` on one line (normalized like the label, at most
 /// [`MAX_GRAPHEMES`] graphemes), e.g. to size a popup to its content.
 pub(crate) fn natural_width(text: &str, size: f32, font: Font) -> f32 {
-    let (text, _) = normalize(text);
+    let (text, _) = normalize(&shown_label(text));
     shape(&text, size, font).min_width()
 }
 
@@ -430,9 +424,11 @@ mod tests {
 
     #[test]
     fn strips_bidi_controls() {
-        assert_eq!(sanitize_bidi("\u{202E}gnp.exe"), "gnp.exe");
-        assert!(matches!(sanitize_bidi("plain"), Cow::Borrowed(_)));
-        assert_eq!(normalize("a\u{2066}b\u{2069}").0, "ab");
+        let label = ellipsis("\u{202E}gnp\u{1D}a\u{2066}b\u{2069}");
+        assert_eq!(label.content, "gnp\nab");
+        assert_eq!(ellipsis("\u{200F}a").content, "a");
+        assert_eq!(prose_line("\u{202E}\u{200F}a").content, "\u{200F}a");
+        assert!(matches!(ellipsis("plain").content, Cow::Borrowed("plain")));
     }
 
     #[test]
