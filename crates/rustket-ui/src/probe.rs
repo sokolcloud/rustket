@@ -75,7 +75,7 @@ pub fn overdrawn(tree: &Tree) -> Vec<String> {
     fn walk(tree: &Tree, out: &mut Vec<String>) {
         if tree.tag == Tag::of::<Plain>() {
             let p = tree.state.downcast_ref::<Plain>();
-            if p.min_width() > p.raw().bounds().width + 0.5 {
+            if drawn_width(p.raw().buffer()) > p.raw().bounds().width + 0.5 {
                 out.push(p.content().to_owned());
             }
         }
@@ -86,6 +86,28 @@ pub fn overdrawn(tree: &Tree) -> Vec<String> {
     let mut out = Vec::new();
     walk(tree, &mut out);
     out
+}
+
+/// Width of the widest line without the blanks at its ends: after a word that
+/// just fits, the blank can stand past the bounds, and nothing of it is seen.
+fn drawn_width(buffer: &iced::advanced::graphics::text::cosmic_text::Buffer) -> f32 {
+    buffer
+        .layout_runs()
+        .map(|run| {
+            let (left, right) = run
+                .glyphs
+                .iter()
+                .filter(|g| {
+                    run.text
+                        .get(g.start..g.end)
+                        .is_none_or(|t| !t.trim().is_empty())
+                })
+                .fold((f32::MAX, f32::MIN), |(left, right), g| {
+                    (left.min(g.x), right.max(g.x + g.w))
+                });
+            (right - left).max(0.0)
+        })
+        .fold(0.0, f32::max)
 }
 
 /// Absolute bounds of the node reached from `node` through the child
@@ -210,5 +232,32 @@ mod tests {
         let clipped: Element<'static, ()> = container(line()).clip(true).into();
         let o = check(r, clipped, 120.0, 60.0);
         assert_eq!(o.ink_beyond, 0);
+    }
+
+    /// Thai has no blanks between words: the one after a sentence is often
+    /// past the width that its last word still fits.
+    #[test]
+    fn a_blank_past_the_width_is_not_drawn() {
+        let r = &mut renderer();
+        let mut past = 0;
+        for half in 200..500 {
+            let width = half as f32 / 2.0;
+            let view: Element<'static, ()> =
+                text("ยังโหลดรายละเอียดของห้องนี้ไม่เสร็จ การส่งจะหยุดไว้ชั่วคราว")
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .into();
+            let mut view = view;
+            let mut tree = Tree::new(&view);
+            let limits = Limits::new(Size::ZERO, Size::new(width, 200.0));
+            let node = view.as_widget_mut().layout(&mut tree, r, &limits);
+            let p = tree.state.downcast_ref::<Plain>();
+            if p.min_width() > node.size().width + 0.5 {
+                past += 1;
+                let o = check(r, view, width, 200.0);
+                assert!(o.overdrawn.is_empty(), "at {width}");
+                assert_eq!(o.ink_beyond, 0, "at {width}");
+            }
+        }
+        assert!(past > 0, "no blank stood past the width");
     }
 }
