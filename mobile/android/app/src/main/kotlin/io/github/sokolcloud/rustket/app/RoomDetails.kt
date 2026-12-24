@@ -316,6 +316,16 @@ object DetailsRules {
         if (!LinkRules.opens(url)) null else (m.range.first until m.range.first + url.length) to url
     }.toList()
 
+    /**
+     * The host that [url], shown as it is, opens, when user info stands before it
+     * (`https://a.example@b.example`): the reader sees the wrong one first. Null for any other.
+     */
+    fun hostBehindUser(url: String): String? {
+        if (url.startsWith("mailto:", ignoreCase = true)) return null
+        val authority = url.substringAfter(':').trimStart('/', '\\').takeWhile { it !in "/\\?#" }
+        return authority.substringAfterLast('@', "").lowercase().takeIf { it.isNotEmpty() }
+    }
+
     /** The sentence after an action the facade carried out (null: the screen shows it). */
     fun done(action: RoomAction): LocalizedText? = when (action) {
         RoomAction.HIDE -> text("room_panel.hidden_ok")

@@ -280,18 +280,6 @@ pub(crate) fn trim_start_bounded(s: &str) -> &str {
     &s[head.len() - head.trim_start().len()..]
 }
 
-/// `s` without the white space at its ends, reading at most [`BLANK_READ`]
-/// bytes at each end (more of it stays).
-pub(crate) fn trim_bounded(s: &str) -> &str {
-    let s = trim_start_bounded(s);
-    let mut from = s.len().saturating_sub(BLANK_READ);
-    while !s.is_char_boundary(from) {
-        from += 1;
-    }
-    let tail = &s[from..];
-    &s[..s.len() - (tail.len() - tail.trim_end().len())]
-}
-
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;

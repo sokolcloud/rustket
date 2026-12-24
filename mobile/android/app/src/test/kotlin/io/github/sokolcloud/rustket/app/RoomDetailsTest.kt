@@ -292,6 +292,18 @@ class RoomDetailsTest {
     }
 
     @Test
+    fun anAddressWithUserInfoNamesItsHost() {
+        for ((url, host) in listOf(
+            "https://bank.example@evil.example/x" to "evil.example",
+            "https://bank.example:80@Evil.example:81?a@b" to "evil.example:81",
+            "https:\\\\bank.example@evil.example\\@c" to "evil.example",
+            "https://bank.example/@x" to null,
+            "https://bank.example?a@b" to null,
+            "mailto:bob@corp.example" to null,
+        )) assertEquals(url, host, DetailsRules.hostBehindUser(url))
+    }
+
+    @Test
     fun theStateNamesNoText() {
         val s = DetailsState(roomDetails(name = "secret room", topic = "secret topic"))
         assertFalse(s.toString().contains("secret"))

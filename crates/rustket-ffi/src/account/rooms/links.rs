@@ -87,6 +87,7 @@ pub(super) fn quote_target(
         rich: RichContext {
             emoji: actor.ws.emoji(),
             url: &actor.url,
+            site: actor.ws.settings().str("Site_Url"),
             real_names: false,
         },
         decrypted: false,

@@ -35,6 +35,20 @@ impl Fx {
         }
     }
 
+    /// The server's `Site_Url` is `site`.
+    pub(super) fn with_site(site: &str) -> Self {
+        let mut fx = Self::new();
+        fx.ws.apply_setting(
+            rustket_core::Change::Updated,
+            rocketchat::models::Setting {
+                id: "Site_Url".into(),
+                value: site.into(),
+                ..Default::default()
+            },
+        );
+        fx
+    }
+
     pub(super) fn rc(&self) -> RenderCtx<'_> {
         RenderCtx {
             server_id: &self.server_id,

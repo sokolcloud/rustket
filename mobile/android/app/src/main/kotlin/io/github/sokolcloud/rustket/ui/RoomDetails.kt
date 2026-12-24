@@ -313,6 +313,7 @@ private fun RoomText(core: AppCore, serverId: String, heading: String, body: Str
             for ((range, url) in DetailsRules.links(body)) {
                 append(body.substring(at, range.first))
                 withLink(LinkAnnotation.Clickable(url, linkStyle) { tap(url) }) { append(body.substring(range.first, range.last + 1)) }
+                DetailsRules.hostBehindUser(url)?.let { append(" ($it)") }
                 at = range.last + 1
             }
             append(body.substring(at))

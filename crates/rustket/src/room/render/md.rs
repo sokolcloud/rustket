@@ -7,7 +7,6 @@
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use crate::i18n::t;
 use chrono::{DateTime, Local, TimeZone};
@@ -38,6 +37,7 @@ use serde_json::Value;
 use super::fold::{BLOCK_COST, CELL_COST, Spent};
 use super::linkify::{find_links, safe_url};
 use super::{RenderCtx, RenderMsg, tokens};
+use rustket_core::links::{Hint, Home, Link, Piece, hosts_to_name, stand_beside};
 
 type El = Element<'static, RenderMsg>;
 type Sp = Span<'static, RenderMsg>;
@@ -64,6 +64,7 @@ pub(super) struct Cx<'r, 'a> {
     /// Lookups into `msg`, built on first use: one pass over its lists per
     /// tree instead of one per node.
     quote_links: OnceCell<HashSet<&'r str>>,
+    home: OnceCell<Home>,
     mentions: OnceCell<Mentions<'r>>,
     channels: OnceCell<HashMap<&'r str, &'r ChannelRef>>,
     /// Characters the current part of the row may still lay out
@@ -148,6 +149,7 @@ impl<'r, 'a> Cx<'r, 'a> {
             trim_next: Cell::new(false),
             words: Default::default(),
             quote_links: OnceCell::new(),
+            home: OnceCell::new(),
             mentions: OnceCell::new(),
             channels: OnceCell::new(),
             left: Cell::new(usize::MAX),
@@ -201,6 +203,20 @@ impl<'r, 'a> Cx<'r, 'a> {
         }
         self.left.set(left - n);
         true
+    }
+
+    /// Whether the budget has `n` characters for a widget, not taken from it;
+    /// when it has not, it is spent.
+    pub fn fits(&self, n: usize) -> bool {
+        self.left.get() >= n || self.charge(n)
+    }
+
+    /// The hosts of the account's server.
+    pub fn home(&self) -> &Home {
+        self.home.get_or_init(|| {
+            let site = self.rc.workspace.settings().str("Site_Url");
+            Home::new(self.rc.server, site)
+        })
     }
 
     /// [`Cx::charge`] of the picture at `url` and `n` characters more; what
@@ -299,7 +315,8 @@ impl<'r, 'a> Cx<'r, 'a> {
         }
     }
 
-    /// Whether `src` is the permalink of one of the message's quotes.
+    /// Whether `src` is the address of one of the message's quotes: its card
+    /// stands for it and names where it leads.
     fn is_quote_link(&self, src: &str) -> bool {
         self.quote_links
             .get_or_init(|| {
@@ -513,6 +530,7 @@ pub(super) fn plain_paragraph(msg: &Message, rc: &RenderCtx<'_>, chars: usize) -
     cx.start_part(chars, false);
     let mut spans = Vec::new();
     push_linkified(&mut spans, &cx.shown(&msg.msg), &Fmt::default(), &cx);
+    name_hosts(&mut spans, &cx);
     (paragraph(spans, TEXT_BODY), cx.spent_of(chars))
 }
 
@@ -525,6 +543,7 @@ pub(super) fn mrkdwn_paragraph(text: &str, cx: &Cx<'_, '_>, size: f32, bold: boo
         ..Fmt::default()
     };
     mrkdwn_spans(&mut spans, &cx.shown(text), &fmt, cx, 0);
+    name_hosts(&mut spans, cx);
     paragraph(spans, size)
 }
 
@@ -649,7 +668,7 @@ fn mrkdwn_spans(out: &mut Vec<Sp>, text: &str, fmt: &Fmt, cx: &Cx<'_, '_>, depth
                 let target = safe_url(src);
                 let f = Fmt {
                     color: target.is_some().then_some(cx.t.link).or(fmt.color),
-                    link: target.map(|t| RenderMsg::OpenUrl(t.into())),
+                    link: target.map(opens),
                     ..fmt.clone()
                 };
                 let (label, src) = (label.to_owned(), src.to_owned());
@@ -660,7 +679,6 @@ fn mrkdwn_spans(out: &mut Vec<Sp>, text: &str, fmt: &Fmt, cx: &Cx<'_, '_>, depth
                             push_text(o, &src, &f);
                         } else {
                             mrkdwn_spans(o, &label, &f, cx, depth + 1);
-                            push_link_host(o, &label, &src, &f, cx);
                         }
                     }),
                 ));
@@ -675,18 +693,12 @@ fn mrkdwn_spans(out: &mut Vec<Sp>, text: &str, fmt: &Fmt, cx: &Cx<'_, '_>, depth
                 let (src, label) = inner.split_once('|').unwrap_or((inner, inner));
                 if let Some(target) = safe_url(src).filter(|_| !src.contains(char::is_whitespace)) {
                     let f = Fmt {
-                        link: Some(RenderMsg::OpenUrl(target.into())),
+                        link: Some(opens(target)),
                         color: Some(cx.t.link),
                         ..fmt.clone()
                     };
-                    let (label, src) = (label.to_owned(), src.to_owned());
-                    matched = Some((
-                        close + 1 - i,
-                        Box::new(move |o| {
-                            push_text(o, &label, &f);
-                            push_link_host(o, &label, &src, &f, cx);
-                        }),
-                    ));
+                    let label = label.to_owned();
+                    matched = Some((close + 1 - i, Box::new(move |o| push_text(o, &label, &f))));
                 }
             }
         } else if !prev_word {
@@ -735,38 +747,87 @@ fn mrkdwn_spans(out: &mut Vec<Sp>, text: &str, fmt: &Fmt, cx: &Cx<'_, '_>, depth
     }
 }
 
-/// After a link whose label looks like a URL of another host, shows the
-/// real target host so it is visible before clicking.
-fn push_link_host(out: &mut Vec<Sp>, label: &str, src: &str, fmt: &Fmt, cx: &Cx<'_, '_>) {
-    let host = |s: &str| {
-        let s = s.trim();
-        let with_scheme = if s.contains("://") {
-            s.to_owned()
-        } else {
-            format!("https://{s}")
-        };
-        url::Url::parse(&with_scheme).ok().and_then(|u| {
-            u.host_str()
-                .map(|h| h.trim_start_matches("www.").to_ascii_lowercase())
-        })
+/// How often a line is shortened to make room for its hosts. No line is known
+/// that needs as many; each round reads the whole line again.
+const MAX_ROUNDS: usize = 8;
+
+/// Names the host beside each link whose words read as another place
+/// ([`hosts_to_name`]), in the size of its label. The hosts are paid for from
+/// the budget of the row: without room for all of them the line ends earlier,
+/// so that no label stands without its host.
+fn name_hosts(spans: &mut Vec<Sp>, cx: &Cx<'_, '_>) {
+    let mut hints = hints_of(spans, cx);
+    let cost = |hints: &[Hint]| {
+        hints
+            .iter()
+            .map(|h| h.text().chars().count())
+            .sum::<usize>()
     };
-    let label = label.trim();
-    let looks_like_url = !label.contains(char::is_whitespace)
-        && label.contains('.')
-        && find_links(label).first() == Some(&(0, label.len()));
-    if !looks_like_url {
-        return;
+    let mut wanted = cost(&hints);
+    let mut left = cx.left.get();
+    if left < wanted {
+        cx.cut.set(true);
+        // A shorter line is judged again, by what is left of it.
+        for round in 0.. {
+            if left >= wanted {
+                break;
+            }
+            if round == MAX_ROUNDS {
+                spans.clear();
+            }
+            while left < wanted
+                && let Some(last) = spans.last_mut()
+            {
+                let chars = last.text.chars().count();
+                match chars.checked_sub(wanted - left).filter(|keep| *keep > 0) {
+                    Some(keep) => {
+                        let text = super::char_prefix(&last.text, keep).to_owned();
+                        last.text = Cow::Owned(text);
+                        left += chars - keep;
+                    }
+                    None => {
+                        spans.pop();
+                        left += chars;
+                        if let Some(h) = hints.pop_if(|h| h.first >= spans.len()) {
+                            wanted -= cost(&[h]);
+                        }
+                    }
+                }
+            }
+            hints = hints_of(spans, cx);
+            wanted = cost(&hints);
+        }
+        // What follows the line is left out.
+        left = wanted;
     }
-    if let (Some(shown), Some(real)) = (host(label), host(src))
-        && shown != real
-    {
-        cx.push(
-            out,
-            span(format!(" ({real})"))
-                .font(fmt.font())
-                .color(cx.t.text_hint),
-        );
+    if left != usize::MAX {
+        cx.left.set(left - wanted);
     }
+    let hints = hints.into_iter().rev().map(|h| {
+        let mut hint = span(h.text()).font(font_regular()).color(cx.t.text_hint);
+        hint.size = spans[h.first].size;
+        (h.at(), hint)
+    });
+    let hints = hints.collect();
+    stand_beside(spans, hints);
+}
+
+fn address(s: &Sp) -> Option<&str> {
+    match &s.link {
+        Some(RenderMsg::OpenUrl(l)) => Some(l.address()),
+        _ => None,
+    }
+}
+
+fn hints_of(spans: &[Sp], cx: &Cx<'_, '_>) -> Vec<Hint> {
+    let pieces: Vec<Piece<'_>> = spans
+        .iter()
+        .map(|s| Piece {
+            text: &s.text,
+            address: address(s),
+        })
+        .collect();
+    hosts_to_name(&pieces, cx.home())
 }
 
 fn block_list(list: &[Block], cx: &Cx<'_, '_>, depth: usize) -> El {
@@ -866,11 +927,7 @@ fn block(b: &Block, cx: &Cx<'_, '_>, depth: usize) -> El {
                 size: Some(size),
                 ..Fmt::default()
             };
-            let mut spans = Vec::new();
-            for i in value {
-                push_inline(&mut spans, i, &fmt, cx);
-            }
-            paragraph(spans, size)
+            paragraph(styled_spans(value, &fmt, cx), size)
         }
         Block::Quote { value } | Block::Blockquote { value } => {
             quote(block_list(value, cx, depth + 1))
@@ -964,12 +1021,23 @@ fn code_text(code: String) -> El {
 }
 
 fn inline_spans(list: &[Inline], cx: &Cx<'_, '_>) -> Vec<Sp> {
+    styled_spans(list, &Fmt::default(), cx)
+}
+
+/// A line of `list` in the style `fmt`, with the hosts of its links.
+fn styled_spans(list: &[Inline], fmt: &Fmt, cx: &Cx<'_, '_>) -> Vec<Sp> {
     let mut out = Vec::new();
-    let fmt = Fmt::default();
     for i in list {
-        push_inline(&mut out, i, &fmt, cx);
+        push_inline(&mut out, i, fmt, cx);
     }
+    name_hosts(&mut out, cx);
     out
+}
+
+/// What a span of a link opens; its paragraph names the host
+/// ([`name_hosts`]).
+fn opens(address: String) -> RenderMsg {
+    RenderMsg::OpenUrl(Link::beside_its_host(address))
 }
 
 fn styled(text: String, fmt: &Fmt, emoji: bool) -> Sp {
@@ -1018,7 +1086,7 @@ fn push_linkified(out: &mut Vec<Sp>, text: &str, fmt: &Fmt, cx: &Cx<'_, '_>) {
         match safe_url(url) {
             Some(target) => {
                 let f = Fmt {
-                    link: Some(RenderMsg::OpenUrl(target.into())),
+                    link: Some(opens(target)),
                     color: Some(cx.t.link),
                     ..fmt.clone()
                 };
@@ -1166,15 +1234,15 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
                     is_blank(&s)
                 })
             };
-            if cx.is_quote_link(src) && blank() {
+            if blank() && cx.is_quote_link(src) {
                 cx.trim_next.set(true);
                 return;
             }
             // One copy of the target for every span of the label.
-            let target: Option<Arc<str>> = safe_url(src).map(Arc::from);
+            let target = safe_url(src);
             let f = Fmt {
                 color: target.is_some().then_some(t.link).or(fmt.color),
-                link: target.map(RenderMsg::OpenUrl),
+                link: target.map(opens),
                 ..fmt.clone()
             };
             let before = out.len();
@@ -1185,9 +1253,6 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
             if empty {
                 out.truncate(before);
                 push_text(out, &cx.shown(src), &f);
-            } else {
-                let shown: String = out[before..].iter().map(|s| s.text.as_ref()).collect();
-                push_link_host(out, &shown, src, &f, cx);
             }
         }
         Inline::Image { value } => {
@@ -1195,7 +1260,7 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
             let target = safe_url(src);
             let f = Fmt {
                 color: target.is_some().then_some(t.link).or(fmt.color),
-                link: target.map(|t| RenderMsg::OpenUrl(t.into())),
+                link: target.map(opens),
                 ..fmt.clone()
             };
             let mut label = String::new();
@@ -1608,8 +1673,7 @@ fn big_emoji(list: &[Inline], cx: &Cx<'_, '_>) -> El {
                     (Some(u), _, _) if !u.is_empty() && !is_grammar_emoji(u) => {
                         // Not an emoji of the grammar: as text, like the
                         // inline arm.
-                        let mut spans = Vec::new();
-                        push_inline(&mut spans, i, &Fmt::default(), cx);
+                        let spans = inline_spans(std::slice::from_ref(i), cx);
                         r = r.push(
                             rich(spans)
                                 .on_link_click(|m: RenderMsg| m)
@@ -1638,8 +1702,7 @@ fn big_emoji(list: &[Inline], cx: &Cx<'_, '_>) -> El {
             }
             Inline::PlainText { value } if value.trim().is_empty() => {}
             other => {
-                let mut spans = Vec::new();
-                push_inline(&mut spans, other, &Fmt::default(), cx);
+                let spans = inline_spans(std::slice::from_ref(other), cx);
                 r = r.push(
                     rich(spans)
                         .on_link_click(|m: RenderMsg| m)
@@ -1830,11 +1893,8 @@ fn table<'t>(
             bold: head,
             ..Fmt::default()
         };
-        let mut spans = Vec::new();
-        cx.within(super::fold::TABLE_CELL_CHARS, || {
-            for i in &c.value {
-                push_inline(&mut spans, i, &fmt, cx);
-            }
+        let spans = cx.within(super::fold::TABLE_CELL_CHARS, || {
+            styled_spans(&c.value, &fmt, cx)
         });
         let align = match c.align.as_deref() {
             Some("center") => Alignment::Center,
@@ -2235,10 +2295,7 @@ mod tests {
         assert!(spans[3].strikethrough);
         assert_eq!(spans[4].font, Some(font_mono()));
         assert!(spans[4].highlight.is_some(), "inline code has a background");
-        assert_eq!(
-            spans[5].link,
-            Some(RenderMsg::OpenUrl("https://rust-lang.org".into()))
-        );
+        assert_eq!(spans[5].link, Some(opens("https://rust-lang.org".into())));
         assert!(spans[5].underline);
         assert_eq!(spans[6].link, None, "unsafe schemes are not clickable");
         assert_eq!(spans[7].font, Some(EMOJI_FONT));
@@ -2361,24 +2418,20 @@ mod tests {
         assert_eq!(spans[3].font.unwrap().style, FontStyle::Italic);
         assert!(spans[5].strikethrough);
         assert_eq!(spans[7].font, Some(font_mono()));
-        assert_eq!(
-            spans[9].link,
-            Some(RenderMsg::OpenUrl("https://ci.example/1".into()))
-        );
-        assert_eq!(
-            spans[11].link,
-            Some(RenderMsg::OpenUrl("https://x.example/mr".into()))
-        );
+        assert_eq!(spans[9].link, Some(opens("https://ci.example/1".into())));
+        assert_eq!(spans[11].link, Some(opens("https://x.example/mr".into())));
     }
 
     #[test]
-    fn deceptive_link_shows_its_host() {
+    fn deceptive_links_show_their_host() {
         let fx = Fx::new();
         let rc = fx.rc();
         let cx = Cx::new(&rc, "m1", None);
         let value = para(serde_json::json!([
             {"type": "LINK", "value": {"src": plain("https://evil.example/x"), "label": [plain("https://bank.example")]}},
+            plain(" "),
             {"type": "LINK", "value": {"src": plain("https://www.rust-lang.org/learn"), "label": [plain("rust-lang.org")]}},
+            plain(" "),
             {"type": "LINK", "value": {"src": plain("https://evil.example"), "label": [plain("Docs")]}},
         ]));
         let texts: Vec<String> = inline_spans(&value, &cx)
@@ -2390,7 +2443,9 @@ mod tests {
             [
                 "https://bank.example",
                 " (evil.example)",
+                " ",
                 "rust-lang.org",
+                " ",
                 "Docs"
             ]
         );
@@ -2571,10 +2626,7 @@ mod tests {
         );
         let texts: Vec<&str> = spans.iter().map(|s| s.text.as_ref()).collect();
         assert_eq!(texts, ["see ", "www.example.org", ", or ", "👍"]);
-        assert_eq!(
-            spans[1].link,
-            Some(RenderMsg::OpenUrl("https://www.example.org".into()))
-        );
+        assert_eq!(spans[1].link, Some(opens("https://www.example.org".into())));
         assert_eq!(spans[3].font, Some(EMOJI_FONT));
     }
 
@@ -2997,10 +3049,7 @@ mod tests {
                     assert_eq!(spans[i].font, Some(font_regular()));
                 }
                 assert!(spans[1].highlight.is_none());
-                assert_eq!(
-                    spans[2].link,
-                    Some(RenderMsg::OpenUrl("https://x.org".into()))
-                );
+                assert_eq!(spans[2].link, Some(opens("https://x.org".into())));
                 assert!(spans[2].underline && !spans[0].underline);
             }
             // System messages stay unmarked.
@@ -3018,7 +3067,7 @@ mod tests {
     /// The address of a target, wherever a span keeps it.
     fn target_ptr(s: &Sp) -> Option<*const u8> {
         match &s.link {
-            Some(RenderMsg::OpenUrl(u)) => Some(u.as_ptr()),
+            Some(RenderMsg::OpenUrl(u)) => Some(u.address().as_ptr()),
             _ => None,
         }
     }
@@ -3045,7 +3094,7 @@ mod tests {
         assert!(ptrs.iter().all(|p| *p == ptrs[0]), "one shared target");
         assert_eq!(
             spans[0].link,
-            Some(RenderMsg::OpenUrl(src.as_str().into())),
+            Some(opens(src.clone())),
             "the target itself is unchanged"
         );
     }

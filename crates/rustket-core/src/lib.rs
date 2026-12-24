@@ -44,6 +44,7 @@ pub mod indicators;
 pub mod later;
 pub mod legal;
 pub mod link_preview;
+pub mod links;
 pub mod login;
 pub mod markdown;
 pub mod mention_groups;

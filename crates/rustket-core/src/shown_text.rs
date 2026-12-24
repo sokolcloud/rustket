@@ -76,14 +76,24 @@ pub fn is_blank(text: &str) -> bool {
     text.chars().all(|c| {
         c.is_whitespace()
             || c.is_control()
-            || is_format_char(c)
-            || matches!(c,
-                // Hangul fillers, the empty Braille pattern.
-                '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}'
-                // The grapheme joiner and variation selectors by themselves.
-                | '\u{034F}' | '\u{180B}'..='\u{180F}' | '\u{FE00}'..='\u{FE0F}'
-                | '\u{E0100}'..='\u{E01EF}')
+            || is_unseen(c)
+            // The empty Braille pattern.
+            || c == '\u{2800}'
     })
+}
+
+/// Whether `c` by itself is drawn as nothing: format characters and
+/// Unicode's default-ignorable code points (`DerivedCoreProperties.txt`),
+/// among them the Hangul fillers, some of which fonts draw as a gap.
+pub fn is_unseen(c: char) -> bool {
+    is_format_char(c)
+        || matches!(c,
+            '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}'
+            | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}')
 }
 
 fn clean(text: Cow<'_, str>, marks: bool) -> Cow<'_, str> {
@@ -216,6 +226,8 @@ mod tests {
             "\u{200F}\u{FEFF}",
             "\u{1B}",
             "\u{FE0F}",
+            "\u{FFF0}\u{FFF8}",
+            "\u{E0080}\u{E01F0}\u{E0FFF}",
         ] {
             assert!(is_blank(blank), "{blank:?}");
         }

@@ -439,11 +439,18 @@ private fun QuoteView(q: Shown.Quote, children: List<AttachmentNode>, cx: Attach
                         }
                     }
                 }
+                q.linkHost?.let { LinkHost(it) }
                 Caption(q.text, cx)
                 if (children.isNotEmpty()) Attachments(children, cx)
             }
         }
     }
+}
+
+/** Where a link leads, on lines of its own and whole: what stands above does not push it out. */
+@Composable
+private fun LinkHost(host: String) {
+    Text("($host)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** An integration's card: title (a link when it has one), who it is from, its text, and what nests in it. */
@@ -455,6 +462,7 @@ private fun CardView(c: Shown.Card, children: List<AttachmentNode>, cx: Attachme
                 Text(it, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             c.title?.let { LinkTitle(it, c.link, cx) }
+            c.linkHost?.let { LinkHost(it) }
             Caption(c.text, cx)
             if (children.isNotEmpty()) Attachments(children, cx)
         }
@@ -466,8 +474,9 @@ private fun CardView(c: Shown.Card, children: List<AttachmentNode>, cx: Attachme
 private fun LinkPreviewView(l: Shown.LinkPreview, cx: AttachmentContext) {
     Barred(Modifier.widthIn(max = 480.dp), radius = 2.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            // The host comes first and may take more than a line: its end says whose it is.
             l.site?.let {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 5, overflow = TextOverflow.Ellipsis)
             }
             l.title?.let { LinkTitle(it, l.url, cx) }
             l.description?.let {

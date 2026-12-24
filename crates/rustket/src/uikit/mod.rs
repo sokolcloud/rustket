@@ -177,7 +177,8 @@ pub(crate) fn link(url: &str) -> Option<Link> {
 impl Link {
     /// Opens the link, nothing else.
     pub fn open(&self) -> UiKitMsg {
-        UiKitMsg::Render(Box::new(RenderMsg::OpenUrl(self.url.clone())))
+        let link = rustket_core::links::Link::beside_its_host(self.url.clone());
+        UiKitMsg::Render(Box::new(RenderMsg::OpenUrl(link)))
     }
 }
 

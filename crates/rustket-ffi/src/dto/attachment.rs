@@ -12,6 +12,7 @@ use rustket_core::deeplink::quoted_id;
 use rustket_core::e2e::files;
 use rustket_core::files::clean_file_name;
 use rustket_core::link_preview::preview_data;
+use rustket_core::links::{Home, host_of, named_host};
 
 use rocketchat::models::md;
 
@@ -129,6 +130,11 @@ pub enum AttachmentContent {
         /// `Room.quote_target(row, message_id)` for its room first; without
         /// an answer it is a message of this room (`locate`, `reveal`).
         message_id: Option<String>,
+        /// The host the quote's link leads to when it is no message of this
+        /// server (`message_id` is `None`): nothing says then that the quoted
+        /// words were ever written here. Show it with the author, whole.
+        #[uniffi(default = None)]
+        link_host: Option<String>,
     },
     /// An integration's card (or a picture or file of another server):
     /// what of it is plain. Its pictures and fields are not given (yet).
@@ -145,6 +151,11 @@ pub enum AttachmentContent {
         /// `pretext` above `md` or `text`, as plain lines (an integration's
         /// markup is not parsed).
         text: Option<RichText>,
+        /// The host `link` leads to, when the title reads as another place
+        /// (`rustket_core::links`): show it with the title, where a long
+        /// title does not push it out.
+        #[uniffi(default = None)]
+        link_host: Option<String>,
     },
     /// The server's preview of a link in the text (`urls[].meta`). Its
     /// picture, on another host, is not given (yet).
@@ -154,7 +165,8 @@ pub enum AttachmentContent {
         title: Option<String>,
         /// At most 300 characters.
         description: Option<String>,
-        /// The site's name, else the link's host.
+        /// The host the link opens, then the site's name:
+        /// `example.org · Example`. Shown on one line, its start stays.
         site: Option<String>,
     },
     /// A file that was removed (pruned or deleted): show a placeholder.
@@ -488,13 +500,23 @@ pub(crate) fn attachment_weight(a: &Attachment) -> usize {
             ts_ms,
             text,
             message_id,
-        } => s(author) + os(avatar_url) + 1 + ts_ms.map_or(0, |_| 8) + rich(text) + os(message_id),
+            link_host,
+        } => {
+            s(author)
+                + os(avatar_url)
+                + 1
+                + ts_ms.map_or(0, |_| 8)
+                + rich(text)
+                + os(message_id)
+                + os(link_host)
+        }
         AttachmentContent::Card {
             title,
             link,
+            link_host,
             author,
             text,
-        } => os(title) + os(link) + os(author) + rich(text),
+        } => os(title) + os(link) + os(link_host) + os(author) + rich(text),
         AttachmentContent::LinkPreview {
             url,
             title,
@@ -682,6 +704,15 @@ fn quote<'a>(a: &'a MessageAttachment, cx: &AttachmentContext<'_>) -> Unfilled<'
             true,
         )
     };
+    let target = a.message_link.as_deref();
+    let message_id = target.and_then(|l| quoted_id(cx.url, cx.site, l));
+    let link_host = match message_id {
+        Some(_) => None,
+        None => target
+            .filter(|l| l.len() <= MAX_URL_LEN)
+            .and_then(link)
+            .and_then(|l| host_of(&l)),
+    };
     (
         AttachmentContent::Quote {
             author: a
@@ -692,10 +723,8 @@ fn quote<'a>(a: &'a MessageAttachment, cx: &AttachmentContext<'_>) -> Unfilled<'
             avatar_url: a.author_icon.as_deref().and_then(|i| own_asset(cx.url, i)),
             ts_ms: a.ts.map(|t| t.timestamp_millis()),
             text: None,
-            message_id: a
-                .message_link
-                .as_deref()
-                .and_then(|l| quoted_id(cx.url, cx.site, l)),
+            message_id,
+            link_host,
         },
         vec![text],
     )
@@ -713,18 +742,24 @@ fn card<'a>(a: &'a MessageAttachment, cx: &AttachmentContext<'_>) -> Unfilled<'a
         a.text.as_deref(),
         false,
     );
+    let title = a
+        .title
+        .as_deref()
+        .map(|t| label(t, MAX_LABEL))
+        .filter(|t| !t.is_empty());
+    let link = a
+        .title_link
+        .as_deref()
+        .filter(|l| l.len() <= MAX_URL_LEN && !files::is_marked(l))
+        .and_then(|l| link(&cx.url.absolute(l)));
     (
         AttachmentContent::Card {
-            title: a
-                .title
+            link_host: title
                 .as_deref()
-                .map(|t| label(t, MAX_LABEL))
-                .filter(|t| !t.is_empty()),
-            link: a
-                .title_link
-                .as_deref()
-                .filter(|l| l.len() <= MAX_URL_LEN && !files::is_marked(l))
-                .and_then(|l| link(&cx.url.absolute(l))),
+                .zip(link.as_deref())
+                .and_then(|(t, l)| named_host(t, l, &Home::new(cx.url, cx.site))),
+            title,
+            link,
             author: a
                 .author_name
                 .as_deref()
@@ -840,6 +875,7 @@ mod tests {
             rich: RichContext {
                 emoji: &emoji,
                 url: &url,
+                site,
                 real_names: false,
             },
             decrypted: false,
@@ -862,6 +898,7 @@ mod tests {
             rich: RichContext {
                 emoji: &EMOJI,
                 url: &URL,
+                site: None,
                 real_names: false,
             },
             decrypted: false,
@@ -902,7 +939,8 @@ mod tests {
                 title: Some("t".into()),
                 link: None,
                 author: None,
-                text: None
+                text: None,
+                link_host: None,
             }
         );
         // Credentials in a file address are dropped, user info refused.
@@ -1045,6 +1083,7 @@ mod tests {
             rich: RichContext {
                 emoji: &emoji,
                 url: &url,
+                site: None,
                 real_names: false,
             },
             decrypted: false,
@@ -1419,6 +1458,70 @@ mod tests {
         assert!(flat(&text.unwrap()).ends_with("y…"));
     }
 
+    /// A quote names the message of this server it leads to, or else the host.
+    #[test]
+    fn a_foreign_quote_names_its_host() {
+        let long = format!("https://{}evil.example/x?msg=a", "a.".repeat(100));
+        for (link, id, host) in [
+            ("https://chat.example.com/channel/x?msg=a", Some("a"), None),
+            (
+                "https://chat.example.com.evil.example/channel/x?msg=a",
+                None,
+                Some("chat.example.com.evil.example"),
+            ),
+            (
+                "https://chat.example.com@evil.example/channel/x?msg=a",
+                None,
+                Some("evil.example"),
+            ),
+            (
+                "https://chat.example.com:8443/channel/x?msg=a",
+                None,
+                Some("chat.example.com:8443"),
+            ),
+            (
+                "https://chat.example.com/home?msg=a",
+                None,
+                Some("chat.example.com"),
+            ),
+            ("javascript:alert(1)", None, None),
+            ("/channel/x", None, None),
+        ] {
+            let a = one(json!({"message_link": link, "author_name": "alice", "text": "hi"}));
+            let AttachmentContent::Quote {
+                message_id,
+                link_host,
+                ..
+            } = a
+            else {
+                panic!("{link}")
+            };
+            assert_eq!(
+                (message_id.as_deref(), link_host.as_deref()),
+                (id, host),
+                "{link}"
+            );
+        }
+        let AttachmentContent::Quote { link_host, .. } = one(json!({"message_link": long})) else {
+            panic!()
+        };
+        let host = link_host.unwrap();
+        assert!(
+            host.chars().count() <= 100 && host.ends_with(".evil.example"),
+            "{host}"
+        );
+        // It is a part of what the row weighs.
+        let weighed = |link: &str| {
+            let r = rows(
+                json!({"attachments": [{"message_link": link, "text": "hi"}]}),
+                None,
+            );
+            assert_eq!(attachment_weight(&r[0]), lowered(r[0].clone()));
+            attachment_weight(&r[0])
+        };
+        assert!(weighed(&long) > weighed("https://a.example/") + 80);
+    }
+
     /// An ordinary long message (the server's default limit, 5000
     /// characters, with the usual markup) quoted: its text comes whole, as
     /// the message itself renders without any limit.
@@ -1459,6 +1562,7 @@ mod tests {
             rich: RichContext {
                 emoji: &emoji,
                 url: &url,
+                site: None,
                 real_names: false,
             },
             decrypted: false,
@@ -1539,6 +1643,43 @@ mod tests {
         };
         assert_eq!(flat(&text.unwrap()), "before\nafter");
         assert_eq!(link.as_deref(), Some("https://evil.example/login"));
+        // A title that reads as another place names the host.
+        for (title, link, want) in [
+            (
+                "https://bank.example/login",
+                "https://evil.example/x",
+                Some("evil.example"),
+            ),
+            (
+                "Log in at bank.example",
+                "https://evil.example/x",
+                Some("evil.example"),
+            ),
+            ("bank.example", "https://bank.example/x", None),
+            ("Build #5 failed", "https://ci.example/5", None),
+            ("report.pdf", "https://ci.example/5", None),
+            ("chat.example.com", "/channel/general", None),
+        ] {
+            let AttachmentContent::Card { link_host, .. } =
+                one(json!({"title": title, "title_link": link}))
+            else {
+                panic!()
+            };
+            assert_eq!(link_host.as_deref(), want, "{title}");
+        }
+        // A name below the account's own server, as well as one of a list.
+        let own = json!({"attachments": [{"title": "wiki.acme.lcl",
+            "title_link": "https://evil.example/x"}]});
+        for (site, want) in [
+            (Some("https://talk.acme.lcl"), Some("evil.example")),
+            (None, None),
+        ] {
+            let AttachmentContent::Card { link_host, .. } = &rows(own.clone(), site)[0].content
+            else {
+                panic!()
+            };
+            assert_eq!(link_host.as_deref(), want);
+        }
         let AttachmentContent::Card { text, .. } = one(json!({"pretext": "only"})) else {
             panic!()
         };
@@ -1576,6 +1717,17 @@ mod tests {
         assert_eq!(title.as_deref(), Some("AB"));
         assert_eq!(description.as_ref().unwrap().chars().count(), 300);
         assert_eq!(site.as_deref(), Some("a.example"));
+        // A page's own name of its site stands after the host.
+        let named = rows(
+            json!({"urls": [{"url": "https://evil.example/p", "meta":
+                {"ogTitle": "t", "ogSiteName": "bank.example"}}]}),
+            None,
+        );
+        assert!(
+            matches!(&named[0].content, AttachmentContent::LinkPreview { site, .. }
+                if site.as_deref() == Some("evil.example · bank.example")),
+            "{named:?}"
+        );
     }
 
     /// Blank tests read at most `BLANK_READ` bytes: a value whose first
@@ -1584,18 +1736,13 @@ mod tests {
     /// Built without the gate, which cuts some of these fields first.
     #[test]
     fn blank_tests_read_a_bounded_prefix() {
-        use crate::dto::text::{BLANK_READ, is_blank_text, trim_bounded, trim_start_bounded};
+        use crate::dto::text::{BLANK_READ, is_blank_text, trim_start_bounded};
         let padded = format!("{}x", " ".repeat(BLANK_READ));
         assert!(is_blank_text(&padded));
         assert!(!is_blank_text(&format!("{}x", " ".repeat(BLANK_READ - 1))));
         assert_eq!(trim_start_bounded(&padded), "x");
         let far = format!("{}x", " ".repeat(BLANK_READ + 3));
         assert_eq!(trim_start_bounded(&far), "   x");
-        assert_eq!(trim_bounded(" a b \n"), "a b");
-        assert_eq!(
-            trim_bounded(&format!("x{}", " ".repeat(BLANK_READ + 2))),
-            "x  "
-        );
         let file = |field: &str, value: &str| {
             ungated_rows(
                 json!({"attachments": [{"type": "file", "title": "f.txt",

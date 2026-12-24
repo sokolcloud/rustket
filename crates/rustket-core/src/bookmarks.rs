@@ -12,6 +12,8 @@ pub struct Bookmark {
     pub url: String,
 }
 
+use crate::links::{Home, named_host, with_host};
+
 /// Characters cut from the end of a bare URL (sentence punctuation; a
 /// `)` only when it closes nothing in the URL).
 const TRAILING: &[char] = &[
@@ -198,8 +200,8 @@ pub fn extract(
 }
 
 /// What a chip shows: the title, else host and path, shortened to about
-/// `max` characters.
-pub fn label(b: &Bookmark, max: usize) -> String {
+/// `max` characters; then the host when that reads as another place.
+pub fn label(b: &Bookmark, max: usize, home: &Home) -> String {
     let full = match &b.title {
         Some(t) => t.clone(),
         None => match url::Url::parse(&b.url) {
@@ -212,7 +214,11 @@ pub fn label(b: &Bookmark, max: usize) -> String {
             Err(_) => b.url.clone(),
         },
     };
-    shorten(&full, max)
+    let label = shorten(&full, max);
+    match named_host(&label, &b.url, home) {
+        Some(host) => with_host(&label, &host),
+        None => label,
+    }
 }
 
 fn shorten(s: &str, max: usize) -> String {
@@ -417,13 +423,38 @@ mod tests {
             title: None,
             url: "https://www.example.com/very/long/path/to/some/page/".into(),
         };
-        assert_eq!(label(&b, 100), "example.com/very/long/path/to/some/page");
-        assert_eq!(label(&b, 12), "example.com…");
+        assert_eq!(
+            label(&b, 100, &Home::default()),
+            "example.com/very/long/path/to/some/page"
+        );
+        assert_eq!(label(&b, 12, &Home::default()), "example.com…");
+        // Cut in its path it is still the address, cut in its host it is not.
+        let word = Bookmark {
+            title: None,
+            url: "https://www.example.com/long-name/x".into(),
+        };
+        assert_eq!(label(&word, 17, &Home::default()), "example.com/long…");
+        let host = Bookmark {
+            title: None,
+            url: "https://bank.example.evil.example/".into(),
+        };
+        assert_eq!(
+            label(&host, 14, &Home::default()),
+            "bank.example.… (bank.example.evil.example)"
+        );
         let t = Bookmark {
             title: Some("Runbook".into()),
             url: "https://x.example.com".into(),
         };
-        assert_eq!(label(&t, 20), "Runbook");
+        assert_eq!(label(&t, 20, &Home::default()), "Runbook");
+        let deceptive = Bookmark {
+            title: Some("https://bank.example/login/and/more".into()),
+            url: "https://evil.example/".into(),
+        };
+        assert_eq!(
+            label(&deceptive, 21, &Home::default()),
+            "https://bank.example… (evil.example)"
+        );
         assert_eq!(
             append("", "  Run [book] ", "https://x.example.com"),
             "[Run book](https://x.example.com/)"

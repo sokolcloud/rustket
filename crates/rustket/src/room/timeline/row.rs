@@ -1741,6 +1741,7 @@ mod tests {
                 &card,
                 "https://evil.example/https://bank.example/login",
             );
+            one("its host", &card, "(evil.example/)");
             one("author", &card, "Mallory");
             one("the card's words", &card, &format!("a{mark}!"));
             let page = serde_json::json!({"msg": "x", "urls": [{

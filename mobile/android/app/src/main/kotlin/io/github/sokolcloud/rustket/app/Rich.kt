@@ -37,6 +37,11 @@ data class RichRun(
     val emoji: Boolean = false,
     /** A timestamp: [text] is only a stand-in, the screen formats this in the device's zone and locale. */
     val timestampMs: Long? = null,
+    /**
+     * ` (host)`, where the link before it leads, or `(host) `, where the one after it does. The link's
+     * label is never drawn without it ([RichRules.bounded]).
+     */
+    val namesHost: Boolean = false,
 ) {
     /** It costs the screen more than its characters: a tap of its own (a link, a mention, a spoiler), or a time's text. */
     val extra: Boolean get() = link != null || mention != null || spoiler || timestampMs != null
@@ -99,7 +104,8 @@ object RichRules {
      * [TextBudget.BLOCK_COST] besides its characters, each line break in a text and each run that is
      * more than text ([RichRun.extra]) as much, any other after a block's first
      * [TextBudget.RUN_COST]): a text past it is cut at a character and ends with a run `…`, as the facade cuts, and the budget
-     * says so ([TextBudget.wasCut]). Timestamps keep [RichRun.timestampMs] and are
+     * says so ([TextBudget.wasCut]). The host named beside a link ([RichRun.namesHost]) is paid for
+     * before the link's label, so that a long label does not push it out. Timestamps keep [RichRun.timestampMs] and are
      * formatted where they are drawn, so that this runs off the main thread without the
      * device's formats.
      */
@@ -115,14 +121,41 @@ object RichRules {
             val full = block(b, myUsername, null)
             val runs = ArrayList<RichRun>(full.runs.size)
             var cut = false
-            for (run in full.runs) {
+            // The host named beside the link being drawn, already paid for.
+            var host: RichRun? = null
+            var kept = false
+            for ((i, run) in full.runs.withIndex()) {
+                if (run.namesHost && host === run) {
+                    if (kept) runs += run
+                    host = null
+                    continue
+                }
+                if (run.link != null && run.link != full.runs.getOrNull(i - 1)?.link) {
+                    host = hostAfter(full.runs, i)
+                    kept = false
+                    // Without room for it the text ends before the link.
+                    host?.let { budget.take(TextBudget.RUN_COST + it.text.length) }
+                }
+                if (run.namesHost) {
+                    // Before its link: whole, or the text ends here.
+                    if (budget.take(TextBudget.RUN_COST + run.text.length)) {
+                        runs += run
+                        continue
+                    }
+                    runs += RichRun(ELLIPSIS)
+                    budget.noteCut()
+                    cut = true
+                    break
+                }
                 val cost = if (run.extra) TextBudget.BLOCK_COST else if (runs.isEmpty()) 0 else TextBudget.RUN_COST
                 val room = budget.take(cost)
                 val keep = if (room) budget.cut(run.text) else 0
                 if (room && keep == run.text.length) {
                     runs += run
+                    kept = true
                 } else {
                     if (keep > 0) runs += run.copy(text = run.text.substring(0, keep), timestampMs = null)
+                    host?.let { if (kept || keep > 0) runs += it }
                     runs += RichRun(ELLIPSIS)
                     budget.noteCut()
                     cut = true
@@ -133,6 +166,13 @@ object RichRules {
             if (cut) break
         }
         return out
+    }
+
+    /** The run behind the link whose label starts at [from] that names its host. */
+    private fun hostAfter(runs: List<RichRun>, from: Int): RichRun? {
+        var at = from
+        while (at < runs.size && runs[at].link == runs[from].link) at++
+        return runs.getOrNull(at)?.takeIf { it.namesHost && it.text.startsWith(" ") }
     }
 
     const val ELLIPSIS = "…"
@@ -180,6 +220,7 @@ object RichRules {
             target = s.mention?.let { MentionRules.target(it, me) },
             emoji = s.emoji != null,
             timestampMs = s.timestampMs.takeIf { formatTime == null },
+            namesHost = s.namesHost,
         )
     }
 

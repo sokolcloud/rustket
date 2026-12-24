@@ -43,6 +43,13 @@ Copyright: 2013 Marek Palatinus, Pavol Rusnak, Aaron Voisine, Sean Bowe
 License: BSD-2-Clause
  The full license text is in /usr/share/doc/rustket/THIRD-PARTY-NOTICES.gz.
 
+Files: crates/rustket-core/data/tlds.txt
+Copyright: Internet Assigned Numbers Authority (IANA)
+License: IANA-list
+ The list of top-level domains, embedded in /usr/bin/rustket. The file it is
+ made from carries no copyright notice and no licence terms; it is a list of
+ names. See /usr/share/doc/rustket/THIRD-PARTY-NOTICES.gz.
+
 Files: usr/share/metainfo/rustket.metainfo.xml
 Copyright: 2026 Sergey Sokolov <sokol@xi-ix.org>
 License: CC0-1.0

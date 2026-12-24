@@ -1368,6 +1368,7 @@ impl RowContext<'_> {
         RichContext {
             emoji: self.ws.emoji(),
             url: self.url,
+            site: self.ws.settings().str("Site_Url"),
             real_names: self.real_names,
         }
     }
@@ -2121,12 +2122,14 @@ mod tests {
                     text: Some(super::super::rich::plain("a quoted message")),
                     // A link of this server, but no message named.
                     message_id: None,
+                    link_host: Some("chat.example.com".into()),
                 }),
                 top(AttachmentContent::Card {
                     title: None,
                     link: None,
                     author: None,
                     text: None,
+                    link_host: None,
                 }),
             ]
         );
@@ -2354,6 +2357,15 @@ mod tests {
         v["rid"] = json!("r");
         let id = v["_id"].as_str().unwrap().to_owned();
         let mut ws = open();
+        // The server builds its links on this address.
+        ws.apply_setting(
+            rustket_core::Change::Updated,
+            rocketchat::models::Setting {
+                id: "Site_Url".into(),
+                value: json!("http://localhost:3000"),
+                ..Default::default()
+            },
+        );
         ws.apply_message(serde_json::from_value(v).unwrap());
         let s = snap(&ws);
         let r = row(&s, &id);

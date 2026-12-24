@@ -33,6 +33,7 @@ class RowTextsTest {
                     val one = when (val kind = text("as")) {
                         "text" -> span(text)
                         "link" -> span(text, link = "https://example.com")
+                        "host" -> span(text, namesHost = true)
                         "mention" -> span(text, mention = MentionRef(MentionKind.USER, text.drop(1)))
                         "spoiler" -> span(text, spoiler = true)
                         "time" -> span(text, timestampMs = 1_000L)
@@ -58,6 +59,34 @@ class RowTextsTest {
             else -> RuleTable.unknown("place", place)
         }
         wanted to given
+    }
+
+    /** The host beside a link is drawn wherever something of its label is, right behind it. */
+    @Test
+    fun theHostStaysWithItsLabel() {
+        val link = "https://evil.example/"
+        val host = span(" (evil.example)", namesHost = true)
+        val body = rich(block(BlockKind.Paragraph, 0, span("a".repeat(100)), span("https://", link = link), span("b".repeat(200), bold = true, link = link), host, span(" end")))
+        for (left in 0..500) {
+            val runs = RichRules.bounded(body.text, null, TextBudget(left)).single().runs
+            val label = runs.indexOfLast { it.link != null }
+            assertEquals("$left", label >= 0, runs.any { it.namesHost })
+            if (label >= 0) assertTrue("$left", runs[label + 1].namesHost)
+        }
+    }
+
+    /** A long label has its host before it: without room for the host nothing of the two is drawn. */
+    @Test
+    fun aHostBeforeItsLinkIsWholeOrGone() {
+        val host = span("(evil.example) ", namesHost = true)
+        val body = rich(block(BlockKind.Paragraph, 0, span("docs", link = "https://a.example/"), host, span("b".repeat(200), link = "https://evil.example/")))
+        for (left in 0..400) {
+            val runs = RichRules.bounded(body.text, null, TextBudget(left)).single().runs
+            val hosts = runs.filter { it.namesHost }
+            assertTrue("$left", hosts.all { it.text == host.text })
+            if (runs.any { it.link == "https://evil.example/" }) assertEquals("$left", 1, hosts.size)
+            if (left >= 84) assertEquals("$left", "docs", runs.first().text)
+        }
     }
 
     private fun lines(blocks: List<RichBlock>) = blocks.sumOf { b -> 1 + b.runs.sumOf { r -> r.text.count { it == '\n' } } }

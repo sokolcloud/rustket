@@ -95,6 +95,11 @@ class AttachmentsTest {
         val card = nodes[5].shown as Shown.Card
         assertEquals(Shown.Card("Build", "https://ci.example.org/1", "CI", card.text), card)
         assertEquals("passed", runsText(card.text))
+        val named = AttachmentContent.Card("bank.example", "https://evil.example/", null, null, "evil.example")
+        assertEquals("evil.example", (shown(Attachment(0u, named)).single().shown as Shown.Card).linkHost)
+        val foreign = AttachmentContent.Quote("bob", null, null, null, null, "evil.example")
+        assertEquals("evil.example", (shown(Attachment(0u, foreign)).single().shown as Shown.Quote).linkHost)
+        assertNull(quote.linkHost)
         assertEquals(Shown.LinkPreview("https://example.org/a", "A page", "About it", "example.org"), nodes[6].shown)
         assertEquals(Shown.Removed, nodes[7].shown)
     }

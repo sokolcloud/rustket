@@ -1,8 +1,6 @@
 //! Attachments (images, files, audio/video, quotes, integration cards) and
 //! link previews.
 
-use std::sync::Arc;
-
 use crate::i18n::t;
 use chrono::Local;
 use iced::widget::{Column, button, column, container, image, progress_bar, row, space};
@@ -15,9 +13,13 @@ use rustket_ui::theme::{
     radius_md, radius_sm, tokens,
 };
 use rustket_ui::widget::{
-    AvatarShape, AvatarSource, TooltipPosition, avatar, ellipsis, prose, text, text::is_blank,
+    AvatarShape, AvatarSource, TooltipPosition, avatar, ellipsis, prose, text,
+    text::{Text, Wrapping, is_blank},
     tooltip,
 };
+
+use rustket_core::deeplink::quoted_id;
+use rustket_core::links::{Link, host_of, leads};
 
 use super::fold::{self, Budget, Shown};
 use super::md::{Cx, blocks_for, format_date_with, mrkdwn_paragraph, quote};
@@ -678,22 +680,74 @@ fn quote_card(
             }
         }
     }
-    if let Some(link) = a.message_link.as_deref().and_then(safe_url) {
-        col = col.push(
-            button(
-                row![
-                    icon::sized(Icon::CornerUpLeft, 12.0),
-                    text(t!("room_render.jump_to_message").into_owned()).size(TEXT_CAPTION)
-                ]
-                .spacing(SPACE_1)
-                .align_y(Alignment::Center),
-            )
-            .padding(0)
-            .style(style::button_link)
-            .on_press(RenderMsg::OpenUrl(link.into())),
-        );
+    if let Some(link) = a.message_link.as_deref().and_then(safe_url)
+        && let Some(host) = host_of(&link)
+    {
+        // Only a message of this server is jumped to; any other address is a
+        // link like others.
+        let site = cx.rc.workspace.settings().str("Site_Url");
+        let jumps = quoted_id(cx.rc.server, site, &link).is_some();
+        let label: El = if jumps {
+            row![
+                icon::sized(Icon::CornerUpLeft, 12.0),
+                text(t!("room_render.jump_to_message").into_owned()).size(TEXT_CAPTION)
+            ]
+            .spacing(SPACE_1)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            text(host.clone())
+                .size(TEXT_CAPTION)
+                .wrapping(Wrapping::WordOrGlyph)
+                .into()
+        };
+        if jumps || cx.charge(host.chars().count()) {
+            col = col.push(
+                button(label)
+                    .padding(0)
+                    .style(style::button_link)
+                    .on_press(RenderMsg::OpenUrl(Link::beside_its_host(link))),
+            );
+        }
     }
     container(quote(col.into())).max_width(560).into()
+}
+
+/// A button of `words` (drawn by `label`) that opens `address`, with the host
+/// beside them when they read as another place (`true` then). Without room for
+/// the host in the row the words are not shown either.
+fn link_button(
+    words: String,
+    address: String,
+    label: impl Fn(String) -> Text<'static>,
+    cx: &Cx<'_, '_>,
+) -> Option<(El, bool)> {
+    let link = Link::shown_as(&words, address, cx.home());
+    let named = link.host().map(|h| format!("({h})"));
+    let is_named = named.is_some();
+    let content: El = match named {
+        Some(host) => {
+            if !cx.charge(host.chars().count()) {
+                return None;
+            }
+            let first = leads(&words);
+            let host = text(host)
+                .size(TEXT_SMALL)
+                .style(style::text_hint)
+                .wrapping(Wrapping::WordOrGlyph);
+            let line = match first {
+                true => row![host, label(words)],
+                false => row![label(words), host],
+            };
+            line.spacing(SPACE_1).wrap().into()
+        }
+        None => label(words).into(),
+    };
+    let button = button(content)
+        .padding(0)
+        .style(style::button_link)
+        .on_press(RenderMsg::OpenUrl(link));
+    Some((button.into(), is_named))
 }
 
 /// Colour bar colour of an integration attachment.
@@ -752,36 +806,40 @@ fn generic_card(
         let mut r = row![small_avatar(a.author_icon.as_deref(), &name, cx)]
             .spacing(SPACE_2)
             .align_y(Alignment::Center);
-        let label = text(name).size(TEXT_SMALL).font(font_semibold());
+        let label = |name: String| {
+            let label = text(name).size(TEXT_SMALL).font(font_semibold());
+            label.wrapping(Wrapping::WordOrGlyph)
+        };
         r = match a.author_link.as_deref().and_then(safe_url) {
-            Some(l) => r.push(
-                button(label)
-                    .padding(0)
-                    .style(style::button_link)
-                    .on_press(RenderMsg::OpenUrl(l.into())),
-            ),
-            None => r.push(label),
+            Some(l) => r.push(link_button(name, l, label, cx).map(|(b, _)| b)),
+            None => r.push(label(name)),
         };
         col = col.push(r);
     }
     let has_title = a.title.as_deref().is_some_and(|t| !t.is_empty());
     if let Some(title) = a.title.as_deref().filter(|t| !t.is_empty()) {
-        let title = cx.take(title);
-        let title_el: El = match a
+        let title = clean(cx.take(title));
+        let label = |title: String| {
+            let label = text(title).size(TEXT_BODY).font(font_bold());
+            label.wrapping(Wrapping::WordOrGlyph)
+        };
+        let title_el: Option<El> = match a
             .title_link
             .as_deref()
             .map(|l| rc.server.absolute(l))
             .and_then(|l| safe_url(&l))
         {
-            Some(l) => button(text(clean(title)).size(TEXT_BODY).font(font_bold()))
-                .padding(0)
-                .style(style::button_link)
-                .on_press(RenderMsg::OpenUrl(l.into()))
-                .into(),
-            None => text(clean(title)).size(TEXT_BODY).font(font_bold()).into(),
+            // A host may take the whole width: the chevron comes first then.
+            Some(l) => link_button(title, l, label, cx).map(|(b, named)| match named {
+                true => container(b).width(Length::Fill).into(),
+                false => b,
+            }),
+            None => Some(label(title).into()),
         };
         col = col.push(
-            row![title_el, collapse_button(cx, idx, collapsed)]
+            row![]
+                .push(title_el)
+                .push(collapse_button(cx, idx, collapsed))
                 .spacing(SPACE_1)
                 .align_y(Alignment::Center),
         );
@@ -867,6 +925,9 @@ fn fields_grid(fields: &[AttachmentField], cx: &Cx<'_, '_>) -> El {
     col.into()
 }
 
+/// A site's line in a preview longer than this may take more than a line.
+const SITE_CHARS: usize = 60;
+
 /// Most link previews shown under one message.
 pub(crate) const MAX_LINK_PREVIEWS: usize = 10;
 
@@ -894,7 +955,9 @@ pub(super) fn link_previews(msg: &Message, rc: &RenderCtx<'_>, budget: &mut Budg
     cx.start_part(chars, level == 0);
     let mut out = Vec::new();
     for (i, d) in data {
-        if !cx.charge(fold::BLOCK_COST) {
+        // A preview whose host has no room is left out.
+        let host = host_of(&urls[i].url).map_or(0, |h| h.chars().count());
+        if !cx.charge(fold::BLOCK_COST) || !cx.fits(host) {
             break;
         }
         out.push(link_preview(&urls[i], d, PREVIEW_BASE + i, &cx));
@@ -912,23 +975,33 @@ pub(crate) use rustket_core::link_preview::{PreviewData, preview_data};
 
 fn link_preview(u: &MessageUrl, d: PreviewData, idx: usize, cx: &Cx<'_, '_>) -> El {
     let rc = cx.rc;
-    let target: Option<Arc<str>> = safe_url(&u.url).map(Into::into);
+    // The host stands above, before the name of the site.
+    let target = safe_url(&u.url).map(Link::beside_its_host);
     let collapsed = rc.state.is_toggled(cx.mid, idx);
     let mut head = row![].spacing(SPACE_1).align_y(Alignment::Center);
     if let Some(site) = &d.site {
+        let site = clean(cx.take(site));
+        // As above: a line that may take the whole width.
+        let width = match site.chars().count() > SITE_CHARS {
+            true => Length::Fill,
+            false => Length::Shrink,
+        };
         head = head.push(
-            text(clean(cx.take(site)))
+            text(site)
                 .size(TEXT_CAPTION)
-                .style(style::text_hint),
+                .style(style::text_hint)
+                .wrapping(Wrapping::WordOrGlyph)
+                .width(width),
         );
     }
     head = head.push(collapse_button(cx, idx, collapsed));
     let mut col = column![head].spacing(SPACE_1).width(Length::Fill);
     if !collapsed {
         if let Some(title) = &d.title {
-            let label: rustket_ui::widget::text::Text<'static> = text(clean(cx.take(title)))
+            let label: Text<'static> = text(clean(cx.take(title)))
                 .size(TEXT_BODY)
-                .font(font_semibold());
+                .font(font_semibold())
+                .wrapping(Wrapping::WordOrGlyph);
             let title_el: El = match &target {
                 Some(l) => button(label)
                     .padding(0)

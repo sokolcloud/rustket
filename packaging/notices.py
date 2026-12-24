@@ -61,6 +61,7 @@ ASSETS = [
     ("Lucide icons", "packaging/licenses/Lucide.txt"),
     ("Emoji table", "packaging/licenses/emoji-data.txt"),
     ("BIP-39 word list", "packaging/licenses/bip39.txt"),
+    ("List of top-level domains", "packaging/licenses/tlds.txt"),
     ("Rocket.Chat notification sounds", "crates/rustket/assets/sounds/LICENSE"),
 ]
 # The push gateway's binary: no assets, only what every build links, and musl for the
@@ -77,6 +78,7 @@ ANDROID_ASSETS = [
     ),
     ("Emoji table (compiled into librustket_ffi.so)", "packaging/licenses/emoji-data.txt", []),
     ("BIP-39 word list (compiled into librustket_ffi.so)", "packaging/licenses/bip39.txt", []),
+    ("List of top-level domains (compiled into librustket_ffi.so)", "packaging/licenses/tlds.txt", []),
     (
         "UniFFI Kotlin bindings (generated into the app's code)",
         "mobile/android/notices/uniffi-bindings.txt", ["MPL-2.0"],

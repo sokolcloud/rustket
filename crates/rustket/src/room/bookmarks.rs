@@ -142,6 +142,7 @@ fn with_link(room: &Room, title: &str, url: &str) -> Option<String> {
 /// The chip row; `None` when the room has no links.
 pub fn bar<'a, M: Clone + 'a>(
     links: &[Bookmark],
+    home: &rustket_core::links::Home,
     open: impl Fn(String) -> M,
     add: Option<M>,
 ) -> Option<Element<'a, M>> {
@@ -151,7 +152,7 @@ pub fn bar<'a, M: Clone + 'a>(
     let mut chips: Vec<Element<'a, M>> = Vec::new();
     for b in links {
         // Titles come from other users' text; the URL is normalized.
-        let label = shown_label(&bookmarks::label(b, LABEL_CHARS)).into_owned();
+        let label = shown_label(&bookmarks::label(b, LABEL_CHARS, home)).into_owned();
         let content = row![
             icon::sized(Icon::Link2, 12.0).style(style::text_secondary),
             text(label)

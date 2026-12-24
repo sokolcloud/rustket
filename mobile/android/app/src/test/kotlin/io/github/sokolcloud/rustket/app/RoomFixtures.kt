@@ -46,7 +46,8 @@ fun span(
     mention: MentionRef? = null,
     emoji: EmojiRef? = null,
     timestampMs: Long? = null,
-) = TextSpan(text, bold, italic, strike, code, spoiler, link, mention, emoji, timestampMs)
+    namesHost: Boolean = false,
+) = TextSpan(text, bold, italic, strike, code, spoiler, link, mention, emoji, timestampMs, namesHost)
 
 fun block(kind: BlockKind = BlockKind.Paragraph, depth: Int = 0, vararg spans: TextSpan) =
     TextBlock(kind, depth.toUByte(), spans.toList())

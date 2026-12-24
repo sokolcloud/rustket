@@ -78,19 +78,26 @@ sealed interface Shown {
         val encrypted: Boolean = false,
     ) : Shown
 
-    /** A quoted message; [target] is the row of the open timeline a tap goes to, null when none. */
+    /** A quoted message; [messageId] is what a tap goes to, null when none: [linkHost] says then where its link leads. */
     data class Quote(
         val author: String?,
         val avatarUrl: String?,
         val tsMs: Long?,
         val text: List<RichBlock>?,
         val messageId: String?,
+        val linkHost: String? = null,
     ) : Shown
 
-    /** An integration's card; [link] only one the app opens. */
-    data class Card(val title: String?, val link: String?, val author: String?, val text: List<RichBlock>?) : Shown
+    /** An integration's card; [link] only one the app opens. [linkHost]: where it leads, when the title reads as another place. */
+    data class Card(
+        val title: String?,
+        val link: String?,
+        val author: String?,
+        val text: List<RichBlock>?,
+        val linkHost: String? = null,
+    ) : Shown
 
-    /** A link preview: [url] only one the app opens. */
+    /** A link preview: [url] only one the app opens. [site]: the host it opens, then the site's name. */
     data class LinkPreview(val url: String?, val title: String?, val description: String?, val site: String?) : Shown
 
     /** A removed file: one quiet line. */
@@ -191,9 +198,10 @@ object AttachmentRules {
                 a.tsMs,
                 rich(a.text),
                 a.messageId?.takeIf { it.isNotEmpty() },
+                name(a.linkHost),
             )
             is AttachmentContent.Card -> {
-                val card = Shown.Card(name(a.title), a.link?.takeIf(LinkRules::opens), name(a.author), rich(a.text))
+                val card = Shown.Card(name(a.title), a.link?.takeIf(LinkRules::opens), name(a.author), rich(a.text), name(a.linkHost))
                 if (card.title == null && card.author == null && card.text == null) null else card
             }
             is AttachmentContent.LinkPreview -> Shown.LinkPreview(

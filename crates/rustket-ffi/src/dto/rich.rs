@@ -12,10 +12,11 @@ use rocketchat::ServerUrl;
 use rocketchat::models::Message;
 use rocketchat::models::md::{self, Block, Inline, ListItem};
 use rustket_core::emoji::{EmojiRegistry, ResolvedEmoji};
+use rustket_core::links::{Home, Piece, hosts_to_name, named_host, stand_beside};
 
 use super::text::{
     MAX_ID_LEN, MAX_LABEL, cut_at, is_blank_text, is_direction_control, label, shown_label,
-    shown_text, trim_bounded, trim_start_bounded,
+    shown_text, trim_start_bounded,
 };
 
 /// The text of a message, top to bottom.
@@ -80,9 +81,9 @@ pub struct TextSpan {
     pub spoiler: bool,
     /// An `http`, `https` or `mailto` URL to open in the browser on tap, in
     /// the WHATWG URL parser's canonical form. Other schemes are never given.
-    /// When the label looks like a URL of another host, or the shown URL
-    /// carries user info before its host, a plain span ` (real-host)` follows
-    /// the label.
+    /// When the label reads as another place than the one it opens
+    /// (`rustket_core::links`), a span with `names_host` follows it, or goes
+    /// before a long one.
     pub link: Option<String>,
     /// The span is a mention: tap to open the user or room. A mention of a
     /// name longer than 255 bytes is plain text instead.
@@ -95,6 +96,13 @@ pub struct TextSpan {
     /// The span is a point in time (Unix milliseconds): format it in the
     /// user's time zone and locale; `text` is the fallback.
     pub timestamp_ms: Option<i64>,
+    /// The span is ` (host)`, where the link right before it leads, or
+    /// `(host) `, where the one right after it does: a space first or last
+    /// tells which. It belongs to the link's label: never cut the text
+    /// between the two or draw the label without it. Drawn like a hint, it
+    /// opens nothing.
+    #[uniffi(default = false)]
+    pub names_host: bool,
 }
 
 /// What a mention span points at.
@@ -134,6 +142,8 @@ pub struct EmojiRef {
 pub(crate) struct RichContext<'a> {
     pub emoji: &'a EmojiRegistry,
     pub url: &'a ServerUrl,
+    /// The `Site_Url` setting, which the server's permalinks may name.
+    pub site: Option<&'a str>,
     /// Show real names in user mentions the message resolves.
     pub real_names: bool,
 }
@@ -145,7 +155,7 @@ pub(crate) struct RichContext<'a> {
 /// parse every such row again on every publish).
 /// Every span is cleaned ([`shown_text`]): no direction control, no paragraph
 /// separator but `\n`. The `[ ](permalink)` link of a quote
-/// or forward is left out: its attachment shows it. The result weighs at
+/// or forward is left out: its attachment stands for it. The result weighs at
 /// most `limit` (see [`weight`]; at least [`MIN_WEIGHT`]): a longer text is
 /// cut and ends with a `…` span. Also what it is charged (see [`render`])
 /// and whether it was cut.
@@ -235,7 +245,7 @@ fn opt_str_weight(s: Option<&str>) -> usize {
 /// lengths, one per flag and option tag, 8 for a number).
 pub(crate) fn span_weight(s: &TextSpan) -> usize {
     str_weight(&s.text)
-        + 5
+        + 6
         + opt_str_weight(s.link.as_deref())
         + 1
         + s.mention.as_ref().map_or(0, |m| 4 + str_weight(&m.target))
@@ -282,10 +292,23 @@ const RANGE_KEEP: usize = 4;
 
 /// What the mark weighs as a paragraph of its own: the least a cut text
 /// weighs, besides its block list.
-const MARK_WEIGHT: usize = 4 + 1 + 4 + (4 + 3 + 5 + 4);
+const MARK_WEIGHT: usize = 4 + 1 + 4 + (4 + 3 + 6 + 4);
 
 /// The least weight a text is given: an empty one, or the mark alone.
 pub(crate) const MIN_WEIGHT: usize = 4 + MARK_WEIGHT;
+
+/// The span that names `host` beside a link in `style`.
+fn host_span(style: &TextSpan, text: String) -> TextSpan {
+    TextSpan {
+        text,
+        bold: style.bold,
+        italic: style.italic,
+        strike: style.strike,
+        spoiler: style.spoiler,
+        names_host: true,
+        ..TextSpan::default()
+    }
+}
 
 fn mark_span() -> TextSpan {
     TextSpan {
@@ -305,6 +328,8 @@ struct Meter {
     /// credit yet ([`Walker::range`]): the characters a range encodes to
     /// reach its slice are mostly ones the text has shown and paid for.
     credit: Cell<usize>,
+    /// Taken for the hosts to name in the line being read.
+    hosts: Cell<usize>,
 }
 
 impl Meter {
@@ -314,6 +339,7 @@ impl Meter {
             cut: Cell::new(false),
             unshown: Cell::new(0),
             credit: Cell::new(0),
+            hosts: Cell::new(0),
         }
     }
 
@@ -481,7 +507,7 @@ pub(crate) fn without_quote_lines(text: &str) -> &str {
 /// The heaviest one text may be ([`weight`]): a message's body, or one
 /// attachment's text. A plain message at the server's default limit (5000
 /// characters) weighs about its length; dense markup weighs more
-/// (single-unit emoji one after another: `⚡` × 4900 weighs 156 813 bytes),
+/// (single-unit emoji one after another: `⚡` × 4900 weighs 161 713 bytes),
 /// and with real names on, mentions of users with long names can reach
 /// this bound.
 pub(crate) const MAX_TEXT_WEIGHT: usize = 256 * 1024;
@@ -564,7 +590,7 @@ pub(crate) fn plain(text: &str) -> RichText {
 /// (`javascript:`, `file:`, `ftp:`, …), a target the URL parser refuses, and
 /// any target with a control or bidi control character, is refused. The
 /// result is the parser's canonical form, so the host app opens the host the
-/// link-host hint names.
+/// span beside it names.
 pub(crate) fn safe_url(src: &str) -> Option<String> {
     parse_link(src).map(String::from)
 }
@@ -606,31 +632,6 @@ fn parse_link(src: &str) -> Option<url::Url> {
         return None;
     };
     url::Url::parse(&absolute).ok()
-}
-
-/// The host a link-host hint names: lowercase, without `www.`; for `mailto:`
-/// the domain of the (last) address, when it is a valid host.
-fn link_host(u: &url::Url) -> Option<String> {
-    let host = match u.host_str() {
-        Some(h) => h.to_owned(),
-        None if u.scheme() == "mailto" => mail_domain(u.path().rsplit_once('@')?.1)?,
-        None => return None,
-    };
-    let host = host.to_ascii_lowercase();
-    let host = host.trim_start_matches("www.");
-    (!host.is_empty()).then(|| host.to_owned())
-}
-
-/// `domain` of a mail address as the URL parser reads a host (percent-decoded,
-/// IDN in its ASCII form); `None` when it is not one host.
-fn mail_domain(domain: &str) -> Option<String> {
-    if domain
-        .contains(|c: char| c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#' | ':' | '@'))
-    {
-        return None;
-    }
-    let parsed = url::Url::parse(&format!("https://{domain}/")).ok()?;
-    parsed.host_str().map(str::to_owned)
 }
 
 /// The style nested inlines inherit. Cloning it costs the same whatever
@@ -707,6 +708,8 @@ struct Walker<'a, 'c> {
     utf16_read: Cell<usize>,
     /// The quote links to leave out; collected once.
     quote_links: OnceCell<HashSet<&'a str>>,
+    /// The hosts of the account's server.
+    home: OnceCell<Home>,
     /// The shown name of each mentioned user name (the first entry of a
     /// name counts), a [`label`]; collected once.
     names: OnceCell<HashMap<&'a str, Option<String>>>,
@@ -726,6 +729,7 @@ impl<'a, 'c> Walker<'a, 'c> {
             utf16: RefCell::new(Vec::new()),
             utf16_read: Cell::new(0),
             quote_links: OnceCell::new(),
+            home: OnceCell::new(),
             names: OnceCell::new(),
             meter: Meter::new(limit),
             marked: false,
@@ -734,6 +738,11 @@ impl<'a, 'c> Walker<'a, 'c> {
 }
 
 impl Walker<'_, '_> {
+    fn home(&self) -> &Home {
+        self.home
+            .get_or_init(|| Home::new(self.cx.url, self.cx.site))
+    }
+
     /// `s` cut to what can still be kept: the rest would be cut anyway, so
     /// it is never copied.
     fn room<'s>(&self, s: &'s str) -> &'s str {
@@ -889,7 +898,91 @@ impl Walker<'_, '_> {
         };
         let mut spans = Vec::new();
         self.nested(value, &style, &mut spans);
+        self.name_hosts(&mut spans);
         spans
+    }
+
+    /// Runs `label`, which adds the label of a link to `link`, and takes the
+    /// weight of the host to name beside it. Without room for both the label
+    /// ends earlier and the text with it: a long label does not push the host
+    /// out.
+    fn linked(
+        &self,
+        out: &mut Vec<TextSpan>,
+        link: Option<&str>,
+        label: impl FnOnce(&mut Vec<TextSpan>),
+    ) {
+        let before = out.len();
+        label(out);
+        let Some(link) = link else {
+            return;
+        };
+        let own = out[before..]
+            .iter()
+            .filter(|s| s.link.as_deref() == Some(link));
+        let shown: String = own.map(|s| s.text.as_str()).collect();
+        let Some(host) = named_host(&shown, link, self.home()) else {
+            return;
+        };
+        let weight = span_weight(&host_span(&TextSpan::default(), format!(" ({host})")));
+        let mut room = self.meter.left.get();
+        if room < weight {
+            if self.meter.cut.replace(true) {
+                // The mark: it ends the shorter label.
+                out.pop();
+            }
+            while room < weight && out.len() > before {
+                let Some(last) = out.last_mut() else {
+                    break;
+                };
+                let text = last.text.len();
+                match text.checked_sub(weight - room).filter(|keep| *keep > 0) {
+                    Some(keep) => {
+                        let keep = cut_at(&last.text, keep).len();
+                        last.text.truncate(keep);
+                        room += text - keep;
+                    }
+                    None => {
+                        room += span_weight(last);
+                        out.pop();
+                    }
+                }
+            }
+            out.push(mark_span());
+        }
+        let taken = room.min(weight);
+        self.meter.left.set(room - taken);
+        self.meter.hosts.set(self.meter.hosts.get() + taken);
+    }
+
+    /// Names the host beside each link of a line whose words read as another
+    /// place ([`hosts_to_name`]). One that finds no room (its label reads so
+    /// only with what stands beside it) opens nothing.
+    fn name_hosts(&self, spans: &mut Vec<TextSpan>) {
+        let pieces: Vec<Piece<'_>> = spans
+            .iter()
+            .map(|s| Piece {
+                text: &s.text,
+                address: s.link.as_deref(),
+            })
+            .collect();
+        let named = hosts_to_name(&pieces, self.home());
+        let mut left = self.meter.left.get() + self.meter.hosts.take();
+        let mut hints = Vec::new();
+        for h in named.into_iter().rev() {
+            let hint = host_span(&spans[h.last], h.text());
+            match left.checked_sub(span_weight(&hint)) {
+                Some(rest) => {
+                    left = rest;
+                    hints.push((h.at(), hint));
+                }
+                None => spans[h.first..=h.last]
+                    .iter_mut()
+                    .for_each(|s| s.link = None),
+            }
+        }
+        stand_beside(spans, hints);
+        self.meter.left.set(left);
     }
 
     /// A block of preformatted `text`.
@@ -1097,35 +1190,9 @@ impl Walker<'_, '_> {
                     link: safe_url(src).map(Rc::from),
                     ..style.clone()
                 };
-                let before = out.len();
-                self.nested(label, &inner, out);
-                if out[before..].iter().all(|s| s.text.trim().is_empty()) {
-                    // Taken from the meter, then dropped: charged as unshown,
-                    // and their text is no credit for a range (never shown).
-                    let dropped: usize = out[before..].iter().map(span_weight).sum();
-                    self.meter
-                        .unshown
-                        .set(self.meter.unshown.get().saturating_add(dropped));
-                    let bytes: usize = out[before..].iter().map(|s| s.text.len()).sum();
-                    self.meter
-                        .credit
-                        .set(self.meter.credit.get().saturating_sub(bytes));
-                    out.truncate(before);
-                    self.read_span(out, &inner, self.room(src), false);
-                    // The target itself is shown: user info can pose as its host.
-                    if let Some(real) = deceptive_host(src, src) {
-                        self.meter.span(out, style.span(&format!(" ({real})")));
-                    }
-                } else {
-                    // A label longer than a URL can be is not one.
-                    let len: usize = out[before..].iter().map(|s| s.text.len()).sum();
-                    if len <= MAX_URL_LEN {
-                        let shown: String = out[before..].iter().map(|s| s.text.as_str()).collect();
-                        if let Some(real) = deceptive_host(&shown, src) {
-                            self.meter.span(out, style.span(&format!(" ({real})")));
-                        }
-                    }
-                }
+                self.linked(out, inner.link.as_deref(), |out| {
+                    self.label(label, src, &inner, out);
+                });
             }
             Inline::Image { value } => {
                 let src = value.src.value.as_str();
@@ -1136,21 +1203,18 @@ impl Walker<'_, '_> {
                     .iter()
                     .for_each(|i| i.plain_text(&mut alt));
                 let alt = shown_text(&alt).into_owned();
-                let blank = is_blank_text(&alt);
-                let hint = if blank {
-                    None
+                let text = if is_blank_text(&alt) {
+                    src
                 } else {
-                    deceptive_host(&alt, src)
+                    alt.as_str()
                 };
-                let text = if blank { src } else { alt.as_str() };
                 let inner = Style {
                     link: safe_url(src).map(Rc::from),
                     ..style.clone()
                 };
-                self.read_span(out, &inner, self.room(text), false);
-                if let Some(real) = hint {
-                    self.meter.span(out, style.span(&format!(" ({real})")));
-                }
+                self.linked(out, inner.link.as_deref(), |out| {
+                    self.read_span(out, &inner, self.room(text), false);
+                });
             }
             // A name longer than an id can be names nobody: plain text.
             Inline::MentionUser { value } if value.value.len() > MAX_ID_LEN => {
@@ -1213,6 +1277,27 @@ impl Walker<'_, '_> {
         }
     }
 
+    /// The label of the link to `src`; the address itself when the label is
+    /// blank.
+    fn label(&self, label: &[Inline], src: &str, inner: &Style, out: &mut Vec<TextSpan>) {
+        let before = out.len();
+        self.nested(label, inner, out);
+        if out[before..].iter().all(|s| is_blank_text(&s.text)) {
+            // Taken from the meter, then dropped: charged as unshown,
+            // and their text is no credit for a range (never shown).
+            let dropped: usize = out[before..].iter().map(span_weight).sum();
+            self.meter
+                .unshown
+                .set(self.meter.unshown.get().saturating_add(dropped));
+            let bytes: usize = out[before..].iter().map(|s| s.text.len()).sum();
+            self.meter
+                .credit
+                .set(self.meter.credit.get().saturating_sub(bytes));
+            out.truncate(before);
+            self.read_span(out, inner, self.room(src), false);
+        }
+    }
+
     /// [`is_quote_link`] against the message's attachments (or the given
     /// links), collected once.
     fn is_quote_link(&self, src: &str, label: &[Inline]) -> bool {
@@ -1224,7 +1309,8 @@ impl Walker<'_, '_> {
         })
     }
 
-    /// A mention of `target`, shown as `shown` after its sign.
+    /// A mention of `target`, shown as `shown` after its sign. In the label of
+    /// a link it opens what it names, not the link.
     fn mention(
         &self,
         out: &mut Vec<TextSpan>,
@@ -1240,6 +1326,7 @@ impl Walker<'_, '_> {
                 kind,
                 target: target.to_owned(),
             }),
+            link: None,
             ..style.span(&text)
         };
         self.meter.span_costing(out, span, text.len());
@@ -1334,51 +1421,6 @@ impl Walker<'_, '_> {
     }
 }
 
-/// The real host of `src` when the shown `label` is a whole URL of another
-/// host (the desktop's `push_link_host`). Both are made absolute and parsed as
-/// [`safe_url`] does, so the host named is the one the link opens. A label
-/// with user info (`https://bank.example@evil.example`) reads as another host
-/// than the one it has, so it always gets the hint.
-fn deceptive_host(label: &str, src: &str) -> Option<String> {
-    let label = trim_bounded(label);
-    if !looks_like_url(label) {
-        return None;
-    }
-    let real = link_host(&parse_link(src)?)?;
-    let shown = parse_link(label)
-        .filter(|u| u.username().is_empty() && u.password().is_none())
-        .and_then(|u| link_host(&u));
-    (shown.as_deref() != Some(real.as_str())).then_some(real)
-}
-
-/// `label` is one whole URL as the desktop's `find_links` sees one: an
-/// `http(s)://`, `mailto:` or `www.` prefix, no whitespace or `<>"`, and no
-/// trailing punctuation or unbalanced closing bracket. A `mailto:` or `www.`
-/// label also needs a dot; an `http(s)://` one does not (`http://intranet`).
-fn looks_like_url(label: &str) -> bool {
-    if label.len() > MAX_URL_LEN {
-        return false;
-    }
-    let lower = label.to_ascii_lowercase();
-    let Some(prefix) = ["https://", "http://", "mailto:", "www."]
-        .into_iter()
-        .find(|p| lower.starts_with(p))
-    else {
-        return false;
-    };
-    let count = |c: char| label.chars().filter(|x| *x == c).count();
-    let trailing = match label.chars().last() {
-        Some('.' | ',' | ':' | ';' | '!' | '?' | '\'' | '*' | '_') => true,
-        Some(')') => count('(') < count(')'),
-        Some(']') => count('[') < count(']'),
-        _ => false,
-    };
-    label.len() > prefix.len()
-        && (prefix.ends_with("://") || label.contains('.'))
-        && !label.contains(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"'))
-        && !trailing
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 pub(crate) mod tests {
@@ -1422,6 +1464,7 @@ pub(crate) mod tests {
         let cx = RichContext {
             emoji: &emoji,
             url: &url,
+            site: None,
             real_names,
         };
         rich_text(&message(md), &cx, MAX_TEXT_WEIGHT).blocks
@@ -1447,6 +1490,7 @@ pub(crate) mod tests {
         let cx = RichContext {
             emoji: &emoji,
             url: &url,
+            site: None,
             real_names: false,
         };
         rich_text(&raw_message(md), &cx, MAX_TEXT_WEIGHT).blocks
@@ -1787,6 +1831,7 @@ pub(crate) mod tests {
         let cx = RichContext {
             emoji: &emoji,
             url: &url,
+            site: None,
             real_names: true,
         };
         rich_text(m, &cx, limit)
@@ -1871,7 +1916,7 @@ pub(crate) mod tests {
             assert_eq!(w, lowered(got.clone()), "{name}");
             eprintln!("{name}: {} characters, {w} bytes", text.chars().count());
             if name == "densest" {
-                assert_eq!(w, 156_813, "the figure of the docs");
+                assert_eq!(w, 161_713, "the figure of the docs");
             } else if name != "dense" {
                 assert!(w < crate::dto::timeline::ROW_ALLOWANCE, "{name}: {w}");
             }
@@ -1879,7 +1924,7 @@ pub(crate) mod tests {
     }
 
     /// Cut anywhere, a text weighs at most its limit, ends with the mark
-    /// and is cut at a character; at its own weight or more it is whole.
+    /// and is cut at a character; with the room of the mark besides it is whole.
     #[test]
     fn cuts_are_clean_at_every_limit() {
         let text = ordinary_long_text().replace("prose", "прозa 🎉");
@@ -1892,22 +1937,23 @@ pub(crate) mod tests {
             ..Message::default()
         };
         let mut limit = 0;
-        while limit <= full + 64 {
+        while limit <= full + 200 {
             let got = body(&m, limit);
             let w = weight(&got);
             assert!(w <= limit.max(MIN_WEIGHT), "limit {limit}: {w}");
             assert_eq!(w, lowered(got.clone()), "limit {limit}");
-            if limit >= full {
+            // The room of the mark is kept back.
+            if limit >= full + MIN_WEIGHT {
                 assert_eq!(got, whole, "limit {limit}");
-            } else {
+            } else if limit < full {
                 let last = got.blocks.last().and_then(|b| b.spans.last());
                 assert_eq!(last.map(|s| s.text.as_str()), Some(MARK), "limit {limit}");
             }
             limit += if limit < 2000 { 1 } else { 97 };
         }
-        // Plain text: after its block (9) and a span's fixed part (13), 11
+        // Plain text: after its block (9) and a span's fixed part (14), 11
         // bytes are left, which end in the middle of the sixth `я`.
-        let limit = MIN_WEIGHT + 9 + 13 + 11;
+        let limit = MIN_WEIGHT + 9 + 14 + 11;
         let p = plain_cut(&"я".repeat(100), limit).0;
         assert!(weight(&p) <= limit);
         assert_eq!(flat(&p), format!("{}…", "я".repeat(5)));
@@ -2018,8 +2064,7 @@ pub(crate) mod tests {
     }
 
     /// A link target of exactly [`MAX_URL_LEN`] bytes links; one byte more
-    /// does not, and its label shows without a link. The same limit for a
-    /// label that looks like a URL.
+    /// does not, and its label shows without a link.
     #[test]
     fn link_targets_are_limited() {
         let at = target(MAX_URL_LEN);
@@ -2034,8 +2079,6 @@ pub(crate) mod tests {
         );
         assert_eq!(safe_url(&at).as_deref(), Some(at.as_str()));
         assert_eq!(safe_url(&over), None);
-        assert!(looks_like_url(&at));
-        assert!(!looks_like_url(&over));
     }
 
     /// A style derived for a nested node shares its link's target: a deep
@@ -2342,6 +2385,7 @@ pub(crate) mod tests {
         let cx = RichContext {
             emoji: &emoji,
             url: &url,
+            site: None,
             real_names: false,
         };
         let long = target(MAX_URL_LEN + 1);
@@ -2379,6 +2423,7 @@ pub(crate) mod tests {
         let cx = RichContext {
             emoji: &emoji,
             url: &url,
+            site: None,
             real_names: false,
         };
         let msg = "x".repeat(10_000);
@@ -2474,7 +2519,7 @@ pub(crate) mod tests {
             let spans = &got.blocks[0].spans;
             assert_eq!(spans[0].timestamp_ms, Some(1_794_067_677_000), "{e}");
             assert_ne!(spans[0].text, MARK, "{e}");
-            if e + 21 + RANGE_KEEP <= left {
+            if e + 22 + RANGE_KEEP <= left {
                 assert_eq!(spans[0].text, "x", "{e}");
             } else {
                 assert_eq!(spans[0].text, date, "{e}");
@@ -2564,6 +2609,7 @@ pub(crate) mod tests {
         let cx = RichContext {
             emoji: &emoji,
             url: &url,
+            site: None,
             real_names: false,
         };
         let mut m: Message = serde_json::from_value(json!({
@@ -2612,9 +2658,19 @@ pub(crate) mod tests {
         }
     }
 
+    /// `nodes` as one paragraph with a space between each two, which is not
+    /// given.
+    fn apart(nodes: Value) -> Vec<TextBlock> {
+        let nodes = nodes.as_array().unwrap().iter();
+        let spaced: Vec<Value> = nodes.flat_map(|n| [n.clone(), plain(" ")]).collect();
+        let mut blocks = render(para(json!(spaced)));
+        blocks[0].spans.retain(|s| s.text != " ");
+        blocks
+    }
+
     #[test]
     fn links_keep_safe_schemes_only() {
-        let blocks = render(para(json!([
+        let blocks = apart(json!([
             link("https://rust-lang.org", json!([plain("Rust "), {"type": "BOLD", "value": [plain("lang")]}])),
             link("HTTP://x.org/a", json!(plain("one node label"))),
             link("mailto:a@b.c", json!([plain("mail")])),
@@ -2626,7 +2682,7 @@ pub(crate) mod tests {
             {"type": "IMAGE", "value": {"src": plain("https://i.example/p.png"), "label": plain("a pic")}},
             {"type": "IMAGE", "value": {"src": plain("https://i.example/q.png"), "label": []}},
             {"type": "IMAGE", "value": {"src": plain("data:image/png;base64,xx"), "label": plain("inline")}}
-        ])));
+        ]));
         assert_eq!(
             blocks,
             vec![p(vec![
@@ -2701,6 +2757,7 @@ pub(crate) mod tests {
             texts,
             [
                 "moc.elpmaxe.knab//:sptth",
+                " (evil.example)",
                 "https://bank.example",
                 " (evil.example)",
                 "https://plain.example/z",
@@ -2828,6 +2885,7 @@ pub(crate) mod tests {
         let cx = RichContext {
             emoji: &emoji,
             url: &url,
+            site: None,
             real_names: false,
         };
         let charged = |md: Value| rich_text_charged(&message(md), &cx, MAX_TEXT_WEIGHT).1;
@@ -2916,9 +2974,238 @@ pub(crate) mod tests {
         assert!(w.meter.credit.get() < 1000, "{}", w.meter.credit.get());
     }
 
+    fn host(text: &str) -> TextSpan {
+        TextSpan {
+            names_host: true,
+            ..s(text)
+        }
+    }
+
+    /// The host stands beside its label wherever the text is cut, and the
+    /// text stays within its weight.
+    #[test]
+    fn the_host_survives_a_spent_budget() {
+        let label = format!("https://bank.example/{}", "l".repeat(3000));
+        let tree = para(json!([
+            plain("before "),
+            link("https://evil.example/x", json!([plain(&label)])),
+            plain(&" and after".repeat(100)),
+        ]));
+        let m = message(tree);
+        let whole = weight(&body(&m, MAX_TEXT_WEIGHT));
+        let (mut cut, mut gone) = (0, 0);
+        for limit in (MIN_WEIGHT..whole + 10).step_by(7) {
+            let got = body(&m, limit);
+            assert!(weight(&got) <= limit, "{limit}");
+            let spans = &got.blocks[0].spans;
+            let Some(at) = spans.iter().position(|s| s.link.is_some()) else {
+                gone += 1;
+                continue;
+            };
+            cut += usize::from(spans[at].text != label);
+            // Less than a host is left of the label's beginning.
+            if spans[at].text.len() < "https://bank.example".len() {
+                continue;
+            }
+            let behind = spans[at + 1] == host(" (evil.example)");
+            let before = spans[at - 1] == host("(evil.example) ");
+            assert!(behind || before, "{limit}: {spans:?}");
+        }
+        assert!(cut > 100 && gone > 1, "{cut} {gone}");
+    }
+
+    /// A label that reads as an address only with the text before it opens
+    /// nothing where its host finds no room.
+    #[test]
+    fn a_link_without_room_for_its_host_opens_nothing() {
+        let m = message(para(json!([
+            plain("https://bank.example/"),
+            link("https://evil.example/x", json!([plain("login")])),
+            plain(&" and after".repeat(20)),
+        ])));
+        let whole = weight(&body(&m, MAX_TEXT_WEIGHT));
+        let (mut named, mut plain) = (0, 0);
+        for limit in MIN_WEIGHT..whole + 2 * MIN_WEIGHT + 60 {
+            let got = body(&m, limit);
+            assert!(weight(&got) <= limit, "{limit}");
+            let Some(block) = got.blocks.first() else {
+                continue;
+            };
+            let Some(at) = block.spans.iter().position(|s| s.text.starts_with("login")) else {
+                continue;
+            };
+            if block.spans[at].link.is_none() {
+                plain += 1;
+                continue;
+            }
+            named += 1;
+            assert_eq!(block.spans[at + 1], host(" (evil.example)"), "{limit}");
+        }
+        assert!(named > 10 && plain > 0, "{named} {plain}");
+    }
+
+    /// Names below the account's own server read as places.
+    #[test]
+    fn a_name_of_the_own_server_is_a_place() {
+        let (url, emoji) = cx_parts();
+        let m = message(para(json!([link(
+            "https://evil.example/x",
+            json!([plain("wiki.acme.lcl")])
+        )])));
+        for (site, spans) in [(None, 1), (Some("https://talk.acme.lcl/"), 2)] {
+            let cx = RichContext {
+                emoji: &emoji,
+                url: &url,
+                site,
+                real_names: true,
+            };
+            let got = rich_text(&m, &cx, MAX_TEXT_WEIGHT);
+            assert_eq!(got.blocks[0].spans.len(), spans, "{site:?}");
+        }
+    }
+
+    /// The card of a quote stands for its blank link, wherever that leads;
+    /// without the card the address is shown.
+    #[test]
+    fn a_blank_link_without_its_card_shows_its_address() {
+        let shown = |src: &str, card: &str| {
+            let mut m = message(para(json!([link(src, json!([plain(" ")])), plain(" yes")])));
+            m.attachments = serde_json::from_value(json!([{"message_link": card}])).unwrap();
+            let spans = body(&m, MAX_TEXT_WEIGHT).blocks[0].spans.clone();
+            spans.iter().map(|s| s.text.as_str()).collect::<String>()
+        };
+        for src in [
+            "https://chat.example.com/channel/x?msg=q",
+            "http://chat.example.com/channel/x?msg=q",
+            "https://chat.example.com.evil.example/channel/x?msg=q",
+            "https://evil.example/channel/x?msg=q",
+        ] {
+            assert_eq!(shown(src, src), "yes");
+            let other = "https://chat.example.com/channel/x?msg=other";
+            assert_eq!(shown(src, other), format!("{src} yes"));
+        }
+    }
+
+    /// A long label has its host before it, where it is seen first.
+    #[test]
+    fn a_long_label_has_its_host_before_it() {
+        let label = format!("bank.example/login {}", "word ".repeat(40));
+        let spans = render(para(json!([
+            plain("see "),
+            link("https://evil.example/x", json!([plain(&label)])),
+        ])));
+        let named = [
+            s("see "),
+            host("(evil.example) "),
+            linked(&label, Some("https://evil.example/x")),
+        ];
+        assert_eq!(spans, vec![p(named.to_vec())]);
+    }
+
+    /// A mention in a link's label opens the mention.
+    #[test]
+    fn a_mention_in_a_label_is_no_link() {
+        let node = |kind: &str, name: &str| json!({"type": kind, "value": plain(name)});
+        let spans = render(para(json!([link(
+            "https://evil.example/x",
+            json!([
+                node("MENTION_USER", "bob"),
+                plain(" or "),
+                node("MENTION_CHANNEL", "dev")
+            ])
+        )])));
+        for span in &spans[0].spans {
+            assert_ne!(span.mention.is_some(), span.link.is_some(), "{span:?}");
+        }
+        assert_eq!(spans[0].spans.len(), 3);
+    }
+
+    /// Whatever a label is made of, the text is built within its weight and no
+    /// label stands without the host it needs.
+    #[test]
+    fn made_up_lines_are_built() {
+        const PARTS: &[&str] = &[
+            "a",
+            "https://",
+            "/",
+            ".",
+            "…",
+            "@",
+            ":80",
+            "[",
+            ",",
+            ")",
+            "%E2",
+            "é",
+            "я",
+            "א",
+            "ก",
+            "看",
+            "。",
+            "：",
+            "🔒",
+            "\u{301}",
+            "\u{202E}",
+            "\u{FFF0}",
+            "\u{E0080}",
+            "\u{3000}",
+            " ",
+            "\n",
+            "github.com",
+            "é://x",
+        ];
+        let mut seed = 0xD1B5_4A32_D192_ED03_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % n as u64).unwrap()
+        };
+        for _ in 0..4000 {
+            let mut words = || {
+                let n = next(10);
+                (0..n).map(|_| PARTS[next(PARTS.len())]).collect::<String>()
+            };
+            let (a, b, c) = (words(), words(), words());
+            let m = message(para(json!([
+                link("https://evil.example/é", json!([plain(&a)])),
+                plain(&b),
+                link("https://b.example/x", json!([plain(&c)])),
+            ])));
+            let limit = MIN_WEIGHT + next(400);
+            assert!(weight(&body(&m, limit)) <= limit, "{a:?} {b:?} {c:?}");
+            body(&m, MAX_TEXT_WEIGHT);
+        }
+    }
+
+    /// Half of an address in the text or in another link is read with the
+    /// label it touches.
+    #[test]
+    fn a_label_is_read_with_what_it_touches() {
+        assert_eq!(
+            render(para(json!([
+                plain("https://ba"),
+                link("https://evil.example/x", json!([plain("nk.example/x")])),
+                plain(" "),
+                link("https://a.example/", json!([plain("bank")])),
+                link("https://evil.example/", json!([plain(".example")])),
+            ]))),
+            vec![p(vec![
+                s("https://ba"),
+                linked("nk.example/x", Some("https://evil.example/x")),
+                host(" (evil.example)"),
+                s(" "),
+                linked("bank", Some("https://a.example/")),
+                host(" (a.example)"),
+                linked(".example", Some("https://evil.example/")),
+                host(" (evil.example)"),
+            ])]
+        );
+    }
+
     #[test]
     fn deceptive_links_show_their_host() {
-        let blocks = render(para(json!([
+        let blocks = apart(json!([
             link(
                 "https://evil.example/x",
                 json!([plain("https://bank.example")])
@@ -2966,7 +3253,7 @@ pub(crate) mod tests {
                 "https://evil.example/login",
                 json!([plain("http://intranet/login")])
             ),
-            // A mail domain that is not one host names nothing.
+            // A mail domain that is not one host is not named.
             link(
                 "mailto:x@evil.example) (bank.example",
                 json!([plain("https://bank.example")])
@@ -2975,13 +3262,13 @@ pub(crate) mod tests {
             link("mailto:x@пример.рф", json!([plain("https://bank.example")])),
             // A plain link shown as its own target: no hint.
             link("https://rust-lang.org/learn", json!([]))
-        ])));
+        ]));
         assert_eq!(
             blocks,
             vec![p(vec![
                 linked("https://bank.example", Some("https://evil.example/x")),
-                s(" (evil.example)"),
-                // No URL prefix: not a URL to the desktop's link finder.
+                host(" (evil.example)"),
+                // Its own host.
                 linked("bank.example/login", Some("https://www.bank.example/login")),
                 // The same host.
                 linked("www.bank.example", Some("https://bank.example/login")),
@@ -2995,44 +3282,44 @@ pub(crate) mod tests {
                     "https://bank.example",
                     Some("https://bank.example@evil.example/z"),
                 ),
-                s(" (evil.example)"),
+                host(" (evil.example)"),
                 linked(
                     "https://bank.example",
                     Some("https://www.evil.example/?r=http://x"),
                 ),
-                s(" (evil.example)"),
+                host(" (evil.example)"),
                 linked(
                     "https://chat.example.com/sso",
                     Some("https://www.evil.example/?r=http://x"),
                 ),
-                s(" (evil.example)"),
+                host(" (evil.example)"),
                 linked("https://bank.example", Some("mailto:x@evil.example")),
-                s(" (evil.example)"),
+                host(" (evil.example)"),
                 // An image's alt text is a link label too.
                 linked("https://bank.example", Some("https://evil.example/login")),
-                s(" (evil.example)"),
+                host(" (evil.example)"),
                 linked(
                     "https://paypal.com@evil.example/login",
                     Some("https://paypal.com@evil.example/login"),
                 ),
-                s(" (evil.example)"),
+                host(" (evil.example)"),
                 linked(
                     "https://paypal.com@evil.example/login",
                     Some("https://paypal.com@evil.example/login"),
                 ),
-                s(" (evil.example)"),
+                host(" (evil.example)"),
                 linked("http://intranet/login", Some("https://evil.example/login")),
-                s(" (evil.example)"),
-                // The parser keeps a space in a mail address; no hint follows.
+                host(" (evil.example)"),
                 linked(
                     "https://bank.example",
                     Some("mailto:x@evil.example) (bank.example"),
                 ),
+                host(" (mailto)"),
                 linked(
                     "https://bank.example",
                     Some("mailto:x@%D0%BF%D1%80%D0%B8%D0%BC%D0%B5%D1%80.%D1%80%D1%84"),
                 ),
-                s(" (xn--e1afmkfd.xn--p1ai)"),
+                host(" (xn--e1afmkfd.xn--p1ai)"),
                 linked(
                     "https://rust-lang.org/learn",
                     Some("https://rust-lang.org/learn"),
@@ -3052,6 +3339,7 @@ pub(crate) mod tests {
         let cx = RichContext {
             emoji: &emoji,
             url: &url,
+            site: None,
             real_names: false,
         };
         rich_text(&m, &cx, MAX_TEXT_WEIGHT).blocks
@@ -3102,6 +3390,7 @@ pub(crate) mod tests {
         let cx = RichContext {
             emoji: &emoji,
             url: &url,
+            site: Some("http://localhost:3000"),
             real_names: false,
         };
         assert_eq!(
@@ -3201,6 +3490,7 @@ pub(crate) mod tests {
         let cx = RichContext {
             emoji: &emoji,
             url: &url,
+            site: None,
             real_names: false,
         };
         assert_eq!(

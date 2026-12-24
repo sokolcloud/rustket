@@ -1,10 +1,21 @@
 //! URL detection for plain-text fallbacks and link safety checks.
 
+use rustket_core::shown_text::is_direction_control;
+
 /// The URL to open for a link target, if it is safe: absolute `http`,
 /// `https` or `mailto`. Protocol-relative (`//host`) and bare `www.` links
 /// become `https`. Addresses over [`MAX_URL_LEN`] bytes are refused
-/// before anything is copied.
+/// before anything is copied. One with a direction control in it is given as
+/// the browser's address bar shows it, with the control escaped.
 pub fn safe_url(src: &str) -> Option<String> {
+    let url = as_written(src)?;
+    if url.chars().any(is_direction_control) {
+        return url::Url::parse(&url).ok().map(String::from);
+    }
+    Some(url)
+}
+
+fn as_written(src: &str) -> Option<String> {
     let src = src.trim();
     if src.is_empty() || src.len() > MAX_URL_LEN || src.chars().any(char::is_control) {
         return None;

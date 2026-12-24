@@ -84,7 +84,8 @@ paragraph separator: one rule, the desktop's too (`rustket_core::shown_text`).
 The marks U+200E, U+200F and U+061C stay in what people write; the first letter
 of a line sets the direction of the whole line, and each mark counts as one, so
 names, titles, labels and the text of a link arrive without them
-(`shown_label`). A link's label is judged for the host hint in this form.
+(`shown_label`). A link's label is judged in this form for the
+host named beside it (Rooms, below).
 
 Errors: `FfiError` (`Internal`, `InvalidArgument`, `Unsupported`,
 `NotInitialized`, `InvalidUrl`, `Network`, `Timeout`, `Certificate { host }`,
@@ -1000,7 +1001,7 @@ the notice.
     one (`audio_type`, `video_type`): its record is the quoted message's,
     which the payload does not carry, and it never takes the type of the
     quoting message's own upload.
-  - `Quote { author, avatar_url, ts_ms, text, message_id }`: a quoted
+  - `Quote { author, avatar_url, ts_ms, text, message_id, link_host }`: a quoted
     message (a quote reply, a forward); `author` is empty when the server
     named nobody (draw no name). `message_id` is the quoted message's
     id when its link is a permalink of this server (its address or
@@ -1010,19 +1011,54 @@ the notice.
     for its room first (Searching a room and showing a message). Its own
     attachments follow
     it one level deeper; its text leaves out its own quote links as a
-    message's does.
-  - `Card { title, link, author, text }`: an integration's card, or a
+    message's does. A quote whose link is no message of this server has no
+    `message_id`: offer no jump, and show `link_host`, the host its link
+    opens, under the author on lines of its own, whole. A quote with neither
+    has no link that anything opens.
+  - `Card { title, link, author, text, link_host }`: an integration's card, or a
     picture or file of another server: what of it is plain (`link` only
     `http`, `https`, `mailto`, user info removed; `text` is `pretext` above
     `md` or `text`, as plain lines). Every field may be `None`: a card with
     nothing in it draws nothing itself (its nested attachments still show).
+    `link_host`: the host `link` opens, given when the title reads as
+    another place; draw it under the title on lines of its own, whole.
     Its pictures, colour and fields are not given (Open items).
   - `LinkPreview { url, title, description, site }`: the server's preview of
     a link in the text (`urls[].meta`), description at most 300 characters;
+    `site` is the host the link opens, then the page's name of its site
+    (`example.org · Example`): when it needs more than one line give it
+    them, the end of a long host says whose it is;
     a preview with only a picture is left out, and so is one whose link is
     not `http`, `https` or `mailto` (the desktop shows it, not clickable).
   - `Removed`: a removed file; show a placeholder (the desktop's
     `room_render.file_removed`).
+
+  Where a link leads (`rustket_core::links`, one rule for both apps and the
+  desktop): when the words of a link read as another place than the one it
+  opens, a span ` (host)` with `names_host` follows the label, before a
+  text's `…`. A label of more than 120 characters (a line break counts as 60)
+  has it before it, as `(host) `, so that it is not pushed out of sight: the
+  space says which link it belongs to. It opens nothing and belongs to the
+  label: a host app that cuts a text further pays for it before the label and
+  never shows the label without it (the rows "host" of
+  `mobile/rules/row-texts.json`). A label that names its own host, and one that
+  names no place, has none. What stands together without a space is read as one
+  word, also over several links; the text before and after a space is not:
+  `[docs](https://b.example) (a.example)` stays as it was written. In a
+  paragraph with right-to-left letters a label that is more than the bare host
+  (a path, a port) names it too. A name with dots alone (`john.doe`) is a host
+  only by a top-level domain that exists; letters of another script count as
+  the Latin ones they are drawn like (`со` as `co`), and a last part of two
+  scripts is a domain. Not read as a host are a name with two dots together
+  (`github..com`), one with more words behind it (`github.com.login`,
+  `github.com.pdf`, `github.comlogin`), and a name without dots or with the
+  ending of a file before a path (`localhost/login`, `[::1]/login`,
+  `bank.html/login`), unless a scheme stands before it. A mention inside a label opens the
+  mention: its span has no `link`. The host
+  is the one the browser opens: in its ASCII form, without `www.`, with a
+  port that is not the scheme's own, a long one by its end; with the path
+  when the label names another page of the same host; for `mailto:` the
+  recipient's.
 
   File names (`name`) are cleaned to be shown
   (`rustket_core::files::clean_file_name`: no separators, controls, leading
@@ -1052,7 +1088,7 @@ the notice.
   - one text (a message's body, or one attachment's text): at most 256 KiB.
     A message at the server's default limit (5000 characters) weighs about
     5 KiB as plain prose and 10 KiB with the usual markup; dense markup
-    weighs more (single-unit emoji one after another: `⚡` × 4900 is 156 813
+    weighs more (single-unit emoji one after another: `⚡` × 4900 is 161 713
     bytes of text), and with real names on, mentions of users with long
     names (each shows up to 300 characters) can take it to the 256 KiB
     bound, so 256 KiB is the figure to plan for;
@@ -6763,7 +6799,8 @@ screen).
 
 - What it covers, in this order: a section of bundled entries, each title
   saying where the material is: the Rust standard library (statically linked
-  into `librustket_ffi.so`), the emoji table and the BIP-39 word list
+  into `librustket_ffi.so`), the emoji table, the list of top-level domains
+  and the BIP-39 word list
   (compiled into the library), the UniFFI Kotlin bindings (generated into the
   app's code from the templates of `uniffi_bindgen`, whose version the
   generator takes from the workspace's metadata) and the Material Icons path
@@ -8017,8 +8054,9 @@ its room was read elsewhere (`ReadElsewhere`):
   message ("Show more").
 - `blocks`: the text's blocks, each a list of `{"text", "times", "as", "spans"}`:
   `spans` spans in a row, each of that text repeated `times` times, as `"text"`,
-  `"link"` (one the app opens), `"mention"`, `"spoiler"` or `"time"` (a
-  timestamp, whose text here is its stand-in).
+  `"link"` (one the app opens), `"host"` (the host a link opens, `names_host`),
+  `"mention"`, `"spoiler"` or `"time"` (a timestamp, whose text here is its
+  stand-in).
 - `kept`: the characters (UTF-16 units) drawn of each block, up to the one
   where the text ends, without the `…` it ends with; `cut`: something was
   left out.
@@ -8027,7 +8065,11 @@ its room was read elsewhere (`ReadElsewhere`):
   (U+000A to U+000D, U+0085, U+2028, U+2029; a CR and its LF together once) 40
   as well. A span that is a link, a mention, a part of a spoiler or a time takes
   40 besides its characters, any other span after the first of its block 8; where
-  that much is not left, the text ends before it.
+  that much is not left, the text ends before it. A `"host"` behind a link
+  (it begins with a space) takes 8 and its characters before the link's label
+  takes anything; one before a link the same, in its place. Where that is not
+  left the text ends there, and the host is never cut: no label is drawn without
+  its host.
 
 `letter-avatar.json` has one member, `letter`:
 

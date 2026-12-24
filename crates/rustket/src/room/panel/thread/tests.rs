@@ -1468,7 +1468,8 @@ fn links_open_in_scrolled_thread_and_room() {
         /// click turns into `OpenUrl(url)`. Links start after the avatar
         /// and the author; the right end is left to the hover toolbar.
         fn opens(&mut self, ys: impl Iterator<Item = u32>, url: &str) -> bool {
-            let want = format!("OpenUrl({url:?})");
+            let link = rustket_core::links::Link::beside_its_host(url);
+            let want = format!("OpenUrl({link:?})");
             for y in ys.step_by(4) {
                 let mut x = 100.0;
                 while x < 260.0 {

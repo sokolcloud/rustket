@@ -873,7 +873,9 @@ impl Header {
         let links = super::bookmarks::of_room(ctx.workspace, &self.rid);
         let add =
             super::bookmarks::can_add(ctx.workspace, &self.rid).then_some(Message::AddBookmark);
-        super::bookmarks::bar(&links, Message::OpenBookmark, add)
+        let site = ctx.workspace.settings().str("Site_Url");
+        let home = rustket_core::links::Home::new(ctx.server, site);
+        super::bookmarks::bar(&links, &home, Message::OpenBookmark, add)
     }
 
     /// The header row for a header `width` px wide (incl. padding).

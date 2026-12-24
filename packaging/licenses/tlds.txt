@@ -1,0 +1,6 @@
+List of top-level domains (crates/rustket-core/data/tlds.txt), in lower case,
+from https://data.iana.org/TLD/tlds-alpha-by-domain.txt
+
+Published by the Internet Assigned Numbers Authority (IANA), https://www.iana.org.
+The file carries no copyright notice and no licence terms; it is a list of
+names.

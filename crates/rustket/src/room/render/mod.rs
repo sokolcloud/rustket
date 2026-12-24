@@ -22,13 +22,13 @@ pub mod system;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use iced::Element;
 use iced::widget::{Column, column};
 use rocketchat::ServerUrl;
 use rocketchat::models::Message;
+use rustket_core::links::Link;
 use rustket_core::{ServerId, Workspace};
 use rustket_ui::Tokens;
 use rustket_ui::theme::{Mode, SPACE_1};
@@ -46,8 +46,9 @@ pub use preview::preview_handle;
 #[derive(Debug, Clone, PartialEq)]
 pub enum RenderMsg {
     /// Shared by every span of one link (a label of many spans holds one
-    /// copy of the address).
-    OpenUrl(Arc<str>),
+    /// copy of the address). Its type asks who draws it to name the host
+    /// ([`rustket_core::links`]).
+    OpenUrl(Link),
     /// A `#channel` mention (room name).
     OpenRoom(String),
     /// A `@user` mention (username).
@@ -953,3 +954,6 @@ mod key_tests {
         assert_eq!(excerpt(&nested, 4096), "agreed");
     }
 }
+
+#[cfg(test)]
+mod link_tests;
