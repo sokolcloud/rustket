@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
+import android.os.Bundle
 import android.os.LocaleList
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -73,6 +74,9 @@ class AndroidPush(
     override val shelf: NotificationShelf = object : NotificationShelf {
         override fun activeTags(): List<String> = manager.activeNotifications.filter { it.id == 0 }.mapNotNull { it.tag }
 
+        override fun newest(): Map<String, Long?> =
+            manager.activeNotifications.filter { it.id == 0 && it.tag != null }.associate { it.tag to newestOf(it.notification) }
+
         override fun cancel(tag: String) = manager.cancel(tag, 0)
     }
 
@@ -108,9 +112,8 @@ class AndroidPush(
         val user = Person.Builder().setName(shown.accountName ?: appName).build()
         val sender = Person.Builder().setName(title ?: appName).build()
         // The lines the room's notification shows already, then this one.
-        val previous = manager.activeNotifications
-            .firstOrNull { it.id == 0 && it.tag == shown.tag }
-            ?.notification
+        val before = manager.activeNotifications.firstOrNull { it.id == 0 && it.tag == shown.tag }?.notification
+        val previous = before
             ?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
             ?.messages
             .orEmpty()
@@ -141,9 +144,16 @@ class AndroidPush(
             .setVisibility(if (shown.kind == null) NotificationCompat.VISIBILITY_PUBLIC else NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(public)
             .setContentIntent(tapIntent(shown))
+            .addExtras(newestExtra(PushRules.newest(before != null, before?.let(::newestOf), shown.sent)))
             .build()
         notify(shown.tag, notification)
     }
+
+    /** When the newest push [notification] holds was sent; null: not known (one of an earlier version of the app too). */
+    private fun newestOf(notification: Notification): Long? =
+        notification.extras.getLong(EXTRA_NEWEST, 0).takeIf { it > 0 }
+
+    private fun newestExtra(sent: Long?): Bundle = Bundle().apply { sent?.let { putLong(EXTRA_NEWEST, it) } }
 
     private fun notify(tag: String, notification: Notification) {
         // Checked at the call: a permission withdrawn meanwhile makes the system drop it.
@@ -195,6 +205,9 @@ class AndroidPush(
     private companion object {
         /** A line's message, in the extras of its message in the style. */
         const val EXTRA_MESSAGE_ID = "io.github.sokolcloud.rustket.extra.PUSH_MESSAGE"
+
+        /** When a notification's newest push was sent ([PushRules.newest]), in its own extras. */
+        const val EXTRA_NEWEST = "io.github.sokolcloud.rustket.extra.PUSH_NEWEST"
         const val PLAY_SERVICES = "com.google.android.gms"
         const val PREFS = "push"
         const val KEY_ASKED = "permission_asked"

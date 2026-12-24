@@ -299,6 +299,8 @@ pub(crate) fn read_note(
             title,
             text,
             group,
+            call: false,
+            in_thread: false,
         });
     };
     let Ok(Value::Object(e)) = serde_json::from_str::<Value>(&mend_surrogates(ejson)) else {
@@ -360,6 +362,11 @@ pub(crate) fn read_note(
         title,
         text,
         group,
+        // Those that end a ringing are none (above).
+        call: matches!(field("notificationType"), Some("videoconf" | "voip")),
+        in_thread: e
+            .get("tmid")
+            .is_some_and(|t| !t.is_null() && t.as_str() != Some("")),
     })
 }
 
@@ -569,6 +576,7 @@ mod tests {
             let n = call(ringing).unwrap();
             assert_eq!(n.kind, PushNoteKind::Message);
             assert_eq!(n.room_id.as_deref(), Some("r1"));
+            assert!(n.call);
         }
         for ended in [1, 2, 3, 4] {
             assert_eq!(call(json!(ended)), None, "{ended}");
@@ -606,7 +614,7 @@ mod tests {
         }
         assert_eq!(call(json!({})), None);
         assert_eq!(call(json!({"type": 7})), None);
-        assert!(call(json!({"type": "incoming_call"})).is_some());
+        assert!(call(json!({"type": "incoming_call"})).unwrap().call);
         // A room's kind in another push says nothing of a call.
         assert!(call(json!({"notificationType": "message", "type": "d"})).is_some());
     }
@@ -811,6 +819,8 @@ mod tests {
                 title: Some("dev".into()),
                 text: Some("hello there".into()),
                 group: -7,
+                call: false,
+                in_thread: true,
             }
         );
         let mut d = full();
@@ -940,6 +950,7 @@ mod tests {
         assert!(n.room_id.is_some() && n.thread_id.is_some());
         assert!(n.message_id.is_some() && n.sender_username.is_some());
         let n = ids(MAX_ID_LEN + 1);
+        assert!(n.in_thread);
         assert_eq!((n.room_id, n.thread_id), (None, None));
         assert_eq!((n.message_id, n.sender_username), (None, None));
         // A user id past the bound names no account.

@@ -2,7 +2,7 @@
 //! `rustket_core::room_list::compute` only while an observer is set, and only
 //! when a revision it depends on, the settings or the filter changed. When
 //! only people's statuses moved, the partners' statuses in the list kept here
-//! are read again instead. The settings are the desktop's `UiPrefs` fields,
+//! are read again instead, and when only `caught_up` did, that alone. The settings are the desktop's `UiPrefs` fields,
 //! shared by every account.
 
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use rustket_core::indicators::rc_workspace_signal;
 use rustket_core::room_list;
 
 use super::actor::Actor;
-use super::rooms;
+use super::{rooms, session};
 use crate::dto::room_list::{self as dto, RoomListPrefs, RoomListSnapshot};
 use crate::{AppShared, Rustket};
 
@@ -123,10 +123,19 @@ pub(super) fn publish(actor: &mut Actor) {
         loaded: actor.is_signed_in() && actor.view.loaded == Some(actor.epoch),
         kept_unread: rooms::kept_unread(actor),
     };
+    let caught_up = session::is_caught_up(actor);
     if actor.view.key.as_ref() == Some(&key) {
+        let mut changed = false;
         if actor.view.presence != presence {
             actor.view.presence = presence;
-            read_statuses(actor);
+            changed = read_statuses(actor);
+        }
+        if let Some(list) = actor.view.last.as_mut() {
+            changed |= list.caught_up != caught_up;
+            list.caught_up = caught_up;
+            if changed {
+                actor.shared.publish_room_list(list.clone());
+            }
         }
         return;
     }
@@ -166,6 +175,7 @@ pub(super) fn publish(actor: &mut Actor) {
         loaded: key.loaded,
         sections,
         unread_total,
+        caught_up,
     };
     if actor.view.last.as_ref() != Some(&list) {
         actor.shared.publish_room_list(list.clone());
@@ -177,11 +187,11 @@ pub(super) fn publish(actor: &mut Actor) {
 }
 
 /// Only statuses moved since the last list: reads its partners' statuses
-/// again and publishes it when one of them changed.
-fn read_statuses(actor: &mut Actor) {
+/// again into it. Returns whether one of them changed.
+fn read_statuses(actor: &mut Actor) -> bool {
     let view = &mut actor.view;
     let Some(list) = view.last.as_mut() else {
-        return;
+        return false;
     };
     let mut changed = false;
     for p in &view.partners {
@@ -198,9 +208,7 @@ fn read_statuses(actor: &mut Actor) {
             changed = true;
         }
     }
-    if changed {
-        actor.shared.publish_room_list(list.clone());
-    }
+    changed
 }
 
 /// The settings of `prefs_rev`, read from the config when they changed.
@@ -432,6 +440,64 @@ mod tests {
         assert_eq!(revision(a), expected.revision);
         assert_eq!(a.view.key, key, "a partner's status computed the list");
         assert_fresh(a, "after the statuses");
+    }
+
+    /// `caught_up` moves alone: the list is published with it, and nothing is
+    /// computed. It is false from a loss to the end of the sync that follows,
+    /// also between the connection and the sync's start, and while a sync
+    /// runs or waits for its retry.
+    #[test]
+    fn caught_up_follows_the_catch_up() {
+        use rustket_core::workspace::ConnectionState;
+        let (_rk, app, _listener) = app();
+        let sid = rustket_core::ServerId("s1".into());
+        let (mut actor, _tx) = bare_actor(&app, sid, "http://127.0.0.1:1");
+        let a = &mut actor;
+        a.shared.observer.set(Some(Arc::new(Ignore)));
+        fill(a);
+        let caught_up = |a: &mut Actor| {
+            publish(a);
+            a.shared.room_list.get().unwrap().caught_up
+        };
+        a.ws.apply_connection(ConnectionState::Connected);
+        assert!(!caught_up(a), "nothing was loaded");
+        first_load_applied(a);
+        assert!(caught_up(a));
+        let (first, key) = (revision(a), a.view.key.clone());
+        publish(a);
+        assert_eq!(revision(a), first);
+
+        // A sync that failed ended its catch-up: the retry alone says so.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let _in = rt.enter();
+        session::set_retry_for_test(a);
+        assert!(!caught_up(a), "a retry waits");
+        session::clear_retry_for_test(a);
+        assert!(caught_up(a));
+        a.ws.apply_connection(ConnectionState::Disconnected);
+        assert!(!caught_up(a), "offline, no catch-up started yet");
+        let first = first + 3;
+        rooms::start_catch_up(a);
+        assert!(!caught_up(a), "offline");
+        a.ws.apply_connection(ConnectionState::Connected);
+        assert!(!caught_up(a), "online, before the sync");
+        let started = rooms::sync_started(a);
+        a.session.driver.syncing = true;
+        assert!(!caught_up(a), "the sync runs");
+        let before = rooms::before_sync(a, &[], &[], started);
+        rooms::sync_filled(a, before);
+        assert!(!caught_up(a), "its result is not in");
+        assert_eq!(revision(a), first, "one list for the loss");
+        a.session.driver.syncing = false;
+        assert!(caught_up(a));
+        assert_eq!(revision(a), first + 1, "and one for the end");
+        assert_eq!(a.view.key, key, "computed for it");
+        assert_fresh(a, "caught up");
+        a.credentials = None;
+        assert!(!caught_up(a), "signed out");
     }
 
     /// The filter finds a partner by the name that comes with a status; taken

@@ -65,6 +65,13 @@ class PushGuardTest {
         assertTrue(push.contains(".setContentText(lines.last().text)"))
         assertTrue(push.contains("if (shown.kind == null) NotificationCompat.VISIBILITY_PUBLIC else NotificationCompat.VISIBILITY_PRIVATE"))
         assertFalse(push.contains("currentTimeMillis"))
+        // Only the messages' notifications (id 0): what else the app shows is no room's.
+        assertTrue(push.contains("manager.activeNotifications.filter { it.id == 0 && it.tag != null }.associate { it.tag to newestOf(it.notification) }"))
+        assertEquals(3, Regex("""activeNotifications\s*\.""").findAll(push).count())
+        assertEquals(3, Regex("""activeNotifications\s*\.\w+ \{ it\.id == 0\b""").findAll(push).count())
+        // What the rule of a room read elsewhere reads after the process ended.
+        assertTrue(push.contains("PushRules.newest(before != null, before?.let(::newestOf), shown.sent)"))
+        assertTrue(push.contains("putLong(EXTRA_NEWEST, it)") && push.contains("getLong(EXTRA_NEWEST, 0).takeIf { it > 0 }"))
     }
 
     /** What a locked phone shows in the notification's place says nothing of the push, the workspace's name included. */

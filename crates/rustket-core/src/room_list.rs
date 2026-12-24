@@ -565,9 +565,18 @@ pub fn badge(e: &RoomEntry) -> Badge {
 
 /// The room's newest main-timeline message (Rocket.Chat does not move
 /// `room.lm` for thread-only replies).
-fn main_lm(e: &RoomEntry) -> Option<RcDate> {
+pub fn main_lm(e: &RoomEntry) -> Option<RcDate> {
     let r = e.room.as_ref()?;
     r.lm.or(r.last_message.as_ref().and_then(|m| m.ts))
+}
+
+/// That message is the current user's own: known only where the room's last
+/// message is the one [`main_lm`] tells the time of.
+pub fn main_lm_is_own(ws: &Workspace, e: &RoomEntry) -> bool {
+    let last = e.room.as_ref().and_then(|r| r.last_message.as_ref());
+    last.is_some_and(|m| {
+        m.ts.is_some() && m.ts == main_lm(e) && ws.user_id() == Some(m.u.id.as_str())
+    })
 }
 
 /// The main timeline has something unread: `unread`, or an `alert` that

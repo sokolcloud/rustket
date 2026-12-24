@@ -23,6 +23,7 @@ import io.github.sokolcloud.rustket.ffi.RoomRow
 import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.ffi.SearchHit
 import io.github.sokolcloud.rustket.ffi.ServerCandidate
+import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.ffi.ThemeMode
 import io.github.sokolcloud.rustket.ffi.TransferListener
 import io.github.sokolcloud.rustket.ffi.UserRef
@@ -826,13 +827,13 @@ class AppCore(
             return
         }
         val several = note?.accountId != null && severalAccounts(data)
-        val shown = PushRules.decide(note, foregroundFlow.value, appSettings.value.notifications, several, at, now)
+        val shown = PushRules.decide(note, foregroundFlow.value, appSettings.value.notifications, several, at, now, sentMs.takeIf { it > 0 })
         if (shown == null) {
             log("push $n not shown (${note?.kind})")
             return
         }
         log("push $n shown (${note?.kind})")
-        push.show(shown)
+        pushCancels.show(shown, push::show)
     }
 
     /**
@@ -871,7 +872,7 @@ class AppCore(
         val shown = PushRules.notice(notice, foregroundFlow.value, appSettings.value.notifications, termsModel.pending, at, now)
             ?.takeIf { pushExpected() }
         log("push notice ${notice.name} ${if (shown == null) "not shown" else "shown"}")
-        shown?.let(push::show)
+        shown?.let { pushCancels.show(it, push::show) }
     }
 
     /**
@@ -2917,6 +2918,18 @@ class AppCore(
                 entry.status.stateChanged()
                 entry.profile.stateChanged()
             }
+        }
+        entry.jobs += scope.launch {
+            // A room read elsewhere: its notification goes, once the account has caught up after a
+            // return, and with each change of a row while the app is in the foreground. The
+            // state comes before the list of the same change: the list says itself what it holds.
+            val upToDate = entry.timedFlow.map { connected(it.snapshot) && it.snapshot.sync is SyncStatus.Idle }.distinctUntilChanged()
+            combine(entry.flows.roomList, upToDate, foregroundFlow) { list, now, fg ->
+                if (now && fg) ReadElsewhere.readUpTo(list) else emptyMap()
+            }
+                .distinctUntilChanged()
+                .conflate()
+                .collect { read -> if (read.isNotEmpty()) pushCancels.readElsewhere(entry.serverId, read) }
         }
         entry.jobs += scope.launch {
             // Off the main thread; a slow screen gets the newest list, not every one.

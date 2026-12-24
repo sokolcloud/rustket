@@ -53,18 +53,22 @@ fun row(
     preview: RoomPreview? = null,
     roomName: String = name,
     read: Boolean = !indicator.marked,
+    lastSeen: Long? = null,
+    lastMessage: Long? = null,
+    lastMessageOwn: Boolean = false,
 ) = RoomRow(
     rid, kind, name, roomName, "https://chat.example.com/avatar/room/$rid?size=128", indicator, favorite, muted,
     readOnly = false, encrypted = encrypted, invited = invited, hasDraft = draft, dmStatus = dm,
     lastActivityMs = 1_000L, preview = preview, read = read,
+    lastSeenMs = lastSeen, lastMessageMs = lastMessage, lastMessageOwn = lastMessageOwn,
 )
 
 fun section(id: String, vararg rows: RoomRow, kind: SectionKind? = null, folded: FoldedMark? = null) =
     RoomSection(id, kind, TextLabel.Verbatim(id), rows.toList(), folded)
 
 /** A list as the facade publishes it; [loaded]: computed after the account's first load. */
-fun snapshot(revision: ULong, filter: String, vararg sections: RoomSection, loaded: Boolean = true) =
-    RoomListSnapshot(revision, filter, loaded, sections.toList())
+fun snapshot(revision: ULong, filter: String, vararg sections: RoomSection, loaded: Boolean = true, caughtUp: Boolean = false) =
+    RoomListSnapshot(revision, filter, loaded, sections.toList(), caughtUp = caughtUp)
 
 /** A row's fields to what is drawn; the folded sections' marks; the list's states. */
 class RoomListTest {

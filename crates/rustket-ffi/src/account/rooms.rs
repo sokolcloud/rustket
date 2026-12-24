@@ -1196,6 +1196,11 @@ pub(super) fn start_catch_up(actor: &mut Actor) {
     }
 }
 
+/// A catch-up was started that no sync has ended yet ([`start_catch_up`]).
+pub(super) fn is_catching_up(actor: &Actor) -> bool {
+    actor.rooms.catching_up.is_some()
+}
+
 /// When a sync starts: the catch-ups it ends and its number.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct SyncStart {

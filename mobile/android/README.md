@@ -154,7 +154,8 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   process, a failed, cancelled or unanswered Firebase call, a call given up that ends late (the
   waits run out by hand, `HandTime`), the token in nothing the flow carries, logs or holds;
   `PushGuardTest`: the manifest's and the sources' lines that no JVM test runs; `PushRulesTest`: the notification rules over a table
-  of notes; `PushTapTest`: the tap's extras with hostile values, one data address per room, no
+  of notes; `ReadElsewhereTest`: when a room read elsewhere takes its notification along;
+  `PushTapTest`: the tap's extras with hostile values, one data address per room, no
   replay from Recents; `PushSettingsTest`: the settings' lines, the permission's rules, the
   cancels; `PushCoreTest`: `AppCore` over a real `Rustket`, a start that resumes nothing until an
   activity starts, a push shown without the start, one that cannot be read yet waiting for it, the
@@ -1658,6 +1659,14 @@ described here.
   list".
 - The room on screen while the app is in the foreground cancels its notification; an account's
   sign-out or removal cancels the account's; switching notifications off cancels all.
+- A room read elsewhere cancels its notification (`app/ReadElsewhere.kt`, the rule and why in
+  `docs/mobile.md`, Push notifications, Android; cases in `mobile/rules/read-elsewhere.json`):
+  `AppCore` gives `PushCancels.readElsewhere` the rooms the list says were read, while the app is
+  in the foreground and the account has caught up. When the newest push of a notification was sent
+  stands in the notification's own extras (`PushRules.newest`), so a new process knows it; a call, a
+  thread's reply and an id-only push have no such time and hold the notification. Showing
+  and cancelling run one at a time, and `PushCancels` remembers what it just posted: Android's
+  list of shown notifications lags a moment behind.
 - A process started for a push opens no session: the core starts suspended
   (`Rustket.begin_suspended` before `start`) and the first activity's start resumes it
   (`ForegroundTracker` counts the process's first start as a move to the foreground).
@@ -1678,7 +1687,8 @@ adb shell "am broadcast -n io.github.sokolcloud.rustket/.push.PushFeedReceiver \
   --es title general --es message 'Bob: hello'"
 ```
 
-Each message needs a `messageId` of its own: the same one again, while its line is shown, changes
+With `--el sent <ms>` it has the time Firebase would give it (Unix milliseconds; `$(date +%s000)`);
+without one it never goes because its room was read elsewhere. Each message needs a `messageId` of its own: the same one again, while its line is shown, changes
 nothing (which is how to try a push delivered twice).
 
 A plain note (`--es title Test --es message Hello`, no `ejson`) is shown also in the

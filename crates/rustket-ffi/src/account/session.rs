@@ -132,6 +132,11 @@ pub(super) fn set_retry_for_test(actor: &mut Actor) -> AbortHandle {
     timer
 }
 
+#[cfg(test)]
+pub(super) fn clear_retry_for_test(actor: &mut Actor) {
+    actor.session.clear_retry();
+}
+
 /// Sets the retry delay of a failed sync ([`Account::set_sync_retry_delay_for_tests`]).
 pub(super) fn set_retry_delay_for_tests(actor: &mut Actor, delay: Duration) {
     actor.session.retry_delay = Some(delay);
@@ -854,6 +859,16 @@ pub(super) fn sync_status(actor: &Actor) -> SyncStatus {
     } else {
         SyncStatus::Idle
     }
+}
+
+/// The workspace holds what the server has now (`RoomListSnapshot.caught_up`):
+/// online, the first load applied, no sync running or waiting for its retry,
+/// and none due (`rooms::start_catch_up`).
+pub(super) fn is_caught_up(actor: &Actor) -> bool {
+    super::view::is_loaded(actor)
+        && connection(actor) == Connection::Online
+        && sync_status(actor) == SyncStatus::Idle
+        && !rooms::is_catching_up(actor)
 }
 
 #[cfg(test)]

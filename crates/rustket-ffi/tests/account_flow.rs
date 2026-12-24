@@ -856,6 +856,76 @@ fn killed_connection_reconnects_and_resyncs_with_delta() {
     assert!(mock.ddp_connections() >= 2);
 }
 
+/// A room read elsewhere while the connection was lost: until the catch-up
+/// is in, no list says `caught_up`, and the one that does has the room's new
+/// times. A last-read time that moves alone, live, publishes a list too.
+#[test]
+fn a_list_is_caught_up_once_the_missed_reading_is_in_it() {
+    if proxied() {
+        return;
+    }
+    const READ_AT: i64 = LIVE_MS + 60_000;
+    let mock = MockRc::start();
+    let (_rk, account, _dirs) = account_on(&mock, "caught-up");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    sign_in(&account, &rec);
+    let sub = |ls: i64| {
+        fixture_doc("subscriptions_get.json", "rid", FIXTURE_ROOM, |s| {
+            s["alert"] = json!(false);
+            s["unread"] = json!(0);
+            s["userMentions"] = json!(0);
+            s["groupMentions"] = json!(0);
+            s["tunread"] = json!([]);
+            s["ls"] = json!(rocketchat::RcDate::from_millis(ls).unwrap().to_iso());
+            s["_updatedAt"] = json!(rocketchat::RcDate::from_millis(ls).unwrap().to_iso());
+        })
+    };
+    let before = rec.wait_list("the loaded list", |l| l.caught_up);
+    assert!(!row(&before, FIXTURE_ROOM).unwrap().read);
+    let seen = rec.seen.lock().unwrap().lists.len();
+
+    let gate = Gate::new();
+    mock.route(
+        "GET",
+        "/api/v1/subscriptions.get",
+        Reply::json(
+            200,
+            json!({"success": true, "update": [sub(READ_AT)], "remove": []}),
+        )
+        .held(&gate),
+    );
+    mock.kill();
+    mock.wait_request(|r| {
+        r.is("GET", "/api/v1/subscriptions.get") && r.query_param("updatedSince").is_some()
+    });
+    assert!(!account.room_list().caught_up);
+    gate.open();
+    let after = rec.wait("caught up again", |s| {
+        s.lists[seen..].iter().find(|l| l.caught_up).cloned()
+    });
+    let r = row(&after, FIXTURE_ROOM).unwrap();
+    assert!(r.read);
+    assert_eq!(r.last_seen_ms, Some(READ_AT));
+    assert!(r.last_message_ms.is_some_and(|m| m < READ_AT));
+
+    let mut live = sub(READ_AT + 5);
+    for key in ["ls", "ts", "lr", "_updatedAt"] {
+        if live[key].is_string() {
+            live[key] = ejson(&live[key]);
+        }
+    }
+    mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/subscriptions-changed"),
+        json!(["updated", live]),
+    );
+    let moved = rec.wait_list("read once more", |l| {
+        row(l, FIXTURE_ROOM).is_some_and(|r| r.last_seen_ms == Some(READ_AT + 5))
+    });
+    assert!(moved.caught_up);
+}
+
 /// The connection breaks again while a resync hangs on the old one: the next
 /// connection does not wait for it, and asks from the same time.
 #[test]

@@ -156,8 +156,11 @@ fn saved_rooms_show_before_the_server_answers() {
     assert_eq!(me.user_id, UID);
     assert_eq!(me.status, PresenceStatus::Offline);
     let list = rec.wait_list("the saved rooms", |l| !l.sections.is_empty());
-    assert!(!list.loaded);
+    assert!(!list.loaded && !list.caught_up);
     assert_eq!(rids(&list), shown);
+    // The times are saved with the room.
+    let rows = || list.sections.iter().flat_map(|s| &s.rooms);
+    assert!(rows().any(|r| r.read && r.last_seen_ms.is_some() && r.last_message_ms.is_some()));
     assert!(account.state().saved_data.is_some());
 }
 

@@ -4,12 +4,15 @@ import io.github.sokolcloud.rustket.HostLibrary
 import io.github.sokolcloud.rustket.RestStub
 import io.github.sokolcloud.rustket.await
 import io.github.sokolcloud.rustket.ffi.AccountPhase
+import io.github.sokolcloud.rustket.ffi.Connection
 import io.github.sokolcloud.rustket.ffi.HostDirs
 import io.github.sokolcloud.rustket.ffi.PushNote
 import io.github.sokolcloud.rustket.ffi.PushNoteKind
 import io.github.sokolcloud.rustket.ffi.PushState
 import io.github.sokolcloud.rustket.ffi.PushStatus
+import io.github.sokolcloud.rustket.ffi.RoomListSnapshot
 import io.github.sokolcloud.rustket.ffi.Rustket
+import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.waitUntil
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
@@ -22,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -767,6 +771,91 @@ class PushCoreTest {
         // The switch off: all go.
         core.setNotifications(false)
         waitUntil("all cancelled") { platform.shelf.tags.isEmpty() }
+    }
+
+    /** [entry] signed in, connected and at rest, as far as its state says. */
+    private suspend fun online(entry: AccountEntry) =
+        setState(entry) { it.copy(phase = AccountPhase.SignedIn, connection = Connection.Online, sync = SyncStatus.Idle) }
+
+    /** Rooms read until [seen], in a list newer than the facade's own. */
+    private fun list(revision: Int, seen: Long, vararg rooms: String, caughtUp: Boolean = true, filter: String = "", read: Boolean = true) =
+        snapshot(
+            1_000uL + revision.toULong(),
+            filter,
+            section("channels", *rooms.map { row(it, read = read, lastSeen = seen, lastMessage = WALL - 60_000) }.toTypedArray()),
+            caughtUp = caughtUp,
+        )
+
+    /** [AccountEntry]'s list is [l]; what must not follow has a moment to happen. */
+    private suspend fun nothingGoes(entry: AccountEntry, what: String, l: RoomListSnapshot) {
+        entry.flows.onRoomList(l)
+        entry.view.await(what) { it.revision == l.revision }
+        delay(150)
+        assertEquals(what, emptyList<String>(), platform.shelf.cancelled.filter { "|" in it })
+    }
+
+    @Test
+    fun aRoomReadElsewhereLosesItsNotificationAfterTheCatchUp() = runBlocking<Unit> {
+        val core = core()
+        val sid = withAccount(core)
+        val entry = core.accounts.value.single()
+        online(entry)
+        for (r in listOf("r1", "r2", "r3")) {
+            calls.answer = { note(account = sid, room = r) }
+            core.pushArrived(emptyMap(), sentMs = WALL - 50_000)
+        }
+        // Newer than the reading, without a time, and a call's.
+        calls.answer = { note(account = sid, room = "r2") }
+        core.pushArrived(emptyMap(), sentMs = WALL - 1_000)
+        calls.answer = { note(account = sid, room = "r4") }
+        core.pushArrived(emptyMap())
+        calls.answer = { note(account = sid, room = "r5", call = true) }
+        core.pushArrived(emptyMap(), sentMs = WALL - 50_000)
+        calls.answer = { note(account = sid, room = null, kind = PushNoteKind.ID_ONLY) }
+        core.pushArrived(emptyMap(), sentMs = WALL - 50_000)
+        // Another account's, whose id begins alike.
+        platform.shelf.tags += "${sid}0|r1"
+        platform.shelf.sent["${sid}0|r1"] = WALL - 50_000
+
+        val all = arrayOf("r1", "r2", "r4", "r5")
+        val seen = WALL - 40_000
+        nothingGoes(entry, "in the background", list(1, seen, *all))
+        nothingGoes(entry, "not caught up", list(2, seen, *all, caughtUp = false))
+        core.toForeground()
+        core.foreground.await("the foreground") { it }
+        nothingGoes(entry, "in the foreground, not caught up", list(3, seen, *all, caughtUp = false))
+        nothingGoes(entry, "a filter", list(4, seen, *all, filter = "r"))
+        nothingGoes(entry, "unread", list(5, seen, *all, read = false))
+        setState(entry) { it.copy(sync = SyncStatus.Loading) }
+        nothingGoes(entry, "a sync runs", list(6, seen, *all))
+        online(entry)
+        waitUntil("read elsewhere") { platform.shelf.cancelled.contains("$sid|r1") }
+        // A row that turns read while the app is open.
+        entry.flows.onRoomList(list(7, seen, *all, "r3"))
+        waitUntil("the next room read") { platform.shelf.cancelled.contains("$sid|r3") }
+        assertEquals(listOf("$sid|r1", "$sid|r3"), platform.shelf.cancelled.filter { "|" in it })
+        assertEquals(setOf("$sid|r2", "$sid|r4", "$sid|r5", "$sid|", "${sid}0|r1"), platform.shelf.tags.toSet())
+        // Only the time of the last reading moves: the newer message was read too.
+        entry.flows.onRoomList(list(8, WALL, *all))
+        waitUntil("the later message read") { platform.shelf.cancelled.contains("$sid|r2") }
+        assertEquals(setOf("$sid|r4", "$sid|r5", "$sid|", "${sid}0|r1"), platform.shelf.tags.toSet())
+    }
+
+    /** The process that showed them is gone: the notifications say themselves what they hold. */
+    @Test
+    fun aNewProcessKnowsWhatTheNotificationsHold() = runBlocking<Unit> {
+        val core = core()
+        val sid = withAccount(core)
+        val entry = core.accounts.value.single()
+        for ((room, sent) in listOf("r1" to WALL - 50_000, "r2" to WALL - 1_000, "r3" to null)) {
+            platform.shelf.tags += "$sid|$room"
+            platform.shelf.sent["$sid|$room"] = sent
+        }
+        online(entry)
+        entry.flows.onRoomList(list(1, WALL - 40_000, "r1", "r2", "r3"))
+        core.toForeground()
+        waitUntil("read elsewhere") { platform.shelf.cancelled.contains("$sid|r1") }
+        assertEquals(setOf("$sid|r2", "$sid|r3"), platform.shelf.tags.toSet())
     }
 
     @Test

@@ -116,4 +116,13 @@ pub struct PushNote {
     /// The server's notification id: the same for every push of one room
     /// (the place to group or replace them); 0 when absent.
     pub group: i32,
+    /// A call that rings: its notification ends with the ringing or by the
+    /// person, not because the room was read.
+    #[uniffi(default = false)]
+    pub call: bool,
+    /// A thread's reply, also one sent to the channel and one whose
+    /// `thread_id` is absent for its length. Its unread mark can go without
+    /// anybody reading it: that its room was read does not say it was seen.
+    #[uniffi(default = false)]
+    pub in_thread: bool,
 }

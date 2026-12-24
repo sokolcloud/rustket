@@ -113,6 +113,13 @@ pub struct RoomListSnapshot {
     /// is false.
     #[uniffi(default = 0)]
     pub unread_total: u64,
+    /// The rows hold what the server had when the list was made: the account
+    /// is online, its first load was applied, and no catch-up after a lost
+    /// connection or a suspension is due or running. False from the moment
+    /// the connection is lost or the app is suspended until the catch-up was
+    /// applied to the list. A change of it alone publishes the list.
+    #[uniffi(default = false)]
+    pub caught_up: bool,
 }
 
 impl RoomListSnapshot {
@@ -123,6 +130,7 @@ impl RoomListSnapshot {
             loaded: false,
             sections: Vec::new(),
             unread_total: 0,
+            caught_up: false,
         }
     }
 }
@@ -268,6 +276,21 @@ pub struct RoomRow {
     /// message): never take a notification away because of it alone.
     #[uniffi(default = false)]
     pub read: bool,
+    /// When the user last read the room, here or elsewhere (the
+    /// subscription's `ls`), by the server's clock. Reading a thread does not
+    /// move it; "mark unread" sets it back.
+    #[uniffi(default)]
+    pub last_seen_ms: Option<i64>,
+    /// The time of the room's newest message outside threads (a reply also
+    /// sent to the channel counts), by the server's clock.
+    /// `last_activity_ms` may be later: it counts replies.
+    #[uniffi(default)]
+    pub last_message_ms: Option<i64>,
+    /// That message is the user's own; false when it is not known. The
+    /// user's reply sent to the channel too moves `last_message_ms` and not
+    /// `last_seen_ms`.
+    #[uniffi(default = false)]
+    pub last_message_own: bool,
 }
 
 /// What kind of room a row is (the host draws its icon).
@@ -506,6 +529,8 @@ impl RoomRow {
         server: &ServerUrl,
         scheme: IndicatorScheme,
     ) -> Self {
+        let entry = ws.room(&item.rid);
+        let ms = |t: rocketchat::RcDate| t.timestamp_millis();
         Self {
             rid: item.rid.clone(),
             kind: item.kind.into(),
@@ -522,7 +547,13 @@ impl RoomRow {
             dm_status: item.dm_status.map(Into::into),
             last_activity_ms: item.last_activity.map(|t| t.timestamp_millis()),
             preview: item.preview.as_ref().map(RoomPreview::of),
-            read: ws.room(&item.rid).is_some_and(core::room_is_read),
+            read: entry.is_some_and(core::room_is_read),
+            last_seen_ms: entry
+                .and_then(|e| e.sub.as_ref())
+                .and_then(|s| s.ls)
+                .map(ms),
+            last_message_ms: entry.and_then(core::main_lm).map(ms),
+            last_message_own: entry.is_some_and(|e| core::main_lm_is_own(ws, e)),
         }
     }
 }
@@ -958,6 +989,84 @@ mod tests {
         eprintln!(
             "DM with a megabyte name: row {bytes} bytes; preview by such an author: row {channel_bytes} bytes"
         );
+    }
+
+    /// The two times by the server's clock: `ls`, which replies do not move,
+    /// and the newest message outside threads, which `lr` (a reply) is not;
+    /// and whether that message is the user's own.
+    #[test]
+    fn a_row_says_when_it_was_read_and_its_newest_message() {
+        use rocketchat::models::{Room, Subscription};
+        use rustket_core::Change;
+        use serde_json::json;
+        let server = ServerUrl::parse("https://chat.example.com").unwrap();
+        let scheme = IndicatorScheme::RocketChat;
+        let at = |ms: i64| json!({ "$date": ms });
+        let last = |by: &str| {
+            json!({"_id": "m", "rid": "c", "msg": "x", "ts": at(60),
+                   "u": {"_id": by, "username": by}})
+        };
+        for (sub, room, seen, newest, activity, own) in [
+            (json!({}), json!({}), None, None, None, false),
+            (
+                json!({"ls": at(50), "lr": at(90)}),
+                json!({"lm": at(40)}),
+                Some(50),
+                Some(40),
+                Some(90),
+                false,
+            ),
+            (
+                json!({"ls": at(50)}),
+                json!({"lastMessage": last("u")}),
+                Some(50),
+                Some(60),
+                Some(60),
+                false,
+            ),
+            (
+                json!({"ls": at(50)}),
+                json!({"lm": at(60), "lastMessage": last("me")}),
+                Some(50),
+                Some(60),
+                Some(60),
+                true,
+            ),
+            // A later message than the one the server holds as the last.
+            (
+                json!({"ls": at(50)}),
+                json!({"lm": at(70), "lastMessage": last("me")}),
+                Some(50),
+                Some(70),
+                Some(70),
+                false,
+            ),
+        ] {
+            let mut s = json!({"_id": "s", "rid": "c", "t": "c", "name": "dev", "open": true,
+                               "u": {"_id": "me", "username": "me"}});
+            s.as_object_mut()
+                .unwrap()
+                .extend(sub.as_object().unwrap().clone());
+            let mut r = json!({"_id": "c", "t": "c", "name": "dev"});
+            r.as_object_mut()
+                .unwrap()
+                .extend(room.as_object().unwrap().clone());
+            let mut ws = Workspace::new();
+            ws.apply_me(serde_json::from_value(json!({"_id": "me", "username": "me"})).unwrap());
+            ws.apply_room(Change::Inserted, serde_json::from_value::<Room>(r).unwrap());
+            ws.apply_subscription(
+                Change::Inserted,
+                serde_json::from_value::<Subscription>(s).unwrap(),
+            );
+            let opts = core::RoomListOptions::default();
+            let rows = sections(&core::compute(&ws, &opts, ""), &ws, &server, scheme);
+            let row = &rows[0].rooms[0];
+            assert_eq!(
+                (row.last_seen_ms, row.last_message_ms, row.last_activity_ms),
+                (seen, newest, activity)
+            );
+            assert_eq!(row.last_message_own, own, "{newest:?}");
+        }
     }
 
     /// `read` is what the server counts, not what the row shows: a room that

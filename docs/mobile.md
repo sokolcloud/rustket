@@ -698,7 +698,8 @@ the notice.
 
 - Computed only while an `AccountObserver` is set; `room_list()` returns the
   latest, or without an observer the list as it was when the observer went.
-  `RoomListSnapshot { revision, filter, loaded, sections, unread_total }`;
+  `RoomListSnapshot { revision, filter, loaded, sections, unread_total,
+  caught_up }`;
   sections without rooms are left out.
 - A list equal to the last one is not published and its `revision` stays: a
   call that changed nothing returns without a new list, so never wait for a
@@ -749,6 +750,27 @@ the notice.
   unseen; a thread reply also sent to the channel is pushed to people whose
   subscription it does not touch. So never take a notification away because of
   `read` alone.
+- `RoomRow.last_seen_ms` (the subscription's `ls`) and `last_message_ms` (the
+  room's `lm`, else its last message's time: messages outside threads and
+  replies also sent to the channel), both by the server's clock and absent
+  when it sent none. Every reading of the room moves the first, also on
+  another device; reading a thread does not. A list is published when only
+  one of them moved: that takes a reading or a message, so no more lists than
+  either gives already or a person can cause.
+- `caught_up`: the rows hold what the server had when the list was made:
+  online, `loaded`, and no catch-up due, running or waiting for its retry.
+  False from a lost connection or a suspension until the sync that follows is
+  in the list, also in the moment between `Online` and the start of that sync,
+  which `sync` shows as `Idle`. A change of it alone publishes the list
+  without computing it again: two more lists for each loss and return.
+- **A room read elsewhere** (`mobile/rules/read-elsewhere.json`): a host may
+  take a room's notification away when a list that is `caught_up` and has no
+  filter holds the room's row, the row is `read`, `last_message_ms` is not
+  later than `last_seen_ms` (or is of the person's own message:
+  `last_message_own`), and neither is the time the notification's newest push
+  was sent; never one that holds a call, a thread's reply or an id-only push.
+  In doubt it stays. What each part is for: Push
+  notifications, Android.
 - `RoomSection.folded` (`FoldedMark { count, variant, dot, rooms }`): what the
   section's header shows while the host folds it, computed by the core for
   the scheme in force; `None` when no room of it counts. Rocket.Chat scheme
@@ -7267,6 +7289,10 @@ Android app's side is below (Android); no code in the iOS app yet.
   - `Plain` (a push without `ejson`, such as the server's test push): show
     `title` and `text`; there is no account.
 
+  `call` is true for a `Message` that is a ringing call: that its room was
+  read does not end it. `in_thread` is true for a thread's reply, also one
+  sent to the channel and one whose `thread_id` is absent for its length.
+
   A `PushNote` is untrusted input even after the match: whoever holds the
   device token (any server this device registered with, the gateway) can
   send one that names this account, with a title, text, names and ids of
@@ -7428,6 +7454,39 @@ pieces and the emulator's debug hook):
   included, to its own events log when the notification is posted, tapped or
   cancelled (seen on the emulator). These ids are not secrets, and that log is
   not readable by other apps.
+- **Read elsewhere** (`ReadElsewhere`, `PushCancels.readElsewhere`): the
+  notification of a room read on another device goes by itself, once the
+  account has caught up after a return to the app and with each change of a
+  row while the app is in the foreground ("mark read" in the list's menu
+  included). In the background nothing asks: no session runs there.
+  - The push carries no time of its message (the server's `ejson` has none),
+    so the time Firebase took it from the gateway stands for it
+    (`RemoteMessage.sentTime`): never earlier than the message, by Google's
+    clock. The notification keeps that of its newest push in its extras, no
+    text or id, and so outlives the process; the phone's own clock is never
+    used. A push without a time, a call, a thread's reply, an id-only push
+    and a notification of an earlier version of the app make the whole
+    notification stay until its room is opened on the phone, whatever else it
+    holds.
+  - A thread's reply (`PushNote.in_thread`), also one sent to the channel:
+    the room's row does not say whether it was seen. When any reply of a
+    thread is deleted the server takes the thread out of everybody's unread
+    ones, and a reading of the room, which shows no thread, then leaves
+    nothing unread. So a thread's reply read elsewhere stays. An id-only push
+    names no thread and may be such a reply.
+  - `last_seen_ms` is by the server's clock. For a message outside threads the
+    clocks do not decide alone: `last_message_ms`, by the same clock as the
+    reading, must not be later than it, unless that message is the person's
+    own (`last_message_own`): their reply in a thread sent to the channel too
+    moves the one and not the other. Then only the push's time guards the
+    messages between, whose mark goes when the last unread thread is read: a
+    server clock ahead of Google's can count as read one that came within
+    that lead after the last reading. The other way round, a server clock
+    that is behind, a reading within a second or two of the push, or a push
+    the server repeated later, leaves a read message's notification until the
+    next reading.
+  - A message that a program sends in the person's name with their token marks
+    the room read on the server, and the notification goes as with a reading.
 - **Settings**: a "Notifications" section with the switch, the build's and
   the system's state and each signed-in account's `push` state in words.
 
@@ -7631,6 +7690,7 @@ rule changes, change the table and both rules.
 | `composer.json` | Writing a message, in Kotlin and in Swift | `ComposerRulesTest`; written for the iPhone's Kit tests as well |
 | `push.json` | Push notifications, in Kotlin and in Swift | `PushRuleTableTest`; written for the iPhone's Kit tests as well |
 | `avatar-pictures.json` | Which avatar files are decoded, in Swift (`PictureFile`) | `PictureFileTests`; Android does not read it yet |
+| `read-elsewhere.json` | When a notification goes because its room was read elsewhere, in Kotlin | `ReadElsewhereTest`; the iPhone has no such rule yet |
 | `letter-avatar.json` | The server's letter avatars, in Kotlin (`LetterAvatars.parse`) and in the facade (`dto/letter_avatar.rs`), whose result the iPhone app draws | `LetterAvatarTest`, `the_rule_table_holds` in `letter_avatar.rs` |
 
 A file is UTF-8 JSON, one object with exactly the members below, each a
@@ -7884,6 +7944,17 @@ letter whatever its bytes are, on both platforms (`PictureRules.mayDecode`,
   WebP with loss, 8 for an interlaced PNG of 16 bits and a GIF, 2 for a grey PNG
   below 8 bits; the area of 512 x 512 pixels, whatever its sides, for a WebP
   without loss or with packed alpha; 100 scans; 2 MiB of a GIF.
+
+`read-elsewhere.json` has one list, `goes`, whether a notification goes because
+its room was read elsewhere (`ReadElsewhere`):
+
+- `caughtUp`, `filter`: the newest `RoomListSnapshot`'s; `row`: the room's row
+  in it, `{"read", "lastSeen", "lastMessage", "own"}`, the times null where the
+  row has none, `own` its `last_message_own`; or null without a row.
+- `pushes`: what the notification holds, in the order of arrival, each `{"sent",
+  "kind"}`: when the push service took it (null: not known) and what it is:
+  `message`, `thread` (a thread's reply), `call` or `idOnly`.
+- `goes`: `true` or `false` (it stays).
 
 `letter-avatar.json` has one member, `letter`:
 

@@ -233,11 +233,35 @@ class FakeShelf : NotificationShelf {
     val tags: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
     val cancelled: MutableList<String> = CopyOnWriteArrayList()
 
+    /** What the shown notifications say of their newest push, as Android's extras do. */
+    val sent: MutableMap<String, Long?> = Collections.synchronizedMap(HashMap())
+
     override fun activeTags(): List<String> = synchronized(tags) { tags.toList() }
 
+    /** Runs when one of [newest]'s times is read, after everything was listed. */
+    @Volatile var onRead: () -> Unit = {}
+
+    override fun newest(): Map<String, Long?> {
+        val listed = activeTags().associateWith { sent[it] }
+        return object : Map<String, Long?> by listed {
+            override fun get(key: String): Long? = listed[key].also { onRead() }
+        }
+    }
+
+    /** Runs in a cancel, before the notification goes. */
+    @Volatile var onCancel: () -> Unit = {}
+
+    /** As `NotificationManager.notify` with [AndroidPush]'s extras. */
+    fun post(shown: PushShown) {
+        sent[shown.tag] = PushRules.newest(shown.tag in tags, sent[shown.tag], shown.sent)
+        tags += shown.tag
+    }
+
     override fun cancel(tag: String) {
+        onCancel()
         cancelled += tag
         tags -= tag
+        sent -= tag
     }
 }
 
@@ -269,7 +293,7 @@ class FakePush(override val configured: Boolean = true) : PushPlatform {
 
     override fun show(shown: PushShown) {
         this.shown += shown
-        this.shelf.tags += shown.tag
+        shelf.post(shown)
     }
 }
 
@@ -285,6 +309,7 @@ fun note(
     sender: String? = null,
     encrypted: Boolean = false,
     accountName: String? = "Work chat",
+    call: Boolean = false,
 ) = PushNote(
     accountId = account,
     accountName = accountName.takeIf { account != null },
@@ -300,6 +325,8 @@ fun note(
     title = title,
     text = text,
     group = 0,
+    call = call,
+    inThread = thread != null,
 )
 
 /**

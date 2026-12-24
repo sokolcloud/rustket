@@ -9,7 +9,8 @@ import kotlinx.coroutines.runBlocking
 
 /**
  * Debug builds only (src/debug): hands a broadcast's string extras to the same path as a push
- * that Firebase delivers ([PushService]), for the emulator, which has no Google services. Only
+ * that Firebase delivers ([PushService]), sent at its long extra `sent` (without it: not known),
+ * for the emulator, which has no Google services. Only
  * the shell can send it (the manifest guards it with DUMP). Runs off the main thread, since the
  * path waits for the core's start.
  */
@@ -21,7 +22,7 @@ class PushFeedReceiver : BroadcastReceiver() {
         val pending = goAsync()
         thread(name = "rustket-push-feed") {
             try {
-                runBlocking { app.core.pushArrived(data) }
+                runBlocking { app.core.pushArrived(data, extras.getLong("sent")) }
             } finally {
                 pending.finish()
             }
