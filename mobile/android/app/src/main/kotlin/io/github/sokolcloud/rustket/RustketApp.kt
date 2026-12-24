@@ -54,7 +54,8 @@ class RustketApp : Application() {
             Log.e(TAG, "initTls failed", e)
         }
         try {
-            setLogSink(AndroidLogSink, if (BuildConfig.DEBUG) LogLevel.DEBUG else LogLevel.INFO)
+            // docs/mobile.md, Logging.
+            setLogSink(AndroidLogSink, if (BuildConfig.DEBUG) LogLevel.DEBUG else LogLevel.WARN)
         } catch (e: FfiException) {
             Log.w(TAG, "log sink not installed: ${e.message}")
         }

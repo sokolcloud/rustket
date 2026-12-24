@@ -6011,9 +6011,12 @@ drops other lines) and may fail. Lines still queued
 when the process dies are lost, so the last lines before a native crash may
 be missing (the platform's crash report keeps the abort message); logcat and
 os_log show the time of delivery and `rustket-log`'s thread, not the thread
-that logged. Debug builds pass `Debug`,
-release builds `Info`, because decode errors of malformed server payloads may
-quote payload values (message text, personal data), mostly at debug. The sink
+that logged. Debug builds pass `Debug`, release builds less, because decode
+errors of malformed server payloads may quote payload values (message text,
+personal data), mostly at debug: `Info` on iOS, `Warn` on Android, whose
+release log therefore has no line about connections coming and going, session
+starts and their retries, sign-outs and removed servers. To see them, take
+the log of a debug build. The sink
 never gets the DDP driver's (`meteor_ddp::driver`) lines below `Info`, which
 quote whole protocol frames; the transport targets of
 `rocketchat::LOG_FILTER_PINS` (HTTP, TLS, WebSocket) are capped at their
@@ -6944,8 +6947,14 @@ Jobs (ubuntu-24.04):
   change to `AppVersion` that disagrees fails here), the checked-out commit
   as their revision, not debuggable, the same libraries with one build ID
   each and matching symbol files, the same third-party notices, no Firebase
-  start-up provider in either manifest, 16 KB alignment and the bundle's
-  16 KB page-alignment setting). Artifact
+  start-up provider in either manifest, in both exactly the permissions and
+  the exported components the script lists, 16 KB alignment and the bundle's
+  16 KB page-alignment setting). A permission or an exported component that a
+  library's update brings, or takes away, fails the check with its name: look
+  at why it is there, then take it out in the app's manifest
+  (`tools:node="remove"`) or add its line to `PERMISSIONS` or `EXPORTED` in
+  the script, and look whether Play's declarations change with it. A component
+  that is not exported needs no entry. Artifact
   `android-unsigned` (7 days, longer than a wait for the signing
   environment's reviewer).
 - `sign` (environment `android-signing`, tags and the dry-run branch only):

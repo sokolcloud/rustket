@@ -650,9 +650,8 @@
     <string name="mobile_room_closed_gone">The room is no longer available: it was deleted, or you are no longer a member.</string>
     <string name="mobile_room_closed_signed_out">The room was closed because you were signed out.</string>
     <string name="mobile_room_discarded">Message discarded</string>
-    <string name="mobile_room_encryption_later">This test version cannot unlock encrypted messages yet.</string>
+    <string name="mobile_room_encryption_later">Encrypted messages cannot be unlocked here yet.</string>
     <string name="mobile_room_image_failed">The picture did not load. Tap to try again.</string>
-    <string name="mobile_room_in_thread_later">This message is in a thread. This test version cannot open threads yet.</string>
     <string name="mobile_room_left_maybe_sent">%1$s: your message may have been sent. Open the room to look.</string>
     <string name="mobile_room_left_not_sent">%1$s: your message was not sent. Open the room to try again.</string>
     <string name="mobile_room_load_older">Load older messages</string>
@@ -662,10 +661,9 @@
     <string name="mobile_room_maybe_sent_why">The server did not confirm it. Retry does not send it twice.</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">No app can open this link.</string>
-    <string name="mobile_room_no_encrypted_writing">This test version cannot write in encrypted rooms yet.</string>
     <string name="mobile_room_not_sent_count">Messages not sent: %1$s</string>
-    <string name="mobile_room_not_yet">This test version cannot show messages yet. Nothing is marked as read.</string>
-    <string name="mobile_room_only_reading">This test version cannot join rooms, open threads, send files or call yet.</string>
+    <string name="mobile_room_not_yet">Messages cannot be shown here yet. Nothing is marked as read.</string>
+    <string name="mobile_room_only_reading">Joining rooms, opening threads, sending files and calls are not possible here yet.</string>
     <string name="mobile_room_open_failed">Couldn\'t open the room: %1$s</string>
     <string name="mobile_room_quick_reaction">React with %1$s</string>
     <string name="mobile_room_quick_reaction_given">Remove your reaction %1$s</string>

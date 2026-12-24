@@ -644,9 +644,8 @@
     <string name="mobile_room_closed_gone">ห้องนี้ใช้งานไม่ได้แล้ว: ถูกลบ หรือคุณไม่ได้เป็นสมาชิกแล้ว</string>
     <string name="mobile_room_closed_signed_out">ห้องถูกปิดเพราะคุณออกจากระบบแล้ว</string>
     <string name="mobile_room_discarded">ทิ้งข้อความแล้ว</string>
-    <string name="mobile_room_encryption_later">เวอร์ชันทดสอบนี้ยังปลดล็อกข้อความที่เข้ารหัสไม่ได้</string>
+    <string name="mobile_room_encryption_later">ยังปลดล็อกข้อความที่เข้ารหัสที่นี่ไม่ได้</string>
     <string name="mobile_room_image_failed">โหลดรูปภาพไม่สำเร็จ แตะเพื่อลองอีกครั้ง</string>
-    <string name="mobile_room_in_thread_later">ข้อความนี้อยู่ในเธรด เวอร์ชันทดสอบนี้ยังเปิดเธรดไม่ได้</string>
     <string name="mobile_room_left_maybe_sent">%1$s: ข้อความของคุณอาจถูกส่งไปแล้ว เปิดห้องเพื่อตรวจสอบ</string>
     <string name="mobile_room_left_not_sent">%1$s: ข้อความของคุณยังไม่ถูกส่ง เปิดห้องเพื่อลองอีกครั้ง</string>
     <string name="mobile_room_load_older">โหลดข้อความก่อนหน้า</string>
@@ -656,10 +655,9 @@
     <string name="mobile_room_maybe_sent_why">เซิร์ฟเวอร์ไม่ได้ยืนยัน การลองอีกครั้งจะไม่ส่งข้อความซ้ำ</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">ไม่มีแอปที่เปิดลิงก์นี้ได้</string>
-    <string name="mobile_room_no_encrypted_writing">เวอร์ชันทดสอบนี้ยังเขียนข้อความในห้องที่เข้ารหัสไม่ได้</string>
     <string name="mobile_room_not_sent_count">ข้อความที่ส่งไม่สำเร็จ: %1$s</string>
-    <string name="mobile_room_not_yet">เวอร์ชันทดสอบนี้ยังแสดงข้อความไม่ได้ และจะไม่ทำเครื่องหมายว่าอ่านแล้ว</string>
-    <string name="mobile_room_only_reading">เวอร์ชันทดสอบนี้ยังเข้าร่วมห้อง เปิดเธรด ส่งไฟล์ หรือโทรไม่ได้</string>
+    <string name="mobile_room_not_yet">ยังแสดงข้อความที่นี่ไม่ได้ และจะไม่ทำเครื่องหมายว่าอ่านแล้ว</string>
+    <string name="mobile_room_only_reading">ยังเข้าร่วมห้อง เปิดเธรด ส่งไฟล์ หรือโทรที่นี่ไม่ได้</string>
     <string name="mobile_room_open_failed">เปิดห้องไม่สำเร็จ: %1$s</string>
     <string name="mobile_room_quick_reaction">แสดงความรู้สึกด้วย %1$s</string>
     <string name="mobile_room_quick_reaction_given">นำความรู้สึก %1$s ของคุณออก</string>

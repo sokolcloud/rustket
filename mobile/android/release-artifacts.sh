@@ -8,7 +8,9 @@
 #       revision both record (the manifest entry io.github.sokolcloud.rustket.revision under
 #       <application>: equal, and EXPECT_REVISION when set), the APK's 16 KB alignment, the
 #       LOAD alignment of the 64-bit libraries, no Firebase start-up provider in either manifest
-#       (the app sets Firebase up itself, when it needs it), the bundle's 16 KB page alignment
+#       (the app sets Firebase up itself, when it needs it), exactly the permissions and the
+#       exported components listed below in both manifests (PERMISSIONS, EXPORTED; a new one is
+#       added there on purpose, not by a library), the bundle's 16 KB page alignment
 #       setting, the same libraries in both, one GNU build ID in each library and the same one
 #       in its symbol file in the bundle (which has a .symtab and the library's machine), the
 #       third-party notices (assets/THIRD-PARTY-NOTICES.txt in both, equal, with the shape
@@ -39,6 +41,22 @@ REVISION_ENTRY=io.github.sokolcloud.rustket.revision
 # Written by build-rust.sh with packaging/notices.py --android.
 NOTICES=assets/THIRD-PARTY-NOTICES.txt
 NOTICES_TITLE="Third-party software in Rustket for Android"
+# Every permission the app asks for (the last two through Firebase Messaging and androidx.core,
+# whose own receiver permission the app also declares, for its own signature only).
+OWN_RECEIVER_PERMISSION=io.github.sokolcloud.rustket.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+PERMISSIONS="uses android.permission.INTERNET
+uses android.permission.ACCESS_NETWORK_STATE
+uses android.permission.POST_NOTIFICATIONS
+uses android.permission.WAKE_LOCK
+uses com.google.android.c2dm.permission.RECEIVE
+uses $OWN_RECEIVER_PERMISSION
+declares $OWN_RECEIVER_PERMISSION signature"
+# Every component other apps can reach, with the permission a caller needs: the app's one
+# activity (the launcher, rocketchat:// links), Firebase's receiver of pushes (only Google Play
+# services hold its permission) and androidx's profile installer (only the system's shell).
+EXPORTED="activity io.github.sokolcloud.rustket.MainActivity open to all
+receiver com.google.firebase.iid.FirebaseInstanceIdReceiver behind com.google.android.c2dm.permission.SEND
+receiver androidx.profileinstaller.ProfileInstallReceiver behind android.permission.DUMP"
 
 die() {
     echo "::error::release-artifacts: $*" >&2
@@ -101,6 +119,75 @@ no_firebase_provider() {
     if grep -q 'FirebaseInitProvider' <<<"$strings"; then
         die "the manifest of $3 has Firebase's start-up provider (FirebaseInitProvider)"
     fi
+}
+
+# The manifest's permissions and exported components as lines of the form of PERMISSIONS and
+# EXPORTED ("permission <line>", "component <line>"). A component counts as exported unless its
+# android:exported is a plain false, or it is absent and the component has no intent filter;
+# one whose name or permission is not text shows as such and so matches no expected line.
+manifest_surface() {
+    "$1/aapt2" dump xmltree --file AndroidManifest.xml "$2" | awk '
+        function value(line) {
+            if (line ~ /^ *A: [^"]*\)="[^"]*" \(Raw: "[^"]*"\)$/) {
+                line = substr(line, index(line, "\"") + 1)
+                return substr(line, 1, index(line, "\"") - 1)
+            }
+            sub(/^[^=]*\)=/, "", line)
+            return "(not text) " line
+        }
+        function flush_permission() {
+            if (el ~ /^uses-permission/) print "permission uses " name
+            if (el ~ /^permission/) print "permission declares " name " " (level ~ /^0x0*2$/ ? "signature" : "protection level " level)
+        }
+        function flush_component() {
+            if (kind && (exported == "" ? filter : exported !~ /^(false|0x0+)$/))
+                print "component " kind " " cname " " (guard == "" ? "open to all" : "behind " guard)
+            kind = ""
+        }
+        /^ *A: / {
+            # A bundle gives a number or a boolean its source text too.
+            v = $0; if (v !~ /="/) sub(/ \(Raw: "[^"]*"\)$/, "", v)
+            if (index($0, "/res/android:name(0x01010003)=")) { name = value($0); if (own) cname = name }
+            else if (index($0, "/res/android:protectionLevel(0x01010009)=")) { sub(/^[^=]*=/, "", v); level = v }
+            else if (own && index($0, "/res/android:exported(0x01010010)=")) { sub(/^[^=]*=/, "", v); exported = v }
+            else if (own && index($0, "/res/android:permission(0x01010006)=")) guard = value($0)
+            next
+        }
+        $1 == "E:" {
+            flush_permission()
+            el = $2; sub(/^.*:/, "", el)
+            name = ""; level = "none"; own = 0
+            if (el == "intent-filter") filter = 1
+            if (el ~ /^(activity|activity-alias|service|receiver|provider)$/) {
+                flush_component()
+                kind = el; own = 1; cname = ""; exported = ""; guard = ""; filter = 0
+            }
+        }
+        END { flush_permission(); flush_component() }'
+}
+
+# manifest_surface equals the lists: every line more, and every one less, is named, then it fails.
+check_surface() {
+    local tools="$1" file="$2" shown="$3" surface kind what found expected more less differs=""
+    surface="$(manifest_surface "$tools" "$file")" || die "cannot read the manifest of $shown"
+    for kind in permission component; do
+        found="$(sed -n "s/^$kind //p" <<<"$surface" | LC_ALL=C sort)"
+        if [ "$kind" = permission ]; then
+            expected="$PERMISSIONS" what="permission"
+        else
+            expected="$EXPORTED" what="exported component"
+        fi
+        expected="$(LC_ALL=C sort <<<"$expected")"
+        more="$(LC_ALL=C comm -13 <(echo "$expected") <(echo "$found"))"
+        less="$(LC_ALL=C comm -23 <(echo "$expected") <(echo "$found"))"
+        [ -z "$more" ] || differs+="$(sed "s/^/not expected $what: /" <<<"$more")"$'\n'
+        [ -z "$less" ] || differs+="$(sed "s/^/missing $what: /" <<<"$less")"$'\n'
+    done
+    [ -z "$differs" ] && return 0
+    printf '%s' "$differs" >&2
+    die "the permissions or exported components of $shown are not the expected ones ($(wc -l <<<"${differs%$'\n'}") above):" \
+        "see where each comes from, then take it out of the app's manifest or change PERMISSIONS or EXPORTED in" \
+        "mobile/android/release-artifacts.sh (docs/mobile.md, Releasing for Android)"
 }
 
 # Every manifest entry <meta-data android:name="$REVISION_ENTRY"> directly under <application>
@@ -294,6 +381,9 @@ cmd_check() {
     no_line_breaks "$tools" "$TMP/base.apk" "$aab"
     no_firebase_provider "$tools" "$apk" "$apk"
     no_firebase_provider "$tools" "$TMP/base.apk" "$aab"
+    check_surface "$tools" "$apk" "$apk"
+    check_surface "$tools" "$TMP/base.apk" "$aab"
+    echo "permissions and exported components: as expected"
     rev="$(revision_of "$(manifest_revisions "$tools" "$apk")" "$apk")"
     brev="$(revision_of "$(manifest_revisions "$tools" "$TMP/base.apk")" "$aab")"
     echo "revision: ${rev:-none (unknown)}"
@@ -449,7 +539,7 @@ cmd_verify() {
 TMP="$(mktemp -d)"
 trap 'rm -rf -- "$TMP"' EXIT
 
-[ $# -ge 1 ] || { sed -n '2,29s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+[ $# -ge 1 ] || { sed -n '2,31s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 cmd="$1"
 shift
 case "$cmd" in

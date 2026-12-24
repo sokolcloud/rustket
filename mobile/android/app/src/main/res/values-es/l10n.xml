@@ -656,9 +656,8 @@
     <string name="mobile_room_closed_gone">La sala ya no está disponible: se eliminó o ya no eres miembro.</string>
     <string name="mobile_room_closed_signed_out">La sala se cerró porque se cerró tu sesión.</string>
     <string name="mobile_room_discarded">Mensaje descartado</string>
-    <string name="mobile_room_encryption_later">Esta versión de prueba todavía no puede desbloquear los mensajes cifrados.</string>
+    <string name="mobile_room_encryption_later">Aquí todavía no se pueden desbloquear los mensajes cifrados.</string>
     <string name="mobile_room_image_failed">La imagen no se cargó. Toca para volver a intentarlo.</string>
-    <string name="mobile_room_in_thread_later">Este mensaje está en un hilo. Esta versión de prueba todavía no puede abrir hilos.</string>
     <string name="mobile_room_left_maybe_sent">%1$s: puede que tu mensaje se haya enviado. Abre la sala para comprobarlo.</string>
     <string name="mobile_room_left_not_sent">%1$s: tu mensaje no se envió. Abre la sala para volver a intentarlo.</string>
     <string name="mobile_room_load_older">Cargar mensajes anteriores</string>
@@ -668,10 +667,9 @@
     <string name="mobile_room_maybe_sent_why">El servidor no lo confirmó. Reintentar no lo envía dos veces.</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">Ninguna aplicación puede abrir este enlace.</string>
-    <string name="mobile_room_no_encrypted_writing">Esta versión de prueba todavía no puede escribir en salas cifradas.</string>
     <string name="mobile_room_not_sent_count">Mensajes no enviados: %1$s</string>
-    <string name="mobile_room_not_yet">Esta versión de prueba todavía no puede mostrar mensajes. Nada se marca como leído.</string>
-    <string name="mobile_room_only_reading">Esta versión de prueba todavía no puede unirse a salas, abrir hilos, enviar archivos ni hacer llamadas.</string>
+    <string name="mobile_room_not_yet">Aquí todavía no se pueden mostrar los mensajes. Nada se marca como leído.</string>
+    <string name="mobile_room_only_reading">Aquí todavía no es posible unirse a salas, abrir hilos, enviar archivos ni hacer llamadas.</string>
     <string name="mobile_room_open_failed">No se pudo abrir la sala: %1$s</string>
     <string name="mobile_room_quick_reaction">Reaccionar con %1$s</string>
     <string name="mobile_room_quick_reaction_given">Quitar tu reacción %1$s</string>

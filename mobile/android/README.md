@@ -62,7 +62,8 @@ daemon's environment (up to 3 hours) and in the shell.
 
 `release-artifacts.sh` checks, signs and verifies an APK and a bundle with the SDK tools
 (`check`: package, version, neither file debuggable, recorded commit (`EXPECT_REVISION`),
-no Firebase start-up provider in either manifest, libraries, their GNU build IDs and the bundle's
+no Firebase start-up provider in either manifest, exactly the permissions and exported
+components the script lists in both, libraries, their GNU build IDs and the bundle's
 symbol files (with a `.symtab`), the third-party notices in both, and 16 KB alignment of both;
 `sign`: apksigner and jarsigner with the same `RUSTKET_ANDROID_*` variables; `verify`: signatures and the
 certificate's SHA-256 against `EXPECT_CERT_SHA256`). The release workflow signs with it, and
@@ -2065,7 +2066,7 @@ helpers are in `ui/Common.kt`:
 
 - `RustketApp` calls `NativeBridge.initTls(applicationContext)` (plain JNI, needed by
   rustls-platform-verifier before any TLS), routes Rust logs to logcat (`AndroidLogSink`:
-  Debug in debug builds, Info in release), and creates the process-wide `Rustket` with
+  Debug in debug builds, Warn in release), and creates the process-wide `Rustket` with
   `KeystoreSecretStore` and the directories `files/config`, `files/data` and `cache/rustket`
   (the system's cache: it may clear it, Settings counts it as cache, and the file provider
   serves the downloads and the copies of files being sent, `rustket/outgoing`, from it; the

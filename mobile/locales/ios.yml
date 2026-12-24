@@ -34,3 +34,23 @@ mobile.ios.login.no_browser:
   es: "No se pudo abrir la ventana del navegador. Vuelve a intentarlo."
   th: "เปิดหน้าต่างเบราว์เซอร์ไม่ได้ โปรดลองอีกครั้ง"
   zh: "无法打开浏览器窗口，请重试。"
+# Until the iPhone's app can do these things. Android shows none of them: its
+# package holds the neutral words of `mobile.room.*`.
+mobile.ios.room.not_yet:
+  en: "This test version cannot show messages yet. Nothing is marked as read."
+  ru: "Эта тестовая версия пока не показывает сообщения. Ничего не отмечается прочитанным."
+  es: "Esta versión de prueba todavía no puede mostrar mensajes. Nada se marca como leído."
+  th: "เวอร์ชันทดสอบนี้ยังแสดงข้อความไม่ได้ และจะไม่ทำเครื่องหมายว่าอ่านแล้ว"
+  zh: "此测试版本暂时无法显示消息。不会将任何内容标记为已读。"
+mobile.ios.room.only_reading:
+  en: "This test version cannot join rooms, open threads, send files or call yet."
+  ru: "Эта тестовая версия пока не может присоединяться к комнатам, открывать треды, отправлять файлы и звонить."
+  es: "Esta versión de prueba todavía no puede unirse a salas, abrir hilos, enviar archivos ni hacer llamadas."
+  th: "เวอร์ชันทดสอบนี้ยังเข้าร่วมห้อง เปิดเธรด ส่งไฟล์ หรือโทรไม่ได้"
+  zh: "此测试版本暂时无法加入聊天室、打开讨论串、发送文件或通话。"
+mobile.ios.room.encryption_later:
+  en: "This test version cannot unlock encrypted messages yet."
+  ru: "Эта тестовая версия пока не может открыть зашифрованные сообщения."
+  es: "Esta versión de prueba todavía no puede desbloquear los mensajes cifrados."
+  th: "เวอร์ชันทดสอบนี้ยังปลดล็อกข้อความที่เข้ารหัสไม่ได้"
+  zh: "此测试版本暂时无法解锁加密消息。"
