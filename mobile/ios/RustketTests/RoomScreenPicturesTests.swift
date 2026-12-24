@@ -83,11 +83,14 @@ final class RoomScreenPicturesTests: XCTestCase {
             try await stage.publish(Records.timeline(name: look.room, body: body), in: room)
             try await shoot()
         }
-        let rows = (0..<12).map { number in
-            RowRecords.row(
-                number % 5 == 4 ? .encrypted(reason: .locked) : RowRecords.plain(look.words),
-                author: RowRecords.author(look.person)
-            ).named("\(number)", atMs: RowRecords.at + Int64(number) * 60_000, followsPrevious: number % 3 != 0)
+        // Each with its type: in one expression this takes the compiler of Xcode 26.6 too long.
+        let words: MessageBody = RowRecords.plain(look.words)
+        let locked: MessageBody = .encrypted(reason: .locked)
+        let person: Author = RowRecords.author(look.person)
+        let rows = (0..<12).map { (number: Int) -> MessageRow in
+            let time: Int64 = RowRecords.at + Int64(number) * 60_000
+            let row: MessageRow = RowRecords.row(number % 5 == 4 ? locked : words, author: person)
+            return row.named("\(number)", atMs: time, followsPrevious: number % 3 != 0)
         }
         try await stage.publish(Records.timeline(rows, name: look.room, body: .savePassphrase), in: room)
         try await shoot()

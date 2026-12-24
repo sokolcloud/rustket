@@ -112,9 +112,10 @@ extension Walk {
     /// The lines of the list behind the open sheet, from the top. A snapshot leaves out what a sheet lies over,
     /// the description of the tree does not.
     var linesBehind: [String] {
-        app.debugDescription.matches(of: /\{\{[-\d.]+, ([-\d.]+)\}.*identifier: '((?:room|section)\.[^']+)'/)
-            .map { (top: Double($0.1) ?? 0, id: String($0.2)) }
-            .sorted { $0.top < $1.top }.map(\.id)
+        let found = app.debugDescription
+            .matches(of: /\{\{[-\d.]+, ([-\d.]+)\}.*identifier: '((?:room|section)\.[^']+)'/)
+        let lines: [(top: Double, id: String)] = found.map { (Double($0.1) ?? 0, String($0.2)) }
+        return lines.sorted { $0.top < $1.top }.map(\.id)
     }
 
     /// One of several; the sheet is open.

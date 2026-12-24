@@ -73,12 +73,13 @@ final class AttachmentRulesTests: XCTestCase {
     func testAnAddressIsShownWithTheWholeOfItsPlace() throws {
         let place = "https://shop.example." + String(repeating: "sub.", count: 90) + "other.example"
         let tail = String(repeating: "p", count: 400)
-        for (link, shown) in [
+        let addresses: [(String, String)] = [
             ("\(place)/\(tail)", place + "…"), ("\(place)?\(tail)", place + "…"), ("\(place)#\(tail)", place + "…"),
             (place, place), ("https://a.example/\(tail)", String("https://a.example/\(tail)".prefix(300)) + "…"),
             ("https://a.example/" + tail.prefix(200), "https://a.example/" + tail.prefix(200)),
             ("mailto:\(tail)/x@other.example?subject=\(tail)", "mailto:\(tail)/x@other.example…"),
-        ] {
+        ]
+        for (link, shown) in addresses {
             let face = face([R.card(title: "Shop", link: link)])
             XCTAssertEqual(face.attachments.first?.card?.address, shown)
             XCTAssertEqual(face.spoken.actions.first?.name, "Shop (\(shown))")
