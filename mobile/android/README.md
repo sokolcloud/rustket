@@ -2255,7 +2255,7 @@ helpers are in `ui/Common.kt`:
   Rocket.Chat's default letter avatars are read for their colour and letter, `LetterAvatars`, and
   drawn by the app; an empty avatar address draws the placeholder without a download. A
   `rocketchat://room` link opens its room by id, or by the path's room name against the rows'
-  `room_name` (then their shown name), as the desktop does; once the facade says the list is
+  `room_name`, only those of the path's kind and never by their shown name, as the desktop does; once the facade says the list is
   loaded (`RoomListSnapshot.loaded`, which also tells "loading" from "no rooms") a room it lacks
   is opened through `open_target` (Finding and starting conversations). A folded section's header shows the facade's mark (`RoomSection.folded`).
 - The room (`ui/RoomScreen`, `ui/MessageRow`): one `RoomSession` per room screen in `AppCore`

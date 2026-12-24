@@ -462,7 +462,7 @@ fn other_participants(ws: &Workspace, e: &RoomEntry) -> Vec<String> {
         .collect()
 }
 
-fn is_group_dm(e: &RoomEntry) -> bool {
+pub(crate) fn is_group_dm(e: &RoomEntry) -> bool {
     let r = e.room.as_ref();
     r.and_then(|r| r.uids.as_ref()).is_some_and(|u| u.len() > 2)
         || r.and_then(|r| r.usernames.as_ref())

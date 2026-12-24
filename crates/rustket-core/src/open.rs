@@ -49,7 +49,7 @@ pub fn local(ws: &Workspace, target: &Target) -> Option<String> {
             .rooms()
             .values()
             .filter(|e| !e.is_service_room())
-            .find(|e| e.name() == name || e.fname() == Some(name.as_str()))
+            .find(|e| e.name() == name)
             .map(|e| e.rid().to_owned()),
         Target::Join(rid) => ws.subscription(rid).map(|_| rid.clone()),
         Target::User(u) => local_dm(ws, u),
@@ -166,5 +166,16 @@ mod tests {
         ws.apply_subscription(Change::Updated, sub);
         assert_eq!(local(&ws, &Target::User("bob".into())), None);
         assert_eq!(local(&ws, &Target::Room("d1".into())), None);
+    }
+
+    #[test]
+    fn a_shown_name_is_no_target() {
+        let mut ws = Workspace::new();
+        let sub = serde_json::json!({"_id": "s", "rid": "p1", "t": "p", "name": "finance-1",
+            "fname": "finance", "open": true, "u": {"_id": "me"}});
+        ws.apply_subscription(Change::Inserted, serde_json::from_value(sub).unwrap());
+        assert_eq!(local(&ws, &Target::Name("finance".into())), None);
+        let own = local(&ws, &Target::Name("finance-1".into()));
+        assert_eq!(own.as_deref(), Some("p1"));
     }
 }

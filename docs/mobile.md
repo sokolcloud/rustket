@@ -797,17 +797,19 @@ the notice.
   `rid` when the list has it; otherwise the path's second segment,
   percent-decoded (`?msg=…` and further segments cut), against a row's `rid`
   (Rocket.Chat's own address of a direct message is `direct/<rid>`), then
-  against `room_name` of any row, then against `name`. The desktop compares
-  the room's full name (`fname`) last; a row's `name` is the full name only
-  where the list shows full names (special characters allowed in room names,
-  real names for direct messages), so a link naming a full name the list
-  does not show is not found on the phone. Decide only once `loaded` is
+  against `room_name`, and only of the rows the path's kind can name:
+  `channel` and `group` channels, private groups, teams and discussions (a
+  channel may have become a private group since), `direct` direct messages (a
+  group's only by its `rid`), `live` conversations by their `rid`. Never
+  against `name`: anybody can give a room the shown name of another. Decide
+  only once `loaded` is
   true (before, wait); no row then: the room is not in the account's list.
   `link_room(path) -> Option<LinkRoom { name, target }>` does the reading of
   the path: `name` is that decoded segment, `None` when the path names no room
   or is over 8 KiB. `target` is what `Account.open_target` opens when the list
   lacks the room: a `RoomTarget::Name` for the kinds `channel` and `group`
-  with a name of at most 255 bytes, `None` for any other path. It looks
+  with a name of at most 255 bytes that is not blank and has no leading `#`,
+  `None` for any other path. It looks
   nothing up and asks nothing. Both types have no `Debug` in Rust; the
   bindings' text form of `LinkRoom` prints the name, so do not log it. The
   iPhone app uses it; Android reads the path in Kotlin (`RoomRequestRules`),
@@ -2413,12 +2415,13 @@ read's error; a suspension answers it at once, a sign-out `NotSignedIn`.
   timeline published before it returns; `Room.rid()` names the room).
   `RoomTarget` is `Room { rid }` (a `FoundRoom`, a `DirectoryRow`, a
   permalink's room), `Name { name }` (a `#room` mention or a link by name;
-  a leading `#` ignored), `User { username }` (a `@user` mention, a
+  with a leading `#`, as a mention is written, also by its display name), `User { username }` (a `@user` mention, a
   `FoundPerson`, a person of the directory; a leading `@` ignored) or
   `Users { usernames }` (a group direct message). A name opens a channel,
   a group, a team or a discussion, never a direct message (whose name is
-  its partner's user name): the room's own name first, then its display
-  name; a `rooms.info` by name that answers a direct room is
+  its partner's user name): by its own name; with a leading `#` else
+  by its display name (write a mention's target so, and never a link's); a
+  `rooms.info` by name that answers a direct room is
   `UnknownRoom`. A room the account has opens at once (the core's
   `open::local`, with names narrowed so); otherwise one request round:
   `rooms.info` and the user's subscription, `rooms.open` for a hidden room
@@ -2635,17 +2638,18 @@ next section.
   link the host asks `Account.link_target(url) -> Option<LinkTarget
   { target, message_id }>` first. It answers from the account's workspace
   alone, with the core's permalink rule the desktop uses
-  (`rustket_core::deeplink::permalink_bases`, `permalink_path`,
-  `find_room`; the desktop's `open_room_url`): a link on the server's
-  address or its `Site_Url` whose path is `channel/`, `group/` or
-  `direct/` and a room, with a `msg` parameter (at most 64 bytes). The
-  target is `RoomTarget::Room` when the account has the room (by id, name
-  or display name, whatever the path's kind, as the desktop finds it),
+  (`rustket_core::deeplink::permalink_path`, `find_room`; the desktop's
+  `open_room_url`): a link on the server's
+  address or its `Site_Url` whose path is `channel/`, `group/`, `direct/`
+  or `live/` and a room, with a `msg` parameter (at most 64 bytes). The
+  target is `RoomTarget::Room` when the account has the room (one of
+  the path's kind, by id, a direct room by the user name, others by their own
+  name; never by a display name, which anybody can give a room of theirs),
   otherwise `RoomTarget::Name` for a `channel` or `group` path (it opens as
   a preview through `open_target` where the server lets the user see it).
   `None`, and the link goes to the browser as before: another host or
-  scheme, another path, no `msg`, a `direct` path of a room the account
-  does not have, a link over 8 KiB (not parsed), signed out, or before the
+  scheme, another path, no `msg`, a `direct` or `live` path of a room the
+  account does not have, a link over 8 KiB (not parsed), signed out, or before the
   account's first load (the desktop queues such a link until the load; the
   facade answers nothing). It sends nothing and changes nothing, and it is
   never a path that signs a user in (`rocketchat://` links stay with
@@ -7789,8 +7793,10 @@ into both readers with the table.
 
 - `rid`, `path`: the link's (`LinkOutcome.OpenRoom`), each may be null.
 - `signedIn`: whether the account is signed in; `filter` and `loaded`: the
-  newest list's; `rows`, in the list's order: `{"rid", "roomName", "name"}`,
-  the row's own name and the one it shows.
+  newest list's; `rows`, in the list's order: `{"rid", "kind", "roomName",
+  "name"}`, the row's kind (`"channel"`, `"private"`, `"direct"`,
+  `"groupDirect"`, `"discussion"`, `"team"` or `"omnichannel"`), its own name
+  and the one it shows.
 - `then`: `"wait"`, `"notFound"` or `{"open": rid}`.
 
 `reading.json` has seven lists. Ids are message ids, and rows and lines are

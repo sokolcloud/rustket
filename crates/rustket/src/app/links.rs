@@ -149,12 +149,12 @@ impl App {
         let Some(s) = self.servers.get(sid) else {
             return self.open_url(url);
         };
-        let bases = deeplink::permalink_bases(&s.url, &s.workspace);
-        let Some(path) = deeplink::permalink_path(&url, &bases) else {
+        let site = s.workspace.settings().str("Site_Url");
+        let Some(path) = deeplink::permalink_path(&url, &s.url, site) else {
             return self.open_url(url);
         };
-        let local = deeplink::room_name_from_path(&path).and_then(|(_, name)| {
-            deeplink::find_room(&s.workspace, &deeplink::percent_decode(name))
+        let local = deeplink::room_name_from_path(&path).and_then(|(kind, name)| {
+            deeplink::find_room(&s.workspace, kind, &deeplink::percent_decode(name))
         });
         match local {
             Some(rid) => self.open_room_link(sid, Some(rid), Some(path)),
@@ -393,8 +393,8 @@ impl App {
             });
         }
         let target = rid.filter(|r| s.workspace.room(r).is_some()).or_else(|| {
-            let (_, name) = deeplink::room_name_from_path(path.as_deref()?)?;
-            deeplink::find_room(&s.workspace, &deeplink::percent_decode(name))
+            let (kind, name) = deeplink::room_name_from_path(path.as_deref()?)?;
+            deeplink::find_room(&s.workspace, kind, &deeplink::percent_decode(name))
         });
         match target {
             Some(rid) => {

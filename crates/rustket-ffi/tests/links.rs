@@ -57,11 +57,30 @@ fn name_of(target: Option<LinkTarget>) -> Option<(String, String)> {
 
 /// A signed-in account whose server names `SITE` as its `Site_Url`.
 fn setup_links(name: &str) -> Setup {
-    setup_with(name, |mock| mock.set_setting("Site_Url", json!(SITE)))
+    setup_with(name, |mock| {
+        mock.set_setting("Site_Url", json!(SITE));
+        // Besides the usual rooms a direct message with "bert" and a group,
+        // both shown under the names of other rooms.
+        let mut subs = subscriptions();
+        for (rid, t, name, fname) in [
+            ("r-dm", "d", "bert", "main"),
+            ("r-shown", "p", "shown-1", "finance"),
+        ] {
+            let mut s = sub(rid, t, 0, None);
+            s["name"] = json!(name);
+            s["fname"] = json!(fname);
+            subs.push(s);
+        }
+        mock.route(
+            "GET",
+            "/api/v1/subscriptions.get",
+            Reply::json(200, json!({"update": subs, "remove": [], "success": true})),
+        );
+    })
 }
 
 /// Permalinks on the server's address and on its `Site_Url`, of a room the
-/// account has (by name, display name or id) and of a channel or group it
+/// account has (by its own name or id) and of a channel or group it
 /// does not have (by name, decoded); and that nothing is asked.
 #[test]
 fn permalinks_of_this_server() {
@@ -88,9 +107,19 @@ fn permalinks_of_this_server() {
         "on Site_Url"
     );
     assert_eq!(
-        room_of(link_target(a, &format!("{SITE}/direct/r-other?msg=m4"))),
-        ours(OTHER, "m4"),
-        "a direct path of a room the account has"
+        room_of(link_target(a, &format!("{SITE}/direct/r-dm?msg=m4"))),
+        ours("r-dm", "m4"),
+        "a direct message by its id"
+    );
+    assert_eq!(
+        room_of(link_target(a, &format!("{SITE}/direct/bert?msg=m4"))),
+        ours("r-dm", "m4"),
+        "and by its user name"
+    );
+    assert_eq!(
+        name_of(link_target(a, &format!("{base}/group/finance?msg=m7"))),
+        Some(("finance".to_owned(), "m7".to_owned())),
+        "a shown name is no room's: the server is asked"
     );
     assert_eq!(
         name_of(link_target(a, &format!("{base}/channel/elsewhere?msg=m5"))),
@@ -125,6 +154,14 @@ fn other_links_answer_nothing() {
     let a = &s.account;
     let none = |url: &str| assert!(link_target(a, url).is_none(), "{url}");
     none(&format!("{base}/direct/bob?msg=m1"));
+    // A channel is no direct room, whichever way it is named.
+    none(&format!("{base}/direct/r-main?msg=m1"));
+    none(&format!("{base}/direct/main?msg=m1"));
+    none(&format!("{base}/direct/quiet?msg=m1"));
+    // A link does not pass for a mention, which may mean a shown name.
+    none(&format!("{base}/channel/%23main?msg=m1"));
+    let foreign = base.replace("http://", "http://127.0.0.1:1@");
+    none(&format!("{foreign}.evil.example/channel/main?msg=m1"));
     none("https://evil.example/channel/main?msg=m1");
     none(&format!("{base}.evil.example/channel/main?msg=m1"));
     none(&format!("{base}/channel/main"));

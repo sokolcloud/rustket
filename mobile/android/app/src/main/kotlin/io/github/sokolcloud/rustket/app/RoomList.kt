@@ -518,18 +518,20 @@ object RoomRequestResolver {
 object RoomRequestRules {
     /**
      * Resolves [request] against [view] (the account's unfiltered list) as the guide says the
-     * desktop does (docs/mobile.md, The room list): by id first; otherwise the room the link's
-     * path names (`channel/<name>`, `group/<name>`, `direct/<username>`, or by its id, as in
-     * Rocket.Chat's `direct/<rid>`) by its id, then by its own name ([RoomRow.roomName]), then by
-     * its shown name ([RoomRow.name]). Waits while the list is filtered, not signed in or not
-     * loaded ([RoomListView.loaded]) and the room is not found.
+     * desktop does (docs/mobile.md, The room list): by id first; otherwise the room of the path's
+     * kind that it names (`channel/<name>`, `group/<name>`, `direct/<username>`, or by its id, as in
+     * Rocket.Chat's `direct/<rid>`) by its id, then by its own name ([RoomRow.roomName]). A shown
+     * name ([RoomRow.name]) names no room: anybody can give a room that of another. Waits while the
+     * list is filtered, not signed in or not loaded ([RoomListView.loaded]) and the room is not found.
      */
     fun decide(request: RoomRequest, view: RoomListView, signedIn: Boolean): RoomRequestDecision {
         if (!signedIn || view.filter.isNotBlank()) return RoomRequestDecision.Wait
         request.rid?.let { rid -> if (view.row(rid) != null) return RoomRequestDecision.Open(rid) }
         nameOf(request.path)?.let { name ->
+            val kind = kindOf(request.path)
             val rows = view.sections.flatMap { it.rooms }
-            val found = view.row(name) ?: rows.firstOrNull { it.roomName == name } ?: rows.firstOrNull { it.name == name }
+            val found = view.row(name)?.takeIf { fits(kind, it.kind) }
+                ?: rows.firstOrNull { it.roomName == name && fits(kind, it.kind) && named(it.kind) }
             found?.let { return RoomRequestDecision.Open(it.rid) }
         }
         return if (view.loaded) RoomRequestDecision.NotFound else RoomRequestDecision.Wait
@@ -538,14 +540,27 @@ object RoomRequestRules {
     /**
      * What a link whose room the list lacks opens (the desktop's): its room by id, or a
      * channel's or private group's path by name; a direct message's path names nothing to ask
-     * for (null: "not in your list").
+     * for (null: "not in your list"), nor does a name with a leading `#`, which `open_target`
+     * reads as a mention.
      */
     fun target(request: RoomRequest): AppTarget? {
         request.rid?.takeIf { it.isNotEmpty() }?.let { return AppTarget.Room(it) }
-        val kind = request.path?.substringBefore('?')?.trim('/')?.substringBefore('/')
+        val kind = kindOf(request.path)
         if (kind != "channel" && kind != "group") return null
-        return nameOf(request.path)?.let { AppTarget.Name(it) }
+        return nameOf(request.path)?.takeUnless { it.isBlank() || it.trimStart().startsWith("#") }?.let { AppTarget.Name(it) }
     }
+
+    private fun kindOf(path: String?): String? = path?.substringBefore('?')?.trim('/')?.substringBefore('/')
+
+    /** Whether a path of [kind] can name a room of the kind [room]; a channel may have become a private group since. */
+    private fun fits(kind: String?, room: RoomKind): Boolean = when (room) {
+        RoomKind.Channel, RoomKind.Private, RoomKind.Discussion, is RoomKind.Team -> kind == "channel" || kind == "group"
+        RoomKind.Direct, RoomKind.GroupDirect -> kind == "direct"
+        RoomKind.Omnichannel -> kind == "live"
+    }
+
+    /** Whether a path can name such a room by its name: a direct message of a group and a conversation only by the id. */
+    private fun named(room: RoomKind): Boolean = room != RoomKind.GroupDirect && room != RoomKind.Omnichannel
 
     /** The room name a path names: its second segment, percent-decoded (`?msg=…` and further segments cut). */
     fun nameOf(path: String?): String? {

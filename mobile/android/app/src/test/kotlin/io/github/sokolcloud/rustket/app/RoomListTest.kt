@@ -579,8 +579,10 @@ class RoomListTest {
         // Rocket.Chat's own address of a direct message names it by its id: `direct/<rid>`.
         assertEquals(RoomRequestDecision.Open("D1"), RoomRequestRules.decide(RoomRequest("s", null, "direct/D1"), loadedList, true))
         assertEquals(RoomRequestDecision.Open("D1"), RoomRequestRules.decide(RoomRequest("s", null, "direct/D1?msg=m1"), loadedList, true))
-        // As the desktop: the full name too, of any kind.
-        assertEquals(RoomRequestDecision.Open("D1"), RoomRequestRules.decide(RoomRequest("s", null, "direct/Bob%20Builder"), loadedList, true))
+        // A shown name opens nothing, and a path only a room of its kind.
+        for (path in listOf("direct/Bob%20Builder", "channel/Big%20Team", "channel/bob", "group/D1", "direct/general", "direct/R1", "live/R1")) {
+            assertEquals(path, RoomRequestDecision.NotFound, RoomRequestRules.decide(RoomRequest("s", null, path), loadedList, true))
+        }
         assertEquals(RoomRequestDecision.NotFound, RoomRequestRules.decide(RoomRequest("s", null, "channel/nobody"), loadedList, true))
     }
 

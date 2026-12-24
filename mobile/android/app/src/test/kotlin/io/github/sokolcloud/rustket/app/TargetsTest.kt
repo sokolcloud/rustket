@@ -223,7 +223,8 @@ class TargetsTest {
     @Test
     fun aMentionOpensItsUserOrRoomEveryoneOpensNothing() {
         assertEquals(AppTarget.User("bob"), MentionRules.target(MentionRef(MentionKind.USER, "bob")))
-        assertEquals(AppTarget.Name("general"), MentionRules.target(MentionRef(MentionKind.ROOM, "general")))
+        // With its `#`: the facade looks for a mentioned room by its shown name too.
+        assertEquals(AppTarget.Name("#general"), MentionRules.target(MentionRef(MentionKind.ROOM, "general")))
         assertNull(MentionRules.target(MentionRef(MentionKind.ALL, "all")))
         assertNull(MentionRules.target(MentionRef(MentionKind.HERE, "here")))
         // The signed-in user's own name opens nothing (never a direct room with oneself).
@@ -245,7 +246,7 @@ class TargetsTest {
             ),
             "alice",
         ) { "T$it" }.single().runs
-        assertEquals(listOf(AppTarget.User("bob"), null, AppTarget.Name("general"), null, null), runs.map { it.target })
+        assertEquals(listOf(AppTarget.User("bob"), null, AppTarget.Name("#general"), null, null), runs.map { it.target })
     }
 
     @Test
@@ -256,6 +257,9 @@ class TargetsTest {
         // A direct message's path and a path without a name ask nothing: "not in your list".
         assertNull(RoomRequestRules.target(RoomRequest("S", null, "direct/bob")))
         assertNull(RoomRequestRules.target(RoomRequest("S", null, "channel")))
+        // Read as a mention it could mean a shown name.
+        assertNull(RoomRequestRules.target(RoomRequest("S", null, "channel/%23ops")))
+        assertNull(RoomRequestRules.target(RoomRequest("S", null, "group/%20%23ops")))
         assertNull(RoomRequestRules.target(RoomRequest("S", "", null)))
     }
 }

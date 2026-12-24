@@ -171,13 +171,14 @@ object TargetText {
 }
 
 /**
- * What a tap on a mention opens: `@user` the person, `#room` the room by name; `@all`, `@here`
+ * What a tap on a mention opens: `@user` the person, `#room` the room by name (its sign says that it
+ * may be the room's display name, which a link never means); `@all`, `@here`
  * and the signed-in user's own name ([me]) nothing.
  */
 object MentionRules {
     fun target(mention: MentionRef, me: String? = null): AppTarget? = when (mention.kind) {
         MentionKind.USER -> if (NewRules.isMe(mention.target, me)) null else AppTarget.User(mention.target)
-        MentionKind.ROOM -> AppTarget.Name(mention.target)
+        MentionKind.ROOM -> AppTarget.Name("#" + mention.target)
         MentionKind.ALL, MentionKind.HERE -> null
     }
 }

@@ -30,21 +30,14 @@ pub(super) fn link_target(actor: &Actor, url: &str) -> Option<LinkTarget> {
     if url.len() > MAX_URL_LEN || !actor.is_signed_in() || actor.ws.last_sync().is_none() {
         return None;
     }
-    let bases = deeplink::permalink_bases(&actor.url, &actor.ws);
-    let path = deeplink::permalink_path(url, &bases)?;
+    let site = actor.ws.settings().str("Site_Url");
+    let path = deeplink::permalink_path(url, &actor.url, site)?;
     let message_id = deeplink::message_id_from_path(&path)?;
     let (kind, segment) = deeplink::room_name_from_path(&path)?;
     let name = deeplink::percent_decode(segment);
-    let target = match deeplink::find_room(&actor.ws, &name) {
+    let target = match deeplink::find_room(&actor.ws, kind, &name) {
         Some(rid) => RoomTarget::Room { rid },
-        // The desktop resolves only these by name (`resolve_room_link`).
-        None if matches!(kind, "channel" | "group")
-            && !name.trim().is_empty()
-            && name.len() <= MAX_ID_LEN =>
-        {
-            RoomTarget::Name { name }
-        }
-        None => return None,
+        None => crate::links::named_target(kind, &name)?,
     };
     Some(LinkTarget { target, message_id })
 }
@@ -200,9 +193,10 @@ impl Account {
     /// Whether `url` (a link the user tapped in a message) is a permalink of
     /// a message of this account's server, and what it opens, by the
     /// desktop's rule: a link on the server's address or its `Site_Url`
-    /// whose path is `channel/`, `group/` or `direct/` and a room, with a
-    /// `msg` parameter. The room is `RoomTarget::Room` when the account has
-    /// it (by id, name or display name), otherwise `RoomTarget::Name` for a
+    /// whose path is `channel/`, `group/`, `direct/` or `live/` and a room,
+    /// with a `msg` parameter. The room is `RoomTarget::Room` when the account has
+    /// it (by id, a direct room by the user name, others by their own name,
+    /// never by a shown one), otherwise `RoomTarget::Name` for a
     /// `channel` or `group` path (`open_target` opens it as a preview where
     /// the server lets the user see it). Open the target, then ask
     /// `Room.locate(message_id)` and `Room.reveal` on the right handle.

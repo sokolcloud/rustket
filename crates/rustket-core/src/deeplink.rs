@@ -23,8 +23,11 @@
 use std::time::{Duration, Instant};
 
 use crate::cleartext::https_url;
+use crate::room_list::is_group_dm;
+use crate::workspace::RoomEntry;
 use crate::{ServerId, Workspace};
 use rocketchat::auth::{AuthDeepLink, DeepLink};
+use rocketchat::models::RoomType;
 use rocketchat::{Credentials, ServerUrl};
 
 /// How long a pending browser login waits for its deep link.
@@ -331,33 +334,21 @@ pub fn message_id_from_path(path: &str) -> Option<String> {
 }
 
 /// Room path (`channel/general?msg=abc`) of a web permalink to a message
-/// on one of `bases` (server URL, `Site_Url`); other URLs give `None`.
-pub fn permalink_path(link: &str, bases: &[String]) -> Option<String> {
-    let rest = bases.iter().find_map(|b| {
-        let b = b.trim_end_matches('/');
-        let rest = link.strip_prefix(b)?;
-        rest.starts_with('/').then_some(rest)
-    })?;
-    let path = rest
-        .trim_start_matches('/')
-        .split('#')
-        .next()
-        .unwrap_or_default();
-    let (kind, _) = room_name_from_path(path)?;
-    if !matches!(kind, "channel" | "group" | "direct") {
-        return None;
-    }
-    message_id_from_path(path).map(|_| path.to_owned())
-}
-
-/// The bases of [`permalink_path`] for the server at `url`: its address and
-/// its `Site_Url` setting.
-pub fn permalink_bases(url: &ServerUrl, ws: &Workspace) -> Vec<String> {
-    let mut bases = vec![url.join("")];
-    if let Some(site) = ws.settings().str("Site_Url") {
-        bases.push(site.trim().to_owned());
-    }
-    bases
+/// of this server ([`ours`]: `site_url` is its `Site_Url`); other URLs give
+/// `None`.
+pub fn permalink_path(link: &str, server: &ServerUrl, site_url: Option<&str>) -> Option<String> {
+    let addresses = Addresses::new(server, site_url);
+    addresses.room_message(link)?;
+    let u = url::Url::parse(link).ok()?;
+    addresses.owners(link).find_map(|s| {
+        let path = u
+            .path()
+            .strip_prefix(s.path_prefix())?
+            .trim_start_matches('/');
+        room_name_from_path(path).filter(|(kind, _)| has_messages(kind))?;
+        let path = format!("{path}?{}", u.query()?);
+        message_id_from_path(&path).map(|_| path)
+    })
 }
 
 /// The longest address looked at by [`ours`], in bytes: a longer one is
@@ -411,7 +402,7 @@ impl<'a> Addresses<'a> {
         let in_room = |s: &ServerUrl| {
             let path = u.path().strip_prefix(s.path_prefix());
             path.and_then(room_name_from_path)
-                .is_some_and(|(kind, _)| matches!(kind, "channel" | "group" | "direct" | "live"))
+                .is_some_and(|(kind, _)| has_messages(kind))
         };
         if !owners.any(in_room) {
             return None;
@@ -430,15 +421,16 @@ pub fn ours(server: &ServerUrl, site_url: Option<&str>, url: &str) -> bool {
     Addresses::new(server, site_url).owns(url)
 }
 
-/// The id of the message `link` names, when the link is ours ([`ours`]): the
-/// `msg` parameter, made of the characters Rocket.Chat ids use.
+/// The id of the message `link` names, when it is one of a room of ours: what
+/// [`permalink_path`] takes, so that what offers a jump makes one.
 pub fn quoted_id(server: &ServerUrl, site_url: Option<&str>, link: &str) -> Option<String> {
-    if !ours(server, site_url, link) {
-        return None;
-    }
-    let u = url::Url::parse(link).ok()?;
-    let id = u.query_pairs().find(|(k, _)| k == "msg")?.1.into_owned();
-    is_message_id(&id).then_some(id)
+    permalink_path(link, server, site_url)?;
+    Addresses::new(server, site_url).room_message(link)
+}
+
+/// Whether the web's path of a room of `kind` can name a message in it.
+fn has_messages(kind: &str) -> bool {
+    matches!(kind, "channel" | "group" | "direct" | "live")
 }
 
 fn is_message_id(id: &str) -> bool {
@@ -448,16 +440,33 @@ fn is_message_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
 }
 
-/// The room of a link's room segment (percent-decoded): a room id, or a
-/// room name / display name.
-pub fn find_room(ws: &Workspace, name: &str) -> Option<String> {
-    if ws.room(name).is_some() {
-        return Some(name.to_owned());
+/// The room of the workspace that a link's path names by its `kind` and its
+/// room segment (percent-decoded), as Rocket.Chat reads it: by its id, else a
+/// `direct` room by the user name of the other user, a `channel` or `group`
+/// by the room's own name. The kind has to fit (a channel may have become a
+/// private group since). A shown name (`fname`) names no room: anybody can
+/// give a room of theirs that of another.
+pub fn find_room(ws: &Workspace, kind: &str, name: &str) -> Option<String> {
+    let fits = |e: &RoomEntry| match kind {
+        "channel" | "group" => matches!(e.room_type(), RoomType::Channel | RoomType::Private),
+        "direct" => e.room_type() == RoomType::Direct,
+        "live" => e.room_type() == RoomType::Livechat,
+        _ => false,
+    };
+    if let Some(e) = ws.room(name).filter(|e| fits(e)) {
+        return Some(e.rid().to_owned());
     }
-    ws.rooms()
-        .values()
-        .find(|e| e.name() == name || e.fname() == Some(name))
-        .map(|e| e.rid().to_owned())
+    match kind {
+        "channel" | "group" => {
+            let mut rooms = ws.rooms().values();
+            let found = rooms.find(|e| fits(e) && !e.is_service_room() && e.name() == name);
+            found.map(|e| e.rid().to_owned())
+        }
+        // The name of a group's is that of its members: only its id names it.
+        "direct" => crate::open::local_dm(ws, name)
+            .filter(|rid| ws.room(rid).is_some_and(|e| !is_group_dm(e))),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -744,6 +753,96 @@ mod tests {
         assert_eq!(percent_decode("a&b=c"), "a&b=c");
     }
 
+    /// A workspace with `rooms`: id, kind, own name, shown name.
+    fn workspace(rooms: &[(&str, RoomType, &str, &str)]) -> Workspace {
+        let mut ws = Workspace::new();
+        for (rid, t, name, fname) in rooms {
+            let sub = serde_json::json!({"_id": format!("s{rid}"), "rid": rid, "t": t, "name": name,
+                "fname": fname, "open": true, "u": {"_id": "me", "username": "me"}});
+            ws.apply_subscription(
+                crate::workspace::Change::Inserted,
+                serde_json::from_value(sub).unwrap(),
+            );
+        }
+        ws
+    }
+
+    /// A link opens a room of its own kind only, by its id or its own name.
+    /// Fifty workspaces: the rooms of each stand in another order.
+    #[test]
+    fn a_link_opens_only_its_kind() {
+        use RoomType::{Channel, Direct, Livechat, Private};
+        for _ in 0..50 {
+            let ws = workspace(&[
+                ("c1", Channel, "general", "general"),
+                ("p1", Private, "bob", "bob"),
+                ("d1", Direct, "bob", "Bob"),
+                ("d2", Direct, "general", "General"),
+                ("p2", Private, "c1", "c1"),
+                ("p3", Private, "плаn", "Plan"),
+                ("l1", Livechat, "guest", "Guest"),
+            ]);
+            for (kind, name, rid) in [
+                ("channel", "general", Some("c1")),
+                ("group", "general", Some("c1")),
+                ("direct", "general", Some("d2")),
+                ("channel", "bob", Some("p1")),
+                ("group", "bob", Some("p1")),
+                ("direct", "bob", Some("d1")),
+                // An id goes before a name that is the same.
+                ("channel", "c1", Some("c1")),
+                ("group", "плаn", Some("p3")),
+                ("direct", "d1", Some("d1")),
+                ("direct", "c1", None),
+                ("channel", "d1", None),
+                ("live", "general", None),
+                ("live", "l1", Some("l1")),
+                ("live", "c1", None),
+                ("admin", "c1", None),
+                ("channel", "nobody", None),
+            ] {
+                assert_eq!(find_room(&ws, kind, name).as_deref(), rid, "{kind}/{name}");
+            }
+        }
+    }
+
+    /// The client's own service room is no place a link leads to by name, nor
+    /// is a group's direct room, whose name are its members.
+    #[test]
+    fn a_link_names_no_service_room_and_no_group() {
+        use rocketchat::models::{FLAGS_KEY, Room, ServiceFields, Subscription};
+        let mut ws = workspace(&[("d1", RoomType::Direct, "ann, bob", "Ann, Bob")]);
+        let mut fields = ServiceFields::new("me");
+        fields.set(FLAGS_KEY, serde_json::json!({}));
+        let sub = serde_json::json!({"_id": "s", "rid": "p1", "t": "p", "name": "rustket-sync-me",
+            "open": true, "roles": ["owner"], "u": {"_id": "me", "username": "me"}});
+        let mut sub: Subscription = serde_json::from_value(sub).unwrap();
+        sub.custom_fields = Some(fields.to_custom_fields());
+        let room = serde_json::json!({"_id": "p1", "t": "p", "name": "rustket-sync-me",
+            "usersCount": 1, "u": {"_id": "me", "username": "me"}});
+        let mut room: Room = serde_json::from_value(room).unwrap();
+        room.custom_fields = sub.custom_fields.clone();
+        ws.apply_subscription(crate::workspace::Change::Inserted, sub);
+        ws.apply_room(crate::workspace::Change::Inserted, room);
+        assert!(ws.is_service_room("p1"));
+        assert_eq!(find_room(&ws, "group", "rustket-sync-me"), None);
+        assert_eq!(find_room(&ws, "direct", "ann, bob"), None);
+        assert_eq!(find_room(&ws, "direct", "d1").as_deref(), Some("d1"));
+    }
+
+    #[test]
+    fn a_shown_name_opens_nothing() {
+        let ws = workspace(&[
+            ("p1", RoomType::Private, "finance-1", "finance"),
+            ("d1", RoomType::Direct, "eve", "boss"),
+        ]);
+        for kind in ["channel", "group", "direct", "live"] {
+            assert_eq!(find_room(&ws, kind, "finance"), None, "{kind}");
+            assert_eq!(find_room(&ws, kind, "boss"), None, "{kind}");
+        }
+        assert_eq!(find_room(&ws, "group", "finance-1").as_deref(), Some("p1"));
+    }
+
     #[test]
     fn permalinks() {
         assert_eq!(
@@ -751,28 +850,46 @@ mod tests {
             Some("abc")
         );
         assert_eq!(message_id_from_path("group/x"), None);
-        let bases = ["https://chat.example.com/sub/".to_owned()];
-        assert_eq!(
-            permalink_path("https://chat.example.com/sub/channel/dev?msg=m1", &bases).as_deref(),
-            Some("channel/dev?msg=m1")
-        );
-        assert_eq!(
-            permalink_path("https://chat.example.com/sub/channel/dev", &bases),
-            None,
-            "no message"
-        );
-        assert_eq!(
-            permalink_path("https://chat.example.com/subway/channel/dev?msg=1", &bases),
-            None
-        );
-        assert_eq!(
-            permalink_path("https://evil.example/channel/dev?msg=m1", &bases),
-            None
-        );
-        assert_eq!(
-            permalink_path("https://chat.example.com/sub/admin/x?msg=1", &bases),
-            None
-        );
+        let server = ServerUrl::parse("https://chat.example.com/sub/").unwrap();
+        let site = Some("http://intern:3000");
+        let path = |link: &str| permalink_path(link, &server, site);
+        for (link, named) in [
+            (
+                "https://chat.example.com/sub/channel/dev?msg=m1",
+                "channel/dev?msg=m1",
+            ),
+            (
+                "https://CHAT.example.com:443/sub/channel/dev?msg=m1#a",
+                "channel/dev?msg=m1",
+            ),
+            ("http://intern:3000/direct/abc?msg=m1", "direct/abc?msg=m1"),
+            ("http://intern:3000/live/r1?msg=m1", "live/r1?msg=m1"),
+        ] {
+            assert_eq!(path(link).as_deref(), Some(named), "{link}");
+            assert_eq!(
+                quoted_id(&server, site, link).as_deref(),
+                Some("m1"),
+                "{link}"
+            );
+        }
+        for link in [
+            // No message.
+            "https://chat.example.com/sub/channel/dev",
+            "https://chat.example.com/subway/channel/dev?msg=1",
+            "https://chat.example.com/channel/dev?msg=1",
+            "https://evil.example/channel/dev?msg=m1",
+            "https://chat.example.com@evil.example/sub/channel/dev?msg=m1",
+            "https://chat.example.com/sub@evil.example/channel/dev?msg=m1",
+            "https://chat.example.com/sub/../channel/dev?msg=m1",
+            "http://intern:3000.evil.example/channel/dev?msg=m1",
+            "https://chat.example.com/sub/admin/x?msg=1",
+            // One of our pages that is no room, and two messages.
+            "https://chat.example.com/sub/home?msg=1",
+            "https://chat.example.com/sub/channel/dev?msg=1&msg=2",
+        ] {
+            assert_eq!(path(link), None, "{link}");
+            assert_eq!(quoted_id(&server, site, link), None, "{link}");
+        }
     }
 
     /// "Ours" is the address the account signs in with and the server's

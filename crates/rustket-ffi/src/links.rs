@@ -33,11 +33,13 @@ use crate::{AppShared, FfiError, Rustket, runtime};
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct LinkRoom {
     /// The room's name or id, percent-decoded: compare it with
-    /// `RoomRow.rid`, then `room_name`, then `name`. Not for display.
+    /// `RoomRow.rid`, then `room_name`, of rooms of the path's kind only
+    /// (the guide's "The room list"), never with the shown `name`. Not for
+    /// display.
     pub name: String,
     /// What `Account.open_target` opens when the account's list has no such
     /// room: a `Name`, only for a channel or private group whose name is at
-    /// most 255 bytes long.
+    /// most 255 bytes long, not blank and without a leading `#`.
     pub target: Option<RoomTarget>,
 }
 
@@ -52,11 +54,24 @@ pub fn link_room(path: String) -> Option<LinkRoom> {
     }
     let (kind, segment) = deeplink::room_name_from_path(&path)?;
     let name = deeplink::percent_decode(segment);
-    let by_name = matches!(kind, "channel" | "group") && name.len() <= MAX_ID_LEN;
     Some(LinkRoom {
-        target: by_name.then(|| RoomTarget::Name { name: name.clone() }),
+        target: named_target(kind, &name),
         name,
     })
+}
+
+/// What a link of `kind` opens by `name` when the account's list has no such
+/// room. A name with a leading `#` is none: `open_target` reads it as a
+/// mention, which may also mean a room's shown name.
+pub(crate) fn named_target(kind: &str, name: &str) -> Option<RoomTarget> {
+    let trimmed = name.trim();
+    (matches!(kind, "channel" | "group")
+        && !trimmed.is_empty()
+        && !trimmed.starts_with('#')
+        && name.len() <= MAX_ID_LEN)
+        .then(|| RoomTarget::Name {
+            name: name.to_owned(),
+        })
 }
 
 /// A pending browser login and the id its account knows it by.
@@ -609,6 +624,10 @@ mod tests {
             ("channel/100%", "100%", true),
             ("direct/bob", "bob", false),
             ("Channel/x", "x", false),
+            // As a mention is written; a link never means a shown name.
+            ("channel/%23general", "#general", false),
+            ("group/%20%23x", " #x", false),
+            ("channel/%20", " ", false),
             // An emoji beside an escape: Android's decoder gives `??` for it.
             ("channel/\u{1F600}%20x", "\u{1F600} x", true),
         ] {

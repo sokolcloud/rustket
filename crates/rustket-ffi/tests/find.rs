@@ -2252,3 +2252,37 @@ fn a_remote_title_is_one_line() {
     assert_eq!(rids(&r), ["r-lines"]);
     assert_eq!(r.rooms[0].title, "two lines here");
 }
+
+/// A room's shown name opens it only with the sign of a mention; without it
+/// (as a link names a room) the name is asked of the server.
+#[test]
+fn a_shown_name_opens_a_room_only_as_a_mention() {
+    if proxied() {
+        return;
+    }
+    const RID: &str = "r-finance-1";
+    let s = setup_with("open-shown-name", |mock| {
+        permissions(mock, &[]);
+        let (mut subs, mut all) = extra_rooms();
+        let mut own = sub(RID, "p", 0, None);
+        own["fname"] = json!("finance");
+        subs.push(own);
+        all.push(room(
+            RID,
+            "p",
+            json!({"name": "finance-1", "fname": "finance"}),
+        ));
+        serve_rooms(mock, subs, all);
+    });
+    let _routes = install(&s.mock);
+    let _w = install_writes(&s.mock);
+    s.rec.wait_list("the first load", |l| l.loaded);
+    let by_name = |n: &str| {
+        let target = RoomTarget::Name { name: n.into() };
+        open_target(&s.account, target, &RoomRec::new())
+    };
+    assert_eq!(by_name("#finance").unwrap().rid(), RID);
+    assert_eq!(by_name("finance-1").unwrap().rid(), RID);
+    assert_eq!(count(&s.mock, "GET", "/api/v1/rooms.info"), 0);
+    assert_eq!(error_of(by_name("finance")), FfiError::UnknownRoom);
+}

@@ -478,17 +478,17 @@ fn named(e: &RoomEntry) -> bool {
 }
 
 /// The core's `local`, except that a name resolves to a named room only
-/// (a direct room's name is its partner's user name), the room's own name
-/// before its display name. The desktop's quick-switch path keeps the
-/// core's rule.
-fn local_target(ws: &Workspace, target: &Target) -> Option<String> {
+/// (a direct room's name is its partner's user name), the room's own name;
+/// `mentioned`: else its display name, which a mention may be written with
+/// and a link never means.
+fn local_target(ws: &Workspace, target: &Target, mentioned: bool) -> Option<String> {
     let Target::Name(name) = target else {
         return local(ws, target);
     };
     let rooms = || ws.rooms().values().filter(|e| named(e));
     let rid = rooms()
         .find(|e| e.name() == name)
-        .or_else(|| rooms().find(|e| e.fname() == Some(name.as_str())))
+        .or_else(|| rooms().find(|e| mentioned && e.fname() == Some(name.as_str())))
         .map(|e| e.rid().to_owned())?;
     let hidden = ws.subscription(&rid).is_some_and(|s| !s.open);
     (!hidden).then_some(rid)
@@ -504,8 +504,10 @@ fn step(actor: &Actor, target: RoomTarget) -> Result<Step, FfiError> {
     if !actor.is_signed_in() {
         return Err(FfiError::NotSignedIn);
     }
+    let mentioned =
+        matches!(&target, RoomTarget::Name { name } if name.trim_start().starts_with('#'));
     let target = core_target(target, actor.ws.username(), direct_others(&actor.ws))?;
-    if let Some(rid) = local_target(&actor.ws, &target) {
+    if let Some(rid) = local_target(&actor.ws, &target, mentioned) {
         return Ok(Step::Now(rid));
     }
     let target = match target {
@@ -1106,6 +1108,26 @@ mod tests {
             "u": {"_id": "u1", "username": "me"},
         }))
         .unwrap()
+    }
+
+    /// A name opens the room that has it as its own; a mention also the one
+    /// that is shown so.
+    #[test]
+    fn a_shown_name_opens_only_a_mention() {
+        let mut ws = Workspace::new();
+        for (rid, name, fname) in [("r1", "finance-1", "finance"), ("r2", "plan", "Plan")] {
+            let sub = json!({"_id": rid, "rid": rid, "t": "p", "name": name, "fname": fname,
+                "open": true, "u": {"_id": "me"}});
+            ws.apply_subscription(Change::Inserted, serde_json::from_value(sub).unwrap());
+        }
+        let found =
+            |name: &str, mentioned| local_target(&ws, &Target::Name(name.to_owned()), mentioned);
+        assert_eq!(found("finance", false), None);
+        assert_eq!(found("finance", true).as_deref(), Some("r1"));
+        for mentioned in [false, true] {
+            assert_eq!(found("finance-1", mentioned).as_deref(), Some("r1"));
+            assert_eq!(found("plan", mentioned).as_deref(), Some("r2"));
+        }
     }
 
     /// A creation and a join answer only when the batch is flushed, after

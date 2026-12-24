@@ -382,8 +382,9 @@ pub enum RoomTarget {
     /// A room by id: one of the room list, a hidden one, or one the user
     /// has not joined (a `FoundRoom`, a `DirectoryRow`, a permalink's room).
     Room { rid: String },
-    /// A room by its name (a `#room` mention, a link by name); a leading
-    /// `#` is ignored.
+    /// A room by its own name (a link by name). With a leading `#`, as a
+    /// `#room` mention is written, a room of the list whose display name it
+    /// is opens too when none has it as its own.
     Name { name: String },
     /// The direct message with a user (a `@user` mention, a `FoundPerson`,
     /// a person of the directory); made when there is none. A leading `@`
