@@ -102,6 +102,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   forget a token registered earlier. When a notification starts the app in
   the background, a server you are not signed in to is no longer contacted.
 - Android app: a room or thread with a long loaded history uses less memory.
+- Desktop app: the line with the replies under a message ("3 replies", the
+  faces, the last reply) is grey once you have read the thread and blue only
+  while it has unread replies, under both indicator schemes. Before, a read
+  thread looked almost like an unread one.
 
 ### Fixed
 
