@@ -189,6 +189,7 @@ fn set_app_settings_survives_a_restart() {
     rk.set_app_settings(chosen);
     assert_eq!(rk.app_settings(), chosen);
     flush(&rk);
+    wait_file(&config_file(&dirs), |t| t.contains("theme = \"light\""));
     drop(rk);
     let again = Rustket::with_memory_secrets(dirs.clone()).unwrap();
     assert_eq!(again.app_settings(), chosen);
@@ -265,12 +266,6 @@ fn a_write_that_changes_nothing_writes_nothing() {
 fn clock_modes_map_to_the_two_fields() {
     let dirs = dirs("app-settings-clock");
     let rk = started(&dirs);
-    let set = |clock| {
-        rk.set_app_settings(AppSettings { clock, ..DEFAULTS });
-        assert_eq!(rk.app_settings().clock, clock);
-        flush(&rk);
-        std::fs::read_to_string(config_file(&dirs)).unwrap()
-    };
     // The value of `key` in the `[ui]` table (the file has no other with
     // these keys).
     let field = |text: &str, key: &str| {
@@ -285,14 +280,22 @@ fn clock_modes_map_to_the_two_fields() {
             field(text, "clock_24h"),
         )
     };
-    assert_eq!(fields(&set(ClockMode::H12)), (Some(false), Some(false)));
-    assert_eq!(fields(&set(ClockMode::H24)), (Some(false), Some(true)));
+    // `suspend` waits a bounded time for the file: a slow disk ends its save
+    // later.
+    let check = |clock, expected: (Option<bool>, Option<bool>)| {
+        rk.set_app_settings(AppSettings { clock, ..DEFAULTS });
+        assert_eq!(rk.app_settings().clock, clock);
+        flush(&rk);
+        wait_file(&config_file(&dirs), |t| fields(t) == expected);
+    };
+    check(ClockMode::H12, (Some(false), Some(false)));
+    check(ClockMode::H24, (Some(false), Some(true)));
     // Device keeps the 24-hour field as it was and drops the line of the
     // other (written only when false).
-    assert_eq!(fields(&set(ClockMode::H12)), (Some(false), Some(false)));
-    assert_eq!(fields(&set(ClockMode::Device)), (None, Some(false)));
-    assert_eq!(fields(&set(ClockMode::H24)), (Some(false), Some(true)));
-    assert_eq!(fields(&set(ClockMode::Device)), (None, Some(true)));
+    check(ClockMode::H12, (Some(false), Some(false)));
+    check(ClockMode::Device, (None, Some(false)));
+    check(ClockMode::H24, (Some(false), Some(true)));
+    check(ClockMode::Device, (None, Some(true)));
 }
 
 /// The early read does not log the parser's warnings, which quote the file:
