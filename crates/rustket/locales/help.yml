@@ -1480,13 +1480,25 @@ help.code.q5.title:
   ru: "Нет подключения"
   es: "Sin conexión"
   th: "ไม่มีการเชื่อมต่อ"
-  zh: "无连接"
+  zh: "未连接"
 help.code.q5.trigger:
   en: "Offline or showing the saved copy: Rustket receives nothing new, so no message notifications arrive until it reconnects (the server may still notify your other devices). Reminders (L1, L2) and the D1 “not sent on time” alert still appear."
   ru: "Нет сети или показана сохранённая копия: Rustket ничего нового не получает, поэтому уведомлений о сообщениях нет, пока он не переподключится (сервер может уведомить другие ваши устройства). При этом срабатывают напоминания (L1, L2) и оповещение D1 «не отправлено вовремя»."
   es: "Sin conexión o mostrando la copia guardada: Rustket no recibe nada nuevo, así que no llegan notificaciones de mensajes hasta que se reconecte (el servidor puede avisar a tus otros dispositivos). Los recordatorios (L1, L2) y el aviso de D1 «no se envió a tiempo» siguen apareciendo."
   th: "ออฟไลน์หรือแสดงสำเนาที่บันทึกไว้: Rustket ไม่ได้รับอะไรใหม่ จึงไม่มีการแจ้งเตือนข้อความจนกว่าจะเชื่อมต่อใหม่ (เซิร์ฟเวอร์อาจแจ้งเตือนอุปกรณ์อื่นของคุณ) การเตือน (L1, L2) และการแจ้งว่า “ส่งไม่ทันเวลา” ของ D1 ยังแสดงอยู่"
   zh: "离线或显示已保存的副本：Rustket 收不到新内容，因此在重新连接前不会有消息通知（服务器仍可能通知你的其他设备）。提醒（L1、L2）和 D1 的“未按时发出”提示仍会出现。"
+help.code.q5.icon:
+  en: "After a minute without a connection the logo of the tray icon is dimmed, and its tooltip and menu say “No connection”."
+  ru: "Через минуту без подключения логотип значка в трее бледнеет, а его подсказка и меню сообщают «Нет соединения»."
+  es: "Tras un minuto sin conexión, el logotipo del icono de la bandeja se atenúa, y su descripción y su menú indican «Sin conexión»."
+  th: "เมื่อไม่มีการเชื่อมต่อครบหนึ่งนาที โลโก้ของไอคอนในถาดจะจางลง และคำแนะนำกับเมนูของไอคอนจะแสดง “ไม่มีการเชื่อมต่อ”"
+  zh: "连接中断一分钟后，托盘图标中的徽标会变暗，其提示和菜单会显示“未连接”。"
+help.code.q5.icon_macos:
+  en: "After a minute without a connection the logo of the menu bar icon is dimmed, and its tooltip and menu say “No connection”."
+  ru: "Через минуту без подключения логотип значка в строке меню бледнеет, а его подсказка и меню сообщают «Нет соединения»."
+  es: "Tras un minuto sin conexión, el logotipo del icono de la barra de menús se atenúa, y su descripción y su menú indican «Sin conexión»."
+  th: "เมื่อไม่มีการเชื่อมต่อครบหนึ่งนาที โลโก้ของไอคอนในแถบเมนูจะจางลง และคำแนะนำกับเมนูของไอคอนจะแสดง “ไม่มีการเชื่อมต่อ”"
+  zh: "连接中断一分钟后，菜单栏图标中的徽标会变暗，其提示和菜单会显示“未连接”。"
 help.scheme_rc:
   en: "Indicators follow Rocket.Chat's web client and desktop app (Settings → Appearance → Unread indicators)."
   ru: "Индикаторы как в веб-клиенте и настольном приложении Rocket.Chat («Настройки» → «Внешний вид» → «Индикаторы непрочитанного»)."

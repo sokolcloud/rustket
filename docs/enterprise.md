@@ -611,6 +611,13 @@ value are written as text (`\n`, `\x1b`, `\u{202e}`). On Linux and macOS
 the folder and the file are readable by the user only. The setting is the user's own,
 not a policy key.
 
+A crash writes one line into `crash.log` in the same folder, whether or not the log is
+kept (and the same line into the log when it is): the time, the Rustket version, the
+system and the build, the thread and the place in the source code. The error's text is
+there only when it is a fixed one from the source code; one put together while running
+could quote a message and is left out. At 256 KiB the file is renamed to `crash.1.log`.
+Nothing is sent anywhere.
+
 ### `--dump-policy`
 
 `rustket --dump-policy [FILE]` writes the same report as the Policies page as JSON,

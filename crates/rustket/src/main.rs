@@ -136,6 +136,10 @@ fn main() -> iced::Result {
             .as_deref(),
         rustket::logging::default_dir,
     );
+    rustket::crash::install(
+        rustket::logging::default_dir(),
+        matches!(sink, rustket::logging::FileSink::On(_)),
+    );
     rustket::logging::init(user_filter.as_deref(), sink);
     rustket::policy::log_summary(&policy);
     #[cfg(feature = "self-update")]

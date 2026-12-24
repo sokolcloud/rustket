@@ -157,7 +157,7 @@ pub fn create_dir(dir: &Path) -> io::Result<()> {
 /// write, and on Windows the standard library shares read, write and
 /// delete access. Only a regular file is accepted: on Unix a link at the
 /// path is not followed and a FIFO fails instead of blocking the start.
-fn open_append(path: &Path) -> io::Result<File> {
+pub(crate) fn open_append(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
@@ -212,7 +212,7 @@ fn is_file_at(handle: &fs::Metadata, path: &Path) -> bool {
 /// `\u{9b}`): the file layer emits no colours itself and its field formatter
 /// ([`LayerFields`]) escapes the values, so this holds for what stands beside
 /// them (a span name, a `log` target). Tab and the final newline are kept.
-fn escape_controls(line: &[u8]) -> Cow<'_, [u8]> {
+pub(crate) fn escape_controls(line: &[u8]) -> Cow<'_, [u8]> {
     let line_end = line.len().saturating_sub(1);
     let is_control = |i: usize| {
         (line[i] < 0x20 && line[i] != b'\t' && !(line[i] == b'\n' && i == line_end))
@@ -471,22 +471,31 @@ fn flavor() -> &'static str {
 /// The message of the file's first line after start: version, OS and
 /// flavor only (no host or user name, no path).
 pub fn header() -> String {
+    format!("Rustket {} started {}", env!("CARGO_PKG_VERSION"), build())
+}
+
+/// The system and the build.
+pub(crate) fn build() -> String {
     format!(
-        "Rustket {} started os={} arch={} flavor={}",
-        env!("CARGO_PKG_VERSION"),
+        "os={} arch={} flavor={}",
         std::env::consts::OS,
         std::env::consts::ARCH,
         flavor()
     )
 }
 
-/// [`header`] as a line in the file's format (the formatter's own UTC time).
-fn header_line() -> String {
+/// Now, as the formatter writes it (UTC).
+pub(crate) fn timestamp() -> String {
     use tracing_subscriber::fmt::time::FormatTime as _;
     let mut ts = String::new();
     let _ = tracing_subscriber::fmt::time::SystemTime
         .format_time(&mut tracing_subscriber::fmt::format::Writer::new(&mut ts));
-    format!("{ts}  INFO {}: {}\n", module_path!(), header())
+    ts
+}
+
+/// [`header`] as a line in the file's format.
+fn header_line() -> String {
+    format!("{}  INFO {}: {}\n", timestamp(), module_path!(), header())
 }
 
 /// The field formatter of both layers: [`DefaultFields`] with every value

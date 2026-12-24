@@ -26,7 +26,7 @@ const MAX_PAUSE: Duration = Duration::from_secs(300);
 /// comes up shows addresses that do not last.
 const SETTLED_TICKS: u32 = 2;
 /// Less sleep than this is the time between two readings of the clocks.
-const MIN_SLEEP: Duration = Duration::from_secs(1);
+pub const MIN_SLEEP: Duration = Duration::from_secs(1);
 /// Where no clock tells sleep: a tick this late means the machine slept. A
 /// busy machine delays a timer by less.
 const LATE_TICK: Duration = Duration::from_secs(15);

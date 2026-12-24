@@ -81,6 +81,11 @@ impl CallNotifier {
         })
     }
 
+    /// The notification server that showed them is gone, and its ids with it.
+    pub fn forget_ids(&mut self) {
+        self.shown.values_mut().for_each(|id| *id = None);
+    }
+
     /// Closes the notification of `call_id`, if one is shown.
     pub fn close(&mut self, sid: &ServerId, call_id: &str) -> Task<Msg> {
         let Some(Some(id)) = self.shown.remove(&(sid.clone(), call_id.to_owned())) else {

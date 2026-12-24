@@ -1158,11 +1158,11 @@ settings.log_file:
   th: "เก็บไฟล์บันทึกสำหรับการวินิจฉัย"
   zh: "保留诊断日志文件"
 settings.log_file_help:
-  en: "Takes effect after Rustket is restarted. The log holds no passwords, tokens or message text."
-  ru: "Вступает в силу после перезапуска Rustket. В журнал не попадают пароли, токены и текст сообщений."
-  es: "Se aplica después de reiniciar Rustket. El registro no contiene contraseñas, tokens ni el texto de los mensajes."
-  th: "มีผลหลังจากรีสตาร์ท Rustket บันทึกจะไม่มีรหัสผ่าน โทเค็น หรือเนื้อหาข้อความ"
-  zh: "重新启动 Rustket 后生效。日志中不包含密码、令牌或消息文本。"
+  en: "Takes effect after Rustket is restarted. The log holds no passwords, tokens or message text. A crash is always noted in crash.log in the same folder: the version and the place in the code, never message text. Nothing is sent."
+  ru: "Вступает в силу после перезапуска Rustket. В журнал не попадают пароли, токены и текст сообщений. Сбой всегда отмечается в файле crash.log в той же папке: версия и место в коде, без текста сообщений. Ничего не отправляется."
+  es: "Se aplica después de reiniciar Rustket. El registro no contiene contraseñas, tokens ni el texto de los mensajes. Un fallo siempre se anota en crash.log, en la misma carpeta: la versión y el lugar en el código, nunca el texto de los mensajes. No se envía nada."
+  th: "มีผลหลังจากรีสตาร์ท Rustket บันทึกจะไม่มีรหัสผ่าน โทเค็น หรือเนื้อหาข้อความ เมื่อโปรแกรมขัดข้องจะมีการบันทึกไว้ใน crash.log ในโฟลเดอร์เดียวกันเสมอ: เวอร์ชันและตำแหน่งในโค้ด โดยไม่มีเนื้อหาข้อความ ไม่มีการส่งข้อมูลใด ๆ"
+  zh: "重新启动 Rustket 后生效。日志中不包含密码、令牌或消息文本。发生崩溃时，始终会在同一文件夹的 crash.log 中记录版本和代码位置，不含消息文本。不会发送任何内容。"
 settings.show_log_folder:
   en: "Show log folder"
   ru: "Показать папку журнала"

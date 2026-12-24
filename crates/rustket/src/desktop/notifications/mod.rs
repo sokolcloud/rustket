@@ -209,6 +209,8 @@ pub enum Message {
     },
     /// A notification server signal for notification `id`.
     Signal { id: u32, signal: Signal },
+    /// The notification server went away: the next one counts its ids anew.
+    ServerGone,
 }
 
 /// What the app shows right now (decides suppression).
@@ -730,6 +732,11 @@ impl Notifications {
                 let (task, requests) = self.signal(id, signal);
                 (task, requests, None)
             }
+            Message::ServerGone => {
+                self.shown.values_mut().for_each(|e| e.id = None);
+                self.test_id = None;
+                (Task::none(), vec![Request::NotificationsForgotten], None)
+            }
         }
     }
 
@@ -995,6 +1002,26 @@ mod tests {
             })
         );
         assert_eq!(n.len(), 1);
+
+        // The next server's notification with the same id is another one.
+        let (_, requests, _) = n.update(Message::ServerGone);
+        assert!(matches!(requests[..], [Request::NotificationsForgotten]));
+        let click = Message::Signal {
+            id: 1,
+            signal: Signal::Action(ACTION_DEFAULT.into()),
+        };
+        let (_, requests, _) = n.update(click);
+        assert!(matches!(requests[..], [Request::ForeignSignal(1, _)]));
+        let (t, _) = n.notify(
+            &sid,
+            "Dev",
+            &notification("r1", "m3", None),
+            &ws,
+            &prefs,
+            &fx.env(false, None),
+        );
+        drain(&mut n, t);
+        assert_eq!(mock.shown.lock().unwrap()[2].replaces, None);
     }
 
     /// Q4: `muteFocusedConversations` (default on) and what counts as on

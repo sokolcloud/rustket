@@ -164,6 +164,11 @@ impl ReminderNotifier {
         self.show(backend, Shown::Missed(sid.clone()), out)
     }
 
+    /// The notification server that showed them is gone, and its ids with it.
+    pub fn forget_ids(&mut self) {
+        self.shown.values_mut().for_each(|id| *id = None);
+    }
+
     /// Whether notification `id` is a reminder's.
     pub fn owns(&self, id: u32) -> bool {
         self.shown.values().any(|v| *v == Some(id))

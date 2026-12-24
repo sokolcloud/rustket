@@ -25,7 +25,7 @@ fn switch_and_folder_are_shown() {
         for label in [
             "Keep a diagnostic log file",
             "Show log folder",
-            "Takes effect after Rustket is restarted. The log holds no passwords, tokens or message text.",
+            "Takes effect after Rustket is restarted. The log holds no passwords, tokens or message text. A crash is always noted in crash.log in the same folder: the version and the place in the code, never message text. Nothing is sent.",
         ] {
             assert!(texts.iter().any(|t| t == label), "{label}: {texts:?}");
         }

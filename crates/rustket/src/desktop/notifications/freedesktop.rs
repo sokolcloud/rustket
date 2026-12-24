@@ -210,67 +210,99 @@ impl Notifier for ZbusNotifier {
 }
 
 /// `ActionInvoked` / `NotificationClosed` of every notification (one match
-/// rule on the shared connection).
+/// rule on the shared connection). Waits for the bus, and begins again when
+/// the connection ended.
 pub(super) fn signals() -> impl futures::Stream<Item = Message> {
+    signals_of(super::super::dbus::wait_for_session_bus)
+}
+
+fn signals_of<F>(bus: impl Fn() -> F + Send) -> impl futures::Stream<Item = Message>
+where
+    F: Future<Output = zbus::Connection> + Send,
+{
     iced::stream::channel(
         32,
-        async |mut out: futures::channel::mpsc::Sender<Message>| {
-            use futures::SinkExt;
-            let Some(bus) = super::super::dbus::session_bus().await else {
-                return;
-            };
-            let rule = zbus::MatchRule::builder()
-                .msg_type(zbus::message::Type::Signal)
-                .sender(NOTIFICATIONS)
-                .and_then(|b| b.interface(NOTIFICATIONS))
-                .and_then(|b| b.path(NOTIFICATIONS_PATH))
-                .map(|b| b.build());
-            let rule = match rule {
-                Ok(r) => r,
-                Err(e) => {
-                    tracing::debug!(error = %e, "notification match rule");
-                    return;
-                }
-            };
-            let mut stream = match zbus::MessageStream::for_match_rule(rule, &bus, Some(64)).await {
-                Ok(s) => s,
-                Err(e) => {
+        async move |mut out: futures::channel::mpsc::Sender<Message>| {
+            while !out.is_closed() {
+                let bus = bus().await;
+                if let Err(e) = forward_signals(&bus, &mut out).await {
                     tracing::debug!(error = %e, "cannot watch notification signals");
-                    return;
                 }
-            };
-            while let Some(m) = stream.next().await {
-                let Ok(m) = m else { continue };
-                let header = m.header();
-                let msg = match header.member().map(|m| m.as_str()) {
-                    Some("ActionInvoked") => {
-                        m.body()
-                            .deserialize::<(u32, String)>()
-                            .ok()
-                            .map(|(id, key)| Message::Signal {
-                                id,
-                                signal: Signal::Action(key),
-                            })
-                    }
-                    Some("NotificationClosed") => {
-                        m.body()
-                            .deserialize::<(u32, u32)>()
-                            .ok()
-                            .map(|(id, _)| Message::Signal {
-                                id,
-                                signal: Signal::Closed,
-                            })
-                    }
-                    _ => None,
-                };
-                if let Some(msg) = msg
-                    && out.send(msg).await.is_err()
-                {
-                    break;
+                if !bus.is_closed() {
+                    // Refused on a bus that lives on: not at once again.
+                    tokio::time::sleep(super::super::dbus::RETRY).await;
                 }
             }
         },
     )
+}
+
+/// Forwards the signals until the connection or the app's side ends.
+async fn forward_signals(
+    bus: &zbus::Connection,
+    out: &mut futures::channel::mpsc::Sender<Message>,
+) -> zbus::Result<()> {
+    use futures::SinkExt;
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender(NOTIFICATIONS)?
+        .interface(NOTIFICATIONS)?
+        .path(NOTIFICATIONS_PATH)?
+        .build();
+    let owner = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender("org.freedesktop.DBus")?
+        .interface("org.freedesktop.DBus")?
+        .member("NameOwnerChanged")?
+        .arg(0, NOTIFICATIONS)?
+        .build();
+    let mut signals = zbus::MessageStream::for_match_rule(rule, bus, Some(64)).await?;
+    let mut owners = zbus::MessageStream::for_match_rule(owner, bus, Some(8)).await?;
+    loop {
+        let m = tokio::select! {
+            // First what arrived before the end; a server's own signals
+            // before the news that it is gone.
+            biased;
+            Some(m) = signals.next() => m,
+            Some(m) = owners.next() => m,
+            () = bus.closed() => {
+                let _ = out.send(Message::ServerGone).await;
+                return Ok(());
+            }
+        };
+        let Ok(m) = m else { continue };
+        if let Some(msg) = signal_message(&m)
+            && out.send(msg).await.is_err()
+        {
+            return Ok(());
+        }
+    }
+}
+
+fn signal_message(m: &zbus::Message) -> Option<Message> {
+    let header = m.header();
+    match header.member().map(|m| m.as_str()) {
+        Some("ActionInvoked") => {
+            let (id, key) = m.body().deserialize::<(u32, String)>().ok()?;
+            Some(Message::Signal {
+                id,
+                signal: Signal::Action(key),
+            })
+        }
+        Some("NotificationClosed") => {
+            let (id, _) = m.body().deserialize::<(u32, u32)>().ok()?;
+            Some(Message::Signal {
+                id,
+                signal: Signal::Closed,
+            })
+        }
+        Some("NameOwnerChanged") => {
+            let (_, old, _) = m.body().deserialize::<(String, String, String)>().ok()?;
+            // One that only came has shown nothing yet, or what it was started for.
+            (!old.is_empty()).then_some(Message::ServerGone)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -278,6 +310,88 @@ pub(super) fn signals() -> impl futures::Stream<Item = Message> {
 mod tests {
     use super::super::*;
     use super::*;
+    use crate::desktop::test_bus;
+
+    #[test]
+    fn clicks_arrive_over_a_bus_that_comes_late() {
+        test_bus::in_child("desktop::notifications::freedesktop::tests::child");
+    }
+
+    /// The bus comes after the app, ends and comes back: a click arrives each
+    /// time.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn child() {
+        let Some(mut bus) = test_bus::Bus::of_child() else {
+            return;
+        };
+        let mut signals = Box::pin(super::signals());
+        for id in [7u32, 8] {
+            // Asks for the bus while there is none.
+            let early = tokio::time::timeout(crate::desktop::dbus::RETRY, signals.next()).await;
+            assert!(early.is_err(), "{early:?}");
+            bus.start().await;
+            let server = zbus::connection::Builder::session()
+                .unwrap()
+                .name(NOTIFICATIONS)
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            // Sent again until the listener is there.
+            let click = async {
+                loop {
+                    server
+                        .emit_signal(
+                            None::<&str>,
+                            NOTIFICATIONS_PATH,
+                            NOTIFICATIONS,
+                            "ActionInvoked",
+                            &(id, "default"),
+                        )
+                        .await
+                        .unwrap();
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            };
+            tokio::select! {
+                m = test_bus::next(&mut signals, "a click") => assert!(
+                    matches!(
+                        &m,
+                        Message::Signal { id: got, signal: Signal::Action(key) }
+                            if *got == id && key == "default"
+                    ),
+                    "{m:?}"
+                ),
+                () = click => {}
+            }
+            // Another service takes over: the ids begin anew.
+            server.close().await.unwrap();
+            loop {
+                // First the clicks sent meanwhile.
+                match test_bus::next(&mut signals, "the service is gone").await {
+                    Message::ServerGone => break,
+                    Message::Signal { .. } => {}
+                    m => panic!("{m:?}"),
+                }
+            }
+            let next = zbus::connection::Builder::session()
+                .unwrap()
+                .name(NOTIFICATIONS)
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            let quiet = tokio::time::timeout(crate::desktop::dbus::RETRY, signals.next()).await;
+            assert!(quiet.is_err(), "one that comes takes nothing: {quiet:?}");
+            bus.stop();
+            loop {
+                if let Message::ServerGone = test_bus::next(&mut signals, "the bus is gone").await {
+                    break;
+                }
+            }
+            drop(next);
+        }
+    }
 
     #[test]
     fn markup_is_escaped_and_hints_are_built() {

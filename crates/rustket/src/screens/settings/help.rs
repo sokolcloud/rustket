@@ -1411,6 +1411,14 @@ fn trigger_text(code: Code, d: &Data<'_>) -> String {
             };
             t!(code.trigger_key(), sound = sound).into_owned()
         }
+        Code::Q5 => {
+            let icon = if mac(d) {
+                t!("help.code.q5.icon_macos")
+            } else {
+                t!("help.code.q5.icon")
+            };
+            format!("{} {icon}", t!(code.trigger_key()))
+        }
         Code::Q1 if mac(d) => t!(
             "help.code.q1.trigger_macos",
             dnd = d.env.platform.dnd_text()

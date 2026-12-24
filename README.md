@@ -294,6 +294,10 @@ in both.
   that follows the menu bar's colours: a dot for mentions and `@all`, a ring
   for other unread; the Dock badge shows the number of mentions.
 
+The tray icon's logo is dimmed, and its tooltip and menu say **No connection**
+(with the servers' names when you are signed in to several), once an account
+has been without a connection for a minute. Its dot or counter stays as it is.
+
 **Settings → Help** explains every signal of the selected scheme with a
 short code and samples computed from your current settings.
 
@@ -372,6 +376,7 @@ ICED_BACKEND=tiny-skia rustket
 | Media opened in another app (video, audio, files) | `~/.cache/rustket/media/`, removed after 24 hours |
 | Decrypted E2E attachments opened in another app | `~/.cache/rustket/media/e2e/`, private to the user, removed after 24 hours |
 | Diagnostic log (only with **Settings → Privacy & storage → Keep a diagnostic log file**, off by default) | `~/.local/state/rustket/logs/rustket.log` (`$XDG_STATE_HOME`), private to the user; renamed to `rustket.1.log` (replacing the previous one) at 2 MiB. No passwords, tokens or message text |
+| Crash notes (always; the file appears with the first crash) | `crash.log` in the same folder, private to the user; one line per crash with the time, the version, the system, the thread and the place in the code. The error's own text only when it is a fixed one from the source code, never one that could quote a message. Renamed to `crash.1.log` (replacing the previous one) at 256 KiB. Nothing is sent anywhere |
 | Auth tokens and E2E keys | the desktop keyring (Secret Service: GNOME Keyring, KWallet, KeePassXC) |
 | Fallback without a keyring | `~/.local/share/rustket/secrets.json`: **not encrypted** (mode 0600 on Linux/macOS); the app warns about it at startup. With **Settings → Privacy & storage → Never store secrets in a file** on, nothing is written: tokens and E2E keys stay in memory until you quit, so you sign in and enter your E2E password after every restart |
 | Start on login | `~/.config/autostart/rustket.desktop` |
@@ -391,9 +396,14 @@ Use the Clear button instead, or log out to remove everything of a server.
 
 ## Reporting crashes
 
-Run Rustket from a terminal with a backtrace, then attach the output. At the
-default log level it never contains passwords, tokens or message text; check
-before posting anyway:
+A crash leaves a line in `crash.log` in the log folder
+(**Settings → Privacy & storage → Show log folder**), whether or not the
+diagnostic log is on: attach it. One without a line there ran out of memory or
+of stack space, or was ended by the system.
+
+For more detail run Rustket from a terminal with a backtrace, then attach the
+output. At the default log level it never contains passwords, tokens or message
+text; check before posting anyway:
 
 ```sh
 RUST_BACKTRACE=1 rustket > rustket.log 2>&1

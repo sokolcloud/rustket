@@ -84,7 +84,7 @@ pub use sidebar::{
     row_fonts, section_header, section_header_full, section_header_rc, section_header_with,
     unsent_mark, workspace_rail_item, workspace_rail_item_with,
 };
-pub use spinner::{empty_state, loading_placeholder, spinner, spinner_colored};
+pub use spinner::{empty_state, loading_placeholder, rest_spinners, spinner, spinner_colored};
 pub use split::{HANDLE_WIDTH, split};
 pub use timeline::{date_separator, emoji_text, reaction_pill, unread_separator};
 pub use window_chrome::{

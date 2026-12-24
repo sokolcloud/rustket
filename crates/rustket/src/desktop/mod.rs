@@ -12,15 +12,21 @@ pub mod badge_art;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod dbus;
 pub mod dock;
+#[cfg(target_os = "linux")]
+mod focus;
 pub mod icon;
 pub mod idle;
 pub mod menu_bar;
 pub mod notifications;
+pub mod offline;
 pub mod open;
 pub mod origin;
 pub mod sandbox;
 pub mod shortcuts;
 pub mod sound;
+#[cfg(all(test, unix, not(target_os = "macos")))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod test_bus;
 pub mod tray;
 pub mod window;
 
@@ -43,10 +49,16 @@ pub enum Message {
     Idle(idle::Message),
     /// The window was hidden to the tray (`true`) or not.
     WindowHidden(bool),
+    /// The window's X11 id.
+    X11Window(u64),
+    /// The window has the focus: the answer to this question.
+    FocusFound(u64),
     /// Alt(+Shift)+Up/Down.
     RoomStep(shortcuts::RoomStep),
     /// The macOS main menu.
     MenuBar(menu_bar::Message),
+    /// The time to look for accounts without a connection.
+    OfflineTick(std::time::Instant),
 }
 
 /// What the desktop layer asks the app to do.
@@ -62,6 +74,11 @@ pub enum Request {
     },
     /// Show / raise the window.
     ShowWindow,
+    /// The window has the focus (X11, where it is asked for).
+    Focused,
+    /// The notification server went away: the ids of what it showed mean
+    /// nothing to the next one.
+    NotificationsForgotten,
     /// Show the window on this page (macOS main menu).
     Navigate(crate::component::Nav),
     /// Open an http(s) URL in the browser (macOS Help menu).
@@ -209,6 +226,14 @@ pub struct Desktop {
     /// The window is hidden to the tray.
     pub hidden: bool,
     pub focused: bool,
+    /// An X11 session: the focus is asked for ([`focus`]).
+    x11: bool,
+    /// The window's id there, once it is known.
+    x11_window: Option<u32>,
+    /// The window may have the focus: the question that finds out, while the
+    /// window is not hidden.
+    focus_question: Option<u64>,
+    focus_questions: u64,
     /// Start hidden/minimized once the tray answered.
     start_minimized: bool,
     locale: String,
@@ -217,6 +242,8 @@ pub struct Desktop {
     /// Last seen connection state per server (`true`: connected), to notice
     /// reconnects.
     connected: HashMap<ServerId, bool>,
+    /// Accounts without a connection, for the tray.
+    offline: offline::Offline,
     /// The Dock badge last set (macOS).
     dock_badge: Option<String>,
     /// The art of the window icon last set (Linux, Windows; the Rocket.Chat
@@ -233,6 +260,24 @@ impl Desktop {
         }
     }
 
+    /// A desktop with a tray on X11, where the focus is asked for.
+    #[cfg(test)]
+    pub(crate) fn x11_with_tray() -> Self {
+        let mut d = Self::new();
+        d.enabled = true;
+        d.x11 = true;
+        d.x11_window = Some(7);
+        d.tray.available = true;
+        d
+    }
+
+    /// Answers the question about the focus that is asked now, if one is.
+    #[cfg(test)]
+    pub(crate) fn focus_answer(&self) -> Option<Message> {
+        let id = self.focus_question.filter(|_| !self.hidden)?;
+        Some(Message::FocusFound(id))
+    }
+
     /// The real desktop: notification server, tray, idle polling, sounds.
     pub fn system(prefs: &UiPrefs) -> Self {
         Self {
@@ -245,10 +290,15 @@ impl Desktop {
             enabled: true,
             hidden: false,
             focused: true,
+            x11: cfg!(target_os = "linux") && !wayland_session(),
+            x11_window: None,
+            focus_question: None,
+            focus_questions: 0,
             start_minimized: prefs.start_minimized,
             locale: crate::i18n::cache_tag(),
             wayland: wayland_session(),
             connected: HashMap::new(),
+            offline: offline::Offline::default(),
             dock_badge: None,
             window_art: tray::TrayArt::Plain,
         }
@@ -292,7 +342,9 @@ impl Desktop {
             Message::Tray(tray::Message::Ready(ok)) => {
                 let (task, requests) = self.tray.update(tray::Message::Ready(ok));
                 if !ok && self.hidden {
-                    // The tray host went away: nothing could bring it back.
+                    // The tray went away, for a moment (a panel that restarts)
+                    // or for good: nothing there could bring the window back,
+                    // so it shows itself.
                     return (Task::batch([task, self.show_window()]), requests);
                 }
                 if !std::mem::take(&mut self.start_minimized) {
@@ -301,6 +353,7 @@ impl Desktop {
                 let start = if ok {
                     self.hide_window()
                 } else {
+                    self.doubt_focus();
                     window::minimize()
                 };
                 (Task::batch([task, start]), requests)
@@ -310,10 +363,28 @@ impl Desktop {
             Message::WindowHidden(hidden) => {
                 if hidden {
                     self.hidden = true;
+                    self.doubt_focus();
                 }
                 (Task::none(), Vec::new())
             }
+            Message::X11Window(id) => {
+                self.x11_window = u32::try_from(id).ok();
+                (Task::none(), Vec::new())
+            }
+            Message::FocusFound(question) => {
+                if self.hidden || self.focus_question != Some(question) {
+                    return (Task::none(), Vec::new());
+                }
+                self.focus_question = None;
+                self.focused = true;
+                (Task::none(), vec![Request::Focused])
+            }
             Message::RoomStep(step) => (Task::none(), vec![Request::RoomStep(step)]),
+            // The app calls `follow_connections` after every message.
+            Message::OfflineTick(now) => {
+                self.offline.tick(now);
+                (Task::none(), Vec::new())
+            }
             Message::MenuBar(menu_bar::Message::Init) => {
                 #[cfg(target_os = "macos")]
                 if self.enabled {
@@ -339,15 +410,63 @@ impl Desktop {
         } else {
             Subscription::none()
         };
+        let offline = if self.enabled && self.offline.wants_ticks() {
+            iced::time::every(offline::TICK).map(Message::OfflineTick)
+        } else {
+            Subscription::none()
+        };
         Subscription::batch([
             shortcuts,
             menu_bar,
+            offline,
+            self.focus_subscription(),
             self.tray.subscription().map(Message::Tray),
             self.idle.subscription().map(Message::Idle),
             self.notifications
                 .subscription()
                 .map(Message::Notifications),
         ])
+    }
+
+    #[cfg(target_os = "linux")]
+    fn focus_subscription(&self) -> Subscription<Message> {
+        match self.open_question() {
+            Some(q) => Subscription::run_with(q, focus::gained).map(Message::FocusFound),
+            None => Subscription::none(),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn focus_subscription(&self) -> Subscription<Message> {
+        Subscription::none()
+    }
+
+    /// The question about the focus to ask now.
+    #[cfg(target_os = "linux")]
+    fn open_question(&self) -> Option<focus::Question> {
+        if self.hidden {
+            return None;
+        }
+        Some(focus::Question {
+            id: self.focus_question?,
+            window: self.x11_window?,
+        })
+    }
+
+    /// X11: what the window heard of the focus does not count from now on, the
+    /// server is asked.
+    fn doubt_focus(&mut self) {
+        if self.x11 {
+            self.focused = false;
+            self.focus_questions += 1;
+            self.focus_question = Some(self.focus_questions);
+        }
+    }
+
+    /// Whether the user can be looking at the window: it is not hidden and has
+    /// the focus.
+    pub fn in_use(&self) -> bool {
+        self.focused && !self.hidden
     }
 
     /// Shows and raises the window.
@@ -366,7 +485,8 @@ impl Desktop {
             return window::minimize();
         }
         self.hidden = true;
-        window::hide()
+        self.doubt_focus();
+        Task::batch([self.find_x11_window(), window::hide()])
     }
 
     /// The window asked to close. `Some(task)`: it was hidden to the tray
@@ -375,10 +495,26 @@ impl Desktop {
         (self.enabled && prefs.close_to_tray && self.tray.available).then(|| self.hide_window())
     }
 
+    /// Asks for the window's X11 id while it is not known.
+    fn find_x11_window(&self) -> Task<Message> {
+        if !self.x11 || self.x11_window.is_some() {
+            return Task::none();
+        }
+        window::raw_id().map(Message::X11Window)
+    }
+
     /// The window gained or lost focus: a minimized window goes to the tray
-    /// when "minimize to tray" is on.
+    /// when "minimize to tray" is on. On X11 a gained focus counts only when
+    /// the server confirms it ([`Request::Focused`]).
     pub fn on_focus_changed(&mut self, focused: bool, prefs: &UiPrefs) -> Task<Message> {
+        if focused && self.x11 {
+            if !self.in_use() {
+                self.doubt_focus();
+            }
+            return self.find_x11_window();
+        }
         self.focused = focused;
+        self.focus_question = None;
         if focused {
             self.hidden = false;
             return Task::none();
@@ -401,7 +537,7 @@ impl Desktop {
         env: &NotifyEnv<'_>,
     ) -> Task<Message> {
         let env = NotifyEnv {
-            window_active: env.window_active && self.focused && !self.hidden,
+            window_active: env.window_active && self.in_use(),
             ..*env
         };
         let (task, sound) =
@@ -520,6 +656,14 @@ impl Desktop {
             }
         }
         Task::batch(tasks)
+    }
+
+    /// Called after every update with the signed-in accounts that are meant to
+    /// have a connection: the tray tells of those without one for long
+    /// ([`offline`]).
+    pub fn follow_connections(&mut self, accounts: &[offline::Account<'_>]) {
+        let line = self.offline.follow(accounts, std::time::Instant::now());
+        self.tray.set_offline(line);
     }
 
     /// Presence calls for an idle-time sample: `(server, call)` for every
@@ -654,6 +798,151 @@ mod tests {
         let _ = d.show_window();
         let _ = d.update(Message::Tray(tray::Message::Ready(true)));
         assert!(!d.hidden, "only at startup");
+    }
+
+    /// A tray that comes late: until then closing quits, and a window that is
+    /// in use by then stays, also after a start "minimized".
+    #[test]
+    fn a_late_tray_works_and_hides_nothing() {
+        let mut d = Desktop::new();
+        d.enabled = true;
+        d.start_minimized = true;
+        let prefs = UiPrefs {
+            close_to_tray: true,
+            ..UiPrefs::default()
+        };
+        let _ = d.update(Message::Tray(tray::Message::Ready(false)));
+        assert!(!d.hidden, "minimized, not hidden");
+        assert!(d.on_close_requested(&prefs).is_none(), "quits");
+        let _ = d.update(Message::Tray(tray::Message::Ready(true)));
+        assert!(!d.hidden, "the window stays");
+        assert!(d.on_close_requested(&prefs).is_some(), "to the tray");
+        assert!(d.hidden);
+    }
+
+    /// A tray that goes away gives the hidden window back; when it returns it
+    /// takes the next close again.
+    #[test]
+    fn a_tray_that_goes_away_gives_the_window_back() {
+        let mut d = Desktop::new();
+        d.enabled = true;
+        let prefs = UiPrefs {
+            close_to_tray: true,
+            ..UiPrefs::default()
+        };
+        let _ = d.update(Message::Tray(tray::Message::Ready(true)));
+        assert!(d.on_close_requested(&prefs).is_some());
+        assert!(d.hidden);
+        let _ = d.update(Message::Tray(tray::Message::Ready(false)));
+        assert!(!d.hidden, "shown again");
+        assert!(d.on_close_requested(&prefs).is_none());
+        let _ = d.update(Message::Tray(tray::Message::Ready(true)));
+        assert!(!d.hidden);
+        assert!(d.on_close_requested(&prefs).is_some());
+    }
+
+    /// X tells a window under the pointer of the focus while it is being
+    /// hidden: it stays hidden until it is shown, and has the focus when the
+    /// server says so.
+    #[test]
+    fn a_focus_told_while_hidden_does_not_count() {
+        let mut d = Desktop::x11_with_tray();
+        let prefs = UiPrefs {
+            close_to_tray: true,
+            ..UiPrefs::default()
+        };
+        assert!(d.on_close_requested(&prefs).is_some());
+        let _ = d.on_focus_changed(false, &prefs);
+        let _ = d.on_focus_changed(true, &prefs);
+        assert!(d.hidden && !d.focused);
+        assert!(d.focus_answer().is_none(), "nothing to ask while hidden");
+        let _ = d.update(Message::Tray(tray::Message::Ready(false)));
+        assert!(!d.hidden, "the tray went: shown again");
+        assert!(!d.in_use(), "not before the server says so");
+        let answer = d.focus_answer().unwrap();
+        let (_, r) = d.update(answer.clone());
+        assert!(d.in_use() && matches!(r[..], [Request::Focused]));
+
+        // An answer to an earlier question is none.
+        let _ = d.on_focus_changed(false, &prefs);
+        let _ = d.on_focus_changed(true, &prefs);
+        let (_, r) = d.update(answer);
+        assert!(!d.in_use() && r.is_empty());
+        let _ = d.on_focus_changed(false, &prefs);
+        assert!(d.focus_answer().is_none(), "it lost the focus");
+    }
+
+    /// Hidden without a word about the focus from the system: the window asks
+    /// when it is shown.
+    #[test]
+    fn a_shown_window_asks_for_its_focus() {
+        let mut d = Desktop::x11_with_tray();
+        let _ = d.hide_window();
+        assert!(!d.in_use());
+        let _ = d.show_window();
+        assert!(d.focus_answer().is_some());
+    }
+
+    /// Started minimized without a tray: the first click on a late icon shows
+    /// the window.
+    #[test]
+    fn a_click_on_a_late_icon_shows_a_minimized_window() {
+        let mut d = Desktop::x11_with_tray();
+        d.start_minimized = true;
+        let _ = d.update(Message::Tray(tray::Message::Ready(false)));
+        let _ = d.on_focus_changed(true, &UiPrefs::default());
+        let _ = d.update(Message::Tray(tray::Message::Ready(true)));
+        let (_, r) = d.update(Message::Tray(tray::Message::Activate));
+        assert!(!d.hidden && matches!(r[..], [Request::ShowWindow]));
+    }
+
+    /// The time is looked at only while an account is without a connection,
+    /// the X server asked only while the focus is in doubt.
+    #[test]
+    fn what_is_listened_to_follows_the_state() {
+        use iced::advanced::subscription::into_recipes;
+        let count = |d: &Desktop| into_recipes(d.subscription()).len();
+        let mut d = Desktop::x11_with_tray();
+        let before = count(&d);
+        let sid = ServerId("a".into());
+        let account = |connected| offline::Account {
+            id: &sid,
+            name: "Work",
+            connected,
+        };
+        d.follow_connections(&[account(false)]);
+        assert_eq!(count(&d), before + 1);
+        d.follow_connections(&[account(true)]);
+        assert_eq!(count(&d), before);
+        if cfg!(target_os = "linux") {
+            d.doubt_focus();
+            assert_eq!(count(&d), before + 1);
+            d.hidden = true;
+            assert_eq!(count(&d), before);
+        }
+    }
+
+    /// An account that stays without a connection reaches the tray.
+    #[test]
+    fn the_tray_tells_of_a_lost_connection() {
+        rust_i18n::set_locale("en");
+        let mut d = Desktop::new();
+        let sid = ServerId("a".into());
+        let account = |connected| offline::Account {
+            id: &sid,
+            name: "Work",
+            connected,
+        };
+        d.follow_connections(&[account(false)]);
+        let start = std::time::Instant::now();
+        assert_eq!(d.tray.state().offline, None);
+        for n in 1..=7 {
+            let _ = d.update(Message::OfflineTick(start + offline::TICK * n));
+        }
+        d.follow_connections(&[account(false)]);
+        assert_eq!(d.tray.state().offline.as_deref(), Some("No connection"));
+        d.follow_connections(&[account(true)]);
+        assert_eq!(d.tray.state().offline, None);
     }
 
     #[test]

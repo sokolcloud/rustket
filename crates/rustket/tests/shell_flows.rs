@@ -125,6 +125,41 @@ fn app_with(names: &[&str]) -> (App, Vec<ServerId>) {
     (app, ids)
 }
 
+/// The tray names the account that has been without a connection for a
+/// minute, and stops when it has one again or needs a sign-in.
+#[tokio::test]
+async fn the_tray_names_an_account_without_a_connection() {
+    use rustket::desktop::{self, offline::TICK};
+    use rustket_core::workspace::ConnectionState;
+    rust_i18n::set_locale("en");
+    let (mut app, ids) = app_with(&["One", "Two"]);
+    let set = |app: &mut App, i: usize, state| {
+        let s = app.servers.get_mut(&ids[i]).unwrap();
+        s.workspace.apply_connection(state);
+        let _ = app.update(Message::Noop);
+        app.desktop.tray.state().offline
+    };
+    let lost = || ConnectionState::Reconnecting {
+        attempt: 1,
+        reason: None,
+    };
+    let minute = |app: &mut App| {
+        let now = std::time::Instant::now();
+        for n in 1..=7 {
+            let tick = desktop::Message::OfflineTick(now + TICK * n);
+            let _ = app.update(Message::Desktop(tick));
+        }
+        app.desktop.tray.state().offline
+    };
+    assert_eq!(set(&mut app, 0, ConnectionState::Connected), None);
+    assert_eq!(set(&mut app, 1, lost()), None, "not at once");
+    assert_eq!(minute(&mut app).as_deref(), Some("No connection: Two"));
+    assert_eq!(set(&mut app, 1, ConnectionState::Connected), None);
+    let _ = set(&mut app, 1, lost());
+    assert!(minute(&mut app).is_some());
+    assert_eq!(set(&mut app, 1, ConnectionState::LoggedOut), None);
+}
+
 /// Shows the admin settings page of `sid` with an unsaved edit.
 fn dirty_admin(app: &mut App, sid: &ServerId) {
     let mut ws = admin_ws();

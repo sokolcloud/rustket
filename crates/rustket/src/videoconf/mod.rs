@@ -101,7 +101,7 @@ pub struct Calls {
     /// Last mic/cam choice (the web default is mic on, camera off).
     pub mic: bool,
     pub cam: bool,
-    notify: notify::CallNotifier,
+    pub(crate) notify: notify::CallNotifier,
     /// The embedded-provider hint was shown this run.
     embedded_hint: bool,
     /// When the armed info-drain timer fires.
@@ -749,7 +749,7 @@ fn run(app: &mut App, sid: &ServerId, cmds: Vec<CallCommand>) -> Out {
                 }
             }
             CallCommand::Notify(id) => {
-                if !app.focused && alerts(app, sid).notify {
+                if !app.window_in_use() && alerts(app, sid).notify {
                     let caller = app
                         .calls
                         .manager(sid)

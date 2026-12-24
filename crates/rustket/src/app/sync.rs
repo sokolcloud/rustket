@@ -142,7 +142,7 @@ impl App {
                 &s.workspace,
                 focused_rid,
                 focused_tmid,
-                self.focused && server_active,
+                self.window_in_use() && server_active,
             )
         {
             let sid = sid.clone();
@@ -157,7 +157,7 @@ impl App {
             server_active,
             focused_rid,
             focused_tmid,
-            window_active: self.focused,
+            window_active: self.window_in_use(),
             multi_server: self.config.servers.len() > 1,
             paused: rustket_core::quiet::quiet_state(
                 &self.config.pause,

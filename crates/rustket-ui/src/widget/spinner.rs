@@ -1,5 +1,6 @@
 //! Loading indicators and empty states.
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use iced::advanced::layout::{self, Layout};
@@ -15,6 +16,17 @@ use iced::{
 use crate::icon::{self, Icon};
 use crate::style;
 use crate::theme::{SPACE_2, SPACE_3, TEXT_BODY, TEXT_SUBTITLE, font_semibold};
+
+thread_local! {
+    /// The window is hidden (the widgets run on its thread).
+    static RESTING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Stops the spinners while the window is hidden, as each of their frames
+/// draws it whole. Showing the window draws it, and they go on.
+pub fn rest_spinners(resting: bool) {
+    RESTING.set(resting);
+}
 
 /// Animated ring of dots; takes the surrounding text colour.
 pub fn spinner<'a, Message: 'a>(size: f32) -> Element<'a, Message> {
@@ -81,7 +93,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spinner {
             let state = tree.state.downcast_mut::<SpinnerState>();
             state.now = *now;
             // Animate only while visible; scrolling it back into view redraws anyway.
-            if layout.bounds().intersects(viewport) {
+            if !RESTING.get() && layout.bounds().intersects(viewport) {
                 shell.request_redraw_at(window::RedrawRequest::At(*now + FRAME));
             }
         }
@@ -170,4 +182,45 @@ pub fn empty_state<'a, Message: 'a>(
         .center(Length::Fill)
         .padding(SPACE_3)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use iced_runtime::user_interface::{Cache, State, UserInterface};
+
+    use super::*;
+
+    /// A spinner asks for its next frame only while the window is shown.
+    #[test]
+    fn a_hidden_window_draws_no_frames() {
+        let mut renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
+            crate::theme::font_regular(),
+            iced::Pixels(TEXT_BODY),
+        ));
+        let mut next = || {
+            let mut ui = UserInterface::build(
+                spinner::<()>(20.0),
+                Size::new(100.0, 100.0),
+                Cache::new(),
+                &mut renderer,
+            );
+            let frame = Event::Window(window::Event::RedrawRequested(Instant::now()));
+            let (state, _) = ui.update(
+                &[frame],
+                mouse::Cursor::Unavailable,
+                &mut renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut Vec::new(),
+            );
+            match state {
+                State::Updated { redraw_request, .. } => redraw_request,
+                State::Outdated => panic!("outdated"),
+            }
+        };
+        assert!(matches!(next(), window::RedrawRequest::At(_)));
+        rest_spinners(true);
+        assert_eq!(next(), window::RedrawRequest::Wait);
+        rest_spinners(false);
+        assert!(matches!(next(), window::RedrawRequest::At(_)));
+    }
 }

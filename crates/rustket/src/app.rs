@@ -992,17 +992,17 @@ impl App {
                 Task::none()
             }
             Message::WindowFocused(f) => {
-                self.focused = f;
-                if f {
-                    self.retry_waiting(Instant::now());
-                } else {
-                    crate::cache::store_drafts(self);
-                }
                 let desktop = self
                     .desktop
                     .on_focus_changed(f, &self.config.ui)
                     .map(Message::Desktop);
                 // The room read mark follows in `sync_room_visibility`.
+                if !f {
+                    self.focused = false;
+                    crate::cache::store_drafts(self);
+                } else if self.desktop.focused {
+                    self.on_focus_gained();
+                }
                 desktop
             }
             Message::Tick => {

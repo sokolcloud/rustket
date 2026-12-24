@@ -52,6 +52,9 @@ jobs:
         run: |
           sudo install -d -o root -g root -m 755 /etc/rustket /etc/rustket/policies /etc/rustket/policies/managed
           sudo install -o root -g root -m 644 crates/rustket-core/tests/fixtures/policy/ci-managed.json /etc/rustket/policies/managed/50-rustket-ci.json
+      # The desktop's D-Bus tests start a bus of their own; with `CI` set they fail without it.
+      - name: Make sure of dbus-daemon
+        run: command -v dbus-daemon || { sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus; }
       # Here and in the other jobs: every pass runs whatever became of the one before, and one
       # that failed fails the step at its end. `--tests` leaves the examples out, which no test
       # runs: linking them takes minutes and gigabytes per pass. Clippy checks them everywhere,

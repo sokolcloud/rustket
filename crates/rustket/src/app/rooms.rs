@@ -16,6 +16,18 @@ use crate::room::{self, RoomView, UpdateCtx};
 use crate::workspace::sidebar;
 
 impl App {
+    /// The window has the focus (on X11 after the server confirmed it).
+    pub(super) fn on_focus_gained(&mut self) {
+        self.focused = true;
+        self.retry_waiting(Instant::now());
+    }
+
+    /// Whether the user can be looking at the window: neither hidden nor
+    /// minimized, and focused.
+    pub(crate) fn window_in_use(&self) -> bool {
+        self.focused && self.desktop.in_use()
+    }
+
     /// Tells every room view whether it is on screen: the window is
     /// focused, its server is active and the server view is shown (not a
     /// page such as Settings or Administration, a view in place of the room
@@ -23,7 +35,8 @@ impl App {
     /// the server's active room. A room that
     /// becomes readable catches up on its read mark (`RoomView::set_visible`).
     pub(super) fn sync_room_visibility(&mut self) -> Task<Message> {
-        let shown = self.focused && matches!(self.screen, Screen::Server) && self.modals.is_empty();
+        let shown =
+            self.window_in_use() && matches!(self.screen, Screen::Server) && self.modals.is_empty();
         let mut tasks = Vec::new();
         for (sid, s) in self.servers.iter_mut() {
             let server_shown = shown && self.active.as_ref() == Some(sid) && !s.room_area_taken();
@@ -826,6 +839,65 @@ pub(super) mod tests {
         );
         assert_eq!(rv.timeline.selected(), None);
         assert!(rv.timeline.at_bottom());
+    }
+
+    /// Nothing is read in a hidden or minimized window, whatever X tells it
+    /// of the focus; it is read again once the window has the focus.
+    #[tokio::test]
+    async fn a_hidden_window_reads_nothing() {
+        let (mut app, sid) = app();
+        open_thread(&mut app, &sid, "T");
+        assert!(room(&app, &sid).is_visible());
+        app.desktop = crate::desktop::Desktop::x11_with_tray();
+        app.config.ui.close_to_tray = true;
+        let read = |app: &mut App, what: Message| {
+            let _ = app.update(what);
+            room(app, &sid).is_visible()
+        };
+        assert!(read(&mut app, Message::Noop));
+        assert!(!read(
+            &mut app,
+            Message::CloseRequested(iced::window::Id::unique())
+        ));
+        assert!(app.desktop.hidden);
+        assert!(!read(&mut app, Message::WindowFocused(false)));
+        assert!(!read(&mut app, Message::WindowFocused(true)));
+        // A second start shows it.
+        assert!(!read(&mut app, Message::DeepLinks(Vec::new())));
+        assert!(!app.desktop.hidden);
+        let answer = app.desktop.focus_answer().unwrap();
+        assert!(read(&mut app, Message::Desktop(answer)));
+        // Minimized: the same words, and the server never says yes.
+        assert!(!read(&mut app, Message::WindowFocused(false)));
+        assert!(!read(&mut app, Message::WindowFocused(true)));
+    }
+
+    /// The next notification server counts from 1 again: a click there does
+    /// not reach what the one before it showed.
+    #[tokio::test]
+    async fn ids_end_with_the_notification_server() {
+        use crate::desktop::notifications::{Event, Message as Note, MockNotifier};
+        use crate::later::notify::{Msg as Reminder, Shown};
+        use crate::videoconf::notify as call;
+        let (mut app, sid) = app();
+        let backend = std::sync::Arc::new(MockNotifier::default());
+        let shown = |id| Event::Shown {
+            id,
+            server_sound: false,
+        };
+        let n = &mut app.reminder_timer.notify;
+        let _ = n.show_missed(backend.clone(), &sid, 2, None);
+        let _ = n.update(Reminder::Shown(Shown::Missed(sid.clone()), shown(1), None));
+        let n = &mut app.calls.notify;
+        let _ = n.show(backend, &sid, "c", "bob");
+        let _ = call::update(n, call::Msg::Shown(sid.clone(), "c".into(), shown(2)));
+        assert!(app.reminder_timer.notify.owns(1));
+        let gone = crate::desktop::Message::Notifications(Note::ServerGone);
+        let _ = app.update(Message::Desktop(gone));
+        assert!(!app.reminder_timer.notify.owns(1));
+        let click = crate::desktop::notifications::Signal::Action("default".into());
+        let (call, _) = call::update(&mut app.calls.notify, call::Msg::Signal(2, click));
+        assert!(call.is_none());
     }
 
     /// `app()` with a second room R2 the user is in.

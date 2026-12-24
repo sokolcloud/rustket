@@ -69,6 +69,11 @@ written offline that were not sent yet. Deleted on logout or when the server is
 removed; Settings \(-> Storage \(-> Offline cache \(-> Clear empties it but keeps
 unsent messages. Do not delete it by hand while unsent messages may be queued.
 .TP
+.I ~/.local/state/rustket/logs/crash.log
+One line per crash: the time, the version, the system, the thread and the place
+in the code, never message text. \fBrustket.log\fR beside it is the diagnostic
+log, kept only when it is turned on in the settings.
+.TP
 .I ~/.local/share/rustket/secrets.json
 Fallback token store (mode 0600), used only when no Secret Service keyring is
 available. Tokens are normally kept in the keyring.

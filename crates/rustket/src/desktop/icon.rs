@@ -133,6 +133,40 @@ pub fn menubar_png(level: TrayLevel) -> &'static [u8] {
     }
 }
 
+/// How much of the logo's opacity is left while an account has no connection.
+const DIMMED: (u16, u16) = (2, 5);
+
+/// `px` with the logo dimmed: every pixel that is the same in the `plain`
+/// icon. The dot or counter drawn over it keeps its full strength.
+fn dim_logo(px: &mut [u8], plain: &[u8]) {
+    let (px, plain) = (px.as_chunks_mut::<4>().0, plain.as_chunks::<4>().0);
+    for (p, logo) in px.iter_mut().zip(plain) {
+        if p == logo {
+            p[3] = (u16::from(p[3]) * DIMMED.0 / DIMMED.1) as u8;
+        }
+    }
+}
+
+/// The tray icon of `size` with `art` (see [`png_art`]); `dimmed`: an
+/// account is without a connection.
+pub fn tray_rgba(size: u32, art: TrayArt, dimmed: bool) -> Option<(u32, u32, Vec<u8>)> {
+    let (w, h, mut px) = rgba_art(size, art)?;
+    if dimmed {
+        dim_logo(&mut px, &rgba(size, TrayLevel::None)?.2);
+    }
+    Some((w, h, px))
+}
+
+/// [`menubar_rgba_art`], dimmed as [`tray_rgba`].
+#[cfg(any(target_os = "macos", test))]
+pub fn menubar_tray_rgba(art: TrayArt, dimmed: bool) -> Option<(u32, u32, Vec<u8>)> {
+    let (w, h, mut px) = menubar_rgba_art(art)?;
+    if dimmed {
+        dim_logo(&mut px, &menubar_rgba(TrayLevel::None)?.2);
+    }
+    Some((w, h, px))
+}
+
 /// Decoded [`menubar_png`]: `(width, height, rgba)`.
 #[cfg(any(target_os = "macos", test))]
 pub fn menubar_rgba(level: TrayLevel) -> Option<(u32, u32, Vec<u8>)> {
@@ -285,11 +319,12 @@ pub fn tray_pixmaps(level: TrayLevel) -> Vec<ksni::Icon> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-/// Tray pixmaps of `art` (several sizes; the host picks the best one).
-pub fn tray_pixmaps_art(art: TrayArt) -> Vec<ksni::Icon> {
+/// Tray pixmaps of `art` (several sizes; the host picks the best one), see
+/// [`tray_rgba`].
+pub fn tray_pixmaps_art(art: TrayArt, dimmed: bool) -> Vec<ksni::Icon> {
     [22u32, 32, 48, 64]
         .iter()
-        .filter_map(|s| rgba_art(*s, art))
+        .filter_map(|s| tray_rgba(*s, art, dimmed))
         .map(|(w, h, px)| ksni::Icon {
             width: w as i32,
             height: h as i32,
@@ -450,8 +485,47 @@ mod tests {
         );
         #[cfg(all(unix, not(target_os = "macos")))]
         for art in RC_ARTS {
-            assert_eq!(tray_pixmaps_art(art).len(), 4);
+            assert_eq!(tray_pixmaps_art(art, false).len(), 4);
         }
+    }
+
+    /// A dimmed icon is the same picture with a fainter logo; the dot or the
+    /// counter keeps its colours, in the macOS menu bar too.
+    #[test]
+    fn a_dimmed_logo_keeps_its_badge() {
+        let arts = RC_ARTS
+            .into_iter()
+            .chain(LEVELS.map(TrayArt::Level))
+            .chain([TrayArt::Plain]);
+        for art in arts {
+            for &size in RC_SIZES {
+                let (w, _, full) = tray_rgba(size, art, false).unwrap();
+                assert_eq!(full, rgba_art(size, art).unwrap().2);
+                let (_, _, dim) = tray_rgba(size, art, true).unwrap();
+                // The bubble's left side, away from every badge.
+                let logo = (size / 4, size / 3);
+                assert_eq!(pixel(&full, w, logo)[3], 255, "{art:?} {size}");
+                assert_eq!(pixel(&dim, w, logo)[3], 102, "{art:?} {size}");
+                let badge = match art {
+                    TrayArt::Level(TrayLevel::None) | TrayArt::Plain => continue,
+                    TrayArt::Level(_) => (size * 52 / 64, size * 12 / 64),
+                    _ => (size * 3 / 4, size * 3 / 4 - size * 3 / 20),
+                };
+                assert_eq!(
+                    pixel(&dim, w, badge),
+                    pixel(&full, w, badge),
+                    "{art:?} {size}"
+                );
+            }
+        }
+        let bar = |level, dimmed| menubar_tray_rgba(TrayArt::Level(level), dimmed).unwrap();
+        let (w, _, dim) = bar(TrayLevel::Mention, true);
+        assert_eq!(pixel(&dim, w, (8, 20))[3], 102, "glyph");
+        assert_eq!(pixel(&dim, w, (36, 8))[3], 255, "dot");
+        assert_eq!(
+            bar(TrayLevel::Mention, false).2,
+            menubar_rgba(TrayLevel::Mention).unwrap().2
+        );
     }
 
     /// The window icon: the desktop app's cut-out (a disc of radius

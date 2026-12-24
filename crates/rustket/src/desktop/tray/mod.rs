@@ -3,7 +3,9 @@
 //! macOS a monochrome template glyph with a dot for mentions and `@all` and a
 //! ring otherwise), a tooltip with the counts (and a notification pause) and
 //! a menu: open, status, pause notifications, quit. Clicking the icon
-//! toggles the window.
+//! toggles the window. While an account has been without a connection for
+//! long the logo is dimmed (never its dot or counter) and a line in the
+//! tooltip and the menu says so.
 //!
 //! Backends: a StatusNotifierItem (ksni) on Linux and the BSDs, `tray-icon`
 //! on Windows and macOS. The app's state is kept in a `watch` channel; the
@@ -33,7 +35,8 @@ use super::Request;
 pub enum Message {
     /// The platform event loop runs: create the icon (`tray-icon` backend).
     Init,
-    /// The tray service started (`true`) or no tray host is available.
+    /// The icon is in a tray (`true`) or there is none now; it can change
+    /// any time (a panel that starts late or restarts).
     Ready(bool),
     /// The icon was clicked.
     Activate,
@@ -150,6 +153,8 @@ pub struct TrayState {
     pub paused: Option<String>,
     /// Labels of the pause presets (`PausePreset::ALL` order).
     pub pause_labels: Vec<String>,
+    /// Accounts are without a connection: the line saying which.
+    pub offline: Option<String>,
     /// Bumped to rebuild labels (language change).
     pub revision: u64,
 }
@@ -164,7 +169,7 @@ pub fn status_label(s: UserStatus) -> String {
     .into_owned()
 }
 
-/// Tooltip text for the counts (and the pause).
+/// Tooltip text for the counts (and a lost connection, and the pause).
 pub fn tooltip(state: &TrayState) -> String {
     let counts = match (state.scheme, state.unread, state.mentions) {
         (IndicatorScheme::RocketChat, ..) => match state.rc {
@@ -179,10 +184,27 @@ pub fn tooltip(state: &TrayState) -> String {
         (_, u, 0) => t!("desktop.tray_unread", count = u).into_owned(),
         (_, u, m) => t!("desktop.tray_unread_mentions", mentions = m, count = u).into_owned(),
     };
-    match &state.paused {
-        Some(p) => format!("{counts}\n{p}"),
-        None => counts,
+    let mut text = counts;
+    for line in [&state.offline, &state.paused].into_iter().flatten() {
+        text.push('\n');
+        text.push_str(line);
     }
+    text
+}
+
+/// `text` in at most `max` UTF-16 units: Windows takes a tooltip of 128 with
+/// its end mark.
+#[cfg(any(windows, test))]
+fn cut_utf16(mut text: String, max: usize) -> String {
+    let mut units = 0;
+    let end = text.char_indices().find_map(|(at, c)| {
+        units += c.len_utf16();
+        (units > max).then_some(at)
+    });
+    if let Some(end) = end {
+        text.truncate(end);
+    }
+    text
 }
 
 /// What a `tray-icon` backend redraws when the state goes from `shown` to
@@ -201,9 +223,13 @@ impl Repaint {
         let relabel = state.revision != shown.revision;
         let counts = |s: &TrayState| (s.unread, s.mentions, s.scheme, s.rc);
         Self {
-            icon: state.art != shown.art,
-            tooltip: relabel || counts(state) != counts(shown) || state.paused != shown.paused,
+            icon: state.art != shown.art || state.offline.is_some() != shown.offline.is_some(),
+            tooltip: relabel
+                || counts(state) != counts(shown)
+                || state.offline != shown.offline
+                || state.paused != shown.paused,
             menu: relabel
+                || state.offline != shown.offline
                 || state.status != shown.status
                 || state.offered != shown.offered
                 || state.paused != shown.paused
@@ -337,6 +363,16 @@ impl Tray {
             let changed = s.paused != paused || s.pause_labels != labels;
             s.paused = paused;
             s.pause_labels = labels;
+            changed
+        });
+        self.apply();
+    }
+
+    /// The line about accounts without a connection (`None`: all have one).
+    pub fn set_offline(&mut self, line: Option<String>) {
+        self.state.send_if_modified(|s| {
+            let changed = s.offline != line;
+            s.offline = line;
             changed
         });
         self.apply();
@@ -491,6 +527,45 @@ mod tests {
         ));
         let (_, r) = tray.update(Message::Resume);
         assert!(matches!(r.as_slice(), [Request::Resume]));
+    }
+
+    #[test]
+    fn a_windows_tooltip_is_cut_at_a_character() {
+        assert_eq!(cut_utf16("Связь".into(), 5), "Связь");
+        assert_eq!(cut_utf16("Связь".into(), 4), "Связ");
+        assert_eq!(cut_utf16("a😀b".into(), 2), "a");
+        assert_eq!(cut_utf16("a😀b".into(), 3), "a😀");
+    }
+
+    /// A lost connection adds its line and dims the icon; the counts and the
+    /// dot stay, and with the connection all is as before.
+    #[test]
+    fn a_lost_connection_is_a_line_and_a_repaint() {
+        rust_i18n::set_locale("en");
+        let mut tray = Tray::default();
+        tray.set_unread(&WorkspaceSignal {
+            mentions: 1,
+            strongest: Some(BadgeVariant::Mention),
+            rooms: 2,
+        });
+        tray.set_pause(Some("Paused".into()), Vec::new());
+        let before = tray.state();
+        tray.set_offline(Some("No connection".into()));
+        let after = tray.state();
+        assert_eq!(
+            tooltip(&after),
+            "Mentions: 1 · unread rooms: 2\nNo connection\nPaused"
+        );
+        assert_eq!(after.art, TrayArt::Level(TrayLevel::Mention));
+        let r = Repaint::of(&before, &after);
+        assert!(r.icon && r.tooltip && r.menu && !r.title, "{r:?}");
+        // Another account joins: the icon is dimmed already.
+        tray.set_offline(Some("No connection: a, b".into()));
+        let r = Repaint::of(&after, &tray.state());
+        assert!(!r.icon && r.tooltip && r.menu, "{r:?}");
+        tray.set_offline(None);
+        assert_eq!(tray.state(), before);
+        assert!(Repaint::of(&after, &before).icon);
     }
 
     fn rc(unread: u64, bullet: bool) -> RcSignal {

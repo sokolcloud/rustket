@@ -820,6 +820,15 @@ impl App {
                     tmid: Some(tmid),
                 }),
                 desktop::Request::ShowWindow => self.desktop.show_window().map(Message::Desktop),
+                desktop::Request::Focused => {
+                    self.on_focus_gained();
+                    Task::none()
+                }
+                desktop::Request::NotificationsForgotten => {
+                    self.reminder_timer.notify.forget_ids();
+                    self.calls.notify.forget_ids();
+                    Task::none()
+                }
                 desktop::Request::Navigate(nav) => {
                     let show = self.desktop.show_window().map(Message::Desktop);
                     if self.menu_may_navigate(&nav) {
@@ -955,6 +964,20 @@ impl App {
             .desktop
             .on_state(&logged_in, self.active.as_ref())
             .map(Message::Desktop);
+        // A server the policy suspends has no connection on purpose, and one
+        // that rejected the token waits for a sign-in.
+        let accounts: Vec<_> = self
+            .servers
+            .values()
+            .filter(|s| live && s.is_logged_in() && !self.is_suspended(&s.id))
+            .filter(|s| *s.workspace.connection() != ConnectionState::LoggedOut)
+            .map(|s| desktop::offline::Account {
+                id: &s.id,
+                name: &s.name,
+                connected: *s.workspace.connection() == ConnectionState::Connected,
+            })
+            .collect();
+        self.desktop.follow_connections(&accounts);
         let scheme = self.config.ui.indicator_scheme;
         let rc = match scheme {
             IndicatorScheme::RocketChat if live => self.rc_signal(),

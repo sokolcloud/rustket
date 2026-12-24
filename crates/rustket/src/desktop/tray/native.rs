@@ -24,7 +24,7 @@ use rust_i18n::t;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use super::{Message, Repaint, TrayArt, TrayState, pause_entries, status_label, tooltip};
+use super::{Message, Repaint, TrayState, pause_entries, status_label, tooltip};
 
 const ID_OPEN: &str = "open";
 const ID_QUIT: &str = "quit";
@@ -71,13 +71,14 @@ pub fn events() -> impl futures::Stream<Item = Message> {
     futures::stream::once(async { Message::Init }).chain(rx)
 }
 
-fn icon_art(art: TrayArt) -> Option<Icon> {
+fn icon_art(state: &TrayState) -> Option<Icon> {
+    let (art, dimmed) = (state.art, state.offline.is_some());
     // tray-icon draws an image taller than 22 px at 22 pt with its pixel
     // size taken as points, so the 44 px template is 22 pt, crisp at 2x.
     #[cfg(target_os = "macos")]
-    let (w, h, px) = super::super::icon::menubar_rgba_art(art)?;
+    let (w, h, px) = super::super::icon::menubar_tray_rgba(art, dimmed)?;
     #[cfg(windows)]
-    let (w, h, px) = super::super::icon::rgba_art(ICON_SIZE, art)?;
+    let (w, h, px) = super::super::icon::tray_rgba(ICON_SIZE, art, dimmed)?;
     Icon::from_rgba(px, w, h)
         .inspect_err(|e| tracing::debug!(error = %e, "bad tray icon"))
         .ok()
@@ -103,6 +104,11 @@ fn menu(state: &TrayState) -> Menu {
         true,
         None,
     ))];
+    if let Some(line) = &state.offline {
+        // `&` marks a shortcut letter.
+        let line = line.replace('&', "&&");
+        items.push(Box::new(MenuItem::new(line, false, None)));
+    }
     if let Some(status) = state.status
         && !state.offered.is_empty()
     {
@@ -155,7 +161,10 @@ fn menu(state: &TrayState) -> Menu {
 }
 
 fn tooltip_text(state: &TrayState) -> String {
-    format!("{}\n{}", t!("desktop.app_name"), tooltip(state))
+    let text = format!("{}\n{}", t!("desktop.app_name"), tooltip(state));
+    #[cfg(windows)]
+    let text = super::cut_utf16(text, 127);
+    text
 }
 
 fn set_handlers() {
@@ -225,7 +234,7 @@ pub fn create(state: &TrayState) -> bool {
             .with_tooltip(tooltip_text(state))
             .with_menu(Box::new(menu(state)))
             .with_menu_on_left_click(false);
-        if let Some(i) = icon_art(state.art) {
+        if let Some(i) = icon_art(state) {
             #[cfg(target_os = "macos")]
             {
                 builder = builder.with_icon_templated(i);
@@ -268,7 +277,7 @@ pub fn apply(state: &TrayState) {
         let set = |i| n.icon.set_icon(i);
         let repaint = Repaint::of(&n.shown, state);
         if repaint.icon
-            && let Err(e) = set(icon_art(state.art))
+            && let Err(e) = set(icon_art(state))
         {
             tracing::debug!(error = %e, "tray icon");
         }

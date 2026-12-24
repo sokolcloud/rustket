@@ -45,6 +45,14 @@ pub fn hide_if_minimized() -> Task<bool> {
     })
 }
 
+/// The window's id in the window system.
+pub fn raw_id() -> Task<u64> {
+    window::latest().then(|id| match id {
+        Some(id) => window::raw_id::<u64>(id),
+        None => Task::none(),
+    })
+}
+
 /// Sets the window icon.
 pub fn set_icon<T: Send + 'static>(icon: iced::window::Icon) -> Task<T> {
     window::latest().then(move |id| match id {

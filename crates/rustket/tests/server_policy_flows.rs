@@ -529,6 +529,38 @@ async fn refresh_suspends_and_resumes() {
     assert!(a.config.pending_secret_deletions.is_empty());
 }
 
+/// A suspended server is without a connection on purpose: the tray does not
+/// tell of it, also when a sign-in ended after the suspension.
+#[tokio::test]
+async fn the_tray_is_silent_about_a_suspended_server() {
+    use rustket::desktop::{self, offline::TICK};
+    let dir = tempfile::tempdir().unwrap();
+    let ids = write_config(dir.path(), &[("https://chat.corp.example", Some("U1"))]);
+    let sid = &ids[0];
+    let mut a = app(dir.path(), Arc::default());
+    boot(&mut a, &store_with(&[(sid, "U1")]));
+    let minute = |a: &mut App| {
+        let s = a.servers.get_mut(sid).unwrap();
+        s.credentials = Some(Credentials::new("U1", "T-U1"));
+        s.workspace
+            .apply_connection(rustket_core::workspace::ConnectionState::Reconnecting {
+                attempt: 1,
+                reason: None,
+            });
+        let _ = a.update(Message::Noop);
+        let now = std::time::Instant::now();
+        for n in 1..=7 {
+            let tick = desktop::Message::OfflineTick(now + TICK * n);
+            let _ = a.update(Message::Desktop(tick));
+        }
+        a.desktop.tray.state().offline
+    };
+    assert!(minute(&mut a).is_some());
+    let _ = a.set_policy(allowed(&["other.example"]));
+    assert!(a.is_suspended(sid));
+    assert_eq!(minute(&mut a), None);
+}
+
 /// The suspension closes the offline cache without deleting it (its outbox
 /// included) and keeps the image cache; the resumed account opens it again.
 #[tokio::test(flavor = "multi_thread")]

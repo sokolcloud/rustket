@@ -1667,7 +1667,7 @@ fn call(cfg: &AppConfig, env: &HelpEnv) -> Outcome {
                 .unwrap_or(SoundOff::Setting),
         )
     });
-    // mirrors crates/rustket/src/videoconf/mod.rs (`!app.focused &&
+    // mirrors crates/rustket/src/videoconf/mod.rs (`!app.window_in_use() &&
     // alerts.notify`): the focus is App state, so the outcome says it.
     out.toast = Some(if alerts.notify {
         Toast::Shown {
