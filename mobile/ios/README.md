@@ -527,18 +527,18 @@ from one iOS to the next. On a turned phone an open search leaves no bar: cancel
 a wrong language, an empty screen, pale words in the dark.
 
 Noted there with the reason beside them, and no failure either: lines of a menu (the system's height, 42
-points), the system's alerts, the keyboard, a workspace that is called by its address, names and previews of
-rooms that end after their lines, the search field with its two buttons, which the tree has with 28 or 38, 20
-and 38 points (the system's sizes; only the field, what is in it and the button right beside it, and only
-without an identifier of ours), "Close" of the display's sheet and the system's handle above it, 35 and 23
-points high in the tree (pass 11 taps "Close" at both edges of those 35 points; since iOS 27 it takes a tap 20
-points from its middle too, and before that a tap there is only noted), links in the text of a message, which
-are as high as its lines (each is an action of the message as well), and what does not grow with the text: the
-title and the buttons of the rooms' bar, "Close", the title of a room in its bar and the letter of an avatar.
-The bar draws that title once more without an identifier: known by its place and its words, so that a text cut
-off in the list still fails. Before iOS 27 the audit also says that a field with the keyboard and a text in it
-ignores the text size, which it does not: the walks measure the field instead. Four more have a likely cause,
-not a proven one:
+points), the system's alerts, the keyboard (an empty place for a suggestion by the bar it lies in), a workspace
+that is called by its address, names and previews of rooms that end after their lines, the search field with its
+two buttons, which the tree has with 28 or 38, 20 and 38 points (the system's sizes; only the field, what is in
+it and the button right beside it, and only without an identifier of ours), "Close" of the display's sheet and
+the system's handle above it, 35 and 23 points high in the tree (pass 11 taps "Close" at both edges of those 35
+points; since iOS 27 it takes a tap 20 points from its middle too, and before that a tap there is only noted),
+links in the text of a message, which are as high as its lines (each is an action of the message as well), and
+what does not grow with the text: the title and the buttons of the rooms' bar, "Close", the title of a room in
+its bar and the letter of an avatar. The bar draws that title once more without an identifier: known by its
+place and its words, so that a text cut off in the list still fails. Before iOS 27 the audit also says that a
+field with the keyboard and a text in it ignores the text size, which it does not: the walks measure the field
+instead. Four more have a likely cause, not a proven one:
 
 - The texts of the strip "Connection lost" that ignore the text size, before iOS 27 only: iOS 26.5 says so of all
   three at once in some audits and not in others. The strip's countdown draws them anew each second while the

@@ -21,12 +21,14 @@ extension Walk {
         ]
         var issues: [(type: XCUIAccessibilityAuditType, words: String, more: String, place: Shown.Part?)] = []
         var kinds = XCUIAccessibilityAuditType.all
+        var bar: CGRect?
         for attempt in 1...3 {
             issues = []
             do {
                 try app.performAccessibilityAudit(for: kinds) { issue in
                     var place: Shown.Part?
                     if let element = issue.element, element.exists { place = Shown.Part(element) }
+                    if bar == nil, place?.isWordless == true { bar = self.suggestions }
                     // Often the only trace of what the audit gives no element for.
                     let more = place == nil ? " (\(issue.detailedDescription))" : ""
                     issues.append((issue.auditType, issue.compactDescription, more, place))
@@ -52,6 +54,12 @@ extension Walk {
         // The audit takes seconds, and may name what came or changed after the picture.
         lazy var later = (try? app.snapshot()).map(Shown.init)
         func isEither(_ holds: (Shown) -> Bool) -> Bool { holds(shown) || later.map(holds) == true }
+        func text(_ frames: [CGRect]) -> String {
+            frames.isEmpty ? "none" : frames.map { "\($0)" }.joined(separator: " ")
+        }
+        lazy var bars =
+            "the bar of suggestions: \(text([bar].compactMap { $0 })), in the picture's snapshot: "
+            + "\(text(shown.suggestions)), in a later one: \(later.map { text($0.suggestions) } ?? "no snapshot")"
         let doubtsTyping = issues.contains { $0.type == .dynamicType && $0.place.map(isTyping) == true }
         for issue in issues {
             let type = Self.name(of: issue.type)
@@ -120,13 +128,18 @@ extension Walk {
                 try note(name, type, issue.words, "\(place) (the system's search)")
             } else if let part = issue.place, isEither({ $0.isKeyboard(part) }) {
                 try note(name, type, issue.words, "\(place) (keyboard)")
+            } else if let part = issue.place, let bar, part.isEmptySuggestion(in: bar) {
+                // Over the turned keyboard of iOS 26.5 the snapshots do not tell it, though the printed tree has the
+                // bar and its places where they are. Why is not known: the line says what each of them gave.
+                try note(name, type, issue.words, "\(place) (keyboard, \(bars))")
             } else if issue.type == .sufficientElementDescription, let part = issue.place,
                 behindSheet?.isKeyboard(part) == true
             {
                 // The field behind the sheet keeps the cursor, and the audit at times sees its keyboard.
                 try note(name, type, issue.words, "\(place) (keyboard, behind the sheet)")
             } else {
-                XCTFail("\(name): \(type): \(issue.words): \(place)\(issue.more)", file: file, line: line)
+                let more = issue.place?.isWordless == true ? "; \(bars)" : issue.more
+                XCTFail("\(name): \(type): \(issue.words): \(place)\(more)", file: file, line: line)
             }
         }
         if issues.contains(where: { $0.place == nil }) { try checkCeilings(name, file: file, line: line) }
@@ -197,6 +210,12 @@ extension Walk {
         else { return false }
         return bar.contains(part.frame) && title.frame.insetBy(dx: -4, dy: -6).contains(part.frame)
             && (part.label == title.label || (title.value as? String)?.contains(part.label) == true)
+    }
+
+    /// The keyboard's bar of suggestions by its live element, as the audit gives its own.
+    private var suggestions: CGRect? {
+        let bar = app.otherElements[Shown.idOfSuggestions].firstMatch
+        return bar.exists ? bar.frame : nil
     }
 
     static var isBefore27: Bool {

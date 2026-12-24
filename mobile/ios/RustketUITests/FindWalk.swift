@@ -72,6 +72,7 @@ final class FindWalk: WalkCase {
         let suggestions = Made(.other, id: "SystemInputAssistantView", bar, holds: [Made(.button, "", place)])
         let keyboard = Made(.window, holds: [suggestions, Made(.keyboard)])
         let shown = Shown(Made(.application, holds: [Made(.window, holds: [ours]), keyboard]))
+        XCTAssertEqual(shown.suggestions, [bar])
         func isKeyboard(_ made: Made) -> Bool { shown.isKeyboard(Shown.Part(made)) }
         XCTAssertTrue(isKeyboard(Made(.other, "", place)))
         XCTAssertTrue(isKeyboard(Made(.button, "", place)))
@@ -81,6 +82,11 @@ final class FindWalk: WalkCase {
         XCTAssertFalse(isKeyboard(Made(.other, "", id: "ours", place)))
         XCTAssertFalse(isKeyboard(Made(.textField, "", place)))
         XCTAssertFalse(isKeyboard(ours))
+        // By the bar alone, in a window that is not known as the keyboard's, and by the frame of its live element.
+        XCTAssertTrue(Shown(suggestions).isKeyboard(Shown.Part(Made(.other, "", place))))
+        XCTAssertTrue(Shown.Part(Made(.other, "", place)).isEmptySuggestion(in: bar))
+        XCTAssertFalse(Shown.Part(Made(.other, "Words", place)).isEmptySuggestion(in: bar))
+        XCTAssertFalse(Shown.Part(Made(.other, "")).isEmptySuggestion(in: .zero))
     }
 
     /// Its button and the texts in its lines, not a message under it or beside it.

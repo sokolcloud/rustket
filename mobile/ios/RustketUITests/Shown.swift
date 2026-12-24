@@ -24,6 +24,13 @@ struct Shown {
             if id.isEmpty, label.isEmpty { return "\"\" (type \(type.rawValue), \(frame))" }
             return id.isEmpty ? "\"\(label)\"" : id
         }
+
+        /// As an empty place for a suggestion is: a button on iOS 27, none on 26.5.
+        var isWordless: Bool { [.button, .other].contains(type) && id.isEmpty && label.isEmpty }
+
+        func isEmptySuggestion(in bar: CGRect) -> Bool {
+            isWordless && !bar.isEmpty && bar.insetBy(dx: -0.5, dy: -0.5).contains(frame)
+        }
     }
 
     /// Buttons, links and text fields outside the keyboard and an open menu.
@@ -46,6 +53,9 @@ struct Shown {
     /// The messages of a room show.
     private(set) var hasTimeline = false
     private var keyboard: [Part] = []
+    /// The bar of suggestions over the keyboard's keys, whatever window it is in.
+    private(set) var suggestions: [CGRect] = []
+    static let idOfSuggestions = "SystemInputAssistantView"
 
     init(_ snapshot: any XCUIElementSnapshot) {
         add(snapshot, inKeyboard: false, inMenu: false, inSearch: false, inRow: false)
@@ -74,16 +84,8 @@ struct Shown {
     }
 
     func isKeyboard(_ part: Part) -> Bool {
-        part.type == .keyboard || part.type == .key || keyboard.contains(part) || isEmptySuggestion(part)
-    }
-
-    /// An empty place in the keyboard's bar of suggestions: a button on iOS 27. On 26.5 the audit's element was no
-    /// button and none of the parts of the picture, likely since its kind changes.
-    private func isEmptySuggestion(_ part: Part) -> Bool {
-        [.button, .other].contains(part.type) && part.id.isEmpty && part.label.isEmpty
-            && keyboard.contains {
-                $0.id == "SystemInputAssistantView" && $0.frame.insetBy(dx: -0.5, dy: -0.5).contains(part.frame)
-            }
+        part.type == .keyboard || part.type == .key || keyboard.contains(part)
+            || suggestions.contains(where: part.isEmptySuggestion)
     }
 
     /// Its button, or a text by its place in a line: the audit names the text inside, which has no identifier.
@@ -111,6 +113,7 @@ struct Shown {
         let inRow = inRow || hasTimeline && part.id.hasPrefix("row.")
         if part.type == .alert { hasAlert = true }
         if part.id.hasPrefix("strip.") { strip.append(part.frame) }
+        if part.id == Self.idOfSuggestions { suggestions.append(part.frame) }
         if inKeyboard {
             keyboard.append(part)
         } else if inRow, part.type == .link {
