@@ -142,7 +142,7 @@ impl World {
             kept: 0,
             special_names: start.special_names,
             shift: start.clock.map(|clock| clock - Utc::now()),
-            stamp: DateTime::UNIX_EPOCH,
+            stamp: start.clock.unwrap_or(DateTime::UNIX_EPOCH),
             made: 0,
         })));
 
@@ -469,7 +469,7 @@ impl State {
     }
 
     /// The time of a change by the scene's clock, later than every earlier
-    /// one.
+    /// one and than the clock's start.
     fn now(&mut self) -> DateTime<Utc> {
         let next = self.stamp + TimeDelta::milliseconds(1);
         // Whole milliseconds, as the records have them.
