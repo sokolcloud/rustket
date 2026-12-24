@@ -325,7 +325,8 @@ notice, because "Retry" applies the rule. A server without stored pins is not af
 
 The updater has one **effective mode**, computed in one place:
 
-- `UpdateMode` when the key is set;
+- `UpdateMode` when the key is set, except that `prompt` means `notify` for an Inno Setup
+  installation for all users: an administrator installs its updates, the app never does;
 - else `notify` for these install kinds, and only these: an Inno Setup installation for all users
   on Windows, and the install kinds reserved for the MSI and the macOS installer package;
 - else `prompt`, today's behaviour, for every other copy. Deb and rpm installs stay `prompt` as
@@ -381,7 +382,12 @@ Applications (`X-GNOME-Autostart-enabled=false`), which count as off. On the mac
 switch-off under System Settings → Login Items ("Allow in the Background") cannot be undone by
 Rustket: the user or the MDM (a managed login-items payload) must allow it. The key cannot act
 before the first launch, and on the Mac App Store flavor enabling can stay "needs approval".
-Removing the policy leaves the registration as it is.
+Removing the policy leaves the registration as it is. On macOS and Linux a copy that everyone can
+change, or that belongs to another user than root and the one signed in, is not registered: on macOS
+deploy the app owned by `root:wheel`, or the forced value ends in a warning at every start. A copy
+that a shared group can change, and on Windows one outside Program Files and the user's profile, is
+registered with one warning. This does not concern the Mac App Store flavor or registrations that
+exist already.
 
 ### 9.7 Blocking screen, organization and support
 

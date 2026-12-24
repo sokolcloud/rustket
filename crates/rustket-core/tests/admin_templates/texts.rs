@@ -223,13 +223,13 @@ pub static KEYS: &[KeyTexts] = &[
         key: Key::UpdateMode,
         en: Text {
             name: "Update mode",
-            explain: "How the built-in updater behaves. prompt: check on schedule, install when the user clicks. notify: report new versions with a link to the release page, never download or install. off: no checks and no request to the update feed; the app says that the organization manages updates. Disabled or not configured: prompt, except notify for a Windows installation for all users and for future MSI and macOS installer packages. Only builds with the built-in updater read it; the Mac App Store version and builds without the updater ignore it. A change applies while Rustket runs, within a few minutes; leaving prompt cancels a download in progress.",
+            explain: "How the built-in updater behaves. prompt: check on schedule, install when the user clicks. notify: report new versions with a link to the release page, never download or install. off: no checks and no request to the update feed; the app says that the organization manages updates. Disabled or not configured: prompt, except notify for future MSI and macOS installer packages. In a Windows installation for all users prompt means notify. Only builds with the built-in updater read it; the Mac App Store version and builds without the updater ignore it. A change applies while Rustket runs, within a few minutes; leaving prompt cancels a download in progress.",
             windows: None,
             label: Some("Update mode:"),
         },
         ru: Text {
             name: "Режим обновлений",
-            explain: "Поведение встроенного механизма обновления. prompt: проверять по расписанию, устанавливать по нажатию пользователя. notify: сообщать о новых версиях со ссылкой на страницу выпуска, не скачивать и не устанавливать. off: не проверять и не обращаться к источнику обновлений; приложение сообщает, что обновлениями управляет организация. Отключено или не задано: prompt, а для установки Windows для всех пользователей и будущих пакетов MSI и macOS notify. Его читают только сборки со встроенным механизмом обновления; версия из Mac App Store и сборки без него параметр игнорируют. Изменение применяется во время работы Rustket в течение нескольких минут; переход из режима prompt отменяет идущую загрузку.",
+            explain: "Поведение встроенного механизма обновления. prompt: проверять по расписанию, устанавливать по нажатию пользователя. notify: сообщать о новых версиях со ссылкой на страницу выпуска, не скачивать и не устанавливать. off: не проверять и не обращаться к источнику обновлений; приложение сообщает, что обновлениями управляет организация. Отключено или не задано: prompt, а для будущих пакетов MSI и macOS notify. В установке Windows для всех пользователей prompt означает notify. Его читают только сборки со встроенным механизмом обновления; версия из Mac App Store и сборки без него параметр игнорируют. Изменение применяется в течение нескольких минут; переход из prompt отменяет загрузку.",
             windows: None,
             label: Some("Режим обновлений:"),
         },

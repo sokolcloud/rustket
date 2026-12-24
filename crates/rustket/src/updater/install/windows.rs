@@ -9,7 +9,6 @@ use std::path::PathBuf;
 
 use super::not_writable;
 use crate::updater::UpdateError;
-use crate::updater::detect::InnoScope;
 
 /// Staging dir of a portable update inside the install dir.
 pub const STAGE_DIR: &str = ".rustket-update";
@@ -17,21 +16,18 @@ pub const EXE: &str = "rustket.exe";
 /// Top-level dir of the portable zip.
 pub const ZIP_ROOT: &str = "Rustket";
 
-/// Arguments of a silent update and the raw `/LOG="…"` argument (Inno's own
+/// Arguments of a silent update of a copy for the current user (one for all
+/// users is never updated from the app) and the raw `/LOG="…"` argument (Inno's own
 /// quoting; `raw_arg` keeps it intact for paths with spaces). `/relaunch=1`
 /// makes the installer start the app afterwards (`rustket.iss`).
-pub fn inno_args(scope: InnoScope, log: &Path) -> (Vec<OsString>, OsString) {
-    let scope = match scope {
-        InnoScope::CurrentUser => "/CURRENTUSER",
-        InnoScope::AllUsers => "/ALLUSERS",
-    };
+pub fn inno_args(log: &Path) -> (Vec<OsString>, OsString) {
     let args = [
         "/VERYSILENT",
         "/SUPPRESSMSGBOXES",
         "/NORESTART",
         "/SP-",
         "/CLOSEAPPLICATIONS",
-        scope,
+        "/CURRENTUSER",
         "/relaunch=1",
     ]
     .map(OsString::from)
@@ -42,7 +38,7 @@ pub fn inno_args(scope: InnoScope, log: &Path) -> (Vec<OsString>, OsString) {
 /// Opens the package so that nobody can write, rename or delete it while the
 /// handle is open, and checks its digest through that handle.
 #[cfg(windows)]
-fn open_verified(file: &Path, sha: &[u8; 32]) -> Result<std::fs::File, UpdateError> {
+pub(super) fn open_verified(file: &Path, sha: &[u8; 32]) -> Result<std::fs::File, UpdateError> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_SHARE_READ: u32 = 0x1;
     let mut held = std::fs::OpenOptions::new()
@@ -58,19 +54,15 @@ fn open_verified(file: &Path, sha: &[u8; 32]) -> Result<std::fs::File, UpdateErr
 /// waits for this process to exit (`rustket.iss` `PrepareToInstall`) and
 /// restarts the app. A setup that does not finish writes `result` next to
 /// itself and starts the old copy, which reports it
-/// (`relaunch::cleanup_stale`); a declined UAC prompt leaves no trace.
+/// (`relaunch::cleanup_stale`). It runs with the user's own rights.
 #[cfg(windows)]
-pub fn install_inno(
-    scope: InnoScope,
-    file: &Path,
-    sha: [u8; 32],
-) -> Result<super::Outcome, UpdateError> {
+pub fn install_inno(file: &Path, sha: [u8; 32]) -> Result<super::Outcome, UpdateError> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     let held = open_verified(file, &sha)?;
     let log = file.with_file_name("setup.log");
     let _ = std::fs::remove_file(file.with_file_name(crate::updater::relaunch::RESULT_FILE));
-    let (args, raw) = inno_args(scope, &log);
+    let (args, raw) = inno_args(&log);
     let mut cmd = Command::new(file);
     cmd.args(&args)
         .raw_arg(&raw)
@@ -239,7 +231,7 @@ mod tests {
     #[test]
     fn inno_arguments() {
         let log = Path::new(r"C:\Users\A B\AppData\Local\rustket\cache\updates\0.3.0\setup.log");
-        let (args, raw) = inno_args(InnoScope::CurrentUser, log);
+        let (args, raw) = inno_args(log);
         assert_eq!(
             args,
             [
@@ -259,9 +251,6 @@ mod tests {
                 r#"/LOG="C:\Users\A B\AppData\Local\rustket\cache\updates\0.3.0\setup.log""#
             )
         );
-        let (args, _) = inno_args(InnoScope::AllUsers, log);
-        assert!(args.contains(&OsString::from("/ALLUSERS")));
-        assert!(!args.contains(&OsString::from("/CURRENTUSER")));
     }
 
     fn setup() -> (tempfile::TempDir, PathBuf, PathBuf) {

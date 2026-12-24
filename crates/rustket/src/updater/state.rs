@@ -24,6 +24,13 @@ pub enum CheckOrigin {
     Manual,
 }
 
+/// A downloaded file and the digest it must have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Package {
+    pub path: PathBuf,
+    pub sha: [u8; 32],
+}
+
 #[derive(Debug, Clone, Default)]
 pub enum Phase {
     #[default]
@@ -56,7 +63,7 @@ pub enum Phase {
     },
     Installing {
         release: Arc<Release>,
-        file: PathBuf,
+        file: Package,
     },
     /// `release`: `None` for a failure reported by an earlier run (macOS
     /// helper), which knows only the version.
@@ -64,7 +71,7 @@ pub enum Phase {
         release: Option<Arc<Release>>,
         version: Version,
         error: UpdateError,
-        file: Option<PathBuf>,
+        file: Option<Package>,
     },
     /// Installed, but the new process could not be started.
     InstalledNoRestart {
@@ -361,7 +368,10 @@ impl Updater {
         let out = (release.clone(), file.clone(), *sha);
         self.phase = Phase::Installing {
             release: out.0.clone(),
-            file: out.1.clone(),
+            file: Package {
+                path: out.1.clone(),
+                sha: out.2,
+            },
         };
         Some(out)
     }
@@ -395,7 +405,7 @@ impl Updater {
         }
     }
 
-    pub fn fail(&mut self, release: Arc<Release>, error: UpdateError, file: Option<PathBuf>) {
+    pub fn fail(&mut self, release: Arc<Release>, error: UpdateError, file: Option<Package>) {
         self.phase = Phase::Failed {
             version: release.version.clone(),
             release: Some(release),
@@ -404,14 +414,39 @@ impl Updater {
         };
     }
 
-    /// A failure an earlier run left behind (macOS helper).
+    /// The file a failed install offers.
+    pub fn failed_file(&self) -> Option<&Package> {
+        match self.shown() {
+            Phase::Failed { file, .. } => file.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The offered `path` could not be opened as the file it was: it is not
+    /// offered again. A new download and the release page remain.
+    pub fn on_file_refused(&mut self, path: &std::path::Path, e: UpdateError) {
+        let phase = match &mut self.phase {
+            Phase::Checking {
+                prev: Some(prev), ..
+            } => prev.as_mut(),
+            p => p,
+        };
+        if let Phase::Failed { error, file, .. } = phase
+            && file.as_ref().is_some_and(|f| f.path == path)
+        {
+            *error = e;
+            *file = None;
+        }
+    }
+
+    /// A failure an earlier run left behind (macOS helper, Windows setup).
     pub fn on_stale_failure(&mut self, f: StaleFailure) {
         if matches!(self.phase, Phase::Idle) {
             self.phase = Phase::Failed {
                 release: None,
                 version: f.version,
                 error: f.error,
-                file: f.file,
+                file: None,
             };
         }
     }
@@ -522,6 +557,13 @@ mod tests {
     use super::*;
 
     const H: i64 = 3600;
+
+    fn package(path: &str) -> Package {
+        Package {
+            path: path.into(),
+            sha: [1; 32],
+        }
+    }
 
     fn release(v: &str) -> Release {
         Release {
@@ -727,7 +769,7 @@ mod tests {
             release: Some(r()),
             version: Version::parse("0.3.0").unwrap(),
             error: UpdateError::NoAsset,
-            file: Some(PathBuf::from("/c/f")),
+            file: Some(package("/c/f")),
         };
         // `notify`: the report of 0.3.0; `off`: nothing.
         let left = |u: &Updater, off: bool| {
@@ -761,13 +803,13 @@ mod tests {
                 release: None,
                 version: Version::parse("0.3.0").unwrap(),
                 error: UpdateError::NoAsset,
-                file: Some(PathBuf::from("/c/f")),
+                file: Some(package("/c/f")),
             };
             u.withdraw(off);
             assert!(matches!(u.phase, Phase::Idle), "{off}");
             u.phase = Phase::Installing {
                 release: r(),
-                file: PathBuf::from("/c/f"),
+                file: package("/c/f"),
             };
             u.withdraw(off);
             assert!(matches!(u.phase, Phase::Installing { .. }), "{off}");
@@ -957,7 +999,7 @@ mod tests {
         u.begin_install();
         assert!(!u.on_install_failed(UpdateError::NoAuthAgent));
         assert!(
-            matches!(&u.phase, Phase::Failed { error: UpdateError::NoAuthAgent, file: Some(f), release: Some(_), .. } if f == &PathBuf::from("/c/f"))
+            matches!(&u.phase, Phase::Failed { error: UpdateError::NoAuthAgent, file: Some(f), release: Some(_), .. } if f == &package("/c/f"))
         );
         assert!(u.installable().is_some(), "retry from Settings");
         assert!(!u.due(0, None, CheckOrigin::Tick));
@@ -1019,7 +1061,6 @@ mod tests {
                 tool: "swap (mv)".into(),
                 code: None,
             },
-            file: Some(PathBuf::from("/c/Rustket.app")),
         });
         assert!(u.card_visible(None));
         assert!(u.installable().is_none() && u.release().is_none());

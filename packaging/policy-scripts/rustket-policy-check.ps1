@@ -3,9 +3,10 @@
 Inventory and compliance check for Rustket on Windows.
 
 .DESCRIPTION
-Finds the copy installed by the Rustket installer (for all users, then for
-the user that runs the script), reports its version and, when -Key is given,
-whether that policy key is applied, from Rustket's own --dump-policy report.
+Finds the copy installed by the Rustket installer (for all users, then,
+unless run as SYSTEM or elevated, for the user that runs the script), reports
+its version and, when -Key is given, whether that policy key is applied, from
+Rustket's own --dump-policy report.
 
 Exit code 0 when Rustket 0.4.0 or later is installed and the key (if given)
 is applied; 1 otherwise. A summary line goes to standard output in both
@@ -15,7 +16,10 @@ parameters to such scripts: set the default of -Key in the param block of
 the copy you upload, for example [string]$Key = 'RequireHttps'.
 
 Run as SYSTEM it sees the computer's policy (HKLM) and SYSTEM's own user
-policy, not the signed-in user's. Writes only a temporary file. Works in
+policy, not the signed-in user's. As SYSTEM or elevated it starts the copy it
+finds only below the Program Files folders, because elsewhere other users may
+be able to change it: such a copy is reported with its version, exit code 1
+when -Key is given. Writes only a temporary file. Works in
 Windows PowerShell 5.1 (also as a 32-bit process) and PowerShell 7.
 
 .PARAMETER Key
@@ -44,11 +48,28 @@ function Finish([int]$Code, [string]$Line) {
     exit $Code
 }
 
+# Whether $Path lies in one of $Folders.
+function Test-Below([string]$Path, [string[]]$Folders) {
+    $full = [System.IO.Path]::GetFullPath($Path)
+    foreach ($folder in $Folders) {
+        if (-not $folder) { continue }
+        $prefix = $folder.TrimEnd('\') + '\'
+        if ($full.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
 # The installer's uninstall key (its AppId plus "_is1"), read in the 64-bit
 # view so a 32-bit host finds it too.
 $AppKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{77810904-1236-4291-B123-CCC8D0A6CCF1}_is1'
-if (-not $Exe) {
-    foreach ($hive in 'LocalMachine', 'CurrentUser') {
+$found = -not $Exe
+if ($found) {
+    # A copy in a user's profile is not started with administrator rights.
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $elevated = ([Security.Principal.WindowsPrincipal]$identity).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
+    $hives = if ($elevated) { @('LocalMachine') } else { @('LocalMachine', 'CurrentUser') }
+    foreach ($hive in $hives) {
         $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, [Microsoft.Win32.RegistryView]::Registry64)
         $uninstall = $base.OpenSubKey($AppKey)
         if ($uninstall) {
@@ -62,6 +83,9 @@ if (-not $Exe) {
     }
 }
 if (-not $Exe -or -not (Test-Path -LiteralPath $Exe -PathType Leaf)) {
+    if (-not $Exe -and $elevated) {
+        Finish 1 'Rustket not installed for all users'
+    }
     Finish 1 'Rustket not installed'
 }
 
@@ -78,6 +102,14 @@ if ($version -lt [version]'0.4.0') {
 }
 if (-not $Key) {
     Finish 0 "Rustket $version at $Exe"
+}
+if ($found -and $elevated) {
+    # The program folders, from the 64-bit view: a 32-bit host sees both.
+    $windows = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', [Microsoft.Win32.RegistryView]::Registry64).OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion')
+    $programs = @([string]$windows.GetValue('ProgramFilesDir'), [string]$windows.GetValue('ProgramFilesDir (x86)'))
+    if (-not (Test-Below $Exe $programs)) {
+        Finish 1 "Rustket $version at ${Exe}: not started with administrator rights, because it is outside the Program Files folders and others may be able to change it"
+    }
 }
 
 # The Windows build has no console: the report goes to a file, and

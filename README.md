@@ -114,7 +114,7 @@ Two downloads for x64 and ARM64 (Windows 10 or 11):
   desktop icon, and registers `rocketchat://` links (a checked option, since it takes them over from the official Rocket.Chat app). Uninstall from Settings →
   Apps.
 - `rustket-0.5.4-windows-x64.zip` / `rustket-0.5.4-windows-arm64.zip`: portable.
-  Extract anywhere and run `rustket.exe`; use the "Open rocketchat:// links with
+  Extract it into a folder that only you can change and run `rustket.exe`; use the "Open rocketchat:// links with
   Rustket" action in the app to register the links for that copy.
 
 The builds are unsigned, so SmartScreen may warn "Windows protected your PC":

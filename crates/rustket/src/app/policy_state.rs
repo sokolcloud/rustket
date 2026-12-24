@@ -175,6 +175,31 @@ impl App {
         Task::none()
     }
 
+    /// After start on login was registered: whether others may be able to
+    /// change the executable, read on a blocking thread.
+    pub(super) fn autostart_warnings() -> Task<Message> {
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(autostart::warnings)
+                    .await
+                    .unwrap_or_default()
+            },
+            Message::AutostartShared,
+        )
+    }
+
+    pub(super) fn on_autostart_shared(&mut self, paths: &[String]) -> Task<Message> {
+        // The first is the executable itself or the nearest folder.
+        let Some(path) = paths.first() else {
+            return Task::none();
+        };
+        self.toast(
+            BannerKind::Warning,
+            t!("settings.autostart"),
+            t!("handler.shared_group", path = path),
+        )
+    }
+
     /// The outcome of [`Self::apply_launch_at_login`]: logged; an open
     /// settings screen shows the state found; a warning only on failure.
     /// "Needs approval" (Mac App Store) is shown and not retried.
@@ -190,7 +215,11 @@ impl App {
                     s.autostart = Some(state.is_on());
                     s.autostart_approval = state == State::NeedsApproval;
                 }
-                Task::none()
+                if on && changed {
+                    Self::autostart_warnings()
+                } else {
+                    Task::none()
+                }
             }
             Err(e) => {
                 tracing::warn!(forced = on, error = %e, "policy: cannot set launch at login");
@@ -332,8 +361,7 @@ mod tests {
         let task = start(&mut a);
         assert_eq!(settle(&mut a, task).await, 0);
         // The user turns it off outside Rustket: not fought until a change.
-        at.set_enabled(false, std::path::Path::new("/x/rustket"))
-            .unwrap();
+        at.write(false, std::path::Path::new("/x/rustket")).unwrap();
         let task = a.set_policy(forced(true));
         assert_eq!(settle(&mut a, task).await, 0, "the key did not change");
         assert_eq!(at.state(), State::Off);
@@ -355,8 +383,7 @@ mod tests {
     async fn forced_off_removes_the_registration() {
         let home = tempfile::tempdir().unwrap();
         let (mut a, at) = app(home.path(), forced(false));
-        at.set_enabled(true, std::path::Path::new("/x/rustket"))
-            .unwrap();
+        at.write(true, std::path::Path::new("/x/rustket")).unwrap();
         let task = start(&mut a);
         assert_eq!(settle(&mut a, task).await, 1);
         assert_eq!(at.state(), State::Off);
@@ -374,8 +401,7 @@ mod tests {
         assert_eq!(settle(&mut a, task).await, 1);
         assert_eq!(at.state(), State::Off);
         // The user's "on" lands after the policy's attempt.
-        at.set_enabled(true, std::path::Path::new("/x/rustket"))
-            .unwrap();
+        at.write(true, std::path::Path::new("/x/rustket")).unwrap();
         let task = a.update(Message::Settings(S::AutostartSet(true, Ok(State::On))));
         assert_eq!(settle(&mut a, task).await, 1);
         assert_eq!(at.state(), State::Off, "the forced value");
@@ -384,8 +410,7 @@ mod tests {
         // Without the key the user's choice stands.
         let task = a.set_policy(Arc::default());
         assert_eq!(settle(&mut a, task).await, 0);
-        at.set_enabled(true, std::path::Path::new("/x/rustket"))
-            .unwrap();
+        at.write(true, std::path::Path::new("/x/rustket")).unwrap();
         let task = a.update(Message::Settings(S::AutostartSet(true, Ok(State::On))));
         assert_eq!(settle(&mut a, task).await, 0);
         assert_eq!(at.state(), State::On);
@@ -728,7 +753,7 @@ mod tests {
                 },
                 false,
             ),
-            (Some("prompt"), inno(InnoScope::AllUsers), true),
+            (Some("prompt"), inno(InnoScope::AllUsers), false),
             (Some("notify"), inno(InnoScope::CurrentUser), false),
             (Some("off"), inno(InnoScope::CurrentUser), false),
         ] {
@@ -801,6 +826,59 @@ mod tests {
                 runs,
                 "{mode:?}"
             );
+        }
+    }
+
+    /// Start on login from a place others can change says so.
+    #[tokio::test]
+    async fn a_shared_place_is_a_warning() {
+        let home = tempfile::tempdir().unwrap();
+        let (mut a, _) = app(home.path(), Arc::default());
+        let _ = a.update(Message::AutostartShared(Vec::new()));
+        assert!(a.toasts.is_empty());
+        let paths = vec!["/srv/apps".into(), "/srv".into()];
+        let _ = a.update(Message::AutostartShared(paths));
+        assert_eq!(a.toasts.len(), 1);
+        assert!(a.toasts[0].body.contains("/srv/apps"));
+    }
+
+    /// Whether `task` ends with the look at the registered executable's place.
+    async fn looks_at_the_place(task: iced::Task<Message>) -> bool {
+        use iced::futures::StreamExt;
+        let Some(mut s) = iced_runtime::task::into_stream(task) else {
+            return false;
+        };
+        let look = async {
+            while let Some(action) = s.next().await {
+                if let iced_runtime::Action::Output(Message::AutostartShared(_)) = action {
+                    return true;
+                }
+            }
+            false
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(60), look)
+            .await
+            .unwrap()
+    }
+
+    /// The place is looked at after start on login was switched on, by the
+    /// person or by the policy, and only then.
+    #[tokio::test]
+    async fn switching_on_looks_at_the_place() {
+        use crate::screens::settings::Message as S;
+        let home = tempfile::tempdir().unwrap();
+        let (mut a, _) = app(home.path(), Arc::default());
+        for (on, state, looks) in [(true, State::On, true), (false, State::Off, false)] {
+            let task = a.update(Message::Settings(S::AutostartSet(on, Ok(state))));
+            assert_eq!(looks_at_the_place(task).await, looks, "switch {on}");
+        }
+        for (on, state, changed, looks) in [
+            (true, State::On, true, true),
+            (true, State::On, false, false),
+            (false, State::Off, true, false),
+        ] {
+            let task = a.update(Message::LaunchAtLoginApplied(on, Ok((state, changed))));
+            assert_eq!(looks_at_the_place(task).await, looks, "{on} {changed}");
         }
     }
 

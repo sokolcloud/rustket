@@ -1060,6 +1060,7 @@ impl App {
             Message::PolicyNotice(m) => self.on_policy_notice(m),
             Message::PolicyBlock(m) => self.on_policy_block(m),
             Message::LaunchAtLoginApplied(on, r) => self.on_launch_at_login(on, r),
+            Message::AutostartShared(paths) => self.on_autostart_shared(&paths),
             Message::ServerTokenRead(sid, uid, creds) => self.on_server_token(sid, uid, creds),
             Message::Login(sid, m) => self.on_login(sid, m),
             Message::Rail(m) if !self.may_leave(Message::Rail(m.clone())) => Task::none(),
@@ -1071,8 +1072,14 @@ impl App {
             Message::Sidebar(sid, m) => self.on_sidebar(sid, m),
             Message::Settings(m) => {
                 let forced = self.recheck_launch_at_login(&m);
+                let shared = match &m {
+                    crate::screens::settings::Message::AutostartSet(true, Ok(_)) => {
+                        Self::autostart_warnings()
+                    }
+                    _ => Task::none(),
+                };
                 let task = self.on_settings(m);
-                Task::batch([task, self.sync_decorations(), forced])
+                Task::batch([task, self.sync_decorations(), forced, shared])
             }
             Message::TitleBar(m) => self.on_title_bar(m),
             Message::Account(sid, m) => self.on_account(sid, m),

@@ -1,55 +1,152 @@
-//! macOS: the app bundle is copied out of the dmg and checked; a helper
-//! script swaps it in after the app quits and reopens it. The script text and
-//! the checks are platform-independent; the commands need macOS.
+//! macOS: a helper script swaps the bundle of the downloaded image in after
+//! the app quits and reopens it. Where the user owns the bundle and can
+//! write its folder, the app copies the new one next to it and checks it.
+//! Everywhere else root does both ([`ROOT_SCRIPT`]): nothing the user can write is moved into
+//! place. The scripts are arguments of `/bin/sh -c`, never files. Script
+//! texts and checks are platform-independent; the commands need macOS.
 
+use std::ffi::OsString;
 use std::path::Path;
 
 use crate::updater::UpdateError;
 use crate::updater::detect::plist_string;
 
-/// The prepared bundle in the download dir (when the app's dir needs admin
-/// rights).
-pub const NEW_BUNDLE: &str = "Rustket.app";
+/// The bundle in the disk image.
+pub const IMAGE_BUNDLE: &str = "Rustket.app";
 /// The prepared bundle next to the app (same volume, so the swap is a rename).
 pub const SIBLING_BUNDLE: &str = ".Rustket-update.app";
-pub const HELPER: &str = "helper.sh";
+/// `TEAM_ID` of `packaging/macos/build.sh`, which signs the releases.
+pub const TEAM_ID: &str = "D6JXBXV9Q5";
 
-/// Arguments: `<pid> <app> <new> <admin 0|1>`. Waits up to 60 s for `pid` to
-/// exit, swaps `new` in for `app` (as root through osascript when `admin`;
-/// root then owns the bundle, which the user copied, so the user cannot
-/// change it afterwards), writes `ok` or `failed:<step>` to `result` next to itself and reopens
-/// the app as the user. All values are positional arguments; nothing from
-/// them is evaluated.
-pub fn mac_helper_script() -> &'static str {
-    r#"#!/bin/sh
-pid=$1 app=$2 new=$3 admin=$4
-result=${0%/*}/result
+/// The code requirement a release signed by the publisher satisfies: this
+/// app, signed with the team's Developer ID certificate.
+pub fn publisher_requirement() -> String {
+    format!(
+        "=identifier \"{}\" and anchor apple generic \
+         and certificate 1[field.1.2.840.113635.100.6.2.6] exists \
+         and certificate leaf[field.1.2.840.113635.100.6.1.13] exists \
+         and certificate leaf[subject.OU] = \"{TEAM_ID}\"",
+        crate::BUNDLE_ID
+    )
+}
+
+/// Runs detached as the user (`sh -c`), arguments `<pid> <app> <result
+/// file> <new bundle>`, or with [`ROOT_SCRIPT`] and its arguments in place
+/// of the bundle. Waits up to 60 s for `pid` to exit, swaps the bundle in
+/// (or lets root do it, through osascript), writes `ok` or `failed:<step>`
+/// to the result file and reopens the app as the user. All values are
+/// positional arguments; nothing from them is evaluated. The root step gets
+/// an empty environment.
+pub const HELPER_SCRIPT: &str = r#"pid=$1 app=$2 result=$3
+shift 3
 i=0
 while kill -0 "$pid" 2>/dev/null; do
   i=$((i + 1))
   if [ "$i" -gt 600 ]; then echo failed:wait >"$result"; exit 1; fi
   sleep 0.1
 done
-old="$app.rustket-old"
-swap='/bin/rm -rf "$2" && /bin/mv "$1" "$2" || exit 1; /bin/mv "$3" "$1" || { /bin/mv "$2" "$1"; exit 1; }; /bin/rm -rf "$2"'
-swap_root='/bin/rm -rf "$2" && /bin/mv "$1" "$2" || exit 1; /bin/mv "$3" "$1" && /usr/sbin/chown -R root:wheel "$1" && /bin/chmod -R go-w "$1" || { /bin/rm -rf "$1"; /bin/mv "$2" "$1"; exit 1; }; /bin/rm -rf "$2"'
+old=$app.rustket-old
 run_swap() {
-  if [ "$admin" = 1 ]; then
-    /usr/bin/osascript -e 'on run argv' \
-      -e 'do shell script "/bin/sh -c " & quoted form of item 1 of argv & " _ " & quoted form of item 2 of argv & " " & quoted form of item 3 of argv & " " & quoted form of item 4 of argv with administrator privileges' \
-      -e 'end run' "$swap_root" "$app" "$old" "$new"
+  if [ "$#" -gt 1 ]; then
+    /usr/bin/env -i ${HOME:+"HOME=$HOME"} \
+      ${__CF_USER_TEXT_ENCODING:+"__CF_USER_TEXT_ENCODING=$__CF_USER_TEXT_ENCODING"} \
+      /usr/bin/osascript -e 'on run argv' \
+      -e 'do shell script "/usr/bin/env -i /bin/sh -c " & quoted form of item 1 of argv & " _ " & quoted form of item 2 of argv & " " & quoted form of item 3 of argv & " " & quoted form of item 4 of argv & " " & quoted form of item 5 of argv & " " & quoted form of item 6 of argv with administrator privileges' \
+      -e 'end run' "$@"
   else
-    /bin/sh -c "$swap" _ "$app" "$old" "$new"
+    /bin/rm -rf "$old" && /bin/mv "$app" "$old" || return 1
+    /bin/mv "$1" "$app" || { /bin/mv "$old" "$app"; return 1; }
+    # The new bundle is in place, whatever becomes of the old one.
+    /bin/rm -rf "$old" || :
   fi
 }
-if run_swap; then
+if run_swap "$@"; then
   echo ok >"$result"
   exec /usr/bin/open -n "$app"
 fi
 echo failed:swap >"$result"
 [ -e "$app" ] || /bin/mv "$old" "$app" 2>/dev/null
 exec /usr/bin/open "$app"
-"#
+"#;
+
+/// Runs as root (`sh -c`), arguments `<app> <image> <sha256 hex> <size>
+/// <requirement>`. The user can change the image, also while the password
+/// dialog is open, so root copies at most `size` bytes into a directory only
+/// root can enter, checks the copy's digest, takes the bundle out of it,
+/// checks its signature and moves that bundle in. An installed copy that
+/// satisfies `requirement` is replaced only by one that does too. Root then
+/// owns the bundle: no other user can change it. All values are positional
+/// arguments; nothing from them is evaluated.
+pub const ROOT_SCRIPT: &str = r#"PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+umask 077
+app=$1 image=$2 sha=$3 size=$4 publisher=$5
+dir=$(mktemp -d /private/var/root/rustket-update.XXXXXXXXXX) || exit 98
+own=$dir/image.dmg mnt=$dir/mnt new=$dir/Rustket.app old=$app.rustket-old
+swapping=
+# Between the two renames the old app is put back, however the script ends.
+finish() {
+  trap '' HUP INT TERM
+  if [ -n "$swapping" ] && [ -e "$old" ]; then rm -rf "$app"; mv "$old" "$app"; fi
+  hdiutil detach -force "$mnt" >/dev/null 2>&1
+  rm -rf "$dir"
+}
+trap finish EXIT
+trap 'exit 98' HUP INT TERM
+head -c "$size" "$image" >"$own" || exit 98
+sum=$(shasum -a 256 <"$own") || exit 98
+[ "${sum%% *}" = "$sha" ] || exit 97
+mkdir "$mnt" || exit 98
+hdiutil attach -nobrowse -readonly -noautoopen -noverify -mountpoint "$mnt" "$own" >/dev/null || exit 98
+ditto "$mnt/Rustket.app" "$new" || exit 98
+codesign --verify --deep --strict "$new" || exit 97
+if codesign --verify -R "$publisher" "$app"; then
+  codesign --verify -R "$publisher" "$new" || exit 97
+fi
+xattr -dr com.apple.quarantine "$new" 2>/dev/null
+chown -R root:wheel "$new" && chmod -R go-w,go+rX "$new" || exit 98
+rm -rf "$old" || exit 96
+swapping=1
+mv "$app" "$old" && mv "$new" "$app" || exit 96
+swapping=
+rm -rf "$old" || :
+"#;
+
+/// What the helper swaps in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Swap<'a> {
+    /// The checked bundle next to the app.
+    Bundle(&'a Path),
+    /// Root takes it from its own copy of the image.
+    Root {
+        image: &'a Path,
+        sha: &'a [u8; 32],
+        size: u64,
+    },
+}
+
+/// Arguments of `/bin/sh` for the helper of the app `app`, run by `pid`.
+pub fn helper_argv(pid: u32, app: &Path, result: &Path, swap: Swap<'_>) -> Vec<OsString> {
+    let mut argv: Vec<OsString> = vec![
+        "-c".into(),
+        HELPER_SCRIPT.into(),
+        "rustket-update".into(),
+        pid.to_string().into(),
+        app.into(),
+        result.into(),
+    ];
+    match swap {
+        Swap::Bundle(new) => argv.push(new.into()),
+        Swap::Root { image, sha, size } => argv.extend([
+            ROOT_SCRIPT.into(),
+            app.into(),
+            image.into(),
+            hex::encode(sha).into(),
+            size.to_string().into(),
+            publisher_requirement().into(),
+        ]),
+    }
+    argv
 }
 
 /// The copied bundle must be this app at the release's version.
@@ -65,9 +162,12 @@ pub fn check_plist(xml: &str, version: &semver::Version) -> Result<(), UpdateErr
     Ok(())
 }
 
-/// Gatekeeper runs quarantined apps from a random read-only path.
-pub fn translocated(bundle: &Path) -> bool {
-    bundle.to_string_lossy().contains("/AppTranslocation/")
+/// Whether root has to swap the bundle: `writable`, the app's folder is
+/// writable for the user `me`; `owners`, of the installed bundle and of one
+/// left over from an earlier swap. The user can rename another owner's bundle
+/// but not delete it, and a copy that root owns stays root's.
+pub fn needs_root(writable: bool, owners: &[u32], me: u32) -> bool {
+    !writable || owners.iter().any(|&owner| owner != me)
 }
 
 #[cfg(target_os = "macos")]
@@ -77,25 +177,35 @@ pub fn install_dmg(
     sha: [u8; 32],
     release: &crate::updater::Release,
 ) -> Result<super::Outcome, UpdateError> {
-    use std::ffi::OsString;
     use std::process::{Command, Stdio};
 
     use super::{probe_writable, run_quiet, run_tool};
 
-    if translocated(bundle) {
+    if crate::url_handler::translocated(bundle) {
         return Err(UpdateError::Translocated);
     }
     let (Some(parent), Some(work)) = (bundle.parent(), file.parent()) else {
         return Err(UpdateError::Unsupported);
     };
-    let admin = probe_writable(parent).is_err();
-    if admin && bundle.starts_with("/Volumes") {
+    let writable = probe_writable(parent).is_ok();
+    if !writable && bundle.starts_with("/Volumes") {
         // Running from the mounted dmg.
         return Err(UpdateError::Translocated);
     }
+    let mut old = bundle.as_os_str().to_owned();
+    old.push(".rustket-old");
+    let owners: Vec<u32> = [bundle, Path::new(&old)]
+        .iter()
+        .filter_map(|p| std::fs::symlink_metadata(p).ok())
+        .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
+        .collect();
+    let me = crate::single_instance::unix::current_uid()
+        .map_err(|e| UpdateError::io("read the user id", &e))?;
+    let admin = needs_root(writable, &owners, me);
     // The cached image may have changed since the download was verified.
-    let mut image =
-        std::fs::File::open(file).map_err(|e| UpdateError::io("read the package", &e))?;
+    let read = |e: std::io::Error| UpdateError::io("read the package", &e);
+    let mut image = std::fs::File::open(file).map_err(read)?;
+    let size = image.metadata().map_err(read)?.len();
     super::verify_digest(&mut image, &sha)?;
     drop(image);
     let mnt = work.join("mnt");
@@ -112,17 +222,21 @@ pub fn install_dmg(
         file.into(),
     ];
     run_tool(hdiutil, &attach, &run_quiet)?;
-    let new = if admin {
-        work.join(NEW_BUNDLE)
+    let mounted = mnt.join(IMAGE_BUNDLE);
+    let sibling = parent.join(SIBLING_BUNDLE);
+    let checked = if admin {
+        // Root checks its own copy again; a release that cannot be installed
+        // is reported here, before the app quits.
+        verify_bundle(&mounted, bundle, &release.version)
     } else {
-        parent.join(SIBLING_BUNDLE)
+        remove_bundle(&sibling);
+        run_tool(
+            Path::new("/usr/bin/ditto"),
+            &[mounted.into(), sibling.clone().into()],
+            &run_quiet,
+        )
+        .and_then(|()| verify_bundle(&sibling, bundle, &release.version))
     };
-    remove_bundle(&new);
-    let copied = run_tool(
-        Path::new("/usr/bin/ditto"),
-        &[mnt.join(NEW_BUNDLE).into(), new.clone().into()],
-        &run_quiet,
-    );
     let detach = |extra: &[&str]| {
         let mut a = vec![OsString::from("detach")];
         a.extend(extra.iter().map(OsString::from));
@@ -132,29 +246,33 @@ pub fn install_dmg(
     if let Err(e) = detach(&[]).or_else(|_| detach(&["-force"])) {
         tracing::warn!("updater: cannot detach {}: {e}", mnt.display());
     }
-    let checked = copied.and_then(|()| verify_bundle(&new, &release.version));
     if let Err(e) = checked {
-        remove_bundle(&new);
+        if !admin {
+            remove_bundle(&sibling);
+        }
         return Err(e);
     }
-    let quarantine: Vec<OsString> = vec![
-        "-dr".into(),
-        "com.apple.quarantine".into(),
-        new.clone().into(),
-    ];
-    if let Err(e) = run_tool(Path::new("/usr/bin/xattr"), &quarantine, &run_quiet) {
-        tracing::debug!("updater: xattr: {e}");
-    }
-    let helper = work.join(HELPER);
-    let _ = std::fs::remove_file(work.join(crate::updater::relaunch::RESULT_FILE));
-    std::fs::write(&helper, mac_helper_script())
-        .map_err(|e| UpdateError::io("write the update helper", &e))?;
+    let swap = if admin {
+        Swap::Root {
+            image: file,
+            sha: &sha,
+            size,
+        }
+    } else {
+        let quarantine: Vec<OsString> = vec![
+            "-dr".into(),
+            "com.apple.quarantine".into(),
+            sibling.clone().into(),
+        ];
+        if let Err(e) = run_tool(Path::new("/usr/bin/xattr"), &quarantine, &run_quiet) {
+            tracing::debug!("updater: xattr: {e}");
+        }
+        Swap::Bundle(&sibling)
+    };
+    let result = work.join(crate::updater::relaunch::RESULT_FILE);
+    let _ = std::fs::remove_file(&result);
     let mut cmd = Command::new("/bin/sh");
-    cmd.arg(&helper)
-        .arg(std::process::id().to_string())
-        .arg(bundle)
-        .arg(&new)
-        .arg(if admin { "1" } else { "0" })
+    cmd.args(helper_argv(std::process::id(), bundle, &result, swap))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -164,19 +282,30 @@ pub fn install_dmg(
     Ok(super::Outcome::Quit)
 }
 
+/// The signature of `new` is valid, by the publisher when the installed
+/// copy `app` is, and it is this app at `version`.
 #[cfg(target_os = "macos")]
-fn verify_bundle(new: &Path, version: &semver::Version) -> Result<(), UpdateError> {
-    use std::ffi::OsString;
-    super::run_tool(
-        Path::new("/usr/bin/codesign"),
-        &[
-            OsString::from("--verify"),
-            OsString::from("--deep"),
-            OsString::from("--strict"),
-            new.into(),
-        ],
-        &super::run_quiet,
-    )?;
+fn verify_bundle(new: &Path, app: &Path, version: &semver::Version) -> Result<(), UpdateError> {
+    let codesign = |args: &[OsString]| {
+        super::run_tool(Path::new("/usr/bin/codesign"), args, &super::run_quiet)
+    };
+    let by_publisher = |bundle: &Path| {
+        codesign(&[
+            "--verify".into(),
+            "-R".into(),
+            publisher_requirement().into(),
+            bundle.into(),
+        ])
+    };
+    codesign(&[
+        "--verify".into(),
+        "--deep".into(),
+        "--strict".into(),
+        new.into(),
+    ])?;
+    if by_publisher(app).is_ok() {
+        by_publisher(new)?;
+    }
     let plist = std::fs::read_to_string(new.join("Contents/Info.plist"))
         .map_err(|e| UpdateError::io("read Info.plist", &e))?;
     check_plist(&plist, version)
@@ -198,158 +327,374 @@ mod tests {
     use super::*;
 
     #[test]
-    fn helper_script_shape() {
-        let s = mac_helper_script();
-        assert!(s.starts_with("#!/bin/sh\n"));
-        // No command substitution (arithmetic `$((` is fine).
-        assert!(!s.replace("$((", "").contains("$("));
-        assert!(!s.contains('`'));
-        assert!(!s.contains("eval"));
-        for needle in [
-            "kill -0 \"$pid\"",
-            "with administrator privileges",
-            "quoted form of item 4 of argv",
-            "exec /usr/bin/open -n \"$app\"",
-            "echo ok >\"$result\"",
-            "echo failed:swap >\"$result\"",
-            "echo failed:wait >\"$result\"",
-            "-e 'end run' \"$swap_root\" ",
-        ] {
-            assert!(s.contains(needle), "{needle}");
+    fn script_shapes() {
+        for s in [HELPER_SCRIPT, ROOT_SCRIPT] {
+            assert!(!s.contains('`') && !s.contains("eval"));
         }
-        // Root takes the bundle over after moving it in (not before: the
-        // user could swap the path in their cache dir in between).
-        let root = s.lines().find(|l| l.starts_with("swap_root=")).unwrap();
-        let mv = root.find("/bin/mv \"$3\" \"$1\"").unwrap();
-        let chown = root.find("/usr/sbin/chown -R root:wheel \"$1\"").unwrap();
-        assert!(mv < chown && root.contains("/bin/chmod -R go-w \"$1\""));
-        assert!(
-            !s.lines()
-                .any(|l| l.starts_with("swap=") && l.contains("chown"))
-        );
-        // Tools by absolute path only.
-        for line in s.lines() {
-            for tool in ["mv", "rm", "sh", "open", "chown", "chmod"] {
+        // The helper runs with the user's `PATH`: tools by absolute path only.
+        for line in HELPER_SCRIPT.lines() {
+            for tool in ["mv", "rm", "sh", "open", "osascript"] {
                 for prefix in [" ", "'", "{ ", "|| "] {
-                    let bare = format!("{prefix}{tool} ");
-                    assert!(
-                        !line.contains(&bare) || line.contains(&format!("/{tool} ")),
-                        "{line}"
-                    );
+                    assert!(!line.contains(&format!("{prefix}{tool} ")), "{line}");
                 }
             }
         }
+        assert!(ROOT_SCRIPT.starts_with("PATH=/usr/bin:/bin:/usr/sbin:/sbin\nexport PATH\n"));
+        // The user's image is read once; everything else uses root's copy.
+        assert_eq!(ROOT_SCRIPT.matches("$image").count(), 1);
     }
 
-    /// Runs the non-admin branch with `/usr/bin/open` replaced by `true`.
-    #[cfg(unix)]
-    fn run_helper(dir: &Path, app: &Path, new: &Path) -> String {
-        let script = dir.join(HELPER);
-        std::fs::write(
-            &script,
-            mac_helper_script().replace("/usr/bin/open", "true"),
-        )
-        .unwrap();
-        let mut gone = std::process::Command::new("true").spawn().unwrap();
-        let pid = gone.id();
-        gone.wait().unwrap();
-        let status = std::process::Command::new("/bin/sh")
-            .arg(&script)
-            .arg(pid.to_string())
-            .arg(app)
-            .arg(new)
-            .arg("0")
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert!(status.success());
-        std::fs::read_to_string(dir.join("result")).unwrap()
-    }
-
-    #[cfg(unix)]
     #[test]
-    fn helper_swaps_the_bundle() {
-        let tmp = tempfile::tempdir().unwrap();
-        let work = tmp.path().join("updates/0.3.0");
-        let apps = tmp.path().join("Applications with space");
-        std::fs::create_dir_all(&work).unwrap();
-        let app = apps.join("Rustket.app");
-        let new = apps.join(SIBLING_BUNDLE);
-        std::fs::create_dir_all(app.join("Contents")).unwrap();
-        std::fs::create_dir_all(new.join("Contents")).unwrap();
-        std::fs::write(app.join("Contents/v"), "old").unwrap();
-        std::fs::write(new.join("Contents/v"), "new").unwrap();
-        assert_eq!(run_helper(&work, &app, &new), "ok\n");
-        assert_eq!(
-            std::fs::read_to_string(app.join("Contents/v")).unwrap(),
-            "new"
-        );
-        assert!(!new.exists());
-        assert!(!apps.join("Rustket.app.rustket-old").exists());
-
-        // The new bundle is missing: the old app is put back.
-        assert_eq!(run_helper(&work, &app, &new), "failed:swap\n");
-        assert_eq!(
-            std::fs::read_to_string(app.join("Contents/v")).unwrap(),
-            "new"
-        );
-        assert!(!apps.join("Rustket.app.rustket-old").exists());
+    fn who_swaps() {
+        // The user's own copy in a folder the user can write.
+        assert!(!needs_root(true, &[501], 501));
+        assert!(!needs_root(true, &[501, 501], 501));
+        // Root's or another person's copy, or such a leftover.
+        assert!(needs_root(true, &[0], 501));
+        assert!(needs_root(true, &[502], 501));
+        assert!(needs_root(true, &[501, 0], 501));
+        assert!(needs_root(false, &[501], 501));
     }
 
-    /// The root swap, with `chown` (root only) replaced by `ok`.
-    #[cfg(unix)]
-    fn run_root_swap(app: &Path, new: &Path, ok: &str) -> bool {
-        let s = mac_helper_script();
-        let line = s.lines().find(|l| l.starts_with("swap_root=")).unwrap();
-        let cmd = line
-            .trim_start_matches("swap_root='")
-            .trim_end_matches('\'')
-            .replace("/usr/sbin/chown -R root:wheel", ok);
-        let old = format!("{}.rustket-old", app.display());
-        std::process::Command::new("/bin/sh")
-            .arg("-c")
-            .arg(cmd)
-            .arg("_")
-            .arg(app)
-            .arg(old)
-            .arg(new)
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success()
-    }
-
-    #[cfg(unix)]
     #[test]
-    fn root_swap_fixes_permissions_or_rolls_back() {
+    fn publisher() {
+        let r = publisher_requirement();
+        assert!(r.starts_with("=identifier \"io.github.sokolcloud.rustket\" and anchor apple"));
+        assert!(r.ends_with("certificate leaf[subject.OU] = \"D6JXBXV9Q5\""));
+        assert!(!r.contains("  "), "{r}");
+    }
+
+    #[cfg(unix)]
+    mod run {
         use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let app = tmp.path().join("Rustket.app");
-        let new = tmp.path().join("new.app");
-        let v = |p: &Path| std::fs::read_to_string(p.join("Contents/v")).unwrap();
-        for (dir, text) in [(&app, "old"), (&new, "new")] {
+        use std::path::PathBuf;
+        use std::process::{Command, Stdio};
+
+        use sha2::{Digest, Sha256};
+
+        use super::super::*;
+
+        /// Stand-ins for the macOS tools. An image is a tar archive; a bundle
+        /// is signed by whom its `Contents/signer` names, `broken` for an
+        /// invalid signature.
+        const TOOLS: [(&str, &str); 6] = [
+            (
+                "hdiutil",
+                "[ \"$1\" = attach ] || exit 0\nfor a; do image=$mnt; mnt=$last; last=$a; done\n\
+                 image=$last\ncase \"$image\" in \"$ROOT_DIR\"/*) ;; *) exit 9 ;; esac\n\
+                 exec tar -xf \"$image\" -C \"$mnt\"\n",
+            ),
+            ("ditto", "exec cp -R \"$1\" \"$2\"\n"),
+            (
+                "codesign",
+                "want=\nfor a; do if [ \"$prev\" = -R ]; then want=$a; [ -n \"$a\" ] || exit 1; fi; prev=$a; done\n\
+                 read -r signer <\"$prev/Contents/signer\" || exit 1\n\
+                 [ \"$signer\" != broken ] || exit 1\n[ -z \"$want\" ] || [ \"$signer\" = publisher ]\n",
+            ),
+            ("xattr", "exit 0\n"),
+            ("chown", "[ ! -e \"$ROOT_DIR/no-chown\" ]\n"),
+            // Another process changes the user's image after root has read it.
+            (
+                "shasum",
+                "[ -z \"${USERS_VARIABLE-}\" ] || exit 9\n\
+                 if [ -e \"$ROOT_DIR/late\" ]; then cp \"$ROOT_DIR/late\" \"$USER_IMAGE\"; fi\n\
+                 if command -v sha256sum >/dev/null; then exec sha256sum; fi\n\
+                 exec /usr/bin/shasum -a 256\n",
+            ),
+        ];
+
+        struct Mac {
+            tmp: tempfile::TempDir,
+            app: PathBuf,
+            image: PathBuf,
+            root: PathBuf,
+        }
+
+        impl Mac {
+            fn new() -> Self {
+                let tmp = tempfile::tempdir().unwrap();
+                let base = tmp.path();
+                let tools = base.join("tools");
+                let root = base.join("root home");
+                std::fs::create_dir_all(&tools).unwrap();
+                std::fs::create_dir_all(&root).unwrap();
+                for (name, body) in TOOLS {
+                    let path = tools.join(name);
+                    std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+                    executable(&path);
+                }
+                let me = Self {
+                    app: base.join("Applications with space/Rustket.app"),
+                    image: base.join("updates/Rustket.dmg"),
+                    root,
+                    tmp,
+                };
+                std::fs::create_dir_all(me.image.parent().unwrap()).unwrap();
+                bundle(&me.app, "old", "publisher");
+                me
+            }
+
+            /// Writes an image with the bundle `text` signed by `signer` to
+            /// `to`; its digest.
+            fn write_image(&self, to: &Path, text: &str, signer: &str) -> [u8; 32] {
+                let src = tempfile::tempdir_in(self.tmp.path()).unwrap();
+                bundle(&src.path().join(IMAGE_BUNDLE), text, signer);
+                let ok = Command::new("tar")
+                    .arg("-cf")
+                    .arg(to)
+                    .arg("-C")
+                    .arg(src.path())
+                    .arg(IMAGE_BUNDLE)
+                    .status()
+                    .unwrap()
+                    .success();
+                assert!(ok);
+                Sha256::digest(std::fs::read(to).unwrap()).into()
+            }
+
+            /// The root step with the stand-ins, which find the test's paths
+            /// in variables set by the script itself.
+            fn root_script(&self) -> String {
+                let path = format!(
+                    "ROOT_DIR='{}' USER_IMAGE='{}'\nexport ROOT_DIR USER_IMAGE\nPATH='{}':",
+                    self.root.display(),
+                    self.image.display(),
+                    self.tmp.path().join("tools").display()
+                );
+                ROOT_SCRIPT
+                    .replacen("PATH=", &path, 1)
+                    .replace("/private/var/root/", "\"$ROOT_DIR\"/")
+            }
+
+            /// The root step for the image with the digest `sha`; its exit
+            /// status.
+            fn install(&self, sha: &[u8; 32]) -> Option<i32> {
+                let argv = helper_argv(
+                    1,
+                    &self.app,
+                    Path::new("/r"),
+                    Swap::Root {
+                        image: &self.image,
+                        sha,
+                        size: std::fs::metadata(&self.image).unwrap().len(),
+                    },
+                );
+                let code = Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg(self.root_script())
+                    .arg("_")
+                    .args(&argv[7..])
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap()
+                    .code();
+                let left = |dir: &Path, prefix: &str| {
+                    std::fs::read_dir(dir)
+                        .unwrap()
+                        .flatten()
+                        .any(|e| e.file_name().to_string_lossy().starts_with(prefix))
+                };
+                assert!(!left(&self.root, "rustket-update"), "root cleans up");
+                assert!(!left(self.app.parent().unwrap(), "Rustket.app.rustket-old"));
+                code
+            }
+
+            fn installed(&self) -> String {
+                std::fs::read_to_string(self.app.join("Contents/v")).unwrap()
+            }
+        }
+
+        fn executable(path: &Path) {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        fn bundle(dir: &Path, text: &str, signer: &str) {
             std::fs::create_dir_all(dir.join("Contents")).unwrap();
             std::fs::write(dir.join("Contents/v"), text).unwrap();
+            std::fs::write(dir.join("Contents/signer"), format!("{signer}\n")).unwrap();
             let all = std::fs::Permissions::from_mode(0o777);
             std::fs::set_permissions(dir.join("Contents"), all).unwrap();
         }
-        // The ownership change fails: the old app is put back.
-        assert!(!run_root_swap(&app, &new, "false"));
-        assert_eq!(v(&app), "old");
-        assert!(!tmp.path().join("Rustket.app.rustket-old").exists());
 
-        std::fs::create_dir_all(new.join("Contents")).unwrap();
-        std::fs::write(new.join("Contents/v"), "new").unwrap();
-        let all = std::fs::Permissions::from_mode(0o777);
-        std::fs::set_permissions(new.join("Contents"), all).unwrap();
-        assert!(run_root_swap(&app, &new, "true"));
-        assert_eq!(v(&app), "new");
-        let mode = std::fs::metadata(app.join("Contents"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o022, 0, "{mode:o}");
-        assert!(!new.exists() && !tmp.path().join("Rustket.app.rustket-old").exists());
+        #[test]
+        fn the_root_step_uses_its_own_copy() {
+            let mac = Mac::new();
+            let sha = mac.write_image(&mac.image, "new", "publisher");
+            mac.write_image(&mac.root.join("late"), "other", "publisher");
+            assert_eq!(mac.install(&sha), Some(0));
+            assert_eq!(mac.installed(), "new");
+            let mode = std::fs::metadata(mac.app.join("Contents")).unwrap();
+            assert_eq!(mode.permissions().mode() & 0o777, 0o755);
+
+            // The image the user has now is another one: nothing changes.
+            assert_eq!(mac.install(&sha), Some(97));
+            assert_eq!(mac.installed(), "new");
+        }
+
+        #[test]
+        fn the_root_step_checks_the_signature() {
+            let mac = Mac::new();
+            for signer in ["broken", "somebody"] {
+                let sha = mac.write_image(&mac.image, "new", signer);
+                assert_eq!(mac.install(&sha), Some(97), "{signer}");
+                assert_eq!(mac.installed(), "old", "{signer}");
+            }
+            // A build without the publisher's signature updates to another.
+            bundle(&mac.app, "old", "somebody");
+            let sha = mac.write_image(&mac.image, "new", "somebody");
+            assert_eq!(mac.install(&sha), Some(0));
+            assert_eq!(mac.installed(), "new");
+        }
+
+        #[test]
+        fn a_failed_root_step_leaves_the_old_app() {
+            let mac = Mac::new();
+            let sha = mac.write_image(&mac.image, "new", "publisher");
+            std::fs::write(mac.root.join("no-chown"), "").unwrap();
+            assert_eq!(mac.install(&sha), Some(98));
+            assert_eq!(mac.installed(), "old");
+
+            // Ended, or failing, after the old app was moved away.
+            std::fs::remove_file(mac.root.join("no-chown")).unwrap();
+            let mv = mac.tmp.path().join("tools/mv");
+            for (what, code) in [("kill -TERM $PPID", 98), (":", 96)] {
+                let body = format!(
+                    "#!/bin/sh\ncase \"$1\" in */rustket-update.*) exit 1 ;; esac\n\
+                     /bin/mv \"$@\" || exit 1\n\
+                     case \"$2\" in *.rustket-old) {what} ;; esac\nexit 0\n"
+                );
+                std::fs::write(&mv, body).unwrap();
+                executable(&mv);
+                assert_eq!(mac.install(&sha), Some(code), "{what}");
+                assert_eq!(mac.installed(), "old", "{what}");
+            }
+        }
+
+        /// What the helper's `osascript` does: takes the one `do shell
+        /// script` line, puts the quoted arguments in it and runs it, only
+        /// when it asks for the rights. It takes no variable of the user, and
+        /// the command it starts must not either.
+        const OSASCRIPT: &str = r#"#!/bin/sh
+[ -z "${USERS_VARIABLE-}" ] || exit 9
+[ "$1 $3 $5" = "-e -e -e" ] && [ "$2" = "on run argv" ] && [ "$6" = "end run" ] || exit 9
+line=$4
+shift 6
+case $line in "do shell script "*" with administrator privileges") ;; *) exit 9 ;; esac
+line=${line#do shell script }
+line="${line% with administrator privileges} & "
+quote="s/'/'\\\\''/g"
+cmd=
+while [ -n "$line" ]; do
+  case $line in
+    \"*) part=${line#?}; part=${part%%\"*}; cmd=$cmd$part; line=${line#\"$part\"} ;;
+    "quoted form of item "*" of argv"*)
+      n=${line#quoted form of item }; n=${n%% *}
+      [ "$n" -le "$#" ] || exit 9
+      eval "value=\${$n}"
+      value=$(printf '%s' "$value" | sed "$quote")
+      cmd="$cmd'$value'"
+      line=${line#quoted form of item $n of argv} ;;
+    *) exit 9 ;;
+  esac
+  case $line in " & "*) line=${line# & } ;; *) exit 9 ;; esac
+done
+USERS_VARIABLE=1
+export USERS_VARIABLE
+exec /bin/sh -c "$cmd"
+"#;
+
+        /// Runs the helper for a process that is gone, with `open` replaced
+        /// by `true` and `osascript` by [`OSASCRIPT`]; the result file's
+        /// text.
+        fn run_helper(mac: &Mac, swap: Swap<'_>) -> String {
+            let mut gone = Command::new("true").spawn().unwrap();
+            let pid = gone.id();
+            gone.wait().unwrap();
+            let result = mac.tmp.path().join("result");
+            let osascript = mac.tmp.path().join("osascript");
+            std::fs::write(&osascript, OSASCRIPT).unwrap();
+            executable(&osascript);
+            let argv: Vec<OsString> = helper_argv(pid, &mac.app, &result, swap)
+                .into_iter()
+                .map(|a| match a.to_str() {
+                    Some(HELPER_SCRIPT) => HELPER_SCRIPT
+                        .replace("/usr/bin/open", "true")
+                        .replace("/usr/bin/osascript", &format!("'{}'", osascript.display()))
+                        .into(),
+                    Some(ROOT_SCRIPT) => mac.root_script().into(),
+                    _ => a,
+                })
+                .collect();
+            let status = Command::new("/bin/sh")
+                .args(argv)
+                .env("USERS_VARIABLE", "1")
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            std::fs::read_to_string(result).unwrap()
+        }
+
+        #[test]
+        fn helper_swaps_the_bundle() {
+            let mac = Mac::new();
+            let new = mac.app.with_file_name(SIBLING_BUNDLE);
+            bundle(&new, "new", "publisher");
+            assert_eq!(run_helper(&mac, Swap::Bundle(&new)), "ok\n");
+            assert_eq!(mac.installed(), "new");
+            assert!(!new.exists());
+            assert!(!mac.app.with_file_name("Rustket.app.rustket-old").exists());
+
+            // The new bundle is missing: the old app is put back.
+            assert_eq!(run_helper(&mac, Swap::Bundle(&new)), "failed:swap\n");
+            assert_eq!(mac.installed(), "new");
+            assert!(!mac.app.with_file_name("Rustket.app.rustket-old").exists());
+        }
+
+        /// The new version counts as installed also when the old bundle
+        /// cannot be deleted.
+        #[test]
+        fn a_leftover_is_no_failure() {
+            let mac = Mac::new();
+            let locked = mac.app.join("Contents");
+            let mode = |dir: &Path, mode| {
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            mode(&locked, 0o555);
+            if std::fs::write(locked.join("probe"), "").is_ok() {
+                return; // Root ignores the mode.
+            }
+            let new = mac.app.with_file_name(SIBLING_BUNDLE);
+            bundle(&new, "new", "publisher");
+            let said = run_helper(&mac, Swap::Bundle(&new));
+            let old = mac.app.with_file_name("Rustket.app.rustket-old/Contents");
+            assert!(old.exists());
+            mode(&old, 0o755);
+            assert_eq!(said, "ok\n");
+            assert_eq!(mac.installed(), "new");
+        }
+
+        /// The root step gets every argument, the rights and nothing of the
+        /// user's environment (the stand-in `shasum` refuses to run with it).
+        #[test]
+        fn helper_lets_root_install() {
+            let mac = Mac::new();
+            mac.write_image(&mac.image, "new", "publisher");
+            let size = std::fs::metadata(&mac.image).unwrap().len();
+            let swap = |sha| Swap::Root {
+                image: &mac.image,
+                sha,
+                size,
+            };
+            assert_eq!(run_helper(&mac, swap(&[0; 32])), "failed:swap\n");
+            assert_eq!(mac.installed(), "old");
+            // The last argument arrives too: another signer is refused.
+            let other = mac.write_image(&mac.image, "new", "somebody");
+            assert_eq!(run_helper(&mac, swap(&other)), "failed:swap\n");
+            let sha = mac.write_image(&mac.image, "new", "publisher");
+            assert_eq!(run_helper(&mac, swap(&sha)), "ok\n");
+            assert_eq!(mac.installed(), "new");
+        }
     }
 
     #[test]
@@ -368,13 +713,5 @@ mod tests {
         assert!(check_plist(&plist(crate::BUNDLE_ID, "0.3.0"), &v).is_err());
         assert!(check_plist(&plist("org.fork.rustket", "0.3.0-rc1"), &v).is_err());
         assert!(check_plist("", &v).is_err());
-    }
-
-    #[test]
-    fn translocation() {
-        assert!(translocated(Path::new(
-            "/private/var/folders/x/AppTranslocation/ABC/d/Rustket.app"
-        )));
-        assert!(!translocated(Path::new("/Applications/Rustket.app")));
     }
 }

@@ -41,9 +41,12 @@ pub enum Msg {
     Later,
     Skip,
     OpenReleasePage,
-    OpenFile(PathBuf),
-    /// Show the file in its folder.
-    RevealFile(PathBuf),
+    /// Open the file of a failed install, if it is still the verified one.
+    OpenFile,
+    /// Show it in its folder, likewise.
+    RevealFile,
+    /// It is not (or cannot be read).
+    FileRefused(PathBuf, UpdateError),
     /// "Include pre-releases" was switched off.
     PrereleasesOff,
 }
@@ -129,7 +132,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let task = mode_changed(app, old);
             if let Some(f) = stale {
                 tracing::warn!(version = %f.version, error = %f.error, "updater: the last install failed");
-                // Its card offers the downloaded file: only where installs are.
+                // Outside `prompt` the next check reports the release.
                 if mode(app) == UpdateMode::Prompt {
                     app.updater.on_stale_failure(f);
                 }
@@ -142,7 +145,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Install => start_install(app),
         // Downloads and installs only in the mode `prompt`; leaving it
         // cancelled the download (`mode_changed`).
-        Msg::Download(_) | Msg::InstallReady | Msg::OpenFile(_)
+        Msg::Download(_) | Msg::InstallReady | Msg::OpenFile | Msg::RevealFile
             if mode(app) != UpdateMode::Prompt =>
         {
             tracing::info!("updater: no install in this update mode");
@@ -190,27 +193,45 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             app.updater.drop_prereleases();
             Task::none()
         }
-        Msg::OpenFile(path) => open_path(path),
-        Msg::RevealFile(path) => match path.parent() {
-            Some(dir) => open_path(dir.to_owned()),
-            None => Task::none(),
-        },
+        Msg::OpenFile => open_failed_file(app, false),
+        Msg::RevealFile => open_failed_file(app, true),
+        Msg::FileRefused(path, e) => {
+            tracing::warn!("updater: the downloaded file is not offered any more: {e}");
+            let changed = e.is_mismatch();
+            app.updater.on_file_refused(&path, e);
+            if changed {
+                remove_file(path)
+            } else {
+                Task::none()
+            }
+        }
     }
 }
 
-fn open_path(path: PathBuf) -> Task<Message> {
+/// Opens the file of a failed install with the system handler, or its folder
+/// (`reveal`). Its digest is checked right before: the file lay in the cache
+/// since the install.
+fn open_failed_file(app: &App, reveal: bool) -> Task<Message> {
+    let Some(file) = app.updater.failed_file().cloned() else {
+        return Task::none();
+    };
+    let path = file.path.clone();
     Task::perform(
         async move {
-            tokio::task::spawn_blocking(move || open::that_detached(&path))
-                .await
-                .map_err(std::io::Error::other)
-                .and_then(|r| r)
+            tokio::task::spawn_blocking(move || {
+                install::open_checked(&file.path, &file.sha, |path| {
+                    let target = if reveal { path.parent() } else { Some(path) };
+                    if let Some(Err(e)) = target.map(open::that_detached) {
+                        tracing::warn!(error = %e, "updater: cannot open the file");
+                    }
+                })
+            })
+            .await
+            .unwrap_or(Err(UpdateError::Cancelled))
         },
-        |r| {
-            if let Err(e) = r {
-                tracing::warn!(error = %e, "updater: cannot open the file");
-            }
-            Message::Noop
+        move |r| match r {
+            Ok(()) => Message::Noop,
+            Err(e) => wrap(Msg::FileRefused(path, e)),
         },
     )
 }
@@ -378,7 +399,7 @@ fn installed(app: &mut App, result: Result<Outcome, UpdateError>) -> Task<Messag
             // A cached file that no longer matches is downloaded anew.
             let remove = match &app.updater.phase {
                 super::state::Phase::Installing { file, .. } if e.is_mismatch() => {
-                    remove_file(file.clone())
+                    remove_file(file.path.clone())
                 }
                 _ => Task::none(),
             };
@@ -429,7 +450,7 @@ mod tests {
 
     use super::*;
     use crate::app::{Flags, SecretsMode};
-    use crate::updater::state::Phase;
+    use crate::updater::state::{Package, Phase};
 
     fn app() -> App {
         let (app, _) = App::new(Flags {
@@ -452,6 +473,15 @@ mod tests {
             prerelease: false,
             assets: Vec::new(),
             sums: None,
+        }
+    }
+
+    /// A file at `path` that should hold `content`.
+    fn package(path: &str, content: &[u8]) -> Package {
+        use sha2::{Digest, Sha256};
+        Package {
+            path: path.into(),
+            sha: Sha256::digest(content).into(),
         }
     }
 
@@ -556,7 +586,7 @@ mod tests {
             Msg::Download(DlEvent::Done(Ok((PathBuf::from("/c/f"), [0; 32])))),
         );
         assert!(
-            matches!(&app.updater.phase, Phase::Installing { file, .. } if file == &PathBuf::from("/c/f"))
+            matches!(&app.updater.phase, Phase::Installing { file, .. } if file.path == std::path::Path::new("/c/f"))
         );
         let _ = app.view();
         send(&mut app, Msg::Installed(Err(UpdateError::AuthCancelled)));
@@ -811,14 +841,20 @@ mod tests {
                 "{name}"
             );
             app.updater.phase = Phase::Ready {
-                release: r,
+                release: r.clone(),
                 file: PathBuf::from("/c/f"),
                 sha: [0; 32],
             };
             assert_eq!(update(&mut app, Msg::InstallReady).units(), 0, "{name}");
             assert!(matches!(app.updater.phase, Phase::Ready { .. }), "{name}");
-            let open = Msg::OpenFile(PathBuf::from("/c/f.deb"));
-            assert_eq!(update(&mut app, open).units(), 0, "{name}");
+            for open in [Msg::OpenFile, Msg::RevealFile] {
+                app.updater.fail(
+                    r.clone(),
+                    UpdateError::NoAuthAgent,
+                    Some(package("/c/f", b"x")),
+                );
+                assert_eq!(update(&mut app, open).units(), 0, "{name}");
+            }
         }
     }
 
@@ -890,7 +926,8 @@ mod tests {
     }
 
     /// A failure left by an earlier run, delivered with the install kind,
-    /// is shown only in `prompt` (its card offers the downloaded file).
+    /// is shown only in `prompt`. Its card offers the release page and no
+    /// file: nothing says what the file must be.
     #[test]
     fn stale_failure_at_detection_only_in_prompt() {
         rust_i18n::set_locale("en");
@@ -898,10 +935,9 @@ mod tests {
             Some(StaleFailure {
                 version: semver::Version::new(0, 3, 0),
                 error: UpdateError::NoAuthAgent,
-                file: Some(PathBuf::from("/c/rustket_0.3.0-1_amd64.deb")),
             })
         };
-        let open = t!("updater.open_package").into_owned();
+        let page = t!("updater.release_page").into_owned();
         for (name, p, kind, shown) in [
             ("notify", key(Some("notify")), appimage(), false),
             ("off", key(Some("off")), appimage(), false),
@@ -919,7 +955,10 @@ mod tests {
             let texts = crate::updater::view::card(&app)
                 .map(crate::tree_probe::texts)
                 .unwrap_or_default();
-            assert_eq!(texts.contains(&open), shown, "{name}: {texts:?}");
+            assert_eq!(texts.contains(&page), shown, "{name}: {texts:?}");
+            for offer in [t!("updater.open_package"), t!("updater.show_file")] {
+                assert!(!texts.contains(&offer.into_owned()), "{name}: {texts:?}");
+            }
         }
     }
 
@@ -969,7 +1008,7 @@ mod tests {
             let mut app = app_with(key(None), appimage());
             app.updater.phase = Phase::Installing {
                 release: Arc::new(release("999.0.0")),
-                file: PathBuf::from("/c/f"),
+                file: package("/c/f", b"x"),
             };
             let _ = app.set_policy(key(Some(to)));
             assert!(
@@ -1001,7 +1040,7 @@ mod tests {
             let mut app = app_with(key(None), appimage());
             app.updater.phase = Phase::Installing {
                 release: Arc::new(release("999.0.0")),
-                file: PathBuf::from("/c/f"),
+                file: package("/c/f", b"x"),
             };
             let _ = app.set_policy(key(Some(to)));
             let _ = update(&mut app, Msg::Installed(Err(UpdateError::AuthCancelled)));
@@ -1052,13 +1091,97 @@ mod tests {
         assert!(!app.updater.can_install(mode(&app)));
         let _ = update(&mut app, Msg::Install);
         assert!(app.updater.download.is_none());
-        // The key keeps `prompt`: nothing changes.
-        let mut app = app_with(key(Some("prompt")), appimage());
-        app.updater.kind = None;
-        available(&mut app, "999.0.0", CheckOrigin::Manual);
-        let _ = update(&mut app, Msg::Detected(inno_all_users(), None));
-        assert!(matches!(app.updater.phase, Phase::Available { .. }));
-        assert!(app.updater.can_install(mode(&app)));
+    }
+
+    /// An administrator updates a copy for all users: also under `prompt` the app
+    /// reports a release with its page, and a download that ran before the
+    /// kind was known ends.
+    #[test]
+    fn copies_for_all_users_only_report() {
+        rust_i18n::set_locale("en");
+        for k in [None, Some("prompt")] {
+            let mut app = app_with(key(k), appimage());
+            app.updater.kind = None;
+            available(&mut app, "999.0.0", CheckOrigin::Manual);
+            let r = app.updater.installable().unwrap().clone();
+            let (_t, handle) = Task::<()>::none().abortable();
+            app.updater.on_download_started(r, 10, handle);
+            let _ = update(&mut app, Msg::Detected(inno_all_users(), None));
+            assert_eq!(mode(&app), UpdateMode::Notify, "{k:?}");
+            assert!(app.updater.download.is_none(), "{k:?}");
+            let _ = update(&mut app, Msg::Install);
+            assert!(
+                matches!(app.updater.phase, Phase::Available { .. }),
+                "{k:?}"
+            );
+            let texts = crate::tree_probe::texts(crate::updater::view::card(&app).unwrap());
+            assert!(
+                texts.contains(&t!("updater.release_page").into_owned()),
+                "{k:?}: {texts:?}"
+            );
+            for offer in [t!("updater.install"), t!("updater.download")] {
+                assert!(!texts.contains(&offer.into_owned()), "{k:?}: {texts:?}");
+            }
+        }
+    }
+
+    /// "Open package" and "Show file" check the file right before: a changed
+    /// one is not opened, but removed, and a new download offered with the
+    /// release page.
+    #[tokio::test]
+    async fn a_changed_package_is_not_opened() {
+        use iced::futures::StreamExt;
+        rust_i18n::set_locale("en");
+        let dir = tempfile::tempdir().unwrap();
+        for msg in [Msg::OpenFile, Msg::RevealFile] {
+            let path = dir.path().join("rustket_999.0.0-1_amd64.deb");
+            std::fs::write(&path, b"another package").unwrap();
+            let mut app = app_with(
+                key(None),
+                InstallKind::Deb {
+                    exe: "/usr/bin/rustket".into(),
+                },
+            );
+            let file = package(path.to_str().unwrap(), b"package");
+            app.updater.fail(
+                Arc::new(release("999.0.0")),
+                UpdateError::NoAuthAgent,
+                Some(file),
+            );
+            let task = update(&mut app, msg);
+            let mut actions = iced_runtime::task::into_stream(task).unwrap();
+            let Some(iced_runtime::Action::Output(refused)) = actions.next().await else {
+                panic!("no answer");
+            };
+            assert!(
+                matches!(
+                    refused,
+                    Message::Updater(Msg::FileRefused(_, UpdateError::ChecksumMismatch))
+                ),
+                "{refused:?}"
+            );
+            let task = app.update(refused);
+            assert!(matches!(
+                app.updater.phase,
+                Phase::Failed {
+                    error: UpdateError::ChecksumMismatch,
+                    file: None,
+                    ..
+                }
+            ));
+            let texts = crate::tree_probe::texts(crate::updater::view::card(&app).unwrap());
+            for offer in [t!("updater.install"), t!("updater.release_page")] {
+                assert!(texts.contains(&offer.into_owned()), "{texts:?}");
+            }
+            for gone in [t!("updater.open_package"), t!("updater.show_file")] {
+                assert!(!texts.contains(&gone.into_owned()), "{texts:?}");
+            }
+            let mut actions = iced_runtime::task::into_stream(task).unwrap();
+            while actions.next().await.is_some() {}
+            assert!(!path.exists());
+            // Nothing left to open.
+            assert_eq!(update(&mut app, Msg::OpenFile).units(), 0);
+        }
     }
 
     /// The About tab's update card per mode, rendered headless. The corner

@@ -153,8 +153,22 @@ impl Autostart {
         }
     }
 
-    /// Writes (`enabled`) or removes the entry starting `exe`.
+    /// Writes (`enabled`) or removes the entry starting `exe`. An executable
+    /// other users can change is not registered
+    /// ([`crate::url_handler::check_executable`]); removing always works.
     pub fn set_enabled(&self, enabled: bool, exe: &Path) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        let own_path = *self != Self::LoginItem;
+        #[cfg(not(target_os = "macos"))]
+        let own_path = true;
+        if enabled && own_path {
+            crate::url_handler::check_executable(exe).map_err(io::Error::other)?;
+        }
+        self.write(enabled, exe)
+    }
+
+    /// [`Self::set_enabled`] without the check.
+    pub(crate) fn write(&self, enabled: bool, exe: &Path) -> io::Result<()> {
         match self {
             #[cfg(all(unix, not(target_os = "macos")))]
             Self::Xdg { .. } => self.write_file(enabled, || desktop_entry(exe)),
@@ -290,18 +304,34 @@ pub fn run_value(exe: &Path) -> String {
 
 /// The executable an autostart entry should run (`$APPIMAGE` when running
 /// from one; on macOS the binary inside the app bundle when running from it).
+/// [`Autostart::set_enabled`] checks it.
 pub fn executable() -> io::Result<PathBuf> {
     let current = std::env::current_exe()?;
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let appimage = std::env::var_os("APPIMAGE");
         let appdir = std::env::var_os("APPDIR");
-        crate::url_handler::handler_executable(&current, appimage.as_deref(), appdir.as_deref())
-            .map(|(p, _)| p)
-            .map_err(io::Error::other)
+        Ok(crate::url_handler::own_executable(
+            &current,
+            appimage.as_deref(),
+            appdir.as_deref(),
+        ))
     }
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     Ok(current)
+}
+
+/// The parts of the registered executable's path that others may be able to
+/// change, for a warning (nothing in the Mac App Store flavor, where the
+/// system starts the app itself).
+pub fn warnings() -> Vec<String> {
+    if cfg!(feature = "mas") {
+        return Vec::new();
+    }
+    executable()
+        .ok()
+        .and_then(|exe| crate::url_handler::check_executable(&exe).ok())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -319,24 +349,23 @@ mod tests {
         let path = a.path().unwrap();
         assert_eq!(path, d.path().join("autostart/rustket.desktop"));
         assert!(!a.is_enabled());
-        a.set_enabled(true, Path::new("/opt/my apps/rustket"))
-            .unwrap();
+        a.write(true, Path::new("/opt/my apps/rustket")).unwrap();
         assert!(a.is_enabled());
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("Exec=\"/opt/my apps/rustket\"\n"), "{text}");
         assert!(text.starts_with("[Desktop Entry]\n"));
         // Idempotent.
-        a.set_enabled(true, Path::new("/usr/bin/rustket")).unwrap();
+        a.write(true, Path::new("/usr/bin/rustket")).unwrap();
         assert!(
             std::fs::read_to_string(&path)
                 .unwrap()
                 .contains("Exec=/usr/bin/rustket\n")
         );
-        a.set_enabled(false, Path::new("/usr/bin/rustket")).unwrap();
+        a.write(false, Path::new("/usr/bin/rustket")).unwrap();
         assert!(!a.is_enabled());
         assert!(!path.exists());
         // Removing twice is fine.
-        a.set_enabled(false, Path::new("/usr/bin/rustket")).unwrap();
+        a.write(false, Path::new("/usr/bin/rustket")).unwrap();
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -366,8 +395,24 @@ mod tests {
         )
         .unwrap();
         assert!(!a.is_enabled());
-        a.set_enabled(true, Path::new("/usr/bin/rustket")).unwrap();
+        a.write(true, Path::new("/usr/bin/rustket")).unwrap();
         assert!(a.is_enabled());
+    }
+
+    /// What other users can change (here a temporary location) is not
+    /// started at login; an entry can always be removed.
+    #[test]
+    fn a_copy_others_can_change_is_not_registered() {
+        let d = tempfile::tempdir().unwrap();
+        let a = Autostart::LaunchAgent {
+            home: d.path().to_owned(),
+        };
+        let exe = std::env::temp_dir().join("Rustket.app/Contents/MacOS/rustket");
+        assert!(a.set_enabled(true, &exe).is_err());
+        assert!(!a.is_enabled());
+        a.write(true, &exe).unwrap();
+        a.set_enabled(false, &exe).unwrap();
+        assert!(!a.is_enabled());
     }
 
     #[test]
@@ -392,7 +437,7 @@ mod tests {
         );
         assert!(!a.is_enabled());
         let exe = Path::new("/Applications/R & D/Rustket.app/Contents/MacOS/rustket");
-        a.set_enabled(true, exe).unwrap();
+        a.write(true, exe).unwrap();
         assert!(a.is_enabled());
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("<key>Label</key>\n\t<string>io.github.sokolcloud.rustket</string>"));
@@ -406,9 +451,9 @@ mod tests {
         )
         .unwrap();
         assert!(!a.is_enabled());
-        a.set_enabled(false, exe).unwrap();
+        a.write(false, exe).unwrap();
         assert!(!path.exists() && !a.is_enabled());
-        a.set_enabled(false, exe).unwrap();
+        a.write(false, exe).unwrap();
     }
 
     #[test]

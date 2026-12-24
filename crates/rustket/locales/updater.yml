@@ -66,11 +66,11 @@ updater.kind_inno_user:
   th: "ตัวติดตั้ง Windows สำหรับผู้ใช้นี้"
   zh: "Windows 安装程序，仅当前用户"
 updater.kind_inno_all:
-  en: "Windows installer, for all users (needs administrator rights)"
-  ru: "Установщик Windows, для всех пользователей (нужны права администратора)"
-  es: "Instalador de Windows, para todos los usuarios (requiere permisos de administrador)"
-  th: "ตัวติดตั้ง Windows สำหรับผู้ใช้ทุกคน (ต้องใช้สิทธิ์ผู้ดูแลระบบ)"
-  zh: "Windows 安装程序，所有用户（需要管理员权限）"
+  en: "Windows installer, for all users: your administrator installs updates"
+  ru: "Установщик Windows, для всех пользователей: обновления устанавливает администратор"
+  es: "Instalador de Windows, para todos los usuarios: tu administrador instala las actualizaciones"
+  th: "ตัวติดตั้ง Windows สำหรับผู้ใช้ทุกคน: ผู้ดูแลระบบเป็นผู้ติดตั้งอัปเดต"
+  zh: "Windows 安装程序，所有用户：由管理员安装更新"
 updater.kind_zip:
   en: "Portable Windows version: the files in its folder are replaced"
   ru: "Портативная версия для Windows: файлы в её папке заменяются"

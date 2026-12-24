@@ -48,8 +48,8 @@ handler.bundle:
   th: "บน macOS แอปบันเดิลจะจัดการลิงก์ rocketchat:// เอง ไม่ต้องลงทะเบียน"
   zh: "在 macOS 上，rocketchat:// 链接由应用包处理，无需注册。"
 handler.shared_group:
-  en: "%{path} can be changed by other members of its group."
-  ru: "%{path} могут изменять другие участники его группы."
-  es: "Otros miembros de su grupo pueden modificar %{path}."
-  th: "สมาชิกคนอื่นในกลุ่มของ %{path} สามารถแก้ไขไฟล์นี้ได้"
-  zh: "%{path} 可被其所属组的其他成员修改。"
+  en: "Other users of this computer may be able to change %{path}. Keep Rustket in a folder that only you or an administrator can change."
+  ru: "Другие пользователи этого компьютера могут иметь право изменять %{path}. Держите Rustket в папке, которую можете изменять только вы или администратор."
+  es: "Es posible que otros usuarios de este equipo puedan modificar %{path}. Guarda Rustket en una carpeta que solo tú o un administrador podáis modificar."
+  th: "ผู้ใช้คนอื่นของคอมพิวเตอร์เครื่องนี้อาจแก้ไข %{path} ได้ โปรดเก็บ Rustket ไว้ในโฟลเดอร์ที่มีเพียงคุณหรือผู้ดูแลระบบเท่านั้นที่แก้ไขได้"
+  zh: "此计算机的其他用户可能可以修改 %{path}。请将 Rustket 放在只有你或管理员才能修改的文件夹中。"

@@ -166,13 +166,12 @@ pub fn wait_for_eof<R: Read + Send + 'static>(mut reader: R, timeout: Duration) 
     }
 }
 
-/// A failed macOS bundle swap reported by the helper of an earlier run.
+/// A failure an earlier run left behind: a macOS bundle swap or an Inno
+/// setup. The digest of its file is not known any more, so no file is offered.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StaleFailure {
     pub version: Version,
     pub error: UpdateError,
-    /// The prepared bundle or the downloaded image, for "Show file".
-    pub file: Option<PathBuf>,
 }
 
 /// Removes download dirs of versions up to the running one, `.part` files,
@@ -212,25 +211,14 @@ pub(crate) fn cleanup_in(
             }
         }
         match kind {
-            InstallKind::MacApp { bundle } => {
+            InstallKind::MacApp { .. } => {
                 if let Some(error) = take_result(&path, "swap") {
-                    failure = Some(StaleFailure {
-                        file: mac_leftover(&path, bundle),
-                        version,
-                        error,
-                    });
+                    failure = Some(StaleFailure { version, error });
                 }
             }
             InstallKind::InnoSetup { .. } => {
                 if let Some(error) = take_result(&path, "setup") {
-                    let file = read_dir(&path)
-                        .map(|e| e.path())
-                        .find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")));
-                    failure = Some(StaleFailure {
-                        file,
-                        version,
-                        error,
-                    });
+                    failure = Some(StaleFailure { version, error });
                 }
             }
             _ => {}
@@ -287,24 +275,6 @@ pub(crate) fn parse_result(text: &str, what: &str) -> Option<UpdateError> {
         tool: format!("{what} ({step})"),
         code: None,
     })
-}
-
-fn mac_leftover(dir: &Path, bundle: &Path) -> Option<PathBuf> {
-    let candidates = [
-        Some(dir.join(super::install::macos::NEW_BUNDLE)),
-        bundle
-            .parent()
-            .map(|p| p.join(super::install::macos::SIBLING_BUNDLE)),
-    ];
-    candidates
-        .into_iter()
-        .flatten()
-        .find(|p| p.is_dir())
-        .or_else(|| {
-            read_dir(dir)
-                .map(|e| e.path())
-                .find(|p| p.extension().is_some_and(|x| x == "dmg"))
-        })
 }
 
 fn read_dir(dir: &Path) -> impl Iterator<Item = std::fs::DirEntry> {
@@ -469,7 +439,6 @@ mod tests {
                 code: None
             }
         );
-        assert_eq!(got.file, Some(apps.join(".Rustket-update.app")));
         // Reported once.
         assert!(!cache.join("0.3.0/result").exists());
         assert_eq!(cleanup_in(&cache, &Version::new(0, 2, 2), &kind), None);
@@ -487,7 +456,7 @@ mod tests {
         touch(&cache.join("0.3.0/setup.log"));
         std::fs::write(cache.join("0.3.0/result"), "failed:wait\r\n").unwrap();
         let kind = InstallKind::InnoSetup {
-            scope: super::super::detect::InnoScope::AllUsers,
+            scope: super::super::detect::InnoScope::CurrentUser,
             dir: tmp.path().join("app"),
         };
         let got = cleanup_in(&cache, &Version::new(0, 2, 2), &kind).unwrap();
@@ -499,7 +468,6 @@ mod tests {
                 code: None
             }
         );
-        assert_eq!(got.file, Some(setup));
         assert_eq!(cleanup_in(&cache, &Version::new(0, 2, 2), &kind), None);
         // Other kinds leave the file alone.
         std::fs::write(cache.join("0.3.0/result"), "failed:install\n").unwrap();

@@ -7,7 +7,7 @@
 //! - macOS: the app bundle's `Info.plist` declares the scheme and LaunchServices
 //!   routes links to it; there is nothing to register from the app.
 //!
-//! The executable checks ([`handler_executable`]) are shared with autostart.
+//! [`handler_executable`] and [`check_executable`] are shared with autostart.
 
 use std::path::{Path, PathBuf};
 
@@ -55,15 +55,26 @@ pub fn undeleted_exe(exe: &Path) -> PathBuf {
         .unwrap_or_else(|| exe.to_owned())
 }
 
-/// The executable to register and warnings to show before registering.
-/// `$APPIMAGE` is used only when this process runs from that AppImage (the
-/// current executable lies inside `$APPDIR`, the image's mount) and the image
-/// is a regular file; otherwise the current executable (see [`undeleted_exe`]).
+/// The executable to register and warnings to show before registering: the
+/// [`own_executable`], checked.
 pub fn handler_executable(
     current_exe: &Path,
     appimage: Option<&std::ffi::OsStr>,
     appdir: Option<&std::ffi::OsStr>,
 ) -> Result<(PathBuf, Vec<String>), RegisterError> {
+    let exe = own_executable(current_exe, appimage, appdir);
+    let warnings = check_executable(&exe)?;
+    Ok((exe, warnings))
+}
+
+/// The file that starts this copy. `$APPIMAGE` is used only when this process runs from that AppImage (the
+/// current executable lies inside `$APPDIR`, the image's mount) and the image
+/// is a regular file; otherwise the current executable (see [`undeleted_exe`]).
+pub fn own_executable(
+    current_exe: &Path,
+    appimage: Option<&std::ffi::OsStr>,
+    appdir: Option<&std::ffi::OsStr>,
+) -> PathBuf {
     let from_appimage = match (appimage, appdir) {
         (Some(img), Some(dir)) if !img.is_empty() && !dir.is_empty() => {
             let img = PathBuf::from(img);
@@ -71,9 +82,13 @@ pub fn handler_executable(
         }
         _ => None,
     };
-    let exe = from_appimage.unwrap_or_else(|| undeleted_exe(current_exe));
-    let warnings = check_executable(&exe)?;
-    Ok((exe, warnings))
+    from_appimage.unwrap_or_else(|| undeleted_exe(current_exe))
+}
+
+/// Gatekeeper runs quarantined apps from a random read-only path, which is
+/// gone after the app ends.
+pub fn translocated(path: &Path) -> bool {
+    path.to_string_lossy().contains("/AppTranslocation/")
 }
 
 /// Who can modify a file or directory, from its metadata.
@@ -107,6 +122,13 @@ fn primary_gid() -> Option<u32> {
     Some(rustix::process::getegid().as_raw())
 }
 
+/// Whether the members of `gid` can become root anyway: macOS's `wheel` and
+/// `admin`, which may write `/Applications`.
+#[cfg(any(unix, test))]
+fn administrators(gid: u32, macos: bool) -> bool {
+    macos && matches!(gid, 0 | 80)
+}
+
 /// Whether `gid` is the user's primary group without other members.
 #[cfg(unix)]
 fn is_private_group(gid: u32, uid: u32) -> bool {
@@ -129,8 +151,9 @@ fn is_private_group(gid: u32, uid: u32) -> bool {
 
 /// Checks the executable and every ancestor directory: refuses temporary
 /// locations and anything another user (or everyone) can modify; a shared
-/// group with write access yields a warning. On Windows only the path is
-/// checked; ACLs are not inspected.
+/// group with write access yields a warning. On Windows the place decides:
+/// outside the program folders and the user's profile it yields a warning
+/// (access lists are not read).
 pub fn check_executable(exe: &Path) -> Result<Vec<String>, RegisterError> {
     let refuse = |why: String| {
         Err(RegisterError::UnsafeExecutable(format!(
@@ -149,13 +172,48 @@ pub fn check_executable(exe: &Path) -> Result<Vec<String>, RegisterError> {
         || exe.starts_with("/tmp")
         || exe.starts_with("/var/tmp")
         || exe.starts_with("/dev/shm")
+        || translocated(exe)
     {
         return refuse("temporary location".into());
     }
     #[cfg(not(unix))]
-    return Ok(Vec::new());
+    return Ok(windows_warnings(exe, &private_folders()));
     #[cfg(unix)]
     unix_permissions(exe)
+}
+
+/// The folders other users cannot change by default.
+#[cfg(not(unix))]
+fn private_folders() -> Vec<String> {
+    [
+        "ProgramFiles",
+        "ProgramW6432",
+        "ProgramFiles(x86)",
+        "USERPROFILE",
+    ]
+    .iter()
+    .filter_map(|v| std::env::var(v).ok())
+    .collect()
+}
+
+/// The folder of `exe` when it lies outside `private`.
+#[cfg(any(not(unix), test))]
+fn windows_warnings(exe: &Path, private: &[String]) -> Vec<String> {
+    let plain = |s: &str| s.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let path = plain(&exe.to_string_lossy());
+    let inside = !path.split('\\').any(|part| part == "..")
+        && private.iter().map(|p| plain(p)).any(|p| {
+            // Not a whole drive.
+            p.contains('\\')
+                && path
+                    .strip_prefix(p.as_str())
+                    .is_some_and(|rest| rest.starts_with('\\'))
+        });
+    if inside {
+        Vec::new()
+    } else {
+        vec![exe.display().to_string()]
+    }
 }
 
 #[cfg(unix)]
@@ -175,7 +233,13 @@ fn unix_permissions(exe: &Path) -> Result<Vec<String>, RegisterError> {
             return refuse(format!("{} is not readable", p.display()));
         };
         let mode = m.permissions().mode();
-        match verdict(mode, m.uid(), uid, is_private_group(m.gid(), uid)) {
+        let trusted = administrators(m.gid(), cfg!(target_os = "macos"));
+        match verdict(
+            mode,
+            m.uid(),
+            uid,
+            trusted || is_private_group(m.gid(), uid),
+        ) {
             Verdict::Safe => {}
             Verdict::SharedGroup => warnings.push(p.display().to_string()),
             Verdict::Unsafe => {
@@ -331,6 +395,60 @@ mod tests {
         // Nothing at the stripped path: unchanged (and later refused).
         let gone = PathBuf::from(format!("{} (deleted)", dir.path().join("gone").display()));
         assert_eq!(undeleted_exe(&gone), gone);
+    }
+
+    /// Windows: a copy outside the program folders and the profile is
+    /// registered with a warning.
+    #[test]
+    fn windows_places() {
+        let private = [
+            r"C:\Program Files".to_owned(),
+            r"C:\Users\alice\".into(),
+            String::new(),
+            r"D:\".into(),
+        ];
+        let warned = |exe: &str| !windows_warnings(Path::new(exe), &private).is_empty();
+        for exe in [
+            r"C:\Program Files\Rustket\rustket.exe",
+            r"c:\users\ALICE\AppData\Local\Programs\Rustket\rustket.exe",
+            r"C:/Users/alice/Rustket/rustket.exe",
+        ] {
+            assert!(!warned(exe), "{exe}");
+        }
+        for exe in [
+            r"C:\Rustket\rustket.exe",
+            r"C:\Users\alice2\rustket.exe",
+            r"C:\Users\alice\..\bob\rustket.exe",
+            r"C:\Users\Public\rustket.exe",
+            r"D:\Rustket\rustket.exe",
+            r"\\server\share\rustket.exe",
+        ] {
+            assert!(warned(exe), "{exe}");
+        }
+        assert_eq!(
+            windows_warnings(Path::new(r"D:\Rustket\rustket.exe"), &private),
+            [r"D:\Rustket\rustket.exe"]
+        );
+    }
+
+    /// `/Applications` belongs to macOS's administrators.
+    #[test]
+    fn administrators_are_trusted_on_macos_only() {
+        assert!(administrators(80, true) && administrators(0, true));
+        assert!(!administrators(20, true) && !administrators(80, false));
+    }
+
+    #[test]
+    fn translocation() {
+        let exe =
+            "/private/var/folders/x/AppTranslocation/ABC/d/Rustket.app/Contents/MacOS/rustket";
+        assert!(translocated(Path::new(exe)));
+        assert!(!translocated(Path::new("/Applications/Rustket.app")));
+        #[cfg(unix)]
+        {
+            let refused = check_executable(Path::new(exe)).unwrap_err().to_string();
+            assert!(refused.contains("temporary location"), "{refused}");
+        }
     }
 
     /// Review #12/#13 and re-review #3: what may be registered.

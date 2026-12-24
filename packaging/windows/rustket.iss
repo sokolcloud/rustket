@@ -7,8 +7,9 @@
 ; (no UAC prompt); the first page offers an all-users install.
 ; The app's self-updater runs it as
 ;   setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CLOSEAPPLICATIONS
-;     /CURRENTUSER|/ALLUSERS /relaunch=1 /LOG="..."
-; after it started to quit; RelaunchRequested below starts the app again.
+;     /CURRENTUSER /relaunch=1 /LOG="..."
+; after it started to quit (versions up to 0.5.4 also passed /ALLUSERS, so it
+; stays supported); RelaunchRequested below starts the app again.
 ; A silent update that does not finish writes failed:<step> to "result" next
 ; to setup.exe (the app reports it) and starts the old copy again.
 
@@ -50,7 +51,8 @@ DefaultDirName={autopf}\Rustket
 DefaultGroupName=Rustket
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-; commandline: the updater passes /CURRENTUSER or /ALLUSERS.
+; commandline: the updater passes /CURRENTUSER (up to 0.5.4 also /ALLUSERS),
+; administrators /ALLUSERS.
 PrivilegesRequiredOverridesAllowed=commandline dialog
 #if AppArch == "arm64"
 ArchitecturesAllowed=arm64

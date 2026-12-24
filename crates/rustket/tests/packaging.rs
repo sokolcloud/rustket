@@ -655,6 +655,136 @@ fn policy_check_shell_script() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("not installed"));
 }
 
+/// Run as root, the check starts only a program that root alone can change,
+/// without a link on the way to it: neither the copy it finds by itself nor
+/// `RUSTKET_BIN` is an exception. `id` and `find` stand in for a run as
+/// root: `find` takes the test's own files for root's, except below `user`.
+#[cfg(unix)]
+#[test]
+fn the_check_refuses_links_and_user_apps() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::path::Path;
+
+    let script = root().join("packaging/policy-scripts/rustket-policy-check.sh");
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let mark = base.join("started");
+    let program = |path: &Path, text: &str| {
+        let dir = path.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(path, format!("#!/bin/sh\n{text}")).unwrap();
+        for p in [dir, path] {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    };
+    let app = ": >\"$MARK\"\necho 'rustket 0.5.0'\n";
+    let tools = base.join("tools");
+    program(&tools.join("id"), "echo 0\n");
+    // A link that root made looks as on macOS, where it has the mode 755.
+    program(
+        &tools.join("find"),
+        "path=$1\nshift\ncase \"$path\" in /*) p=$path ;; *) p=$(pwd -P)/$path ;; esac\n\
+         case \"$p\" in\n\"$BASE\"/user*) exit 0 ;;\n\"$BASE\"/*) ;;\n*) echo \"$path\"; exit ;;\nesac\n\
+         if [ -L \"$path\" ]; then echo \"$path\"; exit; fi\n\
+         real=/usr/bin/find\n\
+         [ \"$2 $3\" = \"-user 0\" ] || exit 9\nshift 3\nexec \"$real\" \"$path\" -prune \"$@\"\n",
+    );
+    let run = |bin: Option<&Path>, path: &Path| {
+        let _ = std::fs::remove_file(&mark);
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.arg(&script)
+            .env(
+                "PATH",
+                format!("{}:{}:/usr/bin:/bin", tools.display(), path.display()),
+            )
+            .current_dir(&base)
+            .env("BASE", &base)
+            .env("MARK", &mark)
+            .env_remove("RUSTKET_BIN");
+        if let Some(bin) = bin {
+            cmd.env("RUSTKET_BIN", bin);
+        }
+        let out = cmd.output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            mark.exists(),
+        )
+    };
+    let refused = |bin: Option<&Path>, path: &Path| {
+        let (code, text, started) = run(bin, path);
+        assert_eq!((code, started), (Some(1), false), "{bin:?}: {text}");
+        assert!(text.contains("not started as root"), "{bin:?}: {text}");
+    };
+
+    let own = base.join("opt/rustket");
+    program(&own, app);
+    let (code, text, started) = run(Some(&own), &base);
+    assert_eq!((code, started), (Some(0), true), "{text}");
+    assert_eq!(text, format!("Rustket 0.5.0 at {}\n", own.display()));
+
+    // A user's copy, named or found (macOS looks in /Applications only).
+    let users = base.join("user/rustket");
+    program(&users, app);
+    refused(Some(&users), &base);
+    if !cfg!(target_os = "macos") {
+        refused(None, &base.join("user"));
+    }
+    // Links: to the program, and among its directories.
+    let link = base.join("opt/link");
+    symlink(&users, &link).unwrap();
+    refused(Some(&link), &base);
+    symlink(base.join("user"), base.join("linked")).unwrap();
+    refused(Some(&base.join("linked/rustket")), &base);
+    symlink(base.join("opt"), base.join("linked-own")).unwrap();
+    refused(Some(&base.join("linked-own/rustket")), &base);
+    refused(Some(Path::new("opt/rustket")), &base);
+    // Found through a linked directory (/usr/sbin on some systems), the
+    // copy's real place counts.
+    if !cfg!(target_os = "macos") {
+        let (code, text, started) = run(None, &base.join("linked-own"));
+        assert_eq!((code, started), (Some(0), true), "{text}");
+        assert_eq!(text, format!("Rustket 0.5.0 at {}\n", own.display()));
+        refused(None, &base.join("linked"));
+    }
+    // Writable for a group or for everyone.
+    for mode in [0o775, 0o757] {
+        let dir = base.join("opt");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        refused(Some(&own), &base);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// The PowerShell twin looks for a user's own installation only when it runs
+/// without administrator rights.
+#[test]
+fn the_windows_check_skips_user_installations_when_elevated() {
+    let ps1 = read("packaging/policy-scripts/rustket-policy-check.ps1");
+    assert!(ps1.contains("$hives = if ($elevated) { @('LocalMachine') } else"));
+    assert!(ps1.contains("foreach ($hive in $hives) {"));
+}
+
+/// Elevated, the copy found by the script is started only below the program
+/// folders; the check stands before the only start.
+#[test]
+fn the_windows_check_starts_program_folders_only_when_elevated() {
+    let ps1 = read("packaging/policy-scripts/rustket-policy-check.ps1");
+    let check = index_of(&ps1, "if (-not (Test-Below $Exe $programs)) {", "the check");
+    assert!(index_of(&ps1, "if ($found -and $elevated) {", "the condition") < check);
+    assert!(check < index_of(&ps1, "Start-Process -FilePath $Exe", "the start"));
+    assert_eq!(ps1.matches("Start-Process -FilePath").count(), 1);
+}
+
+/// The updater trusts the team that signs the releases.
+#[cfg(feature = "self-update")]
+#[test]
+fn updater_knows_the_signing_team() {
+    let team = rustket::updater::install::macos::TEAM_ID;
+    let build = read("packaging/macos/build.sh");
+    assert!(build.contains(&format!("\nTEAM_ID=\"${{APPLE_TEAM_ID:-{team}}}\"\n")));
+}
+
 /// The templates name what the readers read: the ADMX writes the Windows
 /// reader's key (a list policy its subkey) and the profile forces values of
 /// the app's own preference domain.

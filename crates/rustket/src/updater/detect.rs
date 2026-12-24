@@ -49,7 +49,13 @@ impl InstallKind {
     pub fn can_install(&self) -> bool {
         !matches!(
             self,
-            Self::Unmanaged | Self::Msi { .. } | Self::MacPkg { .. }
+            Self::Unmanaged
+                | Self::Msi { .. }
+                | Self::MacPkg { .. }
+                | Self::InnoSetup {
+                    scope: InnoScope::AllUsers,
+                    ..
+                }
         )
     }
 }

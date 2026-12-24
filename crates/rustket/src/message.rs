@@ -99,6 +99,9 @@ pub enum Message {
         bool,
         Result<(crate::desktop::autostart::State, bool), String>,
     ),
+    /// Start on login was registered for an executable others may be able to
+    /// change: the paths.
+    AutostartShared(Vec<String>),
     /// The stored token of a server the policy allowed again was read
     /// (`None`: none stored or unreadable): server, the user id it was read
     /// for, the credentials.

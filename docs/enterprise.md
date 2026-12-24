@@ -52,7 +52,11 @@ What a user sees:
   Manager or GNOME's Startup Applications at the next start of Rustket; on a Mac
   (dmg build) a switch-off under System Settings → Login Items ("Allow in the
   Background") must be allowed again by the user or by a managed login-items
-  payload.
+  payload. On macOS and Linux Rustket does not register a copy that belongs to
+  another user or that everyone can change: it shows a warning at every start instead.
+  A copy that a shared group can change, and on Windows one outside Program Files and
+  the user's profile, is registered with one warning. On a Mac deploy the app owned by
+  `root:wheel` (dmg build).
 - Settings get a **Policies** tab that lists every key that was found, where it
   came from and whether it applies (section 6).
 - Servers that the policy does not allow are kept but suspended, and a policy that
@@ -307,13 +311,13 @@ when you roll out a release.
 
 ### Updates
 
-An installation for all users **reports new versions and does not install them**:
-without `UpdateMode`, its effective update mode is `notify`. Users see the new
-version and a link to the release page; you roll out the new installer. Set
-`UpdateMode` to `off` to stop all update checks (no network request to the update
-feed), or to `prompt` to let users install updates themselves (for an all-users
-installation that can ask them for administrator rights). A per-user installation keeps
-`prompt` unless you set the key.
+An installation for all users **reports new versions and never installs them**: its
+effective update mode is `notify`, also when `UpdateMode` is `prompt` (older versions
+of Rustket installed updates then). Users see the new version and a link to the release
+page; you roll out the new installer, and only then raise `MinimumVersion`: its
+blocking screen offers no update in such an installation. Set `UpdateMode` to `off` to stop all update
+checks (no network request to the update feed). A per-user installation keeps `prompt`
+unless you set the key.
 
 ## 3. macOS
 
@@ -566,7 +570,9 @@ Locked settings look as described in section 1.
   - *An update is required*: the version is older than `MinimumVersion` (in semver
     order: a pre-release such as 0.6.0-rc.1 is older than 0.6.0; build metadata is
     ignored). Install a newer Rustket or lower the key. The screen offers the updater only when the
-    effective update mode is `prompt`.
+    effective update mode is `prompt`. **A Windows installation for all users never
+    offers it**, also with `UpdateMode` = `prompt`: roll out the new installer first,
+    then raise `MinimumVersion`.
 
   The screen shows your organization name and support link, a "Details" action with
   the sources and their errors, "Copy report" and the `--dump-policy` command.
@@ -575,7 +581,8 @@ Locked settings look as described in section 1.
   starts, at the latest at the next start of Rustket, and Rustket shows one notice
   naming such servers.
 - **Updates.** With `UpdateMode` = `notify` users see new versions with a link to the
-  release page; with `off` the updater says that the organization manages updates.
+  release page, as in every Windows installation for all users; with `off` the updater
+  says that the organization manages updates.
 
 ### The diagnostic log file
 
@@ -667,9 +674,13 @@ of passing parameters.
   PowerShell 5.1 or 7): finds the copy through the uninstall key; usable as an Intune
   detection script, a remediation detection script or a compliance check of other
   tools. For Intune, set the key in the param block: `[string]$Key = 'RequireHttps'`.
-  Run as SYSTEM, the script starts the copy it checks: `-Exe` must name a copy that
-  only administrators can change, never a portable copy in a user's profile; to check
-  such a copy, run the script as that user.
+  Run as SYSTEM or elevated, it looks only for the installation for all users, never
+  for one in a user's profile, and with a key it starts that copy only below the
+  Program Files folders: **an installation in another folder**, which users may be able
+  to change, is reported with its version and exit code 1. `-Exe` is your own
+  decision and is started wherever it lies: name only a copy that only administrators
+  can change, never a portable copy in a user's profile; to check such a copy, run the
+  script as that user.
 - `scripts/rustket-policy-check.sh [--jamf] [KEY]` (macOS and Linux): finds
   `/Applications/Rustket.app` or `rustket` on the `PATH` (`RUSTKET_BIN` overrides
   it). With `--jamf` it prints `<result>...</result>` for a Jamf Pro extension
@@ -679,9 +690,14 @@ of passing parameters.
   on macOS, which every Mac has (it never runs `python3` there: without the
   developer tools that is a stub that asks the user to install them), and with
   `python3` on Linux; without `python3` it stops with a message. Run as root, the
-  script executes the copy it checks: `RUSTKET_BIN` must name a copy that only root
-  can change (the script refuses others), never an AppImage in a user's home; to
-  check such a copy, run the script as that user.
+  script starts only a copy that root alone can change: the file and every directory
+  above it, without symbolic links (a linked directory on the `PATH`, as `/usr/sbin` on
+  Fedora, is resolved first; `/Applications` itself may be writable for the
+  administrators, as macOS sets it up). This holds for the copy it finds by itself and
+  for `RUSTKET_BIN`. **A copy that a user dragged to `/Applications` belongs to that
+  user**: the script says so without starting it, and exits with 1 (with `--jamf` the
+  attribute shows that sentence instead of a version). Deploy the app owned by
+  `root:wheel` (a package does that), or run the script as the user who owns the copy.
 
 ## 7. Coming from the official Rocket.Chat desktop app
 

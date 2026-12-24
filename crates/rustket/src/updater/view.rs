@@ -85,14 +85,7 @@ pub fn kind_label(kind: Option<&InstallKind>) -> String {
 fn needs_admin(kind: Option<&InstallKind>) -> bool {
     matches!(
         kind,
-        Some(
-            InstallKind::Deb { .. }
-                | InstallKind::Rpm { .. }
-                | InstallKind::InnoSetup {
-                    scope: InnoScope::AllUsers,
-                    ..
-                }
-        )
+        Some(InstallKind::Deb { .. } | InstallKind::Rpm { .. })
     )
 }
 
@@ -127,15 +120,9 @@ fn file_action(path: &std::path::Path) -> (String, Msg) {
         .and_then(|e| e.to_str())
         .is_some_and(|e| ["deb", "rpm", "exe", "dmg"].contains(&e.to_ascii_lowercase().as_str()));
     if package {
-        (
-            t!("updater.open_package").into_owned(),
-            Msg::OpenFile(path.to_owned()),
-        )
+        (t!("updater.open_package").into_owned(), Msg::OpenFile)
     } else {
-        (
-            t!("updater.show_file").into_owned(),
-            Msg::RevealFile(path.to_owned()),
-        )
+        (t!("updater.show_file").into_owned(), Msg::RevealFile)
     }
 }
 
@@ -301,7 +288,7 @@ pub fn card(app: &App) -> Option<Element<'_, Message>> {
         } => {
             body.push(caption(error_text(error)));
             if let Some(f) = file.as_ref().filter(|_| installs) {
-                let (label, msg) = file_action(f);
+                let (label, msg) = file_action(&f.path);
                 links.push(small_link(label, msg));
             }
             links.push(small_link(
@@ -313,6 +300,19 @@ pub fn card(app: &App) -> Option<Element<'_, Message>> {
                     .size(ButtonSize::Small)
                     .into(),
             );
+            // No usable file: a new download, where the app can install it.
+            if file.is_none()
+                && (error.is_mismatch() || matches!(error, UpdateError::Io { .. }))
+                && u.can_install(mode)
+                && u.installable().is_some()
+            {
+                buttons.push(
+                    primary_button(t!("updater.install").into_owned(), Some(m(Msg::Install)))
+                        .icon(Icon::Download)
+                        .size(ButtonSize::Small)
+                        .into(),
+                );
+            }
             t!("updater.failed_title", version = version.to_string()).into_owned()
         }
         Phase::InstalledNoRestart { release } => {
@@ -585,7 +585,7 @@ mod tests {
         assert_eq!(
             admin,
             [
-                true, true, false, false, true, false, false, false, false, false
+                true, true, false, false, false, false, false, false, false, false
             ]
         );
     }
@@ -596,19 +596,19 @@ mod tests {
         assert_eq!(mb(12_345_678), "12.3");
         assert!(matches!(
             file_action(std::path::Path::new("/c/rustket_0.3.0-1_amd64.deb")).1,
-            Msg::OpenFile(_)
+            Msg::OpenFile
         ));
         assert!(matches!(
             file_action(std::path::Path::new("/c/Rustket-0.3.0-x64-setup.EXE")).1,
-            Msg::OpenFile(_)
+            Msg::OpenFile
         ));
         assert!(matches!(
             file_action(std::path::Path::new("/c/Rustket-0.3.0-x86_64.AppImage")).1,
-            Msg::RevealFile(_)
+            Msg::RevealFile
         ));
         assert!(matches!(
             file_action(std::path::Path::new("/c/Rustket.app")).1,
-            Msg::RevealFile(_)
+            Msg::RevealFile
         ));
     }
 

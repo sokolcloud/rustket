@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::UpdateError;
-use super::detect::InstallKind;
+use super::detect::{InnoScope, InstallKind};
 use super::github::Release;
 use super::relaunch::Relaunch;
 
@@ -32,9 +32,15 @@ pub fn install(
 ) -> Result<Outcome, UpdateError> {
     tracing::info!(?kind, "updater: installing {}", release.version);
     match kind {
-        InstallKind::Msi { .. } | InstallKind::MacPkg { .. } | InstallKind::Unmanaged => {
-            Err(UpdateError::Unsupported)
+        // Setup for all users would run elevated from a place the user can
+        // write.
+        InstallKind::InnoSetup {
+            scope: InnoScope::AllUsers,
+            ..
         }
+        | InstallKind::Msi { .. }
+        | InstallKind::MacPkg { .. }
+        | InstallKind::Unmanaged => Err(UpdateError::Unsupported),
         #[cfg(target_os = "linux")]
         InstallKind::Deb { .. } => linux::install_deb(file, sha, &linux::Tools::system()),
         #[cfg(target_os = "linux")]
@@ -42,7 +48,7 @@ pub fn install(
         #[cfg(target_os = "linux")]
         InstallKind::AppImage { image } => linux::install_appimage(image, file, sha),
         #[cfg(windows)]
-        InstallKind::InnoSetup { scope, .. } => windows::install_inno(*scope, file, sha),
+        InstallKind::InnoSetup { .. } => windows::install_inno(file, sha),
         #[cfg(windows)]
         InstallKind::PortableZip { dir } => windows::install_zip(dir, file, sha),
         #[cfg(target_os = "macos")]
@@ -231,8 +237,26 @@ pub(crate) fn copy_verified(
         .map_err(|e| UpdateError::io("copy the package", &e))
 }
 
+/// Hands `file` to `open` if it still has the digest `sha`; on Windows it
+/// cannot be changed in between.
+pub(crate) fn open_checked(
+    file: &Path,
+    sha: &[u8; 32],
+    open: impl FnOnce(&Path),
+) -> Result<(), UpdateError> {
+    #[cfg(windows)]
+    let _held = windows::open_verified(file, sha)?;
+    #[cfg(not(windows))]
+    {
+        let mut input =
+            std::fs::File::open(file).map_err(|e| UpdateError::io("read the package", &e))?;
+        verify_digest(&mut input, sha)?;
+    }
+    open(file);
+    Ok(())
+}
+
 /// Hashes `input` to its end; it must have the digest `sha`.
-#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn verify_digest(
     input: &mut impl std::io::Read,
     sha: &[u8; 32],
@@ -412,6 +436,32 @@ mod tests {
     }
 
     #[test]
+    fn only_the_known_file_is_opened() {
+        use sha2::{Digest, Sha256};
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("rustket.deb");
+        let sha: [u8; 32] = Sha256::digest(b"package").into();
+        let opened = RefCell::new(0);
+        let open = |p: &Path| {
+            assert_eq!(p, path);
+            *opened.borrow_mut() += 1;
+        };
+        assert!(matches!(
+            open_checked(&path, &sha, open),
+            Err(UpdateError::Io { .. })
+        ));
+        std::fs::write(&path, b"another").unwrap();
+        assert_eq!(
+            open_checked(&path, &sha, open),
+            Err(UpdateError::ChecksumMismatch)
+        );
+        assert_eq!(*opened.borrow(), 0);
+        std::fs::write(&path, b"package").unwrap();
+        assert_eq!(open_checked(&path, &sha, open), Ok(()));
+        assert_eq!(*opened.borrow(), 1);
+    }
+
+    #[test]
     fn unmanaged_is_unsupported() {
         let release = Release {
             version: semver::Version::new(9, 9, 9),
@@ -426,8 +476,12 @@ mod tests {
             install(&InstallKind::Unmanaged, Path::new("/x"), [0; 32], &release),
             Err(UpdateError::Unsupported)
         );
-        // The kinds reserved for managed installers never install.
+        // An administrator installs these; the app never does.
         for kind in [
+            InstallKind::InnoSetup {
+                scope: InnoScope::AllUsers,
+                dir: "C:/R".into(),
+            },
             InstallKind::Msi { dir: "C:/R".into() },
             InstallKind::MacPkg {
                 bundle: "/Applications/Rustket.app".into(),

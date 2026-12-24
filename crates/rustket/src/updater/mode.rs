@@ -7,18 +7,26 @@ pub use rustket_core::policy::UpdateMode;
 use super::detect::{InnoScope, InstallKind};
 
 /// `key`: the policy's `UpdateMode`; `kind`: the detected install kind
-/// (`None` until detected). The key when set; else `notify` for exactly these
-/// kinds: an Inno Setup installation for all users and the kinds reserved for
-/// the MSI and the macOS installer package (`Msi`, `MacPkg`); else `prompt`
-/// for every other kind (deb and rpm stay `prompt`, although their install
-/// asks for an administrator password).
+/// (`None` until detected). The key when set, except that an Inno Setup
+/// installation for all users has at most `notify`: an administrator installs
+/// its updates, never the app. Without the key `notify` for that kind and the
+/// ones reserved for the MSI and the macOS installer package (`Msi`,
+/// `MacPkg`); else `prompt` (deb and rpm too, although their install asks for
+/// an administrator password).
 ///
 /// An undetected kind counts as `prompt` for the checks; nothing installs
 /// before the kind is known, and the detection runs right after boot. Until
 /// then the blocking screen offers an update only when the key is `prompt`
 /// (`App::update_mode` is `None` without the key and the kind).
 pub fn effective(key: Option<UpdateMode>, kind: Option<&InstallKind>) -> UpdateMode {
-    if let Some(mode) = key {
+    let all_users = matches!(
+        kind,
+        Some(InstallKind::InnoSetup {
+            scope: InnoScope::AllUsers,
+            ..
+        })
+    );
+    if let Some(mode) = key.filter(|m| !(all_users && *m == UpdateMode::Prompt)) {
         return mode;
     }
     match kind {
@@ -79,7 +87,23 @@ mod tests {
         for (kind, default) in kinds {
             assert_eq!(effective(None, kind.as_ref()), default, "{kind:?}");
             for key in [Prompt, Notify, Off] {
-                assert_eq!(effective(Some(key), kind.as_ref()), key, "{kind:?} {key:?}");
+                let all_users = matches!(
+                    &kind,
+                    Some(InstallKind::InnoSetup {
+                        scope: InnoScope::AllUsers,
+                        ..
+                    })
+                );
+                let want = if all_users && key == Prompt {
+                    Notify
+                } else {
+                    key
+                };
+                assert_eq!(
+                    effective(Some(key), kind.as_ref()),
+                    want,
+                    "{kind:?} {key:?}"
+                );
             }
         }
     }

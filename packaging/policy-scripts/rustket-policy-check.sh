@@ -12,12 +12,15 @@
 # is applied; 1 otherwise (not installed, too old, key not applied, report
 # unreadable). With --jamf the summary is printed as <result>...</result>
 # for a Jamf Pro extension attribute and the exit status is always 0.
-# RUSTKET_BIN overrides the executable (a copy installed by root elsewhere,
-# e.g. /opt; run as root, only a file that root alone can change, the file
-# and every directory above it).
+# RUSTKET_BIN overrides the executable (a copy installed elsewhere, e.g. /opt).
 #
 # Run as root (Jamf, a management agent) it reports the computer's policy;
-# on macOS it may not see a profile installed for a user, not the device.
+# on macOS it may not see a profile installed for a user, not the device. It
+# then starts only a copy that root alone can change: the file and every
+# directory above it, no symbolic link among them (a directory on the PATH may
+# be one: its real place is checked; /Applications itself may be writable for
+# the administrators). Any other copy, for example one that a user dragged to
+# /Applications, is reported without starting it, status 1.
 # Reads the JSON report with osascript (JavaScript) on macOS, which every
 # Mac has, and with python3 on Linux. Writes only a temporary file.
 set -u
@@ -57,29 +60,45 @@ if [ -z "$bin" ]; then
         bin=/Applications/Rustket.app/Contents/MacOS/rustket
     else
         bin="$(command -v rustket 2>/dev/null || echo /usr/bin/rustket)"
+        # The real directory: /bin and /usr/sbin are links on many systems.
+        dir="$(CDPATH='' cd -P "$(dirname "$bin")" 2>/dev/null && pwd -P)" &&
+            bin="${dir%/}/$(basename "$bin")"
     fi
 fi
 [ -x "$bin" ] || finish 1 "Rustket not installed ($bin not found)"
 
-# Run as root, the script executes $bin: an override must be a file that only
-# root can change, and so must every directory above it.
+# Succeeds when root alone can change $1, which is no link.
 root_only() {
-    p="$1"
+    [ ! -L "$1" ] &&
+        [ -n "$(find "$1" -prune -user 0 ! -perm -020 ! -perm -002 2>/dev/null)" ]
+}
+# /Applications belongs to root and macOS's administrators (group 80).
+applications() {
+    [ "$os" = Darwin ] && [ "$1" = /Applications ] && [ ! -L "$1" ] &&
+        [ -n "$(find "$1" -prune -user 0 -group 80 ! -perm -002 2>/dev/null)" ]
+}
+# As root, $run is the program inside its own directory, entered before the
+# check: a directory further up that changes later leads nowhere else.
+run="$bin"
+if [ "$(id -u)" -eq 0 ]; then
+    refused="Rustket at $bin: not started as root, because others than root can change it or a directory above it, or one of them is a link; run the check as the user who owns the copy"
+    case "$bin" in
+        /*) ;;
+        *) finish 1 "Rustket not started as root: $bin is not an absolute path" ;;
+    esac
+    p="$bin"
     while :; do
-        [ -n "$(find "$p" -prune -user 0 ! -perm -020 ! -perm -002 2>/dev/null)" ] || return 1
-        [ "$p" = / ] && return 0
+        root_only "$p" || applications "$p" || finish 1 "$refused"
+        [ "$p" = / ] && break
         p="$(dirname "$p")"
     done
-}
-if [ -n "${RUSTKET_BIN:-}" ] && [ "$(id -u)" -eq 0 ]; then
-    case "$bin" in
-        /*) root_only "$bin" || finish 1 "RUSTKET_BIN $bin: not owned by root or writable by others; run the check as the user who owns it" ;;
-        *) finish 1 "RUSTKET_BIN must be an absolute path" ;;
-    esac
+    run="./$(basename "$bin")"
+    cd "$(dirname "$bin")" 2>/dev/null && root_only . && root_only "$run" && [ -f "$run" ] ||
+        finish 1 "$refused"
 fi
 
 # `rustket --version` prints "rustket X.Y.Z".
-version="$("$bin" --version 2>/dev/null | awk 'NR == 1 { print $2 }')"
+version="$("$run" --version 2>/dev/null | awk 'NR == 1 { print $2 }')"
 case "$version" in
     [0-9]*.[0-9]*.[0-9]*) ;;
     *) finish 1 "Rustket at $bin: cannot read the version" ;;
@@ -105,7 +124,7 @@ fi
 report="$(mktemp)" || finish 1 "Rustket $version: cannot create a temporary file"
 trap 'rm -f "$report"' EXIT
 # Standard output, redirected by the shell: Rustket writes no path itself.
-if ! "$bin" --dump-policy >"$report" 2>/dev/null; then
+if ! "$run" --dump-policy >"$report" 2>/dev/null; then
     finish 1 "Rustket $version at $bin: --dump-policy failed"
 fi
 

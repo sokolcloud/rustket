@@ -142,8 +142,10 @@ fails it). Delete only that one: the key ID is not confidential, App Store
 Connect keeps showing it, and it can be added again, while the `.p8` can be
 downloaded only once and the `.p12` exports were deleted. The tag build then
 publishes an ad hoc signed dmg with a warning; mention it in the release
-notes, since Gatekeeper will block that dmg. Afterwards add `APPLE_API_KEY_ID`
-again and delete the variable.
+notes, since Gatekeeper will block that dmg. A signed copy of Rustket does not
+install such a release from the app either: its update card offers the release
+page. Mac users install it by hand or wait for the next signed release.
+Afterwards add `APPLE_API_KEY_ID` again and delete the variable.
 
 ## Updates from older versions
 

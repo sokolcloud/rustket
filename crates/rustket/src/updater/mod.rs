@@ -20,9 +20,12 @@
 //! repository can ship an update to every user of the updater; packages are
 //! not signed. A process running as the same user can tamper with downloaded
 //! files and is out of scope, with one exception: what root installs (deb,
-//! rpm) is a copy root made and checked against the digest itself
-//! (`install::linux::ROOT_SCRIPT`). The other installers re-check the digest
-//! right before they use the file.
+//! rpm, a macOS app that the user does not own or whose folder the user cannot
+//! write) comes from a copy root made and checked against the digest itself
+//! (`install::linux::ROOT_SCRIPT`, `install::macos::ROOT_SCRIPT`), and a
+//! Windows copy for all users is never updated from the app. The other
+//! installers, and "Open package" after a failed install, re-check the digest
+//! right before they use the file; a file without a known digest is not offered.
 //!
 //! UI strings live in `locales/updater.yml`.
 
