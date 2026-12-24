@@ -530,6 +530,7 @@ fn blocks(url: &str, long: &[Value]) -> Vec<Value> {
     let marks = ('\u{300}'..='\u{36f}').cycle().take(200);
     let tall: String = std::iter::once('a').chain(marks).collect();
     all.text("tall", &PRIYA, &tall, &json!({}));
+    all.parsed("spoiler-link", &PRIYA, &json!({}));
     all.text(
         "ignored",
         &TOMAS,

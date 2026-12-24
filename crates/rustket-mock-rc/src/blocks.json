@@ -47,6 +47,12 @@
       {"type":"SPOILER_BLOCK","value":[{"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"The key lies under the mat"}]},{"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"The lamp is broken"}]}]}
     ]
   },
+  "spoiler-link": {
+    "msg": "The answer is ||under the blue chair||, the hint is on [the notice board]({url}/handbook)",
+    "md": [
+      {"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"The answer is "},{"type":"SPOILER","value":[{"type":"PLAIN_TEXT","value":"under the blue chair"}]},{"type":"PLAIN_TEXT","value":", the hint is on "},{"type":"LINK","value":{"src":{"type":"PLAIN_TEXT","value":"{url}/handbook"},"label":[{"type":"PLAIN_TEXT","value":"the notice board"}]}}]}
+    ]
+  },
   "links": {
     "msg": "[docs.example.org](https://example.com/guide) is a named link\nhttps://example.org/handbook\nWrite to [the team](mailto:team@example.com)\n[A message of release-planning]({url}/channel/release-planning?msg=demo-long-h200)\n[A message of guests]({url}/channel/guests?msg=demo-outside-h010)\n[A message of leads]({url}/group/leads?msg=demo-closed-h001)\n[A message that is not there]({url}/channel/release-planning?msg=demo-long-h999)",
     "md": [

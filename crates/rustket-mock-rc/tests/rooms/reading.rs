@@ -417,7 +417,7 @@ fn reading_holds_the_rooms_of_its_table() {
         ("demo-long", "release-planning", "c", 400, 0, true),
         ("demo-short", "standup", "c", 12, 0, true),
         ("demo-dm-priya", "Priya Raman", "d", 130, 30, true),
-        ("demo-blocks", "formatting", "c", 41, 0, false),
+        ("demo-blocks", "formatting", "c", 42, 0, false),
         ("demo-quiet", "quiet-corner", "c", 5, 0, false),
         ("demo-empty", "new-room", "c", 0, 0, false),
         ("demo-invited", "offsite", "p", 40, 1, true),
@@ -929,11 +929,12 @@ fn formatting_has_every_kind_of_block() {
         return;
     }
     let p = Program::start();
-    let (app, _) = App::listed(&p.server("reading").1);
+    let url = p.server("reading").1;
+    let (app, _) = App::listed(&url);
     let room = app.open("demo-blocks");
     let rows = room.snapshot().rows;
     // Without the two replies that the room does not show.
-    assert_eq!(rows.len(), 39);
+    assert_eq!(rows.len(), 40);
     let block = |kind: &BlockKind| match kind {
         BlockKind::Paragraph => 0,
         BlockKind::Heading { .. } => 1,
@@ -1015,6 +1016,10 @@ fn formatting_has_every_kind_of_block() {
     assert_eq!(code.lines().count(), 12);
     assert_eq!(code.lines().filter(|l| l.chars().count() == 200).count(), 1);
     assert_eq!(spans("spoiler").iter().filter(|s| s.spoiler).count(), 3);
+    let both = spans("spoiler-link");
+    assert_eq!(both.iter().filter(|s| s.spoiler).count(), 1);
+    let link = both.iter().find_map(|s| s.link.as_deref());
+    assert_eq!(link, Some(format!("{url}/handbook").as_str()));
     let many = row("many");
     assert_eq!((many.attachments.len(), many.more_attachments), (32, 3));
     let reactions = &row("reactions").reactions;

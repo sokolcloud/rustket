@@ -72,7 +72,7 @@
 //! | `demo-long`, "release-planning" | channel, 400 messages from the 1st 08:00 to the 21st 11:00, six authors in runs of three (`h001`-`h003`, …), 40 seconds apart. System rows at `h020`, `h060`, `h100`, … `h380`; 15 to 40 lines at `h005`, `h015`, … `h395`, the others 1 to 4. Unread without a number from `h280` on, the first of three of Leo's; none of the unread ones is Maya's. `h200` is "The date stays the 18th.", `h280` "Shall we close the list today?", `h400` "See you at the stand-up." |
 //! | `demo-short`, "standup" | channel, 12 lines of the 21st from 09:00 to 09:55, unread without a number from `h009` on |
 //! | `demo-dm-priya`, "Priya Raman" | direct, 130 messages, the last on the 21st 11:20; 30 unread from `h101` on, all Priya's, of 1 or 2 lines; `h081` to `h100` have 6 to 10 |
-//! | `demo-blocks`, "formatting" | channel, read, 41 messages, below; Maya ignores Tomás here |
+//! | `demo-blocks`, "formatting" | channel, read, 42 messages, below; Maya ignores Tomás here |
 //! | `demo-quiet`, "quiet-corner" | channel, read, 5 messages of the 19th and 20th |
 //! | `demo-empty`, "new-room" | channel, no message |
 //! | `demo-invited`, "offsite" | private, 40 messages, never opened: no last seen time, 1 unread mention, as the server marks a room one was added to |
@@ -107,6 +107,7 @@
 //! | `edited`, `alias`, `system`, `removed` | by Inês at 10:30; "Build Bot" with a picture of its own; Sam joined; deleted by its author |
 //! | `long`, `line` | 20,000 characters in many lines; a word of 3,000 characters |
 //! | `rtl`, `tall` | Arabic with an U+202E; a letter with 200 combining marks |
+//! | `spoiler-link` | a covered spoiler and a link to `<url>/handbook`, an address of the mock that answers 404 |
 //! | `ignored` | by Tomás |
 //!
 //! What a server with rows of its own answers, that is every scene but
