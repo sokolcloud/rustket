@@ -183,16 +183,12 @@ pub fn upload_mode(ws: &Workspace, rid: &str) -> UploadMode {
     }
 }
 
-/// Pixel size of an image (for the encrypted attachment's dimensions).
+/// Size of an image as it is shown (for the encrypted attachment's dimensions).
 fn image_dimensions(mime: &str, data: &[u8]) -> Option<(u32, u32)> {
     if !mime.starts_with("image/") {
         return None;
     }
-    ::image::ImageReader::new(std::io::Cursor::new(data))
-        .with_guessed_format()
-        .ok()?
-        .into_dimensions()
-        .ok()
+    crate::images::shown_size(data)
 }
 
 /// The text of an [`UploadError`].
@@ -286,6 +282,10 @@ mod tests {
                 Some(crate::images::samples::SIZE),
                 "{name}"
             );
+        }
+        for (name, file) in crate::images::samples::turned() {
+            let shown = Some(crate::images::samples::UPRIGHT);
+            assert_eq!(image_dimensions("image/jpeg", &file), shown, "{name}");
         }
     }
 

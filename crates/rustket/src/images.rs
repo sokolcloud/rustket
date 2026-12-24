@@ -39,6 +39,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
+use ::image::metadata::Orientation;
+use ::image::{DynamicImage, ImageDecoder};
 use iced::futures::StreamExt;
 use iced::widget::image;
 use rocketchat::{RestClient, ServerUrl};
@@ -1094,6 +1096,75 @@ pub fn decode(bytes: &[u8], max_px: u32) -> Result<Loaded, String> {
     decode_and_encode(bytes, max_px).map(|(l, _)| l)
 }
 
+/// The pixels of `bytes` as the file has them, at most `max_side` each way and
+/// `max_alloc` bytes, and how the file says they are to be turned.
+pub fn read(
+    bytes: &[u8],
+    max_side: u32,
+    max_alloc: u64,
+) -> ::image::ImageResult<(DynamicImage, Orientation)> {
+    let mut reader =
+        ::image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = ::image::Limits::default();
+    limits.max_image_width = Some(max_side);
+    limits.max_image_height = Some(max_side);
+    limits.max_alloc = Some(max_alloc);
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder()?;
+    // `ImageReader::decode` counts the picture's own buffer, `into_decoder` does not.
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    let turn = orientation(bytes, &mut decoder);
+    Ok((DynamicImage::from_decoder(decoder)?, turn))
+}
+
+/// The sides of the picture `bytes` as it is shown: turned as the file says.
+pub fn shown_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut decoder = ::image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    let (w, h) = decoder.dimensions();
+    Some(match orientation(bytes, &mut decoder) {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => (h, w),
+        Orientation::NoTransforms
+        | Orientation::Rotate180
+        | Orientation::FlipHorizontal
+        | Orientation::FlipVertical => (w, h),
+    })
+}
+
+/// A tag that cannot be read turns nothing.
+fn orientation(bytes: &[u8], decoder: &mut impl ImageDecoder) -> Orientation {
+    // The decoder of WebP makes room for as much as the chunk says it holds, even when
+    // the file ends long before.
+    let turn = if ::image::guess_format(bytes).is_ok_and(|f| f == ::image::ImageFormat::WebP) {
+        webp_chunk(bytes, b"EXIF").and_then(Orientation::from_exif_chunk)
+    } else {
+        decoder.orientation().ok()
+    };
+    turn.unwrap_or(Orientation::NoTransforms)
+}
+
+/// The first chunk `name` of a WebP file that lies in the file whole.
+fn webp_chunk<'a>(file: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
+    // "RIFF", the size of the rest, "WEBP".
+    let mut rest = file.get(12..)?;
+    loop {
+        let (head, body) = rest.split_first_chunk::<8>()?;
+        let size =
+            usize::try_from(u32::from_le_bytes([head[4], head[5], head[6], head[7]])).ok()?;
+        if head[..4] == name[..] {
+            return body.get(..size);
+        }
+        rest = body.get(size.checked_next_multiple_of(2)?..)?;
+    }
+}
+
 /// [`decode`] plus the PNG encoding of the (downscaled) result for the disk cache.
 fn decode_and_encode(bytes: &[u8], max_px: u32) -> Result<(Loaded, Vec<u8>), String> {
     if bytes.is_empty() {
@@ -1102,20 +1173,13 @@ fn decode_and_encode(bytes: &[u8], max_px: u32) -> Result<(Loaded, Vec<u8>), Str
     if looks_like_svg(bytes) {
         return Err("SVG is not decoded".into());
     }
-    let mut reader = ::image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?;
-    let mut limits = ::image::Limits::default();
-    limits.max_image_width = Some(MAX_DIMENSION);
-    limits.max_image_height = Some(MAX_DIMENSION);
-    limits.max_alloc = Some(MAX_DECODE_ALLOC);
-    reader.limits(limits);
-    let img = reader.decode().map_err(|e| e.to_string())?;
-    let img = if img.width() > max_px || img.height() > max_px {
+    let (img, turn) = read(bytes, MAX_DIMENSION, MAX_DECODE_ALLOC).map_err(|e| e.to_string())?;
+    let mut img = if img.width() > max_px || img.height() > max_px {
         img.thumbnail(max_px, max_px)
     } else {
         img
     };
+    img.apply_orientation(turn);
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     let mut png = Vec::new();
@@ -1139,10 +1203,62 @@ fn decode_and_encode(bytes: &[u8], max_px: u32) -> Result<(Loaded, Vec<u8>), Str
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 pub(crate) mod samples {
-    use ::image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+    use ::image::codecs::{jpeg::JpegEncoder, png::PngEncoder, webp::WebPEncoder};
+    use ::image::{DynamicImage, ImageEncoder, ImageFormat, Rgb, RgbImage};
 
     /// The width and height of every sample.
     pub(crate) const SIZE: (u32, u32) = (4, 8);
+    /// The width and height of every [`turned`] sample as it is shown.
+    pub(crate) const UPRIGHT: (u32, u32) = (48, 32);
+
+    /// The same picture eight times in each format that has the tag: stored turned, with
+    /// the Exif orientation (1 to 8) that says so. Shown, its upper left is red and its
+    /// upper right blue.
+    pub(crate) fn turned() -> Vec<(String, Vec<u8>)> {
+        let shown = |x, y| match (x, y) {
+            (0..16, 0..16) => Rgb([220, 0, 0]),
+            (32.., 0..16) => Rgb([0, 0, 220]),
+            _ => Rgb([120, 120, 120]),
+        };
+        let (w, h) = UPRIGHT;
+        let mut files = vec![];
+        for tag in 1..=8u8 {
+            let (across, down) = if tag < 5 { (w, h) } else { (h, w) };
+            let stored = RgbImage::from_fn(across, down, |x, y| match tag {
+                1 => shown(x, y),
+                2 => shown(w - 1 - x, y),
+                3 => shown(w - 1 - x, h - 1 - y),
+                4 => shown(x, h - 1 - y),
+                5 => shown(y, x),
+                6 => shown(w - 1 - y, x),
+                7 => shown(w - 1 - y, h - 1 - x),
+                _ => shown(y, h - 1 - x),
+            });
+            // A TIFF directory with one entry: 0x0112, a short.
+            let mut exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+            exif.extend([tag, 0, 0, 0, 0, 0, 0, 0]);
+            for format in ["jpeg", "png", "webp"] {
+                let mut file = vec![];
+                let color = ::image::ExtendedColorType::Rgb8;
+                match format {
+                    "jpeg" => tagged(JpegEncoder::new(&mut file), &exif)
+                        .write_image(&stored, across, down, color),
+                    "png" => tagged(PngEncoder::new(&mut file), &exif)
+                        .write_image(&stored, across, down, color),
+                    _ => tagged(WebPEncoder::new_lossless(&mut file), &exif)
+                        .write_image(&stored, across, down, color),
+                }
+                .unwrap();
+                files.push((format!("{format}, tag {tag}"), file));
+            }
+        }
+        files
+    }
+
+    fn tagged<E: ImageEncoder>(mut encoder: E, exif: &[u8]) -> E {
+        encoder.set_exif_metadata(exif.to_vec()).unwrap();
+        encoder
+    }
 
     /// TGA is missing: its files have no signature, so a guess never finds them.
     pub(crate) fn one_of_each() -> Vec<(&'static str, Vec<u8>)> {
@@ -1248,6 +1364,65 @@ mod tests {
         let (_, png) = decode_and_encode(&png_bytes(1000, 500), AVATAR_MAX_PX).unwrap();
         let again = decode(&png, AVATAR_MAX_PX).unwrap();
         assert_eq!(again.width, AVATAR_MAX_PX);
+    }
+
+    #[test]
+    fn a_picture_is_turned_as_its_file_says() {
+        for (name, file) in samples::turned() {
+            assert_eq!(shown_size(&file), Some(samples::UPRIGHT), "{name}");
+            for (max, size) in [(IMAGE_MAX_PX, (48, 32)), (24, (24, 16))] {
+                let img = decode(&file, max).unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!((img.width, img.height), size, "{name}");
+                let image::Handle::Rgba { pixels, .. } = &img.handle else {
+                    panic!("{name}: no pixels");
+                };
+                // Two pixels from each side, away from the edges between the colours.
+                let at = |x: u32, y: u32| {
+                    let i = ((y * size.0 + x) * 4) as usize;
+                    [pixels[i], pixels[i + 1], pixels[i + 2]].map(|v| v / 64)
+                };
+                let (right, bottom) = (size.0 - 3, size.1 - 3);
+                let corners = [(2, 2), (right, 2), (2, bottom), (right, bottom)];
+                assert_eq!(
+                    corners.map(|(x, y)| at(x, y)),
+                    [[3, 0, 0], [0, 0, 3], [1, 1, 1], [1, 1, 1]],
+                    "{name}, {max}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tag_is_read_only_inside_its_file() {
+        let (_, file) = samples::turned()
+            .into_iter()
+            .find(|(name, _)| name == "webp, tag 6")
+            .unwrap();
+        let at = file.windows(4).position(|w| w == b"EXIF").unwrap();
+        let tag = webp_chunk(&file, b"EXIF").unwrap();
+        assert_eq!(tag.len(), file.len() - at - 8);
+        assert_eq!(webp_chunk(&file, b"XMP "), None);
+        // One that says it is longer than the file turns nothing, and the picture opens.
+        let mut long = file.clone();
+        long[at + 4..at + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(webp_chunk(&long, b"EXIF"), None);
+        assert_eq!(webp_chunk(&long, b"XMP "), None);
+        for end in 0..file.len() {
+            let _ = webp_chunk(&file[..end], b"EXIF");
+        }
+        let (w, h) = samples::UPRIGHT;
+        assert_eq!(shown_size(&long), Some((h, w)));
+        let img = decode(&long, IMAGE_MAX_PX).unwrap();
+        assert_eq!((img.width, img.height), (h, w));
+    }
+
+    #[test]
+    fn a_picture_above_the_memory_limit_is_not_read() {
+        let (w, h) = samples::SIZE;
+        for (name, file) in samples::one_of_each() {
+            assert!(read(&file, h, u64::from(w * h)).is_err(), "{name}");
+            assert!(read(&file, h - 1, MAX_DECODE_ALLOC).is_err(), "{name}");
+        }
     }
 
     #[test]

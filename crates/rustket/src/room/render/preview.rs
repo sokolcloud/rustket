@@ -77,15 +77,9 @@ fn decode_limited(bytes: &[u8]) -> Option<image::Handle> {
     if crate::images::looks_like_svg(bytes) {
         return None;
     }
-    let mut reader = ::image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = ::image::Limits::default();
-    limits.max_image_width = Some(MAX_DIMENSION);
-    limits.max_image_height = Some(MAX_DIMENSION);
-    limits.max_alloc = Some(MAX_ALLOC);
-    reader.limits(limits);
-    let rgba = reader.decode().ok()?.into_rgba8();
+    let (mut img, turn) = crate::images::read(bytes, MAX_DIMENSION, MAX_ALLOC).ok()?;
+    img.apply_orientation(turn);
+    let rgba = img.into_rgba8();
     let (w, h) = rgba.dimensions();
     Some(image::Handle::from_rgba(w, h, rgba.into_raw()))
 }
@@ -186,6 +180,12 @@ mod tests {
     fn previews_open_in_every_raster_format() {
         for (name, file) in crate::images::samples::one_of_each() {
             assert!(decode_limited(&file).is_some(), "{name}");
+        }
+        for (name, file) in crate::images::samples::turned() {
+            let Some(image::Handle::Rgba { width, height, .. }) = decode_limited(&file) else {
+                panic!("{name}");
+            };
+            assert_eq!((width, height), crate::images::samples::UPRIGHT, "{name}");
         }
     }
 }
