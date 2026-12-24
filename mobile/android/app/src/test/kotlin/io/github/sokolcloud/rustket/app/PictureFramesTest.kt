@@ -483,8 +483,8 @@ class PictureFramesTest {
         assertEquals(8L * 100, header(png(10, 10, interlaced = true, depth = 16)).held(10, 10))
         assertEquals(8, header(png(10, 10, depth = 16)).output)
         assertEquals(4, header(png(10, 10)).output)
-        assertEquals(ViewerDecode.Decode(2, false), ViewerRules.plan("image/png", 4096, 4096, header(png(4096, 4096, depth = 16)), large))
-        assertEquals(ViewerDecode.Decode(1, false), ViewerRules.plan("image/png", 4096, 4096, header(png(4096, 4096)), large))
+        assertEquals(ViewerDecode.Decode(2), ViewerRules.plan("image/png", 4096, 4096, header(png(4096, 4096, depth = 16)), large))
+        assertEquals(ViewerDecode.Decode(1), ViewerRules.plan("image/png", 4096, 4096, header(png(4096, 4096)), large))
     }
 
     @Test
@@ -688,6 +688,65 @@ class PictureFramesTest {
         assertTrue(Fetched(png(9_000, 9_000), "image/png").heavy)
         assertTrue(Fetched(join(be(24, 4), "ftypheic".toByteArray(), ByteArray(5_000)), "image/heic").heavy)
         assertFalse(Fetched(ByteArray(5_000), "image/heic").heavy)
+    }
+
+    private fun PictureHeader.fields() = PictureHeader::class.java.declaredFields
+        .filter { !java.lang.reflect.Modifier.isStatic(it.modifiers) }.map { it.isAccessible = true; it.name to it.get(this) }
+
+    /** Going from marker to marker finds what going from byte to byte does, whatever the file holds. */
+    @Test
+    fun aJpegsHeaderIsTheSameByMarkersAsByBytes() {
+        val r = java.util.Random(7)
+        val xml = segment(0xE1, join(xmp, "<a b='c' d='e'/>".repeat(20).toByteArray()))
+        val files = listOf(
+            jpeg(sof(0xC0, 4_000, 3_000), sos(3), ByteArray(70_000) { r.nextInt().toByte() }),
+            jpeg(xml, sof(0xC2, 4_000, 3_000), sos(3), bytes(0xFF, 0xD9, 0xFF, 0xD8), xml, sof(0xC0, 1_000, 750), sos(1)),
+            jpeg(mpf(3), extended("<x y='z'>".repeat(9_000).toByteArray()), sof(0xC0, 4_000, 3_000), sos(3)),
+            join(bytes(0xFF, 0xD8), ByteArray(140_000) { -1 }),
+            join(bytes(0xFF, 0xD8, 0xFF), ByteArray(140_000)),
+            bytes(0xFF, 0xD8, 0xFF),
+        )
+        val disk = File.createTempFile("picture", null)
+        try {
+            for ((n, file) in files.withIndex()) for (turn in 0..40) {
+                val b = file.copyOf()
+                if (turn > 0 && b.size > 100) repeat(1 + r.nextInt(8)) {
+                    val at = 2 + r.nextInt((if (r.nextBoolean()) minOf(b.size, 1_000) else b.size) - 14)
+                    when (r.nextInt(4)) {
+                        0 -> b[at] = r.nextInt().toByte()
+                        1 -> sof(0xC0 + r.nextInt(16), r.nextInt(9_000), 99).copyInto(b, at, 0, 12)
+                        2 -> bytes(0xFF, 0xC0 + r.nextInt(64), 0, r.nextInt(256)).copyInto(b, at)
+                        else -> "<!".toByteArray().copyInto(b, at)
+                    }
+                }
+                val whole = PictureBytes.of(b)
+                val byBytes = PictureHeader.read(object : PictureBytes by whole {
+                    override fun marker(from: Long) = from
+                }).fields()
+                assertEquals("$n $turn", byBytes, header(b).fields())
+                disk.writeBytes(b)
+                assertEquals("$n $turn on the disk", byBytes, FileBytes.header(disk.path).fields())
+            }
+        } finally {
+            disk.delete()
+        }
+    }
+
+    @Test
+    fun theNextMarkerIsTheNearest() {
+        val window = 65_536
+        val b = ByteArray(3 * window + 10).also { for (at in listOf(0, 5, window - 1, window, 3 * window)) it[at] = -1 }
+        val disk = File.createTempFile("picture", null).apply { writeBytes(b) }
+        try {
+            RandomAccessFile(disk, "r").use { f ->
+                for (read in listOf(PictureBytes.of(b), FileBytes(f))) {
+                    val found = listOf(0, 1, 6, window, window + 1, 3 * window + 1, b.size).map { read.marker(it.toLong()).toInt() }
+                    assertEquals(listOf(0, 5, window - 1, window, 3 * window, b.size, b.size), found)
+                }
+            }
+        } finally {
+            disk.delete()
+        }
     }
 
     @Test

@@ -17,6 +17,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import androidx.core.graphics.createBitmap
+import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -99,6 +100,9 @@ internal class AndroidDecoderSystem(
         }
         return DecoderSystem.Pipe(Descriptor(reading), Descriptor(writing))
     }
+
+    override fun file(file: File): DecoderSystem.PipeEnd =
+        Descriptor(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY))
 
     override fun sheet(shape: Wire.Shape): DecoderSystem.Sheet<Bitmap> = BitmapSheet(shape)
 
@@ -199,7 +203,12 @@ private class BinderRemote(private val binder: IBinder) : Remote {
 
 /** A bitmap filled from the top, through a strip when it is larger than the buffer. */
 private class BitmapSheet(private val shape: Wire.Shape) : DecoderSystem.Sheet<Bitmap> {
-    private val bitmap = createBitmap(shape.width, shape.height, if (shape.small) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888)
+    private val bitmap = createBitmap(
+        shape.width,
+        shape.height,
+        if (shape.small) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888,
+        colorSpace = if (shape.p3) Strips.P3 else Strips.SRGB,
+    )
     private var strip: Bitmap? = null
 
     override fun put(from: ByteBuffer, top: Int, rows: Int) {

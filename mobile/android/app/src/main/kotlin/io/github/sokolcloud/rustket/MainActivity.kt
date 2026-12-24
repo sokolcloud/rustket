@@ -80,6 +80,7 @@ import io.github.sokolcloud.rustket.ffi.ConnectionState
 import io.github.sokolcloud.rustket.ffi.ThreadFilter
 import io.github.sokolcloud.rustket.ui.AppShell
 import io.github.sokolcloud.rustket.ui.LocalBlackBars
+import io.github.sokolcloud.rustket.ui.LocalPictureDecoder
 import io.github.sokolcloud.rustket.ui.LocalPictures
 import io.github.sokolcloud.rustket.ui.ProvideClock
 import io.github.sokolcloud.rustket.ui.RustketTheme
@@ -218,7 +219,11 @@ class MainActivity : ComponentActivity() {
             NotificationPermission(core)
             RustketTheme(darkTheme = dark) {
                 ProvideClock(settings.clock) {
-                    CompositionLocalProvider(LocalPictures provides app.pictures, LocalBlackBars provides blackBars) {
+                    CompositionLocalProvider(
+                        LocalPictures provides app.pictures,
+                        LocalPictureDecoder provides app.pictureDecoder,
+                        LocalBlackBars provides blackBars,
+                    ) {
                         AppShell(core) {
                             val model: DiagnosticsViewModel = viewModel()
                             val state by model.state.collectAsStateWithLifecycle()

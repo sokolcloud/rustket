@@ -55,6 +55,7 @@ import io.github.sokolcloud.rustket.app.PictureRoutes
 import io.github.sokolcloud.rustket.decoder.Decoded
 import io.github.sokolcloud.rustket.decoder.PictureDecoder
 import io.github.sokolcloud.rustket.decoder.PictureRequest
+import io.github.sokolcloud.rustket.decoder.PictureSource
 import io.github.sokolcloud.rustket.decoder.Wire
 import io.github.sokolcloud.rustket.ffi.PresenceStatus
 import kotlinx.coroutines.delay
@@ -108,7 +109,7 @@ sealed interface Picture {
         ): Bitmap? {
             // Nothing is sent, be it only for its size, that the platform must not see.
             if (!fetched.header.opens()) return null
-            val request = PictureRequest(fetched.bytes, fetched.header.heavy, PictureFrames.limit(), key.sizePx, fetched.asked, plan)
+            val request = PictureRequest(PictureSource.Bytes(fetched.bytes), fetched.header.heavy, PictureFrames.limit(), key.sizePx, fetched.asked, plan = plan)
             return when (val result = decoder.decode(request)) {
                 is Decoded.Picture -> Bitmap(result.picture.asImageBitmap())
                 Decoded.Cannot -> null
@@ -132,6 +133,9 @@ sealed interface Picture {
 
 /** The app's picture loader (one per process, [io.github.sokolcloud.rustket.RustketApp]). */
 val LocalPictures = staticCompositionLocalOf<PictureLoader<Picture>?> { null }
+
+/** The app's picture decoder, for a file that is on the disk already: the viewer's, one that is about to be sent. */
+val LocalPictureDecoder = staticCompositionLocalOf<PictureDecoder<android.graphics.Bitmap>?> { null }
 
 /**
  * A room's or user's avatar of account [serverId], loaded through the account; until it is there

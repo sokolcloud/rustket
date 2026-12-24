@@ -802,6 +802,7 @@
     <string name="mobile_viewer_move_right">Mover a la derecha</string>
     <string name="mobile_viewer_move_up">Mover hacia arriba</string>
     <string name="mobile_viewer_not_a_picture">Este archivo no se puede mostrar aquí.</string>
+    <string name="mobile_viewer_not_now">Ahora mismo no se pueden mostrar las imágenes.</string>
     <string name="mobile_viewer_pause">Pausar la animación</string>
     <string name="mobile_viewer_play">Reproducir la animación</string>
     <string name="mobile_viewer_scale">Zoom %1$s×</string>

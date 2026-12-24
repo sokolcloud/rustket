@@ -554,6 +554,13 @@ interface PictureBytes {
     /** The byte at [at], 0 to 255; -1 past the end. */
     fun at(at: Long): Int
 
+    /** Where the first 0xFF from [from] on stands; [size] when there is none. */
+    fun marker(from: Long): Long {
+        var at = from
+        while (at < size && at(at) != 0xFF) at++
+        return at
+    }
+
     companion object {
         fun of(bytes: ByteArray) = object : PictureBytes {
             override val size = bytes.size.toLong()
@@ -598,6 +605,8 @@ class PictureHeader private constructor(
     private val slow: Boolean = false,
     /** Bytes a pixel of the bitmap that comes out. */
     val output: Int = FRAME,
+    /** It may be a moving picture: a GIF, or a WebP that says so. */
+    val moving: Boolean = false,
 ) {
     /**
      * Whether the platform's decoder may see it at all, be it only for its size: reading the
@@ -717,6 +726,7 @@ class PictureHeader private constructor(
         fun ofType(contentType: String?): PictureHeader = when (contentType) {
             "image/jpeg" -> PictureHeader(0, 0, 0, mostPixels = PictureFrames.MAX_REDUCED)
             "image/png" -> PictureHeader(0, 0, 0)
+            "image/gif", "image/webp" -> PictureHeader(0, 0, FRAME, moving = true)
             else -> PictureHeader(0, 0, FRAME)
         }
 
@@ -728,8 +738,9 @@ class PictureHeader private constructor(
         fun read(b: PictureBytes): PictureHeader = when {
             b.is8(0, *PNG) -> png(b)
             b.is8(0, 0xFF, 0xD8, 0xFF) -> jpeg(b)
-            b.is8(0, 0x52, 0x49, 0x46, 0x46) && b.is8(8, 0x57, 0x45, 0x42, 0x50) -> webp(b)
-            b.is8(0, 0x47, 0x49, 0x46, 0x38) -> PictureHeader(b.le(6, 2), b.le(8, 2), FRAME)
+            // "RIFF", then "WEBPVP" as the platform asks for it.
+            b.is8(0, 0x52, 0x49, 0x46, 0x46) && b.is8(8, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50) -> webp(b)
+            b.is8(0, 0x47, 0x49, 0x46, 0x38) -> PictureHeader(b.le(6, 2), b.le(8, 2), FRAME, moving = true)
             // Its first box is short; an icon could have the same word there.
             b.is8(0, 0, 0, 0) && b.is8(4, 0x66, 0x74, 0x79, 0x70) -> heif(b)
             b.is8(0, 0x42, 0x4D) -> PictureHeader(0, 0, FRAME)
@@ -828,12 +839,14 @@ class PictureHeader private constructor(
             var at = 12L
             var w = 0
             var h = 0
+            var moving = false
             repeat(MAX_CHUNKS) {
                 val data = at + 8
                 when (String(CharArray(4) { i -> (b.at(at + i) and 0xFF).toChar() })) {
                     "VP8X" -> {
                         w = b.le(data + 4, 3) + 1
                         h = b.le(data + 7, 3) + 1
+                        moving = b.at(data) and 0x02 != 0
                     }
                     "VP8 " -> return if (w > 0) PictureHeader(w, h, 0) else PictureHeader(b.le(data + 6, 2) and 0x3FFF, b.le(data + 8, 2) and 0x3FFF, 0)
                     "VP8L" -> {
@@ -841,7 +854,7 @@ class PictureHeader private constructor(
                         return if (w > 0) PictureHeader(w, h, FRAME) else PictureHeader((size and 0x3FFF) + 1, (size shr 14 and 0x3FFF) + 1, FRAME)
                     }
                     "ALPH" -> return PictureHeader(w, h, ALPHA)
-                    "ANIM", "ANMF" -> return PictureHeader(w, h, FRAME)
+                    "ANIM", "ANMF" -> return PictureHeader(w, h, FRAME, moving = moving)
                 }
                 val size = b.le(at + 4, 4).toLong() and 0xFFFFFFFFL
                 at = data + size + size % 2
@@ -872,6 +885,8 @@ class PictureHeader private constructor(
             var textEnd = 0L
             var at = 2L
             while (at < b.size) {
+                // Outside a text only a marker says anything.
+                if (at >= textEnd) at = b.marker(at)
                 val byte = b.at(at)
                 // Once each, however the segments lie over one another.
                 if (at < textEnd && (byte == '<'.code || byte == '='.code)) nodes++

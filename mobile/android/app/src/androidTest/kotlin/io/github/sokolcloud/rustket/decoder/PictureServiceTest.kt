@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.ColorSpace
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
@@ -24,18 +25,23 @@ import io.github.sokolcloud.rustket.app.AttachmentNode
 import io.github.sokolcloud.rustket.app.Fetched
 import io.github.sokolcloud.rustket.app.ImageBox
 import io.github.sokolcloud.rustket.app.KindIcon
+import io.github.sokolcloud.rustket.app.LocalFile
 import io.github.sokolcloud.rustket.app.PictureErrors
 import io.github.sokolcloud.rustket.app.PictureKind
 import io.github.sokolcloud.rustket.app.PictureLoader
 import io.github.sokolcloud.rustket.app.Shown
+import io.github.sokolcloud.rustket.app.ViewerRules
 import io.github.sokolcloud.rustket.ui.AttachmentContext
 import io.github.sokolcloud.rustket.ui.Attachments
 import io.github.sokolcloud.rustket.ui.Avatar
+import io.github.sokolcloud.rustket.ui.Decoded as Viewed
 import io.github.sokolcloud.rustket.ui.LocalPictures
 import io.github.sokolcloud.rustket.ui.Picture
 import io.github.sokolcloud.rustket.ui.ProvideTexts
 import io.github.sokolcloud.rustket.ui.RustketTheme
+import io.github.sokolcloud.rustket.ui.ViewerFileDecoder
 import io.github.sokolcloud.rustket.ui.rememberRoomFormats
+import io.github.sokolcloud.rustket.ui.smallPicture
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetAddress
@@ -113,7 +119,7 @@ class PictureServiceTest {
     private fun raw(b: Bitmap) = ByteArray(b.rowBytes * b.height).also { b.copyPixelsToBuffer(ByteBuffer.wrap(it)) }
 
     private fun request(bytes: ByteArray, plan: Wire.Plan, asked: Boolean = false) =
-        PictureRequest(bytes, false, 64L shl 20, plan.side, asked) { _, _ -> plan }
+        PictureRequest(PictureSource.Bytes(bytes), false, 64L shl 20, plan.side, asked) { _, _ -> plan }
 
     private fun PictureDecoder<Bitmap>.now(bytes: ByteArray, plan: Wire.Plan): Decoded<Bitmap> =
         runBlocking { withTimeout(120_000) { decode(request(bytes, plan)) } }
@@ -200,6 +206,178 @@ class PictureServiceTest {
         assertEquals(0, decoder.link.ends)
     }
 
+    private fun <R> onDisk(bytes: ByteArray, block: (File) -> R): R {
+        val file = File.createTempFile("picture", null, app.cacheDir).apply { writeBytes(bytes) }
+        try {
+            return block(file)
+        } finally {
+            file.delete()
+        }
+    }
+
+    /** As the viewer asks: the process reads the app's file itself. */
+    private fun PictureDecoder<Bitmap>.viewed(bytes: ByteArray, type: String?, asked: Boolean = false): Viewed = onDisk(bytes) { file ->
+        val own = ViewerFileDecoder(LocalFile(file.path, type, bytes.size.toLong()), this, asked)
+        runBlocking { withTimeout(120_000) { ViewerRules.decode(type, own, Viewed.FileOnly, Viewed.Gone) } }
+    }
+
+    /** As the viewer decoded it itself before. */
+    private fun viewedHere(bytes: ByteArray, sample: Int): Bitmap = bytes.inputStream().use {
+        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) ?: error("not decoded")
+    }
+
+    @Test
+    fun theViewersPictureIsAsSharpAsOneOfTheApp() {
+        for (smallPipes in listOf(false, true)) {
+            val decoder = decoder(smallPipes = smallPipes)
+            for ((w, h) in listOf(161 to 97, 4_096 to 3_000, 5_001 to 1_200)) for (format in formats) {
+                val file = picture(w, h, alpha = format == Bitmap.CompressFormat.PNG).file(format)
+                val here = viewedHere(file, if (w > 4_096) 2 else 1)
+                val there = (decoder.viewed(file, "image/${format.name.lowercase()}") as Viewed.Still).bitmap
+                val what = "$w×$h $format small pipes=$smallPipes"
+                assertEquals(what, here.width to here.height, there.width to there.height)
+                assertEquals(what, Bitmap.Config.ARGB_8888, there.config)
+                assertEquals(what, here.hasAlpha(), there.hasAlpha())
+                assertTrue(what, raw(here).contentEquals(raw(there)))
+                here.recycle()
+                there.recycle()
+            }
+            assertEquals(18 / 2, decoder.link.sessions)
+            assertEquals("no end", 0, decoder.link.ends)
+        }
+    }
+
+    /** A photo that carries a gain map for bright screens shows its own pixels, wherever it is shown. */
+    @Test
+    fun aGainMapChangesNothing() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        val decoder = decoder()
+        val photo = picture(3_000, 2_000, alpha = false)
+        photo.gainmap = android.graphics.Gainmap(picture(750, 500, alpha = false))
+        val file = photo.file(Bitmap.CompressFormat.JPEG)
+        val here = viewedHere(file, 1)
+        assertTrue(here.hasGainmap())
+        val there = (decoder.viewed(file, "image/jpeg") as Viewed.Still).bitmap
+        assertFalse(there.hasGainmap())
+        assertTrue("the viewer's", raw(here).contentEquals(raw(there)))
+        // The same pixels in a file without one.
+        val plain = here.copy(Bitmap.Config.ARGB_8888, true).apply { gainmap = null }.file(Bitmap.CompressFormat.PNG)
+        for (plan in listOf(
+            Wire.Plan(1, Wire.FIT, 3_000, small = false),
+            Wire.Plan(1, Wire.FIT, 1_600, small = false),
+            Wire.Plan(1, Wire.COVER, 1_500, small = false),
+            Wire.Plan(1, Wire.COVER, 120, small = false),
+        )) assertTrue("$plan", raw(decoder.now(plain, plan).bitmap()).contentEquals(raw(decoder.now(file, plan).bitmap())))
+        for (plan in listOf(Wire.Plan(2, Wire.FIT, 1_500, small = true), Wire.Plan(2, Wire.FIT, 2_000, small = false))) {
+            val bitmap = decoder.now(file, plan).bitmap()
+            assertFalse(bitmap.hasGainmap())
+            assertTrue("$plan", raw(here(file, plan)).contentEquals(raw(bitmap)))
+        }
+        val sheet = onDisk(file) { runBlocking { smallPicture(it, "image/jpeg", 250, decoder) } }.bitmap()
+        assertFalse(sheet.hasGainmap())
+        assertEquals(0, decoder.link.ends)
+    }
+
+    /** A phone's photo keeps its colours in the viewer. */
+    @Test
+    fun aPhotoInDisplayP3IsAsTheAppDecodedIt() {
+        val p3 = ColorSpace.get(ColorSpace.Named.DISPLAY_P3)
+        val wide = createBitmap(3_001, 2_000, colorSpace = p3)
+        android.graphics.Canvas(wide).drawPaint(
+            android.graphics.Paint().apply {
+                shader = android.graphics.LinearGradient(0f, 0f, 3_001f, 2_000f, Color.pack(1f, 0f, 0f, 1f, p3), Color.pack(0f, 1f, 0.5f, 1f, p3), android.graphics.Shader.TileMode.CLAMP)
+            },
+        )
+        val decoder = decoder()
+        for (format in formats) {
+            val file = wide.file(format)
+            val here = viewedHere(file, 1)
+            assertEquals(p3, here.colorSpace)
+            val there = (decoder.viewed(file, "image/${format.name.lowercase()}") as Viewed.Still).bitmap
+            assertEquals("$format", p3, there.colorSpace)
+            assertTrue("$format", raw(here).contentEquals(raw(there)))
+            // Everything else is in sRGB, as in a decode in the app.
+            val plan = Wire.Plan(2, Wire.FIT, 1_000, small = false)
+            val row = decoder.now(file, plan).bitmap()
+            assertEquals(ColorSpace.get(ColorSpace.Named.SRGB), row.colorSpace)
+            assertTrue("$format", raw(here(file, plan)).contentEquals(raw(row)))
+        }
+        assertEquals(0, decoder.link.ends)
+    }
+
+    /** One picture in a file of the kind that may move is decoded in the process; one that does move is played by the app, as before. */
+    @Test
+    fun onlyWhatMovesIsDecodedInTheApp() {
+        val decoder = decoder()
+        // 1×1, two frames; without the second it is a still picture.
+        val head = "GIF89a".toByteArray() + byteArrayOf(1, 0, 1, 0, 0x80.toByte(), 0, 0, 0, 0, 0, -1, -1, -1)
+        val frame = byteArrayOf(0x21, 0xF9.toByte(), 4, 0, 10, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0)
+        val end = byteArrayOf(0x3B)
+        assertTrue(decoder.viewed(head + frame + end, "image/gif") is Viewed.Still)
+        assertEquals(1, decoder.link.sessions)
+        val two = decoder.viewed(head + frame + frame + end, "image/gif")
+        assertTrue("$two", if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) two is Viewed.Moving && decoder.link.sessions == 1 else two is Viewed.Still)
+        // By its bytes, not by the type it was sent with.
+        val sessions = decoder.link.sessions
+        val jpeg = picture(40, 30, alpha = false).file(Bitmap.CompressFormat.JPEG)
+        for (type in listOf("image/gif", "image/webp", "image/heic", null)) assertTrue("$type", decoder.viewed(jpeg, type) is Viewed.Still)
+        assertEquals(sessions + 4, decoder.link.sessions)
+        // The box of a HEIF with another brand is no matter for the app.
+        val box = byteArrayOf(0, 0, 0, 24) + "ftypcrx ".toByteArray() + ByteArray(4) + "crx isom".toByteArray() + ByteArray(100)
+        for (type in listOf("image/gif", "image/heic", null)) assertEquals("$type", Viewed.FileOnly, decoder.viewed(box, type))
+        assertEquals("asked of the process", sessions + 7, decoder.link.sessions)
+        assertEquals(0, decoder.link.ends)
+    }
+
+    @Test
+    fun whatEndsTheProcessLeavesTheViewerItsWords() {
+        val own = Process.myPid()
+        for ((word, answers) in listOf("eat" to setOf(Viewed.FileOnly), "lie" to setOf(Viewed.FileOnly), "die" to setOf(Viewed.FileOnly, Viewed.NotNow(noProcess = false)))) {
+            val decoder = decoder(ObedientPictureService::class.java)
+            val answer = decoder.viewed(word(word), "image/png")
+            assertTrue("$word $answer", answer in answers)
+            assertTrue("$word ended it", decoder.link.ends > 0)
+            assertTrue(decoder.viewed(small(), "image/png") is Viewed.Still)
+            assertEquals(own, Process.myPid())
+        }
+        // Without a process: not now, never a decode here; and by itself once it is there.
+        val decoder = decoder()
+        decoder.hidden()
+        assertEquals(Viewed.NotNow(noProcess = true), decoder.viewed(small(), "image/png"))
+        assertEquals(0, decoder.link.sessions)
+        decoder.shown()
+        assertTrue(decoder.viewed(small(), "image/png") is Viewed.Still)
+        // A file that went.
+        val gone = onDisk(small()) { it }
+        assertEquals(Viewed.Gone, runBlocking { ViewerRules.decode("image/png", ViewerFileDecoder(LocalFile(gone.path, "image/png", 1), decoder), Viewed.FileOnly, Viewed.Gone) })
+    }
+
+    /** The send sheet with two picks of ten: every one has its picture, also those that came while the process could not be had. */
+    @Test
+    fun twentyLargePhotosEachGetTheirSmallPicture() = runBlocking<Unit> {
+        val decoder = decoder()
+        decoder.hidden()
+        val photo = picture(4_000, 3_000, alpha = false).file(Bitmap.CompressFormat.JPEG)
+        // Each a file of its own.
+        val files = (1..20).map { i -> File.createTempFile("photo", null, app.cacheDir).apply { writeBytes(photo + i.toByte()) } }
+        try {
+            val shown = files.map { async(Dispatchers.IO) { smallPicture(it, "image/jpeg", 250, decoder) } }
+            delay(100)
+            decoder.shown()
+            for (picture in withTimeout(240_000) { shown.awaitAll() }) assertEquals(250 to 187, picture.bitmap().let { it.width to it.height })
+            assertEquals(20, decoder.link.sessions)
+            assertEquals(0, decoder.link.ends)
+        } finally {
+            files.forEach { it.delete() }
+        }
+        assertEquals(Decoded.Cannot, smallPicture(files[0], "image/jpeg", 250, decoder))
+        assertEquals("never an SVG", Decoded.Cannot, onDisk(photo) { runBlocking { smallPicture(it, "image/svg+xml", 250, decoder) } })
+        // What the header check refuses for a message is not opened here either.
+        val raw = byteArrayOf(0x49, 0x49, 0x2A, 0) + ByteArray(100)
+        assertEquals(Decoded.Cannot, onDisk(raw) { runBlocking { smallPicture(it, "image/tiff", 250, decoder) } })
+        assertEquals(20, decoder.link.sessions)
+    }
+
     /** What the sender writes where a HEIF has its first word does not bring a file into the app's own process. */
     @Test
     fun aFileThatNamesItselfAHeifIsDecodedInTheProcess() {
@@ -221,6 +399,13 @@ class PictureServiceTest {
         val file = byteArrayOf(0, 0, 0, 24) + "ftypheic".toByteArray() + ByteArray(4) + "mif1heic".toByteArray() + ByteArray(100)
         assertEquals(Decoded.Cannot, decoder.now(file, Wire.Plan(1, Wire.FIT, 100, small = false)))
         assertEquals(0, decoder.link.sessions)
+    }
+
+    /** The file may be another one by the time it is opened for the decoder. */
+    @Test
+    fun theAppDecodesNoFileThatIsNoHeif() = onDisk(picture(40, 30, alpha = false).file(Bitmap.CompressFormat.JPEG)) { file ->
+        val request = PictureRequest(PictureSource.OnDisk(file), false, 64L shl 20, 100, false) { _, _ -> Wire.Plan(1, Wire.FIT, 100, small = false) }
+        assertEquals(null, decodeHere(request))
     }
 
     /** What a suspect relies on: the process that was let go is not the one that comes next, however soon. */

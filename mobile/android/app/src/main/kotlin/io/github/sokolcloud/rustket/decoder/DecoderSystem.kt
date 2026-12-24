@@ -1,6 +1,7 @@
 package io.github.sokolcloud.rustket.decoder
 
 import java.io.Closeable
+import java.io.File
 import java.nio.ByteBuffer
 
 /** What [DecoderLink] needs of the system; the tests play one ([T] is the finished picture). */
@@ -12,6 +13,9 @@ internal interface DecoderSystem<T : Any> {
     fun bind(events: Events): Bound?
 
     fun pipe(): Pipe
+
+    /** [file] opened for reading, to be handed over; an `IOException` when it cannot be. */
+    fun file(file: File): PipeEnd
 
     /** An empty picture to be filled from the top. */
     fun sheet(shape: Wire.Shape): Sheet<T>

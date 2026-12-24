@@ -15,6 +15,14 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withContext
 
 /** What a media screen shows. */
@@ -179,8 +187,8 @@ sealed interface ViewerDecode {
     /** Not a raster picture (an SVG, a document, a picture too large): the file's actions instead. */
     data object FileActions : ViewerDecode
 
-    /** Decode it with [sample] as `inSampleSize`; [animated]: try the animated decoder first (API 28+). */
-    data class Decode(val sample: Int, val animated: Boolean) : ViewerDecode
+    /** Decode it with [sample] as `inSampleSize`. */
+    data class Decode(val sample: Int) : ViewerDecode
 }
 
 object ViewerRules {
@@ -203,17 +211,16 @@ object ViewerRules {
      * [contentType]'s file decoded for the viewer through [decoder]: by its type first (never an
      * SVG, never what is not a picture), then by its header ([PictureHeader.opens]) and its bounds ([plan]). One the decoder cannot
      * read, too large, or that runs out of memory is [fileOnly] (its actions); a file no longer
-     * on the disk is [gone]. Nothing of it ends the process.
+     * on the disk is [gone]. One that is not decoded for now is what [decoder] answers then ([ViewedPicture]).
+     * Nothing of it ends the process.
      */
-    fun <T : Any> decode(contentType: String?, decoder: ViewerDecoder<T>, fileOnly: T, gone: T): T {
+    suspend fun <T : Any> decode(contentType: String?, decoder: ViewerDecoder<T>, fileOnly: T, gone: T): T {
         if (!decodable(contentType)) return fileOnly
         return try {
             if (!decoder.exists()) return gone
             val header = decoder.header() ?: PictureHeader.ofType(contentType)
             if (!header.opens()) return fileOnly
-            val (w, h) = decoder.bounds() ?: return fileOnly
-            val plan = plan(contentType, w, h, header) as? ViewerDecode.Decode ?: return fileOnly
-            decoder.decode(plan) ?: fileOnly
+            decoder.decode { w, h -> plan(contentType, w, h, header) as? ViewerDecode.Decode } ?: fileOnly
         } catch (_: FileNotFoundException) {
             gone
         } catch (_: IOException) {
@@ -226,12 +233,16 @@ object ViewerRules {
     /** Whether a [contentType] may go to a decoder at all ([PictureRoutes]: never an SVG, never a non-image). */
     fun decodable(contentType: String?): Boolean = PictureRoutes.of(contentType) == PictureRoute.RASTER
 
-    /** Types that may move: played where the platform can, still below. */
-    fun animated(contentType: String?): Boolean = contentType == "image/gif" || contentType == "image/webp"
+    /**
+     * Whether it may move, by its type and by what its bytes say ([header]): played where the platform can,
+     * still below. Whatever else goes by such a type is a still picture like any other.
+     */
+    fun moves(contentType: String?, header: PictureHeader): Boolean =
+        (contentType == "image/gif" || contentType == "image/webp") && header.moving
 
     /**
-     * What to do with a picture of [contentType] whose header claims [width]×[height] (from
-     * `inJustDecodeBounds`) and whose bytes say [header]: one that is not within
+     * What to do with a picture of [contentType] whose header claims [width]×[height] (as the
+     * platform reads it) and whose bytes say [header]: one that is not within
      * [PictureFrames]' limits, or has no size at all, is not decoded; otherwise sampled down by
      * powers of two until neither side passes [MAX_DECODED].
      */
@@ -244,7 +255,7 @@ object ViewerRules {
     ): ViewerDecode {
         if (!decodable(contentType)) return ViewerDecode.FileActions
         if (!header.fits(width, height, limit)) return ViewerDecode.FileActions
-        return ViewerDecode.Decode(sample(width, height, header.output), animated(contentType))
+        return ViewerDecode.Decode(sample(width, height, header.output))
     }
 
     /**
@@ -264,14 +275,11 @@ interface ViewerDecoder<T : Any> {
     /** Whether the file is still on the disk. */
     fun exists(): Boolean
 
-    /** Its width and height from the header, without decoding it; null when unreadable. */
-    fun bounds(): Pair<Int, Int>?
-
     /** What its bytes say of the memory a decode holds; null: judged by its type. */
     fun header(): PictureHeader? = null
 
-    /** The picture decoded as [plan] says; null when it cannot be. */
-    fun decode(plan: ViewerDecode.Decode): T?
+    /** The picture decoded as [plan] says of its size (null: not decoded); null when it cannot be. */
+    suspend fun decode(plan: (width: Int, height: Int) -> ViewerDecode.Decode?): T?
 }
 
 /** The bytes of a file on the disk, read a window at a time. */
@@ -299,6 +307,18 @@ class FileBytes(private val file: RandomAccessFile) : PictureBytes {
         return window[(at - from).toInt()].toInt() and 0xFF
     }
 
+    override fun marker(from: Long): Long {
+        var at = from
+        // Each turn has another window; -1 is the end.
+        while (at(at) >= 0) {
+            var i = (at - this.from).toInt()
+            while (i < held && window[i] != 0xFF.toByte()) i++
+            at = this.from + i
+            if (i < held) return at
+        }
+        return size
+    }
+
     companion object {
         fun header(path: String): PictureHeader = RandomAccessFile(path, "r").use { PictureHeader.read(FileBytes(it)) }
     }
@@ -310,11 +330,15 @@ class FileBytes(private val file: RandomAccessFile) : PictureBytes {
  * moving picture, "not a picture", "gone") stays. The screen draws nothing while it is stopped and
  * may draw once more before it composes again, so whoever draws reads [dropped] as it draws. A
  * repeated decode that [failed] (memory is short just then) changes nothing: the next start tries again.
+ *
+ * An answer with which the decode is put off changes nothing either, but for [putOff], which the screen
+ * says: [later] gives what it waits for, and then it is asked again.
  */
 class ViewedPicture<T : Any>(
     private val full: (T) -> Boolean,
     private val free: (T) -> Unit,
     private val failed: (T) -> Boolean = { false },
+    private val later: (T) -> (suspend () -> Unit)? = { null },
 ) {
     /** The last answer; given back already while [dropped]. */
     var decoded by mutableStateOf<T?>(null)
@@ -323,18 +347,31 @@ class ViewedPicture<T : Any>(
     var dropped by mutableStateOf(false)
         private set
 
+    /** No picture for now; false again while it is asked for. */
+    var putOff by mutableStateOf(false)
+        private set
+
     /** One stretch of the screen being started: [decode] when there is no picture, then until the caller's cancel. */
     suspend fun whileStarted(decode: suspend () -> T) {
-        if (decoded == null || dropped) {
-            val answer = decode()
-            if (!dropped || !failed(answer)) {
-                decoded = answer
-                dropped = false
-            }
-        }
         try {
+            while (decoded == null || dropped) {
+                val answer = decode()
+                val wait = later(answer)
+                if (wait != null) {
+                    putOff = true
+                    wait()
+                    putOff = false
+                    continue
+                }
+                if (!dropped || !failed(answer)) {
+                    decoded = answer
+                    dropped = false
+                }
+                break
+            }
             awaitCancellation()
         } finally {
+            putOff = false
             decoded?.takeIf { !dropped && full(it) }?.let {
                 // First: nobody draws it from here on.
                 dropped = true
@@ -344,13 +381,42 @@ class ViewedPicture<T : Any>(
     }
 }
 
+/**
+ * When the viewer asks again for a picture that was put off: at a person's tap, or once pictures can be
+ * decoded again ([available]).
+ */
+class ViewerRetry(private val available: Flow<Boolean>) {
+    private val taps = Channel<Unit>(Channel.CONFLATED)
+
+    /** A person tapped, and nothing was decoded for it yet. */
+    @Volatile
+    var asked = false
+        private set
+
+    fun tap() {
+        asked = true
+        taps.trySend(Unit)
+    }
+
+    /** The picture was decoded, or refused, for that tap. */
+    fun ran() {
+        asked = false
+    }
+
+    /** [now]: none could be decoded at all; otherwise it was this picture, and what is available already is nothing new. */
+    suspend fun wait(now: Boolean) {
+        val again = (if (now) available else available.dropWhile { it }).filter { it }
+        merge(taps.receiveAsFlow(), again.map {}).first()
+    }
+}
+
 object Decoding {
     /**
-     * [decode] run on [context] (a blocking decode): its result is returned, or, when the caller
+     * [decode] run on [context]: its result is returned, or, when the caller
      * was cancelled meanwhile (the screen left), handed to [free] (a bitmap recycled) instead of
      * being dropped to the garbage collector.
      */
-    suspend fun <T : Any> keepOrFree(context: CoroutineContext, free: (T) -> Unit, decode: () -> T): T {
+    suspend fun <T : Any> keepOrFree(context: CoroutineContext, free: (T) -> Unit, decode: suspend () -> T): T {
         val made = AtomicReference<T?>(null)
         try {
             return withContext(context) { decode().also { made.set(it) } }

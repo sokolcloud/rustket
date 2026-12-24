@@ -106,9 +106,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   faces, the last reply) is grey once you have read the thread and blue only
   while it has unread replies, under both indicator schemes. Before, a read
   thread looked almost like an unread one.
-- Android app: the pictures other people send (in messages, as avatars and as
-  emoji) are decoded in a process of their own, without access to the network
-  or to the app's data. Photos in the HEIC and AVIF formats, and a picture
+- Android app: the pictures other people send (in messages, opened full screen,
+  as avatars and as emoji) and the small pictures of files you are about to
+  send are decoded in a process of their own, without access to the network or
+  to the app's data. Photos in the HEIC and AVIF formats, and moving pictures
   opened full screen, are still decoded in the app itself.
 
 ### Fixed

@@ -776,6 +776,7 @@
     <string name="mobile_viewer_move_right">向右移动</string>
     <string name="mobile_viewer_move_up">向上移动</string>
     <string name="mobile_viewer_not_a_picture">此处无法显示此文件。</string>
+    <string name="mobile_viewer_not_now">目前无法显示图片。</string>
     <string name="mobile_viewer_pause">暂停动画</string>
     <string name="mobile_viewer_play">播放动画</string>
     <string name="mobile_viewer_scale">缩放 %1$s×</string>

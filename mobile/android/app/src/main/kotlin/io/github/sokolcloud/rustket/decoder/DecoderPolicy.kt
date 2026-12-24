@@ -33,8 +33,11 @@ internal sealed interface End {
  * time, no second try after an end that nothing explains, and a rest that only a tap ends.
  */
 internal class DecoderPolicy(private val now: () -> Long, private val old: Boolean) {
-    /** One request for the picture of [file] ([FileId]); [asked]: a person tapped for it, which lets it run through a rest once. */
-    open class Ticket(val file: String, val heavy: Boolean, asked: Boolean) {
+    /**
+     * One request for the picture of [file] ([FileId]); [asked]: a person tapped for it, which lets it run through a rest
+     * once; [front]: a person looks at it alone, so it goes before the others.
+     */
+    open class Ticket(val file: String, val heavy: Boolean, asked: Boolean, val front: Boolean = false) {
         internal var through = asked
         internal var notBefore = 0L
         internal var startedAt = 0L
@@ -46,6 +49,9 @@ internal class DecoderPolicy(private val now: () -> Long, private val old: Boole
     private class Known {
         var strikes = 0
         var unexplained = false
+
+        /** Nothing else ran in the process at that end. */
+        var alone = false
         var convicted = false
 
         /** Until when it rests; 0: it does not. */
@@ -76,6 +82,9 @@ internal class DecoderPolicy(private val now: () -> Long, private val old: Boole
 
     fun isSuspect(file: String): Boolean = files[file]?.suspect == true
 
+    /** Nothing explained the last end over it, and nothing ran beside it: the system may have been short of memory for it. */
+    fun endedAlone(file: String): Boolean = files[file]?.let { it.unexplained && it.alone } == true
+
     val hasWaiting: Boolean get() = waiting.isNotEmpty()
 
     /** Takes [ticket] into the queue; or what is known of its file already. */
@@ -90,14 +99,15 @@ internal class DecoderPolicy(private val now: () -> Long, private val old: Boole
         }
     }
 
-    /** The picture to start now: light ones first, then heavy ones one by one, then suspects, each alone. */
+    /** The picture to start now: one a person looks at alone, light ones, heavy ones one by one, then suspects, each alone. */
     fun next(): Ticket? {
         val at = now()
         if (running.size >= (if (old || at < slowUntil) 1 else PARALLEL) || running.any { it.alone }) return null
         val (suspects, others) = waiting.partition { files[it.file]?.suspect == true }
-        others.firstOrNull { !it.heavy }?.let { return it }
-        others.firstOrNull()?.let { return if (running.none { r -> r.heavy }) it else null }
-        return if (running.isEmpty()) suspects.firstOrNull { it.notBefore <= at } else null
+        val heavyRuns = running.any { it.heavy }
+        val may = others.filter { !it.heavy || !heavyRuns }
+        (may.firstOrNull { it.front } ?: may.firstOrNull { !it.heavy } ?: may.firstOrNull())?.let { return it }
+        return if (others.isEmpty() && running.isEmpty()) suspects.firstOrNull { it.notBefore <= at } else null
     }
 
     fun started(ticket: Ticket) {
@@ -170,6 +180,7 @@ internal class DecoderPolicy(private val now: () -> Long, private val old: Boole
                 tickets.forEach { it.notBefore = at + PAUSE_BEFORE_RETRY_MS }
             }
             known.unexplained = true
+            known.alone = broken.size == 1
         }
         badEnds += at
         while (at - badEnds.first() >= WINDOW_MS) badEnds.removeFirst()

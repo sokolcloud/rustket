@@ -100,6 +100,40 @@ class DecoderPolicyTest {
         policy.leave(policy.drain().first { it.file == "heavy 2" })
     }
 
+    /** The viewer's picture: a room full of others does not hold it up. */
+    @Test
+    fun whatAPersonLooksAtAloneGoesFirst() {
+        fun front(file: String, heavy: Boolean) = Ticket(file, heavy, asked = false, front = true).also { assertNull(policy.admit(it)) }
+        policy.runInto(End.Marked, "bad")
+        for (i in 1..5) policy.put("light $i")
+        policy.put("heavy 1", heavy = true)
+        val first = front("viewer 1", heavy = true)
+        assertEquals(first, policy.startNext())
+        front("viewer 2", heavy = true)
+        // One heavy one at a time all the same, and what is light goes on meanwhile.
+        assertEquals(listOf("light 1", "light 2"), policy.startAll())
+        policy.finished(first, well = true)
+        assertEquals("viewer 2", policy.startNext()?.file)
+        assertNull(policy.startNext())
+    }
+
+    @Test
+    fun anEndNothingExplainsIsRememberedUntilItComesOutWell() {
+        policy.runInto(End.Marked, "bad")
+        assertFalse(policy.endedAlone("bad"))
+        policy.finished(policy.startNext()!!, well = true)
+        policy.runInto(End.Unexplained, "large")
+        assertTrue(policy.endedAlone("large"))
+        time += DecoderPolicy.PAUSE_BEFORE_RETRY_MS
+        policy.finished(policy.startNext()!!, well = true)
+        assertFalse(policy.endedAlone("large"))
+        // Two in the process: either may have been too much.
+        val two = listOf("c", "d").map { file -> policy.put(file) }
+        repeat(2) { policy.startNext() }
+        policy.ended(End.Unexplained, two)
+        for (file in listOf("c", "d")) assertFalse(policy.endedAlone(file))
+    }
+
     @Test
     fun aHeavyOneWaitsForTheOtherAndTheLightOnesPass() {
         val first = policy.put("heavy 1", heavy = true)

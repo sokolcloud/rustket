@@ -1,5 +1,6 @@
 package io.github.sokolcloud.rustket.decoder
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -13,6 +14,8 @@ class WireTest {
     private val small = Wire.Plan(1, Wire.FIT, 300, small = true)
     private val cover = Wire.Plan(1, Wire.COVER, 120, small = false)
 
+    private val view = Wire.Plan(1, Wire.VIEW, 300, small = false)
+
     private fun reply(vararg ints: Int) = ints
 
     @Test
@@ -20,6 +23,8 @@ class WireTest {
         assertEquals(Wire.Answer.Said(Wire.Shape(300, 200, small = false, opaque = true)), Wire.picture(reply(1, 300, 200, 1, 1), fit))
         assertEquals(Wire.Answer.Said(Wire.Shape(1, 300, small = true, opaque = true)), Wire.picture(reply(1, 1, 300, 2, 1), small))
         assertEquals(Wire.Answer.Said(Wire.Shape(120, 120, small = false, opaque = false)), Wire.picture(reply(1, 120, 120, 1, 0), cover))
+        assertEquals(Wire.Answer.Said(Wire.Shape(300, 200, small = false, opaque = true)), Wire.picture(reply(1, 300, 200, 1, 1), view))
+        assertEquals(Wire.Answer.Said(Wire.Shape(300, 200, small = false, opaque = true, p3 = true)), Wire.picture(reply(1, 300, 200, 3, 1), view))
         assertEquals(Wire.Answer.Cannot, Wire.picture(reply(2), fit))
         assertEquals(Wire.Answer.Said(Wire.Size(9000, 7000)), Wire.open(reply(1, 9000, 7000)))
         assertEquals(Wire.Answer.Cannot, Wire.open(reply(2)))
@@ -37,6 +42,10 @@ class WireTest {
             // An unknown config or word for opaque; half the bytes where they were not allowed.
             reply(1, 300, 200, 0, 1), reply(1, 300, 200, 3, 1), reply(1, 300, 200, 1, 2), reply(1, 300, 200, 1, -1), reply(1, 300, 200, 2, 1),
         )) assertEquals(bad.toList().toString(), Wire.Answer.Lie, Wire.picture(bad, fit))
+        // Display P3 is the viewer's alone, and it takes no other word either.
+        assertEquals(Wire.Answer.Lie, Wire.picture(reply(1, 120, 120, 3, 1), cover))
+        assertEquals(Wire.Answer.Lie, Wire.picture(reply(1, 300, 200, 3, 1), small))
+        for (config in listOf(0, 2, 4)) assertEquals(Wire.Answer.Lie, Wire.picture(reply(1, 300, 200, config, 1), view))
         // An avatar is a square.
         assertEquals(Wire.Answer.Lie, Wire.picture(reply(1, 120, 60, 1, 1), cover))
         // A row longer than the buffer.
@@ -51,9 +60,11 @@ class WireTest {
 
     @Test
     fun aPicturesTimeGrowsWithItsSize() {
-        assertEquals(3_000L, Wire.decodeMs(100, 100))
-        assertEquals(5_000L, Wire.decodeMs(4_000, 3_000))
-        assertEquals(10_000L, Wire.decodeMs(Int.MAX_VALUE, Int.MAX_VALUE))
+        for (rule in listOf(Wire.FIT, Wire.COVER, Wire.VIEW)) {
+            assertEquals(3_000L, Wire.decodeMs(100, 100, rule))
+            assertEquals(5_000L, Wire.decodeMs(4_000, 3_000, rule))
+            assertEquals(if (rule == Wire.VIEW) 30_000L else 10_000L, Wire.decodeMs(Int.MAX_VALUE, Int.MAX_VALUE, rule))
+        }
     }
 
     @Test
@@ -103,5 +114,24 @@ class WireTest {
         assertEquals(FileId.of(file), FileId.of(file.copyOf()))
         // The same length, head and tail.
         assertNotEquals(FileId.of(file), FileId.of(file.copyOf().also { it[100_000]++ }))
+    }
+
+    /** One file is one file, in memory (a message's) and on the disk (the viewer's). */
+    @Test
+    fun aFileOnTheDiskIsTheSameFile() {
+        val disk = File.createTempFile("picture", null)
+        try {
+            for (bytes in listOf(ByteArray(200_000) { it.toByte() }, box("mif1", "heic"), ByteArray(7), ByteArray(0))) {
+                disk.writeBytes(bytes)
+                val here = PictureSource.Bytes(bytes)
+                val there = PictureSource.OnDisk(disk)
+                assertEquals(here.id(), there.id())
+                assertEquals(here.head().toList(), there.head().toList())
+                assertEquals(Wire.isHeif(bytes), Wire.isHeif(there.head()))
+                assertEquals(here.held, there.held)
+            }
+        } finally {
+            disk.delete()
+        }
     }
 }

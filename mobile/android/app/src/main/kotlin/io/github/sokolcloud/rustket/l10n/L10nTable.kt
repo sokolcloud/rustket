@@ -757,6 +757,7 @@ object L10nTable {
         "mobile.viewer.move_right" to L10nEntry(R.string.mobile_viewer_move_right, false, listOf()),
         "mobile.viewer.move_up" to L10nEntry(R.string.mobile_viewer_move_up, false, listOf()),
         "mobile.viewer.not_a_picture" to L10nEntry(R.string.mobile_viewer_not_a_picture, false, listOf()),
+        "mobile.viewer.not_now" to L10nEntry(R.string.mobile_viewer_not_now, false, listOf()),
         "mobile.viewer.pause" to L10nEntry(R.string.mobile_viewer_pause, false, listOf()),
         "mobile.viewer.play" to L10nEntry(R.string.mobile_viewer_play, false, listOf()),
         "mobile.viewer.scale" to L10nEntry(R.string.mobile_viewer_scale, false, listOf("times")),

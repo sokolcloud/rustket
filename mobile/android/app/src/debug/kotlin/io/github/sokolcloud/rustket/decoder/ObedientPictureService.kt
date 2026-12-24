@@ -2,11 +2,14 @@ package io.github.sokolcloud.rustket.decoder
 
 import android.graphics.Bitmap
 import android.os.Process
+import android.system.Os
+import android.system.OsConstants
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.get
 import androidx.core.graphics.set
 import io.github.sokolcloud.rustket.RustketApp
 import java.io.File
+import java.io.FileInputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 
@@ -16,10 +19,10 @@ import java.net.Socket
  */
 internal class ObedientPictureService : PictureService() {
     override val decoding: Decoding = object : Decoding {
-        override fun bounds(bytes: ByteArray): Wire.Size? = PlatformWork.bounds(bytes)
+        override fun bounds(from: Raw): Wire.Size? = PlatformWork.bounds(from)
 
-        override fun picture(bytes: ByteArray, plan: Wire.Plan): Bitmap? {
-            val said = word(bytes)
+        override fun picture(from: Raw, plan: Wire.Plan): Bitmap? {
+            val said = word(from)
             when (said.substringBefore(' ')) {
                 "die" -> {
                     Process.sendSignal(Process.myPid(), 11)
@@ -33,12 +36,12 @@ internal class ObedientPictureService : PictureService() {
                 "throw" -> throw NoSuchMethodError()
                 "lie" -> return createBitmap(plan.side + 1, 1)
                 "tell" -> return said.split(' ', limit = 3).let { (_, port, file) -> tell(port.toInt(), File(file)) }
-                "change" -> return PlatformWork.picture(bytes, plan)?.copy(Bitmap.Config.ARGB_8888, true)?.apply {
+                "change" -> return PlatformWork.picture(from, plan)?.copy(Bitmap.Config.ARGB_8888, true)?.apply {
                     val (x, y) = width / 2 to height / 2
                     this[x, y] = this[x, y] xor 0x00101010
                 }
             }
-            return PlatformWork.picture(bytes, plan)
+            return PlatformWork.picture(from, plan)
         }
     }
 
@@ -56,7 +59,15 @@ internal class ObedientPictureService : PictureService() {
         this[3, 0] = OPAQUE or can { Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 5_000) } }
     }
 
-    private fun word(bytes: ByteArray): String {
+    private fun word(from: Raw): String {
+        val bytes = when (from) {
+            is Raw.Bytes -> from.bytes
+            is Raw.Open -> {
+                Os.lseek(from.file, 0, OsConstants.SEEK_SET)
+                // Not closed: the descriptor is the session's.
+                FileInputStream(from.file).readBytes()
+            }
+        }
         val end = String(bytes, Charsets.ISO_8859_1).lastIndexOf("IEND")
         return if (end < 0 || end + 8 >= bytes.size) "" else String(bytes, end + 8, bytes.size - end - 8)
     }

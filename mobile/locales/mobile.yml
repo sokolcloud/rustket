@@ -1198,6 +1198,12 @@ mobile.viewer.loading:
   es: "Cargando la imagen…"
   th: "กำลังโหลดรูปภาพ…"
   zh: "正在加载图片…"
+mobile.viewer.not_now:
+  en: "Pictures can't be shown right now."
+  ru: "Сейчас показать изображения не получается."
+  es: "Ahora mismo no se pueden mostrar las imágenes."
+  th: "ขณะนี้ไม่สามารถแสดงรูปภาพได้"
+  zh: "目前无法显示图片。"
 mobile.viewer.move_left:
   en: "Move left"
   ru: "Сдвинуть влево"

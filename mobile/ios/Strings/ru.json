@@ -737,6 +737,7 @@
     "mobile.viewer.move_right": "Сдвинуть вправо",
     "mobile.viewer.move_up": "Сдвинуть вверх",
     "mobile.viewer.not_a_picture": "Этот файл нельзя показать здесь.",
+    "mobile.viewer.not_now": "Сейчас показать изображения не получается.",
     "mobile.viewer.pause": "Приостановить анимацию",
     "mobile.viewer.play": "Воспроизвести анимацию",
     "mobile.viewer.scale": "Масштаб %{times}×",

@@ -737,6 +737,7 @@
     "mobile.viewer.move_right": "Mover a la derecha",
     "mobile.viewer.move_up": "Mover hacia arriba",
     "mobile.viewer.not_a_picture": "Este archivo no se puede mostrar aquí.",
+    "mobile.viewer.not_now": "Ahora mismo no se pueden mostrar las imágenes.",
     "mobile.viewer.pause": "Pausar la animación",
     "mobile.viewer.play": "Reproducir la animación",
     "mobile.viewer.scale": "Zoom %{times}×",

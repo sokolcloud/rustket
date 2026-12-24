@@ -737,6 +737,7 @@
     "mobile.viewer.move_right": "เลื่อนไปทางขวา",
     "mobile.viewer.move_up": "เลื่อนขึ้น",
     "mobile.viewer.not_a_picture": "ไม่สามารถแสดงไฟล์นี้ที่นี่ได้",
+    "mobile.viewer.not_now": "ขณะนี้ไม่สามารถแสดงรูปภาพได้",
     "mobile.viewer.pause": "หยุดภาพเคลื่อนไหวชั่วคราว",
     "mobile.viewer.play": "เล่นภาพเคลื่อนไหว",
     "mobile.viewer.scale": "ซูม %{times}×",

@@ -435,8 +435,9 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   Android 10 and later, and the browser of before is put back), what "Save to phone" writes to
   (`SaveTargetTest`), quotes and cards taller than Compose lets a height be fixed and the place kept
   after "Show more" (`TallRowsTest`), the real picture process (`PictureServiceTest`: its pixels
-  against a decode in the app, what it cannot reach, and that its crash, hang, memory or lie ends
-  only itself; `ObedientPictureService` of the debug build does those on a word), a TLS handshake with a
+  against a decode in the app, the viewer's and the send sheet's too, what it cannot reach, and that
+  its crash, hang, memory or lie ends only itself; `ObedientPictureService` of the debug build does
+  those on a word), a TLS handshake with a
   self-signed server on 127.0.0.1 run by the test (`assets/tls-test-server.p12`, which the
   platform verifier must reject: this proves the JNI path works offline; `TlsHandshakeLoopTest`
   repeats it many times and from several threads with the app's debug-level log sink), and
@@ -1179,21 +1180,30 @@ end stays, and a later end is said as ever.
 
 ## The picture process
 
-Pictures of messages, avatars and custom emoji are files members made. `PictureLoader` downloads
-them in the app; the system's decoders see them in a process of their own (`decoder/PictureService`,
-`:pictures`, `android:isolatedProcess`), which has no permission, no network and no file of the app.
-`PictureDecoder` hands the bytes over through a pipe and gets the finished pixels back through
-another; a reply holds a few numbers, each checked (`Wire`) before a bitmap is made for them, which
-is the app's own. `RustketApp.onCreate` returns at once there: no core, no native library, no push.
+Pictures of messages, avatars and custom emoji are files members made. `PictureLoader` downloads them in
+the app, `Downloads` the one opened full screen; those of the send sheet are the app's copies of picked
+files. The system's decoders see them in a process of their own (`decoder/PictureService`, `:pictures`,
+`android:isolatedProcess`), which has no permission, no network and no file of the app. `PictureDecoder`
+hands bytes held in memory over through a pipe, and a file on the disk (the viewer's, the send sheet's)
+opened for reading, which the process reads itself (`PictureSource`); it gets the finished pixels back
+through another pipe; a reply holds a few numbers, each checked (`Wire`) before a bitmap is made for
+them, which is the app's own. `RustketApp.onCreate` returns at once there: no core, no native library,
+no push.
 
 - Started when the download of a message's picture begins, let go 60 s after the last picture (20 s
   on a phone the system calls low on memory) and always when the app's screens are hidden: what runs
-  then has 2 s. Letting go ends the process, also in the middle of a decode.
-- Three pictures at once, one large one among them (`DecoderPolicy`); on Android 8.0 and 8.1 one.
-- Limits: 5 s for the bytes, 5 s for the size, 3 to 10 s for the pixels (`Wire.decodeMs`). Its
-  memory is watched in the process itself: what it held at its start and, for each open picture, what
-  the header check allows one decode, the file, the finished picture at eight bytes a pixel and 64 MiB.
-  Over that it leaves a mark in a pipe and ends itself.
+  then has 2 s, and so has the viewer's picture once the viewer has left it (others that ran beside it run
+  again). Letting go ends the process, also in the middle of a decode, and blames nobody.
+- Three pictures at once, one large one among them (`DecoderPolicy`); on Android 8.0 and 8.1 one. The
+  viewer's goes before the others that wait.
+- The finished pixels are in sRGB, the viewer's of a Display P3 photo (a phone's) in Display P3 (`Wire.CONFIG_P3`,
+  a protocol error for any other picture). An HDR photo's gain map is taken off after the decode: nothing
+  is shown brighter for it, and Android 14 draws a bitmap that has one from the wrong place.
+- Limits: 5 s for the bytes, 5 s for the size, 3 to 10 s for the pixels, the viewer's up to 30 s
+  (`Wire.decodeMs`). Its memory is watched in the process itself: what it held at its start and, for
+  each open picture, what the header check allows one decode, the file (one on the disk with at most 64
+  MiB), the finished picture at eight bytes a pixel and 64 MiB. Over that it leaves a mark in a pipe and
+  ends itself.
 - A picture it ended over runs once more, alone, after everything else that waits; the second time
   it is a file card, an avatar its letter, until the app's process ends. When nothing says why it
   ended (the system short of memory, or a crash the system has no record of), nobody is blamed: the
@@ -1215,16 +1225,29 @@ is the app's own. `RustketApp.onCreate` returns at once there: no core, no nativ
   avatar its letter; what is on the screen loads by itself once it is there again
   (`PictureLoader.decoderChanged`). Three calls that do not come back from a process let go close the way
   until one does. The app never decodes such a picture itself instead.
+- The viewer (`ViewerFileDecoder`) then keeps the timeline's small picture and says "Pictures can't be
+  shown right now." with "Retry" (`ViewedPicture.putOff`), also for a picture that rests; it asks again
+  by itself once the process can be had. After an end that nothing explains it asks for its picture at
+  half the size, unless others ran in the process then. One that is given up is "This file cannot be shown here." with the file's actions. The
+  send sheet shows the mark of the file's kind until its small picture comes (`smallPicture`), and sends
+  without it.
 
 What a decoder that was taken over could still do: draw a wrong picture, also in place of a later one,
 until the process is let go; use the processor until its time is up; see the pictures that come
-after, of other rooms and accounts too. It has no network and reaches no other app, but it can write
+after, of other rooms and accounts too, and the path and name of a file that was handed over opened (the
+viewer's, the send sheet's; the descriptor names it). It has no network and reaches no other app, but it can write
 what it sees to the system log, which a bug report or a program with `READ_LOGS` reads.
 
 Still decoded in the app itself, under the header check (App structure, `PictureHeader`): HEIC and AVIF
-(`HeifHere`, by the platform's own test of the first box and its brands, `Wire.isHeif`: a file that only resembles one
-goes to the process; the system reads them in its media services, which an isolated process cannot reach; one at
-a time, given up after 30 s), the picture viewer, still and moving, and the send sheet's small pictures.
+(`HeifHere`, by the platform's own test of the first box and its brands, `Wire.isHeif`: a file that only
+resembles one goes to the process; the system reads them in its media services, which an isolated
+process cannot reach; one at a time, given up after 30 s; while one is stuck the others are the file they
+are, in the viewer "not now" with "Retry"), also those of the viewer and the send sheet;
+and what moves in the viewer, a GIF or a WebP by its type and by what its header says
+(`PictureHeader.moving`). One the viewer cannot play is a still picture from the process.
+
+The camera app writes its picture straight into the app's outgoing directory and may keep that file open:
+it can change the file after the header check, also while the process reads it, and before it is sent.
 
 ## Pictures and files
 
@@ -1254,11 +1277,13 @@ not exported, paths limited to `rustket/downloads` and `rustket/outgoing` in
   (`ViewerRules.cap`: the cap is for decoding only). Decoding (`ViewerRules.decode`) goes by the
   download's `content_type` with `PictureRoutes`' rules (SVG and non-images are never decoded:
   the file's actions instead), then by what the file's header says of the memory a decode holds
-  (`PictureFrames`, below) and the bounds read after it (`inJustDecodeBounds`), sampled down by powers of two so that
-  neither side passes 4096 px. GIF and WebP play through `ImageDecoder` from API 28, still below.
+  (`PictureFrames`, below) and the bounds the picture process reads after it, sampled down by powers of two so that
+  neither side passes 4096 px. The decoding runs in that process (The picture process). A GIF or WebP that moves
+  plays in the app through `ImageDecoder` from API 28, still below. A picture that says in its EXIF data how it
+  is to be turned is shown as its pixels lie, a still WebP as a JPEG or PNG.
   A decode that runs out of memory (here, in the send sheet's small pictures and in the
-  timeline's loader) shows the file instead and never ends the process; the file is read through
-  a stream, so a file that went is the app's own sentence with a new download, never a platform
+  timeline's loader) never ends the app; the app opens the file itself,
+  so a file that went is the app's own sentence with a new download, never a platform
   log line with its path; a decode that ends after its screen was left is recycled
   (`Decoding.keepOrFree`). Pinch zoom up to 8×, pan inside the edges, a double tap between
   fitted and 2.5× (`ZoomRules`); a tap hides and shows the bar (name, pause of an animation, Save, Share, "Open with");
@@ -1327,9 +1352,9 @@ Sending (`app/Uploads`, `app/SendSheet`, `ui/SendFiles`):
   be read."). An item refused before or during its copy keeps its name in the sheet ("Preparing…"
   only while it is copied without one, a neutral "File" when none is known).
 - The "Send files" sheet (`SendSheet`, kept by the room's session, so a rotation keeps its files
-  and text; full height): each file with a small picture (a raster image decoded sampled down,
-  never an SVG) or its kind's mark, its name, size and remove button, and one message field, all in
-  one scroll with "Cancel" and "Send" below it (in a low window with the keyboard up the two are the
+  and text; full height): each file with a small picture (a raster image decoded sampled down in the
+  picture process, under the header check of a message's picture, never an SVG) or its kind's mark,
+  its name, size and remove button, and one message field, all in one scroll with "Cancel" and "Send" below it (in a low window with the keyboard up the two are the
   last thing in the scroll); the field's
   text goes with the first file the facade takes (there is no "Also send to channel" for
   files); Send calls `send_file` once per file, in order, one at a time. A refused file stays

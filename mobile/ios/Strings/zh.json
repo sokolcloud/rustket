@@ -737,6 +737,7 @@
     "mobile.viewer.move_right": "向右移动",
     "mobile.viewer.move_up": "向上移动",
     "mobile.viewer.not_a_picture": "此处无法显示此文件。",
+    "mobile.viewer.not_now": "目前无法显示图片。",
     "mobile.viewer.pause": "暂停动画",
     "mobile.viewer.play": "播放动画",
     "mobile.viewer.scale": "缩放 %{times}×",

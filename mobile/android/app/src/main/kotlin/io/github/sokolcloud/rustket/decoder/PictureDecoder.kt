@@ -5,7 +5,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
-import java.security.MessageDigest
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledThreadPoolExecutor
@@ -42,10 +41,13 @@ class PictureDecoder<T : Any> internal constructor(
     /** False while the app's screens are hidden, and while the picture process cannot be had. */
     val available: StateFlow<Boolean> get() = link.available
 
-    /** Cancelling the caller takes the picture out of the queue; one already being decoded is freed when it is done. */
+    /**
+     * Cancelling the caller takes the picture out of the queue; one already being decoded is freed when it is done.
+     * Reads the file first: not on the main thread. A file on the disk that cannot be read is an `IOException`.
+     */
     internal suspend fun decode(request: PictureRequest): Decoded<T> {
-        if (Wire.isHeif(request.bytes)) return heif.picture(request)
-        val file = FileId.of(request.bytes)
+        if (Wire.isHeif(request.source.head())) return heif.picture(request)
+        val file = request.source.id()
         return suspendCancellableCoroutine { caller ->
             val job = DecoderLink.Job(file, request, free) { result: Decoded<T> ->
                 caller.resume(result) { _, late, _ -> (late as? Decoded.Picture)?.let { free(it.picture) } }
@@ -92,14 +94,6 @@ class PictureDecoder<T : Any> internal constructor(
 
         private const val TAG = "PictureDecoder"
     }
-}
-
-/**
- * Which file a picture is, whoever sent it and wherever it shows: by all its bytes, for what is held
- * against one file must not fall on another that somebody made to look like it.
- */
-internal object FileId {
-    fun of(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 }
 
 /** A thread of its own, on the clock that stands still while the phone sleeps. */

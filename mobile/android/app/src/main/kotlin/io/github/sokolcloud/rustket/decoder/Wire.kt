@@ -11,8 +11,9 @@ internal object Wire {
     /** version, write end of the mark's pipe: version, pid. */
     const val HELLO = 1
 
-    /** One-way: session, memory limit (long), length, read end of a pipe with the file's bytes. */
+    /** One-way: session, memory limit (long), length, read end of a pipe with the file's bytes; or [WHOLE_FILE] and the file itself. */
     const val SOURCE = 2
+    const val WHOLE_FILE = -1
 
     /** session: status, width, height. */
     const val OPEN = 3
@@ -34,8 +35,14 @@ internal object Wire {
     /** The shorter side at most the side asked, then the square in the middle. */
     const val COVER = 2
 
+    /** As [FIT], with more time: a person looks at this one picture alone. */
+    const val VIEW = 3
+
     const val CONFIG_8888 = 1
     const val CONFIG_565 = 2
+
+    /** As [CONFIG_8888], its colours in Display P3 instead of sRGB: only for [VIEW]. */
+    const val CONFIG_P3 = 3
 
     /** The byte the process leaves in the mark's pipe before it ends itself: its memory, its time, an uncaught exception. */
     const val MARK_MEMORY = 1
@@ -48,11 +55,12 @@ internal object Wire {
     const val SOURCE_MS = 5_000L
     const val OPEN_MS = 5_000L
 
-    /** How long a picture of [w]×[h] may take, the reading of its pixels included. */
-    fun decodeMs(w: Int, h: Int): Long = (3_000L + w.toLong() * h / 5_000_000L * 1_000L).coerceAtMost(10_000L)
+    /** How long a picture of [w]×[h] may take by its [rule], the reading of its pixels included. */
+    fun decodeMs(w: Int, h: Int, rule: Int): Long =
+        (3_000L + w.toLong() * h / 5_000_000L * 1_000L).coerceAtMost(if (rule == VIEW) 30_000L else 10_000L)
 
     /**
-     * Whether the system hands [bytes] to its media services (HEIC, AVIF), which the picture process
+     * Whether the system hands a file that begins with [bytes] to its media services (HEIC, AVIF), which the picture process
      * cannot reach. Only what the platform itself takes for one, by the first box and its brands:
      * it asks its other decoders first, and gives a box without such a brand, or a raw photo's, to the
      * one for raw photos. Whatever is not surely a HEIF goes to the picture process.
@@ -61,7 +69,7 @@ internal object Wire {
         fun word(at: Int) = String(bytes, at, 4, Charsets.ISO_8859_1)
         // A box of 16 to 255 bytes: no other format's head begins with three zeros and goes on so.
         if (bytes.size < 16 || (0..2).any { bytes[it] != 0.toByte() } || word(4) != "ftyp") return false
-        val end = minOf(bytes[3].toInt() and 0xFF, bytes.size, BRANDS_END)
+        val end = minOf(bytes[3].toInt() and 0xFF, bytes.size, HEAD)
         if (end < 16 || word(8) == RAW_BRAND) return false
         // Between the first brand and the others stands a version.
         return (listOf(8) + (16..end - 4 step 4)).any { word(it) in HEIF_BRANDS }
@@ -71,7 +79,7 @@ internal object Wire {
     private const val RAW_BRAND = "crx "
 
     /** The platform looks at the first 32 bytes of a file only: the first brand and four others. */
-    private const val BRANDS_END = 32
+    const val HEAD = 32
 
     /** The pid of a [HELLO]; null for another version or anything else. */
     fun hello(reply: IntArray): Int? = reply.takeIf { it.size == 2 && it[0] == VERSION && it[1] > 0 }?.get(1)
@@ -96,7 +104,7 @@ internal object Wire {
     /** What the app asks of a picture whose size it knows. */
     data class Plan(val sample: Int, val rule: Int, val side: Int, val small: Boolean)
 
-    data class Shape(val width: Int, val height: Int, val small: Boolean, val opaque: Boolean) {
+    data class Shape(val width: Int, val height: Int, val small: Boolean, val opaque: Boolean, val p3: Boolean = false) {
         val rowBytes: Int get() = width * if (small) 2 else 4
     }
 
@@ -106,10 +114,10 @@ internal object Wire {
         if (reply.size != 5 || reply[0] != OK) return Answer.Lie
         val (_, w, h, config, opaque) = reply
         if (w !in 1..plan.side || h !in 1..plan.side || (plan.rule == COVER && w != h)) return Answer.Lie
-        if (config != CONFIG_8888 && !(config == CONFIG_565 && plan.small)) return Answer.Lie
+        if (config != CONFIG_8888 && !(config == CONFIG_565 && plan.small) && !(config == CONFIG_P3 && plan.rule == VIEW)) return Answer.Lie
         if (opaque != 0 && opaque != 1) return Answer.Lie
         val each = if (config == CONFIG_565) 2L else 4L
         if (w * each > STRIP || w.toLong() * h * each > plan.side.toLong() * plan.side * 4) return Answer.Lie
-        return Answer.Said(Shape(w, h, config == CONFIG_565, opaque == 1))
+        return Answer.Said(Shape(w, h, config == CONFIG_565, opaque == 1, config == CONFIG_P3))
     }
 }

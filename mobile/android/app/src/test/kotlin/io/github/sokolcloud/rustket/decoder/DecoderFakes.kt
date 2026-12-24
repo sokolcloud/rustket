@@ -1,6 +1,7 @@
 package io.github.sokolcloud.rustket.decoder
 
 import io.github.sokolcloud.rustket.WAIT_MS
+import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.concurrent.Callable
@@ -57,6 +58,11 @@ internal class FakePipe(private val now: () -> Long, private val open: AtomicInt
     private val bytes = ArrayDeque<Byte>()
     private val readers = HashSet<End>()
     private val writers = HashSet<End>()
+
+    /** As a file on the disk: all there from the start. */
+    fun fill(all: ByteArray) = synchronized(this) { bytes.addAll(all.asList()) }
+
+    val filled: Int get() = synchronized(this) { bytes.size }
 
     fun end(writing: Boolean, counted: Boolean) = End(writing, counted).also { synchronized(this) { (if (writing) writers else readers) += it } }
 
@@ -163,6 +169,12 @@ internal class FakeSystem(private val loop: FakeLoop, override val old: Boolean 
     val most = AtomicInteger()
     val sessionIds = CopyOnWriteArrayList<Int>()
 
+    /** Files handed over as they lie on the disk. */
+    val files = AtomicInteger()
+
+    /** What was asked for, at each decode. */
+    val samples = CopyOnWriteArrayList<Int>()
+
     /** What the system has on record: the pid, and when that process ended. */
     val records = ConcurrentHashMap<Int, Long>()
     private val released = ConcurrentHashMap.newKeySet<String>()
@@ -188,6 +200,13 @@ internal class FakeSystem(private val loop: FakeLoop, override val old: Boolean 
         if (pipesLeft-- <= 0) throw noPipe()
         val pipe = FakePipe(loop::now, open)
         return DecoderSystem.Pipe(pipe.end(writing = false, counted = true), pipe.end(writing = true, counted = true))
+    }
+
+    override fun file(file: File): DecoderSystem.PipeEnd {
+        val pipe = FakePipe(loop::now, open)
+        pipe.fill(file.readBytes())
+        files.incrementAndGet()
+        return pipe.end(writing = false, counted = true)
     }
 
     override fun sheet(shape: Wire.Shape) = object : DecoderSystem.Sheet<FakePicture> {
@@ -267,7 +286,8 @@ internal class FakeSystem(private val loop: FakeLoop, override val old: Boolean 
             val from = take(args[3])
             if (unread.getAndUpdate { maxOf(it - 1, 0) } > 0) return loop.working.minusAssign(key(args[0]))
             thread(isDaemon = true) {
-                val into = ByteBuffer.allocate(args[2] as Int)
+                val length = (args[2] as Int).takeIf { it != Wire.WHOLE_FILE } ?: from.pipe.filled
+                val into = ByteBuffer.allocate(length)
                 while (into.hasRemaining() && from.read(into) > 0) Unit
                 from.close()
                 sources[args[0] as Int] = into.array()
@@ -282,7 +302,7 @@ internal class FakeSystem(private val loop: FakeLoop, override val old: Boolean 
                     waitUntil { sources.containsKey(args[0] as Int) }
                     intArrayOf(Wire.OK, 100, 100)
                 }
-                else -> decode(key(args[0]), name(args[0] as Int), take(args[5]), args[3] as Int)
+                else -> decode(key(args[0]).also { samples += args[1] as Int }, name(args[0] as Int), take(args[5]), args[3] as Int)
             }
         }
 
@@ -338,6 +358,8 @@ internal class NoDecoderSystem : DecoderSystem<android.graphics.Bitmap> {
     override fun bind(events: DecoderSystem.Events): DecoderSystem.Bound? = null.also { starts.incrementAndGet() }
 
     override fun pipe() = throw IOException()
+
+    override fun file(file: File) = throw IOException()
 
     override fun sheet(shape: Wire.Shape) = throw IOException()
 

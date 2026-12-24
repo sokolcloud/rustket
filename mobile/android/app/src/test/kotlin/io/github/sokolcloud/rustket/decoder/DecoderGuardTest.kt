@@ -27,8 +27,14 @@ class DecoderGuardTest {
 
     @Test
     fun thePlatformsDecodersAreNamedInOnePlace() {
-        // The viewer and the send sheet still decode in the app.
-        assertEquals(setOf("PlatformWork.kt", "ViewerScreen.kt", "SendFiles.kt"), naming(decoders))
+        // The viewer still plays what moves in the app, and only that.
+        assertEquals(setOf("PlatformWork.kt", "ViewerScreen.kt"), naming(decoders))
+        val viewer = sources.entries.single { it.key.name == "ViewerScreen.kt" }.value.lines().filterNot { it.startsWith("import ") }.joinToString("\n")
+        assertEquals(setOf("ImageDecoder", "AnimatedImageDrawable"), decoders.findAll(viewer).map { it.value }.toSet())
+        assertEquals(1, Regex("""ImageDecoder\.decode\w+\(""").findAll(viewer).count())
+        assertTrue("if (!info.isAnimated) throw NotMoving()" in viewer.substringAfter("private fun moving("))
+        assertEquals(listOf("if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && ViewerRules.moves(file.contentType, header)) moving(plan)?.let { return it }"),
+            viewer.lines().map(String::trim).filter { "moving(plan)" in it })
         assertEquals(
             setOf("PlatformWork.kt", "PictureService.kt", "HeifHere.kt", "ObedientPictureService.kt"),
             naming(Regex("""\bPlatformWork\b""")),
@@ -42,7 +48,7 @@ class DecoderGuardTest {
     @Test
     fun theDecoderKnowsNothingOfTheApp() {
         val own = base.resolve("decoder").listFiles().orEmpty().associateWith { SourceGuard.stripComments(it.readText()) }
-        assertTrue(own.size >= 7)
+        assertTrue(own.size >= 8)
         for ((file, code) in own) {
             assertFalse(file.name, Regex("""rustket\.(app|ffi|ui|push|l10n)\b""").containsMatchIn(code))
             // Nothing the other side sends is built into an object.

@@ -105,14 +105,13 @@ class MediaRulesTest {
     ) : ViewerDecoder<String> {
         override fun exists() = there
 
-        override fun bounds() = bounds.invoke()
-
         override fun header() = header
 
-        override fun decode(plan: ViewerDecode.Decode) = decode.invoke(plan)
+        override suspend fun decode(plan: (width: Int, height: Int) -> ViewerDecode.Decode?) =
+            bounds()?.let { (w, h) -> plan(w, h) }?.let { decode.invoke(it) }
     }
 
-    private fun viewer(type: String?, d: FakeDecoder) = ViewerRules.decode(type, d, "file", "gone")
+    private fun viewer(type: String?, d: FakeDecoder) = kotlinx.coroutines.runBlocking { ViewerRules.decode(type, d, "file", "gone") }
 
     @Test
     fun aDecodeThatRunsOutOfMemoryIsTheFileNotTheEndOfTheProcess() {
@@ -231,6 +230,94 @@ class MediaRulesTest {
         kotlinx.coroutines.withTimeout(10_000) { while (other.decoded == null) kotlinx.coroutines.yield() }
         assertFalse(other.dropped)
         job.stop()
+    }
+
+    /** "Not now" is no answer that stays: what is there stays there, and it is asked for again at a tap or once pictures can be had. */
+    @Test
+    fun aPictureThatIsPutOffIsAskedForAgain() = kotlinx.coroutines.runBlocking<Unit> {
+        val available = kotlinx.coroutines.flow.MutableStateFlow(false)
+        val retry = ViewerRetry(available)
+        val answers = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        val asked = ArrayList<Boolean>()
+        val v = ViewedPicture<String>(
+            { it.startsWith("full") }, {}, failed = { it == "file" },
+            later = { if (it.startsWith("not now")) suspend { retry.wait(now = it == "not now: no process") } else null },
+        )
+        suspend fun until(condition: () -> Boolean) = kotlinx.coroutines.withTimeout(10_000) { while (!condition()) kotlinx.coroutines.yield() }
+        fun start() = launch { v.whileStarted { answers.receive().also { asked += retry.asked; if (it != "not now: no process") retry.ran() } } }
+        var job = start()
+        answers.send("not now: no process")
+        until { v.putOff }
+        // The first of all: the thumbnail stands there as before, not "not a picture".
+        assertEquals(null to false, v.decoded to v.dropped)
+        // The process is there: asked for by itself, and "not now" is gone meanwhile.
+        available.value = true
+        until { !v.putOff }
+        assertNull(v.decoded)
+        answers.send("full 1")
+        until { v.decoded == "full 1" }
+        job.cancel()
+        job.join()
+        assertTrue(v.dropped)
+        // Back from Home, and it is put off over the picture itself: its size and place stay, a process that is there is nothing new.
+        job = start()
+        answers.send("not now: it rests")
+        until { v.putOff }
+        repeat(100) { kotlinx.coroutines.yield() }
+        assertTrue(v.putOff)
+        assertEquals("full 1" to true, v.decoded to v.dropped)
+        // Home and back again: asked anew.
+        job.cancel()
+        job.join()
+        assertFalse(v.putOff)
+        job = start()
+        answers.send("not now: it rests")
+        until { v.putOff }
+        assertEquals(listOf(false, false, false, false), asked)
+        // A tap is one more run, and still stands when there was no process for it.
+        available.value = false
+        retry.tap()
+        until { !v.putOff }
+        answers.send("not now: no process")
+        until { v.putOff }
+        available.value = true
+        until { !v.putOff }
+        answers.send("not now: it rests")
+        until { v.putOff }
+        assertEquals(listOf(true, true), asked.takeLast(2))
+        assertFalse(retry.asked)
+        // The process went and came back.
+        available.value = false
+        repeat(100) { kotlinx.coroutines.yield() }
+        available.value = true
+        until { !v.putOff }
+        answers.send("full 2")
+        until { v.decoded == "full 2" }
+        assertEquals(false to false, v.dropped to asked.last())
+        job.cancel()
+    }
+
+    /** Only what says in its bytes that it moves is played, whatever type it was sent with. */
+    @Test
+    fun onlyAMovingPictureIsPlayed() {
+        fun header(bytes: ByteArray) = PictureHeader.read(PictureBytes.of(bytes))
+        fun webp(flags: Int, next: String) = "RIFF".toByteArray() + ByteArray(4) + "WEBPVP8X".toByteArray() + byteArrayOf(10, 0, 0, 0, flags.toByte(), 0, 0, 0, 9, 0, 0, 9, 0, 0) +
+            next.toByteArray() + ByteArray(30)
+        val gif = header("GIF89a".toByteArray() + ByteArray(20))
+        assertTrue(ViewerRules.moves("image/gif", gif))
+        assertTrue(ViewerRules.moves("image/webp", header(webp(0x02, "ANIM"))))
+        assertFalse("another type", ViewerRules.moves("image/png", gif) || ViewerRules.moves(null, gif))
+        assertFalse("no flag", ViewerRules.moves("image/webp", header(webp(0x10, "ANIM"))))
+        assertFalse("one picture", ViewerRules.moves("image/webp", header(webp(0x10, "VP8 "))))
+        // Only what the platform itself takes for a WebP is played as one.
+        val other = "RIFF0000WEBPabcd".toByteArray() + ByteArray(4) + webp(0x02, "ANIM").drop(12)
+        assertFalse("another first chunk", ViewerRules.moves("image/webp", header(other)))
+        assertFalse(ViewerRules.moves("image/webp", header("RIFF0000WEBPVP8L".toByteArray() + ByteArray(30))))
+        val raw = byteArrayOf(0, 0, 0, 24) + "ftypcrx ".toByteArray() + ByteArray(40)
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) + ByteArray(40)
+        for (type in listOf("image/gif", "image/webp")) for (file in listOf(raw, png, byteArrayOf(-1, -40, -1) + ByteArray(40), ByteArray(0))) {
+            assertFalse(ViewerRules.moves(type, header(file)))
+        }
     }
 
     private fun source(path: String): String {
@@ -367,23 +454,23 @@ class MediaRulesTest {
         assertEquals(ViewerDecode.FileActions, ViewerRules.plan("image/svg+xml", 100, 100))
         assertEquals(ViewerDecode.FileActions, ViewerRules.plan("application/pdf", 100, 100))
         assertEquals(ViewerDecode.FileActions, ViewerRules.plan("text/html", 100, 100))
-        assertEquals(ViewerDecode.Decode(1, false), ViewerRules.plan(null, 100, 100))
-        assertEquals(ViewerDecode.Decode(1, false), ViewerRules.plan("image/jpeg", 4096, 3000))
+        assertEquals(ViewerDecode.Decode(1), ViewerRules.plan(null, 100, 100))
+        assertEquals(ViewerDecode.Decode(1), ViewerRules.plan("image/jpeg", 4096, 3000))
         // Moving pictures where the platform can.
-        assertEquals(ViewerDecode.Decode(1, true), ViewerRules.plan("image/gif", 10, 10))
-        assertEquals(ViewerDecode.Decode(1, true), ViewerRules.plan("image/webp", 10, 10))
+        assertEquals(ViewerDecode.Decode(1), ViewerRules.plan("image/gif", 10, 10))
+        assertEquals(ViewerDecode.Decode(1), ViewerRules.plan("image/webp", 10, 10))
         // By bounds: no size, more than 100 million pixels, of a JPEG 400.
         assertEquals(ViewerDecode.FileActions, ViewerRules.plan("image/png", 0, 100))
         assertEquals(ViewerDecode.FileActions, ViewerRules.plan("image/png", -1, -1))
         assertEquals(ViewerDecode.FileActions, ViewerRules.plan("image/png", 10_001, 10_000))
         assertEquals(ViewerDecode.FileActions, ViewerRules.plan("image/jpeg", 20_001, 20_000))
         // The largest it decodes; the photos of any phone.
-        assertEquals(ViewerDecode.Decode(4, false), ViewerRules.plan("image/png", 10_000, 10_000))
-        assertEquals(ViewerDecode.Decode(8, false), ViewerRules.plan("image/jpeg", 20_000, 20_000))
-        assertEquals(ViewerDecode.Decode(4, false), ViewerRules.plan("image/jpeg", 16_320, 12_240))
+        assertEquals(ViewerDecode.Decode(4), ViewerRules.plan("image/png", 10_000, 10_000))
+        assertEquals(ViewerDecode.Decode(8), ViewerRules.plan("image/jpeg", 20_000, 20_000))
+        assertEquals(ViewerDecode.Decode(4), ViewerRules.plan("image/jpeg", 16_320, 12_240))
         // One kept whole in memory by what it holds, against the phone's limit.
         val limit = PictureFrames.limit(heap = 1)
-        assertEquals(ViewerDecode.Decode(1, true), ViewerRules.plan("image/gif", 4_000, 4_000, limit = limit))
+        assertEquals(ViewerDecode.Decode(1), ViewerRules.plan("image/gif", 4_000, 4_000, limit = limit))
         assertEquals(ViewerDecode.FileActions, ViewerRules.plan("image/gif", 5_000, 5_000, limit = limit))
         assertEquals(ViewerDecode.FileActions, ViewerRules.plan("image/jpeg", 5_000, 5_000, PictureHeader.ofType("image/gif"), limit))
     }

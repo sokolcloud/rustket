@@ -2,16 +2,15 @@ package io.github.sokolcloud.rustket.ui
 
 import android.animation.ValueAnimator
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.drawable.Animatable
 import android.graphics.drawable.Animatable2
 import android.graphics.drawable.AnimatedImageDrawable
-import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -85,7 +84,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.scale
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -98,25 +96,32 @@ import io.github.sokolcloud.rustket.app.FileBytes
 import io.github.sokolcloud.rustket.app.FileRef
 import io.github.sokolcloud.rustket.app.LocalFile
 import io.github.sokolcloud.rustket.app.OpenMedia
+import io.github.sokolcloud.rustket.app.PictureFrames
 import io.github.sokolcloud.rustket.app.PictureHeader
 import io.github.sokolcloud.rustket.app.Screen
 import io.github.sokolcloud.rustket.app.ViewedPicture
 import io.github.sokolcloud.rustket.app.ViewerDecode
 import io.github.sokolcloud.rustket.app.ViewerDecoder
 import io.github.sokolcloud.rustket.app.ViewerKey
+import io.github.sokolcloud.rustket.app.ViewerRetry
 import io.github.sokolcloud.rustket.app.ViewerRules
 import io.github.sokolcloud.rustket.app.Zoom
 import io.github.sokolcloud.rustket.app.ZoomRules
+import io.github.sokolcloud.rustket.decoder.Decoded as InProcess
+import io.github.sokolcloud.rustket.decoder.PictureDecoder
+import io.github.sokolcloud.rustket.decoder.PictureRequest
+import io.github.sokolcloud.rustket.decoder.PictureSource
+import io.github.sokolcloud.rustket.decoder.Wire
 import java.io.File
-import java.io.FileInputStream
+import java.io.FileNotFoundException
 import java.io.IOException
-import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.emptyFlow
 
 /** The viewer's picture once decoded. */
-private sealed interface Decoded {
+internal sealed interface Decoded {
     /** A still picture; recycled when the viewer stops or leaves it ([ViewedPicture]). */
     class Still(val bitmap: Bitmap) : Decoded {
         // Taken now: a recycled bitmap has none.
@@ -132,70 +137,72 @@ private sealed interface Decoded {
 
     /** The downloaded file went (a sign-out, the facade's cleaning): a sentence and a new download. */
     data object Gone : Decoded
+
+    /** Not decoded for now, for want of a picture process ([noProcess]) or over the picture itself: a sentence and a way to ask again. */
+    data class NotNow(val noProcess: Boolean) : Decoded
 }
 
 /** A header too large for the viewer ([ViewerRules.plan]), seen by the animated decoder. */
 private class TooLarge : RuntimeException()
 
+/** A GIF or WebP of one picture, seen by the animated decoder before it decoded any of it. */
+private class NotMoving : RuntimeException()
+
 /**
- * The platform's decoders on [file] for [ViewerRules.decode]: the file is read through a stream
- * (a file that went is the app's own failure, never a platform log line with its path), sampled
- * down; GIF and WebP through `ImageDecoder` where it can play them, the still decoder otherwise
- * or when that one fails.
+ * [file] for [ViewerRules.decode]: a still picture is decoded, sampled down, in the picture process
+ * ([decoder]; HEIC and AVIF as [PictureDecoder] says), which reads the file itself; a GIF or WebP that moves in the
+ * app through `ImageDecoder` where it can play them, and as a still picture where that one fails.
+ * [asked]: a person tapped for it.
  */
-private class PlatformViewerDecoder(private val file: LocalFile) : ViewerDecoder<Decoded> {
+internal class ViewerFileDecoder(
+    private val file: LocalFile,
+    private val decoder: PictureDecoder<Bitmap>?,
+    private val asked: Boolean = false,
+) : ViewerDecoder<Decoded> {
     private val header by lazy { FileBytes.header(file.path) }
 
     override fun exists(): Boolean = File(file.path).isFile
 
     override fun header(): PictureHeader = header
 
-    override fun bounds(): Pair<Int, Int>? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        FileInputStream(file.path).use { BitmapFactory.decodeStream(it, null, bounds) }
-        return if (bounds.outWidth > 0 && bounds.outHeight > 0) bounds.outWidth to bounds.outHeight else null
+    override suspend fun decode(plan: (width: Int, height: Int) -> ViewerDecode.Decode?): Decoded? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && ViewerRules.moves(file.contentType, header)) moving(plan)?.let { return it }
+        val side = ViewerRules.MAX_DECODED
+        val request = PictureRequest(PictureSource.OnDisk(File(file.path)), header.heavy, PictureFrames.limit(), side, asked, front = true) { w, h ->
+            plan(w, h)?.let { Wire.Plan(it.sample, Wire.VIEW, side, small = false) }
+        }
+        val answer = decoder?.decode(request) ?: InProcess.NoDecoder
+        if (answer !is InProcess.Picture && !exists()) throw FileNotFoundException()
+        return when (answer) {
+            is InProcess.Picture -> Decoded.Still(answer.picture)
+            InProcess.Cannot -> null
+            InProcess.NoDecoder -> Decoded.NotNow(noProcess = true)
+            is InProcess.Resting, InProcess.Passing -> Decoded.NotNow(noProcess = false)
+        }
     }
 
-    override fun decode(plan: ViewerDecode.Decode): Decoded? {
-        if (plan.animated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                val drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(File(file.path))) { decoder, info, _ ->
-                    if (ViewerRules.plan(file.contentType, info.size.width, info.size.height, header) !is ViewerDecode.Decode) throw TooLarge()
-                    decoder.setTargetSampleSize(plan.sample)
-                }
-                when (drawable) {
-                    is AnimatedImageDrawable -> return Decoded.Moving(drawable)
-                    is BitmapDrawable -> drawable.bitmap?.let { return Decoded.Still(it) }
-                }
-            } catch (_: TooLarge) {
-                return Decoded.FileOnly
-            } catch (_: IOException) {
-                // Below: the still decoder.
-            } catch (_: RuntimeException) {
-                // Below: the still decoder.
-            }
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun moving(plan: (width: Int, height: Int) -> ViewerDecode.Decode?): Decoded? = try {
+        val drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(File(file.path))) { into, info, _ ->
+            if (!info.isAnimated) throw NotMoving()
+            into.setTargetSampleSize((plan(info.size.width, info.size.height) ?: throw TooLarge()).sample)
         }
-        val options = BitmapFactory.Options().apply { inSampleSize = plan.sample }
-        val bitmap = FileInputStream(file.path).use { BitmapFactory.decodeStream(it, null, options) } ?: return null
-        if (max(bitmap.width, bitmap.height) > ViewerRules.MAX_DECODED) {
-            // A decoder that rounded differently: brought down to the limit.
-            val s = ViewerRules.MAX_DECODED.toFloat() / max(bitmap.width, bitmap.height)
-            val scaled = try {
-                bitmap.scale(max(1, (bitmap.width * s).toInt()), max(1, (bitmap.height * s).toInt()))
-            } catch (e: OutOfMemoryError) {
-                bitmap.recycle()
-                throw e
-            }
-            if (scaled !== bitmap) bitmap.recycle()
-            return Decoded.Still(scaled)
-        }
-        return Decoded.Still(bitmap)
+        (drawable as? AnimatedImageDrawable)?.let { Decoded.Moving(it) }
+    } catch (_: TooLarge) {
+        Decoded.FileOnly
+    } catch (_: IOException) {
+        // The still picture, if anything.
+        null
+    } catch (_: RuntimeException) {
+        null
     }
 }
 
 /** [file] decoded for the viewer, off the main thread ([ViewerRules.decode]): never an SVG, never what is not a picture, never the end of the process. */
-private fun decodeForViewer(file: LocalFile): Decoded =
-    ViewerRules.decode(file.contentType, PlatformViewerDecoder(file), Decoded.FileOnly, Decoded.Gone)
+private suspend fun decodeForViewer(file: LocalFile, decoder: PictureDecoder<Bitmap>?, retry: ViewerRetry): Decoded =
+    ViewerRules.decode(file.contentType, ViewerFileDecoder(file, decoder, retry.asked), Decoded.FileOnly, Decoded.Gone)
+        // Without a process the tap still stands.
+        .also { if ((it as? Decoded.NotNow)?.noProcess != true) retry.ran() }
 
 /** What a decode no longer wanted holds: a still bitmap is recycled. */
 private fun free(d: Decoded) {
@@ -309,7 +316,12 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
     val startDecodable = { core.background { core.downloads(ref.serverId)?.start(ref.url, ref.name, decodeCap) } }
     // Opening is the tap that asks: a failed download is tried again too (off the main thread:
     // the start looks for the file on the disk).
-    LaunchedEffect(ref) { startDecodable() }
+    val decoder = LocalPictureDecoder.current
+    LaunchedEffect(ref) {
+        startDecodable()
+        // Its process starts beside the download.
+        decoder?.expect()
+    }
     LightBarIcons()
     val state = actor.state.value
     val done = (state as? DownloadState.Done)?.file
@@ -317,12 +329,20 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
     val thumbBitmap = ((thumb?.value as? PictureState.Loaded)?.picture as? Picture.Bitmap)?.image
     val latestThumb by rememberUpdatedState(thumbBitmap)
     // Without a thumbnail there is nothing to stay with: the file's actions then.
-    val viewed = remember(done) { ViewedPicture<Decoded>({ it is Decoded.Still }, ::free, failed = { it == Decoded.FileOnly && latestThumb != null }) }
+    val retry = remember(done) { ViewerRetry(decoder?.available ?: emptyFlow()) }
+    val viewed = remember(done) {
+        ViewedPicture<Decoded>(
+            { it is Decoded.Still },
+            ::free,
+            failed = { it == Decoded.FileOnly && latestThumb != null },
+            later = { (it as? Decoded.NotNow)?.let { no -> suspend { retry.wait(no.noProcess) } } },
+        )
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(viewed, lifecycle) {
         val f = done ?: return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            viewed.whileStarted { Decoding.keepOrFree(Dispatchers.Default, ::free) { decodeForViewer(f) } }
+            viewed.whileStarted { Decoding.keepOrFree(Dispatchers.Default, ::free) { decodeForViewer(f, decoder, retry) } }
         }
     }
     val decoded = viewed.decoded
@@ -334,10 +354,11 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
     var tries by remember(ref) { mutableIntStateOf(0) }
     var tried by remember(ref) { mutableIntStateOf(0) }
     val failed = state as? DownloadState.Failed
-    val why = failed?.let { tr(it.error) }
+    val notNow = viewed.putOff
+    val why = failed?.let { tr(it.error) } ?: if (notNow) str(R.string.mobile_viewer_not_now) else null
     val reader = rememberTouchExploration()
     val say = rememberSay()
-    LaunchedEffect(failed, tries) {
+    LaunchedEffect(failed, notNow, tries) {
         val again = tried != tries
         tried = tries
         if (why == null || tries == 0) return@LaunchedEffect
@@ -351,7 +372,8 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
             is Decoded.Still -> remember(viewed) { StillPainter(viewed) { latestThumb } }
             is Decoded.Moving -> moving
             Decoded.FileOnly, Decoded.Gone -> null
-            null -> thumbBitmap?.let { remember(it) { BitmapPainter(it) } }
+            // Put off, it is not the answer that stays.
+            is Decoded.NotNow, null -> thumbBitmap?.let { remember(it) { BitmapPainter(it) } }
         }
         // One call for all three, so that the original takes the thumbnail's place and its focus.
         if (picture != null) Zoomable(picture, media, onTap = { bar = !bar })
@@ -359,7 +381,7 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
         if (decoded == Decoded.Gone) FileGone(onDownload = startDecodable)
         if (decoded == null || viewed.dropped) {
             // Over the thumbnail white words need a ground of their own.
-            val worded = state is DownloadState.Running || state is DownloadState.Failed
+            val worded = state is DownloadState.Running || state is DownloadState.Failed || notNow
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -381,8 +403,17 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
                             Text(str(R.string.room_timeline_retry))
                         }
                     }
-                    // Downloaded, being decoded (again); or idle until the start above.
-                    else -> if (thumbBitmap == null) DownloadRing(DownloadState.Running(0, null), str(R.string.mobile_viewer_loading), Modifier.size(40.dp))
+                    // Downloaded, being decoded (again) or put off; or idle until the start above.
+                    else -> if (notNow) {
+                        OnBlack(str(R.string.mobile_viewer_not_now), live = tries == 0 || !reader(), modifier = Modifier.readerStop(failureStop))
+                        Button(onClick = {
+                            tries++
+                            retry.tap()
+                            decoder?.asked()
+                        }) {
+                            Text(str(R.string.room_timeline_retry))
+                        }
+                    } else if (thumbBitmap == null) DownloadRing(DownloadState.Running(0, null), str(R.string.mobile_viewer_loading), Modifier.size(40.dp))
                 }
             }
         }

@@ -3,7 +3,7 @@ package io.github.sokolcloud.rustket.ui
 import android.content.ActivityNotFoundException
 import android.content.ContentResolver
 import android.content.Context
-import android.graphics.BitmapFactory
+import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -59,7 +59,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.ContentScale
@@ -81,6 +80,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.Decoding
+import io.github.sokolcloud.rustket.app.FileBytes
 import io.github.sokolcloud.rustket.app.FileProblem
 import io.github.sokolcloud.rustket.app.FileRoute
 import io.github.sokolcloud.rustket.app.FileSizes
@@ -88,6 +88,8 @@ import io.github.sokolcloud.rustket.app.LargeFont
 import io.github.sokolcloud.rustket.app.PickedItem
 import io.github.sokolcloud.rustket.app.PickedMeta
 import io.github.sokolcloud.rustket.app.PickedRules
+import io.github.sokolcloud.rustket.app.PictureFrames
+import io.github.sokolcloud.rustket.app.PictureHeader
 import io.github.sokolcloud.rustket.app.RoomSession
 import io.github.sokolcloud.rustket.app.SendKind
 import io.github.sokolcloud.rustket.app.SendSheet
@@ -101,14 +103,17 @@ import io.github.sokolcloud.rustket.app.Staging
 import io.github.sokolcloud.rustket.app.SubmitRules
 import io.github.sokolcloud.rustket.app.UploadLine
 import io.github.sokolcloud.rustket.app.UploadStrip
-import io.github.sokolcloud.rustket.app.ViewerDecode
 import io.github.sokolcloud.rustket.app.ViewerRules
 import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.app.toSafeLong
+import io.github.sokolcloud.rustket.decoder.Decoded
+import io.github.sokolcloud.rustket.decoder.PictureDecoder
+import io.github.sokolcloud.rustket.decoder.PictureRequest
+import io.github.sokolcloud.rustket.decoder.PictureSource
+import io.github.sokolcloud.rustket.decoder.Wire
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.RoomHeader
 import java.io.File
-import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
@@ -469,41 +474,47 @@ private fun SendKindMark(kind: SendKind) {
 }
 
 /**
- * A small picture of a staged image, decoded off the main thread sampled down to about twice
- * its 48 dp (bounds read first; one too large by [ViewerRules] or not decodable: none). Read
- * through a stream (a gone file is the app's own failure, no platform log line with its path);
- * out of memory: none; decoded after its line was left: recycled.
+ * A small picture of a staged image, sampled down to about twice its 48 dp ([smallPicture]); null until it is
+ * there, and when there is none. Decoded after its line was left: recycled.
  */
 @Composable
 private fun thumbnail(file: File, mime: String?): ImageBitmap? {
     val target = with(LocalDensity.current) { 48.dp.roundToPx() } * 2
-    val bitmap by produceState<ImageBitmap?>(null, file, target) {
-        value = Decoding.keepOrFree<Held<ImageBitmap?>>(Dispatchers.IO, free = { it.value?.asAndroidBitmap()?.recycle() }) {
-            Held(
-                try {
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    FileInputStream(file).use { BitmapFactory.decodeStream(it, null, bounds) }
-                    if (ViewerRules.plan(mime, bounds.outWidth, bounds.outHeight) is ViewerDecode.FileActions) {
-                        null
-                    } else {
-                        var sample = 1
-                        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= target) sample *= 2
-                        val options = BitmapFactory.Options().apply { inSampleSize = sample }
-                        FileInputStream(file).use { BitmapFactory.decodeStream(it, null, options) }?.asImageBitmap()
-                    }
-                } catch (_: IOException) {
-                    null
-                } catch (_: OutOfMemoryError) {
-                    null
-                },
-            )
-        }.value
+    val decoder = LocalPictureDecoder.current ?: return null
+    val bitmap by produceState<ImageBitmap?>(null, file, target, decoder) {
+        val answer = Decoding.keepOrFree(HEADERS, free = { (it as? Decoded.Picture)?.picture?.recycle() }) { smallPicture(file, mime, target, decoder) }
+        value = (answer as? Decoded.Picture)?.picture?.asImageBitmap()
     }
     return bitmap
 }
 
-/** A nullable result of [Decoding.keepOrFree]. */
-private class Held<T>(val value: T)
+/** Two staged files at a time are read for their headers: twenty may come at once. */
+private val HEADERS = Dispatchers.IO.limitedParallelism(2)
+
+/**
+ * The picture of [file] with a longer side of [target] to twice that, decoded in the picture process
+ * under the same rules as a message's ([PictureHeader.opens], [ViewerRules.decodable]). While that process
+ * cannot be had it is waited for.
+ */
+internal suspend fun smallPicture(file: File, mime: String?, target: Int, decoder: PictureDecoder<Bitmap>): Decoded<Bitmap> {
+    if (!ViewerRules.decodable(mime)) return Decoded.Cannot
+    try {
+        val header = FileBytes.header(file.path)
+        if (!header.opens()) return Decoded.Cannot
+        val request = PictureRequest(PictureSource.OnDisk(file), header.heavy, PictureFrames.limit(), 2 * target, asked = false) { w, h ->
+            PictureFrames.sample(header, w, h, target)?.let { Wire.Plan(it, Wire.FIT, 2 * target, small = false) }
+        }
+        while (true) {
+            val answer = decoder.decode(request)
+            if (answer != Decoded.NoDecoder) return answer
+            decoder.available.first { it }
+        }
+    } catch (_: IOException) {
+        return Decoded.Cannot
+    } catch (_: OutOfMemoryError) {
+        return Decoded.Cannot
+    }
+}
 
 /**
  * The uploads strip above the composer: per upload its name, a progress bar (turning while it

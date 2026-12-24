@@ -2495,6 +2495,9 @@ public enum L10n {
     /// This file cannot be shown here.
     public static let mobile_viewer_not_a_picture = LocalizedText(key: "mobile.viewer.not_a_picture", args: [])
 
+    /// Pictures can't be shown right now.
+    public static let mobile_viewer_not_now = LocalizedText(key: "mobile.viewer.not_now", args: [])
+
     /// Pause the animation
     public static let mobile_viewer_pause = LocalizedText(key: "mobile.viewer.pause", args: [])
 

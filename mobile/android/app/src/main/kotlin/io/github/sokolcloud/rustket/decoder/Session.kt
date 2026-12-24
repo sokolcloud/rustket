@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 
 /** What the caller wants decoded. */
 internal class PictureRequest(
-    val bytes: ByteArray,
+    val source: PictureSource,
     /** Decoded alone among its like. */
     val heavy: Boolean,
     /** Bytes the decoding may hold besides the file and the finished picture. */
@@ -13,11 +13,13 @@ internal class PictureRequest(
     val side: Int,
     /** A person asked for it. */
     val asked: Boolean,
+    /** A person looks at it alone: it goes before all others that wait. */
+    val front: Boolean = false,
     /** What to ask for a picture of the size given; null: not decoded. */
     val plan: (width: Int, height: Int) -> Wire.Plan?,
 ) {
     /** Room for the finished picture at the widest format while it is scaled, and for the process's own needs. */
-    val limit: Long get() = memory + side.toLong() * side * 8 + bytes.size + (64L shl 20)
+    val limit: Long get() = memory + side.toLong() * side * 8 + source.held + (64L shl 20)
 }
 
 /** How one conversation with the picture process ended. */
@@ -39,7 +41,7 @@ internal sealed interface Ended<out T> {
 
 /**
  * One picture's conversation with the picture process, on one thread, blocking: the file goes
- * through a pipe, the size comes back, the pixels come through another pipe. Every descriptor is
+ * through a pipe, or as it lies on the disk, the size comes back, the pixels come through another pipe. Every descriptor is
  * closed however it ends. [limit] sets the time from now on by which the app lets the process go,
  * which frees every blocked step; null: no limit.
  */
@@ -48,6 +50,8 @@ internal class Session<T : Any>(
     private val remote: Remote,
     private val id: Int,
     private val request: PictureRequest,
+    /** The system was perhaps short of memory at its last try: a [Wire.VIEW] comes at half the size. */
+    private val coarser: Boolean,
     private val now: () -> Long,
     /** One of at least so many bytes, at most [Wire.STRIP]. */
     private val buffer: (bytes: Int) -> ByteBuffer,
@@ -82,10 +86,11 @@ internal class Session<T : Any>(
             limit(Wire.OPEN_MS)
             Wire.open(remote.ask(Wire.OPEN, id)).said()
         } ?: return Ended.Cannot
-        val plan = request.plan(size.width, size.height) ?: return Ended.Cannot
+        val asked = request.plan(size.width, size.height) ?: return Ended.Cannot
+        val plan = if (coarser && asked.rule == Wire.VIEW) asked.copy(sample = asked.sample * 2) else asked
         val pipe = system.pipe()
         try {
-            val ms = Wire.decodeMs(size.width, size.height)
+            val ms = Wire.decodeMs(size.width, size.height, plan.rule)
             val until = now() + ms
             limit(ms)
             val shape = system.section("picture decode") {
@@ -102,15 +107,23 @@ internal class Session<T : Any>(
         }
     }
 
-    private fun send() {
+    private fun send() = when (val source = request.source) {
+        is PictureSource.Bytes -> send(source.bytes)
+        is PictureSource.OnDisk -> system.file(source.file).use {
+            limit(Wire.SOURCE_MS)
+            remote.tell(Wire.SOURCE, id, request.limit, Wire.WHOLE_FILE, it)
+        }
+    }
+
+    private fun send(bytes: ByteArray) {
         val pipe = system.pipe()
         try {
             limit(Wire.SOURCE_MS)
-            remote.tell(Wire.SOURCE, id, request.limit, request.bytes.size, pipe.reading)
+            remote.tell(Wire.SOURCE, id, request.limit, bytes.size, pipe.reading)
             pipe.reading.close()
             var at = 0
             try {
-                while (at < request.bytes.size) at += pipe.writing.write(request.bytes, at)
+                while (at < bytes.size) at += pipe.writing.write(bytes, at)
             } catch (_: Exception) {
                 // Nobody reads: the next call says what became of it.
             }

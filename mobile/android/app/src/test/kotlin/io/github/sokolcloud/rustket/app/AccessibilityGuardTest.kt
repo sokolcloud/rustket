@@ -796,6 +796,9 @@ class AccessibilityGuardTest {
         assertTrue(function(ui("RoomDetails.kt"), "private fun FileListRow(").contains(".readerBackFrom(row.url)"))
         val viewer = function(ui("ViewerScreen.kt"), "fun ViewerScreen(")
         assertTrue(viewer.contains("OnBlack(tr(state.error), live = tries == 0 || !reader(), modifier = Modifier.readerStop(failureStop))"))
+        // The same for a picture that cannot be shown for now.
+        assertTrue(viewer.contains("OnBlack(str(R.string.mobile_viewer_not_now), live = tries == 0 || !reader(), modifier = Modifier.readerStop(failureStop))"))
+        assertTrue(viewer.contains("LaunchedEffect(failed, notNow, tries) {"))
         // The try is noted whatever shows: the wait is the old failure's alone.
         assertTrue(viewer.contains(Regex("""val again = tried != tries\s+tried = tries\s+if \(why == null \|\| tries == 0\) return@LaunchedEffect\s+if \(again\) delay\(TRY_MS\)\s+failureStop\.takeOr \{ say\(why\) \}""")))
     }
@@ -1260,7 +1263,7 @@ class AccessibilityGuardTest {
         val viewer = ui("ViewerScreen.kt")
         val video = ui("VideoScreen.kt")
         assertTrue(function(viewer, "internal fun OnBlack(").contains("liveRegion = LiveRegionMode.Polite"))
-        assertEquals(3, calls(viewer, Regex("""\bOnBlack\(""")).size)
+        assertEquals(4, calls(viewer, Regex("""\bOnBlack\(""")).size)
         assertEquals(3, calls(video, Regex("""\bOnBlack\(""")).size)
         assertTrue(video.contains("video.contentDescription = media.name ?: "))
         // "Download" and "Cancel download" are one button, and stopping is said.

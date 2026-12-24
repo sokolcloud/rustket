@@ -56,7 +56,11 @@ internal open class PictureService : Service() {
         var limit = 0L
 
         @Volatile
-        var bytes: ByteArray? = null
+        var raw: Raw? = null
+
+        /** The app's own file, open until the session closes. */
+        @Volatile
+        var file: ParcelFileDescriptor? = null
 
         @Volatile
         var size: Wire.Size? = null
@@ -81,7 +85,7 @@ internal open class PictureService : Service() {
                     Wire.SOURCE -> source(data)
                     Wire.OPEN -> open(data, reply)
                     Wire.DECODE -> decode(data, reply)
-                    Wire.CLOSE -> sessions.remove(data.readInt())
+                    Wire.CLOSE -> sessions.remove(data.readInt())?.file?.close()
                 }
             }
             return true
@@ -126,6 +130,11 @@ internal open class PictureService : Service() {
         val from = data.descriptor()
         val session = session(id)
         session.limit = limit
+        if (length == Wire.WHOLE_FILE) {
+            session.file = from
+            session.raw = Raw.Open(from.fileDescriptor)
+            return session.ready.countDown()
+        }
         val until = session.runs(Wire.SOURCE_MS)
         inThread(from) {
             try {
@@ -136,7 +145,7 @@ internal open class PictureService : Service() {
                     if (n <= 0) break
                     at += n
                 }
-                if (at == length) session.bytes = bytes
+                if (at == length) session.raw = Raw.Bytes(bytes)
             } finally {
                 session.ready.countDown()
                 session.due.compareAndSet(until, 0)
@@ -148,7 +157,7 @@ internal open class PictureService : Service() {
         val session = session(data.readInt())
         session.runs(Wire.OPEN_MS)
         try {
-            val size = if (session.ready.await(Wire.OPEN_MS, TimeUnit.MILLISECONDS)) session.bytes?.let(decoding::bounds) else null
+            val size = if (session.ready.await(Wire.OPEN_MS, TimeUnit.MILLISECONDS)) session.raw?.let(decoding::bounds) else null
             if (size == null) {
                 reply?.cannot()
             } else {
@@ -169,14 +178,20 @@ internal open class PictureService : Service() {
         var writing = false
         try {
             val session = sessions[id]
-            val bytes = session?.bytes ?: throw IOException("no session")
+            val raw = session?.raw ?: throw IOException("no session")
             val size = session.size ?: throw IOException("not opened")
-            session.runs(Wire.decodeMs(size.width, size.height))
-            val picture = decoding.picture(bytes, plan) ?: throw IOException("no picture")
+            session.runs(Wire.decodeMs(size.width, size.height, plan.rule))
+            val picture = decoding.picture(raw, plan) ?: throw IOException("no picture")
             reply?.writeInt(Wire.OK)
             reply?.writeInt(picture.width)
             reply?.writeInt(picture.height)
-            reply?.writeInt(if (picture.config == Bitmap.Config.RGB_565) Wire.CONFIG_565 else Wire.CONFIG_8888)
+            reply?.writeInt(
+                when {
+                    picture.config == Bitmap.Config.RGB_565 -> Wire.CONFIG_565
+                    picture.colorSpace == Strips.P3 -> Wire.CONFIG_P3
+                    else -> Wire.CONFIG_8888
+                },
+            )
             reply?.writeInt(if (picture.hasAlpha()) 0 else 1)
             writing = true
             inThread(into) {

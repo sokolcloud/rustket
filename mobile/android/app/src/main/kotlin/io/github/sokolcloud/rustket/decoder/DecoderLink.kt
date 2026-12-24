@@ -40,7 +40,7 @@ internal class DecoderLink<T : Any>(
     private val restEnded: (String) -> Unit,
 ) {
     class Job<T : Any>(file: String, val request: PictureRequest, private val free: (T) -> Unit, private val answer: (Decoded<T>) -> Unit) :
-        DecoderPolicy.Ticket(file, request.heavy, request.asked) {
+        DecoderPolicy.Ticket(file, request.heavy, request.asked, request.front) {
         /** Its caller went. */
         internal var left = false
         private var answered = false
@@ -133,10 +133,15 @@ internal class DecoderLink<T : Any>(
         pump()
     }
 
-    /** The caller of [job] went: it leaves the queue, or its picture is freed when it comes. */
+    /**
+     * The caller of [job] went: it leaves the queue, or its picture is freed when it comes. The one a person
+     * looked at may take long: after [LAST_MS] more its process goes, and what else ran there runs again.
+     */
     fun leave(job: Job<T>) = loop.post {
         job.left = true
         policy.leave(job)
+        val c = child
+        if (job.request.front && c != null && job in c.running) loop.later(LAST_MS) { if (job in c.running) end(c, End.LetGo) }
     }
 
     /** A picture may follow soon: the process starts beside its download. */
@@ -319,7 +324,7 @@ internal class DecoderLink<T : Any>(
         sessions++
         var timer: Loop.Timer? = null
         // A number is used once: a late one-way call must not close the session after it.
-        val session = Session(system, c.remote, ids.incrementAndGet(), job.request, loop::now, ::buffer) { ms ->
+        val session = Session(system, c.remote, ids.incrementAndGet(), job.request, policy.endedAlone(job.file), loop::now, ::buffer) { ms ->
             timer?.cancel()
             timer = ms?.let { loop.later(it) { if (job in c.running) end(c, End.Blamed(job)) } }
         }
@@ -460,7 +465,7 @@ internal class DecoderLink<T : Any>(
         const val IDLE_MS = 60_000L
         const val IDLE_LOW_MS = 20_000L
 
-        /** What still runs when the app's screens are hidden. */
+        /** What still runs when the app's screens are hidden, or when the viewer has left it. */
         const val LAST_MS = 2_000L
         const val DEATH_MS = 1_000L
 

@@ -44,7 +44,8 @@ class RustketApp : Application() {
         private set
 
     /** The way to the process that decodes members' pictures. */
-    private lateinit var pictureDecoder: PictureDecoder<Bitmap>
+    lateinit var pictureDecoder: PictureDecoder<Bitmap>
+        private set
 
     /** Avatars, message pictures and custom emoji, loaded through each account. */
     lateinit var pictures: PictureLoader<Picture>
