@@ -1,9 +1,11 @@
 package io.github.sokolcloud.rustket
 
 import android.Manifest
+import android.app.ActivityManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -16,6 +18,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.VisibleForTesting
+import androidx.browser.auth.AuthTabIntent
+import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -92,6 +97,12 @@ class MainActivity : ComponentActivity() {
     private var madeIn: AppLanguage = AppLanguage.SYSTEM
     private var remaking = false
 
+    /** The Auth Tabs of browser logins; also takes the result of one opened before the activity was made again. */
+    private val signInTab = AuthTabIntent.registerActivityResultLauncher(this, ::takeSignIn)
+
+    /** The page whose Auth Tab was opened since the activity was last in front: a second tap opens no second tab over it. */
+    private var pageInTab: String? = null
+
     /**
      * The app's language over the system's: the activity's resources (its strings, plurals, the
      * text resolver's, `LocalConfiguration`'s locale for the date formats) are made in it. Read
@@ -148,6 +159,8 @@ class MainActivity : ComponentActivity() {
         applyLook(ThemeRules.dark(core.appSettings.value.theme, systemIsDark()))
         keepBars()
         super.onCreate(savedInstanceState)
+        if (movedToOwnTask()) return
+        removeOtherTasks()
         // After the process was killed in the background: back to the screen the user left.
         savedInstanceState?.let { state ->
             val nav = readNav(state)
@@ -217,6 +230,35 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * An activity started for a result runs in the task of the app that asked, whatever the launch
+     * mode: this one then goes on in the app's own task, with no more than the link it was given.
+     */
+    private fun movedToOwnTask(): Boolean {
+        if (callingActivity == null) return false
+        startActivity(Intent(intent.action, intent.data, this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        finish()
+        return true
+    }
+
+    /**
+     * Keeps the app one card in Recents: with an empty task affinity the system does not replace
+     * the card of an ended task when the next one starts by another intent (each notification has
+     * its own), and a tap on that card would start a second activity beside this one.
+     */
+    private fun removeOtherTasks() {
+        for (task in getSystemService(ActivityManager::class.java).appTasks) {
+            try {
+                // `persistentId`: the successor `taskId` came with Android 10.
+                @Suppress("DEPRECATION")
+                val id = task.taskInfo?.persistentId ?: continue
+                if (id != taskId) task.finishAndRemoveTask()
+            } catch (_: IllegalArgumentException) {
+                // Gone meanwhile.
             }
         }
     }
@@ -424,6 +466,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // In front again: no tab is open over it.
+        pageInTab = null
         // Back from the system's notification settings: whether notifications are allowed now.
         core.refreshPush()
     }
@@ -471,14 +515,56 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Opens a browser login in a Custom Tab; its return comes back as a `rocketchat://` intent. */
-    private fun openInBrowser(url: String) {
+    /**
+     * The result of a browser login's Auth Tab: its `rocketchat://` link goes the way of every
+     * other one. A tab the user closed ends nothing: the login may still be polled, or opened again.
+     */
+    private fun takeSignIn(result: AuthTabIntent.AuthResult) {
+        val link = LinkGate.linkOfTab(
+            finished = result.resultCode == AuthTabIntent.RESULT_OK,
+            scheme = result.resultUri?.scheme,
+            data = result.resultUri?.toString(),
+        )
+        if (link != null) core.handleLink(link)
+    }
+
+    /**
+     * Opens a browser login's page: in an Auth Tab of the default browser, which hands the
+     * `rocketchat://` return to this activity alone ([takeSignIn]), or, where that browser has
+     * none, in a Custom Tab, whose return is an intent ([takeLink]). Two tabs of one login would
+     * bring two links, of which the second fails: the page of a tab just opened is not opened again.
+     */
+    @VisibleForTesting
+    internal fun openInBrowser(url: String) {
+        val page = url.toUri()
+        if (!LinkGate.isPage(page.scheme)) return core.post(text("app.url_refused"))
+        if (url == pageInTab) return
+        val browser = authTabBrowser()
         try {
-            CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(this, url.toUri())
+            if (browser != null) {
+                val tab = AuthTabIntent.Builder().build()
+                tab.intent.setPackage(browser)
+                tab.launch(signInTab, page, LinkGate.SCHEME)
+                pageInTab = url
+            } else {
+                CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(this, page)
+            }
         } catch (_: ActivityNotFoundException) {
+            core.post(text("mobile.login.no_browser"))
+        } catch (_: SecurityException) {
             core.post(text("mobile.login.no_browser"))
         }
     }
+
+    /**
+     * The user's default browser when it offers Auth Tabs. Asked with a full address and as a start
+     * would resolve it: for `http://` alone (`CustomTabsClient.getPackageName`) any app with a filter
+     * for the scheme stands beside the browser, and the answer is the system's chooser.
+     */
+    private fun authTabBrowser(): String? =
+        packageManager.resolveActivity(Intent(Intent.ACTION_VIEW, ANY_PAGE.toUri()), PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo?.packageName
+            ?.takeIf { CustomTabsClient.isAuthTabSupported(this, it) }
 }
 
 /**
@@ -568,6 +654,9 @@ private fun DiagnosticsScreenPreview() {
         )
     }
 }
+
+/** Any web address with a full host name: what the default browser is asked for with. */
+private const val ANY_PAGE = "https://www.example.com"
 
 private const val KEY_SELECTED = "nav.selected"
 private const val KEY_ROOM_SERVER = "nav.room.server"

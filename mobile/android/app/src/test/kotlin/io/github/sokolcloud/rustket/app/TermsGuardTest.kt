@@ -14,6 +14,7 @@ import org.junit.Test
  * The entries from outside, by name:
  * - `MainActivity.takeLink` (a `VIEW` of a `rocketchat://` link, in `onCreate` and `onNewIntent`)
  *   → `AppCore.handleLink`;
+ * - `MainActivity.takeSignIn` (the link a browser login's Auth Tab ended with) → `AppCore.handleLink`;
  * - `MainActivity.takePush` (a notification's tap, likewise) → `AppCore.openPush`.
  * A push that arrives (Firebase's service, the debug receiver) is receiving, not an entry: it
  * is not gated (only its tap is).
@@ -50,6 +51,28 @@ class TermsGuardTest {
         for (m in listOf(manifest, debug)) assertFalse(m.contains("android.intent.action.SEND"))
     }
 
+    /** No other app's screen can be placed in the app's task. */
+    @Test
+    fun theActivityHasNoTaskAffinity() {
+        val manifest = file("src/main/AndroidManifest.xml").readText()
+        val activity = Regex("""<activity\b[^>]*>""").find(manifest)!!.value
+        assertTrue(activity.contains("android:taskAffinity=\"\""))
+    }
+
+    @Test
+    fun authTabWhereThereIsOne() {
+        val open = source("${main}MainActivity.kt").substringAfter("internal fun openInBrowser(").substringBefore("\n}\n")
+        // The user's own browser, asked whether it has Auth Tabs, and the tab pinned to it.
+        assertTrue(open.contains("packageManager.resolveActivity(Intent(Intent.ACTION_VIEW, ANY_PAGE.toUri()), PackageManager.MATCH_DEFAULT_ONLY)"))
+        assertTrue(open.contains("?.takeIf { CustomTabsClient.isAuthTabSupported(this, it) }"))
+        assertTrue(file("${main}MainActivity.kt").readText().contains("const val ANY_PAGE = \"https://www.example.com\""))
+        // Only a web page is opened at all.
+        assertTrue(open.contains("if (!LinkGate.isPage(page.scheme)) return core.post(text(\"app.url_refused\"))"))
+        assertTrue(Regex("""if \(browser != null\) \{[\s\S]*tab\.intent\.setPackage\(browser\)\s+tab\.launch\(signInTab, page, LinkGate\.SCHEME\)\s+pageInTab = url\s+\} else \{\s+CustomTabsIntent""").containsMatchIn(open))
+        assertTrue(open.contains("catch (_: ActivityNotFoundException)"))
+        assertTrue(open.contains("catch (_: SecurityException)"))
+    }
+
     @Test
     fun theActivityHandsEveryIntentToTheTwoEntriesOnly() {
         val activity = source("${main}MainActivity.kt")
@@ -59,9 +82,13 @@ class TermsGuardTest {
         for (absent in listOf("getParcelableExtra", "getSerializableExtra", "clipData", "EXTRA_STREAM", "EXTRA_TEXT", "ACTION_SEND", "getBundleExtra")) {
             assertFalse(absent, activity.contains(absent))
         }
-        assertEquals(1, Regex("""core\.handleLink\(""").findAll(activity).count())
+        assertEquals(2, Regex("""handleLink""").findAll(activity).count())
         assertEquals(1, Regex("""core\.openPush\(""").findAll(activity).count())
-        assertTrue(activity.contains("if (link != null) core.handleLink(link)"))
+        assertEquals(2, Regex("""if \(link != null\) core\.handleLink\(link\)""").findAll(activity).count())
+        // A tab's result is read in its one entry only.
+        assertEquals(1, Regex("""registerActivityResultLauncher\(this, ::takeSignIn\)""").findAll(activity).count())
+        assertEquals(2, Regex("""takeSignIn""").findAll(activity).count())
+        assertEquals(1, Regex("""linkOfTab\(""").findAll(activity).count())
         // Both in onCreate and onNewIntent, nowhere else.
         assertEquals(3, Regex("""takeLink\(""").findAll(activity).count())
         assertEquals(3, Regex("""takePush\(""").findAll(activity).count())

@@ -1260,7 +1260,7 @@ class AccessibilityGuardTest {
         assertTrue(viewer.contains("if (ValueAnimator.areAnimatorsEnabled()) (drawable as? Animatable)?.start()"))
         assertTrue(viewer.contains("playing = moving?.playing,"))
         val files = ui("Files.kt")
-        assertTrue(files.contains("SaveRules.sentence(step, after)?.let(core::post)"))
+        assertTrue(files.contains("core.background { keep(ref != null, file?.path?.let(::File), target)?.let(core::post) }"))
         assertTrue(files.contains("text = { DialogText { Text(str(R.string.mobile_files_no_app)) } },"))
     }
 }

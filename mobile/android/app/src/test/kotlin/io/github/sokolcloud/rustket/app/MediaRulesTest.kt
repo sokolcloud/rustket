@@ -294,15 +294,24 @@ class MediaRulesTest {
     @Test
     fun aSaveNeverLeavesAnEmptyOrPartialDocumentWithoutAWord() {
         // Cancelled: no document, nothing to do.
-        assertEquals(SaveStep.NONE, SaveRules.answer(target = false, pending = true, fileThere = true))
-        assertEquals(SaveStep.NONE, SaveRules.answer(target = false, pending = false, fileThere = false))
-        assertEquals(SaveStep.COPY, SaveRules.answer(target = true, pending = true, fileThere = true))
+        assertEquals(SaveStep.NONE, SaveRules.answer(target = false, foreign = false, pending = true, fileThere = true))
+        assertEquals(SaveStep.NONE, SaveRules.answer(target = false, foreign = false, pending = false, fileThere = false))
+        assertEquals(SaveStep.COPY, SaveRules.answer(target = true, foreign = true, pending = true, fileThere = true))
         // The process died while the screen was open, or the download went: the document goes.
-        assertEquals(SaveStep.DISCARD, SaveRules.answer(target = true, pending = false, fileThere = false))
-        assertEquals(SaveStep.DISCARD, SaveRules.answer(target = true, pending = true, fileThere = false))
+        assertEquals(SaveStep.DISCARD, SaveRules.answer(target = true, foreign = true, pending = false, fileThere = false))
+        assertEquals(SaveStep.DISCARD, SaveRules.answer(target = true, foreign = true, pending = true, fileThere = false))
         // A copy that failed (halfway too) is not left behind.
         assertEquals(SaveStep.DISCARD, SaveRules.afterCopy(copied = false))
         assertEquals(SaveStep.NONE, SaveRules.afterCopy(copied = true))
+    }
+
+    @Test
+    fun aFileAddressIsRefused() {
+        // Not another app's document: neither written to nor deleted, whatever there is to copy, and the user is told.
+        for (pending in listOf(true, false)) for (there in listOf(true, false)) {
+            assertEquals(SaveStep.REFUSE, SaveRules.answer(target = true, foreign = false, pending = pending, fileThere = there))
+        }
+        assertEquals(text("mobile.files.save_failed"), SaveRules.sentence(SaveStep.REFUSE, SaveStep.REFUSE))
     }
 
     @Test

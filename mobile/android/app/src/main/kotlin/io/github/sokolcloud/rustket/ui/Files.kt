@@ -12,6 +12,7 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContract
+import androidx.annotation.VisibleForTesting
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,10 +39,12 @@ import io.github.sokolcloud.rustket.app.FileAction
 import io.github.sokolcloud.rustket.app.FileRef
 import io.github.sokolcloud.rustket.app.FileTypes
 import io.github.sokolcloud.rustket.app.LocalFile
+import io.github.sokolcloud.rustket.app.PickedRules
 import io.github.sokolcloud.rustket.app.SaveRules
 import io.github.sokolcloud.rustket.app.SaveStep
 import io.github.sokolcloud.rustket.app.TapRules
 import io.github.sokolcloud.rustket.app.text
+import io.github.sokolcloud.rustket.ffi.LocalizedText
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -150,27 +153,35 @@ class FileHost(
         val ref = core.pendingSave.getAndSet(null)
         target ?: return
         val file = ref?.let { (core.downloads(it.serverId)?.state(it.url)?.value as? DownloadState.Done)?.file }
+        core.background { keep(ref != null, file?.path?.let(::File), target)?.let(core::post) }
+    }
+
+    /**
+     * The work of [saved] on the document at [target], and what the user is told. Only an address
+     * of another app's provider is written to or deleted: a `file://` one, or one of this app's
+     * own provider, could name the app's private files.
+     */
+    @VisibleForTesting
+    internal fun keep(pending: Boolean, file: File?, target: Uri): LocalizedText? {
         val resolver = context.applicationContext.contentResolver
-        core.background {
-            val step = SaveRules.answer(target = true, pending = ref != null, fileThere = file != null && File(file.path).isFile)
-            // Whether the copy opened the document, and so may have cut or half written it.
-            var written = false
-            val after = if (step == SaveStep.COPY && file != null) {
-                SaveRules.afterCopy(copy(resolver, file, target) { written = true })
-            } else {
-                step
-            }
-            if (after == SaveStep.DISCARD) {
-                if (SaveRules.deletes(written = written, empty = !written && isEmpty(resolver, target))) {
-                    try {
-                        DocumentsContract.deleteDocument(resolver, target)
-                    } catch (_: Exception) {
-                        // Not deletable (another provider's rules): the sentence still says it failed.
-                    }
-                }
-            }
-            SaveRules.sentence(step, after)?.let(core::post)
+        val own = context.packageName + ".files"
+        val foreign = PickedRules.readable(target.scheme, target.authority, own) && !target.host.equals(own, ignoreCase = true)
+        val step = SaveRules.answer(target = true, foreign = foreign, pending = pending, fileThere = file != null && file.isFile)
+        // Whether the copy opened the document, and so may have cut or half written it.
+        var written = false
+        val after = if (step == SaveStep.COPY && file != null) {
+            SaveRules.afterCopy(copy(resolver, file, target) { written = true })
+        } else {
+            step
         }
+        if (after == SaveStep.DISCARD && SaveRules.deletes(written = written, empty = !written && isEmpty(resolver, target))) {
+            try {
+                DocumentsContract.deleteDocument(resolver, target)
+            } catch (_: Exception) {
+                // Not deletable (another provider's rules): the sentence still says it failed.
+            }
+        }
+        return SaveRules.sentence(step, after)
     }
 
     /** Whether [target] holds no byte (the document the picker just made); unknown: not empty. */
@@ -183,7 +194,7 @@ class FileHost(
     }
 
     /** Copies [file] into [target]; [opened] is called once the document is open for writing. */
-    private fun copy(resolver: ContentResolver, file: LocalFile, target: Uri, opened: () -> Unit): Boolean = try {
+    private fun copy(resolver: ContentResolver, file: File, target: Uri, opened: () -> Unit): Boolean = try {
         // "wt" truncates a file the user chose to overwrite ("w" does not on every provider, which
         // would keep the old file's tail); a provider without "wt" gets "w".
         val out = (
@@ -197,7 +208,7 @@ class FileHost(
             ) ?: resolver.openOutputStream(target, "w")
         out?.use { o ->
             opened()
-            FileInputStream(file.path).use { it.copyTo(o) }
+            FileInputStream(file).use { it.copyTo(o) }
             true
         } ?: false
     } catch (_: IOException) {

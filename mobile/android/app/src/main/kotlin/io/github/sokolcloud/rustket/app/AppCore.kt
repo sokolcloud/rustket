@@ -26,6 +26,7 @@ import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.ffi.ThemeMode
 import io.github.sokolcloud.rustket.ffi.TransferListener
 import io.github.sokolcloud.rustket.ffi.UserRef
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -111,6 +112,9 @@ class AccountEntry internal constructor(
     /** What was said of this account's connection to a screen reader. */
     val connectionSaid = ConnectionSaid()
     internal val resendingFlow = MutableStateFlow(false)
+
+    /** A browser login is being started here. */
+    internal val startingBrowser = AtomicBoolean(false)
     internal val codeSpentFlow = MutableStateFlow(false)
     internal val foldedFlow = MutableStateFlow<Set<String>>(emptySet())
 
@@ -3159,21 +3163,39 @@ class AppCore(
         scope.launch { entry.account.cancelLogin() }
     }
 
-    /** Starts a browser login with [service] (null: the server's web app) and opens it. */
-    fun beginBrowserLogin(serverId: String, service: LoginService?) = loginCall(serverId) { entry ->
-        val request = entry.account.beginBrowserLogin(service?.name)
-        entry.lastLoginInBrowser = true
-        entry.browserFlow.value = BrowserPending(
-            url = request.url,
-            service = service?.name,
-            offerContinue = service?.offerBrowserContinue == true,
-            sinceRevision = entry.account.state().revision,
-        )
-        browserOpenChannel.send(BrowserOpen(entry.serverId, request.url))
+    /**
+     * Starts a browser login with [service] (null: the server's web app) and opens it. Nothing while
+     * one is pending: the second of a double tap, which would end the login whose page is open.
+     */
+    fun beginBrowserLogin(serverId: String, service: LoginService?) {
+        val entry = entry(serverId) ?: return
+        if (!browserPending(entry)) startBrowserLogin(entry, service)
     }
 
     /** "Continue from browser": the server's web app replaces the pending SAML login. */
-    fun continueFromBrowser(serverId: String) = beginBrowserLogin(serverId, null)
+    fun continueFromBrowser(serverId: String) {
+        startBrowserLogin(entry(serverId) ?: return, null)
+    }
+
+    /** One start at a time. */
+    private fun startBrowserLogin(entry: AccountEntry, service: LoginService?) {
+        if (!entry.startingBrowser.compareAndSet(false, true)) return
+        loginCall(entry.serverId) {
+            try {
+                val request = entry.account.beginBrowserLogin(service?.name)
+                entry.lastLoginInBrowser = true
+                entry.browserFlow.value = BrowserPending(
+                    url = request.url,
+                    service = service?.name,
+                    offerContinue = service?.offerBrowserContinue == true,
+                    sinceRevision = entry.account.state().revision,
+                )
+                browserOpenChannel.send(BrowserOpen(entry.serverId, request.url))
+            } finally {
+                entry.startingBrowser.set(false)
+            }
+        }
+    }
 
     private fun requeueBrowserOpen(open: BrowserOpen) {
         browserOpenChannel.trySend(open)

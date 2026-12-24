@@ -327,16 +327,21 @@ enum class SaveStep {
 
     /** Delete the document and say the file could not be saved: never an empty file left without a word. */
     DISCARD,
+
+    /** Leave the address alone and say the file could not be saved. */
+    REFUSE,
 }
 
 object SaveRules {
     /**
-     * The screen answered: [target] whether it made a document; [pending] whether this process
-     * still knows which file to copy (a process death forgets it); [fileThere] whether that
-     * file is still downloaded and on the disk.
+     * The screen answered: [target] whether it made a document; [foreign] whether its address is
+     * one of another app's provider ([PickedRules]), the only kind written to or deleted;
+     * [pending] whether this process still knows which file to copy (a process death forgets it);
+     * [fileThere] whether that file is still downloaded and on the disk.
      */
-    fun answer(target: Boolean, pending: Boolean, fileThere: Boolean): SaveStep = when {
+    fun answer(target: Boolean, foreign: Boolean, pending: Boolean, fileThere: Boolean): SaveStep = when {
         !target -> SaveStep.NONE
+        !foreign -> SaveStep.REFUSE
         pending && fileThere -> SaveStep.COPY
         else -> SaveStep.DISCARD
     }
@@ -346,7 +351,7 @@ object SaveRules {
 
     /** What the user is told: that the file was saved, or that it was not; nothing where nothing was asked. */
     fun sentence(step: SaveStep, after: SaveStep): LocalizedText? = when {
-        after == SaveStep.DISCARD -> text("mobile.files.save_failed")
+        after == SaveStep.DISCARD || after == SaveStep.REFUSE -> text("mobile.files.save_failed")
         step == SaveStep.COPY -> text("mobile.files.saved")
         else -> null
     }
@@ -359,7 +364,7 @@ object SaveRules {
     fun deletes(written: Boolean, empty: Boolean): Boolean = written || empty
 }
 
-/** Which picked addresses the app reads. */
+/** Which picked addresses the app reads, and which it writes a saved file to. */
 object PickedRules {
     /**
      * Only a `content://` address of another app: not a `file://` one, nor one of the app's own

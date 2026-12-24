@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The test package stands in as a browser with Auth Tabs (SignInTabTest makes it the default one)
+     and as another app that opens web addresses and starts the app's activity (OtherApp). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name="io.github.sokolcloud.rustket.StandInBrowser"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.APP_BROWSER" />
+            </intent-filter>
+        </activity>
+        <!-- No browser: its filter names the scheme alone and has no BROWSABLE. -->
+        <activity
+            android:name="io.github.sokolcloud.rustket.OtherApp"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="http" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name="io.github.sokolcloud.rustket.StandInBrowserService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.support.customtabs.action.CustomTabsService" />
+                <category android:name="androidx.browser.auth.category.AuthTab" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

@@ -192,4 +192,22 @@ class LinkRouterTest {
         assertNull(gate(data = null))
         assertNull(gate(data = ""))
     }
+
+    @Test
+    fun anAuthTabGivesItsLinkOnlyWhenTheLoginCameBack() {
+        assertEquals(link, LinkGate.linkOfTab(finished = true, scheme = "rocketchat", data = link))
+        assertEquals(link, LinkGate.linkOfTab(finished = true, scheme = "RocketChat", data = link))
+        // Closed by the user, or an answer that is no link of ours.
+        assertNull(LinkGate.linkOfTab(finished = false, scheme = "rocketchat", data = link))
+        assertNull(LinkGate.linkOfTab(finished = false, scheme = null, data = null))
+        assertNull(LinkGate.linkOfTab(finished = true, scheme = null, data = null))
+        assertNull(LinkGate.linkOfTab(finished = true, scheme = "https", data = "https://chat.example.com"))
+        assertNull(LinkGate.linkOfTab(finished = true, scheme = "rocketchat", data = ""))
+    }
+
+    @Test
+    fun aBrowserLoginOpensOnlyWebPages() {
+        for (scheme in listOf("https", "http", "HTTPS")) assertTrue(scheme, LinkGate.isPage(scheme))
+        for (scheme in listOf("file", "content", "intent", "tel", "mailto", "rocketchat", "", null)) assertFalse("$scheme", LinkGate.isPage(scheme))
+    }
 }

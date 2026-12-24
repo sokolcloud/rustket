@@ -43,6 +43,14 @@ object LinkGate {
         data.isNullOrEmpty() -> null
         else -> data
     }
+
+    /** The link an Auth Tab ended with, or null: a tab closed before its login came back ([finished] false) has none. */
+    fun linkOfTab(finished: Boolean, scheme: String?, data: String?): String? =
+        data?.takeIf { finished && it.isNotEmpty() && scheme.equals(SCHEME, ignoreCase = true) }
+
+    /** Whether an address of [scheme] is a page a browser login may open: the address comes from the server's settings. */
+    fun isPage(scheme: String?): Boolean =
+        scheme.equals("https", ignoreCase = true) || scheme.equals("http", ignoreCase = true)
 }
 
 /**

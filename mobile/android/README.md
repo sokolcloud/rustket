@@ -422,7 +422,11 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   a production one. A live run is never up to date or taken from the build cache.
 - Instrumented tests (`app/src/androidTest`): the Keystore secret store, `initTls`, the app's
   secrets backend, a link handed to the core once across recreated activities and a recreation
-  not taken for a move to the background (`MainActivityTest`), a TLS handshake with a
+  not taken for a move to the background, the app's one card in Recents and its own task when
+  another app starts it for a result (`MainActivityTest`), a browser login's return as the
+  result of an Auth Tab (`SignInTabTest`: the test package stands in as the default browser,
+  Android 10 and later, and the browser of before is put back), what "Save to phone" writes to
+  (`SaveTargetTest`), a TLS handshake with a
   self-signed server on 127.0.0.1 run by the test (`assets/tls-test-server.p12`, which the
   platform verifier must reject: this proves the JNI path works offline; `TlsHandshakeLoopTest`
   repeats it many times and from several threads with the app's debug-level log sink), and
@@ -1206,7 +1210,8 @@ not exported, paths limited to `rustket/downloads` and `rustket/outgoing` in
   main thread; when there is nothing to copy into the document it made, after a process death or
   a download that went, or the copy fails, the document is deleted and the user told, as after a copy that worked ("File saved"); a file
   the user chose to overwrite that nothing was written into is left as it was, and an overwrite
-  cuts the old file first: `SaveRules`),
+  cuts the old file first: `SaveRules`; an answer that is no `content://` address of another app
+  is neither written to nor deleted, and the user is told that the file could not be saved),
   "Share" (an `ACTION_SEND` chooser), "Open with" (a chooser); the viewer and the player have the
   same three. `TapRules` decides what a tap does.
 - A sound (`FileMedia.Audio`): the card is a player (play and pause, a seek bar at least 48 dp
@@ -1693,7 +1698,8 @@ Terms of use). The gate is the app's:
   signed-in account of an earlier version therefore neither connects nor shows the person online
   until they agree.
 - **Nothing from outside.** The entries from outside the app are `MainActivity.takeLink` (a
-  `VIEW` of a `rocketchat://` link) → `AppCore.handleLink` and `MainActivity.takePush` (a
+  `VIEW` of a `rocketchat://` link) and `MainActivity.takeSignIn` (the link an Auth Tab ended
+  with) → `AppCore.handleLink`, and `MainActivity.takePush` (a
   notification's tap) → `AppCore.openPush`; the app takes no share. Both ask
   `AppCore.fromOutside` first, which drops the entry while the terms are pending (the activity's
   intent is replaced either way, so nothing is kept: a link can carry a credential).
@@ -2061,7 +2067,20 @@ helpers are in `ui/Common.kt`:
   network callback into `networkChanged`.
 - `MainActivity` (`singleTask`): hands each `rocketchat://` link to `handleUrl` once (`LinkGate`:
   not again for a recreated activity, a restore or a launch from the recent-apps list), opens
-  browser logins in a Custom Tab, and draws `ui/AppShell`. The screen follows from the state
+  browser logins, and draws `ui/AppShell`. A browser login opens in an Auth Tab
+  (`AuthTabIntent`, redirect scheme `rocketchat`) of the user's default browser when that one says
+  it has them (`CustomTabsClient.isAuthTabSupported`; the default browser is asked for with a full
+  address, not with `CustomTabsClient.getPackageName`, whose `http://` other apps can answer too):
+  the browser hands the return to the activity alone, as the tab's result, and its link goes to
+  `handleUrl` like any other. A tab the user closes ends nothing: the login waits, and "Open
+  browser again" stays. A double tap opens one tab. In another browser, and on Android 8 to 11 also
+  when another app opens every web address,
+  the login opens in a Custom Tab and returns as an intent, which another app that takes
+  `rocketchat://` links can receive (`docs/mobile.md`, Open items). Only `http` and `https`
+  addresses are opened. The activity has an empty `taskAffinity`, so that no other app's screen is
+  placed in its task; the system then no longer replaces the card of an ended task in Recents, so
+  `onCreate` removes the app's other tasks, and an activity another app started for a result goes on
+  in the app's own task. The screen follows from the state
   (`ScreenRules`): add server, restoring, waiting for secrets, login (password form, services,
   "sign in with browser", two-factor, the pending browser login, the account confirmation),
   the room list, a room, the account screen, failed. The diagnostics

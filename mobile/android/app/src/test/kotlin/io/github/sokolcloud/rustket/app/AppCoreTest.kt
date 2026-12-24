@@ -9,6 +9,7 @@ import io.github.sokolcloud.rustket.ffi.Rustket
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -177,6 +178,27 @@ class AppCoreTest {
         s.awaitRequest("GET", "/api/v1/me")
         // The queued URL of the ended login is no longer opened.
         assertFalse(core.stillOpens(open))
+    }
+
+    @Test
+    fun aSecondTapStartsNoSecondBrowserLogin() = runBlocking<Unit> {
+        // Both before the first call has answered, then one from the form that is still drawn.
+        core.beginBrowserLogin(entry.serverId, null)
+        core.beginBrowserLogin(entry.serverId, null)
+        entry.inFlight.await("the calls ended") { it == 0 }
+        core.beginBrowserLogin(entry.serverId, null)
+        entry.inFlight.await("the calls ended") { it == 0 }
+        val open = withTimeout(10_000) { core.browserOpens.first() }
+        assertTrue(core.stillOpens(open))
+        assertNull(withTimeoutOrNull(500) { core.browserOpens.first() })
+        // "Continue from browser" replaces the pending login, and a cancelled one can be started anew.
+        core.continueFromBrowser(entry.serverId)
+        withTimeout(10_000) { core.browserOpens.first() }
+        entry.inFlight.await("the call ended") { it == 0 }
+        core.cancelLogin(entry.serverId)
+        entry.timed.await("cancelled") { it.snapshot.login?.browser == null }
+        core.beginBrowserLogin(entry.serverId, null)
+        withTimeout(10_000) { core.browserOpens.first() }
     }
 
     @Test
