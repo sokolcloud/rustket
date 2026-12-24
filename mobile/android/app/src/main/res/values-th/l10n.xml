@@ -765,8 +765,16 @@
     <string name="mobile_thread_list_failed">ไม่สามารถโหลดเธรดได้</string>
     <string name="mobile_uploads_cancel">ยกเลิกการส่ง %1$s</string>
     <string name="mobile_uploads_discard">ทิ้ง %1$s</string>
+    <string name="mobile_uploads_maybe_not_sent">อาจมีไฟล์ที่ยังไม่ได้ส่ง</string>
+    <plurals name="mobile_uploads_not_sent">
+        <item quantity="other">ส่งไม่สำเร็จ %1$d ไฟล์</item>
+    </plurals>
+    <string name="mobile_uploads_not_sent_hint">ตรวจสอบในห้อง แล้วส่งไฟล์ที่ขาดอีกครั้ง</string>
     <string name="mobile_uploads_progress">กำลังส่ง: %1$s%%</string>
     <string name="mobile_uploads_retry">ลองส่ง %1$s อีกครั้ง</string>
+    <plurals name="mobile_uploads_sending">
+        <item quantity="other">กำลังส่ง %1$d ไฟล์</item>
+    </plurals>
     <string name="mobile_uploads_title">ไฟล์ที่กำลังส่ง</string>
     <string name="mobile_uploads_waiting">รอส่ง</string>
     <string name="mobile_video_unplayable">ไม่สามารถเล่นวิดีโอนี้ที่นี่ได้ ให้เปิดด้วยแอปอื่น</string>

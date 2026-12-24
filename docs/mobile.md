@@ -5040,7 +5040,8 @@ sending files):
 13. Uploads go on across `suspend`, the encrypted ones too; a host that
     wants them to finish in the background keeps the process alive its own
     way (Lifecycle) for as long as `uploads_active` is above 0, and shows
-    `uploads_summary()` meanwhile.
+    `uploads_summary()` meanwhile. Android does from version 14 on
+    (Uploads in the background); iOS does not yet.
 14. A waiting upload is checked again when its turn comes (and a retry
     too): a room that turned encrypted, read-only or without uploads
     meanwhile, or a file that is no longer a regular file, turns the row
@@ -7588,6 +7589,26 @@ pieces and the emulator's debug hook):
   lock-screen setting hides it).
 - The iOS app's code: APNs, showing and opening the room on a tap, the number
   on the icon; the notification service extension.
+
+## Uploads in the background
+
+Android 14 and later (`mobile/android/README.md`, Pictures and files, has the
+pieces). While an account has unfinished uploads the app holds its process
+with one user-initiated data transfer job; the core's uploads go on in it,
+with the account suspended.
+
+- `uploads_active` begins and ends the hold, `uploads_summary()` gives the
+  numbers of its notification: a count and a bar, no name of a file or a room.
+- "Cancel" there is `cancel_uploads()` of every account; the host also ends its
+  own loop that hands over picked files, and cancels by its id a file that
+  `send_file` was still looking at (its room closed: `cancel_uploads()` again).
+- What failed in the background (a difference of `failures`) is told once,
+  before the hold ends: the process may die right after it.
+  The return to the app takes away only what this process said: an earlier
+  one's line is the only trace of its files.
+- Android 13 and earlier have no such job. A foreground service would do the
+  same there, and needs a declared type and Google Play's form for it: not built.
+- An upload cut by a change of network is not repeated by itself.
 
 ## Localisation
 

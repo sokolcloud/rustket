@@ -416,6 +416,10 @@ class RoomSession(
     suggestCalls: SuggestCalls = SuggestCalls.FFI,
     /** Marks the room while one of its commands runs ([runCommand]). */
     private val commandMark: CommandMark = CommandMark.NONE,
+    /** [UploadKeeper.cancels]: the sheet's loop ends with a cancel of everything being sent. */
+    uploadCancels: () -> Int = { 0 },
+    /** [UploadKeeper.cancelAgain] of the room's account, for a file accepted after such a cancel with the room closed. */
+    private val cancelUploads: suspend () -> Unit = {},
 ) {
     private val flows = opened?.flows ?: RoomFlows()
     private val lock = Any()
@@ -535,6 +539,21 @@ class RoomSession(
         },
         delete = deleteCopy,
         log = log,
+        cancels = uploadCancels,
+        withdraw = { id ->
+            val h = synchronized(lock) { handle }
+            val withdrawn = h != null && try {
+                h.cancelUpload(id)
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("upload withdraw: ${e.javaClass.simpleName}")
+                // Not in the list any more: cancelled with the others already, or finished.
+                e is FfiException.InvalidArgument
+            }
+            if (!withdrawn) cancelUploads()
+        },
     )
 
     /** What the composer suggests while the user types (`@`, `#`, `:`, `/`); ends with the session. */

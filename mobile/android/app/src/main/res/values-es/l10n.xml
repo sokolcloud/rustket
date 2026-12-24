@@ -791,8 +791,20 @@
     <string name="mobile_thread_list_failed">No se pudieron cargar los hilos</string>
     <string name="mobile_uploads_cancel">Cancelar el envío de %1$s</string>
     <string name="mobile_uploads_discard">Descartar %1$s</string>
+    <string name="mobile_uploads_maybe_not_sent">Es posible que un archivo no se haya enviado</string>
+    <plurals name="mobile_uploads_not_sent">
+        <item quantity="one">No se envió %1$d archivo</item>
+        <item quantity="many">No se enviaron %1$d archivos</item>
+        <item quantity="other">No se enviaron %1$d archivos</item>
+    </plurals>
+    <string name="mobile_uploads_not_sent_hint">Compruébalo en la sala y vuelve a enviar lo que falte.</string>
     <string name="mobile_uploads_progress">Enviando: %1$s%%</string>
     <string name="mobile_uploads_retry">Reintentar el envío de %1$s</string>
+    <plurals name="mobile_uploads_sending">
+        <item quantity="one">Enviando %1$d archivo</item>
+        <item quantity="many">Enviando %1$d archivos</item>
+        <item quantity="other">Enviando %1$d archivos</item>
+    </plurals>
     <string name="mobile_uploads_title">Archivos en envío</string>
     <string name="mobile_uploads_waiting">Esperando para enviarse</string>
     <string name="mobile_video_unplayable">Este vídeo no se puede reproducir aquí; ábrelo con otra aplicación.</string>

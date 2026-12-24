@@ -804,8 +804,22 @@
     <string name="mobile_thread_list_failed">Не удалось загрузить треды</string>
     <string name="mobile_uploads_cancel">Отменить отправку %1$s</string>
     <string name="mobile_uploads_discard">Удалить %1$s</string>
+    <string name="mobile_uploads_maybe_not_sent">Возможно, файл не отправлен</string>
+    <plurals name="mobile_uploads_not_sent">
+        <item quantity="one">Не отправлено файлов: %1$d</item>
+        <item quantity="few">Не отправлено файлов: %1$d</item>
+        <item quantity="many">Не отправлено файлов: %1$d</item>
+        <item quantity="other">Не отправлено файлов: %1$d</item>
+    </plurals>
+    <string name="mobile_uploads_not_sent_hint">Проверьте в комнате и отправьте снова то, чего не хватает.</string>
     <string name="mobile_uploads_progress">Отправка: %1$s%%</string>
     <string name="mobile_uploads_retry">Повторить отправку %1$s</string>
+    <plurals name="mobile_uploads_sending">
+        <item quantity="one">Отправка файлов: %1$d</item>
+        <item quantity="few">Отправка файлов: %1$d</item>
+        <item quantity="many">Отправка файлов: %1$d</item>
+        <item quantity="other">Отправка файлов: %1$d</item>
+    </plurals>
     <string name="mobile_uploads_title">Отправляемые файлы</string>
     <string name="mobile_uploads_waiting">Ждёт отправки</string>
     <string name="mobile_video_unplayable">Это видео нельзя воспроизвести здесь; откройте его в другом приложении.</string>

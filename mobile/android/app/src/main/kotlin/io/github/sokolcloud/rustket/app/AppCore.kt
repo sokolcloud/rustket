@@ -138,6 +138,9 @@ class AccountEntry internal constructor(
     lateinit var staged: StagedFiles
         internal set
 
+    /** The account's uploads as [UploadKeeper] reads them. */
+    internal val uploads = UploadSource.of(serverId, account)
+
     /** The account's file downloads ([Downloads]): dropped at sign-out and when the account goes. */
     lateinit var downloads: Downloads
         internal set
@@ -353,6 +356,8 @@ class AppCore(
     private val callLookMs: Long = CallRules.OPEN_MS,
     /** [CallRules.HANDED_MS] (tests shorten it). */
     private val callHandedMs: Long = CallRules.HANDED_MS,
+    /** Keeps the process while files are sent, and says what failed meanwhile ([UploadKeeper]). */
+    val uploadHold: UploadHold = UploadHold.NONE,
 ) {
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e ->
@@ -360,6 +365,9 @@ class AppCore(
             log("unexpected ${e.javaClass.name}")
         },
     )
+
+    /** The files being sent after the app is left; the platform's side ([uploadHold]) asks and cancels here. */
+    val uploads = UploadKeeper(scope, uploadHold, log)
     private val accountsLock = Mutex()
     private val accountsFlow = MutableStateFlow<List<AccountEntry>>(emptyList())
     private val navFlow = MutableStateFlow(NavState())
@@ -773,6 +781,7 @@ class AppCore(
     /** An activity started after none was: the app is in the foreground (also the process's first). */
     fun toForeground() {
         foregroundFlow.value = true
+        uploads.toForeground()
         lifecycle.foreground()
         pushCancels.notices()
         pushAllowedFlow.value = push.allowed()
@@ -782,6 +791,7 @@ class AppCore(
     /** The last activity stopped (not for a rotation): the app is in the background. */
     fun toBackground() {
         foregroundFlow.value = false
+        uploads.toBackground()
         lifecycle.background()
     }
 
@@ -889,6 +899,8 @@ class AppCore(
             val entry = entry(target.accountId) ?: return@launch
             closeSearch(entry)
             val rid = target.roomId
+            // The room that opens shows its failed file: the notice that offers to open it has nothing to add.
+            messagesFlow.update { list -> list.filterNot { rid != null && it.action == UserAction.OpenRoom(target.accountId, rid, target.threadId) } }
             if (rid == null) {
                 roomRequestFlow.value = null
                 updateNav { ScreenRules.accountList(it, target.accountId) }
@@ -2028,6 +2040,8 @@ class AppCore(
             deleteCopy = ::deleteCopy,
             suggestCalls = suggestCalls,
             commandMark = commandMark(room),
+            uploadCancels = uploads::cancels,
+            cancelUploads = { uploads.cancelAgain(room.serverId) },
         )
         // A room opened anew: its account's "signed out" may be said again.
         synchronized(signedOutSaid) { signedOutSaid.remove(room.serverId) }
@@ -2076,6 +2090,8 @@ class AppCore(
             deleteCopy = ::deleteCopy,
             suggestCalls = suggestCalls,
             commandMark = commandMark(room),
+            uploadCancels = uploads::cancels,
+            cancelUploads = { uploads.cancelAgain(room.serverId) },
         )
         threadSessionFlow.value = session
         // A thread of a room opened from a target (a preview is in no list) opens over its room at once.
@@ -2819,6 +2835,7 @@ class AppCore(
             return null
         }
         val entry = AccountEntry(info, account, AccountFlows(account), clock())
+        uploads.accountOpened(entry.uploads)
         entry.filter = FilterSender(scope, searchPauseMs) { account.setRoomFilter(it) }
         entry.find = FindSearch(scope, searchPauseMs, { text -> account.find(text) }, log)
         entry.jobs += entry.filter.job
@@ -2953,6 +2970,7 @@ class AppCore(
 
     private fun closeEntry(entry: AccountEntry) {
         entry.jobs.forEach { it.cancel() }
+        uploads.accountGone(entry.uploads)
         pushCancels.account(entry.serverId)
         entry.status.close()
         entry.report.close()
@@ -3010,6 +3028,7 @@ class AppCore(
             val info = entry.account.info()
             if (info.url.isNotEmpty() && info != entry.infoFlow.value) entry.infoFlow.value = info
             entry.timedFlow.value = TimedSnapshot(snapshot, clock())
+            uploads.accountActive(entry.uploads, snapshot.uploadsActive.toInt())
             // After the state it is read from ([someoneSignedIn]); not for each suspend and resume.
             val forPush = PushAccounts.signedIn(snapshot.phase)
             if (forPush != lastForPush) pushTokens.accountsChanged()

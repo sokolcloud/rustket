@@ -83,6 +83,10 @@ class SendSheet(
     private val problemOf: (FfiException) -> FileProblem,
     private val delete: (File) -> Unit,
     private val log: (String) -> Unit,
+    /** How often everything being sent was cancelled ([UploadKeeper.cancels]). */
+    private val cancels: () -> Int = { 0 },
+    /** Cancels upload [id], accepted after such a cancel had taken the others. */
+    private val withdraw: suspend (id: String) -> Unit = {},
 ) {
     private val lock = Any()
     private val flow = MutableStateFlow(SheetState())
@@ -193,9 +197,11 @@ class SendSheet(
      * Send: `send_file` once per staged copy, in order, one at a time; the text goes with the
      * first file the facade takes. A taken file leaves the sheet; a refused one stays with its
      * sentence and the others go on; a refusal of the text (too long, a slash command) stops
-     * there with the text kept. The sheet closes by itself once every file went.
+     * there with the text kept. The sheet closes by itself once every file went. A cancel of
+     * everything being sent ([cancels]) ends it too: the files not handed over stay in the sheet.
      */
     fun send() {
+        val began = cancels()
         synchronized(lock) {
             if (closed || !flow.value.canSend) return
             flow.value = flow.value.copy(sending = true, textProblem = null)
@@ -205,6 +211,7 @@ class SendSheet(
                 var message: String? = flow.value.text.takeIf { it.isNotBlank() }
                 val keys = flow.value.items.filter { it.copy != null }.map { it.key }
                 for (key in keys) {
+                    if (cancels() != began) break
                     val copy = synchronized(lock) {
                         if (closed) return@launch
                         val item = flow.value.items.firstOrNull { it.key == key } ?: return@synchronized null
@@ -232,6 +239,8 @@ class SendSheet(
                                 text = if (hadText) "" else flow.value.text,
                             )
                         }
+                        // The cancel spares a file that was still being checked.
+                        if (cancels() != began) withdraw(id)
                         continue
                     }
                     val e = outcome.exceptionOrNull()

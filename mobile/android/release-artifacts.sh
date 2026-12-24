@@ -41,12 +41,13 @@ REVISION_ENTRY=io.github.sokolcloud.rustket.revision
 # Written by build-rust.sh with packaging/notices.py --android.
 NOTICES=assets/THIRD-PARTY-NOTICES.txt
 NOTICES_TITLE="Third-party software in Rustket for Android"
-# Every permission the app asks for (the last two through Firebase Messaging and androidx.core,
+# Every permission the app asks for (the last three through Firebase Messaging and androidx.core,
 # whose own receiver permission the app also declares, for its own signature only).
 OWN_RECEIVER_PERMISSION=io.github.sokolcloud.rustket.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
 PERMISSIONS="uses android.permission.INTERNET
 uses android.permission.ACCESS_NETWORK_STATE
 uses android.permission.POST_NOTIFICATIONS
+uses android.permission.RUN_USER_INITIATED_JOBS
 uses android.permission.WAKE_LOCK
 uses com.google.android.c2dm.permission.RECEIVE
 uses $OWN_RECEIVER_PERMISSION

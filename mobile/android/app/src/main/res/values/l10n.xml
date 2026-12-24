@@ -778,8 +778,18 @@
     <string name="mobile_thread_list_failed">Couldn\'t load threads</string>
     <string name="mobile_uploads_cancel">Cancel sending %1$s</string>
     <string name="mobile_uploads_discard">Discard %1$s</string>
+    <string name="mobile_uploads_maybe_not_sent">A file may not have been sent</string>
+    <plurals name="mobile_uploads_not_sent">
+        <item quantity="one">%1$d file was not sent</item>
+        <item quantity="other">%1$d files were not sent</item>
+    </plurals>
+    <string name="mobile_uploads_not_sent_hint">Check the room and send again what is missing.</string>
     <string name="mobile_uploads_progress">Sending: %1$s%%</string>
     <string name="mobile_uploads_retry">Retry sending %1$s</string>
+    <plurals name="mobile_uploads_sending">
+        <item quantity="one">Sending %1$d file</item>
+        <item quantity="other">Sending %1$d files</item>
+    </plurals>
     <string name="mobile_uploads_title">Files being sent</string>
     <string name="mobile_uploads_waiting">Waiting to be sent</string>
     <string name="mobile_video_unplayable">This video can\'t be played here; open it with another app.</string>

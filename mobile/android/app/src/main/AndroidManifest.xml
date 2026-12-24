@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Notifications of new messages (push), asked for on Android 13 and later. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Files go on being sent after the app is left, Android 14 and later (uploads/UploadJob). -->
+    <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
 
     <!-- Browsers that offer Auth Tabs or Custom Tabs, for the browser logins (package visibility, API 30+). -->
     <queries>
@@ -73,6 +75,20 @@
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>
+
+        <!-- Keeps the process while files are sent: a user-initiated data transfer job, scheduled
+             only on Android 14 and later (uploads/, mobile/android/README.md). Only the system
+             binds to it. -->
+        <service
+            android:name=".uploads.UploadJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            tools:targetApi="34" />
+
+        <!-- "Cancel" of the notification that shows them. -->
+        <receiver
+            android:name=".uploads.UploadCancelReceiver"
+            android:exported="false" />
 
         <!-- Pictures members send are decoded here (decoder/, mobile/android/README.md): a
              process without a permission, the network or the app's files. -->

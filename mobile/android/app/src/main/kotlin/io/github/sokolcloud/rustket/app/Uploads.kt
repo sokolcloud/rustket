@@ -465,3 +465,12 @@ object UploadStrip {
             }
         }
 }
+
+/** The words of the notifications about files being sent: numbers only. */
+object UploadTexts {
+    fun sending(count: Int): LocalizedText = text("mobile.uploads.sending", "count" to count)
+
+    /** [count] null: a process died while it sent, how it ended is not known. */
+    fun failed(count: Int?): LocalizedText =
+        if (count != null) text("mobile.uploads.not_sent", "count" to count) else text("mobile.uploads.maybe_not_sent")
+}

@@ -87,7 +87,35 @@ class SendSheetTest {
             dir.deleteRecursively()
         },
         log = {},
+        cancels = { cancels },
+        withdraw = { id -> withdrawn += id },
     )
+
+    /** How often everything being sent was cancelled. */
+    @Volatile private var cancels = 0
+    private val withdrawn = CopyOnWriteArrayList<String>()
+
+    /** "Cancel" of the notification: the file being checked is withdrawn once accepted, the others stay in the sheet. */
+    @Test
+    fun aCancelOfEverythingEndsTheHandingOver() {
+        val s = sheet()
+        s.add(listOf(Item("a.pdf"), Item("b.pdf"), Item("c.pdf")), null)
+        ready(s, 3)
+        sendGates["b.pdf"] = CompletableDeferred()
+        s.send()
+        waitUntil("b being checked") { sent.size == 2 }
+        cancels++
+        sendGates["b.pdf"]!!.complete(Result.success("u-b"))
+        runBlocking { s.state.await("ended") { !it.sending } }
+        assertEquals(listOf("a.pdf|null", "b.pdf|null"), sent.toList())
+        assertEquals(listOf("u-b"), withdrawn.toList())
+        assertEquals(listOf("c.pdf"), names(s))
+        // Send again sends it: the cancel was of what went before.
+        s.send()
+        runBlocking { s.state.await("all went") { !it.open } }
+        assertEquals("c.pdf|null", sent.last())
+        assertEquals(listOf("u-b"), withdrawn.toList())
+    }
 
     private fun names(s: SendSheet) = s.state.value.items.map { it.name }
 
@@ -329,6 +357,86 @@ class SendSheetTest {
         s.dismiss()
         assertFalse(s.state.value.open)
         assertEquals(setOf("a.pdf", "b.pdf"), deleted.toSet())
+    }
+
+    /** Through a room's session: a file accepted after a cancel of everything is cancelled by its id. */
+    @Test
+    fun aRoomWithdrawsWhatACancelSpared() = runBlocking<Unit> {
+        val room = FakeRoom()
+        val all = java.util.concurrent.atomic.AtomicInteger()
+        val s = RoomSession(
+            OpenRoom("S", "R"),
+            CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job)),
+            scope,
+            { obs: RoomObserver ->
+                room.observer = obs
+                room
+            },
+            { ZoneId.of("UTC") },
+            {},
+            {},
+            stage = { item, max, active -> Staging.stage(root, item, max, { null }, active) },
+            uploadCancels = all::get,
+        )
+        s.start { true }
+        s.phase.await("open") { it == RoomPhase.Open }
+        s.sheet.add(listOf(Item("a.pdf")), null)
+        s.sheet.state.await("staged") { st -> st.items.singleOrNull()?.copy != null }
+        val checked = CompletableDeferred<Unit>()
+        room.fileAnswer = { name, _ ->
+            checked.await()
+            "up-$name"
+        }
+        s.sheet.send()
+        waitUntil("being checked") { room.calls.any { it.startsWith("file:") } }
+        all.incrementAndGet()
+        checked.complete(Unit)
+        waitUntil("withdrawn") { "cancel upload:up-a.pdf" in room.calls }
+        s.close()
+    }
+
+    /** The room is closed, or closing, when the file is accepted: the account's uploads are cancelled once more. */
+    @Test
+    fun aClosedRoomLeavesTheWithdrawalToTheAccount() = runBlocking<Unit> {
+        for (closing in listOf(false, true)) {
+            val room = FakeRoom()
+            val all = java.util.concurrent.atomic.AtomicInteger()
+            val again = java.util.concurrent.atomic.AtomicInteger()
+            val s = RoomSession(
+                OpenRoom("S", "R"),
+                CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job)),
+                scope,
+                { obs: RoomObserver ->
+                    room.observer = obs
+                    room
+                },
+                { ZoneId.of("UTC") },
+                {},
+                {},
+                stage = { item, max, active -> Staging.stage(root, item, max, { null }, active) },
+                uploadCancels = all::get,
+                cancelUploads = { again.incrementAndGet() },
+            )
+            s.start { true }
+            s.phase.await("open") { it == RoomPhase.Open }
+            s.sheet.add(listOf(Item("a.pdf")), null)
+            s.sheet.state.await("staged") { st -> st.items.singleOrNull()?.copy != null }
+            val checked = CompletableDeferred<Unit>()
+            room.fileAnswer = { name, _ ->
+                checked.await()
+                "up-$name"
+            }
+            // The handle went between the look and the call.
+            room.uploadAnswer = { throw FfiException.UnknownRoom() }
+            s.sheet.send()
+            waitUntil("being checked") { room.calls.any { it.startsWith("file:") } }
+            all.incrementAndGet()
+            if (!closing) s.close()
+            checked.complete(Unit)
+            waitUntil("the account's") { again.get() == 1 }
+            assertEquals(closing, "cancel upload:up-a.pdf" in room.calls)
+            s.close()
+        }
     }
 
     /** Through a room's session: a file sent from its sheet keeps its copy until its row has left the handle's list. */

@@ -2458,6 +2458,18 @@ public enum L10n {
         LocalizedText(key: "mobile.uploads.discard", args: [TextArg(name: "name", value: name.textValue)])
     }
 
+    /// A file may not have been sent
+    public static let mobile_uploads_maybe_not_sent = LocalizedText(key: "mobile.uploads.maybe_not_sent", args: [])
+
+    /// one: %{count} file was not sent
+    /// many: %{count} files were not sent
+    public static func mobile_uploads_not_sent(count: Int64) -> LocalizedText {
+        LocalizedText(key: "mobile.uploads.not_sent", args: [TextArg(name: "count", value: .count(value: count))])
+    }
+
+    /// Check the room and send again what is missing.
+    public static let mobile_uploads_not_sent_hint = LocalizedText(key: "mobile.uploads.not_sent_hint", args: [])
+
     /// Sending: %{percent}%
     public static func mobile_uploads_progress(percent: some TextArgument) -> LocalizedText {
         LocalizedText(key: "mobile.uploads.progress", args: [TextArg(name: "percent", value: percent.textValue)])
@@ -2466,6 +2478,12 @@ public enum L10n {
     /// Retry sending %{name}
     public static func mobile_uploads_retry(name: some TextArgument) -> LocalizedText {
         LocalizedText(key: "mobile.uploads.retry", args: [TextArg(name: "name", value: name.textValue)])
+    }
+
+    /// one: Sending %{count} file
+    /// many: Sending %{count} files
+    public static func mobile_uploads_sending(count: Int64) -> LocalizedText {
+        LocalizedText(key: "mobile.uploads.sending", args: [TextArg(name: "count", value: .count(value: count))])
     }
 
     /// Files being sent

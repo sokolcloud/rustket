@@ -29,6 +29,7 @@ import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.ffi.setLogSink
 import io.github.sokolcloud.rustket.push.AndroidPush
 import io.github.sokolcloud.rustket.ui.Picture
+import io.github.sokolcloud.rustket.uploads.UploadNotices
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -122,6 +123,7 @@ class RustketApp : Application() {
             // Notifications in the app's language; the gateway routes by the package name.
             push = push,
             pushCalls = PushCalls.of(rustket, packageName),
+            uploadHold = UploadNotices.of(this) { core.appSettings.value.language },
         )
         core.launch()
         trackForeground()

@@ -4,23 +4,16 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
-import android.os.LocaleList
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
-import androidx.core.net.toUri
-import io.github.sokolcloud.rustket.MainActivity
 import io.github.sokolcloud.rustket.R
-import io.github.sokolcloud.rustket.app.LanguageRules
 import io.github.sokolcloud.rustket.app.NotificationShelf
 import io.github.sokolcloud.rustket.app.PushChannel
 import io.github.sokolcloud.rustket.app.PushLine
@@ -29,12 +22,11 @@ import io.github.sokolcloud.rustket.app.PushPlatform
 import io.github.sokolcloud.rustket.app.PushPrefs
 import io.github.sokolcloud.rustket.app.PushRules
 import io.github.sokolcloud.rustket.app.PushShown
-import io.github.sokolcloud.rustket.app.PushTap
 import io.github.sokolcloud.rustket.app.PushText
 import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.AppLanguage
+import io.github.sokolcloud.rustket.l10n.inLanguage
 import io.github.sokolcloud.rustket.l10n.textResolver
-import java.util.Locale
 
 /**
  * Android's side of push: whether notifications are allowed, the permission's state, the
@@ -100,7 +92,7 @@ class AndroidPush(
 
     override fun show(shown: PushShown) {
         if (!allowed()) return
-        val local = localized()
+        val local = context.inLanguage(language())
         val texts = textResolver(local)
         fun resolve(t: PushText): String = when (t) {
             is PushText.Plain -> t.text
@@ -143,7 +135,7 @@ class AndroidPush(
             // A notice of the app's own holds nothing private.
             .setVisibility(if (shown.kind == null) NotificationCompat.VISIBILITY_PUBLIC else NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(public)
-            .setContentIntent(tapIntent(shown))
+            .setContentIntent(TapIntents.room(context, shown.tag, shown.target))
             .addExtras(newestExtra(PushRules.newest(before != null, before?.let(::newestOf), shown.sent)))
             .build()
         notify(shown.tag, notification)
@@ -165,26 +157,6 @@ class AndroidPush(
         manager.notify(tag, 0, notification)
     }
 
-    /**
-     * Opens `MainActivity` with the app's action and the room's ids; immutable. The data address
-     * carries the tag ([PushTap.dataFor]), so two rooms' intents differ by `filterEquals` and never
-     * share one pending intent (request code 0 for all).
-     */
-    private fun tapIntent(shown: PushShown): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java).setAction(PushTap.ACTION).setData(PushTap.dataFor(shown.tag).toUri())
-        shown.target?.let { t ->
-            intent.putExtra(PushTap.EXTRA_ACCOUNT, t.accountId)
-            t.roomId?.let { intent.putExtra(PushTap.EXTRA_ROOM, it) }
-            t.threadId?.let { intent.putExtra(PushTap.EXTRA_THREAD, it) }
-        }
-        return PendingIntent.getActivity(
-            context,
-            0,
-            intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-    }
-
     /** Created when first needed; again only renames it (the system keeps the person's choices). */
     private fun ensureChannel(channel: PushChannel, name: String) {
         val importance = when (channel) {
@@ -192,14 +164,6 @@ class AndroidPush(
             PushChannel.OTHER -> NotificationManager.IMPORTANCE_DEFAULT
         }
         manager.createNotificationChannel(NotificationChannel(channel.id, name, importance))
-    }
-
-    /** The app's context in the app's language (the activity's, without an activity). */
-    private fun localized(): Context {
-        val tag = LanguageRules.tag(language()) ?: return context
-        val config = Configuration(context.resources.configuration)
-        config.setLocales(LocaleList(Locale.forLanguageTag(tag)))
-        return context.createConfigurationContext(config)
     }
 
     private companion object {

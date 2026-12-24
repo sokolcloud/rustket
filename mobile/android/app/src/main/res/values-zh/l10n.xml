@@ -765,8 +765,16 @@
     <string name="mobile_thread_list_failed">无法加载讨论串</string>
     <string name="mobile_uploads_cancel">取消发送 %1$s</string>
     <string name="mobile_uploads_discard">丢弃 %1$s</string>
+    <string name="mobile_uploads_maybe_not_sent">可能有文件未发送</string>
+    <plurals name="mobile_uploads_not_sent">
+        <item quantity="other">%1$d 个文件未发送</item>
+    </plurals>
+    <string name="mobile_uploads_not_sent_hint">请在聊天室中查看，并重新发送缺少的文件。</string>
     <string name="mobile_uploads_progress">正在发送：%1$s%%</string>
     <string name="mobile_uploads_retry">重试发送 %1$s</string>
+    <plurals name="mobile_uploads_sending">
+        <item quantity="other">正在发送 %1$d 个文件</item>
+    </plurals>
     <string name="mobile_uploads_title">正在发送的文件</string>
     <string name="mobile_uploads_waiting">等待发送</string>
     <string name="mobile_video_unplayable">此处无法播放此视频，请用其他应用打开。</string>

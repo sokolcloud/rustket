@@ -1391,8 +1391,46 @@ Sending (`app/Uploads`, `app/SendSheet`, `ui/SendFiles`):
 - `AccountNotice.UploadFailed` (a file failed while its room was not open) shows "A file was not
   sent." with "Show", which opens the room (or the thread over it), where the failed row waits.
 
-Not there yet: sharing into Rustket from another app, uploads that go on after the system stops
-the app (a foreground service), pictures of other hosts (link
+Files sent after the app is left (Android 14 and later; below it a file goes on only for as long as the
+system leaves the process alone):
+
+- The core's uploads go on across `suspend`; what stops them is the process, frozen or ended. So while an
+  account has unfinished uploads (`AccountSnapshot.uploads_active`) the app holds the process with one
+  user-initiated data transfer job (`uploads/UploadJob`, the permission `RUN_USER_INITIATED_JOBS`, granted by
+  itself). The job sends nothing and knows no transfer; the account stays suspended. There is no foreground
+  service. The system holds the phone awake for it, also in Doze and with the battery saver.
+- `app/UploadKeeper` (no Android class) decides: the job is asked for with the first upload, from Send or
+  Retry, since the system allows it only from a visible app (one that was refused is asked for once more when
+  the app is left), and ends a second after the last, so that a sheet's files share one. It reads
+  `uploads_summary()` once a second for the numbers. It reads an account only until it is closed.
+- After three seconds a quiet line (channel "Files being sent", low importance) shows how many files are sent, a bar
+  and "Cancel"; a small file shows none. The bytes of a file that ended are kept, so the bar never goes
+  back. "Cancel" is `cancel_uploads()` of every account, and it ends the loop in which a sheet hands over its
+  files: one being checked at that moment is cancelled by its id once accepted (with its room closed by another
+  `cancel_uploads()` of its account), the others stay in the sheet.
+- Files that fail in the background are said in one line once nothing is sent any more, before the job
+  ends: an app swiped from Recents loses its process right after. A tap opens the room of the last
+  one as a push's tap does. The return to the app takes the line away when this process said it; one of an earlier
+  process is the only trace of its files and stays until it is tapped or wiped away (`uploads/JobRun`).
+  The room's failed row, and the notice "A file was not sent." where no handle of the room was open, say it there;
+  the notice for the room a tap opens goes, so that it is not told twice.
+- When the process dies the system starts the job again in a new one, which knows of no upload (their
+  text is written down nowhere): the app says "A file may not have been sent", unless a line about files not
+  sent stands already, and ends the job.
+- The lines hold numbers only: no name of a file, a room or a person. Their ids are 1 and 2, push's is 0 and
+  push clears only those.
+- The job asks for a network, any with `NET_CAPABILITY_INTERNET`: not a checked Internet (a workspace in
+  a local network) and no VPN refused. It gives no estimate of the size, which can keep it from starting. When the
+  network goes, the system stops the job and starts it again later, but only while something is still being
+  sent (`UploadKeeper.jobStopped`). Nothing keeps the process after such a stop: while it lives, a failure is said
+  and the job taken back at once; an app swiped away may die before its upload has failed, and then nothing is
+  said until the network is back and the job starts again ("A file may not have been sent"). An upload that broke
+  is not repeated by itself (it could be posted twice).
+- Known limits: after a kill the job may come back only when the app is next opened. A server's own limit on the
+  time of a request (Node's default is five minutes) ends a slow upload, which is then said as a failure.
+
+Not there yet: sharing into Rustket from another app, files that go on being sent on Android 13 and
+earlier (it would take a foreground service), pictures of other hosts (link
 previews, integration cards: not loaded, the owner's decision), a pager through a room's
 pictures, recording a voice message. Audio and video are downloaded whole before they play, and
 the app strips no EXIF (the server's setting does).
