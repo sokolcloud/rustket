@@ -270,7 +270,14 @@ impl App {
                     // Events were dropped (or the link was down): the Threads
                     // loader re-checks rooms with replies once the delta is in.
                     s.threads.note_missed_live(&s.workspace);
-                    let sync = self.resync(&sid);
+                    // One that hangs on the connection before does not hold
+                    // back the missed messages.
+                    let outlived = reconnected && s.workspace.sync_is_outlived();
+                    let sync = if outlived {
+                        self.resync_with(&sid, driver::SyncDriver::reconnected)
+                    } else {
+                        self.resync(&sid)
+                    };
                     let rooms = if reconnected {
                         let boot = self.uikit_bootstrap(&sid);
                         let rooms = self.for_rooms(&sid, None, |rv, ctx| rv.on_reconnect(ctx));
@@ -337,12 +344,20 @@ impl App {
     /// Delta sync (initial load when nothing was loaded yet); coalesced while
     /// a sync runs.
     pub(super) fn resync(&mut self, sid: &ServerId) -> Task<Message> {
+        self.resync_with(sid, driver::SyncDriver::resync)
+    }
+
+    fn resync_with(
+        &mut self,
+        sid: &ServerId,
+        ask: impl FnOnce(&mut driver::SyncDriver, Option<RcDate>, bool) -> Fetch,
+    ) -> Task<Message> {
         let Some(s) = self.servers.get_mut(sid) else {
             return Task::none();
         };
         let rest = s.session.as_ref().map(|h| h.rest().clone());
         let last_sync = s.workspace.last_sync();
-        let fetch = s.drive_sync(|d| d.resync(last_sync, rest.is_some()));
+        let fetch = s.drive_sync(|d| ask(d, last_sync, rest.is_some()));
         // Rooms without a watch (the server refused it) get theirs beside
         // the sync, and their room syncs wait for it: a deletion is in the
         // one or on the other.
@@ -429,14 +444,15 @@ impl App {
         &mut self,
         sid: ServerId,
         epoch: u64,
+        link: u64,
         r: Result<Box<sync::InitialData>, Failure>,
     ) -> Task<Message> {
         let last_room = self.config.server(&sid).and_then(|e| e.last_room.clone());
         let Some(s) = self.servers.get_mut(&sid) else {
             return Task::none();
         };
-        if !s.is_current(epoch) {
-            tracing::debug!(server = %sid, "dropping initial load of an old session");
+        if !s.is_current(epoch) || !s.sync_driver().is_current(link) {
+            tracing::debug!(server = %sid, "dropping the initial load of an old session or connection");
             return Task::none();
         }
         let data = match r {
@@ -502,13 +518,14 @@ impl App {
         &mut self,
         sid: ServerId,
         epoch: u64,
+        link: u64,
         delta: Result<Box<sync::DeltaData>, Failure>,
         rooms: Vec<Result<sync::RoomSync, Failure>>,
     ) -> Task<Message> {
         let Some(s) = self.servers.get_mut(&sid) else {
             return Task::none();
         };
-        if !s.is_current(epoch) {
+        if !s.is_current(epoch) || !s.sync_driver().is_current(link) {
             return Task::none();
         }
         let error = driver::apply_resync(&mut s.workspace, delta.map(|d| *d), rooms);
@@ -536,7 +553,8 @@ fn retry_owed_later(sid: &ServerId, s: &mut ServerState) -> Task<Message> {
 }
 
 /// Starts what `fetch` asks for on `s`; its result comes back as
-/// `InitialLoaded` / `Resynced` tagged with the session generation.
+/// `InitialLoaded` / `Resynced` tagged with the session generation and the
+/// sync's number. A sync still running is one given up: it is aborted.
 fn start_sync(
     sid: &ServerId,
     s: &mut ServerState,
@@ -548,11 +566,15 @@ fn start_sync(
     };
     let sid = sid.clone();
     let epoch = s.generation;
+    let link = s.sync_run.link;
     if fetch != Fetch::Nothing {
         s.owed_sync.cancel();
+        if let Some(old) = s.sync_task.take() {
+            old.abort();
+        }
     }
-    match fetch {
-        Fetch::Nothing => Task::none(),
+    let task = match fetch {
+        Fetch::Nothing => return Task::none(),
         Fetch::Initial => {
             s.threads.sync_started(&s.workspace);
             s.workspace.note_sync_started();
@@ -563,7 +585,7 @@ fn start_sync(
                         .map(Box::new)
                         .map_err(Failure::from)
                 },
-                move |r| Message::InitialLoaded(sid.clone(), epoch, r),
+                move |r| Message::InitialLoaded(sid.clone(), epoch, link, r),
             )
         }
         Fetch::Delta(since) => {
@@ -582,10 +604,13 @@ fn start_sync(
                         .collect::<Vec<_>>();
                     (delta, rooms)
                 },
-                move |(d, r)| Message::Resynced(sid.clone(), epoch, d, r),
+                move |(d, r)| Message::Resynced(sid.clone(), epoch, link, d, r),
             )
         }
-    }
+    };
+    let (task, handle) = task.abortable();
+    s.sync_task = Some(handle);
+    task
 }
 
 #[cfg(test)]

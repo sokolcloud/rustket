@@ -205,8 +205,10 @@ pub enum Message {
     Room(ServerId, u64, String, room::Message),
     /// Session subscription output: server, session generation, event.
     Server(ServerId, u64, ServerEvent),
-    InitialLoaded(ServerId, u64, Res<Box<InitialData>>),
-    Resynced(ServerId, u64, Res<Box<DeltaData>>, Vec<Res<RoomSync>>),
+    /// Tagged with the session generation and the sync's number
+    /// (`rustket_core::sync::driver::Run::link`), as `Resynced`.
+    InitialLoaded(ServerId, u64, u64, Res<Box<InitialData>>),
+    Resynced(ServerId, u64, u64, Res<Box<DeltaData>>, Vec<Res<RoomSync>>),
     /// Retry a failed initial load / delta sync.
     RetrySync(ServerId, u64),
     /// Ask the parts the last sync did not bring again: session generation,

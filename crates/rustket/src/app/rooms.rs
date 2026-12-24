@@ -362,9 +362,13 @@ impl App {
         if !s.is_current(epoch) {
             // The result of a send still settles: the later messages of the
             // room wait for it.
-            let sent = m.sent_id();
-            if sent.is_some_and(|id| s.workspace.outbox_items().any(|i| i.message.id == id)) {
+            let Some(id) = m.sent_id() else {
+                return Task::none();
+            };
+            if s.workspace.outbox_items().any(|i| i.message.id == id) {
                 room::orphan_result(m, &sid, &rid, &mut s.workspace);
+            } else {
+                room::composer::outbox_forget_done(&sid, id);
             }
             return Task::none();
         }

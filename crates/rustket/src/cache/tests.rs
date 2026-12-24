@@ -140,7 +140,7 @@ fn close_aborts_the_queued_send() {
     let mut s = thread_server();
     let (_task, handle) = Task::<Message>::future(std::future::pending()).abortable();
     s.cache.sending.insert("m".into(), handle.clone());
-    crate::room::composer::outbox_start(&s.id, "a", "m");
+    crate::room::composer::outbox_start(&s.id, "a", "m", 0);
     close(&mut s);
     assert!(!crate::room::composer::outbox_sending(&s.id, "m"));
     assert!(handle.is_aborted());
@@ -1458,6 +1458,8 @@ struct Chat {
     looks: std::collections::VecDeque<Look>,
     /// `chat.syncMessages` is refused.
     no_sync: bool,
+    /// `chat.react` is refused.
+    no_react: bool,
     /// The request being answered is held back ([`Answer::Hang`]).
     hang: bool,
     /// Texts and messages in the order they were stored.
@@ -1551,6 +1553,17 @@ impl Chat {
             }
             let ok = r#"{"success":true,"result":{"updated":[],"deleted":[]}}"#;
             return Some((200, ok.into(), false));
+        }
+        if path.contains("chat.react") {
+            let v: serde_json::Value = serde_json::from_str(body).unwrap();
+            let (id, emoji) = (&v["messageId"], &v["emoji"]);
+            assert!(self.stored.iter().any(|m| m["_id"] == *id));
+            self.calls
+                .push(format!("react {}", emoji.as_str().unwrap()));
+            if self.no_react {
+                return error(403, "error-not-allowed");
+            }
+            return Some((200, r#"{"success":true}"#.into(), false));
         }
         if path.contains("/api/v1/me") {
             let ok = serde_json::json!({"success": true, "_id": UID, "username": UID});
@@ -1785,6 +1798,53 @@ impl Live {
     /// One hanging request ends.
     fn release(&self) {
         self.gate.add_permits(1);
+    }
+
+    fn event(&mut self, e: rocketchat::SessionEvent) {
+        let (sid, epoch) = (self.e.sid.clone(), self.e.s().generation);
+        let e = crate::session::ServerEvent::Event(Box::new(e));
+        self.update(Message::Server(sid, epoch, e));
+    }
+
+    /// The session loses its connection.
+    fn lost(&mut self) {
+        // As the session does, before it tells.
+        self.e.s().session.as_ref().unwrap().rest().renew();
+        self.event(rocketchat::SessionEvent::Connection(
+            rocketchat::session::ConnectionState::Connecting,
+        ));
+    }
+
+    /// The connection is back, and a resync runs.
+    fn back(&mut self) {
+        self.event(rocketchat::SessionEvent::Resync {
+            reason: rocketchat::session::ResyncReason::Reconnected,
+            complete: true,
+        });
+        assert!(online(self.e.s()) && !self.e.s().workspace.is_up_to_date());
+    }
+
+    /// That resync's delta arrives.
+    fn resynced(&mut self, delta: rustket_core::sync::DeltaData) {
+        let (sid, epoch, link) = {
+            let s = self.e.s();
+            assert!(s.syncing, "a resync runs");
+            (s.id.clone(), s.generation, s.sync_run.link)
+        };
+        let delta = Ok(Box::new(delta));
+        self.update(Message::Resynced(sid, epoch, link, delta, Vec::new()));
+        assert!(self.e.s().workspace.is_up_to_date());
+    }
+
+    fn reconnect(&mut self) {
+        self.lost();
+        self.back();
+        self.resynced(Default::default());
+    }
+
+    fn sending(&self, text: &str) -> bool {
+        self.item(text)
+            .is_some_and(|i| i.state == DeliveryState::Sending)
     }
 
     /// E2E is on, the server allows plaintext, no key is loaded.
@@ -2664,4 +2724,532 @@ async fn a_send_of_an_older_session_does_not_hold_its_room() {
     l.release();
     l.until_sent().await;
     assert_eq!(l.stored(), ["due"]);
+}
+
+// --- the connection is made anew while a send hangs on the old one ---
+
+/// "one" of room `a` is sent, by the composer or by the queue.
+async fn send_one_of(l: &mut Live, queue: bool) {
+    if queue {
+        let m = l.e.ws().new_local_message("a", "one", None, false);
+        enqueue_scheduled(l.e.sm(), m);
+        l.update(Message::Noop);
+    } else {
+        l.send("one");
+    }
+    l.until_called("send one").await;
+}
+
+/// The first message hangs on the dead connection. Once the app is connected
+/// again and up to date it is sent anew, with those behind it, in their order;
+/// its row never says that it waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hanging_send_holds_nothing_after_a_reconnect() {
+    for queue in [false, true] {
+        for (hangs, sends) in [(Answer::Hang, 4), (Answer::Late, 3)] {
+            let mut l = Live::new(&[hangs]).await;
+            send_one_of(&mut l, queue).await;
+            l.send("two");
+            l.send("three");
+            l.lost();
+            assert!(l.sending("one"), "it may still be answered");
+            l.back();
+            assert!(l.sending("one"));
+            assert_eq!(l.count("get"), 0);
+            l.resynced(Default::default());
+            assert!(l.sending("one"));
+            assert_eq!(l.waiting("two"), Some(WaitFor::InFlight));
+            assert_eq!(l.waiting("three"), Some(WaitFor::InFlight));
+            // Nothing is released: the old request hangs on.
+            l.until_sent().await;
+            assert_eq!(l.stored(), ["one", "two", "three"]);
+            assert_eq!((l.count("send"), l.count("get")), (sends, 1));
+            assert!(l.e.s().cache.sending.is_empty());
+        }
+    }
+}
+
+/// Only the realtime connection broke for a moment: a send that is answered
+/// before the resync is done with, without a look.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_answered_across_a_short_loss_is_done() {
+    for queue in [false, true] {
+        let mut l = Live::new(&[Answer::Late]).await;
+        send_one_of(&mut l, queue).await;
+        l.send("two");
+        l.lost();
+        l.back();
+        l.release();
+        // The answer comes before that of the resync.
+        while l.item("one").is_some() {
+            let m = tokio::time::timeout(WAIT, l.rx.recv()).await.unwrap();
+            let m = m.unwrap();
+            if !matches!(m, Message::Resynced(..)) {
+                l.update(m);
+            }
+        }
+        assert!(l.item("two").is_some(), "not before the resync");
+        l.resynced(Default::default());
+        l.until_sent().await;
+        assert_eq!(l.stored(), ["one", "two"]);
+        assert_eq!((l.count("send"), l.count("get")), (2, 0));
+    }
+}
+
+/// The answer is here but not applied yet when the send would be given up: it
+/// is used.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_at_the_moment_of_giving_up_is_used() {
+    for queue in [false, true] {
+        let mut l = Live::new(&[]).await;
+        l.lost();
+        l.back();
+        // What the reconnect itself asked is answered and applied.
+        l.resynced(Default::default());
+        send_one_of(&mut l, queue).await;
+        let mut held = Vec::new();
+        loop {
+            let m = tokio::time::timeout(WAIT, l.rx.recv()).await.unwrap();
+            let m = m.unwrap();
+            let ours = match &m {
+                Message::Cache(Msg::Sent(..)) => true,
+                Message::Room(_, _, _, r) => r.sent_id().is_some(),
+                _ => false,
+            };
+            held.push(m);
+            if ours {
+                break;
+            }
+        }
+        l.reconnect();
+        assert!(l.sending("one"));
+        for m in held {
+            l.update(m);
+        }
+        assert!(l.item("one").is_none(), "{queue}");
+        assert_eq!((l.count("send"), l.count("get")), (1, 0));
+    }
+}
+
+/// A result that comes after its send was given up is told so, also while the
+/// message is being sent again.
+#[test]
+fn a_result_of_a_send_given_up_is_not_used() {
+    use crate::room::composer::{outbox_finish, outbox_give_up, outbox_sending, outbox_start};
+    let sid = ServerId("s-given-up".into());
+    let first = outbox_start(&sid, "a", "m", 1);
+    assert!(outbox_give_up(&sid, 1).is_empty(), "the same connection");
+    assert!(outbox_give_up(&ServerId("other".into()), 2).is_empty());
+    assert_eq!(outbox_give_up(&sid, 2), ["m"]);
+    assert!(!outbox_sending(&sid, "m"));
+    assert!(!outbox_finish(&sid, "m", first, None));
+    let second = outbox_start(&sid, "a", "m", 2);
+    assert!(!outbox_finish(&sid, "m", first, None));
+    assert_eq!(outbox_give_up(&sid, 3), ["m"], "the second still runs");
+    let third = outbox_start(&sid, "a", "m", 3);
+    assert!(!outbox_finish(&sid, "m", second, None));
+    assert!(outbox_finish(&sid, "m", third, None));
+    assert!(outbox_give_up(&sid, 4).is_empty(), "answered");
+}
+
+/// Hanging sends of the queue in as many rooms as it serves at once do not
+/// keep the message of another room back.
+#[tokio::test(flavor = "multi_thread")]
+async fn hanging_sends_of_the_queue_hold_no_place() {
+    let mut l = Live::new(&[Answer::Hang; MAX_SENDING]).await;
+    let rooms = ["a", "b", "c", "d", "e"];
+    load_initial(l.e.ws(), &rooms);
+    for rid in rooms {
+        let m = l.e.ws().new_local_message(rid, rid, None, false);
+        enqueue_scheduled(l.e.sm(), m);
+    }
+    l.update(Message::Noop);
+    wait_until("four hang", || l.count("send") == MAX_SENDING).await;
+    assert_eq!(l.e.s().cache.sending.len(), MAX_SENDING);
+    l.reconnect();
+    l.until_sent().await;
+    let mut stored = l.stored();
+    stored.sort();
+    assert_eq!(stored, rooms);
+}
+
+/// The room was encrypted while the send hung: it does not go out plain again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_given_up_follows_its_room() {
+    for queue in [false, true] {
+        let mut l = Live::new(&[Answer::Hang]).await;
+        l.allow_plaintext();
+        send_one_of(&mut l, queue).await;
+        l.lost();
+        l.back();
+        l.resynced(rustket_core::sync::DeltaData {
+            rooms: rocketchat::models::UpdatedSince {
+                update: vec![encrypted_a()],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert_eq!(l.waiting("one"), Some(WaitFor::RoomKey));
+        assert!(l.e.s().cache.sending.is_empty());
+        assert_eq!(l.count("send"), 1);
+    }
+}
+
+/// A poll whose send hangs gets its option reactions once: when the look finds
+/// it, when it is sent again, and when the server's own copy came first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_poll_given_up_gets_its_reactions_once() {
+    for queue in [false, true] {
+        for (hangs, copy) in [
+            (Answer::Hang, false),
+            (Answer::Late, false),
+            (Answer::Late, true),
+        ] {
+            let mut l = Live::new(&[hangs]).await;
+            send_one_of(&mut l, queue).await;
+            let id = l.item("one").unwrap().message.id;
+            let sid = l.e.sid.clone();
+            let options = [":one:".into(), ":two:".into()];
+            crate::room::composer::poll_reactions_restore(&sid, &id, &options);
+            if copy {
+                let m = l.chat.lock().unwrap().stored[0].clone();
+                l.e.ws().apply_message(serde_json::from_value(m).unwrap());
+                assert!(l.item("one").is_none());
+            }
+            l.reconnect();
+            l.until_sent().await;
+            wait_until("the reactions", || l.count("react") >= 2).await;
+            l.reconnect();
+            l.release();
+            l.send("last");
+            l.until_sent().await;
+            let calls = l.chat.lock().unwrap().calls.clone();
+            let reacts = calls.iter().filter(|c| c.starts_with("react"));
+            assert_eq!(reacts.collect::<Vec<_>>(), ["react :one:", "react :two:"]);
+            assert_eq!(l.stored(), ["one", "last"]);
+        }
+    }
+}
+
+/// A poll's send failed or was given up, and the look for it fails too; then the
+/// stream brings the poll. It gets its option reactions, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_poll_the_stream_brings_gets_its_reactions() {
+    for queue in [false, true] {
+        for given_up in [false, true] {
+            let answer = if given_up {
+                Answer::Late
+            } else {
+                Answer::StoreAndReset
+            };
+            let mut l = Live::new(&[answer]).await;
+            let bad = [Look::BadGateway; 2];
+            l.chat.lock().unwrap().looks.extend(bad);
+            send_one_of(&mut l, queue).await;
+            let id = l.item("one").unwrap().message.id;
+            let sid = l.e.sid.clone();
+            let options = [":one:".into(), ":two:".into()];
+            crate::room::composer::poll_reactions_restore(&sid, &id, &options);
+            if given_up {
+                l.reconnect();
+            }
+            l.until("the look failed", |l| {
+                l.waiting("one") == Some(WaitFor::NextTry)
+            })
+            .await;
+            assert_eq!(l.count("react"), 0);
+            let m = l.chat.lock().unwrap().stored[0].clone();
+            l.e.ws().apply_message(serde_json::from_value(m).unwrap());
+            assert!(l.item("one").is_none());
+            l.update(Message::Noop);
+            wait_until("the reactions", || l.count("react") >= 2).await;
+            l.reconnect();
+            l.release();
+            l.send("last");
+            l.until_sent().await;
+            assert_eq!(l.count("react"), 2);
+            assert_eq!(l.stored(), ["one", "last"]);
+        }
+    }
+}
+
+/// The user reads that the option reactions could not be added, also when the
+/// stream brings the poll before its send is answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_reactions_are_said_whatever_comes_first() {
+    for stream_first in [false, true] {
+        let mut l = Live::new(&[Answer::Late]).await;
+        l.chat.lock().unwrap().no_react = true;
+        send_one_of(&mut l, false).await;
+        let id = l.item("one").unwrap().message.id;
+        crate::room::composer::poll_reactions_restore(&l.e.sid.clone(), &id, &[":one:".into()]);
+        let toasts = l.e.app.toasts.len();
+        if stream_first {
+            let m = l.chat.lock().unwrap().stored[0].clone();
+            l.e.ws().apply_message(serde_json::from_value(m).unwrap());
+            assert!(l.item("one").is_none());
+            l.update(Message::Noop);
+        }
+        l.release();
+        l.until("the refusal is said", |l| l.e.app.toasts.len() > toasts)
+            .await;
+        assert_eq!(l.e.app.toasts.len(), toasts + 1);
+        assert_eq!(l.count("react"), 1);
+    }
+}
+
+/// A poll that arrived and was deleted gets no reactions, nor does a scheduled
+/// one while it waits or when the user deletes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_poll_that_is_not_there_gets_no_reactions() {
+    use crate::room::composer::{poll_reactions_peek, poll_reactions_restore};
+    let mut l = Live::new(&[Answer::StoreAndReset]).await;
+    let sid = l.e.sid.clone();
+    let m = l.e.ws().new_local_message("a", "later", None, false);
+    let later = m.id.clone();
+    l.e.ws().schedule_message(m, i64::MAX);
+    poll_reactions_restore(&sid, &later, &[":one:".into()]);
+    l.chat.lock().unwrap().looks.push_back(Look::Hidden);
+    l.send("one");
+    let id = l.item("one").unwrap().message.id;
+    poll_reactions_restore(&sid, &id, &[":one:".into()]);
+    l.until_sent().await;
+    assert!(poll_reactions_peek(&sid, &id).is_empty());
+    assert_eq!(poll_reactions_peek(&sid, &later), [":one:"]);
+    let delete = crate::drafts::missed::MissedMsg::Delete(sid.clone(), later.clone());
+    l.e.app.missed_scheduled();
+    l.update(Message::Missed(delete));
+    assert!(l.e.s().workspace.scheduled().is_empty());
+    // Time for a request that must not come.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(l.count("react"), 0);
+}
+
+/// Encrypted meanwhile, a send given up asks for the user's word unless the
+/// resync brought the message.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_resync_brings_a_send_given_up() {
+    let mut l = Live::new(&[Answer::Late]).await;
+    l.allow_plaintext();
+    l.send("one");
+    l.until_called("send one").await;
+    l.lost();
+    l.back();
+    let (sid, epoch, link) = {
+        let s = l.e.s();
+        (s.id.clone(), s.generation, s.sync_run.link)
+    };
+    let delta = rustket_core::sync::DeltaData {
+        rooms: rocketchat::models::UpdatedSince {
+            update: vec![encrypted_a()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let m = l.chat.lock().unwrap().stored[0].clone();
+    let rooms = vec![Ok(rustket_core::sync::RoomSync {
+        rid: "a".into(),
+        updated: vec![serde_json::from_value(m).unwrap()],
+        ..Default::default()
+    })];
+    let delta = Ok(Box::new(delta));
+    l.update(Message::Resynced(sid, epoch, link, delta, rooms));
+    assert!(l.item("one").is_none());
+    assert_eq!((l.count("send"), l.count("get")), (1, 0));
+}
+
+/// After a reconnect the queue's own pause ends within seconds and its tries
+/// count anew; the pause of a rate limit stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_shortens_the_pauses() {
+    let now = || chrono::Utc::now().timestamp_millis();
+    let mut l = Live::new(&[Answer::BadGateway, Answer::BadGateway]).await;
+    l.send("one");
+    l.until("it waits", |l| l.waits("one") && l.retry_pending())
+        .await;
+    let id = l.item("one").unwrap().message.id;
+    let far = now() + 240_000;
+    let c = &mut l.e.sm().cache;
+    c.retry.insert(id.clone(), far);
+    c.tries.insert(id.clone(), MAX_SEND_TRIES);
+    l.lost();
+    l.back();
+    assert_eq!(l.e.s().cache.due(&id), Some(far), "not before the resync");
+    l.resynced(Default::default());
+    let at = l.e.s().cache.due(&id).unwrap();
+    assert!(at <= now() + RETRY_RECONNECTED_MS, "{at}");
+    assert!(l.e.s().cache.tries.is_empty());
+    assert_eq!(l.waiting("one"), Some(WaitFor::NextTry));
+    // Only once for a connection.
+    l.e.sm().cache.retry.insert(id.clone(), far);
+    l.update(Message::Noop);
+    assert_eq!(l.e.s().cache.due(&id), Some(far));
+
+    l.e.sm().cache.paused = Some(far);
+    l.reconnect();
+    assert_eq!(l.e.s().cache.due(&id), Some(far));
+    l.retry_due();
+    l.until_sent().await;
+    assert_eq!(l.stored(), ["one"]);
+}
+
+/// Sign-out while the queue looks a message up: it is not posted any more,
+/// with a cache on disk or without one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_out_stops_the_queues_sends() {
+    for disk in [true, false] {
+        let mut l = Live::new(&[Answer::Hang]).await;
+        if !disk {
+            l.e.app.offline = Caches::default();
+        }
+        send_one_of(&mut l, true).await;
+        let task = l.e.s().cache.sending.values().next().unwrap().clone();
+        let id = l.item("one").unwrap().message.id;
+        let sid = l.e.sid.clone();
+        let _ = purge(&mut l.e.app, &sid);
+        assert!(task.is_aborted(), "{disk}");
+        assert!(!crate::room::composer::outbox_sending(&sid, &id));
+        assert!(l.e.s().cache.sending.is_empty());
+    }
+}
+
+/// Nothing of a composer's send is kept for an account that signed out or
+/// whose session was replaced, when the message is not unsent any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_result_is_kept_for_a_message_that_is_gone() {
+    use crate::room::composer::outbox_sending;
+    // The session was replaced, and the stream brought the message.
+    let mut l = Live::new(&[Answer::Late]).await;
+    l.send("one");
+    l.until_called("send one").await;
+    let id = l.item("one").unwrap().message.id;
+    let sid = l.e.sid.clone();
+    let m = l.chat.lock().unwrap().stored[0].clone();
+    l.e.ws().apply_message(serde_json::from_value(m).unwrap());
+    l.e.sm().generation += 1;
+    assert!(outbox_sending(&sid, &id));
+    l.release();
+    l.until("its result", |_| !outbox_sending(&sid, &id)).await;
+
+    let mut l = Live::new(&[Answer::Late]).await;
+    l.send("one");
+    l.until_called("send one").await;
+    let id = l.item("one").unwrap().message.id;
+    let sid = l.e.sid.clone();
+    l.e.sm().reset();
+    let _ = purge(&mut l.e.app, &sid);
+    assert!(!outbox_sending(&sid, &id));
+}
+
+/// A scheduled message that falls due while the rooms are being brought up to
+/// date is judged after that: one accepted for encryption is not turned away
+/// by a state from before. When the catch-up takes longer than the grace time
+/// it is not missed: it waits in its room, and goes out by the state that came.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_message_is_judged_by_a_room_up_to_date() {
+    use rocketchat::SessionEvent as E;
+    use rocketchat::session::{ConnectionState as Link, ResyncReason};
+    use rustket_core::scheduled::MISSED_GRACE_MS;
+    for long in [false, true] {
+        let (mut l, _) = encrypting(&[], false).await;
+        let m = l.e.ws().new_local_message("a", "secret", None, false);
+        let id = m.id.clone();
+        l.e.ws().schedule_message(m, 5_000);
+        switch_off(&mut l, Off::Room);
+        // As `after_update` does, with the test's clock.
+        let tick = |l: &mut Live, at: i64| {
+            let missed = tick_scheduled(l.e.sm(), at);
+            let there = l.e.s().workspace.scheduled().get(&id).map(|s| s.missed);
+            (missed.len(), there)
+        };
+        let quiet = |l: &mut Live, e| {
+            rustket_core::session::apply_event(l.e.ws(), &e);
+        };
+        quiet(&mut l, E::Connection(Link::Connecting));
+        quiet(
+            &mut l,
+            E::Resync {
+                reason: ResyncReason::Reconnected,
+                complete: true,
+            },
+        );
+        assert_eq!(tick(&mut l, 5_000), (0, Some(false)));
+        let end = 5_000 + MISSED_GRACE_MS;
+        assert_eq!(tick(&mut l, end), (0, Some(false)));
+        if long {
+            assert_eq!(tick(&mut l, end + 1), (0, None));
+            l.update(Message::Noop);
+            assert_eq!(l.waiting("secret"), Some(WaitFor::Encryption));
+            assert_eq!(l.count("send"), 0);
+        }
+        let ws = l.e.ws();
+        let _ = rustket_core::sync::driver::room_marks(ws, []);
+        let delta = rustket_core::sync::DeltaData {
+            rooms: rocketchat::models::UpdatedSince {
+                update: vec![encrypted_a()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let delta = Ok::<_, String>(delta);
+        assert!(rustket_core::sync::driver::apply_resync(ws, delta, Vec::new()).is_none());
+        assert_eq!(tick(&mut l, end + 1), (0, None), "it is on its way");
+        assert!(l.item("secret").is_some());
+        l.update(Message::Noop);
+        l.until_sent().await;
+        let bodies = l.chat.lock().unwrap().bodies.clone();
+        assert_eq!(bodies.len(), 1);
+        assert!(!bodies[0].contains("secret"));
+    }
+}
+
+/// A new connection while a resync runs: the running one is given up, its late
+/// result is dropped, and the new one brings the rooms up to date.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_gives_up_the_running_resync() {
+    let mut l = Live::new(&[]).await;
+    l.lost();
+    l.back();
+    let (sid, epoch, first) = {
+        let s = l.e.s();
+        (s.id.clone(), s.generation, s.sync_run.link)
+    };
+    let old = l.e.s().sync_task.clone().unwrap();
+    let since = l.e.s().workspace.last_sync();
+    l.lost();
+    assert!(!old.is_aborted());
+    l.back();
+    assert!(old.is_aborted());
+    let s = l.e.s();
+    assert!(s.syncing && !s.resync_pending);
+    assert_eq!(s.workspace.last_sync(), since);
+    let late = rustket_core::sync::DeltaData {
+        next_since: RcDate::from_millis(9_000),
+        ..Default::default()
+    };
+    let late = Message::Resynced(sid, epoch, first, Ok(Box::new(late)), Vec::new());
+    l.update(late);
+    let s = l.e.s();
+    assert!(s.syncing, "the new one still runs");
+    assert_eq!(s.workspace.last_sync(), since);
+    assert!(!s.workspace.is_up_to_date());
+    l.resynced(Default::default());
+    assert!(!l.e.s().syncing);
+}
+
+/// The second `Reconnected` of one connection, once its streams are whole,
+/// gives nothing up: the resync runs on the connection that is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_connection_does_not_give_its_resync_up() {
+    let mut l = Live::new(&[]).await;
+    let sign = |complete| rocketchat::SessionEvent::Resync {
+        reason: rocketchat::session::ResyncReason::Reconnected,
+        complete,
+    };
+    l.lost();
+    l.event(sign(false));
+    let task = l.e.s().sync_task.clone().unwrap();
+    l.event(sign(true));
+    assert!(!task.is_aborted());
+    assert!(l.e.s().syncing && l.e.s().resync_pending);
 }

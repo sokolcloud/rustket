@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use rocketchat::tls::Fingerprint;
 use rocketchat::{Credentials, ServerUrl, TlsContext};
 use rustket_core::config::ServerEntry;
+use rustket_core::sync::driver::Run;
 use rustket_core::sync::{OwedDriver, SyncDriver};
 use rustket_core::{ServerId, Workspace};
 
@@ -155,6 +156,9 @@ pub struct ServerState {
     pub resync_pending: bool,
     /// Consecutive failed syncs (backoff) and the last error (banner).
     pub sync_attempt: u32,
+    /// The running sync's part of [`SyncDriver`], and its task.
+    pub sync_run: Run,
+    pub sync_task: Option<iced::task::Handle>,
     pub sync_error: Option<String>,
     /// Retries of what the last sync did not bring (`Workspace::owed`).
     pub owed_sync: OwedDriver,
@@ -232,6 +236,8 @@ impl ServerState {
             syncing: false,
             resync_pending: false,
             sync_attempt: 0,
+            sync_run: Run::default(),
+            sync_task: None,
             sync_error: None,
             owed_sync: OwedDriver::default(),
             pending_room: None,
@@ -473,6 +479,7 @@ impl ServerState {
             syncing: self.syncing,
             pending: self.resync_pending,
             attempt: self.sync_attempt,
+            run: self.sync_run,
         }
     }
 
@@ -480,6 +487,7 @@ impl ServerState {
         self.syncing = d.syncing;
         self.resync_pending = d.pending;
         self.sync_attempt = d.attempt;
+        self.sync_run = d.run;
     }
 
     /// Runs `f` on the sync state and stores the result before returning.

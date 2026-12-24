@@ -662,7 +662,8 @@ with `send_at` (schema 3). Due ones become queued outbox entries
 (`cache::tick_scheduled` / `enqueue_scheduled`, run in `after_update` before
 `cache::after_update`, which sends queued entries also without a cache);
 ones more than `MISSED_GRACE_MS` late are marked missed and open
-`Modal::Missed` (`drafts::missed`). Drafts are the workspace's composer
+`Modal::Missed` (`drafts::missed`); one that fell due while the rooms were
+being brought up to date waits in its room after that time. Drafts are the workspace's composer
 drafts; opening the view stores the open room's composer texts first.
 
 ### Quiet time (`src/quiet.rs`, `rustket_core::quiet`, glue `src/app/quiet.rs`)
@@ -702,4 +703,5 @@ appends `[title](url)` to the description (`rooms.saveRoomSettings`). Polls
 follow `docs/polls.md`: the timeline row draws `poll_card` instead of the
 body, and a click is the row's `React`; the composer's chart button opens
 the "Create poll" dialog, and the option reactions are added after
-`Message::Sent` for that local id.
+`Message::Sent` for that local id, or by `cache::add_owed_reactions` when the
+poll arrived without its send saying so.

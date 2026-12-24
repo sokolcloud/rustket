@@ -134,6 +134,7 @@ async fn restart_shows_the_cache_until_the_initial_load() {
     let _ = app.update(Message::InitialLoaded(
         sid.clone(),
         epoch,
+        0,
         Ok(Box::new(InitialData {
             me: rocketchat::models::User {
                 id: UID.into(),
@@ -229,6 +230,7 @@ async fn restart_shows_the_cache_until_the_initial_load() {
     let _ = app.update(Message::InitialLoaded(
         sid.clone(),
         epoch,
+        0,
         Ok(Box::new(InitialData {
             me: rocketchat::models::User {
                 id: UID.into(),

@@ -43,6 +43,8 @@ pub(super) struct SessionState {
     pub(super) handle: Option<SessionHandle>,
     pub(super) runner: Option<Runner>,
     pub(super) driver: SyncDriver,
+    /// The task of the last sync this session started.
+    sync: Option<AbortHandle>,
     /// Grows with every runner spawn and every stop: results of a sync of an
     /// older session are dropped.
     pub(super) generation: u64,
@@ -151,12 +153,16 @@ impl Account {
 pub(crate) enum SessionDone {
     InitialLoaded {
         generation: u64,
+        /// The sync's number (`driver::Run::link`).
+        link: u64,
         /// `rooms::sync_started` when the load started.
         started: rooms::SyncStart,
         result: Box<rocketchat::Result<InitialData>>,
     },
     Resynced {
         generation: u64,
+        /// The sync's number (`driver::Run::link`).
+        link: u64,
         /// `rooms::sync_started` when the resync started.
         started: rooms::SyncStart,
         delta: Box<rocketchat::Result<DeltaData>>,
@@ -289,6 +295,7 @@ fn stop_with(actor: &mut Actor, away: bool) -> Option<Closing> {
     s.clear_retry();
     s.cancel_owed();
     s.generation += 1;
+    s.sync = None;
     s.driver.restart();
     let handle = s.handle.take().or(queued)?;
     Some(close_in_background(sid.clone(), async move {
@@ -463,7 +470,13 @@ fn on_event(actor: &mut Actor, ev: &SessionEvent) {
         Followup::Resync { reconnected } => {
             tracing::debug!(server = %actor.sid, reconnected, "resync started");
             rooms::start_catch_up(actor);
-            resync(actor);
+            if reconnected && actor.ws.sync_is_outlived() {
+                // One that hangs on the connection before does not hold back
+                // the missed messages.
+                resync_with(actor, SyncDriver::reconnected);
+            } else {
+                resync(actor);
+            }
             if reconnected {
                 rooms::on_reconnect(actor, true);
             }
@@ -533,12 +546,19 @@ fn initial_load(actor: &mut Actor) {
 /// A delta sync (the full load when nothing was loaded yet, or after a long
 /// suspension: `lifecycle::delta_allowed`), coalesced while a sync runs.
 pub(super) fn resync(actor: &mut Actor) {
+    resync_with(actor, SyncDriver::resync);
+}
+
+fn resync_with(
+    actor: &mut Actor,
+    ask: impl FnOnce(&mut SyncDriver, Option<rocketchat::RcDate>, bool) -> Fetch,
+) {
     let rest = session_rest(actor);
     let last_sync = actor
         .ws
         .last_sync()
         .filter(|_| lifecycle::delta_allowed(actor));
-    let fetch = actor.session.driver.resync(last_sync, rest.is_some());
+    let fetch = ask(&mut actor.session.driver, last_sync, rest.is_some());
     start_fetch(actor, fetch, rest);
 }
 
@@ -547,22 +567,30 @@ fn start_fetch(actor: &mut Actor, fetch: Fetch, rest: Option<RestClient>) {
         return;
     };
     let (tx, generation) = (actor.done_tx.clone(), actor.session.generation);
+    let link = actor.session.driver.run.link;
     if fetch != Fetch::Nothing {
         actor.session.cancel_owed();
+        // One still running is one given up.
+        if let Some(old) = actor.session.sync.take() {
+            old.abort();
+        }
     }
     match fetch {
         Fetch::Nothing => {}
         Fetch::Initial => {
             actor.session.clear_retry();
+            actor.ws.note_sync_started();
             let started = rooms::sync_started(actor);
-            tokio::spawn(async move {
+            let task = tokio::spawn(async move {
                 let result = Box::new(rustket_core::sync::initial_load(&rest).await);
                 let _ = tx.send(Done::Session(SessionDone::InitialLoaded {
                     generation,
+                    link,
                     started,
                     result,
                 }));
             });
+            actor.session.sync = Some(task.abort_handle());
         }
         Fetch::Delta(since) => {
             actor.session.clear_retry();
@@ -575,16 +603,18 @@ fn start_fetch(actor: &mut Actor, fetch: Fetch, rest: Option<RestClient>) {
             // refused it) get theirs beside the sync, and their room syncs
             // wait for it: a deletion is in the one or on the other.
             let ready = rooms::watches_ready(actor);
-            tokio::spawn(async move {
+            let task = tokio::spawn(async move {
                 let (delta, rooms) = driver::fetch_resync(&rest, since, marks, ready).await;
                 let _ = tx.send(Done::Session(SessionDone::Resynced {
                     generation,
+                    link,
                     started,
                     delta: Box::new(delta),
                     synced,
                     rooms,
                 }));
             });
+            actor.session.sync = Some(task.abort_handle());
         }
     }
 }
@@ -593,11 +623,12 @@ pub(super) fn done(actor: &mut Actor, done: SessionDone) {
     match done {
         SessionDone::InitialLoaded {
             generation,
+            link,
             started,
             result,
         } => {
-            if generation != actor.session.generation {
-                tracing::debug!(server = %actor.sid, "dropping the initial load of an old session");
+            if !sync_is_current(actor, generation, link) {
+                tracing::debug!(server = %actor.sid, "dropping the initial load of an old session or connection");
                 return;
             }
             match *result {
@@ -615,13 +646,14 @@ pub(super) fn done(actor: &mut Actor, done: SessionDone) {
         }
         SessionDone::Resynced {
             generation,
+            link,
             started,
             delta,
             synced,
             rooms,
         } => {
-            if generation != actor.session.generation {
-                tracing::debug!(server = %actor.sid, "dropping the resync of an old session");
+            if !sync_is_current(actor, generation, link) {
+                tracing::debug!(server = %actor.sid, "dropping the resync of an old session or connection");
                 return;
             }
             let before = rooms::before_sync(actor, &synced, &rooms, started);
@@ -660,6 +692,11 @@ pub(super) fn done(actor: &mut Actor, done: SessionDone) {
             }
         }
     }
+}
+
+/// Neither of an older session nor given up for a new connection.
+fn sync_is_current(actor: &Actor, generation: u64, link: u64) -> bool {
+    generation == actor.session.generation && actor.session.driver.is_current(link)
 }
 
 fn owed_is_current(actor: &Actor, generation: u64, seq: u64) -> bool {
@@ -845,6 +882,7 @@ mod tests {
             actor,
             SessionDone::Resynced {
                 generation,
+                link: 0,
                 started: rooms::SyncStart::default(),
                 delta: Box::new(Err(rocketchat::Error::Timeout("sync"))),
                 synced: Vec::new(),
@@ -940,6 +978,7 @@ mod tests {
             &mut actor,
             SessionDone::Resynced {
                 generation,
+                link: 0,
                 started: rooms::SyncStart::default(),
                 delta: Box::new(Ok(DeltaData {
                     next_since: Some(rocketchat::RcDate::now()),

@@ -1093,6 +1093,7 @@ mod tests {
             &mut actor,
             SessionDone::Resynced {
                 generation,
+                link: 0,
                 started: rooms::SyncStart::default(),
                 delta: Box::new(Err(rocketchat::Error::Status {
                     status: 500,
@@ -1107,6 +1108,7 @@ mod tests {
             &mut actor,
             SessionDone::Resynced {
                 generation: generation - 1,
+                link: 0,
                 started: rooms::SyncStart::default(),
                 delta: Box::new(Ok(synced())),
                 synced: Vec::new(),
@@ -1119,6 +1121,7 @@ mod tests {
             &mut actor,
             SessionDone::Resynced {
                 generation,
+                link: 0,
                 started: rooms::SyncStart::default(),
                 delta: Box::new(Ok(synced())),
                 synced: Vec::new(),
@@ -1868,6 +1871,7 @@ mod tests {
             &mut actor,
             SessionDone::Resynced {
                 generation,
+                link: 0,
                 started: rooms::SyncStart::default(),
                 delta: Box::new(Ok(synced())),
                 synced: Vec::new(),

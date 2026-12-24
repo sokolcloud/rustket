@@ -7,13 +7,17 @@
 //! messages become ordinary queued outbox entries and go out like messages
 //! written offline ([`ScheduledQueue::take_due`]); one whose time passed by
 //! more than [`MISSED_GRACE_MS`] (Rustket was not running, or not connected)
-//! is not sent automatically but marked missed for the user to decide.
+//! is not sent automatically but marked missed for the user to decide. One
+//! that fell due while the rooms were being brought up to date is not missed:
+//! it goes out after that, and waits in the outbox from the end of the grace
+//! time on ([`ScheduledQueue::catching_up`]).
 
 use std::collections::BTreeMap;
 
 use rocketchat::models::Message;
 
-/// How late a scheduled message may still go out automatically.
+/// How late a scheduled message may still leave the schedule by itself (what
+/// waits in the outbox then goes out later).
 pub const MISSED_GRACE_MS: i64 = 60_000;
 
 /// A message waiting for its send time.
@@ -28,6 +32,10 @@ pub struct Scheduled {
     /// Being edited or rescheduled: it does not go out meanwhile (not
     /// persisted).
     pub held: bool,
+    /// Its time came while the server answered and the rooms were being
+    /// brought up to date ([`ScheduledQueue::catching_up`]): it does not turn
+    /// missed (not persisted).
+    pub in_time: bool,
     /// Why it came back from the outbox (the server refused it, or kept
     /// failing): shown with the missed entry (not persisted).
     pub error: Option<String>,
@@ -40,6 +48,7 @@ impl Scheduled {
             send_at,
             missed: false,
             held: false,
+            in_time: false,
             error: None,
         }
     }
@@ -102,6 +111,7 @@ impl ScheduledQueue {
             Some(s) => {
                 s.send_at = at_ms;
                 s.missed = false;
+                s.in_time = false;
                 s.error = None;
                 true
             }
@@ -143,7 +153,8 @@ impl ScheduledQueue {
 
     /// When [`Self::take_due`] next has something to do after `now_ms`:
     /// the earliest send time ahead, or the end of the grace time of an
-    /// overdue entry still waiting (not connected), when it turns missed.
+    /// overdue entry still waiting (not connected, or catching up), when it
+    /// turns missed or goes to the outbox.
     /// Missed entries wait for the user, held ones for their dialog to
     /// close (an update of its own).
     pub fn next_at(&self, now_ms: i64) -> Option<i64> {
@@ -161,9 +172,23 @@ impl ScheduledQueue {
             .min()
     }
 
+    /// While the server answers but the rooms are not up to date yet (`on`),
+    /// what is due within [`MISSED_GRACE_MS`] is kept from turning missed:
+    /// [`Self::take_due`] takes it out once they are, or at the end of the
+    /// grace time. Once the server is away (not `on`) it is as late as any
+    /// other.
+    pub fn catching_up(&mut self, now_ms: i64, on: bool) {
+        for s in self.items.values_mut() {
+            let due = s.send_at <= now_ms && now_ms - s.send_at <= MISSED_GRACE_MS;
+            s.in_time = on && !s.missed && (s.in_time || due);
+        }
+    }
+
     /// Entries whose time came: within [`MISSED_GRACE_MS`] they are taken
     /// out to be sent while `online` (else they wait); later than that they
-    /// are marked missed and stay.
+    /// are marked missed and stay, except those in time
+    /// ([`Self::catching_up`]): these are taken out also while not `online`,
+    /// to wait in the outbox, where their room shows them.
     pub fn take_due(&mut self, now_ms: i64, online: bool) -> Due {
         let mut due = Due::default();
         let ids: Vec<String> = self
@@ -176,10 +201,13 @@ impl ScheduledQueue {
             let Some(s) = self.items.get_mut(&id) else {
                 continue;
             };
-            if now_ms - s.send_at > MISSED_GRACE_MS {
+            let late = now_ms - s.send_at > MISSED_GRACE_MS;
+            if late && !s.in_time {
                 s.missed = true;
                 due.missed.push(id);
-            } else if online && let Some(s) = self.items.remove(&id) {
+            } else if (online || late)
+                && let Some(s) = self.items.remove(&id)
+            {
                 due.send.push(s);
             }
         }
@@ -280,6 +308,33 @@ mod tests {
         assert!(!q.get("c").unwrap().missed);
         assert_eq!(q.take_due(500_000, true).send.len(), 1);
         assert!(q.is_empty());
+    }
+
+    /// The rooms are brought up to date when a message falls due: it goes out
+    /// after that, and when that takes longer than the grace time it is handed
+    /// over then. One that was late before, or whose server went away again, is
+    /// missed.
+    #[test]
+    fn a_catch_up_makes_no_entry_late() {
+        let late = 5_000 + MISSED_GRACE_MS + 1;
+        let mut q = queue();
+        q.catching_up(late, true);
+        assert_eq!(q.take_due(late, false).missed, ["b"], "late before");
+        // "a", due at 10 s, was in time then.
+        let end = 10_000 + MISSED_GRACE_MS;
+        q.catching_up(end, true);
+        assert_eq!(q.take_due(end, false), Due::default());
+        assert_eq!(q.next_at(end), Some(end + 1));
+        let mut away = q.clone();
+        for online in [false, true] {
+            let mut q = q.clone();
+            q.catching_up(end + 1, true);
+            let due = q.take_due(end + 1, online);
+            assert_eq!((due.send.len(), due.missed.len()), (1, 0));
+            assert_eq!(due.send[0].id(), "a");
+        }
+        away.catching_up(end + 1, false);
+        assert_eq!(away.take_due(end + 1, false).missed, ["a"]);
     }
 
     #[test]

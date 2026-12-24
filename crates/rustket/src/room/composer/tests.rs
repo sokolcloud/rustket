@@ -589,14 +589,19 @@ fn send_results_of_a_closed_room_are_applied_on_reopen() {
     let id = env.ws.pending_messages("R1")[0].message.id.clone();
     // As with a session: it is on its way.
     env.ws.mark_pending_sending("R1", None, &id);
-    outbox_start(&env.sid, "R1", &id);
+    let number = outbox_start(&env.sid, "R1", &id, 0);
     assert!(outbox_in_flight(&env.sid, &id));
     // The room closes before the result arrives; the task still finishes
     // (the failure is recorded) but its message is lost.
     c.on_close(&mut env.ws);
     drop(c);
     let refused = Failure::from(rocketchat::Error::Protocol("boom".into()));
-    cache::outbox_finish(env.sid.as_str(), &id, &Err(refused));
+    assert!(cache::outbox_finish(
+        &env.sid,
+        &id,
+        number,
+        Some(&Err(refused))
+    ));
     assert_eq!(
         env.ws.pending_messages("R1")[0].state,
         DeliveryState::Sending

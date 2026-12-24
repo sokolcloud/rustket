@@ -18,7 +18,26 @@ pub struct SyncDriver {
     pub pending: bool,
     /// Consecutive failed syncs (backoff).
     pub attempt: u32,
+    pub run: Run,
 }
+
+/// The sync that runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Run {
+    /// It is the full load.
+    pub full: bool,
+    /// Number of syncs given up for a new connection so far. A result
+    /// carries the number its sync started under: that of another one is
+    /// dropped ([`SyncDriver::is_current`]).
+    pub link: u64,
+    /// Syncs given up since one last finished.
+    given_up: u32,
+}
+
+/// Syncs given up one after the other for new connections. The next one runs
+/// to its end: where only the realtime connection breaks, again and again, a
+/// slow sync must arrive some time.
+const MAX_GIVEN_UP: u32 = 3;
 
 /// What to fetch now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +68,7 @@ impl SyncDriver {
             return Fetch::Nothing;
         }
         self.syncing = true;
+        self.run.full = true;
         Fetch::Initial
     }
 
@@ -66,12 +86,41 @@ impl SyncDriver {
             return Fetch::Nothing;
         }
         self.syncing = true;
+        self.run.full = false;
         Fetch::Delta(since)
+    }
+
+    /// The connection was made anew. A sync still running from before asks on
+    /// a connection that may be dead, and hangs there until its requests time
+    /// out: it is given up and a new one, of the same kind and from the same
+    /// `last_sync`, takes its place. When it was, [`Self::is_current`] is
+    /// `false` for its number: the caller aborts it.
+    pub fn reconnected(&mut self, last_sync: Option<RcDate>, has_session: bool) -> Fetch {
+        if !self.syncing || !has_session || self.run.given_up >= MAX_GIVEN_UP {
+            return self.resync(last_sync, has_session);
+        }
+        self.syncing = false;
+        self.pending = false;
+        self.run.link += 1;
+        self.run.given_up += 1;
+        if self.run.full {
+            self.load(has_session)
+        } else {
+            self.resync(last_sync, has_session)
+        }
+    }
+
+    /// Whether the result of a sync started under `link` ([`Run::link`]) is
+    /// that of the one running, not of one given up.
+    pub fn is_current(&self, link: u64) -> bool {
+        self.run.link == link
     }
 
     /// Common tail of a finished sync: retry on failure, run a pending resync.
     pub fn finished(&mut self, error: Option<&rocketchat::Error>) -> After {
         self.syncing = false;
+        self.run.full = false;
+        self.run.given_up = 0;
         match error {
             None => {
                 self.attempt = 0;
@@ -259,7 +308,15 @@ mod tests {
             syncing,
             pending,
             attempt,
+            ..SyncDriver::default()
         }
+    }
+
+    /// [`driver`] with the full load running.
+    fn loading(pending: bool, attempt: u32) -> SyncDriver {
+        let mut d = driver(true, pending, attempt);
+        d.run.full = true;
+        d
     }
 
     #[test]
@@ -280,11 +337,11 @@ mod tests {
     fn scripted_ready_resync_failure_sequence() {
         let mut d = SyncDriver::default();
         assert_eq!(d.load(true), Fetch::Initial);
-        assert_eq!(d, driver(true, false, 0));
+        assert_eq!(d, loading(false, 0));
         // A resync and a second `Ready` while the load runs: one more run.
         assert_eq!(d.resync(Some(ts(1000)), true), Fetch::Nothing);
         assert_eq!(d.load(true), Fetch::Nothing);
-        assert_eq!(d, driver(true, true, 0));
+        assert_eq!(d, loading(true, 0));
         assert_eq!(d.finished(None), After::Resync);
         assert_eq!(d, driver(false, false, 0));
         assert_eq!(d.resync(Some(ts(1000)), true), Fetch::Delta(ts(1000)));
@@ -372,7 +429,59 @@ mod tests {
     fn resync_without_last_sync_loads() {
         let mut d = driver(false, false, 1);
         assert_eq!(d.resync(None, true), Fetch::Initial);
-        assert_eq!(d, driver(true, false, 1));
+        assert_eq!(d, loading(false, 1));
+    }
+
+    /// A new connection gives the running sync up: the next one asks from
+    /// the same time at once, and only its result counts.
+    #[test]
+    fn a_new_connection_gives_the_running_sync_up() {
+        let since = Some(ts(1000));
+        let mut d = SyncDriver::default();
+        assert_eq!(d.resync(since, true), Fetch::Delta(ts(1000)));
+        let first = d.run.link;
+        assert_eq!(d.resync(since, true), Fetch::Nothing, "another sign");
+        assert!(d.is_current(first) && d.pending);
+        assert_eq!(d.reconnected(since, true), Fetch::Delta(ts(1000)));
+        assert!(!d.is_current(first));
+        assert!(d.syncing && !d.pending, "one sync runs, none waits");
+        assert_eq!(d.finished(None), After::Idle);
+        // Nothing runs: as a resync.
+        let link = d.run.link;
+        assert_eq!(d.reconnected(since, true), Fetch::Delta(ts(1000)));
+        assert!(d.is_current(link));
+        // Without a session there is nothing to start in its place.
+        assert_eq!(d.reconnected(since, false), Fetch::Nothing);
+        assert!(d.is_current(link) && d.pending);
+    }
+
+    /// A full load given up is a full load again, also where a delta could be
+    /// asked.
+    #[test]
+    fn a_full_load_given_up_stays_one() {
+        let mut d = SyncDriver::default();
+        assert_eq!(d.load(true), Fetch::Initial);
+        assert_eq!(d.reconnected(Some(ts(1000)), true), Fetch::Initial);
+        assert_eq!(d.finished(None), After::Idle);
+        assert_eq!(d.resync(Some(ts(1000)), true), Fetch::Delta(ts(1000)));
+    }
+
+    /// A connection that breaks sooner than a sync takes does not keep it
+    /// from ever arriving.
+    #[test]
+    fn syncs_are_not_given_up_for_ever() {
+        let since = Some(ts(1000));
+        let mut d = SyncDriver::default();
+        assert_eq!(d.resync(since, true), Fetch::Delta(ts(1000)));
+        for _ in 0..MAX_GIVEN_UP {
+            assert_eq!(d.reconnected(since, true), Fetch::Delta(ts(1000)));
+        }
+        let link = d.run.link;
+        assert_eq!(d.reconnected(since, true), Fetch::Nothing);
+        assert!(d.is_current(link) && d.pending);
+        assert_eq!(d.finished(None), After::Resync);
+        assert_eq!(d.resync(since, true), Fetch::Delta(ts(1000)));
+        assert_eq!(d.reconnected(since, true), Fetch::Delta(ts(1000)));
     }
 
     #[test]

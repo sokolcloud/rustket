@@ -101,6 +101,11 @@ impl Workspace {
         s
     }
 
+    /// [`ScheduledQueue::catching_up`].
+    pub fn scheduled_catching_up(&mut self, now_ms: i64, on: bool) {
+        self.scheduled.catching_up(now_ms, on);
+    }
+
     /// Takes the entries due now ([`ScheduledQueue::take_due`]); the ones
     /// taken carry `now_ms` as their local time (the server stamps the
     /// real one).

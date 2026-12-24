@@ -816,6 +816,97 @@ fn killed_connection_reconnects_and_resyncs_with_delta() {
     assert!(mock.ddp_connections() >= 2);
 }
 
+/// The connection breaks again while a resync hangs on the old one: the next
+/// connection does not wait for it, and asks from the same time.
+#[test]
+fn a_hanging_resync_is_given_up_at_the_next_connection() {
+    if proxied() {
+        return;
+    }
+    const SUBS: &str = "/api/v1/subscriptions.get";
+    let mock = MockRc::start();
+    let (_rk, account, _dirs) = account_on(&mock, "reconnect-hang");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    sign_in(&account, &rec);
+    let deltas = || -> Vec<String> {
+        mock.requests_to("GET", SUBS)
+            .iter()
+            .filter_map(|r| r.query_param("updatedSince"))
+            .collect()
+    };
+    let first = AtomicUsize::new(0);
+    mock.route_fn("GET", SUBS, move |_| {
+        match first.fetch_add(1, Ordering::SeqCst) {
+            0 => Reply::hang(),
+            _ => Reply::json(200, json!({"success": true, "update": [], "remove": []})),
+        }
+    });
+    mock.kill();
+    wait_until("the first delta", || deltas().len() == 1);
+    mock.kill();
+    wait_until("the second delta", || deltas().len() == 2);
+    let asked = deltas();
+    assert_eq!(asked[0], asked[1]);
+    wait_until("caught up", || {
+        let s = account.state();
+        s.sync == SyncStatus::Idle && s.connection == Connection::Online
+    });
+    wait_until("the first is dropped", || mock.abandoned() == 1);
+}
+
+/// The full load hangs when the connection breaks: it is given up. The next
+/// one, started before every subscription of the new connection was renewed
+/// (the session waits 15 s for them), goes on when they are.
+#[test]
+fn the_same_connection_does_not_give_its_full_load_up() {
+    if proxied() {
+        return;
+    }
+    const SUBS: &str = "/api/v1/subscriptions.get";
+    let logs = logs();
+    let mock = MockRc::start();
+    let full = || {
+        let asked = mock.requests_to("GET", SUBS);
+        let full = asked
+            .iter()
+            .filter(|r| r.query_param("updatedSince").is_none());
+        full.count()
+    };
+    let answer = Gate::new();
+    let (first, held) = (AtomicUsize::new(0), answer.clone());
+    mock.route_fn("GET", SUBS, move |_| {
+        match first.fetch_add(1, Ordering::SeqCst) {
+            0 => Reply::hang(),
+            _ => Reply::fixture(200, "subscriptions_get.json").held(&held),
+        }
+    });
+    let (_rk, account, _dirs) = account_on(&mock, "reconnect-full");
+    let sid = account.server_id();
+    assert_eq!(login(&account, "alice", "pw"), Ok(LoginOutcome::SignedIn));
+    wait_until("the first load", || full() == 1);
+    let streams = Gate::new();
+    mock.hold_ready(|_| true, &streams);
+    let signs = || log_count(&logs, &sid, "reconnected=true");
+    assert_eq!(signs(), 0);
+    mock.kill();
+    let end = Instant::now() + 6 * WAIT;
+    while full() < 2 {
+        assert!(Instant::now() < end, "no second load");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(signs(), 1);
+    streams.open();
+    wait_until("the sign of the whole streams", || signs() == 2);
+    answer.open();
+    wait_until("caught up", || {
+        let s = account.state();
+        s.sync == SyncStatus::Idle && s.connection == Connection::Online
+    });
+    assert_eq!(full(), 2);
+    wait_until("only the first is dropped", || mock.abandoned() == 1);
+}
+
 /// A session that cannot start says why in its reconnecting state: a
 /// WebSocket answered with HTTP 404 (a proxy that passes only REST), then an
 /// unreachable server; online again, no reason is left.

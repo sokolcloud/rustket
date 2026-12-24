@@ -3,6 +3,7 @@
 //! running sends.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -187,6 +188,19 @@ pub(crate) fn poll_reactions_peek(server: &ServerId, id: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The messages of `server` with stored reactions.
+pub(crate) fn poll_reactions_ids(server: &ServerId) -> Vec<String> {
+    POLL_REACTIONS.lock().map_or_else(
+        |_| Vec::new(),
+        |map| {
+            map.keys()
+                .filter(|(s, _)| s == server.as_str())
+                .map(|(_, id)| id.clone())
+                .collect()
+        },
+    )
+}
+
 /// Puts back the reactions of a message restored from the persisted
 /// outbox; only a poll's option reactions are taken.
 pub(crate) fn poll_reactions_restore(server: &ServerId, id: &str, stored: &[String]) {
@@ -203,8 +217,15 @@ pub(crate) fn poll_reactions_restore(server: &ServerId, id: &str, stored: &[Stri
     }
 }
 
-/// The message will not be sent (discarded).
-pub(super) fn poll_reactions_forget(server: &ServerId, id: &str) {
+/// The account's unsent messages are deleted.
+pub(crate) fn poll_reactions_forget_all(server: &ServerId) {
+    if let Ok(mut map) = POLL_REACTIONS.lock() {
+        map.retain(|(s, _), _| s != server.as_str());
+    }
+}
+
+/// The message will not be sent (discarded), or was deleted.
+pub(crate) fn poll_reactions_forget(server: &ServerId, id: &str) {
     if let Ok(mut map) = POLL_REACTIONS.lock() {
         map.remove(&(server.as_str().to_owned(), id.to_owned()));
     }
@@ -214,36 +235,108 @@ pub(super) fn poll_reactions_forget(server: &ServerId, id: &str) {
 /// the request finishes, so a result that arrives while the room is closed
 /// (its message is then dropped) is applied when the room opens again.
 enum Outcome {
-    InFlight,
+    /// The task to abort when the send is given up ([`outbox_give_up`]).
+    InFlight(Option<iced::task::Handle>),
     Done(Res<Box<rocketchat::models::Message>>),
+    /// A send of the queue (`crate::cache`) ended; its message brings the
+    /// result.
+    Ended,
 }
 
 struct OutboxEntry {
     rid: String,
+    /// Tells this send from an earlier one of the same message.
+    number: u64,
+    /// The connection it began on (`Workspace::connection_number`).
+    connection: u64,
     outcome: Outcome,
 }
 
 static OUTBOX: LazyLock<Mutex<HashMap<(String, String), OutboxEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub(crate) fn outbox_start(server: &ServerId, rid: &str, id: &str) {
+/// Message `id` is being sent from now on, over connection number
+/// `connection`. Returns the number of this send.
+pub(crate) fn outbox_start(server: &ServerId, rid: &str, id: &str, connection: u64) -> u64 {
+    static NUMBER: AtomicU64 = AtomicU64::new(0);
+    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut map) = OUTBOX.lock() {
         map.insert(
             (server.as_str().to_owned(), id.to_owned()),
             OutboxEntry {
                 rid: rid.to_owned(),
-                outcome: Outcome::InFlight,
+                number,
+                connection,
+                outcome: Outcome::InFlight(None),
             },
         );
     }
+    number
 }
 
-pub(super) fn outbox_finish(server: &str, id: &str, r: &Res<Box<rocketchat::models::Message>>) {
+/// The task that runs send `number` of message `id`.
+pub(crate) fn outbox_task(server: &ServerId, id: &str, number: u64, task: iced::task::Handle) {
     if let Ok(mut map) = OUTBOX.lock()
-        && let Some(e) = map.get_mut(&(server.to_owned(), id.to_owned()))
+        && let Some(e) = map.get_mut(&(server.as_str().to_owned(), id.to_owned()))
+        && e.number == number
+        && let Outcome::InFlight(t) = &mut e.outcome
     {
-        e.outcome = Outcome::Done(r.clone());
+        *t = Some(task);
     }
+}
+
+/// Send `number` of message `id` ended, with `r` when the composer sent it.
+/// `false`: it was given up before, and its result must not be used.
+pub(crate) fn outbox_finish(
+    server: &ServerId,
+    id: &str,
+    number: u64,
+    r: Option<&Res<Box<rocketchat::models::Message>>>,
+) -> bool {
+    let Ok(mut map) = OUTBOX.lock() else {
+        return true;
+    };
+    match map.get_mut(&(server.as_str().to_owned(), id.to_owned())) {
+        Some(e) if e.number == number => {
+            e.outcome = r.map_or(Outcome::Ended, |r| Outcome::Done(r.clone()));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Gives up the sends of `server` that began on another connection than
+/// `connection` and got no answer yet, and returns their message ids. An
+/// answer is either here before, and used, or never used
+/// ([`outbox_finish`]).
+pub(crate) fn outbox_give_up(server: &ServerId, connection: u64) -> Vec<String> {
+    let Ok(mut map) = OUTBOX.lock() else {
+        return Vec::new();
+    };
+    let old: Vec<(String, String)> = map
+        .iter()
+        .filter(|((s, _), e)| {
+            s == server.as_str()
+                && e.connection != connection
+                && matches!(e.outcome, Outcome::InFlight(_))
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+    let mut ids = Vec::new();
+    let mut tasks = Vec::new();
+    for k in old {
+        if let Some(e) = map.remove(&k) {
+            ids.push(k.1);
+            if let Outcome::InFlight(Some(task)) = e.outcome {
+                tasks.push(task);
+            }
+        }
+    }
+    drop(map);
+    for task in tasks {
+        task.abort();
+    }
+    ids
 }
 
 pub(crate) fn outbox_forget(server: &ServerId, id: &str) {
@@ -252,10 +345,31 @@ pub(crate) fn outbox_forget(server: &ServerId, id: &str) {
     }
 }
 
+/// The account is signed out: nothing waits for its sends any more. What runs
+/// is not aborted here, and its result is not used.
+pub(crate) fn outbox_forget_all(server: &ServerId) {
+    if let Ok(mut map) = OUTBOX.lock() {
+        map.retain(|(s, _), _| s != server.as_str());
+    }
+}
+
+/// Drops the result of message `id`, which is no longer unsent; a send that
+/// still runs stays.
+pub(crate) fn outbox_forget_done(server: &ServerId, id: &str) {
+    let key = (server.as_str().to_owned(), id.to_owned());
+    if let Ok(mut map) = OUTBOX.lock()
+        && map
+            .get(&key)
+            .is_some_and(|e| matches!(e.outcome, Outcome::Done(_)))
+    {
+        map.remove(&key);
+    }
+}
+
 pub(super) fn outbox_in_flight(server: &ServerId, id: &str) -> bool {
     OUTBOX.lock().ok().is_some_and(|m| {
         m.get(&(server.as_str().to_owned(), id.to_owned()))
-            .is_some_and(|e| matches!(e.outcome, Outcome::InFlight))
+            .is_some_and(|e| !matches!(e.outcome, Outcome::Done(_)))
     })
 }
 
@@ -285,7 +399,7 @@ pub(super) fn outbox_take_done(
     keys.into_iter()
         .filter_map(|k| match map.remove(&k)?.outcome {
             Outcome::Done(r) => Some((k.1, r)),
-            Outcome::InFlight => None,
+            Outcome::InFlight(_) | Outcome::Ended => None,
         })
         .collect()
 }

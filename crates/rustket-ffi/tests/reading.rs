@@ -1946,9 +1946,7 @@ fn reconnect_during_the_catch_up_of_a_resume_restarts_the_range() {
     if proxied() {
         return;
     }
-    let logs = logs();
     let s = setup_forty("read-b-resume-reconnect");
-    let sid = s.account.server_id();
     let (room, _obs) = opened_forty(&s);
     room.set_visible(false);
     let r = s.rk.clone();
@@ -1973,16 +1971,13 @@ fn reconnect_during_the_catch_up_of_a_resume_restarts_the_range() {
     wait_until("the resync of the new session", || deltas(&s.mock) > before);
     report(&room, [70]);
     no_more_reads(&s.mock, &room, MAIN, 0);
-    let reconnects = || log_count(&logs, &sid, "reconnected=true");
-    let seen = reconnects();
+    let before = deltas(&s.mock);
     // Not suspended: the live session reconnects, before it caught up.
     s.rk.resume();
-    wait_until("the resync event of the reconnect", || reconnects() > seen);
-    let before = deltas(&s.mock);
-    gate.open();
     wait_until("the resync after the reconnect", || {
         deltas(&s.mock) > before
     });
+    gate.open();
     report(&room, [119]);
     no_more_reads(&s.mock, &room, MAIN, 0);
     report(&room, [80]);
@@ -2533,8 +2528,9 @@ fn rule_a_marks_while_catching_up() {
     gate.open();
 }
 
-/// A reconnect while a resync runs starts a catch-up that only the
-/// follow-up resync ends, not the running one. Seen to catch: every
+/// A reconnect while a resync runs that is not given up for it (three in a
+/// row were before) starts a catch-up that only the follow-up resync ends,
+/// not the running one. Seen to catch: every
 /// catch-up ended by any sync (the start counter ignored).
 #[test]
 fn catch_up_started_during_a_sync_outlives_it() {
@@ -2559,15 +2555,15 @@ fn catch_up_started_during_a_sync_outlives_it() {
         .held(&first),
     );
     let syncs = || s.mock.requests_to("GET", "/api/v1/chat.syncMessages").len();
-    let n = syncs();
-    s.rk.resume();
-    wait_until("the first resync's room sync", || syncs() > n);
+    for _ in 0..4 {
+        let n = syncs();
+        s.rk.resume();
+        wait_until("the resync's room sync", || syncs() > n);
+    }
     let reconnects = || log_count(&logs, &sid, "reconnected=true");
     let seen = reconnects();
     s.rk.resume();
-    wait_until("the second reconnect's resync event", || {
-        reconnects() > seen
-    });
+    wait_until("the last reconnect's resync event", || reconnects() > seen);
     let second = alert_delta_held(&s.mock);
     s.mock.route(
         "GET",

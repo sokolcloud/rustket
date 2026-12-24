@@ -41,6 +41,12 @@ pub(super) struct CatchUp {
     /// last one that arrived did.
     asked: u64,
     arrived: u64,
+    /// `link` as of the last sign that stands for another connection: not
+    /// that of a `Reconnected` sent again once the streams are whole.
+    made: u64,
+    /// The connection's `Reconnected` came before its streams were whole:
+    /// another one follows on the same connection.
+    announced: bool,
 }
 
 impl Workspace {
@@ -49,7 +55,7 @@ impl Workspace {
     /// after the streams are whole again brings it up to date.
     pub(crate) fn connection_lost(&mut self) {
         self.catch_up.renewing = true;
-        self.catch_up.link += 1;
+        self.new_link();
         self.catch_up_sign(true);
     }
 
@@ -77,7 +83,12 @@ impl Workspace {
             self.catch_up.renewing = false;
         }
         if matches!(reason, ResyncReason::Reconnected) {
-            self.catch_up.link += 1;
+            if self.catch_up.announced {
+                self.catch_up.link += 1;
+            } else {
+                self.new_link();
+            }
+            self.catch_up.announced = !complete;
         }
         let missing = self.catch_up.renewing || self.catch_up.down;
         self.catch_up_sign(missing);
@@ -88,11 +99,32 @@ impl Workspace {
     pub(crate) fn session_ready(&mut self) {
         self.catch_up.renewing = false;
         self.catch_up.down = false;
-        self.catch_up.link += 1;
+        self.new_link();
         self.catch_up_sign(false);
     }
 
-    /// An initial load or a resync starts.
+    /// A connection was lost or made.
+    fn new_link(&mut self) {
+        self.catch_up.link += 1;
+        self.catch_up.made = self.catch_up.link;
+        self.catch_up.announced = false;
+    }
+
+    /// Changes whenever the connection is lost or made. The session gives
+    /// its REST client new connections at a loss, so what was asked under
+    /// another number may hang on a dead one.
+    pub fn connection_number(&self) -> u64 {
+        self.catch_up.made
+    }
+
+    /// The last initial load or resync started before the connection was
+    /// lost or made anew.
+    pub fn sync_is_outlived(&self) -> bool {
+        self.catch_up.asked < self.catch_up.made
+    }
+
+    /// An initial load or a resync starts (for a resync
+    /// [`crate::sync::driver::room_marks`] notes it).
     pub fn note_sync_started(&mut self) {
         self.catch_up.asked = self.catch_up.link;
     }
@@ -202,7 +234,7 @@ fn feeds_timelines(name: &str) -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{Workspace, feeds_timelines};
+    use super::{ResyncReason, Workspace, feeds_timelines};
 
     #[test]
     fn timeline_streams() {
@@ -224,6 +256,39 @@ mod tests {
         ] {
             assert!(!feeds_timelines(s), "{s}");
         }
+    }
+
+    /// A `Reconnected` that follows on the same connection, once its streams
+    /// are whole, is a sign of missed events but no new connection: what was
+    /// asked since the first is not outlived.
+    #[test]
+    fn the_connection_number_follows_the_connection() {
+        let reconnected = |ws: &mut Workspace, complete| {
+            ws.resync_sign(&ResyncReason::Reconnected, complete);
+        };
+        let mut ws = Workspace::new();
+        ws.session_ready();
+        ws.note_sync_started();
+        assert!(!ws.sync_is_outlived());
+        let mut last = ws.connection_number();
+        ws.connection_lost();
+        assert!(ws.sync_is_outlived());
+        assert_ne!(std::mem::replace(&mut last, ws.connection_number()), last);
+        ws.note_sync_started();
+        reconnected(&mut ws, false);
+        assert!(ws.sync_is_outlived(), "asked while it was down");
+        assert_ne!(ws.connection_number(), last);
+        last = ws.connection_number();
+        ws.note_sync_started();
+        ws.note_sync_arrived();
+        reconnected(&mut ws, true);
+        assert_eq!(ws.connection_number(), last);
+        assert!(!ws.sync_is_outlived());
+        assert!(!ws.is_up_to_date(), "the streams were not whole");
+        ws.resync_sign(&ResyncReason::Overflow, true);
+        assert_eq!(ws.connection_number(), last);
+        reconnected(&mut ws, true);
+        assert_ne!(ws.connection_number(), last);
     }
 
     /// The bulk unset of `messagesRead` moves `_updatedAt`, so a sync from a

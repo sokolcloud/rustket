@@ -1557,7 +1557,8 @@ the user asks for it on a row that says so. One accepted in such a room asks for
 after encryption was switched off (`Workspace::asks_before_plain`, `WaitFor::Consent`), and is not
 persisted either. Both mark their room and thread as holding an unsent message, and a sealed
 scheduled message that falls due while encryption is off goes back to "Drafts & scheduled" as missed.
-Quitting drops the messages that are not persisted.
+One that falls due while the rooms are still being brought up to date waits in its room instead, from
+the end of the grace minute on, with its reason. Quitting drops the messages that are not persisted.
 Tests: `rustket-core cache::tests::e2e_plaintext_never_reaches_the_file` scans the database and
 WAL files (before and after a checkpoint) for the plaintext, the room key and the private key;
 `rustket tests/cache_flows.rs` checks that a realistic pending message (plaintext, no `t`) of a

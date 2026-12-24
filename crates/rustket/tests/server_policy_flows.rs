@@ -560,6 +560,7 @@ async fn refresh_keeps_the_offline_cache() {
     let _ = a.update(Message::InitialLoaded(
         sid.clone(),
         epoch,
+        0,
         Ok(Box::new(rustket_core::sync::InitialData {
             me: rocketchat::models::User {
                 id: "U1".into(),
@@ -1495,6 +1496,7 @@ fn populate(a: &mut App, sid: &ServerId) -> Unsent {
     let _ = a.update(Message::InitialLoaded(
         sid.clone(),
         epoch,
+        0,
         Ok(initial_data()),
     ));
     let _ = a.open_room(sid, "R1");
@@ -2245,7 +2247,7 @@ async fn blocked_at_start_starts_nothing() {
 /// The first load the session's `Ready` starts, from what `task` produced.
 async fn initial_load_of(task: iced::Task<Message>, sid: &ServerId) -> Option<(u64, Message)> {
     run_out(task).await.into_iter().find_map(|m| match &m {
-        Message::InitialLoaded(s, epoch, _) if s == sid => Some((*epoch, m)),
+        Message::InitialLoaded(s, epoch, ..) if s == sid => Some((*epoch, m)),
         _ => None,
     })
 }

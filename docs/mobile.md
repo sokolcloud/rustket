@@ -8031,7 +8031,8 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
     ready session); the tests pin the groups, not every start. A session
     that never syncs again keeps open rooms waiting until the next
     session's sync, and a sync task that is lost (a panic) leaves the sync
-    driver busy, so no sync ends a catch-up (a weakness of the driver).
+    driver busy, so no sync ends a catch-up before the next connection gives
+    that one up (a weakness of the driver).
 - A cold start runs the full initial load (`last_sync` is not persisted);
   how long the server keeps the deletion records a delta after a long
   suspension relies on is not verified (the facade loads in full after

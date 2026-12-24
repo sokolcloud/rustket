@@ -3871,6 +3871,7 @@ mod tests {
                 actor,
                 SessionDone::InitialLoaded {
                     generation,
+                    link: 0,
                     started,
                     result: Box::new(Ok(rustket_core::sync::InitialData::default())),
                 },
@@ -3924,6 +3925,7 @@ mod tests {
             &mut actor,
             SessionDone::InitialLoaded {
                 generation,
+                link: 0,
                 started,
                 result: Box::new(Ok(rustket_core::sync::InitialData::default())),
             },

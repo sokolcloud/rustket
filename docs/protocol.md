@@ -124,6 +124,21 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   permissions, roles, custom emoji and statuses, the server's version, presence, and `/me` in a
   catch-up. All are asked at the same time; the rooms' times are read before, and the rooms'
   messages are applied after the rooms.
+- A new connection gives a running sync up: it may hang on the old one. The next starts from the
+  same `lastUpdate`, and a late result of the old one is dropped (`sync::driver::Run`). After
+  three in a row the running one is left to end, so that a flapping socket does not keep a slow
+  sync from ever finishing. The second `Reconnected` of one connection (`complete: true` after a
+  `complete: false`) and every other `Resync` give nothing up; they ask for one more sync.
+- A send the server has not answered is not repeated blindly. The desktop gives up the sends that
+  began on an earlier connection once the sync of the new one has arrived, not at the loss: until
+  then REST may still bring the answer. Each given up is looked up (`chat.getMessage`) when its
+  turn comes, and sent again with the same `_id` only if it is not there (`crate::cache`,
+  `give_up_sends`). One whose room is encrypted now and has no usable key waits for the key or the
+  user's word first, and is looked up then; the resync, the stream or the room's first page can
+  bring it before. A message that reaches the server twice is stored once: for a known `_id` the
+  server inserts nothing, and `chat.sendMessage` then answers an error, not the message (8.9.1:
+  `sendMessage` returns nothing and `normalizeMessagesForUser` fails on that), so a resend that
+  failed is looked up again.
 - Once the essential parts are in, the optional ones get 5 s more (`sync::OPTIONAL_WAIT`). One that
   failed or is late is owed: what was known stays, and it is asked again by itself, not the whole
   sync, after the server's `retry_after` or 30 s, doubling to 10 min (`sync::OwedDriver`). One the

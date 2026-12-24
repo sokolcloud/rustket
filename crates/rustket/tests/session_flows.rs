@@ -121,7 +121,7 @@ impl Rig {
             notices: vec![],
         }));
         let generation = app.servers[&sid].generation;
-        let load = Message::InitialLoaded(sid.clone(), generation, Ok(Box::new(data)));
+        let load = Message::InitialLoaded(sid.clone(), generation, 0, Ok(Box::new(data)));
         let _ = app.update(load);
         let _ = app.update(Message::Sidebar(
             sid.clone(),

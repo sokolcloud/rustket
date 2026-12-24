@@ -162,7 +162,12 @@ fn ev(app: &App, sid: &ServerId, e: SessionEvent) -> Message {
 }
 
 fn loaded(app: &App, sid: &ServerId, data: InitialData) -> Message {
-    Message::InitialLoaded(sid.clone(), app.servers[sid].generation, Ok(Box::new(data)))
+    Message::InitialLoaded(
+        sid.clone(),
+        app.servers[sid].generation,
+        0,
+        Ok(Box::new(data)),
+    )
 }
 
 fn token_link(uid: &str, token: &str) -> String {
@@ -516,6 +521,7 @@ async fn stale_results_of_an_old_session_are_dropped() {
     let _ = app.update(Message::InitialLoaded(
         sid.clone(),
         old_epoch,
+        0,
         Ok(Box::new(initial(a.clone(), &[("r1", 0)]))),
     ));
     assert!(app.servers[&sid].rooms.is_empty());
@@ -537,6 +543,7 @@ async fn stale_results_of_an_old_session_are_dropped() {
     let _ = app.update(Message::InitialLoaded(
         sid.clone(),
         old_epoch,
+        0,
         Err(unauthorized),
     ));
     assert_eq!(
@@ -547,6 +554,7 @@ async fn stale_results_of_an_old_session_are_dropped() {
     let _ = app.update(Message::InitialLoaded(
         sid.clone(),
         old_epoch,
+        0,
         Ok(Box::new(initial(a, &[("alice-private", 2)]))),
     ));
     assert!(app.servers[&sid].workspace.room("alice-private").is_none());
@@ -591,6 +599,7 @@ async fn sync_failure_retries_and_resync_coalesces() {
     let t = app.update(Message::InitialLoaded(
         sid.clone(),
         epoch,
+        0,
         Err(Failure::from(rocketchat::Error::Timeout(
             "subscriptions.get",
         ))),
@@ -1851,6 +1860,7 @@ async fn open_room_whose_room_sync_failed_is_loaded_again() {
     let _ = app.update(Message::Resynced(
         sid.clone(),
         epoch,
+        0,
         Ok(Box::new(DeltaData::default())),
         vec![Err(Failure::from(rocketchat::Error::Timeout(
             "chat.syncMessages",
@@ -1897,6 +1907,7 @@ async fn open_room_is_not_reset_when_the_delta_failed() {
     let _ = app.update(Message::Resynced(
         sid.clone(),
         epoch,
+        0,
         Err(Failure::from(rocketchat::Error::Timeout(
             "subscriptions.get",
         ))),

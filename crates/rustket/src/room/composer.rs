@@ -40,7 +40,9 @@ use self::cache::{
     commands_failed, outbox_in_flight, outbox_take_done, store_commands, store_members,
 };
 pub(crate) use self::cache::{
-    outbox_forget, outbox_start, poll_reactions_peek, poll_reactions_restore, poll_reactions_take,
+    outbox_finish, outbox_forget, outbox_forget_all, outbox_forget_done, outbox_give_up,
+    outbox_start, outbox_task, poll_reactions_forget, poll_reactions_forget_all,
+    poll_reactions_ids, poll_reactions_peek, poll_reactions_restore, poll_reactions_take,
 };
 pub(crate) use self::send::add_reactions;
 pub(crate) use self::send::expand_groups;

@@ -119,7 +119,7 @@ impl App {
                 String::new(),
             ),
             Out::Delete(id) => {
-                s.workspace.remove_scheduled(&id);
+                delete_scheduled(s, &id);
                 Task::none()
             }
             Out::Open { rid, tmid } => self.go(Go::Room {
@@ -205,7 +205,7 @@ impl App {
             }
             MissedMsg::Delete(sid, id) => {
                 if let Some(s) = self.servers.get_mut(&sid).filter(|s| free(s, &id)) {
-                    s.workspace.remove_scheduled(&id);
+                    delete_scheduled(s, &id);
                 }
             }
             MissedMsg::Reschedule(sid, id) => {
@@ -258,7 +258,7 @@ impl App {
                         if send {
                             back = send_now(s, &id).or(back);
                         } else {
-                            s.workspace.remove_scheduled(&id);
+                            delete_scheduled(s, &id);
                         }
                     }
                 }
@@ -282,6 +282,12 @@ impl App {
             t!("scheduled.failed_body", room = room, error = error),
         )
     }
+}
+
+/// Deletes scheduled message `id`.
+fn delete_scheduled(s: &mut ServerState, id: &str) {
+    s.workspace.remove_scheduled(id);
+    crate::room::composer::poll_reactions_forget(&s.id, id);
 }
 
 /// Sends scheduled message `id` now: it becomes a queued outbox entry (sent

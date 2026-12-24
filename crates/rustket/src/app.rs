@@ -1147,9 +1147,11 @@ impl App {
                 self.mention_group_checked(sid, *check, report)
             }
             Message::SetFlag(sid, edit) => self.set_flag(&sid, edit),
-            Message::InitialLoaded(sid, epoch, r) => self.on_initial_loaded(sid, epoch, r),
-            Message::Resynced(sid, epoch, delta, rooms) => {
-                self.on_resynced(sid, epoch, delta, rooms)
+            Message::InitialLoaded(sid, epoch, link, r) => {
+                self.on_initial_loaded(sid, epoch, link, r)
+            }
+            Message::Resynced(sid, epoch, link, delta, rooms) => {
+                self.on_resynced(sid, epoch, link, delta, rooms)
             }
             Message::RetrySync(sid, epoch) => {
                 if self.servers.get(&sid).is_some_and(|s| s.is_current(epoch)) {

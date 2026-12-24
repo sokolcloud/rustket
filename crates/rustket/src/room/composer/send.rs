@@ -10,7 +10,8 @@ use rustket_ui::widget::BannerKind;
 
 use super::cache::{
     cached_commands, cached_members, commands_recently_failed, outbox_finish, outbox_forget,
-    outbox_sending, outbox_start, poll_reactions_forget, poll_reactions_set, poll_reactions_take,
+    outbox_sending, outbox_start, outbox_task, poll_reactions_forget, poll_reactions_set,
+    poll_reactions_take,
 };
 use super::text;
 use super::{Composer, FetchFor, Message, PendingItem};
@@ -557,12 +558,16 @@ fn send_new(ctx: &mut UpdateCtx<'_>, m: rocketchat::models::Message) -> Task<Mes
 
 /// Sends an outbox message. The result is recorded in `OUTBOX` when the
 /// request finishes, even if the room was closed meanwhile; a poll's option
-/// reactions are added after a successful send, also without the view.
+/// reactions are added after a successful send, also without the view. Once
+/// the connection was made anew the queue of unsent messages gives up a send
+/// that still has no answer, and takes the message over (`crate::cache`).
 fn send_task(ctx: &UpdateCtx<'_>, m: rocketchat::models::Message) -> Task<Message> {
     let id = m.id.clone();
-    outbox_start(ctx.server_id, &m.rid, &id);
-    let server = ctx.server_id.as_str().to_owned();
+    let connection = ctx.workspace.connection_number();
+    let number = outbox_start(ctx.server_id, &m.rid, &id, connection);
+    let server = ctx.server_id.clone();
     let sid = ctx.server_id.clone();
+    let mid = id.clone();
     let rest = ctx.session.map(|h| h.rest().clone());
     // Encrypted rooms: encrypted at send time with the current room key.
     let enc = crate::e2e::outgoing::prepare_send(ctx.workspace, &m);
@@ -574,15 +579,19 @@ fn send_task(ctx: &UpdateCtx<'_>, m: rocketchat::models::Message) -> Task<Messag
         tshow: m.tshow,
         ..Default::default()
     };
-    ctx.rest_task(
+    let task = ctx.rest_task(
         move |rest| crate::e2e::outgoing::send_outgoing(rest, out, enc),
         move |r| {
             let r = r.map(Box::new);
-            outbox_finish(&server, &id, &r);
-            Message::Sent(id, r)
+            outbox_finish(&server, &id, number, Some(&r)).then(|| Message::Sent(id, r))
         },
-    )
-    .then(move |sent| {
+    );
+    let (task, handle) = task.abortable();
+    outbox_task(ctx.server_id, &mid, number, handle);
+    task.then(move |sent| {
+        let Some(sent) = sent else {
+            return Task::none();
+        };
         let react = rest
             .clone()
             .and_then(|rest| reactions_after(&sid, &sent).map(|(id, l)| (rest, id, l)));

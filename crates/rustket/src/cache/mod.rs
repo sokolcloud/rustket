@@ -30,10 +30,13 @@
 //!   `DeliveryState::Failed { waiting: Some(_) }`. The server rejects a second
 //!   message with the same id; a failed resend checks whether the message
 //!   exists, and a message that may have been delivered before is first looked
-//!   up, and dropped when it was deleted meanwhile. Messages of encrypted rooms
-//!   wait until the E2E manager can encrypt them (never sent as plaintext,
-//!   `Workspace::is_sealed`). Refused ones, and those that failed too often,
-//!   stay for retry (through the queue too) or discard.
+//!   up, and dropped when it was deleted meanwhile. A send still without an
+//!   answer once the connection was made anew and the rooms are up to date is
+//!   given up and counts as such a one (`give_up_sends`). Messages of encrypted
+//!   rooms wait until the E2E manager can encrypt them (never sent as
+//!   plaintext, `Workspace::is_sealed`); one that may have been delivered is
+//!   looked up only then, or on the user's word. Refused ones, and those that failed
+//!   too often, stay for retry (through the queue too) or discard.
 //!   Uploads are not persisted: one interrupted by quitting is reported on
 //!   the next start.
 //! - Scheduled messages (`rustket_core::scheduled`) are outbox entries with a
@@ -86,6 +89,8 @@ const MAX_SEND_TRIES: u32 = 5;
 
 /// First wait of a queued message that failed in passing.
 const RETRY_FIRST_MS: i64 = 15_000;
+/// Longest wait for the next try once the connection was made anew.
+const RETRY_RECONNECTED_MS: i64 = 3_000;
 /// Rooms whose queued messages are sent at the same time by themselves (the
 /// server takes five messages a second of a user).
 const MAX_SENDING: usize = 4;
@@ -197,14 +202,19 @@ pub struct ServerCache {
     retry: HashMap<String, i64>,
     /// No queued message is sent before this (UTC ms): the rate limit.
     paused: Option<i64>,
+    /// The connection (`Workspace::connection_number`) whose resync was last
+    /// seen to have arrived.
+    caught_up: u64,
 }
 
 impl ServerCache {
-    /// Stops a running send of queued messages: no further queued message
-    /// is posted with the session's credentials ([`close`]).
-    fn abort_sends(&mut self) {
-        for h in self.sending.values() {
+    /// Stops the running sends of queued messages of `server`: no further
+    /// queued message is posted with the session's credentials ([`close`],
+    /// [`purge`]). No result comes for them.
+    fn abort_sends(&mut self, server: &ServerId) {
+        for (id, h) in self.sending.drain() {
             h.abort();
+            crate::room::composer::outbox_forget(server, &id);
         }
     }
 
@@ -375,6 +385,7 @@ pub fn after_update(
         Pass::Open(req) => {
             // Another account (or the first pass): nothing of the old state
             // is kept, the outbox's either.
+            s.cache.abort_sends(&s.id);
             let core = std::mem::take(&mut s.cache.core);
             s.cache = ServerCache {
                 core,
@@ -556,6 +567,83 @@ fn ask_seeds(s: &mut ServerState) -> Task<Message> {
     Task::batch(tasks)
 }
 
+/// The connection was made anew and the rooms are up to date (`send_queued`
+/// calls it then): the sends that began on an earlier connection, the
+/// composers' and the queue's, are given up where no answer came. It may
+/// never come: the REST client got new connections, and a request under way
+/// stays on its old one until it times out. They may have arrived, so each is
+/// looked up like any unanswered one when its turn comes, in most cases in
+/// this very pass: its row goes on saying that it is being sent. Not at the
+/// loss itself: nothing goes out by itself before the resync, and until then
+/// a REST connection that is well still brings its answer.
+fn give_up_sends(s: &mut ServerState) {
+    let connection = s.workspace.connection_number();
+    for id in crate::room::composer::outbox_give_up(&s.id, connection) {
+        s.cache.sending.remove(&id);
+        let pending = s
+            .workspace
+            .outbox_items()
+            .find(|i| i.message.id == id)
+            .map(|i| (i.message.rid.clone(), i.message.tmid.clone()));
+        let Some((rid, tmid)) = pending else {
+            // The stream or the resync brought the message itself.
+            s.cache.forget_queued(&id);
+            continue;
+        };
+        tracing::debug!(server = %s.id, "a send of an earlier connection is given up");
+        s.workspace
+            .mark_pending_waiting(&rid, tmid.as_deref(), &id, WaitFor::Connection);
+        s.cache.retry.remove(&id);
+        s.cache.unconfirmed.insert(id.clone());
+        s.cache.queued.insert(id);
+    }
+}
+
+/// Polls that arrived without their send saying so (the stream, the resync or
+/// a page brought the message after a send that failed, was given up or is
+/// still being looked up) get their option reactions: those stored for a
+/// message that is neither unsent nor scheduled any more. One whose send still
+/// runs gets them from its answer: the composer also says when that failed.
+fn add_owed_reactions(s: &ServerState) -> Task<Message> {
+    let ids = crate::room::composer::poll_reactions_ids(&s.id);
+    let ws = &s.workspace;
+    let arrived = ids.into_iter().filter(|id| {
+        ws.scheduled().get(id).is_none()
+            && !ws.outbox_items().any(|i| i.message.id == *id)
+            && !crate::room::composer::outbox_sending(&s.id, id)
+    });
+    Task::batch(arrived.filter_map(|id| add_poll_reactions(s, id)))
+}
+
+/// Adds the option reactions of poll `id`, which is sent now (once).
+fn add_poll_reactions(s: &ServerState, id: String) -> Option<Task<Message>> {
+    let rest = s.session.as_ref()?.rest().clone();
+    let list = crate::room::composer::poll_reactions_take(&s.id, &id)?;
+    let add = crate::room::composer::add_reactions(rest, id, list);
+    let task = Task::perform(add, |r| {
+        if let Err(e) = r {
+            tracing::warn!(error = %e, "poll reactions not added");
+        }
+    });
+    Some(task.discard())
+}
+
+/// The first pass after the resync of a new connection: what kept the server
+/// from taking the queued messages may be over, so their count starts again
+/// and none waits long. The rate limit's pause stays.
+fn after_reconnect(s: &mut ServerState) {
+    let connection = s.workspace.connection_number();
+    let c = &mut s.cache;
+    if std::mem::replace(&mut c.caught_up, connection) == connection {
+        return;
+    }
+    c.tries.clear();
+    let soon = chrono::Utc::now().timestamp_millis() + RETRY_RECONNECTED_MS;
+    for at in c.retry.values_mut() {
+        *at = soon.min(*at);
+    }
+}
+
 /// Sends the queued messages that may go now, the oldest of each room, and
 /// says on the others what they wait for ([`WaitFor`]). One message of a room
 /// is on its way at a time, a new one of the composer included, so that the
@@ -569,8 +657,15 @@ fn ask_seeds(s: &mut ServerState) -> Task<Message> {
 /// cached data, which may not know that the room was encrypted since, and the
 /// user's word is not kept for later.
 fn send_queued(s: &mut ServerState) -> Task<Message> {
+    let connected = online(s) && s.workspace.is_up_to_date();
+    let mut tasks = Vec::new();
+    if connected {
+        after_reconnect(s);
+        give_up_sends(s);
+        tasks.push(add_owed_reactions(s));
+    }
     if s.cache.queued.is_empty() {
-        return Task::none();
+        return Task::batch(tasks);
     }
     let live = s.workspace.last_sync().is_some() && !s.workspace.from_cache();
     let rest = s
@@ -581,7 +676,6 @@ fn send_queued(s: &mut ServerState) -> Task<Message> {
     if rest.is_none() {
         s.cache.now.clear();
     }
-    let connected = online(s) && s.workspace.is_up_to_date();
     let time = chrono::Utc::now().timestamp_millis();
     let mut items: Vec<TimelineItem> = s.workspace.outbox_items().cloned().collect();
     items.sort_by(|a, b| (a.message.ts, &a.message.id).cmp(&(b.message.ts, &b.message.id)));
@@ -596,7 +690,6 @@ fn send_queued(s: &mut ServerState) -> Task<Message> {
     let mut ahead: HashMap<String, WaitFor> = HashMap::new();
     // Rooms with an earlier message this queue is sending.
     let mut resending: HashSet<String> = HashSet::new();
-    let mut tasks = Vec::new();
     for item in items {
         let m = item.message;
         let id = m.id.as_str();
@@ -675,7 +768,8 @@ fn send_queued(s: &mut ServerState) -> Task<Message> {
         s.workspace
             .mark_pending_sending(&m.rid, m.tmid.as_deref(), id);
         // The composer must not take it for a lost send.
-        crate::room::composer::outbox_start(&s.id, &m.rid, id);
+        let connection = s.workspace.connection_number();
+        let number = crate::room::composer::outbox_start(&s.id, &m.rid, id, connection);
         resending.insert(m.rid.clone());
         ahead.insert(m.rid.clone(), WaitFor::InFlight);
         let id = m.id.clone();
@@ -690,11 +784,13 @@ fn send_queued(s: &mut ServerState) -> Task<Message> {
         );
         let (sid, generation) = (s.id.clone(), s.generation);
         let (task, handle) = Task::perform(send, move |r| {
-            wrap(Msg::Sent(sid.clone(), generation, Box::new(r)))
+            crate::room::composer::outbox_finish(&sid, &r.id, number, None)
+                .then(|| wrap(Msg::Sent(sid, generation, Box::new(r))))
         })
         .abortable();
+        crate::room::composer::outbox_task(&s.id, &id, number, handle.clone());
         s.cache.sending.insert(id, handle);
-        tasks.push(task);
+        tasks.push(task.then(|m| m.map_or_else(Task::none, Task::done)));
     }
     Task::batch(tasks)
 }
@@ -831,23 +927,14 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     s.cache.unconfirmed.remove(&id);
                     s.workspace.apply_message(*m);
                     // A poll queued offline: its option reactions now.
-                    if let Some(list) = crate::room::composer::poll_reactions_take(&sid, &id)
-                        && let Some(rest) = s.session.as_ref().map(|h| h.rest().clone())
-                    {
-                        return Task::perform(
-                            crate::room::composer::add_reactions(rest, id, list),
-                            |r| {
-                                if let Err(e) = r {
-                                    tracing::warn!(error = %e, "poll reactions not added");
-                                }
-                            },
-                        )
-                        .discard();
+                    if let Some(task) = add_poll_reactions(s, id) {
+                        return task;
                     }
                 }
                 Outcome::Deleted => {
                     s.cache.forget_queued(&id);
                     s.workspace.discard_pending(&rid, tmid, &id);
+                    crate::room::composer::poll_reactions_forget(&sid, &id);
                 }
                 Outcome::Failed(e) => {
                     tracing::warn!(error = %e, "queued message not sent");
@@ -1089,19 +1176,32 @@ pub fn enqueue_scheduled(s: &mut ServerState, m: RcMessage) {
 }
 
 /// Scheduled messages of server `s` whose time came go into the outbox
-/// while the server answers; returns the ones that turned out missed (their
+/// while the server answers and the rooms are up to date (how a message goes
+/// out is judged by them); returns the ones that turned out missed (their
 /// time passed while they could not be sent, or they cannot go out as they
-/// are, [`send_scheduled`]).
+/// are, [`send_scheduled`]). One whose time came while the rooms were being
+/// brought up to date is not missed: it goes out after that, and waits in the
+/// outbox once that takes longer than the grace time.
 pub fn tick_scheduled(s: &mut ServerState, now_ms: i64) -> Vec<String> {
     if s.workspace.scheduled().is_empty() || !s.is_logged_in() {
         return Vec::new();
     }
-    let up = online(s);
+    let online = online(s);
+    let up = online && s.workspace.is_up_to_date();
+    if !up {
+        s.workspace.scheduled_catching_up(now_ms, online);
+    }
     let due = s.workspace.take_due_scheduled(now_ms, up);
+    if up {
+        s.workspace.scheduled_catching_up(now_ms, false);
+    }
     let mut missed = due.missed;
     for e in due.send {
         let id = e.message.id.clone();
-        if !send_scheduled(s, e.message) {
+        if !up {
+            // `send_queued` judges it once the rooms are up to date.
+            enqueue_scheduled(s, e.message);
+        } else if !send_scheduled(s, e.message) {
             missed.push(id);
         }
     }
@@ -1127,6 +1227,13 @@ pub fn send_scheduled(s: &mut ServerState, m: RcMessage) -> bool {
 
 /// Deletes a server's cache (logout, rejected token, server removal).
 pub fn purge(app: &mut App, sid: &ServerId) -> Task<Message> {
+    // Also a token that is only forgotten sends nothing more.
+    if let Some(s) = app.servers.get_mut(sid) {
+        s.cache.abort_sends(&s.id);
+    }
+    // A composer's send goes on, but its result is not used.
+    crate::room::composer::outbox_forget_all(sid);
+    crate::room::composer::poll_reactions_forget_all(sid);
     let Some(base) = app.offline.base.clone() else {
         return Task::none();
     };
@@ -1249,11 +1356,7 @@ fn suspend_batch(s: &ServerState) -> Batch {
 /// here. The next start of the account opens it again, outbox included.
 pub fn close(s: &mut ServerState) {
     let mut cache = std::mem::take(&mut s.cache);
-    cache.abort_sends();
-    // No result comes for them.
-    for id in cache.sending.keys() {
-        crate::room::composer::outbox_forget(&s.id, id);
-    }
+    cache.abort_sends(&s.id);
     let threads = |ws: &Workspace| crate::workspace::threads::cached_threads(ws, &s.threads);
     cache.core.close(&s.workspace, Some(&threads));
 }
