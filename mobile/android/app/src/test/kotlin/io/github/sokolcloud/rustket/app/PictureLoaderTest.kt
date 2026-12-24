@@ -379,7 +379,7 @@ class PictureLoaderTest {
     }
 
     @Test
-    fun largePicturesAreDecodedOneAtATime() = runBlocking<Unit> {
+    fun ofTheLargePicturesTwoKeepTheirBytesAndNoOtherWaitsForThem() = runBlocking<Unit> {
         val decoding = java.util.concurrent.atomic.AtomicInteger()
         val most = java.util.concurrent.atomic.AtomicInteger()
         val entered = CopyOnWriteArrayList<String>()
@@ -408,15 +408,16 @@ class PictureLoaderTest {
         )
         // More of them than there are places for downloads.
         val large = (1..8).map { i -> async(Dispatchers.Default) { l.load(image("large$i")) } }
-        waitUntil("all fetched, one decoding") { l.downloads == 8 && entered.size == 1 }
+        waitUntil("all fetched, two handed over") { l.outside == 6 && entered.size == PictureLoader.HEAVY_HELD }
         // The small ones and the letter avatars pass them.
         for (url in List(6) { "small$it" }) assertEquals(PictureLoader.Result.Loaded(url), withTimeout(20_000) { l.load(image(url)) })
         val letters = (1..6).map { "letter$it" }
         assertEquals(letters.map { PictureLoader.Result.Loaded(it) }, withTimeout(20_000) { letters.map { async(Dispatchers.Default) { l.load(key(it)) } }.awaitAll() })
-        assertEquals(1, entered.size)
+        assertEquals(PictureLoader.HEAVY_HELD, entered.size)
         release.countDown()
         assertEquals((1..8).map { PictureLoader.Result.Loaded("large$it") }, withTimeout(20_000) { large.awaitAll() })
-        assertEquals(1, most.get())
+        // One at a time is the decoder's to see to (DecoderPolicyTest).
+        assertTrue(most.get() <= PictureLoader.HEAVY_HELD)
         // Two kept their bytes, the six others were downloaded again at their turn.
         assertEquals(6 + 6 + 8 + 6, l.downloads)
     }
@@ -430,7 +431,7 @@ class PictureLoaderTest {
             fetch = { _, url -> Fetched(url.toByteArray(), null) },
             decode = { _, k ->
                 entered += k.url
-                if (k.url == "first") release.await(30, java.util.concurrent.TimeUnit.SECONDS)
+                if (k.url.startsWith("first")) release.await(30, java.util.concurrent.TimeUnit.SECONDS)
                 if (k.url.startsWith("broken")) throw java.io.IOException("broken")
                 k.url
             },
@@ -440,21 +441,256 @@ class PictureLoaderTest {
             clock = clock::get,
             heavy = { true },
         )
-        val first = async(Dispatchers.Default) { l.load(image("first")) }
-        waitUntil("the first is decoding") { entered.size == 1 }
-        // One that waits with its bytes, others without: gone before their turn.
+        val first = (1..PictureLoader.HEAVY_HELD).map { i -> async(Dispatchers.Default) { l.load(image("first$i")) } }
+        waitUntil("the first are decoding") { entered.size == PictureLoader.HEAVY_HELD }
+        // Others wait without their bytes: gone before their turn.
         val gone = (1..5).map { i -> async(Dispatchers.Default) { l.load(image("gone$i")) } }
-        waitUntil("all fetched") { l.downloads == 6 }
+        waitUntil("all fetched") { l.outside == 5 }
         gone.forEach { it.cancel() }
         gone.forEach { it.join() }
         release.countDown()
-        first.await()
+        first.awaitAll()
         // Failed ones, as many as there are turns.
         val broken = List(PictureLoader.HEAVY_HELD) { "broken$it" }
         for (url in broken) assertEquals(PictureLoader.Result.Failed(null, lasting = true), withTimeout(20_000) { l.load(image(url)) })
         // Every turn is there again.
         for (i in 1..4) assertEquals(PictureLoader.Result.Loaded("next$i"), withTimeout(20_000) { l.load(image("next$i")) })
-        assertEquals(listOf("first") + broken + listOf("next1", "next2", "next3", "next4"), entered.toList())
+        assertEquals(broken + listOf("next1", "next2", "next3", "next4"), entered.drop(PictureLoader.HEAVY_HELD))
+    }
+
+    /** A loader whose pictures all go to a decoder that can be had or not, and waits at the gate of a picture's name. */
+    private inner class Decoder(private val size: Int = PictureLoader.SMALL + 1) {
+        @Volatile
+        var available = true
+        val decoding = ConcurrentHashMap<String, CompletableDeferred<String?>>()
+        val fetching = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+        val entered = CopyOnWriteArrayList<String>()
+        val asked = CopyOnWriteArrayList<String>()
+        val expected = java.util.concurrent.atomic.AtomicInteger()
+        val wanted = java.util.concurrent.atomic.AtomicInteger()
+        val loader = PictureLoader(
+            scope = scope,
+            fetch = { _, url ->
+                fetched += url
+                fetching[url]?.await()
+                if (url.startsWith("letter")) Fetched(LETTER_SVG.toByteArray(), PictureRoutes.SVG) else Fetched(ByteArray(size), "image/png")
+            },
+            decode = { f, k ->
+                if (k.url.startsWith("letter")) return@PictureLoader k.url
+                entered += k.url
+                if (f.asked) asked += k.url
+                if (!available) throw PictureFailed(PictureFailure.NO_DECODER)
+                val gate = decoding[k.url]
+                if (gate == null) k.url else gate.await()
+            },
+            sizeOf = { 1 },
+            classify = PictureErrors::classify,
+            maxBytes = 1_000,
+            clock = clock::get,
+            decoded = { it.contentType == "image/png" },
+            available = { available },
+            expect = { expected.incrementAndGet() },
+            wanted = { wanted.incrementAndGet() },
+        )
+
+        fun hold(url: String) = CompletableDeferred<String?>().also { decoding[url] = it }
+
+        fun turn(on: Boolean) {
+            available = on
+            loader.decoderChanged()
+        }
+    }
+
+    @Test
+    fun lettersComeWhilePicturesWaitForAChild() = runBlocking<Unit> {
+        val d = Decoder()
+        val gates = (1..20).map { d.hold("p$it") }
+        val waiting = (1..20).map { async(Dispatchers.Default) { d.loader.load(key("p$it")) } }
+        waitUntil("the queue is full") { d.entered.size == PictureLoader.QUEUED && d.loader.outside == 8 }
+        for (i in 1..6) assertEquals(PictureLoader.Result.Loaded("letter$i"), withTimeout(20_000) { d.loader.load(key("letter$i")) })
+        gates.forEachIndexed { i, g -> g.complete("p${i + 1}") }
+        assertEquals(20, withTimeout(20_000) { waiting.awaitAll() }.filterIsInstance<PictureLoader.Result.Loaded<String>>().size)
+    }
+
+    @Test
+    fun theQueueIsBounded() = runBlocking<Unit> {
+        // By their number.
+        val d = Decoder()
+        val gates = (1..15).map { d.hold("p$it") }
+        val waiting = (1..15).map { async(Dispatchers.Default) { d.loader.load(image("p$it")) } }
+        waitUntil("all fetched once") { d.loader.outside == 3 && d.entered.size == PictureLoader.QUEUED }
+        gates.forEachIndexed { i, g -> g.complete("p${i + 1}") }
+        withTimeout(20_000) { waiting.awaitAll() }
+        // Those that waited without their bytes were downloaded again, once.
+        assertEquals(15 + 3, d.loader.downloads)
+        // By their bytes: four of 7 MiB.
+        val large = Decoder(size = 7 shl 20)
+        val held = (1..6).map { large.hold("l$it") }
+        val more = (1..6).map { async(Dispatchers.Default) { large.loader.load(image("l$it")) } }
+        waitUntil("all fetched once") { large.loader.outside == 2 && large.entered.size == 4 }
+        held.forEachIndexed { i, g -> g.complete("l${i + 1}") }
+        withTimeout(20_000) { more.awaitAll() }
+        assertEquals(6 + 2, large.loader.downloads)
+    }
+
+    @Test
+    fun aScreenFullOfSmallPicturesIsDownloadedOnce() = runBlocking<Unit> {
+        val d = Decoder(size = 20_000)
+        val gates = (1..60).map { d.hold("p$it") }
+        val waiting = (1..60).map { async(Dispatchers.Default) { d.loader.load(key("p$it")) } }
+        waitUntil("all wait with their bytes") { d.entered.size == 60 }
+        gates.forEachIndexed { i, g -> g.complete("p${i + 1}") }
+        withTimeout(20_000) { waiting.awaitAll() }
+        assertEquals(60, d.loader.downloads)
+    }
+
+    @Test
+    fun whoLeftIsNotDecoded() = runBlocking<Unit> {
+        val d = Decoder()
+        val gates = (1..PictureLoader.QUEUED).map { d.hold("p$it") }
+        val waiting = (1..PictureLoader.QUEUED).map { async(Dispatchers.Default) { d.loader.load(image("p$it")) } }
+        waitUntil("the queue is full") { d.entered.size == PictureLoader.QUEUED }
+        val gone = async(Dispatchers.Default) { d.loader.load(image("gone")) }
+        waitUntil("it waits too") { d.loader.outside == 1 }
+        gone.cancel()
+        gone.join()
+        waitUntil("its place is gone too") { d.loader.outside == 0 }
+        gates.forEachIndexed { i, g -> g.complete("p${i + 1}") }
+        withTimeout(20_000) { waiting.awaitAll() }
+        assertEquals(PictureLoader.Result.Loaded("next"), withTimeout(20_000) { d.loader.load(image("next")) })
+        assertFalse("gone" in d.entered)
+    }
+
+    @Test
+    fun anUnavailableDecoderDownloadsNoMessagePicture() = runBlocking<Unit> {
+        val d = Decoder()
+        d.turn(false)
+        assertEquals(PictureLoader.Result.Failed(null, lasting = false), d.loader.load(image("p")))
+        assertEquals(0, d.loader.downloads)
+        assertEquals(0, d.expected.get())
+        // An avatar may be a letter; one that is not is not asked for again and again.
+        assertEquals(PictureLoader.Result.Loaded("letter"), d.loader.load(key("letter")))
+        assertEquals(PictureLoader.Result.Failed(null, lasting = false), d.loader.load(key("a")))
+        clock.set(10_000_000)
+        d.loader.load(key("a"))
+        assertEquals(2, d.loader.downloads)
+        // A tap tries the decoder.
+        assertEquals(0, d.wanted.get())
+        d.loader.retryNow(image("p"))
+        d.loader.load(image("p"))
+        assertEquals(1, d.wanted.get())
+        assertEquals(2, d.loader.downloads)
+    }
+
+    @Test
+    fun whenItIsBackThePicturesAreAskedForOnce() = runBlocking<Unit> {
+        val d = Decoder()
+        val first = (1..PictureLoader.QUEUED).map { d.hold("p$it") }
+        val inside = (1..PictureLoader.QUEUED).map { async(Dispatchers.Default) { d.loader.load(image("p$it", server = "s$it")) } }
+        waitUntil("the queue is full") { d.entered.size == PictureLoader.QUEUED }
+        val outside = async(Dispatchers.Default) { d.loader.load(image("outside")) }
+        waitUntil("it waits") { d.loader.outside == 1 }
+        // What waits fails with the decoder, without a second download.
+        d.turn(false)
+        assertEquals(PictureLoader.Result.Failed(null, lasting = false), withTimeout(20_000) { outside.await() })
+        assertEquals(PictureLoader.QUEUED + 1, d.loader.downloads)
+        first.forEach { it.completeExceptionally(PictureFailed(PictureFailure.NO_DECODER)) }
+        withTimeout(20_000) { inside.awaitAll() }.forEach { assertEquals(PictureLoader.Result.Failed(null, lasting = false), it) }
+        d.decoding.clear()
+        val before = d.loader.changes.value
+        d.turn(true)
+        assertEquals("once, for every account", before + 1, d.loader.changes.value)
+        d.turn(true)
+        assertEquals(before + 1, d.loader.changes.value)
+        assertEquals(PictureLoader.Result.Loaded("outside"), d.loader.load(image("outside")))
+        for (i in 1..PictureLoader.QUEUED) assertEquals(PictureLoader.Result.Loaded("p$i"), d.loader.load(image("p$i", server = "s$i")))
+    }
+
+    @Test
+    fun aFailureWrittenAfterTheDecoderIsBackIsForgottenToo() = runBlocking<Unit> {
+        val d = Decoder()
+        val gate = d.hold("p")
+        val p = async(Dispatchers.Default) { d.loader.load(image("p")) }
+        waitUntil("inside") { d.entered.size == 1 }
+        d.turn(false)
+        d.turn(true)
+        val before = d.loader.changes.value
+        d.decoding.clear()
+        gate.completeExceptionally(PictureFailed(PictureFailure.NO_DECODER))
+        withTimeout(20_000) { p.await() }
+        waitUntil("told") { d.loader.changes.value == before + 1 }
+        assertEquals(PictureLoader.Result.Loaded("p"), withTimeout(20_000) { d.loader.load(image("p")) })
+    }
+
+    @Test
+    fun aRestingPictureWaitsForATapNotForTheNetwork() = runBlocking<Unit> {
+        val d = Decoder()
+        d.hold("p").completeExceptionally(PictureFailed(PictureFailure.RESTING, "file 1"))
+        // Shown and spoken like a failure that may pass.
+        assertEquals(PictureLoader.Result.Failed(null, lasting = false), d.loader.load(image("p")))
+        d.loader.retry("s1")
+        d.turn(false)
+        d.turn(true)
+        d.loader.restEnded("file 2")
+        d.loader.load(image("p"))
+        assertEquals(1, d.loader.downloads)
+        // Each tap is one try that says so.
+        d.loader.retryNow(image("p"))
+        d.loader.load(image("p"))
+        assertEquals(listOf("p"), d.asked.toList())
+        assertEquals(2, d.loader.downloads)
+        // Its rest is over: asked again by itself, not as a tap.
+        d.decoding.clear()
+        val before = d.loader.changes.value
+        d.loader.restEnded("file 1")
+        assertEquals(before + 1, d.loader.changes.value)
+        assertEquals(PictureLoader.Result.Loaded("p"), d.loader.load(image("p")))
+        assertEquals(listOf("p"), d.asked.toList())
+    }
+
+    /** A tap is for one run of the picture, not for one try to get there. */
+    @Test
+    fun aTapHoldsUntilThePictureWasRunForIt() = runBlocking<Unit> {
+        val d = Decoder()
+        d.hold("p").completeExceptionally(PictureFailed(PictureFailure.RESTING, "file 1"))
+        d.loader.load(image("p"))
+        d.loader.retryNow(image("p"))
+        // No decoder at that moment.
+        d.turn(false)
+        d.loader.load(image("p"))
+        d.turn(true)
+        // Then its view asks anew while the download runs.
+        d.fetching["p"] = CompletableDeferred()
+        val left = async(Dispatchers.Default) { d.loader.load(image("p")) }
+        waitUntil("its download runs") { d.loader.downloads == 2 }
+        left.cancel()
+        left.join()
+        d.fetching.clear()
+        assertEquals(emptyList<String>(), d.asked.toList())
+        d.loader.load(image("p"))
+        assertEquals(listOf("p"), d.asked.toList())
+        // That run was it.
+        d.loader.restEnded("file 1")
+        d.loader.load(image("p"))
+        assertEquals(listOf("p"), d.asked.toList())
+        assertEquals(3, d.entered.size)
+    }
+
+    @Test
+    fun aMessagesPictureStartsTheDecoderBesideItsDownload() = runBlocking<Unit> {
+        val d = Decoder()
+        d.loader.load(key("a"))
+        assertEquals(0, d.expected.get())
+        val gate = CompletableDeferred<Unit>().also { d.fetching["p"] = it }
+        val p = async(Dispatchers.Default) { d.loader.load(image("p")) }
+        waitUntil("its download runs") { "p" in fetched }
+        assertEquals("before the download is done", 1, d.expected.get())
+        gate.complete(Unit)
+        withTimeout(20_000) { p.await() }
+        assertEquals(1, d.expected.get())
+        // From the cache: nothing to start.
+        d.loader.load(image("p"))
+        assertEquals(1, d.expected.get())
     }
 
     @Test

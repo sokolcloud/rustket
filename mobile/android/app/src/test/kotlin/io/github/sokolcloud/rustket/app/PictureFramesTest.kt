@@ -3,15 +3,16 @@ package io.github.sokolcloud.rustket.app
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
+import io.github.sokolcloud.rustket.decoder.NoDecoderSystem
 import io.github.sokolcloud.rustket.ui.Picture
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -153,6 +154,13 @@ class PictureFramesTest {
         }
         // The size the platform's decoder reads counts, also where the header says less.
         assertFalse(shown(gif(10, 10), w, h, large))
+    }
+
+    @Test
+    fun anIconThatNamesItselfAHeifIsAnIcon() {
+        val rest = join("ftypheic".toByteArray(), be(0, 4), "mif1".toByteArray(), box("meta", be(0, 4), ispe(10, 10)))
+        assertTrue(header(join(be(20, 4), rest)).opens(large))
+        for (kind in 1..2) assertFalse(header(join(bytes(0, 0, kind, 0), rest)).opens(large))
     }
 
     /** Refused as a message's picture, and as an avatar, when the platform reads its size as 100 × 100. */
@@ -547,16 +555,24 @@ class PictureFramesTest {
     }
 
     @Test
-    fun whatHoldsTooMuchNeverReachesThePlatform() {
-        fun decode(b: ByteArray, kind: PictureKind) = Picture.decode(Fetched(b, "image/png"), PictureLoader.Key("s", "u", 100, kind))
+    fun whatHoldsTooMuchNeverReachesThePlatform() = runBlocking {
+        val system = NoDecoderSystem()
+        val decoder = system.decoder()
+        suspend fun decode(b: ByteArray, kind: PictureKind) =
+            Picture.decode(Fetched(b, "image/png"), PictureLoader.Key("s", "u", 100, kind), decoder)
         for (b in listOf(pngWith(List(200) { pngChunk("zTXt", ByteArray(7_700)) }), join(bytes(0x49, 0x49, 0x2A, 0), ByteArray(100)))) {
             assertEquals(Picture.NotRaster, decode(b, PictureKind.IMAGE))
             assertNull(decode(b, PictureKind.AVATAR))
             // Nor does it wait to be decoded alone.
             assertFalse(Fetched(b, "image/png").heavy)
         }
-        // The platform's classes only throw here, so an ordinary one shows that it gets there.
-        for (kind in PictureKind.entries) assertThrows(RuntimeException::class.java) { decode(png(10, 10), kind) }
+        assertEquals(0, system.starts.get())
+        // An ordinary one gets there.
+        for (kind in PictureKind.entries) {
+            val failed = runCatching { decode(png(10, 10), kind) }.exceptionOrNull() as PictureFailed
+            assertEquals(PictureFailure.NO_DECODER, failed.failure)
+        }
+        assertEquals(1, system.starts.get())
     }
 
     @Test

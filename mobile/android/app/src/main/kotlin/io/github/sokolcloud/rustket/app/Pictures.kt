@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.max
 import kotlin.math.min
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
@@ -28,20 +29,39 @@ enum class PictureFailure {
 
     /** The account cannot load assets (signed out, removed): never retried by itself. */
     FINAL,
+
+    /** The process that decodes pictures cannot be had: asked again once it can ([PictureLoader.decoderChanged]). */
+    NO_DECODER,
+
+    /**
+     * That process ended over the picture, nobody knows why: a tap runs it again (an avatar has none, its
+     * letter stays), or the end of its rest ([PictureLoader.restEnded]).
+     */
+    RESTING,
 }
+
+/** A decode that failed for a reason of its own; [file] names the one that rests. */
+class PictureFailed(val failure: PictureFailure, val file: String? = null) : Exception()
 
 /** What a download brought: the bytes and the server's content type (`Asset`, lower case, no parameters). */
 class Fetched(val bytes: ByteArray, val contentType: String?) {
     /** What the bytes themselves say of the picture; read once, off the main thread. */
     val header: PictureHeader by lazy { PictureHeader.read(PictureBytes.of(bytes)) }
 
+    /** A person tapped for it ([PictureLoader.retryNow]). */
+    var asked: Boolean = false
+        internal set
+
     /**
-     * Decoded one at a time ([PictureHeader.heavy]). Not what no decoder sees: an SVG, a letter
-     * avatar, no image at all, one that holds too much ([PictureHeader.opens]).
+     * Whether a decoder sees it at all. Not an SVG, a letter avatar, no image at all, or one that
+     * holds too much ([PictureHeader.opens]): what becomes of those is known at once.
      */
-    val heavy: Boolean by lazy {
-        PictureRoutes.of(contentType) == PictureRoute.RASTER && header.heavy && header.opens() && LetterAvatars.parse(bytes) == null
+    val decoded: Boolean by lazy {
+        PictureRoutes.of(contentType) == PictureRoute.RASTER && header.opens() && LetterAvatars.parse(bytes) == null
     }
+
+    /** Decoded one at a time ([PictureHeader.heavy]). */
+    val heavy: Boolean by lazy { decoded && header.heavy }
 }
 
 /** What a picture is for: decoded differently (an avatar may be a letter SVG, a message's picture never is). */
@@ -56,7 +76,7 @@ enum class PictureKind {
 /**
  * The app's pictures: avatars, a message's pictures and custom emoji, downloaded through the
  * account ([fetch], which is `Account.fetch_asset`), decoded at the size they are shown
- * ([decode], off the main thread, on [scope]), and kept in one memory cache bounded by
+ * ([decode], called on [scope]), and kept in one memory cache bounded by
  * [maxBytes]. One download per picture however many rows wait for it; a download nobody
  * waits for any more is cancelled; a failed avatar is tried again only after a pause that
  * grows ([retryDelayMs]), never on every request, and a failed message picture only when the
@@ -67,14 +87,20 @@ enum class PictureKind {
  * its downloads (sign-out, removal); [invalidate] forgets the avatars an `AvatarChanged` notice
  * names. Nothing here logs a URL or a name.
  *
- * A picture that is [heavy] to decode is decoded alone, and outside the [maxParallel] places, so
- * that no other picture waits for it. One more waits with its bytes ([HEAVY_HELD]); the bytes of a
- * further one are let go, and it is downloaded again once it is among them.
+ * The [maxParallel] places are for downloads, and for what needs no decoder (a letter, a file that
+ * is no picture). A picture for the decoder leaves its place and waits outside with its bytes, at
+ * most [QUEUED] of them (those of [SMALL] bytes not counted) with [QUEUED_BYTES], [HEAVY_HELD] of those [heavy] to decode; the bytes of a
+ * further one are let go, and it is downloaded again once it is among them. In which order they are
+ * decoded, and how many at once, [decode] says.
+ *
+ * While no decoder can be had ([available]) a message's picture fails without a download, and
+ * whatever waits for the decoder fails too ([PictureFailure.NO_DECODER]); [decoderChanged] says when to
+ * ask again.
  */
 class PictureLoader<T : Any>(
     private val scope: CoroutineScope,
     private val fetch: suspend (serverId: String, url: String) -> Fetched,
-    private val decode: (fetched: Fetched, key: Key) -> T?,
+    private val decode: suspend (fetched: Fetched, key: Key) -> T?,
     private val sizeOf: (T) -> Int,
     private val classify: (Throwable) -> PictureFailure,
     private val maxBytes: Long,
@@ -82,6 +108,14 @@ class PictureLoader<T : Any>(
     private val retryDelayMs: (failure: PictureFailure, attempt: Int) -> Long = ::defaultRetryDelay,
     maxParallel: Int = 4,
     private val heavy: (Fetched) -> Boolean = Fetched::heavy,
+    /** Whether the decoder sees it, rather than being answered at once. */
+    private val decoded: (Fetched) -> Boolean = Fetched::decoded,
+    /** Whether a decoder can be had now. */
+    private val available: () -> Boolean = { true },
+    /** A message's picture is being downloaded and will want the decoder. */
+    private val expect: () -> Unit = {},
+    /** A person tapped for a picture while no decoder can be had. */
+    private val wanted: () -> Unit = {},
 ) {
     data class Key(val serverId: String, val url: String, val sizePx: Int, val kind: PictureKind = PictureKind.AVATAR)
 
@@ -97,7 +131,7 @@ class PictureLoader<T : Any>(
 
     private class Flight<T>(val deferred: Deferred<T?>, var waiters: Int)
 
-    private class Failure(val attempts: Int, val retryAtMs: Long?, val kind: PictureFailure)
+    private class Failure(val attempts: Int, val retryAtMs: Long?, val kind: PictureFailure, val file: String?)
 
     private val lock = Any()
     private val cache = LinkedHashMap<Key, T>(64, 0.75f, true)
@@ -106,8 +140,10 @@ class PictureLoader<T : Any>(
     private val flights = HashMap<Key, Flight<T>>()
     private val epochs = HashMap<String, Long>()
     private val permits = Semaphore(maxParallel)
-    private val heavyHeld = Semaphore(HEAVY_HELD)
-    private val heavyDecode = Semaphore(1)
+    private val queue = PictureQueue(QUEUED, SMALL, QUEUED_BYTES, HEAVY_HELD)
+
+    /** What a person asked for, until it was run for that: a [load] given up, or without a decoder or an answer, leaves it asked for. */
+    private val tapped = HashSet<Key>()
     private val changesFlow = MutableStateFlow(0L)
 
     /** Grows whenever images were forgotten: views that show one ask again. */
@@ -117,6 +153,9 @@ class PictureLoader<T : Any>(
 
     /** Downloads started (tests). */
     val downloads: Int get() = started.get()
+
+    /** Pictures that wait for the decoder without their bytes (tests). */
+    internal val outside: Int get() = queue.waiting
 
     /** The cached image, without loading. */
     fun cached(key: Key): T? = synchronized(lock) { cache[key] }
@@ -166,8 +205,10 @@ class PictureLoader<T : Any>(
 
     private fun start(key: Key, epoch: Long): Deferred<T?> = scope.async {
         val self = currentCoroutineContext()[Job]
+        val asked = synchronized(lock) { key in tapped }
+        var file: String? = null
         val failure = try {
-            val image = fetchAndDecode(key)
+            val image = fetchAndDecode(key, asked)
             if (image != null) {
                 store(key, epoch, self, image)
                 return@async image
@@ -175,35 +216,53 @@ class PictureLoader<T : Any>(
             PictureFailure.LASTING
         } catch (e: CancellationException) {
             throw e
+        } catch (e: PictureFailed) {
+            file = e.file
+            e.failure
         } catch (e: Exception) {
             classify(e)
         } catch (_: OutOfMemoryError) {
             // A decode that could not get its memory: a failure, never the end of the process.
             PictureFailure.LASTING
         }
-        fail(key, epoch, self, failure)
+        fail(key, epoch, self, failure, file, asked)
+        // The decoder may have come back before this failure was written down.
+        if (failure == PictureFailure.NO_DECODER) decoderChanged()
         null
     }
 
-    private suspend fun fetchAndDecode(key: Key): T? {
-        // Under a place nothing waits for a heavy one, so a heavy one may wait for a place.
-        var held = permits.withPermit {
-            started.incrementAndGet()
-            val fetched = fetch(key.serverId, key.url)
-            if (!heavy(fetched)) return decode(fetched, key)
-            fetched.takeIf { heavyHeld.tryAcquire() }
-        }
-        if (held == null) heavyHeld.acquire()
-        try {
-            val fetched = held ?: permits.withPermit {
-                started.incrementAndGet()
-                fetch(key.serverId, key.url)
+    private suspend fun fetchAndDecode(key: Key, asked: Boolean): T? {
+        if (key.kind == PictureKind.IMAGE) {
+            if (!available()) {
+                if (asked) wanted()
+                throw PictureFailed(PictureFailure.NO_DECODER)
             }
-            held = null
-            return heavyDecode.withPermit { decode(fetched, key) }
-        } finally {
-            heavyHeld.release()
+            expect()
         }
+        // Nothing under a download's place waits for the queue.
+        val (first, mine) = permits.withPermit {
+            val fetched = download(key, asked)
+            if (!decoded(fetched) && !heavy(fetched)) return decode(fetched, key)
+            fetched to queue.enter(fetched.bytes.size, heavy(fetched))
+        }
+        var held: Fetched? = first.takeIf { mine.entered }
+        try {
+            if (held == null) {
+                // Behind the lock of the queue: one that became unavailable meanwhile empties it.
+                if (!available()) throw PictureFailed(PictureFailure.NO_DECODER)
+                mine.await()
+            }
+            val fetched = held ?: permits.withPermit { download(key, asked) }
+            held = null
+            return decode(fetched, key)
+        } finally {
+            queue.leave(mine)
+        }
+    }
+
+    private suspend fun download(key: Key, asked: Boolean): Fetched {
+        started.incrementAndGet()
+        return fetch(key.serverId, key.url).also { it.asked = asked }
     }
 
     /**
@@ -218,6 +277,7 @@ class PictureLoader<T : Any>(
     private fun store(key: Key, epoch: Long, self: Job?, image: T) = synchronized(lock) {
         if (!current(key, epoch, self)) return@synchronized
         failures.remove(key)
+        tapped -= key
         cache.put(key, image)?.let { cachedBytes -= sizeOf(it) }
         cachedBytes += sizeOf(image)
         val it = cache.entries.iterator()
@@ -229,32 +289,50 @@ class PictureLoader<T : Any>(
         }
     }
 
-    private fun fail(key: Key, epoch: Long, self: Job?, failure: PictureFailure) = synchronized(lock) {
+    private fun fail(key: Key, epoch: Long, self: Job?, failure: PictureFailure, file: String?, asked: Boolean) = synchronized(lock) {
         if (!current(key, epoch, self)) return@synchronized
+        // Whoever asks from now on, because this failure was forgotten, asks anew.
+        flights.remove(key)
+        if (asked && (failure == PictureFailure.LASTING || failure == PictureFailure.RESTING)) tapped -= key
         val attempts = (failures[key]?.attempts ?: 0) + 1
-        val retryAt = if (failure == PictureFailure.FINAL || key.kind == PictureKind.IMAGE) {
+        val byItself = failure != PictureFailure.FINAL && failure != PictureFailure.NO_DECODER && failure != PictureFailure.RESTING
+        val retryAt = if (!byItself || key.kind == PictureKind.IMAGE) {
             null
         } else {
             clock() + retryDelayMs(failure, attempts)
         }
-        failures[key] = Failure(attempts, retryAt, failure)
+        failures[key] = Failure(attempts, retryAt, failure, file)
     }
 
     /**
      * Account [serverId] signed in or came back online: the failures that may have passed with
      * that (the network, signed out) are forgotten, so the views showing them ask again now
-     * instead of after their pause. An image that cannot be shown keeps its pause.
+     * instead of after their pause. An image that cannot be shown keeps its pause, and one that
+     * rests its rest.
      */
-    fun retry(serverId: String) {
-        val forgot = synchronized(lock) {
-            failures.entries.removeAll { (key, f) -> key.serverId == serverId && f.kind != PictureFailure.LASTING }
-        }
+    fun retry(serverId: String) = forget { key, f ->
+        key.serverId == serverId && f.kind != PictureFailure.LASTING && f.kind != PictureFailure.RESTING
+    }
+
+    /** [available] changed: what waits for the decoder fails, or what failed for want of one is asked for again, once. */
+    fun decoderChanged() {
+        if (available()) forget { _, f -> f.kind == PictureFailure.NO_DECODER } else queue.fail()
+    }
+
+    /** The file [PictureFailed.file] no longer rests. */
+    fun restEnded(file: String) = forget { _, f -> f.kind == PictureFailure.RESTING && f.file == file }
+
+    private fun forget(match: (Key, Failure) -> Boolean) {
+        val forgot = synchronized(lock) { failures.entries.removeAll { (key, f) -> match(key, f) } }
         if (forgot) changesFlow.update { it + 1 }
     }
 
     /** The user asks for [key] again (a failed picture tapped): its failure is forgotten, the next [load] downloads it. */
     fun retryNow(key: Key) {
-        synchronized(lock) { failures.remove(key) }
+        synchronized(lock) {
+            failures.remove(key)
+            tapped += key
+        }
     }
 
     /**
@@ -307,20 +385,83 @@ class PictureLoader<T : Any>(
             }
         }
         failures.keys.removeAll { match(it) }
+        tapped.removeAll { match(it) }
         val gone = flights.filterKeys(match)
         gone.keys.forEach { flights.remove(it) }
         return gone.values.map { it.deferred }
     }
 
     companion object {
-        /** The heavy pictures whose bytes are kept: the one being decoded and the next. */
+        /** The pictures whose bytes are kept while they are decoded or wait for it, and how many bytes. */
+        const val QUEUED = 12
+
+        /** One of at most so many bytes counts by them alone: a screen full of avatars is downloaded once. */
+        const val SMALL = 256 shl 10
+        const val QUEUED_BYTES = 32L shl 20
+
+        /** The heavy ones among them: the one being decoded and the next. */
         const val HEAVY_HELD = 2
 
         /** 15 s, doubling, at most 10 min for what may pass; an hour for what will not. */
         fun defaultRetryDelay(failure: PictureFailure, attempt: Int): Long = when (failure) {
             PictureFailure.TRANSIENT -> (15_000L shl (attempt - 1).coerceIn(0, 6)).coerceAtMost(600_000L)
             PictureFailure.LASTING -> 3_600_000L
-            PictureFailure.FINAL -> Long.MAX_VALUE
+            PictureFailure.FINAL, PictureFailure.NO_DECODER, PictureFailure.RESTING -> Long.MAX_VALUE
+        }
+    }
+}
+
+/**
+ * The pictures that wait for the decoder with their bytes or are in it: at most [most] of more than
+ * [small] bytes and all with [mostBytes], [mostHeavy] of them heavy. The others wait without their bytes, in the order they
+ * came; one that does not fit yet lets those behind it pass.
+ */
+internal class PictureQueue(private val most: Int, private val small: Int, private val mostBytes: Long, private val mostHeavy: Int) {
+    class Place(val bytes: Int, val heavy: Boolean) {
+        internal val turn = CompletableDeferred<Unit>()
+
+        val entered: Boolean get() = turn.isCompleted
+
+        /** Until there is room; throws [PictureFailed] when the queue was emptied ([fail]). */
+        suspend fun await() = turn.await()
+    }
+
+    private val inside = ArrayList<Place>()
+    private val outside = ArrayList<Place>()
+
+    val waiting: Int @Synchronized get() = outside.size
+
+    @Synchronized
+    fun enter(bytes: Int, heavy: Boolean): Place = Place(bytes, heavy).also {
+        outside += it
+        admit()
+    }
+
+    /** [place] is done, or nobody waits for it any more. */
+    @Synchronized
+    fun leave(place: Place) {
+        inside -= place
+        outside -= place
+        admit()
+    }
+
+    /** No decoder can be had: what waits outside fails. What is inside hears it from the decoder. */
+    @Synchronized
+    fun fail() {
+        outside.forEach { it.turn.completeExceptionally(PictureFailed(PictureFailure.NO_DECODER)) }
+        outside.clear()
+    }
+
+    private fun admit() {
+        val waiting = outside.iterator()
+        while (waiting.hasNext()) {
+            val next = waiting.next()
+            val room = next.bytes <= small || inside.count { it.bytes > small } < most
+            val fits = inside.isEmpty() || room && inside.sumOf { it.bytes.toLong() } + next.bytes <= mostBytes
+            if (!fits || next.heavy && inside.count { it.heavy } >= mostHeavy) continue
+            waiting.remove()
+            inside += next
+            next.turn.complete(Unit)
         }
     }
 }
@@ -381,7 +522,7 @@ object PictureDecoding {
      * [notRaster], shown as the file it is: trying it again would bring the same answer. So is
      * one whose decode runs out of memory: it never ends the process.
      */
-    fun <T> image(fetched: Fetched, notRaster: T, raster: (Fetched) -> T?): T {
+    suspend fun <T> image(fetched: Fetched, notRaster: T, raster: suspend (Fetched) -> T?): T {
         if (PictureRoutes.of(fetched.contentType) != PictureRoute.RASTER) return notRaster
         return try {
             raster(fetched) ?: notRaster
@@ -589,7 +730,8 @@ class PictureHeader private constructor(
             b.is8(0, 0xFF, 0xD8, 0xFF) -> jpeg(b)
             b.is8(0, 0x52, 0x49, 0x46, 0x46) && b.is8(8, 0x57, 0x45, 0x42, 0x50) -> webp(b)
             b.is8(0, 0x47, 0x49, 0x46, 0x38) -> PictureHeader(b.le(6, 2), b.le(8, 2), FRAME)
-            b.is8(4, 0x66, 0x74, 0x79, 0x70) -> heif(b)
+            // Its first box is short; an icon could have the same word there.
+            b.is8(0, 0, 0, 0) && b.is8(4, 0x66, 0x74, 0x79, 0x70) -> heif(b)
             b.is8(0, 0x42, 0x4D) -> PictureHeader(0, 0, FRAME)
             else -> refused()
         }

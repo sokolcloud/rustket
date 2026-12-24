@@ -1,6 +1,5 @@
 package io.github.sokolcloud.rustket.ui
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,21 +38,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.scale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sokolcloud.rustket.app.Fetched
 import io.github.sokolcloud.rustket.app.KindIcon
 import io.github.sokolcloud.rustket.app.LetterAvatar
 import io.github.sokolcloud.rustket.app.LetterAvatars
 import io.github.sokolcloud.rustket.app.PictureDecoding
+import io.github.sokolcloud.rustket.app.PictureFailed
+import io.github.sokolcloud.rustket.app.PictureFailure
 import io.github.sokolcloud.rustket.app.PictureFrames
 import io.github.sokolcloud.rustket.app.PictureHeader
 import io.github.sokolcloud.rustket.app.PictureKind
 import io.github.sokolcloud.rustket.app.PictureLoader
 import io.github.sokolcloud.rustket.app.PictureRoute
 import io.github.sokolcloud.rustket.app.PictureRoutes
+import io.github.sokolcloud.rustket.decoder.Decoded
+import io.github.sokolcloud.rustket.decoder.PictureDecoder
+import io.github.sokolcloud.rustket.decoder.PictureRequest
+import io.github.sokolcloud.rustket.decoder.Wire
 import io.github.sokolcloud.rustket.ffi.PresenceStatus
-import kotlin.math.max
 import kotlinx.coroutines.delay
 
 /**
@@ -73,23 +76,45 @@ sealed interface Picture {
 
     companion object {
         /**
-         * [fetched] decoded for [key], off the main thread: an avatar may be a letter SVG (parsed
-         * as text, never rendered); anything else only by Android's raster decoder, never an SVG
-         * ([PictureRoutes]). An avatar Android cannot decode is null (a failure, tried again
-         * later); a message's picture then is the file it is ([PictureDecoding.image]).
+         * [fetched] decoded for [key]: an avatar may be a letter SVG (parsed as text, never
+         * rendered); anything else only by Android's raster decoder ([decoder]: in a process of its own),
+         * never an SVG ([PictureRoutes]) nor what [PictureHeader.opens] keeps from it. An avatar
+         * that cannot be decoded is null (a failure, tried again later); a message's picture
+         * then is the file it is ([PictureDecoding.image]). One that is not decoded for now
+         * throws [PictureFailed].
          */
-        fun decode(fetched: Fetched, key: PictureLoader.Key): Picture? {
-            val route = PictureRoutes.of(fetched.contentType)
+        suspend fun decode(fetched: Fetched, key: PictureLoader.Key, decoder: PictureDecoder<android.graphics.Bitmap>): Picture? {
             if (key.kind == PictureKind.AVATAR) {
-                if (route != PictureRoute.RASTER) return LetterAvatars.parse(fetched.bytes)?.let(::Letter)
-                return LetterAvatars.parse(fetched.bytes)?.let(::Letter) ?: try {
-                    decodeAvatar(fetched, key.sizePx)?.let(::Bitmap)
-                } catch (_: OutOfMemoryError) {
-                    null
+                LetterAvatars.parse(fetched.bytes)?.let { return Letter(it) }
+                if (PictureRoutes.of(fetched.contentType) != PictureRoute.RASTER) return null
+                return raster(fetched, key, decoder) { w, h ->
+                    PictureFrames.avatarSample(fetched.header, w, h, key.sizePx)?.let { Wire.Plan(it, Wire.COVER, key.sizePx, small = false) }
                 }
             }
             return PictureDecoding.image(fetched, NotRaster) {
-                decodeFit(it, key.sizePx, opaque = it.contentType == "image/jpeg")?.let(::Bitmap)
+                raster(it, key, decoder) { w, h ->
+                    // A JPEG is opaque and takes half the memory.
+                    PictureFrames.sample(it.header, w, h, key.sizePx)
+                        ?.let { sample -> Wire.Plan(sample, Wire.FIT, key.sizePx, small = it.contentType == "image/jpeg") }
+                }
+            }
+        }
+
+        private suspend fun raster(
+            fetched: Fetched,
+            key: PictureLoader.Key,
+            decoder: PictureDecoder<android.graphics.Bitmap>,
+            plan: (width: Int, height: Int) -> Wire.Plan?,
+        ): Bitmap? {
+            // Nothing is sent, be it only for its size, that the platform must not see.
+            if (!fetched.header.opens()) return null
+            val request = PictureRequest(fetched.bytes, fetched.header.heavy, PictureFrames.limit(), key.sizePx, fetched.asked, plan)
+            return when (val result = decoder.decode(request)) {
+                is Decoded.Picture -> Bitmap(result.picture.asImageBitmap())
+                Decoded.Cannot -> null
+                is Decoded.Resting -> throw PictureFailed(PictureFailure.RESTING, result.file)
+                Decoded.NoDecoder -> throw PictureFailed(PictureFailure.NO_DECODER)
+                Decoded.Passing -> throw PictureFailed(PictureFailure.TRANSIENT)
             }
         }
 
@@ -107,63 +132,6 @@ sealed interface Picture {
 
 /** The app's picture loader (one per process, [io.github.sokolcloud.rustket.RustketApp]). */
 val LocalPictures = staticCompositionLocalOf<PictureLoader<Picture>?> { null }
-
-/** The size of [fetched] as the platform reads it; null, and nothing of it read, when it must not see it ([PictureHeader.opens]). */
-private fun boundsOf(fetched: Fetched): BitmapFactory.Options? {
-    if (!fetched.header.opens()) return null
-    return BitmapFactory.Options().apply {
-        inJustDecodeBounds = true
-        BitmapFactory.decodeByteArray(fetched.bytes, 0, fetched.bytes.size, this)
-    }
-}
-
-/**
- * Decodes [fetched] at about [sizePx] square (never much larger); null when it is not an image
- * Android decodes, or one too large for an avatar ([PictureFrames.avatarSample]).
- */
-fun decodeAvatar(fetched: Fetched, sizePx: Int): ImageBitmap? {
-    val bytes = fetched.bytes
-    val bounds = boundsOf(fetched) ?: return null
-    val sample = PictureFrames.avatarSample(fetched.header, bounds.outWidth, bounds.outHeight, sizePx) ?: return null
-    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-        ?: return null
-    val shorter = minOf(decoded.width, decoded.height)
-    val bitmap = if (shorter > sizePx) {
-        val scale = sizePx.toFloat() / shorter
-        decoded.scale(max(1, (decoded.width * scale).toInt()), max(1, (decoded.height * scale).toInt()))
-            .also { if (it !== decoded) decoded.recycle() }
-    } else {
-        decoded
-    }
-    bitmap.prepareToDraw()
-    return bitmap.asImageBitmap()
-}
-
-/**
- * Decodes [fetched] so that its longer side is at most [sizePx] (a message's picture, drawn to fit
- * its place); [opaque] (a JPEG) takes half the memory. Null when Android cannot decode it or the
- * decoding would hold too much memory ([PictureFrames.sample]).
- */
-fun decodeFit(fetched: Fetched, sizePx: Int, opaque: Boolean): ImageBitmap? {
-    val bytes = fetched.bytes
-    val bounds = boundsOf(fetched) ?: return null
-    val sample = PictureFrames.sample(fetched.header, bounds.outWidth, bounds.outHeight, sizePx) ?: return null
-    val options = BitmapFactory.Options().apply {
-        inSampleSize = sample
-        if (opaque) inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
-    }
-    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
-    val longer = maxOf(decoded.width, decoded.height)
-    val bitmap = if (longer > sizePx) {
-        val scale = sizePx.toFloat() / longer
-        decoded.scale(max(1, (decoded.width * scale).toInt()), max(1, (decoded.height * scale).toInt()))
-            .also { if (it !== decoded) decoded.recycle() }
-    } else {
-        decoded
-    }
-    bitmap.prepareToDraw()
-    return bitmap.asImageBitmap()
-}
 
 /**
  * A room's or user's avatar of account [serverId], loaded through the account; until it is there

@@ -6698,6 +6698,10 @@ workspace version, Android X.Y.Z can be tagged only between the desktop's
   cancelled or a missing run).
 - A version code is used once. Never delete and recreate a release or a tag
   to replace a build: tag the next build number.
+- Before the tag, by hand: `./gradlew connectedDebugAndroidTest` on emulators
+  of API 34 and 36, and of API 26 as well when `decoder/` of the Android app
+  changed. CI starts no emulator, so nothing about the real picture process
+  (`mobile/android/README.md`, The picture process) is proven there.
 
 ### What a build records
 

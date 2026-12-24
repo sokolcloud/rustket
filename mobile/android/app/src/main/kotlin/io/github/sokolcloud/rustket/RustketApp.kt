@@ -3,9 +3,12 @@ package io.github.sokolcloud.rustket
 import android.app.Activity
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import android.webkit.MimeTypeMap
@@ -16,6 +19,8 @@ import io.github.sokolcloud.rustket.app.NetworkReporter
 import io.github.sokolcloud.rustket.app.PictureErrors
 import io.github.sokolcloud.rustket.app.PictureLoader
 import io.github.sokolcloud.rustket.app.PushCalls
+import io.github.sokolcloud.rustket.decoder.PictureDecoder
+import io.github.sokolcloud.rustket.decoder.PictureDecoderEvents
 import io.github.sokolcloud.rustket.ffi.AppSettings
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.HostDirs
@@ -38,6 +43,9 @@ class RustketApp : Application() {
     lateinit var core: AppCore
         private set
 
+    /** The way to the process that decodes members' pictures. */
+    private lateinit var pictureDecoder: PictureDecoder<Bitmap>
+
     /** Avatars, message pictures and custom emoji, loaded through each account. */
     lateinit var pictures: PictureLoader<Picture>
         private set
@@ -47,6 +55,8 @@ class RustketApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // The picture process starts here too: nothing of the app belongs into it.
+        if (!isMainProcess()) return
         try {
             NativeBridge.initTls(applicationContext)
         } catch (e: RuntimeException) {
@@ -65,15 +75,26 @@ class RustketApp : Application() {
         rustket = Rustket.withHostSecrets(hostDirs(), KeystoreSecretStore(this))
         // Only a debug build talks to http:// servers that are not this device (the dev server).
         rustket.setAllowCleartext(BuildConfig.DEBUG)
+        pictureDecoder = PictureDecoder.of(
+            this,
+            object : PictureDecoderEvents {
+                override fun availableChanged() = pictures.decoderChanged()
+
+                override fun restEnded(file: String) = pictures.restEnded(file)
+            },
+        )
         pictures = PictureLoader(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
             fetch = { serverId, url -> core.fetchAsset(serverId, url) },
-            decode = Picture::decode,
+            decode = { fetched, key -> Picture.decode(fetched, key, pictureDecoder) },
             sizeOf = Picture::sizeOf,
             classify = PictureErrors::classify,
             // Avatars and a room's pictures share it: an eighth of the heap, at most 64 MiB.
             maxBytes = (Runtime.getRuntime().maxMemory() / 8).coerceAtMost(64L shl 20),
             clock = SystemClock::elapsedRealtime,
+            available = { pictureDecoder.available.value },
+            expect = pictureDecoder::expect,
+            wanted = pictureDecoder::asked,
         )
         core = AppCore(
             rustket,
@@ -106,6 +127,17 @@ class RustketApp : Application() {
         watchNetwork()
     }
 
+    /** Not the isolated picture process ([io.github.sokolcloud.rustket.decoder.PictureService]), nor any other of the app's. */
+    private fun isMainProcess(): Boolean {
+        if (Process.myUid() != applicationInfo.uid) return false
+        val name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            getProcessName()
+        } else {
+            File("/proc/self/cmdline").readText().substringBefore('\u0000')
+        }
+        return name == packageName
+    }
+
     /**
      * The app's screens are no longer visible (or the system asks for more): the decoded
      * pictures go; a room that comes back loads what it shows again.
@@ -124,10 +156,12 @@ class RustketApp : Application() {
             // No background playback: the sound stops with the app's screens.
             onBackground = {
                 core.audio?.stop()
+                pictureDecoder.hidden()
                 core.appHidden()
                 core.toBackground()
             },
             onForeground = {
+                pictureDecoder.shown()
                 core.appShown()
                 core.toForeground()
             },

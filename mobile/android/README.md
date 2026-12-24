@@ -164,7 +164,9 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   sign-out's error, a refused link ending the pending browser login, a queued browser URL of an
   ended login, the reading rule, the server's version), `RoomListTest` (each field of a row to what
   is drawn, folded sections, a list and its filter, the first load, the strip and its saved line,
-  links to rooms, the room screen, the settings), `RoomTimeTest`, `PictureLoaderTest`, `LetterAvatarTest`, `SearchTest`,
+  links to rooms, the room screen, the settings), `RoomTimeTest`, `PictureLoaderTest`, the picture process's
+  tests (`decoder/`: `DecoderPolicyTest` for order, blame and rests, `WireTest` for what is taken from it,
+  `DecoderLinkTest` with a process that dies, hangs or lies as told, `DecoderGuardTest` over the sources), `LetterAvatarTest`, `SearchTest`,
   `RoomListCoreTest` (search, sign-out, rooms, drafts, the room's session and links over the stub),
   `RoomTimelineTest` (a message's text to what is drawn, grouping, days, the divider, the top,
   the notes on what the core cut, saved rows instead of the first page's spinner),
@@ -432,7 +434,9 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   result of an Auth Tab (`SignInTabTest`: the test package stands in as the default browser,
   Android 10 and later, and the browser of before is put back), what "Save to phone" writes to
   (`SaveTargetTest`), quotes and cards taller than Compose lets a height be fixed and the place kept
-  after "Show more" (`TallRowsTest`), a TLS handshake with a
+  after "Show more" (`TallRowsTest`), the real picture process (`PictureServiceTest`: its pixels
+  against a decode in the app, what it cannot reach, and that its crash, hang, memory or lie ends
+  only itself; `ObedientPictureService` of the debug build does those on a word), a TLS handshake with a
   self-signed server on 127.0.0.1 run by the test (`assets/tls-test-server.p12`, which the
   platform verifier must reject: this proves the JNI path works offline; `TlsHandshakeLoopTest`
   repeats it many times and from several threads with the app's debug-level log sink), and
@@ -1172,6 +1176,55 @@ command's `/leave` use): after `Ok` the facade has ended the room's handles (`Go
 close quietly, as after a leave; after an outcome not known the room may end a moment later, and an
 end within `RoomSession.COMMAND_END_MS` is taken as the delete's own as well; a room that did not
 end stays, and a later end is said as ever.
+
+## The picture process
+
+Pictures of messages, avatars and custom emoji are files members made. `PictureLoader` downloads
+them in the app; the system's decoders see them in a process of their own (`decoder/PictureService`,
+`:pictures`, `android:isolatedProcess`), which has no permission, no network and no file of the app.
+`PictureDecoder` hands the bytes over through a pipe and gets the finished pixels back through
+another; a reply holds a few numbers, each checked (`Wire`) before a bitmap is made for them, which
+is the app's own. `RustketApp.onCreate` returns at once there: no core, no native library, no push.
+
+- Started when the download of a message's picture begins, let go 60 s after the last picture (20 s
+  on a phone the system calls low on memory) and always when the app's screens are hidden: what runs
+  then has 2 s. Letting go ends the process, also in the middle of a decode.
+- Three pictures at once, one large one among them (`DecoderPolicy`); on Android 8.0 and 8.1 one.
+- Limits: 5 s for the bytes, 5 s for the size, 3 to 10 s for the pixels (`Wire.decodeMs`). Its
+  memory is watched in the process itself: what it held at its start and, for each open picture, what
+  the header check allows one decode, the file, the finished picture at eight bytes a pixel and 64 MiB.
+  Over that it leaves a mark in a pipe and ends itself.
+- A picture it ended over runs once more, alone, after everything else that waits; the second time
+  it is a file card, an avatar its letter, until the app's process ends. When nothing says why it
+  ended (the system short of memory, or a crash the system has no record of), nobody is blamed: the
+  picture runs again 5 s later, and after a second such end it is a place to tap for ten minutes
+  (`PictureFailure.RESTING`; an avatar its letter). A tap runs it once more. What is known of a file
+  is kept by the hash of all its bytes, the last 256 files, in memory.
+- Another file may have harmed the process before. So a picture that runs again gets a new process, and
+  one is given up (the file card, the place to tap) only over the end of a process that had no other file.
+  Android 8.0 and 8.1 are the exception: there the first end that nothing explains makes a picture a
+  place to tap whatever the process had before, until it is tapped; an avatar keeps its letter until the
+  app is started anew or the same file is shown elsewhere.
+- Android 10 and older do not say why the process ended, so there a picture the decoder dies on stays a
+  place to tap instead of a file card. On Android 8.0 and 8.1 the system also shows its window
+  "Rustket has stopped" over the running app, once for such a picture and once more for each tap on it.
+- After four such ends within a minute pictures are decoded one by one for five minutes, after ten
+  none for 30 s. While no process is to be had (also when it does not start: tried again after
+  1, 5 and 30 s, on return to the app and at a tap; or when two in a row died before their first
+  picture: after five minutes, or one try at a return or a tap) a message's picture is a place to tap and an
+  avatar its letter; what is on the screen loads by itself once it is there again
+  (`PictureLoader.decoderChanged`). Three calls that do not come back from a process let go close the way
+  until one does. The app never decodes such a picture itself instead.
+
+What a decoder that was taken over could still do: draw a wrong picture, also in place of a later one,
+until the process is let go; use the processor until its time is up; see the pictures that come
+after, of other rooms and accounts too. It has no network and reaches no other app, but it can write
+what it sees to the system log, which a bug report or a program with `READ_LOGS` reads.
+
+Still decoded in the app itself, under the header check (App structure, `PictureHeader`): HEIC and AVIF
+(`HeifHere`, by the platform's own test of the first box and its brands, `Wire.isHeif`: a file that only resembles one
+goes to the process; the system reads them in its media services, which an isolated process cannot reach; one at
+a time, given up after 30 s), the picture viewer, still and moving, and the send sheet's small pictures.
 
 ## Pictures and files
 
@@ -2153,8 +2206,10 @@ helpers are in `ui/Common.kt`:
   which property a copy of the longest properties (Android 16). A picture whose frame fills the limit may take 8 MiB more for its lists. What the
   header check cannot follow is refused: a JPEG whose gain map is cut into `HDR_GAIN_MAP` segments, one that claims a
   longer text than the file, has a text with a declaration (`<!`) or lists more than 16 pictures, a HEIF or AVIF with more than 10,000 items in a list, a
-  composed picture whose size is not in one piece. Large ones are decoded one at a time (`PictureLoader`, `heavy`) and no other
-  picture waits for them; of those that wait only the next keeps its bytes, the others are downloaded again.
+  composed picture whose size is not in one piece. Large ones are decoded one at a time (`heavy`) and no other
+  picture waits for them. At most 12 pictures (one of up to 256 KiB does not count) with 32 MiB, two large ones among them, keep their bytes while they are decoded
+  or wait for it (`PictureQueue`); the others are downloaded again at their turn. A letter waits for none of them.
+  The decoding itself runs in the process `:pictures` (`decoder/`, The picture process).
   Rocket.Chat's default letter avatars are read for their colour and letter, `LetterAvatars`, and
   drawn by the app; an empty avatar address draws the placeholder without a download. A
   `rocketchat://room` link opens its room by id, or by the path's room name against the rows'

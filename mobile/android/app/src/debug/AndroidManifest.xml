@@ -9,5 +9,12 @@
             android:name=".push.PushFeedReceiver"
             android:exported="true"
             android:permission="android.permission.DUMP" />
+
+        <!-- The picture process of the tests on a device (ObedientPictureService). -->
+        <service
+            android:name=".decoder.ObedientPictureService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":obedient" />
     </application>
 </manifest>

@@ -74,6 +74,14 @@
             </intent-filter>
         </service>
 
+        <!-- Pictures members send are decoded here (decoder/, mobile/android/README.md): a
+             process without a permission, the network or the app's files. -->
+        <service
+            android:name=".decoder.PictureService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":pictures" />
+
         <!-- An empty task affinity: no other app's screen is placed in this app's task. The system
              then leaves the cards of ended tasks in Recents: MainActivity removes them. -->
         <activity
