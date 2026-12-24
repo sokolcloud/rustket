@@ -3,7 +3,7 @@
 //! change it and tell the live sockets, as Rocket.Chat 8.9.1 does
 //! (`publications/room`, `publications/subscription`, `users.presence`,
 //! `hooks/messages/notifyUsersOnMessage.ts`, `lib/readMessages.ts`,
-//! `lib/rooms`). The requests and controls of single messages: `messages`;
+//! `messaging/unread/unreadMessages.ts`, `lib/rooms`). The requests and controls of single messages: `messages`;
 //! what the user sends: `sending`; what a phone is told of: `pushing`.
 
 mod messages;
@@ -195,11 +195,13 @@ impl World {
                 return Ok(json!({"rid": rid}));
             }
             Some(
-                "message" | "edit" | "delete" | "typing" | "read" | "state" | "remove" | "rename",
+                "message" | "edit" | "delete" | "typing" | "read" | "unread" | "state" | "remove"
+                | "rename",
             ) => {}
             _ => {
                 return Err(
-                    "do must be message, edit, delete, typing, read, state, remove, add or rename",
+                    "do must be message, edit, delete, typing, read, unread, state, remove, add \
+                     or rename",
                 );
             }
         }
@@ -232,6 +234,7 @@ impl World {
                 state.typing(row, &from, on);
             }
             Some("read") => state.read(row, true),
+            Some("unread") => state.unread(row, &id()?)?,
             Some("state") => state.set(row, r)?,
             Some("remove") => state.remove(row)?,
             Some("rename") => state.rename(row, &name()?)?,

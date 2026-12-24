@@ -1,7 +1,8 @@
 //! The messages of the rooms: the pages of `rooms.history` and the other
 //! requests about one room or message (`lib/messages/loadRoomHistory.ts`,
 //! `api/v1/chat.ts`, `api/v1/rooms.ts`, `api/v1/subscriptions.ts`), and the
-//! controls that edit and delete one or say who is typing.
+//! controls that edit and delete one, mark a room unread from one on or say who
+//! is typing.
 
 use super::*;
 use crate::answers::failure;
@@ -300,6 +301,31 @@ impl State {
         self.deleted.push((rid, m["_id"].clone(), now));
         self.mock.stream("stream-notify-room", &event, args);
         self.tell_room("updated", &self.rows[row].room);
+        Ok(())
+    }
+
+    /// The user marks the room unread from this message on, in another client.
+    /// The server takes none of the user's own; from one that is unread
+    /// already it changes nothing.
+    pub(super) fn unread(&mut self, row: usize, id: &str) -> Result<(), Refused> {
+        let i = self.message_of(row, id)?;
+        let r = &self.rows[row];
+        let m = &r.messages[i];
+        if m["u"]["_id"] == *self.people[0].user.id {
+            return Err("the second id must be a message of somebody else");
+        }
+        let at = |v: &Value| v.as_str().and_then(time);
+        let seen = r.sub.as_ref().and_then(|sub| at(&sub["ls"]));
+        let (Some(seen), Some(sent)) = (seen, at(&m["ts"])) else {
+            return Err("the room was never read");
+        };
+        if sent >= seen {
+            return Ok(());
+        }
+        let before = iso(sent - TimeDelta::milliseconds(1));
+        let change = json!({"alert": true, "open": true, "unread": 1, "ls": before});
+        let (_, sub) = self.update_sub(row, &change);
+        self.tell_sub("updated", &sub);
         Ok(())
     }
 

@@ -146,6 +146,10 @@ and echo work in the scenes with rows of their own: all but \"fixtures\" and
                                        it by itself after 15 seconds
     POST /__mock/rooms?id=1&do=read&rid=<rid>
                                        the user read the room and its threads elsewhere
+    POST /__mock/rooms?id=1&do=unread&rid=<rid>&id=<message id>
+                                       the user marked the room unread elsewhere, from this
+                                       message of somebody else on. Nothing changes when it
+                                       is unread already
     POST /__mock/rooms?id=1&do=state&rid=<rid>&<state>=1|0
                                        who may write into the room, one state at a time:
                                        ro, archived, muted (the user), encrypted (with a

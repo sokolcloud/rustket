@@ -770,6 +770,21 @@ fn an_edit_a_deletion_and_typing_are_told() {
     let read = || raw.read(&json!({"rid": "demo-quiet"})).1;
     let (_, args) = events("a read", &read, &[sub]);
     assert!(args[0][1]["alert"] == false && args[0][1]["ls"]["$date"].is_i64());
+
+    // And what they mark unread to the app: from just before that message on.
+    // One that is unread already changes nothing.
+    let unread = control("do=unread&rid=demo-quiet&id=demo-quiet-h003");
+    let (_, args) = events("a mark unread", &unread, &[sub]);
+    let now = &args[0][1];
+    assert_eq!((&now["alert"], &now["unread"]), (&json!(true), &json!(1)));
+    let stored = raw.ok("chat.getMessage?msgId=demo-quiet-h003");
+    let first = ms(stored["message"]["ts"].as_str().unwrap());
+    assert_eq!(now["ls"]["$date"], first - 1);
+    let listed = raw.sub("demo-quiet");
+    assert_eq!(ms(listed["ls"].as_str().unwrap()), first - 1);
+    let later = control("do=unread&rid=demo-quiet&id=demo-quiet-h004");
+    events("a mark unread of an unread message", &later, &[]);
+    assert_eq!(raw.sub("demo-quiet"), listed);
 }
 
 #[test]
@@ -790,6 +805,9 @@ fn a_change_of_a_message_that_cannot_be_is_refused() {
         "do=delete&rid=nowhere&id=demo-quiet-h003",
         "do=delete&rid=demo-blocks&id=demo-blocks-thread",
         "do=delete&rid=demo-blocks&id=demo-blocks-in-thread",
+        "do=unread&rid=demo-quiet",
+        "do=unread&rid=demo-quiet&id=demo-long-h003",
+        "do=unread&rid=nowhere&id=demo-quiet-h003",
         "do=typing&rid=demo-quiet&from=leo",
         "do=typing&rid=demo-quiet&from=leo&on=true",
         "do=typing&rid=demo-quiet&from=nobody&on=1",
@@ -800,6 +818,12 @@ fn a_change_of_a_message_that_cannot_be_is_refused() {
         assert_eq!(status, 400, "{query}");
         assert!(body["error"].is_string(), "{query}");
     }
+    // The server marks nothing unread from the user's own message on.
+    let own = raw.messages("demo-blocks");
+    let own = own.iter().find(|m| m["u"]["username"] == "maya").unwrap();
+    let own = own["_id"].as_str().unwrap();
+    let query = format!("/__mock/rooms?id={id}&do=unread&rid=demo-blocks&id={own}");
+    assert_eq!(p.call("POST", &query).0, 400);
     assert!((lists(&url), raw.messages("demo-blocks")) == before);
     let (plain, _) = p.server("fixtures");
     assert_eq!(p.call("GET", &format!("/__mock/reads?id={plain}")).0, 400);

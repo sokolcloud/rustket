@@ -6327,7 +6327,7 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   the live sockets (`rooms-changed`, `subscriptions-changed`,
   `__my_messages__`, `deleteMessage`, `user-activity`, `user-status`,
   `updateAvatar`):
-  `rooms?do=message|edit|delete|typing|read|state|remove|add|rename`,
+  `rooms?do=message|edit|delete|typing|read|unread|state|remove|add|rename`,
   `presence?user=…&status=…`,
   `avatar?user=…&how=letter|png|not-found`. A change made while the app is
   suspended reaches it only by its catch-up. Unread numbers follow the server's
@@ -6338,8 +6338,9 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   clock). The text of `message` and `edit` is taken as it is, a paragraph for
   each line, without markup or mentions, where a real server parses it: only
   `&mention=` makes a mention. `message` answers the id of the message;
-  `edit` and `delete` take it as a second `id` after the server's. A message of
-  a thread cannot be deleted here.
+  `edit`, `delete` and `unread` (the first unread message from then on, as
+  "mark unread" in another client) take it as a second `id` after the server's.
+  A message of a thread cannot be deleted here.
   A rename marks the room unread, as on the server.
 - **The mock's push notifications** (`push.rs`, `world/pushing.rs`).
   `pushTokens` lists the tokens the server holds, `pushServer?state=on|off|official|broken`
