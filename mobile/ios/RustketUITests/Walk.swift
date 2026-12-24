@@ -69,6 +69,14 @@ final class Walk {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 
+    /// `audit.txt` of the pass; nil without the variables of `walks.sh`.
+    nonisolated static var notes: URL? {
+        let environment = ProcessInfo.processInfo.environment
+        guard let shots = environment["RUSTKET_SHOTS"], let pass = environment["RUSTKET_PASS"] else { return nil }
+        return URL(fileURLWithPath: shots, isDirectory: true).appendingPathComponent(pass, isDirectory: true)
+            .appendingPathComponent("audit.txt")
+    }
+
     /// The end of every walk. `tearDown` is not `async`: a tap that fails ends the test on the main thread, which
     /// would wait there for itself.
     nonisolated static func end() {

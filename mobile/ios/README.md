@@ -572,6 +572,11 @@ A picture shows neither the dots of a password nor the keyboard while the cursor
 leaves them out, the tree has both. When a half-typed password makes iOS ask whether to save it, the
 walk answers "Not Now".
 
+On a Mac under load a query of the app's elements can take longer than XCTest waits, three times 30 seconds. The test
+then runs a second time from its beginning (`WalkCase`), and `audit.txt` has a line `a second try` with how many
+failures of the first one were left out. A pass has one such second try: an app that hangs in both, or in another
+test, fails. Such a line is looked at as a failure is: the times in the log tell a slow Mac from an app that hung.
+
 Never reached by a walk: saving the acceptance and its failure, the start and a failed start, a
 server being added, a refused "Add", a workspace being restored, removed, waiting for the keychain or
 failed, a removal that fails, the warning that comes only after "Remove", "Load older messages" (the core follows

@@ -3,7 +3,7 @@ import XCTest
 /// Pass 11: finding a room, by the search, by the display's choices, by its picture and by a link. One
 /// sequence per test, each from a fresh start on a server of its own. In none of them the app asks the server
 /// to mark anything as read.
-final class FindWalk: XCTestCase {
+final class FindWalk: WalkCase {
     /// What "le" finds in the scene `rooms`: by the names that show, and by the user names.
     private static let found = [
         "section.teams", "room.demo-mobile", "section.channels", "room.demo-releases", "section.direct_messages",

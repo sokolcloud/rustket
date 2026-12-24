@@ -2,7 +2,7 @@ import XCTest
 
 /// Pass 8: the rooms, one sequence per test, each from a fresh start on a server of its own. In none of them
 /// the app asks the server to mark anything as read.
-final class RoomsWalk: XCTestCase {
+final class RoomsWalk: WalkCase {
     @MainActor
     override func setUp() async throws {
         continueAfterFailure = true

@@ -1,7 +1,7 @@
 import XCTest
 
 /// Pass 4: the sequences of the sign-in, each from a fresh start, so that one that fails hides no other.
-final class SignInWalk: XCTestCase {
+final class SignInWalk: WalkCase {
     @MainActor
     override func setUp() async throws {
         continueAfterFailure = true

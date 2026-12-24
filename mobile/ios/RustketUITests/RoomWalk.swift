@@ -3,7 +3,7 @@ import XCTest
 /// Pass 12: a room and its messages, one sequence per test, each from a fresh start on a server of its own. In
 /// none of them the app asks the server to mark anything as read. What stays in its place is looked at in every
 /// frame that the app draws.
-final class RoomWalk: XCTestCase {
+final class RoomWalk: WalkCase {
     private static let long = "demo-long"
 
     @MainActor

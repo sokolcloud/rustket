@@ -1,7 +1,7 @@
 import XCTest
 
 /// Passes 13 and 14: every state of a room in another language, look and text size; pass 14 also turns the phone.
-final class RoomGalleryWalk: XCTestCase {
+final class RoomGalleryWalk: WalkCase {
     @MainActor
     override func setUp() async throws {
         continueAfterFailure = true

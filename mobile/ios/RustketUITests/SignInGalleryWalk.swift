@@ -2,7 +2,7 @@ import XCTest
 
 /// Passes 5 and 6: every state of the sign-in and of what follows it in another language, look and
 /// text size; pass 6 also turns the phone.
-final class SignInGalleryWalk: XCTestCase {
+final class SignInGalleryWalk: WalkCase {
     @MainActor
     override func setUp() async throws {
         continueAfterFailure = true

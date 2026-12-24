@@ -2,7 +2,7 @@ import XCTest
 
 /// Pass 7: the sign-in in the browser and links from outside, one sequence per test, each from a fresh start
 /// on a server of its own: the simulator keeps the page's session by the server's address.
-final class BrowserWalk: XCTestCase {
+final class BrowserWalk: WalkCase {
     @MainActor
     override func setUp() async throws {
         continueAfterFailure = true

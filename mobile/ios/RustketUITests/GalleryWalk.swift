@@ -2,7 +2,7 @@ import XCTest
 
 /// Passes 2 and 3: every state of the terms and of "Add a workspace" in another language, look and text size; pass 3 also
 /// turns the phone.
-final class GalleryWalk: XCTestCase {
+final class GalleryWalk: WalkCase {
     @MainActor
     override func setUp() async throws {
         continueAfterFailure = true

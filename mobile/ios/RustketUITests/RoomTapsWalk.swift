@@ -2,7 +2,7 @@ import XCTest
 
 /// Pass 15: a room without its server and one that goes, and what a tap in a message does. Each test from a fresh
 /// start on a server of its own; in none of them the app asks the server to mark anything as read.
-final class RoomTapsWalk: XCTestCase {
+final class RoomTapsWalk: WalkCase {
     @MainActor
     override func setUp() async throws {
         continueAfterFailure = true

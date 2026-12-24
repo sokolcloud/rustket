@@ -1,7 +1,7 @@
 import XCTest
 
 /// Passes 13 and 16: every kind of message in another language, look and text size.
-final class RoomBlocksWalk: XCTestCase {
+final class RoomBlocksWalk: WalkCase {
     @MainActor
     override func setUp() async throws {
         continueAfterFailure = true

@@ -1,7 +1,7 @@
 import XCTest
 
 /// Pass 1: a first start up to the sign-in of a workspace, two restarts, and the terms after the background.
-final class FirstStartWalk: XCTestCase {
+final class FirstStartWalk: WalkCase {
     @MainActor
     override func setUp() async throws {
         continueAfterFailure = true
