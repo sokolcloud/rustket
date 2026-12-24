@@ -155,6 +155,8 @@ struct Mark {
     in_flight: Option<u64>,
     /// The room's subscription `_updatedAt` (ms) when it was sent.
     sending: Option<Option<i64>>,
+    /// N then ([`newest`]).
+    n: Option<Position>,
     waiters: Vec<Reply<()>>,
     queued: Vec<Reply<()>>,
     /// The guard: the subscription's `_updatedAt` when the last request
@@ -163,9 +165,21 @@ struct Mark {
     /// change that unlists the thread, which always comes (Rocket.Chat's
     /// `readThread` stamps the subscription).
     guard: Option<Option<i64>>,
-    /// The last request failed while N was at this position: the rule
+    /// The last request failed, sent while N was at this position: the rule
     /// sends no other until an occasion ([`occasion`]) or a newer N.
     failed: Option<Option<Position>>,
+}
+
+/// A question of a thread on its way ([`ask`]).
+struct Asking {
+    /// Its number (`RoomsState::next_question`).
+    question: u64,
+    /// When it was sent ([`stamp`]).
+    stamp: u64,
+    /// The parent's `tlm` (ms) then.
+    tlm: Option<i64>,
+    /// N, the thread's newest reply, then.
+    n: Option<Position>,
 }
 
 /// A thread's timeline as a viewing belongs to it: its epoch and whether it
@@ -197,9 +211,8 @@ struct ThreadRead {
     /// longer such a row, and with the viewing or the state.
     /// At most [`QUESTION_SIZE`] ids, each at most `MAX_ID_LEN` bytes.
     fills: BTreeSet<String>,
-    /// The question in flight: its number (`RoomsState::next_question`),
-    /// its stamp ([`stamp`]) and the parent's `tlm` (ms) then.
-    asking: Option<(u64, u64, Option<i64>)>,
+    /// The question in flight.
+    asking: Option<Asking>,
     /// The first page in flight: its stamp and the parent's `tlm` then. It
     /// is a read of the newest replies like a question's.
     first_page: Option<(u64, Option<i64>)>,
@@ -209,7 +222,7 @@ struct ThreadRead {
     /// When the last question answered or failed (the rooms' clock): the
     /// next goes no sooner than a grace period after it.
     answered: Option<Instant>,
-    /// The last question failed while N was at this position: none until
+    /// The last question, asked with N at this position, failed: none until
     /// an occasion or a newer N.
     question_failed: Option<Option<Position>>,
     /// The grace period of a thread not accounted for.
@@ -1374,6 +1387,7 @@ fn send_mark(actor: &mut Actor, rid: &str, tmid: &str, waiters: Vec<Reply<()>>) 
         .subscription(rid)
         .and_then(|s| s.updated_at)
         .map(|d| d.timestamp_millis());
+    let n = newest(&actor.ws, rid, tmid).0;
     actor.rooms.next_read += 1;
     let read = actor.rooms.next_read;
     let Some(t) = thread_mut(actor, rid, tmid) else {
@@ -1381,6 +1395,7 @@ fn send_mark(actor: &mut Actor, rid: &str, tmid: &str, waiters: Vec<Reply<()>>) 
     };
     t.mark.in_flight = Some(read);
     t.mark.sending = Some(updated);
+    t.mark.n = n;
     t.mark.waiters = waiters;
     let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
     let (rid, tmid) = (rid.to_owned(), tmid.to_owned());
@@ -1415,12 +1430,12 @@ pub(super) fn marked(
         tracing::debug!(server = %actor.sid, rid, tmid, kind = ?kind, "chat.readThread failed");
         error
     });
-    let n = newest(&actor.ws, rid, tmid).0;
     let Some(t) = thread_mut(actor, rid, tmid).filter(|t| t.mark.in_flight == Some(read)) else {
         return;
     };
     t.mark.in_flight = None;
     let sending = t.mark.sending.take();
+    let n = t.mark.n.take();
     if result.is_ok() {
         t.mark.guard = sending;
         t.mark.failed = None;
@@ -1758,7 +1773,12 @@ fn ask(actor: &mut Actor, rid: &str, tmid: &str, f: &Facts) {
         return;
     };
     t.read.grace = None;
-    t.read.asking = Some((question, stamp, f.tlm));
+    t.read.asking = Some(Asking {
+        question,
+        stamp,
+        tlm: f.tlm,
+        n: f.n.clone(),
+    });
     log_thread_mark(actor, rid, tmid, Row::Unexplained, f, true);
     let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
     let (rid, tmid) = (rid.to_owned(), tmid.to_owned());
@@ -1858,19 +1878,17 @@ pub(super) fn asked(
     question: u64,
     result: rocketchat::Result<Paginated<Message>>,
 ) {
-    let n = newest(&actor.ws, rid, tmid).0;
     let now = now(actor);
     let Some(t) = thread_mut(actor, rid, tmid) else {
         return;
     };
-    let Some((_, stamp, tlm)) = t.read.asking.filter(|(q, _, _)| *q == question) else {
+    let Some(asked) = t.read.asking.take_if(|a| a.question == question) else {
         return;
     };
-    t.read.asking = None;
     t.read.answered = Some(now);
     match result {
         Ok(page) => {
-            t.read.answered_read(stamp, tlm);
+            t.read.answered_read(asked.stamp, asked.tlm);
             let replies = page.items.len();
             let before = thread_before(actor, rid, tmid, &page.items);
             for m in page.items {
@@ -1885,7 +1903,9 @@ pub(super) fn asked(
             tracing::debug!(server = %actor.sid, rid, tmid, replies, filled, "thread question answered");
         }
         Err(e) => {
-            t.read.question_failed = Some(n);
+            // At the N it asked with: a reply that came meanwhile is a newer
+            // one.
+            t.read.question_failed = Some(asked.n);
             let kind = ErrorInfo::from(&FfiError::of_action(&e)).kind;
             tracing::debug!(server = %actor.sid, rid, tmid, kind = ?kind, "thread question failed");
         }

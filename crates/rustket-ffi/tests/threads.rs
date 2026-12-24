@@ -1757,6 +1757,36 @@ fn listing_and_reply_in_one_batch() {
     assert_eq!(first_pages(&s, "p2"), 2);
 }
 
+/// A mark on its way when a newer reply comes, and failed after it: it failed
+/// at the N it was sent with, so the newer reply, once it was on screen, is
+/// marked. Seen to catch: the failure noted at the N of its answer (the thread
+/// stays unread).
+#[test]
+fn a_reply_that_overtakes_a_failing_mark_is_marked() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-rule-markfail-late");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    bob_reply(&s, "p1", "p1-a", T0 + 300_000);
+    obs.wait_timeline("the reply", |t| row(t, "p1-a").is_some());
+    let gate = Gate::new();
+    *t.read_gate.lock().unwrap() = Some(gate.clone());
+    t.read_fail.store(1, Ordering::SeqCst);
+    shown(&th, "p1-a");
+    wait_until("the mark", || reads(&s).len() == 1);
+    bob_reply(&s, "p1", "p1-b", T0 + 310_000);
+    obs.wait_timeline("the newer reply", |t| row(t, "p1-b").is_some());
+    shown(&th, "p1-b");
+    no_more_marks(&s, &th, 1);
+    gate.open();
+    wait_until("the mark of the newer reply", || reads(&s).len() == 2);
+    no_more_marks(&s, &th, 2);
+}
+
 /// Catches: a failed mark retried at once (or on typing, a draft, another
 /// room's change), or never: it is retried at a new reply, when the thread
 /// is shown again and at a reconnect.
@@ -2442,6 +2472,49 @@ fn failed_question_waits_for_an_occasion() {
             .advance_reading_clock_for_tests(GRACE + Duration::from_secs(1));
         first_pages(&s, "p2") == 3
     });
+}
+
+/// A question on its way when a newer reply comes, and failed after it: it
+/// failed at the N it asked with, so the newer N asks once more, a grace
+/// period after the failure, and when that one fails too, nothing asks again.
+/// Seen to catch: the failure noted at the N of its answer.
+#[test]
+fn a_reply_that_overtakes_a_failing_question_asks_once_more() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-rule-qfail-late");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    shown(&th, "p1-r001");
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    let gate = Gate::new();
+    *t.page_gate.lock().unwrap() = Some(gate.clone());
+    t.page_fail.store(2, Ordering::SeqCst);
+    advance(&s, &th, GRACE + Duration::from_secs(1));
+    wait_until("the question", || first_pages(&s, "p1") == 2);
+    // The user's own reply, which explains nothing.
+    let mut own = live_message(THREADS, "p1-own", T0 + 260_000, "mine");
+    own["u"] = json!({"_id": UID, "username": "alice", "name": "alice"});
+    own["tmid"] = json!("p1");
+    push_message(&s.mock, own);
+    obs.wait_timeline("the own reply", |t| row(t, "p1-own").is_some());
+    gate.open();
+    wait_until("the question for the newer N", || {
+        s.account
+            .advance_reading_clock_for_tests(GRACE + Duration::from_secs(1));
+        first_pages(&s, "p1") == 3
+    });
+    for _ in 0..5 {
+        advance(&s, &th, GRACE + Duration::from_secs(1));
+    }
+    no_more_marks(&s, &th, 0);
+    assert_eq!(
+        first_pages(&s, "p1"),
+        3,
+        "a failed question asked again in a loop"
+    );
 }
 
 /// R1 and X3: no question while no handle of the thread is visible; shown
