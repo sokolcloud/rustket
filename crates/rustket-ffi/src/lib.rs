@@ -116,7 +116,9 @@ pub use dto::timeline::{
     SendAvailability, SendOptions, ThreadInfo, ThreadMark, ThreadSummary, TimelineSnapshot,
     UploadAvailability,
 };
-pub use dto::upload::{FileOptions, FileToSend, UploadRow, UploadState};
+pub use dto::upload::{
+    FailedUpload, FileOptions, FileToSend, UploadRow, UploadState, UploadsSummary,
+};
 pub use error::{AuthRejection, ErrorInfo, ErrorKind, FfiError, Refusal, StorageFailure};
 pub use legal::{LegalLinks, legal_links};
 pub use links::{LinkRoom, link_room};

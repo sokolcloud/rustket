@@ -409,6 +409,11 @@ pub struct AccountSnapshot {
     /// The registration of the device's push token with this server
     /// (`Rustket.set_push_token`).
     pub push: crate::dto::push::PushState,
+    /// The account's unfinished uploads: being checked, waiting and
+    /// running (not the failed ones). Changes when one starts or ends, not
+    /// with its progress (`Account.uploads_summary`).
+    #[uniffi(default = 0)]
+    pub uploads_active: u32,
 }
 
 /// The state of the account's end-to-end encryption keys. Every call on

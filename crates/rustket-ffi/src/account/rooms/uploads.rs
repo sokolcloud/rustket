@@ -10,22 +10,38 @@
 //! task, so a cancel, a sign-out (the workspace replaced) and the actor's end
 //! stop it.
 //!
+//! An upload that goes encrypted takes its room's key when it is accepted
+//! ([`Entry::sealer`]) and holds it until it starts, so that a suspension
+//! (which stops the keys' manager) does not take it away; the running
+//! attempt owns it then. Whether it may go out is still decided at its start
+//! ([`room_checks`]), and the key of its confirm once the file is at the
+//! server ([`confirm_key`]).
+//!
 //! Nothing of the user's file (path, name, type, text, description) reaches
 //! a log line, an error text or a `Debug` output.
 
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 
 use futures::stream::BoxStream;
 use rocketchat::rest::{Bytes, ProgressFn, UploadRequest, UploadSource};
-use rustket_core::e2e::outgoing::{UploadMode, UploadRefusal};
+use rustket_core::e2e::UploadSealer;
+use rustket_core::e2e::outgoing::{
+    self, Blocked, UploadMode, UploadRefusal, kept_key_serves, newer_key_known,
+};
 use rustket_core::files::{UploadBlock, direct_uploads_off, mime_for, upload_block};
 
-use super::super::e2e::files::{EncryptFail, EncryptedUpload, upload as upload_encrypted};
+use super::super::e2e::files::{
+    ConfirmKey, EncryptFail, EncryptedUpload, upload as upload_encrypted,
+};
+use super::super::{lifecycle, session};
 use super::*;
 use crate::dto::account::AccountNotice;
-use crate::dto::upload::{FileOptions, FileToSend, UploadRow, UploadState};
+use crate::dto::upload::{
+    FailedUpload, FileOptions, FileToSend, UploadRow, UploadState, UploadsSummary,
+};
 
 /// Uploads of an account that run at once.
 const MAX_RUNNING: usize = 2;
@@ -64,6 +80,9 @@ pub(in crate::account) struct Uploads {
     /// `send_file` calls whose file is being looked at: they count against
     /// [`MAX_UNFINISHED`] until registered or refused.
     checking: usize,
+    /// The suspensions so far: a file still being checked across a whole one
+    /// is told by it ([`Checked::suspensions`]).
+    suspensions: u64,
 }
 
 /// One upload. No `Debug`: it carries the user's file.
@@ -83,6 +102,12 @@ struct Entry {
     /// Accepted (or started once) encrypted: sent encrypted or failed at
     /// every start and retry, never as it is.
     sealed: bool,
+    /// The room's key while the upload waits; none once it started or
+    /// failed.
+    sealer: Option<UploadSealer>,
+    /// The app was suspended since the upload was accepted or retried: the
+    /// key it holds, or runs with, may stand in for the manager that stopped.
+    suspended: bool,
 }
 
 enum State {
@@ -113,8 +138,11 @@ pub(crate) struct Checked {
     /// The file's size, or `None` when it is no regular file the app can
     /// read.
     size: Option<u64>,
-    /// Accepted for encryption: the entry is sealed from its registration.
-    sealed: bool,
+    /// Accepted for encryption: the room's key, and the entry is sealed from
+    /// its registration.
+    sealer: Option<UploadSealer>,
+    /// [`Uploads::suspensions`] when the file was accepted.
+    suspensions: u64,
 }
 
 /// Why an upload's task ended without a message.
@@ -130,6 +158,9 @@ pub(crate) enum Fail {
 enum UploadHow {
     Plain,
     Encrypt(E2eManager),
+    /// Encrypted with the key the waiting upload took: no manager runs that
+    /// could give the room's current one ([`kept_key_serves`]).
+    Kept,
 }
 
 /// Results of upload work (`RoomDone::Upload`).
@@ -143,6 +174,15 @@ pub(crate) enum UpDone {
         id: String,
         attempt: u64,
         sent: u64,
+    },
+    /// An encrypted upload's file is at the server: `reply` gets the key of
+    /// its confirm. `held` is the key it began with.
+    Uploaded {
+        epoch: u64,
+        id: String,
+        attempt: u64,
+        held: UploadSealer,
+        reply: oneshot::Sender<Result<UploadSealer, FfiError>>,
     },
     Ended {
         epoch: u64,
@@ -178,6 +218,7 @@ pub(super) fn send_file(
     match prepare(actor, handle, file, &options) {
         Ok(p) => {
             actor.rooms.uploads.checking += 1;
+            let suspensions = actor.rooms.uploads.suspensions;
             let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
             tokio::spawn(async move {
                 let path = p.path.clone();
@@ -195,7 +236,8 @@ pub(super) fn send_file(
                     description: p.description,
                     reply,
                     size,
-                    sealed: p.sealed,
+                    sealer: p.sealer,
+                    suspensions,
                 });
                 let _ = tx.send(Done::Room(RoomDone::Upload(UpDone::Checked {
                     epoch,
@@ -216,8 +258,9 @@ struct Prepared {
     mime: String,
     text: Option<String>,
     description: Option<String>,
-    /// The room's decision when the file was accepted was to encrypt it.
-    sealed: bool,
+    /// The room's key, when the decision as the file was accepted was to
+    /// encrypt it.
+    sealer: Option<UploadSealer>,
 }
 
 fn prepare(
@@ -242,10 +285,7 @@ fn prepare(
         return Err(FfiError::invalid_argument("the name is longer than 4 KiB"));
     }
     let tmid = kind.tmid().map(str::to_owned);
-    let sealed = matches!(
-        room_checks(actor, &rid, tmid.as_deref())?,
-        UploadHow::Encrypt(_)
-    );
+    let sealer = sealer(&room_checks(actor, &rid, tmid.as_deref(), None)?, &rid)?;
     let (text, description) = texts(actor, options)?;
     let u = &actor.rooms.uploads;
     if u.entries.len() + u.checking >= MAX_UNFINISHED {
@@ -274,8 +314,20 @@ fn prepare(
         mime,
         text,
         description,
-        sealed,
+        sealer,
     })
+}
+
+/// The room's current key for an upload that goes out by `how`: `None` for a
+/// plain one.
+fn sealer(how: &UploadHow, rid: &str) -> Result<Option<UploadSealer>, FfiError> {
+    match how {
+        UploadHow::Encrypt(mgr) => mgr
+            .upload_sealer(rid)
+            .map(Some)
+            .map_err(|_| FfiError::EncryptionRequired),
+        UploadHow::Plain | UploadHow::Kept => Ok(None),
+    }
 }
 
 /// The room's refusals of a file, as of a text (`send`), plus uploads off,
@@ -284,8 +336,14 @@ fn prepare(
 /// accepted, at each start and at each retry. The stricter decision wins:
 /// an entry accepted (or once started) encrypted is sealed and never goes
 /// out as it is; one accepted plain goes encrypted when its start finds the
-/// room asking for it.
-fn room_checks(actor: &Actor, rid: &str, tmid: Option<&str>) -> Result<UploadHow, FfiError> {
+/// room asking for it. `kept`: the key a waiting upload holds at its start;
+/// it stands in for a manager that does not run, never for the decision.
+fn room_checks(
+    actor: &Actor,
+    rid: &str,
+    tmid: Option<&str>,
+    kept: Option<&UploadSealer>,
+) -> Result<UploadHow, FfiError> {
     if let Some(tmid) = tmid {
         threads::accepts_reply(actor, rid, tmid)?;
     }
@@ -295,6 +353,11 @@ fn room_checks(actor: &Actor, rid: &str, tmid: Option<&str>) -> Result<UploadHow
         UploadMode::Encrypt(m) => UploadHow::Encrypt(m),
         UploadMode::Refused(UploadRefusal::FilesMustBeEncrypted) => {
             return Err(refused(Refusal::FilesMustBeEncrypted));
+        }
+        UploadMode::Refused(UploadRefusal::Blocked(Blocked::NoKey))
+            if kept.is_some_and(|key| kept_key_serves(&actor.ws, rid, key)) =>
+        {
+            UploadHow::Kept
         }
         UploadMode::Refused(UploadRefusal::Blocked(_)) => {
             return Err(FfiError::EncryptionRequired);
@@ -374,7 +437,8 @@ fn checked(actor: &mut Actor, epoch: u64, c: Checked) {
         description,
         reply,
         size,
-        sealed,
+        sealer,
+        suspensions,
     } = c;
     let Some(size) = size else {
         answer(actor, reply, Err(unreadable()));
@@ -394,6 +458,8 @@ fn checked(actor: &mut Actor, epoch: u64, c: Checked) {
         "upload-{}",
         NEXT_UPLOAD.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
+    let suspended =
+        lifecycle::is_suspended(actor) || suspensions != actor.rooms.uploads.suspensions;
     actor.rooms.uploads.entries.push(Entry {
         id: id.clone(),
         rid,
@@ -406,7 +472,9 @@ fn checked(actor: &mut Actor, epoch: u64, c: Checked) {
         description,
         attempt: 0,
         state: State::Waiting,
-        sealed,
+        sealed: sealer.is_some(),
+        sealer,
+        suspended,
     });
     pump(actor);
     answer(actor, reply, Ok(id));
@@ -462,17 +530,20 @@ fn run_op(
             if !actor.is_signed_in() {
                 return Err(FfiError::NotSignedIn);
             }
-            let how = match room_checks(actor, rid, tmid) {
-                Ok(how) => how,
+            let checked = room_checks(actor, rid, tmid, None).and_then(|how| sealer(&how, rid));
+            let sealer = match checked {
+                Ok(sealer) => sealer,
                 Err(e) => return Err(refuse_retry(actor, i, e)),
             };
-            if matches!(how, UploadHow::Plain) && actor.rooms.uploads.entries[i].sealed {
+            if sealer.is_none() && actor.rooms.uploads.entries[i].sealed {
                 // As `retry_send`: sealed, and the room would take it plain.
                 return Err(refuse_retry(actor, i, FfiError::EncryptionRequired));
             }
             asset_client(actor)?;
             let mut e = actor.rooms.uploads.entries.remove(i);
             e.state = State::Waiting;
+            e.sealer = sealer;
+            e.suspended = lifecycle::is_suspended(actor);
             actor.rooms.uploads.entries.push(e);
             pump(actor);
             Ok(())
@@ -508,17 +579,36 @@ fn pump(actor: &mut Actor) {
             actor.rooms.uploads.entries.remove(i);
             continue;
         }
-        let checked = room_checks(actor, &rid, tmid.as_deref())
-            .and_then(|how| asset_client(actor).map(|rest| (how, rest)));
+        let held = entries[i].sealer.as_ref().filter(|_| entries[i].suspended);
+        let checked = room_checks(actor, &rid, tmid.as_deref(), held)
+            .and_then(|how| Ok((sealer(&how, &rid)?, how, asset_client(actor)?)));
         match checked {
             // Accepted or started encrypted: never as it is, also where the
             // server now keeps files unencrypted, the key is not usable here
             // with unencrypted messages allowed, or the room is no longer
             // encrypted.
-            Ok((UploadHow::Plain, _)) if actor.rooms.uploads.entries[i].sealed => {
+            Ok((_, UploadHow::Plain, _)) if actor.rooms.uploads.entries[i].sealed => {
                 fail(actor, i, ErrorInfo::from(&FfiError::EncryptionRequired));
             }
-            Ok((how, rest)) => start(actor, i, rest, how),
+            // The manager has not heard yet of the reset the workspace knows.
+            Ok((Some(key), ..)) if newer_key_known(&actor.ws, &rid, &key) => {
+                fail(actor, i, ErrorInfo::from(&FfiError::EncryptionRequired));
+            }
+            Ok((fresh, how, rest)) => {
+                if lifecycle::is_suspended(actor) {
+                    // The network may have changed unseen since.
+                    session::renew_rest(actor);
+                }
+                // The room's newest key, else the one it took.
+                let kept = actor.rooms.uploads.entries[i].sealer.take();
+                match how {
+                    UploadHow::Plain => start(actor, i, rest),
+                    UploadHow::Encrypt(_) | UploadHow::Kept => match fresh.or(kept) {
+                        Some(sealer) => start_encrypted(actor, i, rest, sealer),
+                        None => fail(actor, i, ErrorInfo::from(&FfiError::EncryptionRequired)),
+                    },
+                }
+            }
             Err(e) => fail(actor, i, ErrorInfo::from(&e)),
         }
     }
@@ -526,7 +616,8 @@ fn pump(actor: &mut Actor) {
 
 /// After a batch: the uploads of rooms the account no longer has (left,
 /// removed from it, deleted) stop and go; they no longer count against
-/// [`MAX_UNFINISHED`]. Dropping an entry aborts its task.
+/// [`MAX_UNFINISHED`]. Dropping an entry aborts its task. Before the rooms
+/// end, which empties their lists: the summary goes first.
 pub(super) fn rooms_gone(actor: &mut Actor) {
     let ws = &actor.ws;
     let before = actor.rooms.uploads.entries.len();
@@ -537,14 +628,12 @@ pub(super) fn rooms_gone(actor: &mut Actor) {
         .retain(|e| ws.room(&e.rid).is_some());
     if actor.rooms.uploads.entries.len() != before {
         pump(actor);
+        summarize(actor);
     }
 }
 
 /// Runs upload `i` in a task of its own.
-fn start(actor: &mut Actor, i: usize, rest: RestClient, how: UploadHow) {
-    if let UploadHow::Encrypt(mgr) = how {
-        return start_encrypted(actor, i, rest, mgr);
-    }
+fn start(actor: &mut Actor, i: usize, rest: RestClient) {
     let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
     let e = &mut actor.rooms.uploads.entries[i];
     e.attempt += 1;
@@ -557,24 +646,15 @@ fn start(actor: &mut Actor, i: usize, rest: RestClient, how: UploadHow) {
     req.tmid = e.tmid.clone();
     req.progress = Some(progress(tx.clone(), epoch, id.clone(), attempt));
     let path = e.path.clone();
-    let task = tokio::spawn(async move {
-        let result = run(rest, rid, path, req).await;
-        let _ = tx.send(Done::Room(RoomDone::Upload(UpDone::Ended {
-            epoch,
-            id,
-            attempt,
-            result: Box::new(result),
-        })));
-    });
     e.state = State::Uploading {
         sent: 0,
-        _task: Task(task.abort_handle()),
+        _task: spawn(tx, epoch, id, attempt, run(rest, rid, path, req)),
     };
 }
 
 /// Runs upload `i` encrypted (`e2e::files::upload`) in a task of its own;
 /// the entry is sealed: a retry encrypts it again, never sends it as it is.
-fn start_encrypted(actor: &mut Actor, i: usize, rest: RestClient, mgr: E2eManager) {
+fn start_encrypted(actor: &mut Actor, i: usize, rest: RestClient, sealer: UploadSealer) {
     let Some(dir) =
         actor.with_app(|app| super::super::download::account_dir(&app.cache_dir, &actor.sid))
     else {
@@ -588,7 +668,8 @@ fn start_encrypted(actor: &mut Actor, i: usize, rest: RestClient, mgr: E2eManage
     let attempt = e.attempt;
     let id = e.id.clone();
     let job = EncryptedUpload {
-        mgr,
+        sealer,
+        confirm_key: ask_confirm_key(tx.clone(), epoch, id.clone(), attempt),
         rest,
         rid: e.rid.clone(),
         tmid: e.tmid.clone(),
@@ -601,12 +682,63 @@ fn start_encrypted(actor: &mut Actor, i: usize, rest: RestClient, mgr: E2eManage
         dir,
         gate,
     };
-    let task = tokio::spawn(async move {
-        let result = upload_encrypted(job).await.map_err(|f| match f {
+    let work = async move {
+        upload_encrypted(job).await.map_err(|f| match f {
             EncryptFail::File => Fail::File,
             EncryptFail::Error(e) => Fail::Error(e),
             EncryptFail::Rc(e) => Fail::Rc(e),
-        });
+        })
+    };
+    e.state = State::Uploading {
+        sent: 0,
+        _task: spawn(tx, epoch, id, attempt, work),
+    };
+}
+
+/// Asks the actor for the key of an upload's confirm ([`confirm_key`]).
+fn ask_confirm_key(
+    tx: tokio::sync::mpsc::UnboundedSender<Done>,
+    epoch: u64,
+    id: String,
+    attempt: u64,
+) -> ConfirmKey {
+    Box::new(move |held| {
+        Box::pin(async move {
+            let (reply, answer) = oneshot::channel();
+            let _ = tx.send(Done::Room(RoomDone::Upload(UpDone::Uploaded {
+                epoch,
+                id,
+                attempt,
+                held,
+                reply,
+            })));
+            answer.await.unwrap_or(Err(FfiError::AccountStopped))
+        })
+    })
+}
+
+/// The key under which running upload `i` confirms its file
+/// (`outgoing::confirm_key`).
+fn confirm_key(actor: &Actor, i: usize, held: UploadSealer) -> Result<UploadSealer, FfiError> {
+    let e = &actor.rooms.uploads.entries[i];
+    outgoing::confirm_key(&actor.ws, &e.rid, held, e.suspended).ok_or(FfiError::EncryptionRequired)
+}
+
+/// Runs `work` in the upload's task and posts its end, also after a panic:
+/// a row whose end never came would count as active for ever.
+fn spawn(
+    tx: tokio::sync::mpsc::UnboundedSender<Done>,
+    epoch: u64,
+    id: String,
+    attempt: u64,
+    work: impl Future<Output = Result<Message, Fail>> + Send + 'static,
+) -> Task {
+    use futures::FutureExt as _;
+    let task = tokio::spawn(async move {
+        let result = AssertUnwindSafe(work)
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| Err(Fail::Error(FfiError::internal("the upload panicked"))));
         let _ = tx.send(Done::Room(RoomDone::Upload(UpDone::Ended {
             epoch,
             id,
@@ -614,10 +746,7 @@ fn start_encrypted(actor: &mut Actor, i: usize, rest: RestClient, mgr: E2eManage
             result: Box::new(result),
         })));
     });
-    e.state = State::Uploading {
-        sent: 0,
-        _task: Task(task.abort_handle()),
-    };
+    Task(task.abort_handle())
 }
 
 async fn run(
@@ -701,13 +830,23 @@ fn progress(
     })
 }
 
-/// Upload `i` failed: it stays `Failed`, and with no handle of its room or
-/// thread open the account raises `UploadFailed`.
+/// Upload `i` failed: it stays `Failed` without a key, is counted in the
+/// summary, and with no handle of its room or thread open the account raises
+/// `UploadFailed`.
 fn fail(actor: &mut Actor, i: usize, error: ErrorInfo) {
     tracing::warn!(server = %actor.sid, kind = ?error.kind, "uploading a file failed");
     let e = &mut actor.rooms.uploads.entries[i];
     e.state = State::Failed(error);
+    e.sealer = None;
     let (rid, tmid) = (e.rid.clone(), e.tmid.clone());
+    let last = FailedUpload {
+        rid: rid.clone(),
+        tmid: tmid.clone(),
+    };
+    actor.shared.edit_uploads(|s| {
+        s.failures += 1;
+        s.last_failure = Some(last);
+    });
     if !shown(actor, &rid, tmid.as_deref()) {
         actor
             .shared
@@ -757,6 +896,25 @@ pub(super) fn done(actor: &mut Actor, done: UpDone) {
                 && let State::Uploading { sent: s, .. } = &mut e.state
             {
                 *s = sent.min(e.size);
+            }
+        }
+        UpDone::Uploaded {
+            epoch,
+            id,
+            attempt,
+            held,
+            reply,
+        } => {
+            // Without its entry the upload was stopped: no answer.
+            if epoch == actor.epoch
+                && let Some(i) = actor
+                    .rooms
+                    .uploads
+                    .entries
+                    .iter()
+                    .position(|e| e.id == id && e.attempt == attempt)
+            {
+                let _ = reply.send(confirm_key(actor, i, held));
             }
         }
         UpDone::Ended {
@@ -825,8 +983,9 @@ fn rows(uploads: &Uploads, rid: &str, tmid: Option<&str>) -> Vec<UploadRow> {
 }
 
 /// Puts each open handle's list into its slot when it changed (a handle
-/// that has none gets its first, empty or not).
+/// that has none gets its first, empty or not), the summary before them.
 pub(super) fn publish(actor: &mut Actor) {
+    summarize(actor);
     let rs = &actor.rooms;
     for (rid, room) in &rs.rooms {
         if !room.handles.is_empty() {
@@ -848,8 +1007,979 @@ pub(super) fn publish(actor: &mut Actor) {
 }
 
 /// The workspace is replaced (sign-in, sign-out, a session the server
-/// ended): every upload stops and the lists empty. Checks in flight are
-/// answered `NotSignedIn` when they come back (the epoch moved).
+/// ended) or the actor ends: every upload stops, its key goes, and the lists
+/// empty. Checks in flight are answered `NotSignedIn` when they come back
+/// (the epoch moved).
 pub(super) fn clear(actor: &mut Actor) {
     actor.rooms.uploads = Uploads::default();
+    actor.shared.edit_uploads(|s| {
+        s.stop();
+        // A place of the workspace that goes.
+        s.last_failure = None;
+    });
+}
+
+// --- the background -----------------------------------------------------------
+
+/// The app is about to be suspended, the keys' manager still runs: each
+/// waiting upload whose room encrypts files now takes the room's current
+/// key, for a start while suspended, and is sealed: decided encrypted, it
+/// never goes out as it is, whatever the room allows later.
+pub(super) fn suspending(actor: &mut Actor) {
+    actor.rooms.uploads.suspensions += 1;
+    let ws = &actor.ws;
+    for e in &mut actor.rooms.uploads.entries {
+        e.suspended = true;
+        if matches!(e.state, State::Waiting)
+            && let UploadMode::Encrypt(mgr) = crate::dto::encryption::upload_mode(ws, &e.rid)
+            && let Ok(key) = mgr.upload_sealer(&e.rid)
+        {
+            e.sealer = Some(key);
+            e.sealed = true;
+        }
+    }
+}
+
+/// Puts the counts of the unfinished uploads into the account's summary and
+/// returns how many there are. Called before the rows ([`publish`]) and
+/// before a state (`Actor::publish_state`) are published: the summary is
+/// never behind either.
+pub(super) fn summarize(actor: &Actor) -> u32 {
+    let u = &actor.rooms.uploads;
+    let (mut active, mut sent, mut total) = (u.checking, 0u64, 0u64);
+    for e in &u.entries {
+        let done = match &e.state {
+            State::Waiting => 0,
+            State::Uploading { sent, .. } => *sent,
+            State::Failed(_) => continue,
+        };
+        active += 1;
+        sent = sent.saturating_add(done);
+        total = total.saturating_add(e.size);
+    }
+    let active = u32::try_from(active).unwrap_or(u32::MAX);
+    actor.shared.edit_uploads(|s| {
+        s.active = active;
+        s.sent = sent;
+        s.total = total;
+    });
+    active
+}
+
+/// `Account.cancel_uploads`: the waiting and the running uploads go in one
+/// step, so that no waiting one starts in the place of a stopped one.
+/// Dropping an entry aborts its task.
+pub(super) fn cancel_all(actor: &mut Actor, reply: Reply<()>) {
+    actor
+        .rooms
+        .uploads
+        .entries
+        .retain(|e| matches!(e.state, State::Failed(_)));
+    answer(actor, reply, Ok(()));
+}
+
+#[uniffi::export]
+impl Account {
+    /// The account's unfinished uploads in numbers, for a host that keeps
+    /// its process running while files are sent. Returns at once; may be
+    /// asked every second. `active` 0 is there before a state with
+    /// `uploads_active` 0 is published. It names no file.
+    pub fn uploads_summary(&self) -> UploadsSummary {
+        self.shared.uploads_summary()
+    }
+
+    /// Stops and removes every waiting and running upload of the account
+    /// (a message the server had already made of one may still appear).
+    /// Failed ones stay, and so does a file `Room.send_file` is still
+    /// looking at (it takes milliseconds). Answers once the lists and the
+    /// state are published; `Ok` when there was nothing to stop.
+    pub async fn cancel_uploads(&self) -> Result<(), FfiError> {
+        self.ask(|reply| Cmd::Room(RoomCmd::CancelUploads { reply }))
+            .await
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::sync::MutexGuard;
+
+    use rocketchat::e2e::{EncryptedContent, RoomKey, UserPublicKey};
+    use rocketchat::models::{Room as RcRoom, RoomType, Setting, Subscription};
+    use rustket_core::secrets::{MemoryStore, SecretStore as _};
+    use rustket_core::workspace::Change;
+
+    use super::*;
+    use crate::account::actor::tests::{app, bare_actor, done_within, next_done};
+    use crate::account::lifecycle::tests::tell;
+
+    const RID: &str = "r1";
+    const HOLD: Duration = Duration::from_secs(10);
+
+    /// A request: the number of its connection, its path and its body.
+    type Got = (usize, String, Vec<u8>);
+
+    /// A server that keeps its connections open: it takes files and confirms
+    /// them, and gives the keys of `keys`.
+    #[derive(Clone)]
+    struct Server {
+        url: String,
+        got: Arc<Mutex<Vec<Got>>>,
+    }
+
+    impl Server {
+        fn start(keys: String) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+            let got = Arc::new(Mutex::new(Vec::new()));
+            let log = got.clone();
+            std::thread::spawn(move || {
+                for (n, stream) in listener.incoming().enumerate() {
+                    let (stream, log, keys) = (stream.unwrap(), log.clone(), keys.clone());
+                    std::thread::spawn(move || serve(n, stream, &log, &keys));
+                }
+            });
+            Self { url, got }
+        }
+
+        fn got(&self) -> MutexGuard<'_, Vec<Got>> {
+            self.got.lock().unwrap()
+        }
+
+        fn to(&self, step: &str) -> Vec<Got> {
+            let all = self.got();
+            all.iter().filter(|g| g.1.contains(step)).cloned().collect()
+        }
+    }
+
+    fn serve(n: usize, mut stream: std::net::TcpStream, log: &Mutex<Vec<Got>>, keys: &str) {
+        use std::io::{Read as _, Write as _};
+        let (mut got, mut buf) = (Vec::new(), [0; 4096]);
+        loop {
+            let head = got.windows(4).position(|w: &[u8]| w == b"\r\n\r\n");
+            if let Some(end) = head {
+                let head = String::from_utf8_lossy(&got[..end]).to_ascii_lowercase();
+                let len: usize = head
+                    .split("content-length:")
+                    .nth(1)
+                    .map_or(0, |v| v.lines().next().unwrap().trim().parse().unwrap());
+                if got.len() >= end + 4 + len {
+                    let body = got[end + 4..end + 4 + len].to_vec();
+                    got.drain(..end + 4 + len);
+                    let path = head.split(' ').nth(1).unwrap().to_owned();
+                    let answer = if path.contains("rooms.mediaconfirm") {
+                        serde_json::json!({"success": true, "message": {
+                            "_id": "m1", "rid": RID, "msg": "", "ts": "2026-01-01T00:00:00.000Z",
+                            "u": {"_id": "u1", "username": "ann"}}})
+                        .to_string()
+                    } else if path.contains("rooms.media") {
+                        r#"{"success":true,"file":{"_id":"f1","url":"/file-upload/f1/x"}}"#.into()
+                    } else {
+                        keys.to_owned()
+                    };
+                    log.lock().unwrap().push((n, path, body));
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
+                        answer.len()
+                    );
+                    continue;
+                }
+            }
+            match stream.read(&mut buf) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+            }
+        }
+    }
+
+    fn fixture() -> serde_json::Value {
+        let path = format!(
+            "{}/../rocketchat/tests/fixtures/e2e/keychain_pwdv2web.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn encrypted_room(kid: &str) -> RcRoom {
+        RcRoom {
+            id: RID.into(),
+            t: RoomType::Private,
+            encrypted: Some(true),
+            e2e_key_id: Some(kid.into()),
+            ..Default::default()
+        }
+    }
+
+    /// A signed-in actor whose room `r1` is encrypted under `key`, with its
+    /// keys' manager ready, and handle 1 on the room.
+    struct Ready {
+        rk: Arc<crate::Rustket>,
+        app: Arc<crate::AppShared>,
+        actor: Actor,
+        server: Server,
+        key: RoomKey,
+        mgr: E2eManager,
+        public: UserPublicKey,
+    }
+
+    fn ready() -> Ready {
+        let kc = fixture();
+        let server = Server::start(
+            serde_json::json!({"public_key": kc["public_key"], "private_key": kc["persisted"],
+                "success": true})
+            .to_string(),
+        );
+        let (rk, app, _listener) = app();
+        let sid = rustket_core::ServerId("s1".into());
+        let (mut actor, _cmd_tx) = bare_actor(&app, sid.clone(), &server.url);
+        let rest = RestClient::new(
+            ServerUrl::parse(&server.url).unwrap(),
+            &rustket_core::session::tls_for(&[]).unwrap(),
+        )
+        .unwrap();
+        let credentials = rocketchat::Credentials::new("u1", "token-1");
+        rest.set_credentials(Some(credentials.clone()));
+        actor.credentials = Some(credentials);
+        actor.phase = crate::dto::account::AccountPhase::SignedIn;
+        actor.rest = Some(rest.clone());
+        set(&mut actor, "E2E_Enable", true);
+        let store = Arc::new(MemoryStore::new());
+        store
+            .set(
+                &rustket_core::e2e::private_key_secret(&sid, "u1"),
+                kc["private_key"].as_str().unwrap(),
+            )
+            .unwrap();
+        let mgr = E2eManager::new(
+            rest,
+            store,
+            &sid,
+            "u1",
+            rustket_core::e2e::E2eSettings {
+                enabled: true,
+                ..Default::default()
+            },
+            rustket_core::e2e::E2eConfig {
+                auto_distribution: false,
+                ..Default::default()
+            },
+        );
+        let public = UserPublicKey::from_jwk_str(kc["public_key"].as_str().unwrap()).unwrap();
+        let key = RoomKey::generate();
+        runtime::runtime().unwrap().block_on(mgr.start()).unwrap();
+        actor.ws.apply_subscription(
+            Change::Inserted,
+            Subscription {
+                id: "sub1".into(),
+                rid: RID.into(),
+                t: RoomType::Private,
+                open: true,
+                ..Default::default()
+            },
+        );
+        actor.ws.set_e2e(Some(mgr.clone()));
+        let mut r = Ready {
+            rk,
+            app,
+            actor,
+            server,
+            key: key.clone(),
+            mgr,
+            public,
+        };
+        r.give_key(&key);
+        r.actor.rooms.handles.insert(1, HandleOf::Room(RID.into()));
+        r
+    }
+
+    fn set(actor: &mut Actor, id: &str, value: bool) {
+        actor.ws.apply_setting(
+            Change::Updated,
+            Setting {
+                id: id.into(),
+                value: serde_json::json!(value),
+                ..Default::default()
+            },
+        );
+    }
+
+    impl Ready {
+        /// The room has `key` now, for the workspace and the manager.
+        fn give_key(&mut self, key: &RoomKey) {
+            let room = encrypted_room(&key.kid);
+            self.actor.ws.apply_room(Change::Updated, room.clone());
+            let sub = Subscription {
+                id: "sub1".into(),
+                rid: RID.into(),
+                t: RoomType::Private,
+                e2e_key: Some(key.wrap_for(&self.public).unwrap()),
+                ..Default::default()
+            };
+            runtime::runtime().unwrap().block_on(async {
+                self.mgr.update_room(&room).await;
+                self.mgr.update_subscription(&sub).await;
+            });
+            assert!(self.mgr.can_encrypt(RID));
+        }
+
+        fn suspend(&mut self) {
+            tell(&mut self.actor, &self.app, true);
+            assert!(lifecycle::is_suspended(&self.actor));
+            // The bare actor's manager is not the one of a session's worker,
+            // which is what stops it.
+            self.mgr.stop();
+            self.actor.ws.set_e2e(None);
+        }
+
+        fn entry(&self, file: &Path, sealer: Option<UploadSealer>) -> Entry {
+            Entry {
+                id: "upload-x".into(),
+                rid: RID.into(),
+                tmid: None,
+                path: file.to_owned(),
+                name: "secret-name.txt".into(),
+                mime: "text/plain".into(),
+                size: file_size(file).unwrap(),
+                text: None,
+                description: None,
+                attempt: 0,
+                state: State::Waiting,
+                sealed: sealer.is_some(),
+                sealer,
+                suspended: lifecycle::is_suspended(&self.actor),
+            }
+        }
+
+        fn only(&self) -> &Entry {
+            let entries = &self.actor.rooms.uploads.entries;
+            assert_eq!(entries.len(), 1);
+            &entries[0]
+        }
+
+        /// Why the only upload failed; `None` when it did not.
+        fn failure(&self) -> Option<crate::ErrorKind> {
+            match &self.only().state {
+                State::Failed(error) => Some(error.kind.clone()),
+                _ => None,
+            }
+        }
+
+        /// The next result of the actor's work, applied, up to the end of an
+        /// upload.
+        fn until_the_end(&mut self) {
+            loop {
+                if let Done::Room(RoomDone::Upload(d)) = next_done(&mut self.actor) {
+                    let end = matches!(d, UpDone::Ended { .. });
+                    done(&mut self.actor, d);
+                    if end {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// A host's file in a directory of its own, both removed at the end.
+    struct HostFile(PathBuf);
+
+    impl std::ops::Deref for HostFile {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for HostFile {
+        fn drop(&mut self) {
+            if let Some(dir) = self.0.parent() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    fn host_file(name: &str, bytes: &[u8]) -> HostFile {
+        let dir = std::env::temp_dir().join(format!(
+            "rustket-uploads-{}-{}",
+            std::process::id(),
+            NEXT_UPLOAD.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        HostFile(p)
+    }
+
+    fn opens(key: &RoomKey, sealer: &UploadSealer) -> bool {
+        let sealed = sealer
+            .encrypt_value(&serde_json::json!({"a": "b"}))
+            .unwrap();
+        let env = EncryptedContent::from_value(&sealed).unwrap();
+        key.decrypt_json(&env).is_ok_and(|v| v["a"] == "b")
+    }
+
+    /// A file still being checked when the app is suspended takes no manager
+    /// any more, but it took the room's key when it was accepted: it is
+    /// registered, its caller gets the id, and it arrives encrypted. Seen
+    /// red with the key asked for at the start alone (`EncryptionRequired`).
+    #[test]
+    fn a_file_being_checked_at_the_suspension_arrives_encrypted() {
+        if crate::tests::proxied() {
+            return;
+        }
+        let mut r = ready();
+        let _rt = runtime::runtime().unwrap().enter();
+        let path = host_file("c.txt", b"hedgewick-checked");
+        let (reply, mut answer) = oneshot::channel();
+        send_file(
+            &mut r.actor,
+            1,
+            FileToSend {
+                path: path.to_string_lossy().into_owned(),
+                name: "secret-name.txt".into(),
+                mime: None,
+            },
+            FileOptions {
+                text: Some("hedgewick text".into()),
+                description: None,
+            },
+            reply,
+        );
+        assert_eq!(r.actor.rooms.uploads.checking, 1);
+        assert_eq!(summarize(&r.actor), 1, "a file being checked counts");
+        r.suspend();
+        assert_eq!(r.actor.rooms.uploads.checking, 1, "checked too early");
+        let Done::Room(RoomDone::Upload(d @ UpDone::Checked { .. })) = next_done(&mut r.actor)
+        else {
+            panic!("not the check");
+        };
+        done(&mut r.actor, d);
+        assert!(matches!(r.only().state, State::Uploading { .. }));
+        assert!(r.only().sealed && r.only().sealer.is_none());
+        flush(&mut r.actor);
+        assert!(answer.try_recv().unwrap().is_ok());
+        r.until_the_end();
+        assert!(r.actor.rooms.uploads.entries.is_empty());
+        assert_eq!(summarize(&r.actor), 0);
+        let confirm = r.server.to("rooms.mediaconfirm");
+        assert_eq!(confirm.len(), 1);
+        let body: serde_json::Value = serde_json::from_slice(&confirm[0].2).unwrap();
+        assert_eq!(body["t"], "e2e");
+        let env = EncryptedContent::from_value(&body["content"]).unwrap();
+        assert_eq!(r.key.decrypt_json(&env).unwrap()["msg"], "hedgewick text");
+        for (_, path, body) in r.server.got().iter() {
+            let body = String::from_utf8_lossy(body);
+            for word in ["hedgewick", "secret-name"] {
+                assert!(!path.contains(word) && !body.contains(word), "{word}");
+            }
+        }
+        drop(r.rk);
+    }
+
+    /// A file still being checked across a whole suspension: the keys load
+    /// again when it is registered, and the key it was accepted with serves.
+    #[test]
+    fn a_file_being_checked_across_a_suspension_arrives_encrypted() {
+        if crate::tests::proxied() {
+            return;
+        }
+        let mut r = ready();
+        let _rt = runtime::runtime().unwrap().enter();
+        let path = host_file("a.txt", b"hedgewick-across");
+        let (reply, mut answer) = oneshot::channel();
+        let file = FileToSend {
+            path: path.to_string_lossy().into_owned(),
+            name: "secret-name.txt".into(),
+            mime: None,
+        };
+        send_file(&mut r.actor, 1, file, FileOptions::default(), reply);
+        r.suspend();
+        tell(&mut r.actor, &r.app, false);
+        assert!(!lifecycle::is_suspended(&r.actor));
+        assert_eq!(r.actor.rooms.uploads.checking, 1, "checked too early");
+        loop {
+            if let Done::Room(RoomDone::Upload(d @ UpDone::Checked { .. })) =
+                next_done(&mut r.actor)
+            {
+                done(&mut r.actor, d);
+                break;
+            }
+        }
+        assert_eq!(r.failure(), None);
+        flush(&mut r.actor);
+        assert!(answer.try_recv().unwrap().is_ok());
+        r.until_the_end();
+        let confirm = r.server.to("rooms.mediaconfirm");
+        assert_eq!(confirm.len(), 1);
+        let body: serde_json::Value = serde_json::from_slice(&confirm[0].2).unwrap();
+        assert_eq!(body["t"], "e2e");
+        drop(r.rk);
+    }
+
+    /// The key a waiting upload took goes with its start and with its
+    /// failure at the start; a refused retry leaves none, a running upload's
+    /// failure either.
+    #[test]
+    fn a_failed_upload_keeps_no_key() {
+        if crate::tests::proxied() {
+            return;
+        }
+        let mut r = ready();
+        let _rt = runtime::runtime().unwrap().enter();
+        let path = host_file("k.txt", b"hedgewick");
+        // At its start.
+        let e = r.entry(&path, Some(r.mgr.upload_sealer(RID).unwrap()));
+        r.actor.rooms.uploads.entries.push(e);
+        set(&mut r.actor, "FileUpload_Enabled", false);
+        pump(&mut r.actor);
+        assert!(matches!(r.only().state, State::Failed(_)));
+        assert!(r.only().sealer.is_none() && r.only().sealed);
+        // A refused retry.
+        let retry = |r: &mut Ready| run_op(&mut r.actor, RID, None, "upload-x", UploadOp::Retry);
+        assert!(retry(&mut r).is_err());
+        assert!(r.only().sealer.is_none());
+        // While it runs: the file is gone when its task looks at it.
+        set(&mut r.actor, "FileUpload_Enabled", true);
+        std::fs::remove_file(&*path).unwrap();
+        assert_eq!(retry(&mut r), Ok(()));
+        assert!(matches!(r.only().state, State::Uploading { .. }));
+        assert!(r.only().sealer.is_none(), "kept beside the attempt's");
+        r.until_the_end();
+        assert!(matches!(r.only().state, State::Failed(_)));
+        assert!(r.only().sealer.is_none());
+        let s = r.actor.shared.uploads_summary();
+        assert_eq!(s.failures, 2, "a refused retry counted");
+        drop(r.rk);
+    }
+
+    /// The room's key was reset while a file waited: the suspension gives
+    /// the file the new key, and once the workspace names a key it did not
+    /// take, it fails and nothing is sent. Seen red without `suspending`
+    /// (the old key), and with `kept_key_serves` blind to the room's key id.
+    #[test]
+    fn a_waiting_file_never_starts_under_a_key_known_to_be_old() {
+        if crate::tests::proxied() {
+            return;
+        }
+        let mut r = ready();
+        let _rt = runtime::runtime().unwrap().enter();
+        let path = host_file("o.txt", b"hedgewick");
+        let old = r.key.clone();
+        let e = r.entry(&path, Some(r.mgr.upload_sealer(RID).unwrap()));
+        r.actor.rooms.uploads.entries.push(e);
+        let new = RoomKey::generate();
+        r.give_key(&new);
+        r.suspend();
+        let sealer = r.only().sealer.as_ref().unwrap();
+        assert!(opens(&new, sealer) && !opens(&old, sealer));
+        // Reset again; known from a delta before the keys are back.
+        let another = RoomKey::generate();
+        r.actor
+            .ws
+            .apply_room(Change::Updated, encrypted_room(&another.kid));
+        pump(&mut r.actor);
+        let State::Failed(error) = &r.only().state else {
+            panic!("started");
+        };
+        assert_eq!(error.kind, crate::ErrorKind::EncryptionRequired);
+        assert!(r.only().sealer.is_none());
+        assert!(r.server.to("rooms.media").is_empty());
+        drop(r.rk);
+    }
+
+    /// A file accepted plain that took the room's key at a suspension is
+    /// sealed: back in the foreground, where the room's key was reset and
+    /// unencrypted messages are allowed, it fails and is not sent as it is.
+    #[test]
+    fn a_plain_file_given_a_key_at_the_suspension_is_sealed() {
+        if crate::tests::proxied() {
+            return;
+        }
+        let mut r = ready();
+        let _rt = runtime::runtime().unwrap().enter();
+        set(&mut r.actor, "E2E_Allow_Unencrypted_Messages", true);
+        let path = host_file("s.txt", b"hedgewick");
+        let e = r.entry(&path, None);
+        assert!(!e.sealed);
+        r.actor.rooms.uploads.entries.push(e);
+        r.suspend();
+        assert!(r.only().sealed && r.only().sealer.is_some());
+        tell(&mut r.actor, &r.app, false);
+        let room = encrypted_room(&RoomKey::generate().kid);
+        r.actor.ws.apply_room(Change::Updated, room.clone());
+        // The next manager: ready, and without a key for the room.
+        runtime::runtime().unwrap().block_on(async {
+            r.mgr.start().await.unwrap();
+            r.mgr.update_room(&room).await;
+        });
+        r.actor.ws.set_e2e(Some(r.mgr.clone()));
+        assert!(matches!(
+            crate::dto::encryption::upload_mode(&r.actor.ws, RID),
+            UploadMode::Plain
+        ));
+        pump(&mut r.actor);
+        assert_eq!(r.failure(), Some(crate::ErrorKind::EncryptionRequired));
+        assert!(r.server.to("rooms.media").is_empty());
+        drop(r.rk);
+    }
+
+    /// The workspace knows of a reset of the room's key and the manager has
+    /// not heard of it yet: a waiting file does not start under the key the
+    /// manager still gives.
+    #[test]
+    fn a_start_refuses_the_managers_key_known_to_be_old() {
+        if crate::tests::proxied() {
+            return;
+        }
+        let mut r = ready();
+        let _rt = runtime::runtime().unwrap().enter();
+        let path = host_file("m.txt", b"hedgewick");
+        let e = r.entry(&path, Some(r.mgr.upload_sealer(RID).unwrap()));
+        r.actor.rooms.uploads.entries.push(e);
+        let room = encrypted_room(&RoomKey::generate().kid);
+        r.actor.ws.apply_room(Change::Updated, room);
+        assert!(r.mgr.can_encrypt(RID), "the manager heard of it");
+        pump(&mut r.actor);
+        assert_eq!(r.failure(), Some(crate::ErrorKind::EncryptionRequired));
+        assert!(r.server.to("rooms.media").is_empty());
+        drop(r.rk);
+    }
+
+    /// The key a waiting file holds stands in for the manager only after a
+    /// suspension: without a manager in the foreground it fails.
+    #[test]
+    fn a_held_key_serves_only_after_a_suspension() {
+        if crate::tests::proxied() {
+            return;
+        }
+        for suspended in [false, true] {
+            let mut r = ready();
+            let _rt = runtime::runtime().unwrap().enter();
+            let path = host_file("h.txt", b"hedgewick");
+            let mut e = r.entry(&path, Some(r.mgr.upload_sealer(RID).unwrap()));
+            e.suspended = suspended;
+            r.actor.rooms.uploads.entries.push(e);
+            r.actor.ws.set_e2e(None);
+            pump(&mut r.actor);
+            let want = (!suspended).then_some(crate::ErrorKind::EncryptionRequired);
+            assert_eq!(r.failure(), want);
+            drop(r.rk);
+        }
+    }
+
+    /// What happens to an encrypted upload between its file's arrival at the
+    /// server and its confirm decides the confirm's key, for the metadata and
+    /// the message alike: the newest one, the one it began with after a
+    /// suspension alone, and none (nothing is posted) in a room or on a
+    /// server that no longer encrypts, under a key known to be old, and
+    /// without a manager in the foreground.
+    #[test]
+    fn the_confirm_goes_out_under_the_key_of_its_moment() {
+        if crate::tests::proxied() {
+            return;
+        }
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Then {
+            Nothing,
+            Reset,
+            ResetUnheard,
+            Suspended,
+            SuspendedAndReset,
+            Resumed,
+            ResumedAndReset,
+            RoomPlain,
+            Off,
+            Left,
+            NoManager,
+        }
+        #[derive(Debug, PartialEq)]
+        enum Under {
+            Began,
+            New,
+            Failed,
+            Gone,
+        }
+        use Then as T;
+        for (then, want) in [
+            (T::Nothing, Under::Began),
+            (T::Reset, Under::New),
+            (T::ResetUnheard, Under::Failed),
+            (T::Suspended, Under::Began),
+            (T::SuspendedAndReset, Under::Failed),
+            (T::Resumed, Under::Began),
+            (T::ResumedAndReset, Under::New),
+            (T::RoomPlain, Under::Failed),
+            (T::Off, Under::Failed),
+            (T::Left, Under::Gone),
+            (T::NoManager, Under::Failed),
+        ] {
+            let mut r = ready();
+            let _rt = runtime::runtime().unwrap().enter();
+            let path = host_file("w.txt", b"hedgewick");
+            let mut e = r.entry(&path, Some(r.mgr.upload_sealer(RID).unwrap()));
+            e.text = Some("the text".into());
+            r.actor.rooms.uploads.entries.push(e);
+            pump(&mut r.actor);
+            let uploaded = loop {
+                if let Done::Room(RoomDone::Upload(d)) = next_done(&mut r.actor) {
+                    if matches!(d, UpDone::Uploaded { .. }) {
+                        break d;
+                    }
+                    assert!(!matches!(d, UpDone::Ended { .. }), "{then:?}");
+                    done(&mut r.actor, d);
+                }
+            };
+            let (began, new) = (r.key.clone(), RoomKey::generate());
+            match then {
+                T::Nothing => {}
+                T::Reset => r.give_key(&new),
+                T::ResetUnheard => {
+                    r.actor
+                        .ws
+                        .apply_room(Change::Updated, encrypted_room(&new.kid));
+                }
+                T::Suspended => r.suspend(),
+                T::SuspendedAndReset => {
+                    r.suspend();
+                    r.actor
+                        .ws
+                        .apply_room(Change::Updated, encrypted_room(&new.kid));
+                }
+                T::Resumed | T::ResumedAndReset => {
+                    r.suspend();
+                    tell(&mut r.actor, &r.app, false);
+                    let mgr = r.mgr.clone();
+                    runtime::runtime().unwrap().block_on(mgr.start()).unwrap();
+                    r.give_key(if then == T::Resumed { &began } else { &new });
+                    r.actor.ws.set_e2e(Some(mgr));
+                }
+                T::RoomPlain => {
+                    let mut room = encrypted_room(&began.kid);
+                    room.encrypted = Some(false);
+                    r.actor.ws.apply_room(Change::Updated, room);
+                }
+                T::Off => set(&mut r.actor, "E2E_Enable", false),
+                T::Left => {
+                    r.actor.ws.apply_subscription(
+                        Change::Removed,
+                        Subscription {
+                            id: "sub1".into(),
+                            rid: RID.into(),
+                            ..Default::default()
+                        },
+                    );
+                    rooms_gone(&mut r.actor);
+                }
+                T::NoManager => r.actor.ws.set_e2e(None),
+            }
+            done(&mut r.actor, uploaded);
+            if want == Under::Gone {
+                assert!(r.actor.rooms.uploads.entries.is_empty());
+                // The stopped attempt may still end, for no row.
+                if let Some(Done::Room(RoomDone::Upload(d))) =
+                    done_within(&mut r.actor, Duration::from_millis(100))
+                {
+                    assert!(matches!(&d, UpDone::Ended { result, .. } if result.is_err()));
+                    done(&mut r.actor, d);
+                    assert!(r.actor.rooms.uploads.entries.is_empty());
+                }
+            } else {
+                r.until_the_end();
+            }
+            let confirms = r.server.to("rooms.mediaconfirm");
+            let key = match want {
+                Under::Began => &began,
+                Under::New => &new,
+                Under::Failed => {
+                    let kind = Some(crate::ErrorKind::EncryptionRequired);
+                    assert_eq!(r.failure(), kind, "{then:?}");
+                    assert!(confirms.is_empty(), "{then:?}");
+                    continue;
+                }
+                Under::Gone => {
+                    assert!(confirms.is_empty(), "{then:?}");
+                    continue;
+                }
+            };
+            assert!(r.actor.rooms.uploads.entries.is_empty(), "{then:?}");
+            assert_eq!(confirms.len(), 1, "{then:?}");
+            let body: serde_json::Value = serde_json::from_slice(&confirms[0].2).unwrap();
+            assert_eq!(body["t"], "e2e");
+            for (field, name, value) in [
+                ("content", "msg", "the text"),
+                ("fileContent", "name", "secret-name.txt"),
+            ] {
+                let env = EncryptedContent::from_value(&body[field]).unwrap();
+                let open = key.decrypt_json(&env);
+                assert!(open.is_ok_and(|v| v[name] == value), "{then:?} {field}");
+            }
+        }
+    }
+
+    /// The account's actor panics with an upload under way: the state it
+    /// leaves counts none, so no host stays awake for it.
+    #[test]
+    fn a_panicked_actor_leaves_no_active_upload() {
+        let mut r = ready();
+        let _rt = runtime::runtime().unwrap().enter();
+        let path = host_file("q.txt", b"hedgewick");
+        let e = r.entry(&path, None);
+        r.actor.rooms.uploads.entries.push(e);
+        r.actor.publish_state();
+        let shared = r.actor.shared.clone();
+        assert_eq!(shared.state.get().unwrap().uploads_active, 1);
+        drop(r.actor);
+        assert!(shared.mark_stopped(0));
+        assert_eq!(shared.state.get().unwrap().uploads_active, 0);
+        assert_eq!(shared.uploads_summary().active, 0);
+        drop(r.rk);
+    }
+
+    /// The uploads of a room that went leave the summary before the room's
+    /// handles hear of it.
+    #[test]
+    fn a_gone_rooms_uploads_leave_the_summary_first() {
+        let mut r = ready();
+        let _rt = runtime::runtime().unwrap().enter();
+        let path = host_file("g.txt", b"hedgewick");
+        let e = r.entry(&path, None);
+        r.actor.rooms.uploads.entries.push(e);
+        assert_eq!(summarize(&r.actor), 1);
+        r.actor.ws.apply_subscription(
+            Change::Removed,
+            Subscription {
+                id: "sub1".into(),
+                rid: RID.into(),
+                ..Default::default()
+            },
+        );
+        rooms_gone(&mut r.actor);
+        assert_eq!(r.actor.shared.uploads_summary().active, 0);
+        drop(r.rk);
+    }
+
+    /// A start while suspended uses no connection of before: the network may
+    /// have changed unseen. Seen red without `renew_rest` in `pump`.
+    #[test]
+    fn a_suspended_start_takes_a_new_connection() {
+        if crate::tests::proxied() {
+            return;
+        }
+        let mut r = ready();
+        let _rt = runtime::runtime().unwrap().enter();
+        let path = host_file("n.txt", b"hedgewick");
+        let rest = r.actor.rest.clone().unwrap();
+        // Until an upload takes the connection of the one before: it is in
+        // the pool of the client files go over.
+        let request = || {
+            let rest = rest.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            tokio::spawn(async move {
+                let req = UploadRequest::new("a", "text/plain", b"a".to_vec());
+                let _ = tx.send(rest.upload_file(RID, req).await.is_ok());
+            });
+            assert!(rx.recv_timeout(HOLD).unwrap());
+            r.server.got().last().unwrap().0
+        };
+        let end = Instant::now() + HOLD;
+        let mut last = request();
+        loop {
+            let n = request();
+            if n == last {
+                break;
+            }
+            assert!(Instant::now() < end, "no connection is used again");
+            last = n;
+        }
+        let highest = r.server.got().iter().map(|g| g.0).max().unwrap();
+        let before = r.server.to("rooms.media/").len();
+        let sealer = r.mgr.upload_sealer(RID).unwrap();
+        r.suspend();
+        let e = r.entry(&path, Some(sealer));
+        r.actor.rooms.uploads.entries.push(e);
+        pump(&mut r.actor);
+        r.until_the_end();
+        let media = r.server.to("rooms.media/");
+        assert_eq!(media.len(), before + 1);
+        assert!(media[before].0 > highest, "over a connection of before");
+        drop(r.rk);
+    }
+
+    /// An upload whose task panics fails like any other: its row does not
+    /// stay active for ever. Seen red with the task posting its end only
+    /// after its work.
+    #[test]
+    fn a_panicked_upload_ends() {
+        let mut r = ready();
+        let _rt = runtime::runtime().unwrap().enter();
+        let path = host_file("p.txt", b"hedgewick");
+        let mut e = r.entry(&path, None);
+        e.attempt = 1;
+        e.state = State::Uploading {
+            sent: 0,
+            _task: spawn(
+                r.actor.done_tx.clone(),
+                r.actor.epoch,
+                e.id.clone(),
+                1,
+                async { panic!("a test's panic") },
+            ),
+        };
+        r.actor.rooms.uploads.entries.push(e);
+        assert_eq!(summarize(&r.actor), 1);
+        r.until_the_end();
+        let State::Failed(error) = &r.only().state else {
+            panic!("still active");
+        };
+        assert_eq!(error.kind, crate::ErrorKind::Internal);
+        assert_eq!(summarize(&r.actor), 0);
+        drop(r.rk);
+    }
+
+    /// `cancel_uploads` with a file being checked, a waiting, a running and
+    /// a failed one: the running and the waiting go together with their
+    /// key, nothing starts in their place, the failed one stays, and the
+    /// file being checked is registered after it.
+    #[test]
+    fn cancel_all_leaves_the_failed_and_the_checked() {
+        if crate::tests::proxied() {
+            return;
+        }
+        let mut r = ready();
+        let _rt = runtime::runtime().unwrap().enter();
+        let path = host_file("a.txt", b"hedgewick");
+        for (id, state) in [
+            ("failed", State::Failed(ErrorInfo::from(&unreadable()))),
+            (
+                "running",
+                State::Uploading {
+                    sent: 3,
+                    _task: Task(tokio::spawn(std::future::pending::<()>()).abort_handle()),
+                },
+            ),
+            ("waiting", State::Waiting),
+        ] {
+            let mut e = r.entry(&path, None);
+            e.id = id.into();
+            e.state = state;
+            r.actor.rooms.uploads.entries.push(e);
+        }
+        r.actor.rooms.uploads.checking = 1;
+        assert_eq!(summarize(&r.actor), 3);
+        let s = r.actor.shared.uploads_summary();
+        assert_eq!((s.active, s.sent, s.total), (3, 3, 18));
+        let (reply, mut answer) = oneshot::channel();
+        cancel_all(&mut r.actor, reply);
+        assert!(answer.try_recv().is_err(), "answered before the publish");
+        assert_eq!(r.only().id, "failed");
+        assert_eq!(summarize(&r.actor), 1);
+        assert!(done_within(&mut r.actor, Duration::from_millis(100)).is_none());
+        flush(&mut r.actor);
+        assert_eq!(answer.try_recv().unwrap(), Ok(()));
+        // The actor's end.
+        let shared = r.actor.shared.clone();
+        drop(r.actor);
+        assert_eq!(shared.uploads_summary().active, 0);
+        drop(r.rk);
+    }
 }

@@ -314,7 +314,7 @@ the resume), so from then on the account sends nothing.
 
 #### Account state
 
-`AccountSnapshot { revision, server_id, phase, connection, sync, me, login, abilities, saved_data, encryption, insecure, push }`
+`AccountSnapshot { revision, server_id, phase, connection, sync, me, login, abilities, saved_data, encryption, insecure, push, uploads_active }`
 is published whole on every change; `Account.state()` returns the latest,
 which exists from the moment the handle does. `revision` grows with every
 snapshot of the account, also across a restart of its actor.
@@ -2016,6 +2016,25 @@ upload's id once its row is in the uploads.
   removed from it, deleted: its handles end with `on_closed(Gone)`) stop,
   running ones aborted, and leave the lists; they no longer count toward
   the 50, and raise no notice.
+- For a host that keeps its process running while files are sent:
+  `AccountSnapshot.uploads_active` counts the account's unfinished uploads
+  (being checked, waiting, running; not the failed ones) and so changes the
+  state only when one starts or ends; it is up to date when `send_file`,
+  `retry_upload` or a cancel answers. `Account.uploads_summary()` answers at
+  once `UploadsSummary { active, sent, total, failures, last_failure }`: the
+  same count, the bytes sent and in all of the unfinished files (an upload
+  that ends leaves both), how often an upload failed in this process (it
+  only grows: take a difference; neither a cancel nor a refused retry
+  counts) and the room and thread of the last failure (forgotten at a
+  sign-out). It is never behind the state or the rows, may be ahead of them,
+  and names no file. Every end takes an upload out of the count: a
+  sign-out, a removed server and the end of the account's actor, also a
+  panic of it or of the upload's own task (the row is then `Failed`).
+  `Account.cancel_uploads()` stops and removes every waiting and running
+  upload of the account in one step (none starts in the place of a stopped
+  one); the failed ones stay, and so does a file `send_file` is still
+  looking at. What `cancel_upload` says of a file the server was already
+  posting holds here too.
 - The facade only reads the host's file, never changes or deletes it. The
   host may delete its copy once the upload's row has left the list (posted,
   cancelled, discarded) or the account signed out; a failed upload reads it
@@ -4141,17 +4160,43 @@ messages not allowed: `send_file` is `Refused { FilesMustBeEncrypted }`),
 unencrypted messages, or the key is not usable and it allows them, files
 go as they are (as the desktop and the web send them).
 
-How a file goes out is read when `send_file` accepts it, at its start and
-at each retry (`rooms::uploads`), and the stricter decision wins: a file
-accepted encrypted is sealed from its registration and at its start and
-every retry goes out encrypted or fails (`EncryptionRequired`, or the
-room's refusal), never as it is, also when the server came to keep files
-unencrypted, the key stopped being usable with unencrypted messages
-allowed, or the room's encryption went off meanwhile (`retry_upload` then
-answers `EncryptionRequired`, or the room's refusal, and the row stays
-`Failed` with that refusal as its error); a file accepted
-unencrypted goes out encrypted when its start finds the room asking for
-that.
+How a file goes out is read when `send_file` accepts it, at its start and at
+each retry (`rooms::uploads`), and the stricter decision wins: a file accepted
+encrypted is sealed from its registration, takes the room's key of that
+moment, and at its start and every retry goes out encrypted or fails
+(`EncryptionRequired`, or the room's refusal), never as it is, also when the
+server came to keep files unencrypted, the key stopped being usable with
+unencrypted messages allowed, or the room's encryption went off meanwhile
+(`retry_upload` then answers `EncryptionRequired`, or the room's refusal, and
+the row stays `Failed` with that refusal as its error); a file accepted
+unencrypted goes out encrypted when its start finds the room asking for that.
+
+A suspension stops the keys' manager, and the next session's manager loads its
+keys anew; the uploads go on meanwhile. A waiting file starts with the room's
+current key when the manager can give it; after a suspension, while it cannot,
+with the key the file holds: the one it took when it was accepted, or the
+room's current one, which it was given just before the suspension stopped the
+manager (a file accepted unencrypted is sealed by that). The held key stands
+in for the manager only, never for the decision (`outgoing::kept_key_serves`):
+the encryption, the server's encryption of files and the room's must be on,
+and no manager may have found the keys locked, unusable or missing. The key
+goes with the file's start, its failure, a cancel, a sign-out and every other
+end; a retry takes a new one from the manager and so is refused
+`EncryptionRequired` while the app is suspended.
+
+Once the file is at the server, the attempt asks the account's actor for the
+key of its confirm (`outgoing::confirm_key`), and the metadata, the text and
+the message go out under it, as from the web client: the room's current key (a
+new one after a reset), or, after a suspension and while the manager is
+missing or loading, the one the attempt began with. It fails
+`EncryptionRequired`, with nothing posted, when encryption or the room's went
+off meanwhile, or the key is not usable (locked, unreadable, missing, or its
+load failed). No start and no confirm uses a key other than the room's
+`e2eKeyId` as the account knows it, also one the manager still gives, with one
+exception: right after this device reset the key itself, the manager's new key
+serves although the account still knows the one it replaced. A reset that happens while the app is suspended is not known to
+it: such a file goes out under the key before the reset, which the room's
+members keep (`oldRoomKeys`), as does one who left before it.
 
 What the host shows (from `RoomHeader`, before a file is picked):
 
@@ -4182,21 +4227,21 @@ An encrypted upload (`e2e::files::upload`):
   download directory (ciphertext only; the plaintext is in memory one
   chunk at a time);
 - seals the metadata (name, type, key, hash, the description as `altText`)
-  with the room's current key, refuses a message too large to keep before
-  anything is sent (`EncryptedTooLarge`), uploads the part file as a
-  stream under a random name (64 hex characters, `application/octet-stream`)
-  with `content` (the encrypted metadata) only, then confirms with `t:
-  'e2e'`, the encrypted message (the text inside, the attachment the web
-  makes, no picture size) and `fileContent`, never `description`,
-  `fileName` or `e2eMentions`;
+  with the room key its start gave it (`E2eManager::upload_sealer`), refuses a
+  message too large to keep before anything is sent (`EncryptedTooLarge`),
+  uploads the part file as a stream under a random name (64 hex characters,
+  `application/octet-stream`) with `content` (the encrypted metadata) only,
+  then confirms with `t: 'e2e'`, under the key of that moment, the encrypted
+  message (the text inside, the attachment the web makes, no picture size) and
+  `fileContent`, never `description`, `fileName` or `e2eMentions`;
 - removes the part file on every end (success, failure, a cancel, the
   account's end; a crash leaves it to the next start's sweep); a cancel, a
   sign-out or the account's end stops its encryption step before the next
   chunk, which then lets the gate's permit go;
-- fails closed: an encryption that fails (the keys went, the room's key
-  changed, the manager stopped by a suspension) fails the upload
-  `EncryptionRequired`, and nothing is sent plain; a retry encrypts it
-  again with a new key, never sends it as it is.
+- fails closed: a start without a usable key fails the upload
+  `EncryptionRequired`, and nothing is sent plain; a retry encrypts it again
+  with a new file key, never sends it as it is. A suspension does not stop an
+  attempt that runs, nor does a reset whose new key is here when it confirms.
 
 Not built yet: read receipts of encrypted rooms, search in encrypted rooms.
 ### Changing the keys
@@ -4815,9 +4860,10 @@ sending files):
     the facade never deletes it), delete the copy once the row has left the
     list or the account signed out, and keep it for a failed row (a retry
     reads it again). No "also to the room" for a thread's file.
-13. Uploads go on across `suspend`; a host that wants them to finish in the
-    background keeps the process alive its own way (Android: a foreground
-    service or WorkManager is a later decision; Lifecycle).
+13. Uploads go on across `suspend`, the encrypted ones too; a host that
+    wants them to finish in the background keeps the process alive its own
+    way (Lifecycle) for as long as `uploads_active` is above 0, and shows
+    `uploads_summary()` meanwhile.
 14. A waiting upload is checked again when its turn comes (and a retry
     too): a room that turned encrypted, read-only or without uploads
     meanwhile, or a file that is no longer a regular file, turns the row
@@ -6256,14 +6302,14 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `host_fields.rs` | What the first Android screens had to guess: the list's `loaded` (a held load, a server without rooms, a reconnect, a sign-out), folded marks under both schemes (a room that hides its unread state), `room_name` (a channel and a direct message shown by their full names), `AccountInfo.server_version` (probe, the first load, session, sign-out), the reading state and `first_unread_id` (each row, a mark, a new message, a state changed after a mark, a room unread by its threads, rule A also hidden), drafts, `AvatarChanged.discussions` (also by a subscription's `prid`), the debug lines of automatic marks, no address in a network or history error |
 | `threads.rs` | Threads (F4 part 1): opening by a parent, by a reply (the parent fetched after the answer) and by an unknown id (fetched before it), the refusals in their order (a 300-byte id or `tmid`, Rocket.Chat's bare 400, another room, `error-not-allowed`, a proxy's 403, a rate limit, a failed own message, an unknown room, threads off), the checks again after the fetch (threads turned off, the room removed, a sign-out), a cancelled open, the room kept open under a thread and after its last room handle, pages and their retry, parent fetch errors that keep the thread and the answers that end it, `load_older` retrying the parent, a live reply in the thread and the room row's summary, replies with and without `also_to_room` (and a quote of the parent), a failed reply retried from either handle and discarded, a deleted reply and a removed parent, L13b (an own parent kept when the delete's read-back fails), room ends and sign-outs ending threads, two handles on one thread, `mark_read` (one `chat.readThread` at a time), the read rule (each of rows (a) to (e), the state armed on a listing and re-armed on an `lr` move, accounted for only by a read sent after it: an ordinary reply costs one question and one mark, an unread thread opened costs only its first page (also with the parent's `tlm` ahead), a first page asked before the listing does not count, a reply with or before its listing and after a resume, a reply held back by the preview parser and overtaken by a later one, the own reply or live, the replies a question fills in below the report waiting for their report (each of two; not the user's own, one above the report, any with nothing reported; not settled by a hidden handle; dropped when deleted, when the thread is unlisted, at a suspension and at a new viewing), a first page below a live report not waited for, a `load_older` page no read, an answer before a re-arm, a pending reply's report, a parent's `tlm` ahead asked about once (also after the guard), the question: its spacing (a whole grace period, also after a failed one and after one its timer sent), at once when explained, one at a time, none while a mark is in flight, its grace period kept across re-arms, ended by its own timer, none while hidden or catching up, its answer kept to its thread, a failed one retried only at an occasion, the guard until the subscription changes, the retries of a failed mark, viewings that start over when shown again, at a reconnect and a suspension, the snapshot's `viewing` across a reconnect with and without a missed reply, reports of hidden handles, no room mark from a thread), the dev server's payloads (`tests/fixtures/f4/`), no reply text or name in logs (the rule's lines included) or errors; a page that added no reply (a server that repeats a page) asking nothing by itself, a page the core dropped (a loaded reply deleted while it was out, also the first page) asked again, and hidden replies asked at most 200 in a row, each call answered |
 | `thread_list.rs` | Following and the thread list (F4 part 2): `follow_thread` from a room, a thread and a list handle (one request, no read-back, the new state in every copy when it returns, also with the server's re-broadcast first; a reply's id; a removed parent, refused on a room or thread handle and followed from a list row whether the room holds its copy or not; an unlisted or over-long id, a rate limit; an open thread whose parent the room's page lacks shows the new state), a parent with its followers cut (`Unknown`: follow and unfollow), `Follow`/`Unfollow` in the message actions by state, the list's filters, search text, pages, end and its 500-row cap (a message of another room, a hidden type and a 300-byte id in an answer left out; a page that crosses 500 cut; a thread bumped between two pages listed once; a page that adds no row answered `true` with `has_more`; `load_more` with threads off refused before a request), rows kept live by parent changes, the subscription's marks and the real-names setting with no insertion, a listed thread opened with no request before the answer, the search text, a parent's text and its author's name never in a log line or an error (over 1,000 characters `InvalidArgument`), lists ended by detach, the room's end, a sign-out and a held page, the dev server's payloads (`tests/fixtures/f4b/`) |
-| `cleartext.rs` | `http://` refused except loopback unless allowed: the probe, configured and restored accounts, the switch turned off during a session (the client dropped by a suspension or a refused start, a sign-out's revoke; `Room.search`, `Room.locate`, the people's writes, the settings' writes and the video calls sending nothing), a download's redirect |
+| `cleartext.rs` | `http://` refused except loopback unless allowed: the probe, configured and restored accounts, the switch turned off during a session (the client dropped by a suspension or a refused start, a sign-out's revoke; `Room.search`, `Room.locate`, the people's writes, the settings' writes and the video calls sending nothing), a download's redirect; the switch turned off while files are sent, then a suspension (the waiting one fails `CleartextNotAllowed`) |
 | `lifecycle.rs` | Suspend, a sign-in's token stored before it returns (a store that hangs costs its bound only), resume with a delta, re-watching, the missed messages beside optional parts that hang, the room syncs behind the watches (and one refused before, and one that stays silent), a failed part asked again alone, late results, network changes; the away said before a suspension's close (online only, not for a chosen status, a session not ready, a reconnect, a sign-out or the end; none while the socket reconnects, also when the account has not seen it leave yet; an unanswered away within its bound; each account its own); `live.rs` `live_suspend_says_away` (a throwaway user's `statusConnection` turns `away` after `suspend`, `online` after `resume`) |
 | `log_helper.rs` | The tests' log helper: a reading after the sink dropped lines fails and says so (a binary of its own: it drops lines on purpose) |
 | `stuck_writer.rs` | Suspend and resume with a close that hangs behind a DDP writer blocked on a full socket (8 MiB frames: a binary of its own, so that they do not slow the others) |
 | `signout.rs` | Logout and revoking, the purge with a failing store, removing a server |
 | `files.rs` | `Account.download`: the path's layout and modes (Unix), the account's credentials and not the address's, an answer from the disk (no request, the same type, the file marked as used), hostile names (separators, `..`, a bidi override, 300 Cyrillic letters cut with the extension, an empty name, over 4 KiB refused), foreign addresses (no request, no address in the error), signed out, `max_bytes` by `Content-Length`, by the body and on the disk, progress (`(0, total)` first, the final count last, before the answer), a refusing listener (`Cancelled`), a Kotlin cancellation and a body cut short (no part file), an unwritable directory (`Storage { Denied }`, Unix), four at once (the fifth asks once one ended; a sixth cancelled while it waits never asks), a sign-out during a transfer (`NotSignedIn`, no file left), the account stopping (`AccountStopped`), `remove_server`, the start's sweep |
-| `uploads.rs` | `Room.send_file`: every refusal with nothing registered (no request, no row; no path or name in an error), uploads off and off in a direct message (the header agrees), a file's row listed before the answer and showing the whole file sent while the server holds its answer, then gone, `msg` and `description` in the confirm body and no `tmid` or `tshow`, the message shown once (also when the stream brings it), a thread's file with `tmid` and only in the thread's list, failures of step 1 and step 2 (the row stays, a retry sends both steps, discard), the server's refusal codes as kinds, a file removed before a retry (`InvalidArgument`, no request; the host's file untouched), two at once (the others wait, start once one ends), cancel while waiting and while running (no request, nothing posted), a handle opened later lists the upload, `UploadFailed` once with no handle open, a sign-out stops the uploads (nothing posted after it, an empty list after the next sign-in), at most 50 unfinished, nothing of the file in a log line |
-| `encryption_files.rs` | Encrypted files (Encrypted files): a received file's row (decrypted name, type, size, an opaque address with no key in its `Debug`), its download decrypted into the cache with its type and answered again from the disk, no ciphertext kept; a hash mismatch, a body cut short and a refused transfer keep nothing; a changed token and another account's address refused `FileKeyMissing` with no request; a cancel and a sign-out mid-download keep no part file; no file from a message not decrypted or from a plain message naming a marked address; a picture previewed in memory and one over 8 MiB `ImageTooLarge`; the files list's readable, unreadable and plain uploads; an encrypted upload whose requests, log and files hold no name, text, description or plaintext byte, with the confirm's fields and the posted row decrypted; the temporary file gone after a failure, a retry (new key) and a cancel; a left temporary file swept at the next start; `FilesMustBeEncrypted`, locked keys and the unencrypted-files mode sending nothing; a suspension mid-upload sending no confirm, the retry encrypting again; a file accepted encrypted that waits while files turn plain failing `EncryptionRequired` with nothing sent, one accepted plain going encrypted when files turn encrypted before its start, a sealed retry refused; marked addresses only at the top of decrypted messages (not a plain quote's avatar, not nested, no marker kept on an unencrypted payload attachment, none for an unreadable key); file keys forgotten at a sign-out; a tampered picture not previewed; the header's three cases of an encrypted room against what `send_file` does |
+| `uploads.rs` | `Room.send_file`: every refusal with nothing registered (no request, no row; no path or name in an error), uploads off and off in a direct message (the header agrees), a file's row listed before the answer and showing the whole file sent while the server holds its answer, then gone, `msg` and `description` in the confirm body and no `tmid` or `tshow`, the message shown once (also when the stream brings it), a thread's file with `tmid` and only in the thread's list, failures of step 1 and step 2 (the row stays, a retry sends both steps, discard), the server's refusal codes as kinds, a file removed before a retry (`InvalidArgument`, no request; the host's file untouched), two at once (the others wait, start once one ends), cancel while waiting and while running (no request, nothing posted), a handle opened later lists the upload, `UploadFailed` once with no handle open, a sign-out stops the uploads (nothing posted after it, an empty list after the next sign-in), at most 50 unfinished, nothing of the file in a log line; `uploads_active` and `uploads_summary` through every end (posted, failed, a retry, cancels, a room that went, a sign-out, a removed server), which name nothing; `cancel_uploads` (the waiting one does not start, the failed one stays), also beside sends and a retry; plain files that finish while suspended with no session opened |
+| `encryption_files.rs` | Encrypted files (Encrypted files): a received file's row (decrypted name, type, size, an opaque address with no key in its `Debug`), its download decrypted into the cache with its type and answered again from the disk, no ciphertext kept; a hash mismatch, a body cut short and a refused transfer keep nothing; a changed token and another account's address refused `FileKeyMissing` with no request; a cancel and a sign-out mid-download keep no part file; no file from a message not decrypted or from a plain message naming a marked address; a picture previewed in memory and one over 8 MiB `ImageTooLarge`; the files list's readable, unreadable and plain uploads; an encrypted upload whose requests, log and files hold no name, text, description or plaintext byte, with the confirm's fields and the posted row decrypted; the temporary file gone after a failure, a retry (new key) and a cancel; a left temporary file swept at the next start; `FilesMustBeEncrypted`, locked keys and the unencrypted-files mode sending nothing; a file accepted encrypted that waits while files turn plain failing `EncryptionRequired` with nothing sent, one accepted plain going encrypted when files turn encrypted before its start, a sealed retry refused; marked addresses only at the top of decrypted messages (not a plain quote's avatar, not nested, no marker kept on an unencrypted payload attachment, none for an unreadable key); file keys forgotten at a sign-out; a tampered picture not previewed; the header's three cases of an encrypted room against what `send_file` does; a suspension: the running upload posts encrypted, a waiting one starts under the key it holds (also with unencrypted messages allowed, and while a resume still loads the keys), a retry is refused until the resume, a server that came to keep files unencrypted fails the sealed file, a file accepted plain goes out encrypted when the room asks for it, a sign-out leaves nothing |
 | `find.rs` | The find slice's reads: `find` (an empty text with no request, the own rooms merged with the server's rows in the switcher's order, hidden and archived rooms marked, a person whose direct room is hidden, a failed, refused or rate-limited server part keeping the own rooms, one request at a time with a newer call replacing the waiting one, a Kotlin cancellation freeing the search, two accounts searching on their own), `directory` (each kind against the dev server's payloads in `tests/fixtures/f7/`, the ability gate with no request, joined rows, the service room left out, rows over the bounds), `check_room_name` (each answer, `rooms.nameExists` only for a valid name), `abilities` following the permissions stream, the refusals before a request (long texts, sorts a kind does not offer, signed out, cleartext refused while the session runs), no search text in a log line; the writes: `open_target` of a known room and by name with no request, an unjoined room as a preview (its header's `join` with a code, not listed, its history, forgotten once detached), a hidden room shown again (`rooms.open`), a person's hidden direct room shown again and a new one made after `users.info` (`im.create` once), the refusals (an unknown room and name, an over-long id with no request, empty targets, a user nobody has with no `im.create`, the server refusing `im.create`, `create-d` missing with no request), a Kotlin cancellation leaving no handle (a preview not kept, a direct room made kept), `create_room` of both kinds as the server gets them (a group not asked to be encrypted says `encrypted: false`) and in the room list and openable at the answer, its refusals (the local name rule and the bounds with no request, `NameTaken` and `NameInvalid` from the dev server's answers without their text, `create-c` missing), `join` (a missing code with no request, a wrong one, the right one trimmed, the header turned at the answer, no code in a log line, a channel with no code, after `detach`), a sign-out answering a creation and an open in flight `NotSignedIn`; and: the directory's `next_offset` counted from the rows the server sent (the service room in the middle of a page, the last page, an empty one) and `NotConnected` before the first load, a hostile search answer capped at 50 and 50, a sign-out and a suspension answering a running and a waiting `find` at once, a failed subscription read never taken for "not joined" (an unjoined room, a hidden room with no `rooms.open`, a person's new direct room), a creation and a join waiting for the subscription the stream brings (and a join asked meanwhile answered with it), ending with the read's error, a suspension and a sign-out during the wait, `join` and `create_room` read in the reply's continuation, two joins with different codes, a room that cannot be joined (no offer, no request), a preview the server does not let the user read, a thread's header with no join, a name never opening a direct room, the `Users` rules (own name, repeats, the limit by default and by the server's setting, the exact user name, a rate-limited lookup), the bounds of a code, a member and a user name, the writes' cleartext check |
 | `links.rs` | `Account.link_target` and `Room.locate` (the search slice): permalinks on the server's address and on `Site_Url` of a room the account has (by name, by id, a `direct` path of a known room) and of a channel or group it does not have (by name, percent-decoded), with no request; `None` for a `direct` path of an unknown room, a foreign host, a host that only starts like the server's, no or an empty `msg`, another path kind, a `rocketchat://` link, an empty text and a link over 8 KiB (8 KiB read), before the first sign-in and after a sign-out; `locate` of a room's message (time, no thread, the request's `msgId`), of a thread reply on the room's and on the thread's handle, of the thread's parent, of a reply also sent to the room (its thread); an empty `tmid` and the message's own id as no thread; a group name over 255 bytes answering `None` (255 read); `MessageGone` for another room's message, a missing one, a removed one, an answer about another message and one the server refuses (without its text), `RateLimited` with its wait; ids empty or over 255 bytes refused with no request, `UnknownRoom` after `detach`, a signed-out account; a Kotlin cancellation of a held request and the next call answered; no link or id in a log line or an error |
 | `reveal.rs` | `Room.reveal` (the search slice), each history page held behind the mock's gate: a loaded message shown at once with no request; the first of 120 messages found on the third page, the pages asked one at a time and the row in the snapshot at the answer; `ts_ms` reached without the message (at once, and after one page); no more history without `ts_ms`; the cap (2,000 messages: 20 pages, then nothing more asked); pages that show nothing (3,000 thread replies) waited for without counting toward the 20, and a message behind 40 such pages shown; the bound of 100 requests in all on a room and on a thread (hidden replies); the thread's own cap of 20 pages, a failed thread page ending the seek; a loaded message the timeline does not show `NotLoaded`; a time equal to the oldest loaded message's reached with no page; a thread's parent whose fetch is in flight waited for (`Shown`; `NotLoaded` when it fails); a seek through an endless history of thread replies (ended at 100 requests, its chain at 200 pages, nothing more asked), a seek started in the middle of a chain going over the chain's end and on a thread that repeats a page (20 pages of its own); a failed page ending it with its error and a retry; a newer reveal answering the running one `Cancelled` (and no further page); a `load_older` during a seek (answered `false`, one request a page); `detach` of one of two handles, a sign-out and a suspension during a seek; a Kotlin cancellation asking no further page; a reveal before the first page waiting for it (a live message older than the page's window not taken for loaded), a removed message `Gone`; a thread handle (the parent by the thread's id, a reply two pages back) and a reply that is no row of the room; ids empty or over 255 bytes refused without echo, and `UnknownRoom` after `detach` |
@@ -7873,11 +7919,14 @@ again comes with another `viewing`, which asks for the rows on screen
   long the process runs; the limit between reads fails a transfer the
   system froze). A sign-out removes the account's download directory, and
   `start` sweeps it once per `Rustket` (Downloads, above).
-- **Uploads.** `suspend` does not stop an upload either (it uses the
-  account's REST client, not the session): the system decides how long the
-  process runs, and the watchdog of `rocketchat` (60 s without progress,
-  120 s without an answer) fails a transfer the system froze, whose row then
-  waits, `Failed`, for `retry_upload`. A sign-out, `remove_server` and the
+- **Uploads.** `suspend` does not stop an upload either (it uses the account's
+  REST client, not the session): the system decides how long the process runs,
+  and the watchdog of `rocketchat` (60 s without progress, 120 s without an
+  answer) fails a transfer the system froze, whose row then waits, `Failed`,
+  for `retry_upload`. A waiting upload starts while suspended as in the
+  foreground, an encrypted one with the key it holds (Encrypted files), each
+  over new connections (the network may have changed unseen), and opens no
+  session: the account stays `Suspended`. A sign-out, `remove_server` and the
   account's end stop every upload (Sending files, above).
 
 ## Open items and unverified points

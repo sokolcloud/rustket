@@ -5,8 +5,9 @@
 //! the list of a handle opened later, the notice with no handle open, a
 //! sign-out during an upload, the server's refusals as kinds, a file removed
 //! or replaced before a retry, the room checks again at a start and a retry,
-//! uploads of a room that went, and nothing of the user's file in a log
-//! line.
+//! uploads of a room that went, nothing of the user's file in a log line;
+//! the account's count and summary of its uploads, all of them cancelled at
+//! once, and uploads that go on while the app is suspended.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -20,8 +21,9 @@ use std::time::Duration;
 
 use rocketchat::RcDate;
 use rustket_ffi::{
-    AccountNotice, ErrorKind, FfiError, FileOptions, FileToSend, Refusal, Room, RoomClosedReason,
-    SendAvailability, UploadAvailability, UploadRow, UploadState,
+    AccountNotice, AccountPhase, ErrorKind, FailedUpload, FfiError, FileOptions, FileToSend,
+    Refusal, Room, RoomClosedReason, SendAvailability, UploadAvailability, UploadRow, UploadState,
+    UploadsSummary,
 };
 use serde_json::{Value, json};
 use support::account::*;
@@ -1223,4 +1225,303 @@ fn a_file_replaced_by_a_fifo_or_a_directory_fails_at_its_start() {
     for g in &gates {
         g.open();
     }
+}
+
+fn summary(s: &Setup) -> UploadsSummary {
+    s.account.uploads_summary()
+}
+
+/// Waits for the published count of the account's uploads; the summary says
+/// the same by then.
+fn wait_active(s: &Setup, n: u32) {
+    wait_until("the count of the uploads", || {
+        s.account.state().uploads_active == n
+    });
+    assert_eq!(summary(s).active, n);
+}
+
+fn cancel_uploads(s: &Setup) -> Result<(), FfiError> {
+    let a = s.account.clone();
+    call("cancel_uploads", async move { a.cancel_uploads().await })
+}
+
+fn suspend(s: &Setup) {
+    let rk = s.rk.clone();
+    call("suspend", async move { rk.suspend().await }).unwrap();
+    assert_eq!(s.account.state().phase, AccountPhase::Suspended);
+}
+
+/// `uploads_active` and `uploads_summary` through every end: posted, failed,
+/// a refused and an accepted retry, cancelled while running and while
+/// waiting, a room that went, a sign-out, a removed server. The count is there
+/// when `send_file` answers; the last failure names its place; a sign-out
+/// forgets it and keeps the number of failures. Catches: an end that leaves
+/// the count above 0 (a host would keep the phone awake), a state published
+/// before the summary, a cancel counted as a failure.
+#[test]
+fn the_uploads_summary_follows_every_end() {
+    if proxied() {
+        return;
+    }
+    let s = setup("up-summary");
+    let up = Up::install(&s.mock, &[MAIN, QUIET]);
+    let (room, obs) = open_main(&s);
+    let quiet_obs = RoomRec::new();
+    let quiet = open(&s.account, QUIET, &quiet_obs).unwrap();
+    let path = host_file("n.txt", 100);
+    assert_eq!(summary(&s), UploadsSummary::default());
+
+    // Posted.
+    let gate = up.hold();
+    plain(&room, &path).unwrap();
+    assert_eq!(s.account.state().uploads_active, 1);
+    wait_until("the bytes on the wire counted", || {
+        let u = summary(&s);
+        (u.active, u.sent, u.total) == (1, 100, 100)
+    });
+    gate.open();
+    wait_active(&s, 0);
+    let u = summary(&s);
+    assert_eq!((u.sent, u.total, u.failures), (0, 0, 0));
+
+    // Failed, then posted by a retry.
+    let error = || Reply::json(500, json!({"success": false}));
+    up.media_fails.lock().unwrap().push_back(error());
+    let id = plain(&room, &path).unwrap();
+    obs.wait_uploads("failed", |u| failed_kind(u, &id).is_some());
+    let u = summary(&s);
+    assert_eq!((u.active, u.total, u.failures), (0, 0, 1));
+    let place = FailedUpload {
+        rid: MAIN.into(),
+        tmid: None,
+    };
+    assert_eq!(u.last_failure, Some(place));
+    let gate = up.hold();
+    assert_eq!(retry_up(&room, &id), Ok(()));
+    assert_eq!(s.account.state().uploads_active, 1);
+    gate.open();
+    wait_active(&s, 0);
+    assert_eq!(summary(&s).failures, 1);
+
+    // Two running and one waiting: the waiting one cancelled, then a running
+    // one.
+    let gates = [up.hold(), up.hold()];
+    let mut at_main = medias(&s, MAIN);
+    let a = plain(&room, &path).unwrap();
+    let b = plain(&room, &path).unwrap();
+    let c = plain(&room, &path).unwrap();
+    assert_eq!(s.account.state().uploads_active, 3);
+    // Here and below: a gate is taken before its upload is stopped, so that
+    // none is left, open, for a later one.
+    at_main += 2;
+    wait_until("both at the server", || medias(&s, MAIN) == at_main);
+    assert_eq!(summary(&s).total, 300);
+    assert_eq!(cancel(&room, &c), Ok(()));
+    assert_eq!(s.account.state().uploads_active, 2);
+    assert_eq!(cancel(&room, &a), Ok(()));
+    assert_eq!(s.account.state().uploads_active, 1);
+    assert_eq!(cancel(&room, &b), Ok(()));
+    assert_eq!(s.account.state().uploads_active, 0);
+    assert_eq!(summary(&s).total, 0);
+    gates.iter().for_each(Gate::open);
+
+    // Its room went.
+    let gate = up.hold();
+    plain(&quiet, &path).unwrap();
+    assert_eq!(s.account.state().uploads_active, 1);
+    wait_until("it at the server", || medias(&s, QUIET) == 1);
+    s.mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/subscriptions-changed"),
+        json!(["removed", sub_event(QUIET)]),
+    );
+    wait_active(&s, 0);
+    gate.open();
+    assert_eq!(summary(&s).failures, 1, "a cancel or a gone room counted");
+
+    // Signed out.
+    let gate = up.hold();
+    plain(&room, &path).unwrap();
+    assert_eq!(s.account.state().uploads_active, 1);
+    wait_until("it at the server", || medias(&s, MAIN) == at_main + 1);
+    let a = s.account.clone();
+    assert_eq!(call("logout", async move { a.logout(false).await }), Ok(()));
+    assert_eq!(s.account.state().uploads_active, 0);
+    let u = summary(&s);
+    assert_eq!((u.active, u.sent, u.total), (0, 0, 0));
+    assert_eq!((u.failures, u.last_failure), (1, None));
+    gate.open();
+
+    // The server removed.
+    sign_in(&s.account, &s.rec);
+    let (room, _obs) = open_main(&s);
+    let gate = up.hold();
+    plain(&room, &path).unwrap();
+    assert_eq!(s.account.state().uploads_active, 1);
+    let (rk, sid) = (s.rk.clone(), s.account.server_id());
+    assert_eq!(
+        call("remove_server", async move { rk.remove_server(sid).await }),
+        Ok(())
+    );
+    assert_eq!(s.account.state().uploads_active, 0);
+    assert_eq!(summary(&s).active, 0);
+    gate.open();
+}
+
+/// `cancel_uploads` stops the running and the waiting uploads of every room
+/// in one step: no waiting one starts in the place of a stopped one, nothing
+/// is posted, the failed one stays and can be sent again; called with
+/// nothing to stop it is `Ok`. The lists and the state show it when it
+/// answers. Catches: a cancel one by one (the third would start).
+#[test]
+fn cancel_uploads_ends_only_the_unfinished() {
+    if proxied() {
+        return;
+    }
+    let s = setup("up-cancel-all");
+    let up = Up::install(&s.mock, &[MAIN, QUIET]);
+    let (room, obs) = open_main(&s);
+    let quiet = open(&s.account, QUIET, &RoomRec::new()).unwrap();
+    let path = host_file("n.txt", 100);
+    assert_eq!(cancel_uploads(&s), Ok(()));
+    up.media_fails
+        .lock()
+        .unwrap()
+        .push_back(Reply::json(500, json!({"success": false})));
+    let failed = plain(&room, &path).unwrap();
+    obs.wait_uploads("failed", |u| failed_kind(u, &failed).is_some());
+    let gates = [up.hold(), up.hold()];
+    plain(&room, &path).unwrap();
+    plain(&quiet, &path).unwrap();
+    plain(&room, &path).unwrap();
+    plain(&quiet, &path).unwrap();
+    wait_until("two at the server", || {
+        medias(&s, MAIN) + medias(&s, QUIET) == 3
+    });
+    assert_eq!(s.account.state().uploads_active, 4);
+    assert_eq!(cancel_uploads(&s), Ok(()));
+    assert_eq!(s.account.state().uploads_active, 0);
+    assert_eq!(summary(&s).failures, 1);
+    let rows = room.uploads();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(failed_kind(&rows, &failed), Some(ErrorKind::Server));
+    assert!(quiet.uploads().is_empty());
+    gates.iter().for_each(Gate::open);
+    std::thread::sleep(WINDOW);
+    assert_eq!(medias(&s, MAIN) + medias(&s, QUIET), 3, "a waiting started");
+    assert!(confirms(&s, MAIN).is_empty() && confirms(&s, QUIET).is_empty());
+    assert_eq!(retry_up(&room, &failed), Ok(()));
+    wait_active(&s, 0);
+    assert_eq!(confirms(&s, MAIN).len(), 1);
+}
+
+/// `cancel_uploads` beside `send_file`s and a retry from other threads:
+/// whichever comes first, every file is either gone or posted once, no row
+/// is left unfinished and the count ends at 0.
+#[test]
+fn cancel_uploads_beside_sends_and_a_retry_leaves_nothing_active() {
+    if proxied() {
+        return;
+    }
+    let s = setup("up-cancel-race");
+    let up = Up::install(&s.mock, &[MAIN]);
+    let (room, obs) = open_main(&s);
+    let path = host_file("n.txt", 100);
+    up.media_fails
+        .lock()
+        .unwrap()
+        .push_back(Reply::json(500, json!({"success": false})));
+    let send = move |room: &Arc<Room>, n: usize| {
+        let options = FileOptions {
+            text: Some(format!("file {n}")),
+            description: None,
+        };
+        send_file(room, file(&path, "notes.txt"), options)
+    };
+    let failed = send(&room, 8).unwrap();
+    obs.wait_uploads("failed", |u| failed_kind(u, &failed).is_some());
+    let mut threads: Vec<_> = (0..8)
+        .map(|n| {
+            let (room, send) = (room.clone(), send.clone());
+            std::thread::spawn(move || send(&room, n).map(|_| ()))
+        })
+        .collect();
+    let (r, id) = (room.clone(), failed.clone());
+    threads.push(std::thread::spawn(move || retry_up(&r, &id)));
+    for _ in 0..4 {
+        assert_eq!(cancel_uploads(&s), Ok(()));
+    }
+    for t in threads {
+        assert_eq!(join_within(t), Ok(()));
+    }
+    wait_active(&s, 0);
+    let left = room.uploads();
+    assert!(left.iter().all(|u| u.id == failed), "{left:?}");
+    let mut posted: Vec<String> = confirms(&s, MAIN)
+        .iter()
+        .map(|c| c.json()["msg"].as_str().unwrap().to_owned())
+        .collect();
+    let all = posted.len();
+    posted.sort();
+    posted.dedup();
+    assert_eq!(posted.len(), all, "a file posted twice");
+    assert_eq!(summary(&s).failures, 1);
+}
+
+/// Plain uploads, running and waiting, finish while the app is suspended:
+/// no session is opened for them and the account stays `Suspended`; the
+/// published count reaches 0 there.
+#[test]
+fn plain_uploads_finish_while_suspended() {
+    if proxied() {
+        return;
+    }
+    let s = setup("up-away");
+    let up = Up::install(&s.mock, &[MAIN]);
+    let (room, _obs) = open_main(&s);
+    let path = host_file("n.txt", 100);
+    let gates = [up.hold(), up.hold()];
+    for _ in 0..4 {
+        plain(&room, &path).unwrap();
+    }
+    wait_until("two at the server", || medias(&s, MAIN) == 2);
+    suspend(&s);
+    let connections = s.mock.ddp_connections();
+    assert_eq!(s.account.state().uploads_active, 4);
+    gates.iter().for_each(Gate::open);
+    wait_active(&s, 0);
+    assert!(room.uploads().is_empty());
+    assert_eq!(confirms(&s, MAIN).len(), 4);
+    assert_eq!(s.account.state().phase, AccountPhase::Suspended);
+    assert_eq!(s.mock.ddp_connections(), connections, "a session started");
+}
+
+/// The summary names no file: not its name, path, text or description, also
+/// after a failure.
+#[test]
+fn the_summary_names_nothing() {
+    if proxied() {
+        return;
+    }
+    let s = setup("up-summary-names");
+    let up = Up::install(&s.mock, &[MAIN]);
+    let (room, obs) = open_main(&s);
+    let path = host_file("hedgewick-path.txt", 100);
+    let options = || FileOptions {
+        text: Some("hedgewick text".into()),
+        description: Some("hedgewick description".into()),
+    };
+    up.media_fails
+        .lock()
+        .unwrap()
+        .push_back(Reply::json(500, json!({"error": "hedgewick-server"})));
+    let id = send_file(&room, file(&path, "hedgewick-name.txt"), options()).unwrap();
+    obs.wait_uploads("failed", |u| failed_kind(u, &id).is_some());
+    let gate = up.hold();
+    send_file(&room, file(&path, "hedgewick-name.txt"), options()).unwrap();
+    let u = summary(&s);
+    assert_eq!((u.active, u.failures), (1, 1));
+    assert!(!format!("{u:?}").contains("hedgewick"), "{u:?}");
+    gate.open();
+    wait_active(&s, 0);
 }

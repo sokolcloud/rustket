@@ -159,6 +159,10 @@ pub(crate) enum RoomCmd {
         options: crate::dto::upload::FileOptions,
         reply: Reply<String>,
     },
+    /// `Account.cancel_uploads`.
+    CancelUploads {
+        reply: Reply<()>,
+    },
     /// `Room.cancel_upload`, `retry_upload`, `discard_upload` (whose reply
     /// nobody reads).
     Upload {
@@ -815,6 +819,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             op,
             reply,
         } => uploads::op(actor, handle, &id, op, reply),
+        RoomCmd::CancelUploads { reply } => uploads::cancel_all(actor, reply),
         RoomCmd::Read {
             handle,
             threads,
@@ -1399,10 +1404,29 @@ pub(super) fn workspace_replaced(actor: &mut Actor) {
     }
 }
 
+/// The account's uploads for the state about to be published
+/// (`uploads::summarize`).
+pub(super) fn uploads_active(actor: &Actor) -> u32 {
+    uploads::summarize(actor)
+}
+
+/// The app is about to be suspended, before the session stops
+/// (`uploads::suspending`).
+pub(super) fn suspending(actor: &mut Actor) {
+    uploads::suspending(actor);
+}
+
+/// The actor ends: its uploads stop and their lists empty with the last
+/// batch.
+pub(super) fn stop_uploads(actor: &mut Actor) {
+    uploads::clear(actor);
+}
+
 /// After each batch: rooms that left the workspace end, the room changes
 /// are applied, visible rooms are marked read, failed-send records of
 /// messages no longer failed go, and timelines are published.
 pub(super) fn after_changes(actor: &mut Actor, changes: &Changes) {
+    uploads::rooms_gone(actor);
     let gone: Vec<String> = actor
         .rooms
         .rooms
@@ -1413,7 +1437,6 @@ pub(super) fn after_changes(actor: &mut Actor, changes: &Changes) {
     for rid in gone {
         end_room(actor, &rid, RoomClosedReason::Gone);
     }
-    uploads::rooms_gone(actor);
     threads::openings_gone(actor);
     for rid in open_rids(actor) {
         follow_timeline(actor, &rid);

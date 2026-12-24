@@ -60,6 +60,7 @@ use crate::dto::account::{
     SyncStatus,
 };
 use crate::dto::room_list::RoomListSnapshot;
+use crate::dto::upload::UploadsSummary;
 use crate::notify::{NotifyHandle, ObserverCell, Slot};
 use crate::{AppShared, FfiError, runtime};
 
@@ -142,6 +143,9 @@ pub(crate) struct AccountShared {
     /// read it (`credentials`); what `Account.check_password` reads. Set
     /// and cleared by the actor. A leaf lock.
     password_policy: Mutex<Option<Arc<rustket_core::profile::PasswordPolicy>>>,
+    /// What `Account.uploads_summary` reads (`rooms::uploads`). Outlives the
+    /// actor: `failures` only grows in a process. A leaf lock, held to copy.
+    uploads: Mutex<UploadsSummary>,
     signed_in: AtomicBool,
     /// Grows with every sign-out (by the host or the server). A token write
     /// started before a sign-out is skipped (`login::store_token`).
@@ -196,6 +200,7 @@ impl AccountShared {
             server_version: Mutex::default(),
             profile: Mutex::default(),
             password_policy: Mutex::default(),
+            uploads: Mutex::default(),
             signed_in: AtomicBool::new(false),
             signouts: Arc::default(),
             token_writes: login::TokenWrites::default(),
@@ -374,6 +379,18 @@ impl AccountShared {
         drop(old);
     }
 
+    pub(crate) fn uploads_summary(&self) -> UploadsSummary {
+        self.uploads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Changes the uploads' summary; `f` only sets its fields.
+    pub(crate) fn edit_uploads(&self, f: impl FnOnce(&mut UploadsSummary)) {
+        f(&mut self.uploads.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
     /// The callback queue, for the slots of a room's objects.
     pub(crate) fn notify_handle(&self) -> NotifyHandle {
         self.notify.clone()
@@ -419,6 +436,8 @@ impl AccountShared {
         snapshot.connection = Connection::Offline;
         snapshot.sync = SyncStatus::Idle;
         snapshot.login = None;
+        snapshot.uploads_active = 0;
+        self.edit_uploads(UploadsSummary::stop);
         self.publish_state(snapshot);
         drop(link);
         true
@@ -439,6 +458,7 @@ impl AccountShared {
             encryption: crate::dto::account::Encryption::Off,
             insecure: false,
             push: crate::dto::push::PushState::default(),
+            uploads_active: 0,
         }
     }
 }

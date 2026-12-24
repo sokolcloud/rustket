@@ -14,8 +14,9 @@
 //!   gate, so neither the sign-out's removal nor the start's sweep runs
 //!   beside it; the sweep removes what a crash left), uploads it as a
 //!   stream under a random name with the encrypted metadata and confirms
-//!   it with the encrypted message (`rustket_core::e2e::files`). The
-//!   temporary file is removed on every way out.
+//!   it with the encrypted message (`rustket_core::e2e::files`) under the
+//!   room's key of that moment, or, after a suspension, under the one the
+//!   upload began with. The temporary file is removed on every way out.
 //!
 //! Nothing of a file key, a decrypted name, type or description reaches a
 //! log line, an error text or a `Debug` output.
@@ -25,13 +26,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use futures::future::BoxFuture;
 use rocketchat::RestClient;
 use rocketchat::models::Message;
 use rocketchat::rest::{Bytes, ProgressFn, UploadSource};
 use rustket_core::e2e::files::{
     self as core_files, Decryptor, FileEncryptor, FileOwner, UploadError,
 };
-use rustket_core::e2e::{E2eManager, E2eManagerError};
+use rustket_core::e2e::{E2eManagerError, UploadSealer};
 use tokio::sync::Semaphore;
 
 use super::super::AccountShared;
@@ -135,10 +137,19 @@ pub(in crate::account) fn decrypt_asset(
 
 // --- sending ------------------------------------------------------------------
 
+/// Gives the key of an upload's confirm for the key it began with, or why
+/// the upload fails.
+pub(in crate::account) type ConfirmKey =
+    Box<dyn FnOnce(UploadSealer) -> BoxFuture<'static, Result<UploadSealer, FfiError>> + Send>;
+
 /// What an encrypted upload needs (`rooms::uploads`). No `Debug`: it
 /// carries the user's file.
 pub(in crate::account) struct EncryptedUpload {
-    pub mgr: E2eManager,
+    /// The room's key the upload starts with.
+    pub sealer: UploadSealer,
+    /// Asked once the file is at the server, with that key: the key of the
+    /// confirm (`rooms::uploads`).
+    pub confirm_key: ConfirmKey,
     pub rest: RestClient,
     pub rid: String,
     pub tmid: Option<String>,
@@ -261,7 +272,8 @@ fn encrypt_into(
 /// end; the gate is taken with no other lock held.
 pub(in crate::account) async fn upload(job: EncryptedUpload) -> Result<Message, EncryptFail> {
     let EncryptedUpload {
-        mgr,
+        sealer,
+        confirm_key,
         rest,
         rid,
         tmid,
@@ -291,10 +303,10 @@ pub(in crate::account) async fn upload(job: EncryptedUpload) -> Result<Message, 
         return Err(EncryptFail::File);
     };
     let caption = caption.unwrap_or_default();
-    let mut prepared = mgr
-        .seal_upload(&rid, enc, &name, &mime)
+    let mut prepared = sealer
+        .seal(enc, &name, &mime)
         .map_err(|e| EncryptFail::Error(encrypt_error(&e)))?;
-    core_files::finish_upload(&mgr, &rid, &mut prepared, alt, &caption, None)
+    core_files::finish_upload_with(&sealer, &mut prepared, alt, &caption, None)
         .map_err(upload_error)?;
     let file = tokio::fs::File::open(&temp.0)
         .await
@@ -303,19 +315,25 @@ pub(in crate::account) async fn upload(job: EncryptedUpload) -> Result<Message, 
         stream: stream(file, len),
         len,
     };
-    let result = core_files::send_upload(
-        &mgr,
-        &rest,
-        &rid,
-        tmid,
-        &prepared,
-        source,
-        &caption,
-        None,
-        Some(progress),
-    )
-    .await
-    .map_err(upload_error);
+    let result = async {
+        let uploaded = core_files::upload_media(&rest, &rid, &prepared, source, Some(progress))
+            .await
+            .map_err(upload_error)?;
+        let sealer = confirm_key(sealer).await.map_err(EncryptFail::Error)?;
+        core_files::confirm_upload_with(
+            &sealer,
+            &rest,
+            &rid,
+            tmid,
+            &mut prepared,
+            &uploaded,
+            &caption,
+            None,
+        )
+        .await
+        .map_err(upload_error)
+    }
+    .await;
     // Removed before the end is reported.
     let _ = download::blocking(&held, move || {
         drop(temp);

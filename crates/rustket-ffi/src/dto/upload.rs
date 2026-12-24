@@ -81,6 +81,42 @@ pub enum UploadState {
     Failed { error: ErrorInfo },
 }
 
+/// The uploads of an account in numbers (`Account.uploads_summary`). It
+/// names no file and no room but the place of the last failure.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct UploadsSummary {
+    /// Being checked, waiting and running, as
+    /// `AccountSnapshot.uploads_active`.
+    pub active: u32,
+    /// Bytes sent of `total`, each upload's as its row says (`sent`).
+    pub sent: u64,
+    /// The size of the waiting and running files together; 0 while none is
+    /// known. An upload that ends leaves both numbers.
+    pub total: u64,
+    /// How often an upload of this account failed in this process: it only
+    /// grows, so a host takes a difference. Neither a cancelled upload nor
+    /// a refused retry counts.
+    pub failures: u64,
+    /// Where the last of them failed; `None` once the account signed out.
+    pub last_failure: Option<FailedUpload>,
+}
+
+impl UploadsSummary {
+    /// Every upload stopped: nothing is active any more.
+    pub(crate) fn stop(&mut self) {
+        self.active = 0;
+        self.sent = 0;
+        self.total = 0;
+    }
+}
+
+/// The room of a failed upload (and its thread).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FailedUpload {
+    pub rid: String,
+    pub tmid: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

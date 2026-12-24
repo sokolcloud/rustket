@@ -5,7 +5,7 @@
 //! list, the addresses of one account closed to another, and the encrypted
 //! upload: only ciphertext and encrypted fields leave the device, its
 //! temporary file goes on every end, refusals send nothing, a suspension
-//! never lets plain bytes out. Files are encrypted here with the same
+//! lets the uploads go on, encrypted or not at all. Files are encrypted here with the same
 //! primitives the core uses (`rocketchat::e2e`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -18,10 +18,10 @@ use std::time::Duration;
 
 use rocketchat::e2e::{AttachmentEncryption, EncryptedContent, FileKey, RoomKey, Sha256Hasher};
 use rustket_ffi::{
-    Account, AccountNotice, AttachmentContent, DownloadedFile, EncryptedMark, Encryption,
-    ErrorInfo, ErrorKind, FfiError, FileKind, FileOptions, FileToSend, FilesQuery, HostDirs,
-    MessageRow, Refusal, Room, RoomHeader, Rustket, SendEncryption, TimelineSnapshot,
-    UploadAvailability, UploadRow, UploadState,
+    Account, AccountNotice, AccountPhase, AttachmentContent, DownloadedFile, EncryptedMark,
+    Encryption, ErrorInfo, ErrorKind, FfiError, FileKind, FileOptions, FileToSend, FilesQuery,
+    HostDirs, MessageRow, Refusal, Room, RoomHeader, Rustket, SendEncryption, TimelineSnapshot,
+    UploadAvailability, UploadRow, UploadState, UploadsSummary,
 };
 use serde_json::{Value, json};
 use support::account::*;
@@ -1170,8 +1170,9 @@ fn an_encrypted_upload_sends_only_ciphertext() {
     assert_eq!(body["t"], "e2e");
     assert_eq!(body["msg"], "");
     assert!(body["content"]["ciphertext"].is_string(), "{body}");
-    let sent_meta: Value = serde_json::from_slice(&part(&p, "content").body).unwrap();
-    assert_eq!(body["fileContent"], sent_meta);
+    // Sealed again for the confirm, as the web client does.
+    let confirmed = EncryptedContent::from_value(&body["fileContent"]).unwrap();
+    assert_eq!(room_key().decrypt_json(&confirmed).unwrap(), meta);
     for k in ["description", "fileName", "e2eMentions", "tmid"] {
         assert!(body.get(k).is_none(), "{k} in {body}");
     }
@@ -1377,66 +1378,326 @@ fn refused_uploads_send_nothing() {
     r.room.detach();
 }
 
+fn suspend(r: &Reader) {
+    let rk = r.rk.clone();
+    block_on_foreign(async move { rk.suspend().await }).unwrap();
+    assert_eq!(r.account.state().phase, AccountPhase::Suspended);
+}
+
+/// No session runs since `connections` were counted, and the account is
+/// still suspended.
+fn still_suspended(mock: &MockRc, r: &Reader, connections: usize) {
+    assert_eq!(r.account.state().phase, AccountPhase::Suspended);
+    assert_eq!(mock.ddp_connections(), connections, "a session started");
+}
+
+/// The published count of the account's uploads, and the summary with it.
+fn wait_active(r: &Reader, n: u32) {
+    wait_until("the count of the uploads", || {
+        r.account.state().uploads_active == n
+    });
+    assert_eq!(r.account.uploads_summary().active, n);
+}
+
+/// Whether every request to the upload routes is encrypted, and no word of
+/// the files is in the traffic.
+fn only_ciphertext(mock: &MockRc, words: &[&str]) {
+    for m in mock.requests_to("POST", &media_path()) {
+        uploaded_plain(&m);
+    }
+    for c in mock.requests_to("POST", &confirm_path()) {
+        assert_eq!(c.json()["t"], "e2e");
+    }
+    let all = traffic(mock);
+    for word in words {
+        assert!(!all.contains(word), "{word} in the traffic");
+    }
+}
+
+/// Three files sent into the encrypted room while `gate` holds the server's
+/// answers: two run, the third waits. Their ids.
+fn two_run_one_waits(mock: &MockRc, r: &Reader) -> [String; 3] {
+    r.obs
+        .wait_timeline("files encrypted", |t| t.header.encryption.files_encrypted);
+    let ids = ["one", "two", "three"].map(|n| {
+        let word = format!("hedgewick-{n}");
+        let name = format!("{n}-secret.bin");
+        let path = host_file(&name, &content(&word, 5000));
+        send_file(&r.room, &path, &name, &word).unwrap()
+    });
+    wait_until("two at the server", || {
+        mock.requests_to("POST", &media_path()).len() == 2
+    });
+    let rows = r.room.uploads();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2].id, ids[2]);
+    assert_eq!(rows[2].state, UploadState::Waiting);
+    assert_eq!(r.account.state().uploads_active, 3);
+    ids
+}
+
 /// The app suspended while the encrypted file is at the server: the manager
-/// stops, the confirm is never sent (nothing plain either) and the upload
-/// fails; a retry while suspended is refused; after the resume the retry
-/// encrypts the file again and posts it encrypted. Seen red with the
-/// confirm sent without its encrypted message.
+/// stops, the attempt goes on with the key it began with, and the message is
+/// posted encrypted; no session starts for it, nothing plain leaves and no
+/// temporary file stays. Seen red with the manager asked again after the
+/// media step (the upload failed).
 #[test]
-fn a_suspension_during_an_upload_never_sends_plain() {
+fn a_suspension_lets_an_encrypted_upload_finish_encrypted() {
     if proxied() {
         return;
     }
     let (mock, _rooms) = mock();
     let gate = Gate::new();
-    upload_routes(
-        &mock,
-        Some(
-            Reply::json(
-                200,
-                json!({"file": {"_id": "f-up", "url": "/file-upload/f-up/x"}, "success": true}),
-            )
-            .held(&gate),
-        ),
-    );
+    upload_routes(&mock, Some(held_media(&gate)));
     let r = reader(&mock, "e2e-files-suspend", true);
     r.obs
         .wait_timeline("files encrypted", |t| t.header.encryption.files_encrypted);
     let plain = content("hedgewick-suspend", 50_000);
     let path = host_file("u.bin", &plain);
-    let id = send_file(&r.room, &path, "u.bin", "hedgewick").unwrap();
+    let id = send_file(&r.room, &path, "u-secret.bin", "hedgewick").unwrap();
     mock.wait_request(|q| q.is("POST", &media_path()));
-    let rk = r.rk.clone();
-    block_on_foreign(async move { rk.suspend().await }).unwrap();
+    suspend(&r);
+    let connections = mock.ddp_connections();
+    assert_eq!(r.account.state().uploads_active, 1);
     gate.open();
-    r.obs
-        .wait_uploads("failed", |u| failed(u).is_some_and(|f| f.id == id));
-    assert!(mock.requests_to("POST", &confirm_path()).is_empty());
-    assert_eq!(
-        upload_op(&r.room, &id, true),
-        Err(FfiError::EncryptionRequired)
-    );
-    r.rk.resume();
-    wait_encryption(&r.rec, Encryption::Ready);
-    r.obs.wait_timeline("files encrypted again", |t| {
-        t.header.encryption.files_encrypted
-    });
-    upload_routes(&mock, None);
-    assert_eq!(upload_op(&r.room, &id, true), Ok(()));
-    r.obs
-        .wait_uploads("posted", |u| u.iter().all(|u| u.id != id));
+    wait_gone(&r, &id);
+    wait_active(&r, 0);
+    assert_eq!(r.account.uploads_summary().failures, 0);
     let confirms = mock.requests_to("POST", &confirm_path());
     assert_eq!(confirms.len(), 1);
-    assert_eq!(confirms[0].json()["t"], "e2e");
+    let env = EncryptedContent::from_value(&confirms[0].json()["content"]).unwrap();
+    assert_eq!(
+        room_key().decrypt_json(&env).unwrap()["msg"],
+        "hedgewick text"
+    );
     let media = mock.requests_to("POST", &media_path());
-    assert_eq!(media.len(), 2);
-    assert_eq!(uploaded_plain(&media[1]), plain);
-    assert!(!traffic(&mock).contains("hedgewick"));
+    assert_eq!(media.len(), 1);
+    assert_eq!(uploaded_plain(&media[0]), plain);
+    only_ciphertext(&mock, &["hedgewick", "u-secret"]);
     assert!(
         files(&r.downloads()).is_empty(),
         "{:?}",
         files(&r.downloads())
     );
+    still_suspended(&mock, &r, connections);
+    r.room.detach();
+}
+
+/// A file that waited at the suspension starts while suspended, encrypted
+/// with the key it took, also where the server allows unencrypted messages.
+/// Seen red with the key asked for at the start alone (`EncryptionRequired`).
+#[test]
+fn a_waiting_encrypted_upload_starts_while_suspended() {
+    if proxied() {
+        return;
+    }
+    for allow in [false, true] {
+        let (mock, _rooms) = mock();
+        mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(allow));
+        let gate = Gate::new();
+        upload_routes(&mock, Some(held_media(&gate)));
+        let r = reader(&mock, "e2e-files-waits", true);
+        two_run_one_waits(&mock, &r);
+        suspend(&r);
+        let connections = mock.ddp_connections();
+        gate.open();
+        wait_active(&r, 0);
+        assert!(r.room.uploads().is_empty(), "{:?}", r.room.uploads());
+        let media = mock.requests_to("POST", &media_path());
+        assert_eq!(media.len(), 3);
+        assert_eq!(uploaded_plain(&media[2]), content("hedgewick-three", 5000));
+        assert_eq!(mock.requests_to("POST", &confirm_path()).len(), 3);
+        only_ciphertext(&mock, &["hedgewick", "-secret.bin"]);
+        still_suspended(&mock, &r, connections);
+        r.room.detach();
+    }
+}
+
+/// The resume makes a new manager, which loads its keys: a sealed file whose
+/// turn comes in that time goes out with the key it took and is not refused.
+/// Seen red with `kept_key_serves` only without a manager.
+#[test]
+fn a_sealed_upload_waiting_at_the_resume_is_not_refused() {
+    if proxied() {
+        return;
+    }
+    let (mock, _rooms) = mock();
+    let gate = Gate::new();
+    upload_routes(&mock, Some(held_media(&gate)));
+    let r = reader(&mock, "e2e-files-resume", true);
+    two_run_one_waits(&mock, &r);
+    suspend(&r);
+    let keys = Gate::new();
+    let asked = mock.requests_to("GET", "/api/v1/e2e.fetchMyKeys").len();
+    mock.route(
+        "GET",
+        "/api/v1/e2e.fetchMyKeys",
+        Reply::json(
+            200,
+            json!({"public_key": field("public_key"), "private_key": field("node_backup"),
+                   "success": true}),
+        )
+        .held(&keys),
+    );
+    r.rk.resume();
+    wait_until("the keys asked for", || {
+        mock.requests_to("GET", "/api/v1/e2e.fetchMyKeys").len() > asked
+    });
+    gate.open();
+    wait_active(&r, 0);
+    assert!(r.room.uploads().is_empty(), "{:?}", r.room.uploads());
+    assert_eq!(mock.requests_to("POST", &confirm_path()).len(), 3);
+    only_ciphertext(&mock, &["hedgewick", "-secret.bin"]);
+    keys.open();
+    wait_encryption(&r.rec, Encryption::Ready);
+    r.room.detach();
+}
+
+/// A retry while suspended is refused (no manager could give the room's
+/// current key, and the failed row keeps none) and sends nothing; after the
+/// resume it encrypts the file again and posts it.
+#[test]
+fn a_retry_while_suspended_is_refused() {
+    if proxied() {
+        return;
+    }
+    let (mock, _rooms) = mock();
+    upload_routes(
+        &mock,
+        Some(Reply::json(500, json!({"success": false, "error": "boom"}))),
+    );
+    let r = reader(&mock, "e2e-files-retry-away", true);
+    r.obs
+        .wait_timeline("files encrypted", |t| t.header.encryption.files_encrypted);
+    let plain = content("hedgewick-again", 50_000);
+    let path = host_file("u.bin", &plain);
+    let id = send_file(&r.room, &path, "u-secret.bin", "hedgewick").unwrap();
+    r.obs
+        .wait_uploads("failed", |u| failed(u).is_some_and(|f| f.id == id));
+    suspend(&r);
+    upload_routes(&mock, None);
+    assert_eq!(
+        upload_op(&r.room, &id, true),
+        Err(FfiError::EncryptionRequired)
+    );
+    assert_eq!(r.account.state().uploads_active, 0);
+    assert_eq!(r.account.uploads_summary().failures, 1);
+    assert_eq!(mock.requests_to("POST", &media_path()).len(), 1);
+    r.rk.resume();
+    wait_encryption(&r.rec, Encryption::Ready);
+    wait_until("the retry taken", || upload_op(&r.room, &id, true).is_ok());
+    wait_gone(&r, &id);
+    let media = mock.requests_to("POST", &media_path());
+    assert_eq!(media.len(), 2);
+    assert_eq!(uploaded_plain(&media[1]), plain);
+    assert_eq!(mock.requests_to("POST", &confirm_path()).len(), 1);
+    only_ciphertext(&mock, &["hedgewick", "u-secret"]);
+    r.room.detach();
+}
+
+/// The server came to keep files unencrypted while a sealed file waited,
+/// then the app was suspended: the key the file holds does not outweigh the
+/// setting. It fails and nothing of it leaves the device, whether or not
+/// unencrypted messages are allowed. Seen red with `kept_key_serves` blind
+/// to the setting.
+#[test]
+fn file_encryption_switched_off_fails_a_sealed_waiting_file_while_suspended() {
+    if proxied() {
+        return;
+    }
+    for allow in [false, true] {
+        let (mock, _rooms) = mock();
+        mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(allow));
+        let gate = Gate::new();
+        upload_routes(&mock, Some(held_media(&gate)));
+        let r = reader(&mock, "e2e-files-off-away", true);
+        let [_, _, third] = two_run_one_waits(&mock, &r);
+        live_setting(&mock, "E2E_Enable_Encrypt_Files", false);
+        r.obs
+            .wait_timeline("files plain", |t| !t.header.encryption.files_encrypted);
+        suspend(&r);
+        gate.open();
+        wait_active(&r, 0);
+        let rows = r.room.uploads();
+        assert_eq!(rows.len(), 1);
+        assert!(failed(&rows).is_some_and(|f| f.id == third), "{rows:?}");
+        assert_eq!(mock.requests_to("POST", &media_path()).len(), 2);
+        only_ciphertext(&mock, &["hedgewick", "-secret.bin"]);
+        r.room.detach();
+    }
+}
+
+/// A file accepted plain waits; the room asks for encryption, then the app
+/// is suspended. It is never sent as it is: the suspension gave it the
+/// room's key, and it goes out encrypted. Seen red without `suspending`
+/// (the file failed) and with the start's decision left out (sent plain).
+#[test]
+fn a_plain_upload_never_goes_into_a_room_that_blocks_it_while_suspended() {
+    if proxied() {
+        return;
+    }
+    let (mock, _rooms) = mock();
+    mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
+    mock.set_setting("E2E_Enable_Encrypt_Files", json!(false));
+    let gate = Gate::new();
+    upload_routes(&mock, Some(held_media(&gate)));
+    let r = reader(&mock, "e2e-files-stricter-away", true);
+    r.obs.wait_timeline("files plain", |t| {
+        t.header.encryption.sending == SendEncryption::Encrypted
+            && !t.header.encryption.files_encrypted
+            && t.header.upload == UploadAvailability::Allowed
+    });
+    for n in ["one", "two"] {
+        let path = host_file(n, &content("plainword", 5000));
+        send_file(&r.room, &path, n, "plainword").unwrap();
+    }
+    let path = host_file("w3.bin", &content("hedgewick-late", 5000));
+    send_file(&r.room, &path, "w3-secret.bin", "hedgewick-late").unwrap();
+    live_setting(&mock, "E2E_Enable_Encrypt_Files", true);
+    r.obs
+        .wait_timeline("files encrypted", |t| t.header.encryption.files_encrypted);
+    suspend(&r);
+    gate.open();
+    wait_active(&r, 0);
+    assert!(r.room.uploads().is_empty(), "{:?}", r.room.uploads());
+    let media = mock.requests_to("POST", &media_path());
+    assert_eq!(media.len(), 3);
+    assert_eq!(uploaded_plain(&media[2]), content("hedgewick-late", 5000));
+    let all = traffic(&mock);
+    assert!(all.contains("plainword"));
+    for word in ["hedgewick", "w3-secret"] {
+        assert!(!all.contains(word), "{word} in the traffic");
+    }
+    r.room.detach();
+}
+
+/// Signed out while suspended, with uploads running and one waiting under
+/// its key: all stop, nothing is posted, the summary is empty and no
+/// temporary file stays. Two steps hold it, each alone enough: the uploads
+/// are cleared with the workspace, and a room that is gone ends its own.
+#[test]
+fn a_sign_out_while_suspended_keeps_no_key() {
+    if proxied() {
+        return;
+    }
+    let (mock, _rooms) = mock();
+    let gate = Gate::new();
+    upload_routes(&mock, Some(held_media(&gate)));
+    let r = reader(&mock, "e2e-files-out-away", true);
+    two_run_one_waits(&mock, &r);
+    suspend(&r);
+    let a = r.account.clone();
+    assert_eq!(call("logout", async move { a.logout(false).await }), Ok(()));
+    assert_eq!(r.account.state().uploads_active, 0);
+    assert_eq!(r.account.uploads_summary(), UploadsSummary::default());
+    assert!(r.room.uploads().is_empty());
+    gate.open();
+    std::thread::sleep(WINDOW);
+    assert_eq!(mock.requests_to("POST", &media_path()).len(), 2);
+    assert!(mock.requests_to("POST", &confirm_path()).is_empty());
+    wait_until("the temporary files removed", || {
+        part_files(&r.downloads()).is_empty()
+    });
     r.room.detach();
 }
 

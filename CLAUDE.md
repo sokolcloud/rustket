@@ -151,8 +151,8 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
   app's `accounts`, then an
   account's actor link, then the config and the snapshot slots (a message search's room lists,
   `SearchShared::rooms`, before its snapshot slot); `removing`, `purge`, `links`, the network
-  debounce, the value mutexes of `AccountShared` (`filter`, `server_version`, `profile`), the
-  push token's mutex (`push::PushShared`, held only to read or swap the token) and
+  debounce, the value mutexes of `AccountShared` (`filter`, `server_version`, `profile`, `uploads`),
+  the push token's mutex (`push::PushShared`, held only to read or swap the token) and
   `offline.purged` (the offline cache's busy directories, held only for the map's own short
   operations; a saved state is applied without it) are leaves. The offline cache's directories
   are opened and deleted only through `account::cache` and `OfflineShared`. Besides it, each
@@ -178,8 +178,15 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
   A file likewise: only `e2e::outgoing::upload_mode` (the facade's `dto::encryption::upload_mode`),
   read when the file is accepted, at its start and at each retry, the stricter decision winning:
   a file accepted (or once started) encrypted is sealed and goes out encrypted or fails, never
-  plain; one accepted plain goes encrypted when its start finds the room asking for it. Its
-  temporary file holds only ciphertext. An encrypted file's key lives only in its account's
+  plain; one accepted plain goes encrypted when its start finds the room asking for it. Where that
+  decision refuses only for want of a running manager (`outgoing::kept_key_serves`), a waiting file
+  starts after a suspension with the room key it holds (`Entry::sealer`: taken when it was
+  accepted, renewed just before a suspension, which seals the file); a retry takes a new one from
+  the manager or is refused. That key goes with its start, its failure and every other end. The
+  confirm goes out under the room's key of that moment (`outgoing::confirm_key`, asked of the
+  actor), under the one the attempt began with only after a suspension and while a manager is
+  missing; no start and no confirm uses a key the workspace knows to be old. Its temporary file
+  holds only ciphertext. An encrypted file's key lives only in its account's
   `FileRegistry` (`AccountShared::e2e_files`, emptied when the workspace is replaced); a snapshot
   gives its marked address only as an `Image` or `File` at the top of a message that account
   shows decrypted and as a decrypted entry of a files list (`dto::attachment::own_asset` drops a

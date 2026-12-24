@@ -41,6 +41,7 @@ use super::view::{self, ViewCmd, ViewState};
 use crate::dto::account::{Abilities, AccountNotice, AccountPhase, AccountSnapshot, Me};
 use crate::dto::room_list::AVATAR_PX;
 use crate::dto::text::{MAX_ID_LEN, MAX_LABEL, label};
+use crate::dto::upload::UploadsSummary;
 use crate::{AppShared, FfiError, runtime};
 
 /// Inputs drained without awaiting before the changes are published.
@@ -431,11 +432,12 @@ impl Actor {
             encryption,
             insecure: e2e::insecure(self, encryption),
             push: push::state(self),
+            uploads_active: rooms::uploads_active(self),
         }
     }
 
     /// Publishes the state when it differs from the last one published;
-    /// the server version of `AccountInfo` goes first.
+    /// the server version of `AccountInfo` and the uploads' summary go first.
     pub(super) fn publish_state(&mut self) {
         // Signed in, the session's version once the load brought it, the
         // login options' until then.
@@ -503,6 +505,9 @@ impl Actor {
 impl Drop for Actor {
     fn drop(&mut self) {
         e2e::on_drop(&mut self.e2e);
+        // Its uploads end with its fields. No newer actor runs yet: this
+        // one's command channel is still open.
+        self.shared.edit_uploads(UploadsSummary::stop);
         // Its downloads end with `AccountStopped` and leave no part file.
         self.shared
             .downloads

@@ -307,6 +307,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: LifeCmd) -> ControlFlow<()> {
         LifeCmd::Shutdown => {
             actor.timers.abort_all();
             session::stop(actor);
+            rooms::stop_uploads(actor);
             if actor.is_signed_in() {
                 actor.ws.apply_connection(ConnectionState::Disconnected);
             }
@@ -483,6 +484,8 @@ fn suspend(actor: &mut Actor) -> Option<Closing> {
         super::find::suspended(actor);
         super::calls::suspended(actor);
         rooms::drop_watches(actor);
+        // Before the session, and the keys' manager with it, stops.
+        rooms::suspending(actor);
         if let Some(closing) = session::stop_for_suspend(actor) {
             actor.life.closing = Some(closing);
         }
@@ -957,7 +960,7 @@ fn tell_all(app: &AppShared, call: &'static str, cmd: impl Fn() -> LifeCmd) {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(super) mod tests {
     use rocketchat::{Credentials, RcDate};
     use rustket_core::ServerId;
     use rustket_core::sync::DeltaData;
@@ -990,7 +993,11 @@ mod tests {
     }
 
     /// The app's flag set to `suspended`, then the command that tells it.
-    fn tell(actor: &mut Actor, app: &AppShared, suspended: bool) -> Option<Closing> {
+    pub(in crate::account) fn tell(
+        actor: &mut Actor,
+        app: &AppShared,
+        suspended: bool,
+    ) -> Option<Closing> {
         app.net.suspended.store(suspended, Ordering::SeqCst);
         let (reply, mut ack) = oneshot::channel();
         assert!(handle(actor, LifeCmd::Suspend { reply }).is_continue());

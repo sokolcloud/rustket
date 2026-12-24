@@ -451,6 +451,67 @@ fn suspension_drops_the_rest_client_of_a_refused_server() {
     );
 }
 
+/// The switch turned off while files are sent, then a suspension: the file
+/// that waited does not start over `http://` elsewhere, it fails
+/// `CleartextNotAllowed` when its turn comes. Pins the check of
+/// `asset_client` at each start.
+#[cfg(unix)]
+#[test]
+fn cleartext_switched_off_fails_the_waiting_upload() {
+    use rustket_ffi::{FileOptions, FileToSend, UploadState};
+    use serde_json::json;
+    use support::mock_rc::Gate;
+    use support::rooms as r;
+    if proxied() || any_proxy() {
+        return;
+    }
+    let mock = MockRc::start();
+    r::RoomsMock::install(&mock);
+    let gate = Gate::new();
+    let media = format!("/api/v1/rooms.media/{}", r::MAIN);
+    let answer = json!({"file": {"_id": "f", "url": "/file-upload/f/x"}, "success": true});
+    mock.route("POST", &media, Reply::json(200, answer).held(&gate));
+    let rk = start(&dirs("ct-upload"));
+    rk.set_allow_cleartext(true);
+    let account = rk
+        .add_server(probe(&rk, elsewhere(&mock)).unwrap())
+        .unwrap();
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    sign_in(&account, &rec);
+    let room = r::open(&account, r::MAIN, &r::RoomRec::new()).unwrap();
+    let path = Path::new(&dirs("ct-upload-files").cache_dir).join("a.txt");
+    std::fs::write(&path, "a file").unwrap();
+    let ids = [(); 3].map(|()| {
+        let (room, path) = (room.clone(), path.to_string_lossy().into_owned());
+        let file = FileToSend {
+            path,
+            name: "a.txt".into(),
+            mime: None,
+        };
+        call("send_file", async move {
+            room.send_file(file, FileOptions::default()).await
+        })
+        .unwrap()
+    });
+    wait_until("two at the server", || {
+        mock.requests_to("POST", &media).len() == 2
+    });
+    rk.set_allow_cleartext(false);
+    let rr = rk.clone();
+    call("suspend", async move { rr.suspend().await }).unwrap();
+    gate.open();
+    wait_until("the uploads ended", || account.state().uploads_active == 0);
+    assert_eq!(mock.requests_to("POST", &media).len(), 2);
+    let rows = room.uploads();
+    assert!(
+        rows.iter().any(|u| u.id == ids[2]
+            && matches!(&u.state, UploadState::Failed { error }
+                if error.kind == ErrorKind::CleartextNotAllowed)),
+        "{rows:?}"
+    );
+}
+
 /// The switch turned off while a session runs, then a sign-out: the
 /// revoke goes through the running session (it belongs to that session,
 /// which the switch does not cut), as `docs/mobile.md` says. Pins the
