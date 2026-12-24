@@ -1,8 +1,8 @@
 # Vendored iced_tiny_skia 0.14.1 (Rustket patch)
 
 This is iced_tiny_skia 0.14.1, iced's software renderer, as published on crates.io with changes in
-`src/engine.rs`, `src/layer.rs`, `src/lib.rs`, `src/primitive.rs`, `src/raster.rs`, `src/text.rs`
-and `src/window/compositor.rs`, each marked "Rustket patch". `Cargo.lock` is left out. The published
+`src/engine.rs`, `src/layer.rs`, `src/lib.rs`, `src/primitive.rs`, `src/raster.rs`, `src/text.rs`,
+`src/vector.rs` and `src/window/compositor.rs`, each marked "Rustket patch". `Cargo.lock` is left out. The published
 crate carries no licence file: `LICENSE` is the one of the iced 0.14.0 release it belongs to. The
 root `Cargo.toml` wires the crate in for every build and keeps it out of the workspace:
 
@@ -39,6 +39,8 @@ translucent colours (up to 4 of 255 levels in the tests).
   longer as a picture put at whole logical pixels.
 - A drawn line counts with its width, a turned image with the area it covers.
 - An enlarged image stands at its bounds, not at the next whole pixel of its source.
+- A letter or a vector image that the window's upper or left edge cuts is only cut: its last row or
+  column was drawn twice.
 - A change of the background colour repaints the window for each buffer the system shows in turn.
 
 It does not repaint more of the window than before: a changed place grows by at most a pixel on
@@ -444,7 +446,30 @@ line in `exclude`, its `[patch.crates-io]` entry and its test in
  fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
      let x = ((x - a) / (b - a)).clamp(0.0, 1.0);
  
-@@ -836,6 +770,10 @@
+@@ -833,9 +767,33 @@
+     (x.powf(2.0) + y.powf(2.0)).sqrt() - radius
+ }
+ 
++/// Rustket patch: draws a picture at whole pixels. tiny-skia rounds a place
++/// left of or above the window towards it, but not the picture: what the edge
++/// cuts got its last row or column twice. A transformed one is not rounded.
++pub fn draw_pixmap(
++    pixels: &mut tiny_skia::PixmapMut<'_>,
++    x: i32,
++    y: i32,
++    pixmap: tiny_skia::PixmapRef<'_>,
++    paint: &tiny_skia::PixmapPaint,
++    clip_mask: Option<&tiny_skia::Mask>,
++) {
++    let (x, y, transform) = if x < 0 || y < 0 {
++        (0, 0, tiny_skia::Transform::from_translate(x as f32, y as f32))
++    } else {
++        (x, y, tiny_skia::Transform::identity())
++    };
++
++    pixels.draw_pixmap(x, y, pixmap, paint, transform, clip_mask);
++}
++
  pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
      clip_mask.clear();
  
@@ -778,7 +803,7 @@ line in `exclude`, its `[patch.crates-io]` entry and its test in
      let mut swash = cosmic_text::SwashCache::new();
  
      for run in buffer.layout_runs() {
-@@ -214,6 +311,31 @@
+@@ -214,23 +311,46 @@
                  )
                  .expect("Create glyph pixel map");
  
@@ -810,19 +835,48 @@ line in `exclude`, its `[patch.crates-io]` entry and its test in
                  let opacity = color.a
                      * glyph
                          .color_opt
-@@ -221,10 +343,8 @@
+                         .map(|c| c.a() as f32 / 255.0)
                          .unwrap_or(1.0);
  
-                 pixels.draw_pixmap(
+-                pixels.draw_pixmap(
 -                    physical_glyph.x + placement.left,
 -                    physical_glyph.y - placement.top
 -                        + (run.line_y * transformation.scale_factor()).round()
 -                            as i32,
++                engine::draw_pixmap(
++                    pixels,
 +                    x,
 +                    y,
                      pixmap,
                      &tiny_skia::PixmapPaint {
                          opacity,
+                         ..tiny_skia::PixmapPaint::default()
+                     },
+-                    tiny_skia::Transform::identity(),
+                     clip_mask,
+                 );
+             }
+--- iced_tiny_skia-0.14.1/src/vector.rs
++++ vendor/iced_tiny_skia/src/vector.rs
+@@ -48,7 +48,9 @@
+                 (bounds.height * transform.sy) as u32,
+             ),
+         ) {
+-            pixels.draw_pixmap(
++            // Rustket patch: also where the window cuts it.
++            crate::engine::draw_pixmap(
++                pixels,
+                 (bounds.x * transform.sx) as i32,
+                 (bounds.y * transform.sy) as i32,
+                 image,
+@@ -56,7 +58,6 @@
+                     opacity,
+                     ..tiny_skia::PixmapPaint::default()
+                 },
+-                Transform::default(),
+                 clip_mask,
+             );
+         }
 --- iced_tiny_skia-0.14.1/src/window/compositor.rs
 +++ vendor/iced_tiny_skia/src/window/compositor.rs
 @@ -19,11 +19,52 @@

@@ -767,6 +767,26 @@ fn rounded_box_sdf(
     (x.powf(2.0) + y.powf(2.0)).sqrt() - radius
 }
 
+/// Rustket patch: draws a picture at whole pixels. tiny-skia rounds a place
+/// left of or above the window towards it, but not the picture: what the edge
+/// cuts got its last row or column twice. A transformed one is not rounded.
+pub fn draw_pixmap(
+    pixels: &mut tiny_skia::PixmapMut<'_>,
+    x: i32,
+    y: i32,
+    pixmap: tiny_skia::PixmapRef<'_>,
+    paint: &tiny_skia::PixmapPaint,
+    clip_mask: Option<&tiny_skia::Mask>,
+) {
+    let (x, y, transform) = if x < 0 || y < 0 {
+        (0, 0, tiny_skia::Transform::from_translate(x as f32, y as f32))
+    } else {
+        (x, y, tiny_skia::Transform::identity())
+    };
+
+    pixels.draw_pixmap(x, y, pixmap, paint, transform, clip_mask);
+}
+
 pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
     clip_mask.clear();
 

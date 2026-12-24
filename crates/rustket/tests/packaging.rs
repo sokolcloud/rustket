@@ -2024,6 +2024,7 @@ fn iced_patches() {
                 "src/primitive.rs",
                 "src/raster.rs",
                 "src/text.rs",
+                "src/vector.rs",
                 "src/window/compositor.rs",
             ][..],
         ),

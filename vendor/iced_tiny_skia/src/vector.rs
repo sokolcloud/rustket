@@ -48,7 +48,9 @@ impl Pipeline {
                 (bounds.height * transform.sy) as u32,
             ),
         ) {
-            pixels.draw_pixmap(
+            // Rustket patch: also where the window cuts it.
+            crate::engine::draw_pixmap(
+                pixels,
                 (bounds.x * transform.sx) as i32,
                 (bounds.y * transform.sy) as i32,
                 image,
@@ -56,7 +58,6 @@ impl Pipeline {
                     opacity,
                     ..tiny_skia::PixmapPaint::default()
                 },
-                Transform::default(),
                 clip_mask,
             );
         }

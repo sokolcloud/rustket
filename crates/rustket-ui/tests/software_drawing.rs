@@ -40,6 +40,8 @@ struct Frame {
     repainted: f32,
     /// Pixels that a repaint of the whole window would show otherwise.
     wrong: usize,
+    /// The largest difference of a colour, and its pixel.
+    worst: (u8, usize, usize),
 }
 
 impl Screen {
@@ -98,7 +100,17 @@ impl Screen {
             }
         }
         let scale = self.viewport.scale_factor();
+        let row = buffer.width() as usize;
+        let worst = buffer
+            .pixels()
+            .iter()
+            .zip(fresh.pixels())
+            .enumerate()
+            .map(|(i, (a, b))| (difference(a, b), i % row, i / row))
+            .max_by_key(|(d, ..)| *d)
+            .unwrap_or_default();
         Frame {
+            worst,
             repainted: damage.iter().map(|r| r.area() * scale * scale).sum(),
             wrong: buffer
                 .pixels()
@@ -115,9 +127,14 @@ impl Screen {
 const ROUNDING: u8 = 4;
 
 fn differ(a: &tiny_skia::PremultipliedColorU8, b: &tiny_skia::PremultipliedColorU8) -> bool {
-    a.red().abs_diff(b.red()) > ROUNDING
-        || a.green().abs_diff(b.green()) > ROUNDING
-        || a.blue().abs_diff(b.blue()) > ROUNDING
+    difference(a, b) > ROUNDING
+}
+
+fn difference(a: &tiny_skia::PremultipliedColorU8, b: &tiny_skia::PremultipliedColorU8) -> u8 {
+    a.red()
+        .abs_diff(b.red())
+        .max(a.green().abs_diff(b.green()))
+        .max(a.blue().abs_diff(b.blue()))
 }
 
 /// Numbers that look random and are the same in every run.
@@ -352,8 +369,9 @@ fn a_partial_repaint_is_a_whole_one() {
             });
             if shown.wrong > 0 {
                 wrong.push(format!(
-                    "seed {seed}, frame {frame}, scale {scale}, buffers {buffers}: {} pixels",
-                    shown.wrong
+                    "seed {seed}, frame {frame}, scale {scale}, buffers {buffers}: {} pixels, \
+                     by up to {} at ({}, {})",
+                    shown.wrong, shown.worst.0, shown.worst.1, shown.worst.2
                 ));
                 break;
             }
@@ -365,6 +383,62 @@ fn a_partial_repaint_is_a_whole_one() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// What the window's upper and left edges cut stands as it would in a larger
+/// window: its last row and column are not drawn twice.
+#[test]
+fn the_edge_of_the_window_only_cuts() {
+    const INSET: f32 = 40.0;
+    let pixels = |size: Size, by: f32, at: Point, words: &'static str| {
+        let mut screen = Screen::new(size, 1.0, 1);
+        screen.renderer.reset(Rectangle::with_size(size));
+        let text = adv_text::Text {
+            content: words.to_owned(),
+            bounds: Size::new(120.0, 60.0),
+            size: Pixels(16.0),
+            line_height: adv_text::LineHeight::default(),
+            font: rustket_ui::theme::font_regular(),
+            align_x: adv_text::Alignment::Default,
+            align_y: alignment::Vertical::Top,
+            shaping: adv_text::Shaping::Advanced,
+            wrapping: adv_text::Wrapping::default(),
+        };
+        let everywhere = Rectangle::with_size(size);
+        let at = at + Vector::new(by, by);
+        screen
+            .renderer
+            .fill_text(text, at, Color::BLACK, everywhere);
+        screen.present(Color::WHITE);
+        screen.buffers.remove(0)
+    };
+    let (mut cut, small) = (0, Size::new(60.0, 30.0));
+    let large = Size::new(small.width + INSET, small.height + INSET);
+    for step in 0..40 {
+        // A text's height is rounded towards the edge, so it is whole here.
+        let at = Point::new(-step as f32 * 0.5, -(step / 2) as f32);
+        for (at, words) in [
+            (Point::new(5.0, at.y), "=:;,j\"_"),
+            (Point::new(at.x, 5.0), "=:;,j\"_"),
+            (at, "HE_="),
+        ] {
+            let window = pixels(small, 0.0, at, words);
+            let larger = pixels(large, INSET, at, words);
+            let inset = INSET as u32;
+            for y in 0..window.height() {
+                for x in 0..window.width() {
+                    assert_eq!(
+                        window.pixel(x, y),
+                        larger.pixel(x + inset, y + inset),
+                        "{words} at {at:?}, pixel ({x}, {y})"
+                    );
+                }
+            }
+            let ink = |p: &tiny_skia::Pixmap| p.pixels().iter().filter(|p| p.red() < 255).count();
+            cut += usize::from(ink(&window) < ink(&larger));
+        }
+    }
+    assert!(cut > 60, "the edge cut {cut} of 120 texts");
 }
 
 /// Texts of one size that change places, as the times of two messages do when

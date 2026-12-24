@@ -342,7 +342,8 @@ fn draw(
                         .map(|c| c.a() as f32 / 255.0)
                         .unwrap_or(1.0);
 
-                pixels.draw_pixmap(
+                engine::draw_pixmap(
+                    pixels,
                     x,
                     y,
                     pixmap,
@@ -350,7 +351,6 @@ fn draw(
                         opacity,
                         ..tiny_skia::PixmapPaint::default()
                     },
-                    tiny_skia::Transform::identity(),
                     clip_mask,
                 );
             }
