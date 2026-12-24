@@ -109,10 +109,60 @@ struct Clients {
     /// Uploads: same-origin redirects only, no read timeout (the response only
     /// starts after the whole body is sent).
     upload: reqwest::Client,
-    /// Anonymous downloads (foreign storage, URLs from message content): never
-    /// sees credentials, follows no redirects itself, resolves host names through
-    /// the guard.
-    foreign: reqwest::Client,
+    anonymous: Anonymous,
+}
+
+/// The clients of anonymous downloads and what they know of the network.
+/// None sees credentials or follows redirects itself.
+#[derive(Clone)]
+struct Anonymous {
+    /// URLs from message content.
+    content: Guarded,
+    /// The storage that the server's own file routes redirect to: apart, so
+    /// that a URL of a message finds none of its connections.
+    storage: Guarded,
+    /// The workspace's own host and port, whose name is not filtered.
+    own: reqwest::Client,
+    place: Arc<destination::Place>,
+}
+
+/// A client that resolves host names through its guard.
+#[derive(Clone)]
+struct Guarded {
+    http: reqwest::Client,
+    guard: Arc<destination::DestinationGuard>,
+}
+
+impl Anonymous {
+    fn build(
+        server: &ServerUrl,
+        tls: &TlsContext,
+        config: &RestConfig,
+        net: &destination::Net,
+    ) -> Result<Self> {
+        let place = Arc::new(destination::Place::new(server, net.clone()));
+        // Redirects are followed by `download`, which checks every hop.
+        let builder = || {
+            net.applied(tls.foreign_reqwest_builder())
+                .redirect(reqwest::redirect::Policy::none())
+                .read_timeout(config.read_timeout)
+        };
+        let guarded = |rule| -> Result<Guarded> {
+            let guard = Arc::new(destination::DestinationGuard::new(Arc::clone(&place), rule));
+            let http = builder()
+                .dns_resolver(destination::FilteringResolver(Arc::clone(&guard)))
+                .build()?;
+            Ok(Guarded { http, guard })
+        };
+        Ok(Self {
+            content: guarded(destination::Rule::Content)?,
+            storage: guarded(destination::Rule::Storage)?,
+            own: builder()
+                .dns_resolver(destination::WorkspaceResolver(net.clone()))
+                .build()?,
+            place,
+        })
+    }
 }
 
 impl Clients {
@@ -120,40 +170,33 @@ impl Clients {
         server: &ServerUrl,
         tls: &TlsContext,
         config: &RestConfig,
-        guard: &Arc<destination::DestinationGuard>,
+        net: &destination::Net,
     ) -> Result<Self> {
         // API calls: only the per-request total timeout (a read timeout would also
         // cap the time to the first byte below `api_timeout`).
-        let api = tls
-            .reqwest_builder()
+        let api = net
+            .applied(tls.reqwest_builder())
             .redirect(same_origin_policy())
             .build()?;
-        let download = tls
-            .reqwest_builder()
+        let download = net
+            .applied(tls.reqwest_builder())
             .redirect(asset_redirect_policy(server.clone()))
             .read_timeout(config.read_timeout)
             .build()?;
         // Its pings wait behind the body's bytes in the socket, on a slow line
         // for longer than an answer may take elsewhere; `send_upload` watches
         // the progress itself.
-        let upload = tls
-            .reqwest_builder()
+        let upload = net
+            .applied(tls.reqwest_builder())
             .redirect(same_origin_policy())
             .http2_keep_alive_interval(Duration::from_secs(30))
             .http2_keep_alive_timeout(Duration::from_secs(20))
-            .build()?;
-        // Redirects are followed by `download`, which checks every hop.
-        let foreign = tls
-            .foreign_reqwest_builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(destination::FilteringResolver(Arc::clone(guard)))
-            .read_timeout(config.read_timeout)
             .build()?;
         Ok(Self {
             api,
             download,
             upload,
-            foreign,
+            anonymous: Anonymous::build(server, tls, config, net)?,
         })
     }
 }
@@ -162,8 +205,7 @@ struct Inner {
     clients: RwLock<Clients>,
     /// What [`RestClient::renew`] builds the next clients from.
     tls: TlsContext,
-    /// Where anonymous downloads may go.
-    foreign_guard: Arc<destination::DestinationGuard>,
+    net: destination::Net,
     server: ServerUrl,
     config: RestConfig,
     credentials: RwLock<Option<Credentials>>,
@@ -321,13 +363,21 @@ impl RestClient {
     }
 
     pub fn with_config(server: ServerUrl, tls: &TlsContext, config: RestConfig) -> Result<Self> {
-        let foreign_guard = Arc::new(destination::DestinationGuard::new(&server));
-        let clients = Clients::build(&server, tls, &config, &foreign_guard)?;
+        Self::with_net(server, tls, config, destination::Net::system())
+    }
+
+    fn with_net(
+        server: ServerUrl,
+        tls: &TlsContext,
+        config: RestConfig,
+        net: destination::Net,
+    ) -> Result<Self> {
+        let clients = Clients::build(&server, tls, &config, &net)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 clients: RwLock::new(clients),
                 tls: tls.clone(),
-                foreign_guard,
+                net,
                 server,
                 config,
                 credentials: RwLock::new(None),
@@ -343,26 +393,64 @@ impl RestClient {
     /// the storage its files are redirected to: the
     /// next request opens one instead of waiting on an old one that may be
     /// dead (the machine slept, the network changed). Requests under way keep
-    /// theirs and end by themselves. The TLS context stays.
+    /// theirs and end by themselves. The TLS context stays. Where the
+    /// workspace is (on a public, a private or this machine's address) is asked
+    /// again for the next anonymous download.
     pub fn renew(&self) {
         let inner = &self.inner;
-        match Clients::build(
-            &inner.server,
-            &inner.tls,
-            &inner.config,
-            &inner.foreign_guard,
-        ) {
+        match Clients::build(&inner.server, &inner.tls, &inner.config, &inner.net) {
             Ok(new) => {
                 let mut clients = inner
                     .clients
                     .write()
                     .unwrap_or_else(PoisonError::into_inner);
+                self.expect_answers(&new.anonymous);
                 let old = std::mem::replace(&mut *clients, new);
                 drop(clients);
+                old.anonymous.place.expect(false);
                 drop(old);
             }
             Err(e) => tracing::warn!(error = %e, "keeping the old REST connections"),
         }
+    }
+
+    /// [`Self::renew`] for anonymous downloads only, once the server is reached
+    /// again: what was found out about its place while it was not (a sign-in page
+    /// of the network may answer for every name) is forgotten.
+    pub fn renew_place(&self) {
+        let inner = &self.inner;
+        match Anonymous::build(&inner.server, &inner.tls, &inner.config, &inner.net) {
+            Ok(new) => {
+                let mut clients = inner
+                    .clients
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner);
+                self.expect_answers(&new);
+                let old = std::mem::replace(&mut clients.anonymous, new);
+                drop(clients);
+                old.place.expect(false);
+                drop(old);
+            }
+            Err(e) => tracing::warn!(error = %e, "keeping the old download connections"),
+        }
+    }
+
+    /// A client that is not signed in learns nothing of its server's place. With
+    /// the clients held, so that a sign-in or a sign-out meanwhile is not lost.
+    fn expect_answers(&self, anonymous: &Anonymous) {
+        anonymous.place.expect(self.is_authenticated());
+    }
+
+    /// Anonymous downloads no longer wait for an answer of the server, and none
+    /// counts until the next renewal or sign-in.
+    pub fn end_waits(&self) {
+        self.clients().anonymous.place.expect(false);
+    }
+
+    /// Whether an answer of the server would still count, for tests.
+    #[doc(hidden)]
+    pub fn expects_answers(&self) -> bool {
+        self.clients().anonymous.place.expects()
     }
 
     fn clients(&self) -> RwLockReadGuard<'_, Clients> {
@@ -372,20 +460,33 @@ impl RestClient {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn download_http(&self) -> reqwest::Client {
-        self.clients().download.clone()
+    /// The client of credentialed downloads, and where to tell who answered.
+    pub(crate) fn download_http(&self) -> (reqwest::Client, Arc<destination::Place>) {
+        let clients = self.clients();
+        (
+            clients.download.clone(),
+            Arc::clone(&clients.anonymous.place),
+        )
     }
 
     pub(crate) fn upload_http(&self) -> reqwest::Client {
         self.clients().upload.clone()
     }
 
-    pub(crate) fn foreign_http(&self) -> reqwest::Client {
-        self.clients().foreign.clone()
+    /// The clients of one anonymous request.
+    fn anonymous(&self) -> Anonymous {
+        self.clients().anonymous.clone()
     }
 
-    pub(crate) fn foreign_guard(&self) -> &destination::DestinationGuard {
-        &self.inner.foreign_guard
+    /// Sends a request to the server: any answer. A 2xx one shows where the
+    /// server is.
+    pub(crate) async fn ask(&self, rb: RequestBuilder) -> reqwest::Result<reqwest::Response> {
+        let place = Arc::clone(&self.clients().anonymous.place);
+        let resp = rb.send().await?;
+        if resp.status().is_success() {
+            place.heard(resp.remote_addr());
+        }
+        Ok(resp)
     }
 
     pub fn server(&self) -> &ServerUrl {
@@ -406,6 +507,7 @@ impl RestClient {
         if let Ok(mut g) = self.inner.credentials.write() {
             *g = credentials;
         }
+        self.expect_answers(&self.clients().anonymous);
     }
 
     pub fn is_authenticated(&self) -> bool {
@@ -488,7 +590,7 @@ impl RestClient {
     /// Sends `rb`: the answer of any status but a redirect (an error), with
     /// its status and rate-limit reset.
     async fn answer(&self, rb: RequestBuilder) -> Result<(reqwest::Response, u16, Option<i64>)> {
-        let resp = rb.send().await?;
+        let resp = self.ask(rb).await?;
         let status = resp.status().as_u16();
         let now = chrono::Utc::now().timestamp_millis();
         let reset = apps::ratelimit_reset_ms(resp.headers(), now);

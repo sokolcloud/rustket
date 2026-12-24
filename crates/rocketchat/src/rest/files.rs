@@ -11,6 +11,7 @@ use reqwest::Method;
 use reqwest::multipart::{Form, Part};
 use serde_json::{Value, json};
 
+use super::destination::Rule;
 use super::{RestClient, field};
 use crate::error::{Error, Result};
 use crate::models::{Message, UploadedFile};
@@ -354,7 +355,9 @@ impl RestClient {
     /// Anonymous requests, including every redirect hop, go only to destinations
     /// that are no more local than the workspace (no loopback, private or
     /// link-local addresses from a public workspace), never over plain http when
-    /// the workspace is https, and without URL userinfo.
+    /// the workspace is https, and without URL userinfo
+    /// ([`super::destination`]). The redirects of the server's own file routes may
+    /// lead to a storage on its private network.
     ///
     /// The credentials also go as the `rc_uid` / `rc_token` cookies the web client
     /// sets: `/avatar/…` ignores the auth headers and, with
@@ -362,18 +365,25 @@ impl RestClient {
     /// anonymous requests with the default SVG.
     pub async fn download(&self, url_or_path: &str) -> Result<Download> {
         let url = self.server().absolute(url_or_path);
-        let mut response = if self.server().is_credentialed_asset(&url) {
-            let mut rb = self.authed(&self.download_http(), Method::GET, &url, None);
+        let asset = self.server().is_credentialed_asset(&url);
+        let rule = if asset { Rule::Storage } else { Rule::Content };
+        let mut response = if asset {
+            let (http, place) = self.download_http();
+            let mut rb = self.authed(&http, Method::GET, &url, None);
             if let Some(c) = self.credentials() {
                 rb = rb.header(
                     reqwest::header::COOKIE,
                     format!("rc_uid={}; rc_token={}", c.user_id, c.auth_token),
                 );
             }
-            rb.send().await?
+            let response = rb.send().await?;
+            if response.status().is_success() {
+                place.heard(response.remote_addr());
+            }
+            response
         } else {
             let target = url::Url::parse(&url).map_err(|e| Error::Url(e.to_string()))?;
-            self.foreign_get(target).await?
+            self.foreign_get(target, rule).await?
         };
         let mut hops = 0;
         while response.status().is_redirection() {
@@ -399,7 +409,7 @@ impl RestClient {
                 });
             }
             tracing::debug!(host = ?target.host_str(), "following download redirect without credentials");
-            response = self.foreign_get(target).await?;
+            response = self.foreign_get(target, rule).await?;
         }
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
@@ -425,12 +435,26 @@ impl RestClient {
     }
 
     /// One anonymous GET that follows no redirect, to a destination accepted by
-    /// the [`super::destination::DestinationGuard`].
-    async fn foreign_get(&self, url: url::Url) -> Result<reqwest::Response> {
-        let guard = self.foreign_guard();
-        let allowed = guard.allowed_reach().await;
-        let url = guard.check(url, allowed).map_err(Error::Url)?;
-        let _watch = guard.watch(&url);
-        Ok(self.foreign_http().get(url).send().await?)
+    /// the [`super::destination::DestinationGuard`] of `rule`. When the clients
+    /// were renewed while it was judged, the new ones judge it once more.
+    async fn foreign_get(&self, url: url::Url, rule: Rule) -> Result<reqwest::Response> {
+        let guarded = |to: &super::Anonymous| match rule {
+            Rule::Content => to.content.clone(),
+            Rule::Storage => to.storage.clone(),
+        };
+        let mut to = self.anonymous();
+        let mut judged = guarded(&to).guard.admit(url.clone()).await;
+        let now = self.anonymous();
+        if !Arc::ptr_eq(&to.place, &now.place) {
+            to = now;
+            judged = guarded(&to).guard.admit(url).await;
+        }
+        let url = judged?;
+        let http = if to.place.is_workspace(&url) {
+            to.own
+        } else {
+            guarded(&to).http
+        };
+        Ok(http.get(url).send().await?)
     }
 }

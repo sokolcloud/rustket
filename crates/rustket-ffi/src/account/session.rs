@@ -429,12 +429,14 @@ pub(super) fn on_runner(actor: &mut Actor, ev: RunnerEvent) {
 
 fn on_event(actor: &mut Actor, ev: &SessionEvent) {
     if let SessionEvent::Connection(c) = ev {
-        // As the session does with its own client at a loss.
-        if !c.is_connected()
-            && *actor.ws.connection() == ConnectionState::Connected
-            && let Some(rest) = &actor.rest
-        {
-            rest.renew();
+        // As the session does with its own client at a loss and at a return.
+        let was = *actor.ws.connection() == ConnectionState::Connected;
+        if let Some(rest) = &actor.rest {
+            match (was, c.is_connected()) {
+                (true, false) => rest.renew(),
+                (false, true) => rest.renew_place(),
+                _ => {}
+            }
         }
         actor.session.reconnect = match c {
             RcConn::Reconnecting {

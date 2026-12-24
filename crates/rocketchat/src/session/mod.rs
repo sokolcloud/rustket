@@ -408,6 +408,7 @@ impl Core {
             first
         });
         if first {
+            self.rest.end_waits();
             let _ = self.ctl.send(Ctl::Terminate(last));
         }
     }
@@ -1415,6 +1416,39 @@ mod identity_tests {
         assert_eq!(activity_identity(&m, true), Identity::Cut);
         m.bounded.username_over = false;
         assert_eq!(activity_identity(&m, false), Identity::Missing);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod end_tests {
+    use super::*;
+
+    /// The end of a session ends the waits of its client's downloads.
+    #[test]
+    fn the_end_of_a_session_ends_the_waits_for_an_answer() {
+        let tls = crate::tls::TlsConfig::new().build().unwrap();
+        let server = ServerUrl::parse("https://chat.example.com").unwrap();
+        let rest = RestClient::new(server, &tls).unwrap();
+        let credentials = Credentials::new("u", "t");
+        rest.set_credentials(Some(credentials.clone()));
+        let core = Core {
+            credentials,
+            rest: rest.clone(),
+            me: RwLock::new(None),
+            use_real_name: AtomicBool::new(false),
+            ctl: mpsc::unbounded_channel().0,
+            shutdown: watch::channel(false).0,
+            first_done: AtomicBool::new(false),
+            logged_out: Mutex::new(None),
+            registry: Arc::new(Registry::new()),
+            me_refresh: Mutex::new(MeRefresh::default()),
+            me_wake: Arc::new(tokio::sync::Notify::new()),
+            token_refused_interval: Duration::ZERO,
+        };
+        assert!(rest.expects_answers());
+        core.terminate(None);
+        assert!(!rest.expects_answers());
     }
 }
 

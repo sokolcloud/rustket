@@ -1537,6 +1537,9 @@ mod tests {
             (status(404), false),
             (status(403), false),
             (E::BodyTooLarge, false),
+            (E::Url("x".into()), false),
+            // Another network may allow it.
+            (E::Destination, true),
         ] {
             assert_eq!(FetchError::from(e).network, network);
         }

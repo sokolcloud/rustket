@@ -79,6 +79,7 @@ pub fn user_text(e: &rocketchat::Error) -> String {
         E::Timeout(_) => t!("errors.timeout").into_owned(),
         E::RateLimited { .. } => t!("errors.rate_limited").into_owned(),
         E::Url(m) => t!("errors.bad_url", reason = m).into_owned(),
+        E::Destination => t!("errors.bad_url", reason = e).into_owned(),
         // Also a connection that broke while the answer's body was read.
         E::Http(h) if e.is_transient() || h.is_body() || h.is_decode() => {
             t!("errors.network").into_owned()

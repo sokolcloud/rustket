@@ -297,6 +297,8 @@ impl RestClient {
 
     /// `POST /api/v1/logout`; clears the stored credentials even if the call fails.
     pub async fn logout(&self) -> Result<()> {
+        // Its own answer lets no download go.
+        self.end_waits();
         let r = self.post_ok("logout", &json!({})).await;
         self.set_credentials(None);
         r

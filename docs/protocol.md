@@ -572,6 +572,45 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     Downloads from foreign hosts (pictures that messages name) follow the same trust and record
     nothing: their chain is never offered for pinning, nor in place of the server's own.
   - Certificate errors are never treated as transient.
+- **Where an anonymous download may go** (`rest/destination.rs`): pictures that messages name, and
+  file storage the server redirects to. Every hop is checked.
+  - The workspace has a position: public, private network, or this machine; a destination may be no
+    more local. Of the addresses of its name only those count that this machine has a route to (a
+    connected UDP socket, nothing is sent); without a route to any, all.
+  - **A URL of a message**, and what it redirects to: the **least** local address of the workspace
+    counts, and never more than the peer of its last 2xx answer to a client with credentials
+    (`Response::remote_addr`; behind a proxy the proxy, which only narrows). Before the first
+    answer since a renewal only public addresses pass; a destination that the answer may allow
+    waits for it, at most 20 s: not without a sign-in, and no longer than the place lasts (a renewal
+    judges it once more, a sign-out or the session's end refuses it). A workspace given as an
+    address or `localhost` needs no peer.
+  - **A redirect that begins at the server's own file route** (`/file-upload/`, `/avatar/`, `/ufs/`,
+    …): the **most** local address counts, as the storage may stand beside the server, but nothing
+    past private networks unless the workspace is on this machine: its URL says so (`localhost`, a
+    loopback address), or all its addresses do and its last answer came from here. It waits for no
+    answer. These downloads have a
+    client of their own, so a URL of a message finds none of their connections.
+  - Only the workspace's own host **and port** are exempt, through a client of their own.
+  - The position is asked again after a lost connection, a changed network or a wake-up
+    (`RestClient::renew`) and when the session is back (`renew_place`: a sign-in page of the network
+    may have answered for every name meanwhile). Downloads under way keep their connection.
+  - Every other name is filtered by the addresses it resolves to, also when the answer comes after
+    its request has ended. The exception is the proxy's name: reqwest alone knows the proxy, so it
+    is a name that the client resolves and that no download asked for.
+  - One lookup per name serves all requests; its answer or failure is kept 30 s and never past a
+    renewal. A download waits at most 5 s for the workspace's name (then: public only).
+  - Behind a proxy the name is looked up here first, at most 2 s, and refused when **one** of its
+    addresses is more local than allowed. A name that is not found here is left to the proxy. The
+    proxy looks the name up again and may get another address: it has to refuse inner addresses
+    itself. This holds where a proxy variable is set. On Windows and macOS the system's settings may
+    name a proxy too and are not read here: without a variable a name is refused only when **all**
+    its addresses are, so behind a proxy of the settings a name with both kinds still goes out.
+  - `Error::Destination` is a refusal by position. It counts as transient, as another network may
+    allow the host: it is asked for again after a reconnect. It names no host.
+  - Open: behind a proxy on this machine every peer is loopback, so the peer narrows nothing there
+    and only the addresses of the workspace's name count.
+  - Open: when the proxy's own name is not found here once while a picture names it, it counts as a
+    destination until the next renewal, and a proxy on a private address is not reached by then.
 - **Deep links**
   - `DeepLink::matches(&ServerUrl)` compares the full origin (scheme, host, port; a missing
     scheme means https) and requires the **same** path prefix (`host` is `Meteor.absoluteUrl()`). `http://chat.corp.com:80` does **not** match

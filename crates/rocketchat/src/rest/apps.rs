@@ -140,7 +140,7 @@ impl RestClient {
                 Error::from(e)
             }
         };
-        let resp = rb.send().await.map_err(map_timeout)?;
+        let resp = self.ask(rb).await.map_err(map_timeout)?;
         if resp.status().is_redirection() {
             return Err(redirect_error(&resp));
         }

@@ -68,6 +68,7 @@ impl ConnectFailure {
             Error::Redirect { .. } => Self::new(K::Other, "redirect not followed"),
             Error::Json(_) => Self::new(K::Other, "invalid JSON"),
             Error::Url(_) => Self::new(K::Other, "invalid URL"),
+            Error::Destination => Self::new(K::Other, "destination not allowed"),
             Error::Tls(_) => Self::new(K::Other, "TLS error"),
             Error::Certificate { .. } => Self::new(K::Other, "certificate not trusted"),
             Error::Protocol(_) => Self::new(K::Other, "unexpected response"),

@@ -689,8 +689,6 @@ mod tests {
                 .iter()
                 .any(|r| r.url == url)
         );
-        let failed = crate::images::FetchError::from(rocketchat::Error::Timeout("x"));
-        app.images.finish(&sid, 0, url.into(), Err(failed));
         let asks = |app: &mut App| {
             app.images.get(&sid, url);
             app.images
@@ -698,9 +696,16 @@ mod tests {
                 .iter()
                 .any(|r| r.url == url)
         };
-        tell(&mut app, &sid, reconnecting(1));
-        assert!(!asks(&mut app));
-        tell(&mut app, &sid, Rc::Connected);
-        assert!(asks(&mut app));
+        // Refused by where the server was thought to be, as before a session.
+        for failed in [
+            rocketchat::Error::Timeout("x"),
+            rocketchat::Error::Destination,
+        ] {
+            app.images.finish(&sid, 0, url.into(), Err(failed.into()));
+            tell(&mut app, &sid, reconnecting(1));
+            assert!(!asks(&mut app));
+            tell(&mut app, &sid, Rc::Connected);
+            assert!(asks(&mut app));
+        }
     }
 }

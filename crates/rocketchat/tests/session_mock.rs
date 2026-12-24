@@ -1319,6 +1319,40 @@ async fn rest_conn(mock: &Mock, session: &Session) -> usize {
     mock.state.lock().unwrap().rest_conns.1
 }
 
+/// The connection an anonymous download of the server goes over.
+async fn anonymous_conn(mock: &Mock, session: &Session) -> usize {
+    let file = session.rest().download("/api/v1/info").await.unwrap();
+    assert!(file.stream().count().await > 0);
+    mock.state.lock().unwrap().rest_conns.1
+}
+
+/// What was found out about the server's place while it was not reached is
+/// forgotten at the return: anonymous downloads have new clients then too.
+#[tokio::test]
+async fn a_return_renews_the_anonymous_clients() {
+    let mock = Mock::start().await;
+    mock.state.lock().unwrap().keep_rest = true;
+    let (session, mut events) = start(&mock).await;
+    set_refuse(&mock, true);
+    mock.kill();
+    expect(&mut events, |e| {
+        matches!(
+            e,
+            SessionEvent::Connection(ConnectionState::Reconnecting { .. })
+        )
+    })
+    .await;
+    let away = anonymous_conn(&mock, &session).await;
+    assert_eq!(anonymous_conn(&mock, &session).await, away, "used again");
+    set_refuse(&mock, false);
+    expect(&mut events, |e| {
+        matches!(e, SessionEvent::Connection(ConnectionState::Connected))
+    })
+    .await;
+    assert_ne!(anonymous_conn(&mock, &session).await, away);
+    session.close().await;
+}
+
 /// What ends the realtime connection mostly ended the REST client's too: a
 /// loss, and a reconnect asked for, give the client new ones.
 #[tokio::test]

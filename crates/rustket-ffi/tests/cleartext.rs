@@ -621,6 +621,68 @@ fn loopback_download_follows_no_redirect_elsewhere() {
     assert_eq!(other.requests_to("GET", "/x.png").len(), 1);
 }
 
+/// The storage that the server redirects its files to gets new connections when
+/// the session is back, as the place of the server is asked again then, and the
+/// file loads before, meanwhile and after.
+#[test]
+fn a_return_renews_the_connections_to_the_storage() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    if proxied() || any_proxy() {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let conns = Arc::new(AtomicUsize::new(0));
+    let accepted = conns.clone();
+    std::thread::spawn(move || {
+        for s in listener.incoming() {
+            let mut s = s.unwrap();
+            accepted.fetch_add(1, Ordering::SeqCst);
+            std::thread::spawn(move || {
+                let mut buf = [0; 4096];
+                while s.read(&mut buf).is_ok_and(|n| n > 0) {
+                    let a =
+                        "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: 2\r\n\r\nS3";
+                    let _ = s.write_all(a.as_bytes());
+                }
+            });
+        }
+    });
+    let mock = MockRc::start();
+    support::rooms::RoomsMock::install(&mock);
+    mock.route(
+        "GET",
+        "/file-upload/f1/s.png",
+        Reply::raw(302, "text/plain", "")
+            .header("location", &format!("http://127.0.0.1:{port}/s.png")),
+    );
+    let rk = start(&dirs("ct-storage"));
+    rk.set_allow_cleartext(true);
+    let account = rk.add_server(probe(&rk, mock.url()).unwrap()).unwrap();
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    sign_in(&account, &rec);
+    let load = || {
+        let url = format!("{}/file-upload/f1/s.png", mock.url());
+        assert_eq!(fetch(&account, url).unwrap().bytes, b"S3");
+        conns.load(Ordering::SeqCst)
+    };
+    let connected = || account.state().connection == Connection::Online;
+    wait_until("connected", connected);
+    load();
+    mock.refuse_websocket(true);
+    mock.kill();
+    wait_until("offline", || !connected());
+    let away = load();
+    assert_eq!(load(), away, "used again");
+    mock.refuse_websocket(false);
+    // By itself: a reconnect asked for renews everything.
+    wait_until("back", connected);
+    assert_eq!(load(), away + 1);
+}
+
 /// The switch turned off while a session elsewhere runs: `Room.search` and
 /// `Room.locate` (of a message that is not loaded) answer
 /// `CleartextNotAllowed` and send nothing. Seen to catch: the check of

@@ -489,6 +489,10 @@ fn suspend(actor: &mut Actor) -> Option<Closing> {
         if let Some(closing) = session::stop_for_suspend(actor) {
             actor.life.closing = Some(closing);
         }
+        // The account's own client: the session has ended its waits itself.
+        if let Some(rest) = &actor.rest {
+            rest.end_waits();
+        }
         // No session runs now: a client made while cleartext was allowed
         // goes too (`session::start` drops it the same way).
         if actor.check_cleartext().is_err() {
@@ -1273,6 +1277,7 @@ pub(super) mod tests {
         let tls = rustket_core::session::tls_for(&[]).unwrap();
         let url = rocketchat::ServerUrl::parse(&numbering_server()).unwrap();
         let client = rocketchat::RestClient::new(url, &tls).unwrap();
+        client.set_credentials(Some(rocketchat::Credentials::new("u", "t")));
         actor.rest = Some(client.clone());
         let request = || {
             let client = client.clone();
@@ -1307,10 +1312,14 @@ pub(super) mod tests {
         assert!(second > first);
         let second = settled(second);
 
+        // No picture waits for the server's answer while suspended.
+        assert!(client.expects_answers());
         let _ = tell(&mut actor, &app, true);
+        assert!(!client.expects_answers());
         let second = second.max(settled(request()));
         app.net.suspended.store(false, Ordering::SeqCst);
         assert!(handle(&mut actor, LifeCmd::Resume).is_continue());
+        assert!(client.expects_answers());
         let third = request();
         assert!(third > second);
 

@@ -629,6 +629,9 @@ impl From<&rocketchat::Error> for FfiError {
             E::Url(m) => Self::InvalidUrl {
                 reason: log_safe(m),
             },
+            E::Destination => Self::Network {
+                reason: "the address is not allowed from this network".into(),
+            },
             // A transport failure; also an answer whose body broke off while
             // it was read (its connection dropped after the headers): the
             // core does not retry that one, but it is the network's all the

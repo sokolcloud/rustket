@@ -204,6 +204,10 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("invalid URL: {0}")]
     Url(String),
+    /// A download is refused because its host is more local than the server, as
+    /// far as the network of the moment tells. Never names the host.
+    #[error("destination not allowed")]
+    Destination,
     #[error("TLS error: {0}")]
     Tls(TlsFailure),
     /// The server certificate was rejected. The presented chain is available from
@@ -362,14 +366,15 @@ impl Error {
         matches!(self, Error::Certificate { .. })
     }
 
-    /// Network-level failure worth retrying (timeout, connection refused, …).
+    /// Network-level failure worth retrying (timeout, connection refused, a
+    /// destination that another network may allow, …).
     pub fn is_transient(&self) -> bool {
         match self {
             Error::Http(e) => {
                 find_rustls_error(e).is_none()
                     && (e.is_timeout() || e.is_connect() || e.is_request())
             }
-            Error::RateLimited { .. } | Error::Timeout(_) => true,
+            Error::RateLimited { .. } | Error::Timeout(_) | Error::Destination => true,
             Error::Status { status, .. } | Error::Api { status, .. } => *status >= 500,
             _ => false,
         }
@@ -398,6 +403,7 @@ impl Error {
             | Error::TwoFactorInvalid(_)
             | Error::Method(_)
             | Error::Url(_)
+            | Error::Destination
             | Error::Certificate { .. } => false,
             // A proxy's page, a redirect not followed, an answer that broke
             // off or could not be read; `Refused` is the client's own bound on

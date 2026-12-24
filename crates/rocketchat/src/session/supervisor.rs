@@ -443,6 +443,8 @@ pub(super) async fn monitor(
                 // the REST client's too: the first request after it would
                 // fail, or hang until its own limit.
                 core.rest.renew();
+            } else if mapped.is_connected() {
+                core.rest.renew_place();
             }
             if was.is_connected() && mapped.is_connected() {
                 // A whole disconnect/reconnect cycle happened between two wake-ups.
