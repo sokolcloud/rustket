@@ -2894,6 +2894,8 @@ fn commands_stay_refused_and_files_go_encrypted_in_encrypted_rooms() {
                 path: path.to_string_lossy().into_owned(),
                 name: "notes.txt".into(),
                 mime: None,
+                width: None,
+                height: None,
             };
             let options = FileOptions {
                 text: Some(format!("hedgewick-{case} text")),

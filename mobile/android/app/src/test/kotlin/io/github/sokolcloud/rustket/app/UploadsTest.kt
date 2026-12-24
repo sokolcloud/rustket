@@ -92,6 +92,18 @@ class UploadsTest {
         assertFalse(Staging.thumbnail(null))
     }
 
+    /** What an encrypted room's members get of a photo: the sides it is shown with. */
+    @Test
+    fun aTurnedPhotoSaysItsSidesTheOtherWay() {
+        assertEquals(4_000 to 3_000, Staging.sides(4_000, 3_000, 250, 187))
+        assertEquals(3_000 to 4_000, Staging.sides(4_000, 3_000, 187, 250))
+        assertEquals(4_000 to 3_000, Staging.sides(3_000, 4_000, 250, 187))
+        assertEquals(3_000 to 4_000, Staging.sides(3_000, 4_000, 187, 250))
+        // Nearly square, and square: nothing to tell a turn by, or nothing to turn.
+        assertEquals(1_001 to 1_000, Staging.sides(1_001, 1_000, 250, 250))
+        assertEquals(500 to 500, Staging.sides(500, 500, 250, 250))
+    }
+
     @Test
     fun aCopyLandsInADirectoryOfItsOwnWithTheNameAndType() {
         val staged = Staging.stage(root, item("../x/../report.pdf", "application/pdf", 3) { ByteArrayInputStream(byteArrayOf(1, 2, 3)) }, 10, ext) { true }

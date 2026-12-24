@@ -140,6 +140,8 @@ fn file(path: &Path, name: &str) -> FileToSend {
         path: path.to_string_lossy().into_owned(),
         name: name.to_owned(),
         mime: None,
+        width: None,
+        height: None,
     }
 }
 

@@ -412,7 +412,7 @@ private fun SheetLine(item: SheetItem, route: FileRoute?, enabled: Boolean, onRe
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 4.dp)) {
         Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
             val copy = item.copy
-            val thumb = if (copy != null && Staging.thumbnail(item.mime)) thumbnail(copy.file, item.mime) else null
+            val thumb = if (copy != null && Staging.thumbnail(item.mime)) thumbnail(copy) else null
             when {
                 item.copying -> CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                 thumb != null -> Image(
@@ -478,11 +478,11 @@ private fun SendKindMark(kind: SendKind) {
  * there, and when there is none. Decoded after its line was left: recycled.
  */
 @Composable
-private fun thumbnail(file: File, mime: String?): ImageBitmap? {
+private fun thumbnail(copy: StagedCopy): ImageBitmap? {
     val target = with(LocalDensity.current) { 48.dp.roundToPx() } * 2
     val decoder = LocalPictureDecoder.current ?: return null
-    val bitmap by produceState<ImageBitmap?>(null, file, target, decoder) {
-        val answer = Decoding.keepOrFree(HEADERS, free = { (it as? Decoded.Picture)?.picture?.recycle() }) { smallPicture(file, mime, target, decoder) }
+    val bitmap by produceState<ImageBitmap?>(null, copy.file, target, decoder) {
+        val answer = Decoding.keepOrFree(HEADERS, free = { (it as? Decoded.Picture)?.picture?.recycle() }) { smallPicture(copy, target, decoder) }
         value = (answer as? Decoded.Picture)?.picture?.asImageBitmap()
     }
     return bitmap
@@ -492,20 +492,23 @@ private fun thumbnail(file: File, mime: String?): ImageBitmap? {
 private val HEADERS = Dispatchers.IO.limitedParallelism(2)
 
 /**
- * The picture of [file] with a longer side of [target] to twice that, decoded in the picture process
+ * The picture of [copy] with a longer side of [target] to twice that, decoded in the picture process
  * under the same rules as a message's ([PictureHeader.opens], [ViewerRules.decodable]). While that process
- * cannot be had it is waited for.
+ * cannot be had it is waited for. The copy learns its sides ([StagedCopy.sides]) from it.
  */
-internal suspend fun smallPicture(file: File, mime: String?, target: Int, decoder: PictureDecoder<Bitmap>): Decoded<Bitmap> {
-    if (!ViewerRules.decodable(mime)) return Decoded.Cannot
+internal suspend fun smallPicture(copy: StagedCopy, target: Int, decoder: PictureDecoder<Bitmap>): Decoded<Bitmap> {
+    if (!ViewerRules.decodable(copy.mime)) return Decoded.Cannot
     try {
-        val header = FileBytes.header(file.path)
+        val header = FileBytes.header(copy.file.path)
         if (!header.opens()) return Decoded.Cannot
-        val request = PictureRequest(PictureSource.OnDisk(file), header.heavy, PictureFrames.limit(), 2 * target, asked = false) { w, h ->
+        var stored = 0 to 0
+        val request = PictureRequest(PictureSource.OnDisk(copy.file), header.heavy, PictureFrames.limit(), 2 * target, asked = false) { w, h ->
+            stored = w to h
             PictureFrames.sample(header, w, h, target)?.let { Wire.Plan(it, Wire.FIT, 2 * target, small = false) }
         }
         while (true) {
             val answer = decoder.decode(request)
+            if (answer is Decoded.Picture) copy.sides = Staging.sides(stored.first, stored.second, answer.picture.width, answer.picture.height)
             if (answer != Decoded.NoDecoder) return answer
             decoder.available.first { it }
         }

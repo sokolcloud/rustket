@@ -23,6 +23,24 @@ pub struct FileToSend {
     /// facade takes it from the name's extension (the desktop's table).
     #[uniffi(default)]
     pub mime: Option<String>,
+    /// The sides of a picture as it is shown, after the turn its EXIF data
+    /// asks for, when the host knows them: an encrypted room's members get
+    /// them with the file (the server measures the files of the others). Used
+    /// only when both are given, each from 1 to 10 000.
+    #[uniffi(default)]
+    pub width: Option<u32>,
+    #[uniffi(default)]
+    pub height: Option<u32>,
+}
+
+impl FileToSend {
+    /// The picture's sides, when both can be a picture's.
+    pub(crate) fn sides(&self) -> Option<(u32, u32)> {
+        let side = 1..=crate::dto::attachment::MAX_SIDE;
+        self.width
+            .zip(self.height)
+            .filter(|(w, h)| side.contains(w) && side.contains(h))
+    }
 }
 
 /// What `Room.send_file` sends with the file; later versions add fields with

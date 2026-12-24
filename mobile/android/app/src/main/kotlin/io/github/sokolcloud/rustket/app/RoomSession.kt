@@ -111,8 +111,8 @@ interface RoomHandle {
     /** Opens the room's thread list of [filter] and [text] (`Room.thread_list`). */
     suspend fun threadList(filter: ThreadFilter, text: String, observer: ThreadListObserver): ThreadListHandle
 
-    /** Sends the file at [path] as [name] (type [mime], or by the name's extension) with the message [text]; the upload's id. */
-    suspend fun sendFile(path: String, name: String, mime: String?, text: String?): String
+    /** Sends the file at [path] as [name] (type [mime], or by the name's extension) with the message [text]; of a picture its [sides] as it is shown, when known. The upload's id. */
+    suspend fun sendFile(path: String, name: String, mime: String?, text: String?, sides: Pair<Int, Int>?): String
 
     /** Stops upload [id] and removes it from the list. */
     suspend fun cancelUpload(id: String)
@@ -256,8 +256,8 @@ class FfiRoomHandle(private val room: Room) : RoomHandle {
     override suspend fun threadList(filter: ThreadFilter, text: String, observer: ThreadListObserver): ThreadListHandle =
         FfiThreadListHandle(room.threadList(filter, text, observer))
 
-    override suspend fun sendFile(path: String, name: String, mime: String?, text: String?): String =
-        room.sendFile(FileToSend(path, name, mime), FileOptions(text = text))
+    override suspend fun sendFile(path: String, name: String, mime: String?, text: String?, sides: Pair<Int, Int>?): String =
+        room.sendFile(FileToSend(path, name, mime, sides?.first?.toUInt(), sides?.second?.toUInt()), FileOptions(text = text))
 
     override suspend fun cancelUpload(id: String) = room.cancelUpload(id)
 
@@ -526,7 +526,7 @@ class RoomSession(
         stage = stage,
         send = { copy, text ->
             val h = synchronized(lock) { handle.takeUnless { closed } } ?: throw FfiException.UnknownRoom()
-            h.sendFile(copy.file.absolutePath, copy.name, copy.mime, text)
+            h.sendFile(copy.file.absolutePath, copy.name, copy.mime, text, copy.sides)
         },
         taken = { id, copy -> staged.sent(id, place, copy.dir) },
         problemOf = { e ->

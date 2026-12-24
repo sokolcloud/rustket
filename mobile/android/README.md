@@ -1279,8 +1279,20 @@ not exported, paths limited to `rustket/downloads` and `rustket/outgoing` in
   the file's actions instead), then by what the file's header says of the memory a decode holds
   (`PictureFrames`, below) and the bounds the picture process reads after it, sampled down by powers of two so that
   neither side passes 4096 px. The decoding runs in that process (The picture process). A GIF or WebP that moves
-  plays in the app through `ImageDecoder` from API 28, still below. A picture that says in its EXIF data how it
-  is to be turned is shown as its pixels lie, a still WebP as a JPEG or PNG.
+  plays in the app through `ImageDecoder` from API 28, still below. A photo stands as it was taken in the
+  row, the viewer, the send sheet and as an avatar: `PlatformWork` turns the finished picture by its
+  EXIF tag (all eight values), which `ExifTurn` reads: the one entry in the first directory of the first
+  block of a JPEG, PNG or WebP, never with the platform's `ExifInterface` (it reads the whole file and
+  every directory). A HEIC or AVIF is turned by its own
+  rotation box alone, never by a tag beside it (`BitmapFactory` applies neither). Without the memory for
+  the turned copy it is shown as its pixels lie. Save and Share give the file as it is, tag included.
+  Three things stay: the mirror box (`imir`) of a HEIC or AVIF is not applied, as the platform's
+  `MediaMetadataRetriever` tells the rotation only; on Android 8 no HEIC is turned; a server
+  with `FileUpload_RotateImages` off makes its thumbnail without the tag, so the photo lies in its row and
+  stands in the viewer.
+  The send sheet's small picture also says the sides as they are shown (`StagedCopy.sides`): a file for an
+  encrypted room carries them, so that the others keep the right place for it; one sent before its small
+  picture was made carries none, and stands in the place of a picture of unknown size.
   A decode that runs out of memory (here, in the send sheet's small pictures and in the
   timeline's loader) never ends the app; the app opens the file itself,
   so a file that went is the app's own sentence with a new download, never a platform

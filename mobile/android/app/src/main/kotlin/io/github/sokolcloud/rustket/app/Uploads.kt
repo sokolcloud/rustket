@@ -139,6 +139,10 @@ interface PickedItem {
 
 /** A picked item copied into the app's outgoing directory, ready to send. */
 class StagedCopy(val file: File, val name: String, val mime: String?, val size: Long) {
+    /** The sides of a picture as it is shown, once its small picture was made ([Staging.sides]): the members of an encrypted room get them. */
+    @Volatile
+    var sides: Pair<Int, Int>? = null
+
     /** The copy's own directory (`outgoing/<random>`), removed as a whole. */
     val dir: File get() = file.parentFile ?: file
 
@@ -187,6 +191,12 @@ object Staging {
         mime.startsWith("video/") -> SendKind.VIDEO
         mime.startsWith("audio/") -> SendKind.AUDIO
         else -> SendKind.OTHER
+    }
+
+    /** A picture whose file says [width]×[height], turned when its small picture ([shownWidth]×[shownHeight]) stands the other way. */
+    fun sides(width: Int, height: Int, shownWidth: Int, shownHeight: Int): Pair<Int, Int> {
+        val turned = if (width > height) shownWidth < shownHeight else width < height && shownWidth > shownHeight
+        return if (turned) height to width else width to height
     }
 
     /** Whether a small picture of a file of [mime] may be decoded ([PictureRoutes]: never an SVG). */

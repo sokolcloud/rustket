@@ -12,6 +12,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
@@ -30,6 +31,7 @@ import io.github.sokolcloud.rustket.app.PictureErrors
 import io.github.sokolcloud.rustket.app.PictureKind
 import io.github.sokolcloud.rustket.app.PictureLoader
 import io.github.sokolcloud.rustket.app.Shown
+import io.github.sokolcloud.rustket.app.StagedCopy
 import io.github.sokolcloud.rustket.app.ViewerRules
 import io.github.sokolcloud.rustket.ui.AttachmentContext
 import io.github.sokolcloud.rustket.ui.Attachments
@@ -47,8 +49,10 @@ import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.ByteBuffer
+import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.zip.CRC32
 import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +68,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -215,6 +220,9 @@ class PictureServiceTest {
         }
     }
 
+    private suspend fun small(file: File, type: String, target: Int, decoder: PictureDecoder<Bitmap>) =
+        smallPicture(StagedCopy(file, "a", type, file.length()), target, decoder)
+
     /** As the viewer asks: the process reads the app's file itself. */
     private fun PictureDecoder<Bitmap>.viewed(bytes: ByteArray, type: String?, asked: Boolean = false): Viewed = onDisk(bytes) { file ->
         val own = ViewerFileDecoder(LocalFile(file.path, type, bytes.size.toLong()), this, asked)
@@ -250,7 +258,7 @@ class PictureServiceTest {
     /** A photo that carries a gain map for bright screens shows its own pixels, wherever it is shown. */
     @Test
     fun aGainMapChangesNothing() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        assumeTrue("gain maps came with Android 14", Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
         val decoder = decoder()
         val photo = picture(3_000, 2_000, alpha = false)
         photo.gainmap = android.graphics.Gainmap(picture(750, 500, alpha = false))
@@ -273,7 +281,7 @@ class PictureServiceTest {
             assertFalse(bitmap.hasGainmap())
             assertTrue("$plan", raw(here(file, plan)).contentEquals(raw(bitmap)))
         }
-        val sheet = onDisk(file) { runBlocking { smallPicture(it, "image/jpeg", 250, decoder) } }.bitmap()
+        val sheet = onDisk(file) { runBlocking { small(it, "image/jpeg", 250, decoder) } }.bitmap()
         assertFalse(sheet.hasGainmap())
         assertEquals(0, decoder.link.ends)
     }
@@ -283,11 +291,7 @@ class PictureServiceTest {
     fun aPhotoInDisplayP3IsAsTheAppDecodedIt() {
         val p3 = ColorSpace.get(ColorSpace.Named.DISPLAY_P3)
         val wide = createBitmap(3_001, 2_000, colorSpace = p3)
-        android.graphics.Canvas(wide).drawPaint(
-            android.graphics.Paint().apply {
-                shader = android.graphics.LinearGradient(0f, 0f, 3_001f, 2_000f, Color.pack(1f, 0f, 0f, 1f, p3), Color.pack(0f, 1f, 0.5f, 1f, p3), android.graphics.Shader.TileMode.CLAMP)
-            },
-        )
+        wide.copyPixelsFromBuffer(ByteBuffer.wrap(raw(picture(3_001, 2_000, alpha = false))))
         val decoder = decoder()
         for (format in formats) {
             val file = wide.file(format)
@@ -302,6 +306,232 @@ class PictureServiceTest {
             assertEquals(ColorSpace.get(ColorSpace.Named.SRGB), row.colorSpace)
             assertTrue("$format", raw(here(file, plan)).contentEquals(raw(row)))
         }
+        assertEquals(0, decoder.link.ends)
+    }
+
+    /** An EXIF block that holds [tags] (type SHORT) and leads on to a directory at [next]. */
+    private fun exif(vararg tags: Pair<Int, Int>, count: Int = tags.size, next: Int = 0): ByteArray =
+        ByteBuffer.allocate(14 + 12 * tags.size).put("MM".toByteArray()).putShort(42).putInt(8).putShort(count.toShort()).apply {
+            for ((tag, value) in tags) putShort(tag.toShort()).putShort(3).putInt(1).putShort(value.toShort()).putShort(0)
+        }.putInt(next).array()
+
+    private fun turnedBy(orientation: Int) = exif(0x0112 to orientation)
+
+    private fun jpegWith(jpeg: ByteArray, exif: ByteArray): ByteArray {
+        val body = "Exif".toByteArray() + ByteArray(2) + exif
+        return jpeg.copyOf(2) + byteArrayOf(-1, 0xE1.toByte()) + ByteBuffer.allocate(2).putShort((body.size + 2).toShort()).array() + body + jpeg.drop(2)
+    }
+
+    private fun pngWith(png: ByteArray, exif: ByteArray): ByteArray {
+        val body = "eXIf".toByteArray() + exif
+        val sum = CRC32().apply { update(body) }.value.toInt()
+        // After the header's own chunk.
+        return png.copyOf(33) + ByteBuffer.allocate(4).putInt(exif.size).array() + body + ByteBuffer.allocate(4).putInt(sum).array() + png.drop(33)
+    }
+
+    /** A still [webp] of [w]×[h] in the extended form, which has room for a tag. */
+    private fun webpWith(webp: ByteArray, w: Int, h: Int, exif: ByteArray): ByteArray {
+        fun le(value: Int, n: Int) = ByteArray(n) { (value shr 8 * it).toByte() }
+        // Some versions write that form themselves.
+        val extended = String(webp, 12, 4) == "VP8X"
+        val head = if (extended) webp.copyOfRange(12, 30).also { it[8] = (it[8].toInt() or 8).toByte() } else "VP8X".toByteArray() + le(10, 4) + le(8, 4) + le(w - 1, 3) + le(h - 1, 3)
+        val body = "WEBP".toByteArray() + head + webp.drop(if (extended) 30 else 12) + "EXIF".toByteArray() + le(exif.size, 4) + exif + ByteArray(exif.size % 2)
+        return "RIFF".toByteArray() + le(body.size, 4) + body
+    }
+
+    /** [b] as a viewer that knows the tag shows it: the pixel of each place, looked up by hand. */
+    private fun turned(b: Bitmap, orientation: Int): Bitmap {
+        val (w, h) = b.width to b.height
+        // The bytes themselves: colours read one by one are converted on the way.
+        val from = raw(b)
+        val each = b.rowBytes / w
+        val (tw, th) = if (orientation >= 5) h to w else w to h
+        val to = ByteArray(from.size)
+        for (y in 0 until th) for (x in 0 until tw) {
+            val (fx, fy) = when (orientation) {
+                2 -> w - 1 - x to y
+                3 -> w - 1 - x to h - 1 - y
+                4 -> x to h - 1 - y
+                5 -> y to x
+                6 -> y to h - 1 - x
+                7 -> w - 1 - y to h - 1 - x
+                8 -> w - 1 - y to x
+                else -> x to y
+            }
+            for (i in 0 until each) to[(y * tw + x) * each + i] = from[(fy * w + fx) * each + i]
+        }
+        return createBitmap(tw, th, b.config!!, b.hasAlpha(), b.colorSpace!!).apply { copyPixelsFromBuffer(ByteBuffer.wrap(to)) }
+    }
+
+    private fun assertSame(what: String, expected: Bitmap, there: Bitmap) {
+        assertEquals(what, expected.width to expected.height, there.width to there.height)
+        assertEquals(what, expected.config, there.config)
+        assertEquals(what, expected.colorSpace, there.colorSpace)
+        assertEquals(what, expected.hasAlpha(), there.hasAlpha())
+        assertTrue(what, raw(expected).contentEquals(raw(there)))
+    }
+
+    /** [file] in every place a picture is shown. */
+    private fun PictureDecoder<Bitmap>.everywhere(file: ByteArray, type: String): Map<String, Bitmap> {
+        fun loaded(side: Int, kind: PictureKind) = runBlocking {
+            withTimeout(120_000) { Picture.decode(Fetched(file, type), PictureLoader.Key("s", "u", side, kind), this@everywhere) }
+        }.let { (it as Picture.Bitmap).image.asAndroidBitmap() }
+        return mapOf(
+            "the row" to loaded(100, PictureKind.IMAGE),
+            "an avatar" to loaded(40, PictureKind.AVATAR),
+            "the viewer" to (viewed(file, type) as Viewed.Still).bitmap,
+            "the sheet" to onDisk(file) { f ->
+                val copy = StagedCopy(f, "a", type, f.length())
+                val small = runBlocking { smallPicture(copy, 60, this@everywhere) }.bitmap()
+                assertTrue("the file stays as it is", file.contentEquals(f.readBytes()))
+                val whole = (viewed(file, type) as Viewed.Still).bitmap
+                assertEquals("the sides the file is sent with", whole.width to whole.height, copy.sides)
+                small
+            },
+        )
+    }
+
+    private fun assertTurned(decoder: PictureDecoder<Bitmap>, what: String, type: String, plain: ByteArray, tagged: ByteArray, orientation: Int) {
+        val upright = decoder.everywhere(plain, type)
+        for ((place, there) in decoder.everywhere(tagged, type)) assertSame("$what in $place", turned(upright.getValue(place), orientation), there)
+    }
+
+    /** A photo stands as it was taken, whatever the camera did with it. */
+    @Test
+    fun aPhotoIsTurnedAsItsTagSays() {
+        val decoder = decoder()
+        val jpeg = picture(300, 200, alpha = false).file(Bitmap.CompressFormat.JPEG)
+        for (orientation in 1..8) assertTurned(decoder, "JPEG $orientation", "image/jpeg", jpeg, jpegWith(jpeg, turnedBy(orientation)), orientation)
+        // In the colours it came with, and with half the bytes a pixel.
+        val wide = createBitmap(300, 200, colorSpace = ColorSpace.get(ColorSpace.Named.DISPLAY_P3))
+        wide.copyPixelsFromBuffer(ByteBuffer.wrap(raw(picture(300, 200, alpha = false))))
+        val p3 = wide.file(Bitmap.CompressFormat.JPEG)
+        assertTurned(decoder, "Display P3", "image/jpeg", p3, jpegWith(p3, turnedBy(6)), 6)
+        assertEquals(wide.colorSpace, (decoder.viewed(jpegWith(p3, turnedBy(6)), "image/jpeg") as Viewed.Still).bitmap.colorSpace)
+        val small = Wire.Plan(1, Wire.FIT, 300, small = true)
+        assertSame("565", turned(decoder.now(jpeg, small).bitmap(), 8), decoder.now(jpegWith(jpeg, turnedBy(8)), small).bitmap())
+        assertEquals(Bitmap.Config.RGB_565, decoder.now(jpegWith(jpeg, turnedBy(8)), small).bitmap().config)
+        assertEquals(0, decoder.link.ends)
+    }
+
+    @Test
+    fun aPngAndAWebpAreTurnedToo() {
+        val decoder = decoder()
+        for (alpha in listOf(false, true)) {
+            val png = picture(300, 200, alpha).file(Bitmap.CompressFormat.PNG)
+            assertTurned(decoder, "PNG", "image/png", png, pngWith(png, turnedBy(6)), 6)
+        }
+        @Suppress("DEPRECATION")
+        val webp = picture(300, 200, alpha = false).file(Bitmap.CompressFormat.WEBP)
+        assertTurned(decoder, "WebP", "image/webp", webp, webpWith(webp, 300, 200, turnedBy(8)), 8)
+        assertEquals(0, decoder.link.ends)
+    }
+
+    /** The colours of the four corners: stored, both files have red, green, blue and white from the top left. */
+    private fun corners(b: Bitmap): String = listOf(b.width / 4 to b.height / 4, b.width * 3 / 4 to b.height / 4, b.width / 4 to b.height * 3 / 4, b.width * 3 / 4 to b.height * 3 / 4)
+        .joinToString("") { (x, y) ->
+            val c = b.getPixel(x, y)
+            when (listOf(Color.red(c), Color.green(c), Color.blue(c)).map { it > 128 }) {
+                listOf(true, false, false) -> "R"
+                listOf(false, true, false) -> "G"
+                listOf(false, false, true) -> "B"
+                listOf(true, true, true) -> "W"
+                else -> "?"
+            }
+        }
+
+    /** [heif] with its rotation box at [box] quarters to the left and its tag at [tag]. */
+    private fun heif(heif: String, box: Int, tag: Int): ByteArray {
+        val bytes = Base64.getDecoder().decode(heif)
+        val text = String(bytes, Charsets.ISO_8859_1)
+        bytes[text.indexOf("irot") + 4] = box.toByte()
+        val entry = String(turnedBy(6), 0, 18, Charsets.ISO_8859_1)
+        assertTrue(text.contains("irot") && text.contains(entry))
+        bytes[text.indexOf(entry) + 19] = tag.toByte()
+        return bytes
+    }
+
+    /** A HEIF has a box of its own for the turn, and a camera writes the tag beside it: only the box counts, once. */
+    @Test
+    fun aHeifIsTurnedByItsBoxAndOnlyOnce() {
+        val kinds = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) add("image/heic" to HEIC)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add("image/avif" to AVIF)
+        }
+        assumeTrue("HEIC came with Android 9", kinds.isNotEmpty())
+        val decoder = decoder()
+        for ((type, heif) in kinds) for (tag in listOf(1, 6, 8)) for ((box, corners) in listOf("RGBW", "GWRB", "WBGR", "BRWG").withIndex()) {
+            val what = "$type, box $box, tag $tag"
+            for ((place, there) in decoder.everywhere(heif(heif, box, tag), type)) {
+                assertEquals("$what in $place", corners, corners(there))
+                if (place != "an avatar") assertEquals("$what in $place", box % 2 == 1, there.height > there.width)
+            }
+        }
+        assertEquals("not in the process", 0, decoder.link.sessions)
+    }
+
+    /** What is no turn, or cannot be read, leaves the picture as it is stored. */
+    @Test
+    fun aTagThatSaysNothingTurnsNothing() {
+        val decoder = decoder()
+        val jpeg = picture(300, 200, alpha = false).file(Bitmap.CompressFormat.JPEG)
+        val png = picture(300, 200, alpha = false).file(Bitmap.CompressFormat.PNG)
+        for ((what, exif) in listOf(
+            "0" to turnedBy(0),
+            "9" to turnedBy(9),
+            "65535" to turnedBy(65_535),
+            "a directory that leads to itself" to exif(0x0112 to 0, next = 8),
+            "one inside that is itself" to exif(0x8769 to 8, 0x8825 to 8, 0xA005 to 8),
+            "more entries than there are" to exif(0x0112 to 0, count = 65_535),
+            "cut short" to turnedBy(6).copyOf(9),
+            "nothing" to ByteArray(0),
+            "noise" to ByteArray(60_000) { (it * 31).toByte() },
+        )) {
+            assertTurned(decoder, "JPEG, $what", "image/jpeg", jpeg, jpegWith(jpeg, exif), 1)
+            assertTurned(decoder, "PNG, $what", "image/png", png, pngWith(png, exif), 1)
+        }
+        // Other sizes in the tag change nothing about the picture's own.
+        assertTurned(decoder, "other sizes", "image/jpeg", jpeg, jpegWith(jpeg, exif(0x0100 to 9_000, 0x0101 to 7, 0x0112 to 6)), 6)
+        // One of two counts, once.
+        val twice = decoder.now(jpegWith(jpeg, exif(0x0112 to 6, 0x0112 to 6)), Wire.Plan(1, Wire.FIT, 300, small = false)).bitmap()
+        assertEquals(200 to 300, twice.width to twice.height)
+        assertEquals(0, decoder.link.ends)
+    }
+
+    /** Files made to keep a reader of the tag busy are ordinary pictures: the first block's first directory counts, and it is short work. */
+    @Test
+    fun filesFullOfTagsOpenAsOrdinaryPicturesDo() {
+        val decoder = decoder()
+        val jpeg = picture(128, 64, alpha = false).file(Bitmap.CompressFormat.JPEG)
+        val png = picture(128, 64, alpha = false).file(Bitmap.CompressFormat.PNG)
+        // As many entries as a segment holds, all of them directories to look into.
+        val full = exif(*Array(5_400) { listOf(0x8769, 0x8825, 0xA005)[it % 3] to 8 })
+        val pid = decoder.run { now(jpeg, Wire.Plan(1, Wire.FIT, 128, small = false)); link.pid }
+        fun check(what: String, type: String, plain: ByteArray, file: ByteArray, orientation: Int) {
+            val at = SystemClock.elapsedRealtime()
+            assertTurned(decoder, what, type, plain, file, orientation)
+            assertTrue("$what in ${SystemClock.elapsedRealtime() - at} ms", SystemClock.elapsedRealtime() - at < 30_000)
+            assertEquals("$what: ${decoder.link.lastEnd}", 0, decoder.link.ends)
+        }
+        val many = (1..64).fold(ByteArrayOutputStream().apply { write(jpeg, 0, 2) }) { out, _ -> out.apply { write(jpegWith(jpeg, full).let { it.copyOfRange(2, it.size - jpeg.size + 2) }) } }.toByteArray() + jpeg.drop(2)
+        check("64 blocks", "image/jpeg", jpeg, many, 1)
+        check("64 blocks behind a tag", "image/jpeg", jpeg, jpegWith(many, turnedBy(6)), 6)
+        val large = exif(*Array(65_535) { listOf(0x8769, 0x8825, 0xA005)[it % 3] to 8 })
+        check("one large block", "image/png", png, pngWith(png, large + ByteArray(1 shl 20)), 1)
+        assertEquals("the same process", pid, decoder.link.pid)
+        assertTurned(decoder, "an ordinary one after them", "image/jpeg", jpeg, jpegWith(jpeg, turnedBy(8)), 8)
+    }
+
+    /** The largest a viewer shows: both the picture and the turned one are within what the process may hold. */
+    @Test
+    fun theLargestPictureIsTurnedWithinItsLimits() {
+        val decoder = decoder()
+        val side = ViewerRules.MAX_DECODED
+        val jpeg = picture(side, side - 96, alpha = false).file(Bitmap.CompressFormat.JPEG)
+        val plain = (decoder.viewed(jpeg, "image/jpeg") as Viewed.Still).bitmap
+        val there = (decoder.viewed(jpegWith(jpeg, turnedBy(6)), "image/jpeg") as Viewed.Still).bitmap
+        assertEquals(side - 96 to side, there.width to there.height)
+        for ((x, y) in listOf(0 to 0, 4_095 to 0, 0 to 3_999, 4_095 to 3_999, 1_234 to 2_345)) assertEquals(plain.getPixel(x, y), there.getPixel(3_999 - y, x))
         assertEquals(0, decoder.link.ends)
     }
 
@@ -361,7 +591,7 @@ class PictureServiceTest {
         // Each a file of its own.
         val files = (1..20).map { i -> File.createTempFile("photo", null, app.cacheDir).apply { writeBytes(photo + i.toByte()) } }
         try {
-            val shown = files.map { async(Dispatchers.IO) { smallPicture(it, "image/jpeg", 250, decoder) } }
+            val shown = files.map { async(Dispatchers.IO) { small(it, "image/jpeg", 250, decoder) } }
             delay(100)
             decoder.shown()
             for (picture in withTimeout(240_000) { shown.awaitAll() }) assertEquals(250 to 187, picture.bitmap().let { it.width to it.height })
@@ -370,11 +600,11 @@ class PictureServiceTest {
         } finally {
             files.forEach { it.delete() }
         }
-        assertEquals(Decoded.Cannot, smallPicture(files[0], "image/jpeg", 250, decoder))
-        assertEquals("never an SVG", Decoded.Cannot, onDisk(photo) { runBlocking { smallPicture(it, "image/svg+xml", 250, decoder) } })
+        assertEquals(Decoded.Cannot, small(files[0], "image/jpeg", 250, decoder))
+        assertEquals("never an SVG", Decoded.Cannot, onDisk(photo) { runBlocking { small(it, "image/svg+xml", 250, decoder) } })
         // What the header check refuses for a message is not opened here either.
         val raw = byteArrayOf(0x49, 0x49, 0x2A, 0) + ByteArray(100)
-        assertEquals(Decoded.Cannot, onDisk(raw) { runBlocking { smallPicture(it, "image/tiff", 250, decoder) } })
+        assertEquals(Decoded.Cannot, onDisk(raw) { runBlocking { small(it, "image/tiff", 250, decoder) } })
         assertEquals(20, decoder.link.sessions)
     }
 
@@ -689,3 +919,19 @@ class PictureServiceTest {
         assertTrue(decoder.link.ends > 0)
     }
 }
+
+/** 128×64, four colours, a rotation box and a tag; made with libheif and libavif. */
+private const val HEIC =
+    "AAAAHGZ0eXBoZWljAAAAAG1pZjFoZWljbWlhZgAAAY1tZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAAAAAAAAAAAAAAAAAAAA5waXRtAAAAAAABAAAANGlsb2MAAAAAREAAAgAB" +
+        "AAAAAAGxAAEAAAAAAAAASwACAAAAAAH8AAEAAAAAAAAAJAAAADhpaW5mAAAAAAACAAAAFWluZmUCAAAAAAEAAGh2YzEAAAAAFWluZmUCAAABAAIAAEV4aWYAAAAAzGlwcnAAAACtaXBj" +
+        "bwAAAHhodmNDAQNwAAAAAAAAAAAAHvAA/P34+AAADwMgAAEAGEABDAH//wNwAAADAJAAAAMAAAMAHroCQCEAAQArQgEBA3AAAAMAkAAAAwAAAwAeoBAgQWW6kkprm4CGgwIAAAMAAgAA" +
+        "AwACECIAAQAHRAHBcrAiQAAAABRpc3BlAAAAAAAAAIAAAABAAAAAEHBpeGkAAAAAAwgICAAAAAlpcm90AwAAABdpcG1hAAAAAAAAAAEAAQSBAgOEAAAAGmlyZWYAAAAAAAAADmNkc2MA" +
+        "AgABAAEAAAB3bWRhdAAAAEcoAa8TgOaocNP//iaUf/0654fp5dLQln/903sL/Nyhf/HjNXP/9KbUwKx+Ocnf3sa//On63ARgf+R26f+aBzDnjCPh/qbvcAAAAAZFeGlmAABNTQAqAAAA" +
+        "CAABARIAAwAAAAEABgAAAAAAAA=="
+
+private const val AVIF =
+    "AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAE9bWV0YQAAAAAAAAAoaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAGxpYmF2aWYAAAAADnBpdG0AAAAAAAEAAAAsaWxv" +
+        "YwAAAABEAAACAAEAAAABAAABiQAAADgAAgAAAAEAAAFlAAAAJAAAAEFpaW5mAAAAAAACAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAAAZaW5mZQIAAAAAAgAARXhpZkV4aWYAAAAA" +
+        "GmlyZWYAAAAAAAAADmNkc2MAAgABAAEAAAB0aXBycAAAAFRpcGNvAAAAFGlzcGUAAAAAAAAAgAAAAEAAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBAAwAAAAAE2NvbHJuY2x4AAIAAgAC" +
+        "gAAAAAlpcm90AwAAABhpcG1hAAAAAAAAAAEAAQUBAoMEhQAAAGRtZGF0AAAABkV4aWYAAE1NACoAAAAIAAEBEgADAAAAAQAGAAAAAAAAEgAKBhgZf//IhDIsF8AAAEAA8sjR0HmPs60t" +
+        "QF3qA1tqqxSC/egjWny4IxjiDl9nJsxi0livW4w="

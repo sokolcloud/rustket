@@ -96,6 +96,7 @@ struct Entry {
     size: u64,
     text: Option<String>,
     description: Option<String>,
+    sides: Option<(u32, u32)>,
     /// Grows with every start: a late result of an earlier run is ignored.
     attempt: u64,
     state: State,
@@ -134,6 +135,7 @@ pub(crate) struct Checked {
     mime: String,
     text: Option<String>,
     description: Option<String>,
+    sides: Option<(u32, u32)>,
     reply: Reply<String>,
     /// The file's size, or `None` when it is no regular file the app can
     /// read.
@@ -234,6 +236,7 @@ pub(super) fn send_file(
                     mime: p.mime,
                     text: p.text,
                     description: p.description,
+                    sides: p.sides,
                     reply,
                     size,
                     sealer: p.sealer,
@@ -258,6 +261,8 @@ struct Prepared {
     mime: String,
     text: Option<String>,
     description: Option<String>,
+    /// A picture's ([`FileToSend::sides`]).
+    sides: Option<(u32, u32)>,
     /// The room's key, when the decision as the file was accepted was to
     /// encrypt it.
     sealer: Option<UploadSealer>,
@@ -292,6 +297,7 @@ fn prepare(
         return Err(refused(Refusal::TooManyUploads));
     }
     asset_client(actor)?;
+    let sides = file.sides();
     let path = PathBuf::from(file.path);
     let raw = match file.name.trim() {
         "" => path
@@ -314,6 +320,7 @@ fn prepare(
         mime,
         text,
         description,
+        sides,
         sealer,
     })
 }
@@ -435,6 +442,7 @@ fn checked(actor: &mut Actor, epoch: u64, c: Checked) {
         mime,
         text,
         description,
+        sides,
         reply,
         size,
         sealer,
@@ -470,6 +478,7 @@ fn checked(actor: &mut Actor, epoch: u64, c: Checked) {
         size,
         text,
         description,
+        sides,
         attempt: 0,
         state: State::Waiting,
         sealed: sealer.is_some(),
@@ -678,6 +687,7 @@ fn start_encrypted(actor: &mut Actor, i: usize, rest: RestClient, sealer: Upload
         mime: e.mime.clone(),
         caption: e.text.clone(),
         alt: e.description.clone(),
+        sides: e.sides,
         progress: progress(tx.clone(), epoch, id.clone(), attempt),
         dir,
         gate,
@@ -1343,6 +1353,7 @@ mod tests {
                 size: file_size(file).unwrap(),
                 text: None,
                 description: None,
+                sides: None,
                 attempt: 0,
                 state: State::Waiting,
                 sealed: sealer.is_some(),
@@ -1438,6 +1449,8 @@ mod tests {
                 path: path.to_string_lossy().into_owned(),
                 name: "secret-name.txt".into(),
                 mime: None,
+                width: None,
+                height: None,
             },
             FileOptions {
                 text: Some("hedgewick text".into()),
@@ -1491,6 +1504,8 @@ mod tests {
             path: path.to_string_lossy().into_owned(),
             name: "secret-name.txt".into(),
             mime: None,
+            width: None,
+            height: None,
         };
         send_file(&mut r.actor, 1, file, FileOptions::default(), reply);
         r.suspend();

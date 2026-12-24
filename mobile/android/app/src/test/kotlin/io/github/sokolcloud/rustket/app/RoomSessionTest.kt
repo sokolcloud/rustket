@@ -152,8 +152,8 @@ class FakeRoom : RoomHandle {
     var fileAnswer: suspend (String, String?) -> String = { name, _ -> "up-$name" }
     var uploadAnswer: suspend (String) -> Unit = {}
 
-    override suspend fun sendFile(path: String, name: String, mime: String?, text: String?): String {
-        calls += "file:$name|$text"
+    override suspend fun sendFile(path: String, name: String, mime: String?, text: String?, sides: Pair<Int, Int>?): String {
+        calls += "file:$name|$text" + sides?.let { "|${it.first}x${it.second}" }.orEmpty()
         check()
         // As the facade: the row is published before the id is answered.
         return fileAnswer(name, text).also { id -> uploads = uploads + UploadRow(id, name, 0u, 0u, UploadState.Waiting) }

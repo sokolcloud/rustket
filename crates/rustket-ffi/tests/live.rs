@@ -1870,6 +1870,8 @@ fn live_send_file_into_a_room_and_a_thread() {
             path: path.to_string_lossy().into_owned(),
             name: name.to_owned(),
             mime: mime.map(str::to_owned),
+            width: None,
+            height: None,
         };
         let options = rustket_ffi::FileOptions {
             text: None,
@@ -3036,6 +3038,8 @@ fn live_room_details() {
         path: notes.to_string_lossy().into_owned(),
         name: "f8-notes.txt".into(),
         mime: Some("text/plain".into()),
+        width: None,
+        height: None,
     };
     let r = alice_room.clone();
     call("send_file", async move {
@@ -4242,6 +4246,8 @@ fn live_avatar_set_and_reset() {
         path: path.to_string_lossy().into_owned(),
         name: "avatar.png".into(),
         mime: Some("image/png".into()),
+        width: None,
+        height: None,
     };
     let a = account.clone();
     let set = own_write("set_avatar", || {
@@ -4915,6 +4921,8 @@ fn live_e2e_reads_an_encrypted_message() {
         path: path.to_string_lossy().into_owned(),
         name: answer_name.clone(),
         mime: None,
+        width: None,
+        height: None,
     };
     let rr = r.clone();
     call("send_file", async move {

@@ -2033,11 +2033,13 @@ file, of any size the server allows.
 `Room.send_file(file, options)` sends a file into the handle's room, or into
 the thread of a thread handle, as the desktop's upload dialog does
 (`rooms.media`, then `rooms.mediaConfirm`; `crates/rustket-ffi/src/account/rooms/uploads.rs`).
-`FileToSend { path, name, mime }`: an absolute path of a regular file the
+`FileToSend { path, name, mime, width, height }`: an absolute path of a regular file the
 app can read (a relative one is `InvalidArgument`; Android: copy a picked
 document into the cache first), the
-name the room shows (empty: the path's last component) and the type when
-the host knows it. `FileOptions { text, description }`: the message sent
+name the room shows (empty: the path's last component), the type when
+the host knows it, and a picture's sides as it is shown, turned by its EXIF data
+(they go only into an encrypted message's payload as `image_dimensions`; the server
+measures the files it can read). `FileOptions { text, description }`: the message sent
 with the file (`msg`) and its caption (`description`). The call answers the
 upload's id once its row is in the uploads.
 
@@ -4971,8 +4973,8 @@ sending files):
    answering the upload's id (Kotlin `room.sendFile(file, options)`, Swift
    `sendFile(file:options:)`), `uploads()` (synchronous),
    `cancel_upload(id)`, `retry_upload(id)` (both async), `discard_upload(id)`
-   (returns at once). New records `FileToSend { path, name, mime }` (`mime`
-   defaults to null), `FileOptions { text, description }` (both default to
+   (returns at once). New records `FileToSend { path, name, mime, width, height }` (all
+   but `path` and `name` default to null), `FileOptions { text, description }` (both default to
    null), `UploadRow { id, name, size, sent, state }`, enum `UploadState`
    (`Waiting`, `Uploading`, `Failed { error }`).
 8. `RoomObserver` has a new method `on_uploads(uploads) -> Result`: every

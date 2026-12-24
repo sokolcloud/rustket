@@ -30,7 +30,7 @@ pub(crate) const MAX_ATTACHMENTS: usize = 32;
 /// The largest image side, in pixels, that a size given by the server is
 /// taken for (the desktop decodes nothing larger); outside 1..=this the size
 /// is `None`.
-const MAX_SIDE: u32 = 10_000;
+pub(crate) const MAX_SIDE: u32 = 10_000;
 
 /// One attachment of a message, in the order the desktop shows them.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]

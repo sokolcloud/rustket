@@ -360,9 +360,11 @@ class SendSheetTest {
         s.sheet.add(listOf(Item("a.pdf")), null)
         s.sheet.state.await("staged") { st -> st.items.singleOrNull()?.copy != null }
         val dir = s.sheet.state.value.items.single().copy!!.dir
+        // Of a picture its sides go with it.
+        s.sheet.state.value.items.single().copy!!.sides = 3 to 4
         s.sheet.send()
         s.sheet.state.await("sent") { !it.open }
-        assertEquals(listOf("file:a.pdf|null"), room.calls.filter { it.startsWith("file:") })
+        assertEquals(listOf("file:a.pdf|null|3x4"), room.calls.filter { it.startsWith("file:") })
         assertTrue(staged.holds("up-a.pdf"))
         // A list from before the send that arrives late: the copy stays (the facade's list holds it).
         val judged = s.uploadsJudged.value

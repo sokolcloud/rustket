@@ -39,6 +39,8 @@ class DecoderGuardTest {
             setOf("PlatformWork.kt", "PictureService.kt", "HeifHere.kt", "ObedientPictureService.kt"),
             naming(Regex("""\bPlatformWork\b""")),
         )
+        // The platform's reads a whole file and every directory in it: [ExifTurn] reads the one entry.
+        assertEquals(emptySet<String>(), naming(Regex("ExifInterface")))
         // The picture process cannot have a hardware bitmap, which is what ImageDecoder makes by itself.
         for ((file, code) in sources) {
             if (file.parentFile?.name == "decoder" && "ImageDecoder" in code) assertTrue(file.name, "ALLOCATOR_SOFTWARE" in code)

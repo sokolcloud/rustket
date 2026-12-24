@@ -190,6 +190,8 @@ fn png(path: String) -> FileToSend {
         path,
         name: "me.png".into(),
         mime: Some("image/png".into()),
+        width: None,
+        height: None,
     }
 }
 
@@ -511,6 +513,8 @@ fn avatar_checks_size_before_reading() {
             path: s.file("empty.txt", 0),
             name: String::new(),
             mime: None,
+            width: None,
+            height: None,
         }),
         Err(refused(Refusal::FileEmpty))
     );
@@ -531,6 +535,8 @@ fn avatar_refuses_other_types() {
         path: s.file(name, 10),
         name: String::new(),
         mime: mime.map(str::to_owned),
+        width: None,
+        height: None,
     };
     for f in [
         file("a.svg", None),
@@ -577,6 +583,8 @@ fn avatar_success_raises_avatar_changed() {
             path: path.to_string_lossy().into_owned(),
             name: "my-picture.png".into(),
             mime: None,
+            width: None,
+            height: None,
         }),
         Ok(())
     );
@@ -773,6 +781,8 @@ fn no_profile_value_in_errors_or_logs() {
             path: s.file(&format!("{FILE}.svg"), 10),
             name: format!("{FILE}.svg"),
             mime: None,
+            width: None,
+            height: None,
         })
         .unwrap_err(),
     );

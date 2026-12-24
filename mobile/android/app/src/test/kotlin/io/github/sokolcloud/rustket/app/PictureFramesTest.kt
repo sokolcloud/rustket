@@ -157,6 +157,17 @@ class PictureFramesTest {
     }
 
     @Test
+    fun aGifSaysOneOfItsTwoVersions() {
+        for (version in listOf("GIF87a", "GIF89a")) {
+            val b = join(version.toByteArray(), gif(300, 200).copyOfRange(6, 13))
+            assertEquals(300 to 200, header(b).run { width to height })
+            assertTrue(version, shown(b, 300, 200, small))
+        }
+        for (other in listOf("GIF88a", "GIF8aa", "GIF89b", "GIF87A", "GIF80a")) assertCard(other, join(other.toByteArray(), gif(100, 100).copyOfRange(6, 13)))
+        assertCard("cut short", "GIF89".toByteArray())
+    }
+
+    @Test
     fun anIconThatNamesItselfAHeifIsAnIcon() {
         val rest = join("ftypheic".toByteArray(), be(0, 4), "mif1".toByteArray(), box("meta", be(0, 4), ispe(10, 10)))
         assertTrue(header(join(be(20, 4), rest)).opens(large))

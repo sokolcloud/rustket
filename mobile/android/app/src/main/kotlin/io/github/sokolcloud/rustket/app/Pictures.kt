@@ -740,7 +740,9 @@ class PictureHeader private constructor(
             b.is8(0, 0xFF, 0xD8, 0xFF) -> jpeg(b)
             // "RIFF", then "WEBPVP" as the platform asks for it.
             b.is8(0, 0x52, 0x49, 0x46, 0x46) && b.is8(8, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50) -> webp(b)
-            b.is8(0, 0x47, 0x49, 0x46, 0x38) -> PictureHeader(b.le(6, 2), b.le(8, 2), FRAME, moving = true)
+            // "GIF87a" or "GIF89a".
+            b.is8(0, 0x47, 0x49, 0x46, 0x38, 0x37, 0x61) || b.is8(0, 0x47, 0x49, 0x46, 0x38, 0x39, 0x61) ->
+                PictureHeader(b.le(6, 2), b.le(8, 2), FRAME, moving = true)
             // Its first box is short; an icon could have the same word there.
             b.is8(0, 0, 0, 0) && b.is8(4, 0x66, 0x74, 0x79, 0x70) -> heif(b)
             b.is8(0, 0x42, 0x4D) -> PictureHeader(0, 0, FRAME)

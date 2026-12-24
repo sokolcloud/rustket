@@ -160,6 +160,8 @@ pub(in crate::account) struct EncryptedUpload {
     pub caption: Option<String>,
     /// The description: the encrypted metadata's alt text.
     pub alt: Option<String>,
+    /// A picture's, for the encrypted payload.
+    pub sides: Option<(u32, u32)>,
     pub progress: ProgressFn,
     /// The account's download directory (the temporary file's place).
     pub dir: PathBuf,
@@ -282,6 +284,7 @@ pub(in crate::account) async fn upload(job: EncryptedUpload) -> Result<Message, 
         mime,
         caption,
         alt,
+        sides,
         progress,
         dir,
         gate,
@@ -306,7 +309,7 @@ pub(in crate::account) async fn upload(job: EncryptedUpload) -> Result<Message, 
     let mut prepared = sealer
         .seal(enc, &name, &mime)
         .map_err(|e| EncryptFail::Error(encrypt_error(&e)))?;
-    core_files::finish_upload_with(&sealer, &mut prepared, alt, &caption, None)
+    core_files::finish_upload_with(&sealer, &mut prepared, alt, &caption, sides)
         .map_err(upload_error)?;
     let file = tokio::fs::File::open(&temp.0)
         .await
@@ -328,7 +331,7 @@ pub(in crate::account) async fn upload(job: EncryptedUpload) -> Result<Message, 
             &mut prepared,
             &uploaded,
             &caption,
-            None,
+            sides,
         )
         .await
         .map_err(upload_error)

@@ -1058,6 +1058,8 @@ fn send_file(room: &Arc<Room>, path: &Path, name: &str, word: &str) -> Result<St
         path: path.to_string_lossy().into_owned(),
         name: name.to_owned(),
         mime: None,
+        width: None,
+        height: None,
     };
     let options = FileOptions {
         text: Some(format!("{word} text")),
@@ -1065,6 +1067,59 @@ fn send_file(room: &Arc<Room>, path: &Path, name: &str, word: &str) -> Result<St
     };
     let r = room.clone();
     call("send_file", async move { r.send_file(f, options).await })
+}
+
+/// The members of an encrypted room get a picture's sides as its sender's
+/// host measured them (the web's `image_dimensions`), and nothing where they
+/// cannot be a picture's or the file is none.
+#[test]
+fn an_encrypted_picture_carries_its_sides() {
+    if proxied() {
+        return;
+    }
+    for (name, width, height, says) in [
+        (
+            "photo.jpg",
+            Some(3000),
+            Some(4000),
+            json!({"width": 3000, "height": 4000}),
+        ),
+        ("photo.jpg", None, None, Value::Null),
+        ("photo.jpg", Some(3000), None, Value::Null),
+        ("photo.jpg", Some(3000), Some(0), Value::Null),
+        ("photo.jpg", Some(3000), Some(u32::MAX), Value::Null),
+        ("notes.txt", Some(3000), Some(4000), Value::Null),
+    ] {
+        let (mock, _rooms) = mock();
+        upload_routes(&mock, None);
+        let r = reader(&mock, "e2e-files-sides", true);
+        r.obs
+            .wait_timeline("files encrypted", |t| t.header.encryption.files_encrypted);
+        let path = host_file(name, b"picture");
+        let f = FileToSend {
+            path: path.to_string_lossy().into_owned(),
+            name: name.to_owned(),
+            mime: None,
+            width,
+            height,
+        };
+        let room = r.room.clone();
+        let id = call("send_file", async move {
+            room.send_file(f, FileOptions::default()).await
+        })
+        .unwrap();
+        let confirm = mock.wait_request(|q| q.is("POST", &confirm_path()));
+        wait_gone(&r, &id);
+        let body = confirm.json();
+        let payload = room_key()
+            .decrypt_json(&EncryptedContent::from_value(&body["content"]).unwrap())
+            .unwrap();
+        assert_eq!(
+            payload["attachments"][0]["image_dimensions"], says,
+            "{name} {width:?} {height:?}"
+        );
+        assert!(!traffic(&mock).contains("image_dimensions"));
+    }
 }
 
 fn upload_op(room: &Arc<Room>, id: &str, retry: bool) -> Result<(), FfiError> {

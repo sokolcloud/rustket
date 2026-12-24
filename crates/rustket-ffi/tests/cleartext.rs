@@ -488,6 +488,8 @@ fn cleartext_switched_off_fails_the_waiting_upload() {
             path,
             name: "a.txt".into(),
             mime: None,
+            width: None,
+            height: None,
         };
         call("send_file", async move {
             room.send_file(file, FileOptions::default()).await
