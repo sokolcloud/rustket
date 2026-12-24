@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread::JoinHandle;
 
+use rocketchat::bound::text::{ELLIPSIS, cut_copy, prose_cut};
 use tracing::field::{Field, Visit};
 use tracing::level_filters::LevelFilter;
 use tracing::{Event, Level, Metadata, Subscriber};
@@ -258,6 +259,7 @@ impl<S: Subscriber> Layer<S> for SinkLayer {
         let mut visitor = MessageVisitor::default();
         event.record(&mut visitor);
         let message = visitor.finish();
+        let message = cut_line(&message);
         let line = Line {
             level: (*metadata.level()).into(),
             target: metadata.target().to_owned(),
@@ -269,6 +271,18 @@ impl<S: Subscriber> Layer<S> for SinkLayer {
         if let Err(TrySendError::Full(_)) = self.queue.try_send(line) {
             self.dropped.fetch_add(1, Ordering::SeqCst);
         }
+    }
+}
+
+/// Bytes of a line that reach the sink.
+const MAX_LINE: usize = 16 << 10;
+
+/// The start of a line longer than [`MAX_LINE`]: cut before anything else
+/// is done with it.
+fn cut_line(text: &str) -> Cow<'_, str> {
+    match prose_cut(text, MAX_LINE) {
+        Some(at) => Cow::Owned(cut_copy(text, at, Some(ELLIPSIS))),
+        None => Cow::Borrowed(text),
     }
 }
 
@@ -297,17 +311,17 @@ pub(crate) fn redact_urls(text: &str) -> Cow<'_, str> {
         while start < sep && !bytes[start].is_ascii_alphabetic() {
             start += 1;
         }
+        if start == sep {
+            // No scheme in front: not an address. Its end is not looked for.
+            i = sep + 3;
+            continue;
+        }
         let mut end = sep + 3;
         while end < bytes.len()
             && !bytes[end].is_ascii_whitespace()
             && !b"\"'<>`".contains(&bytes[end])
         {
             end += 1;
-        }
-        if start == sep {
-            // No scheme in front: not an address.
-            i = sep + 3;
-            continue;
         }
         // A `)` that closes the text around the address (`for url (…)`).
         let opened = text[start..end].matches('(').count();
@@ -786,6 +800,29 @@ mod tests {
         let records = recorder.records.lock().unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].2, "failed error=for url (<url>)");
+    }
+
+    /// A long text is redacted in time that grows with its length, and a
+    /// line is cut before that.
+    #[test]
+    fn redaction_is_linear() {
+        let start = std::time::Instant::now();
+        let texts = ["://", "1://", "a.1://)", ")://", "a:// ", "a://("];
+        for part in texts {
+            let _ = redact_urls(&part.repeat(100_000));
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+
+        let recorder = Arc::new(Recorder::default());
+        with_layer(&recorder, LogLevel::Trace, || {
+            let text = format!("{} https://chat.example.com/x", "é".repeat(MAX_LINE));
+            tracing::warn!(target: "t", "{text}");
+            tracing::warn!(target: "t", "{} https://u:p@chat.example.com/x",
+                "e".repeat(MAX_LINE - 20));
+        });
+        let messages = recorder.messages();
+        assert!(messages[0].len() <= MAX_LINE && messages[0].ends_with('…'));
+        assert!(messages[1].ends_with(" <url>"), "a cut address");
     }
 
     /// Control characters in a text someone else chose (a message id, a

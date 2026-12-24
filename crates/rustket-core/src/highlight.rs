@@ -4,18 +4,37 @@
 //! case-insensitive (simple case folding, the `iu` flags) whole words, where
 //! a word character is one of `[\p{L}\p{N}_]` (a combining mark is not),
 //! and a word wrapped in colons on both sides (an emoji code such as
-//! `:rocket:`) does not count.
+//! `:rocket:`) does not count. The first 256 words of at most 255 bytes
+//! count, in the first 64 KiB of a text.
 
 use std::ops::Range;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use regex::Regex;
+use rocketchat::bound::text::floor_char_boundary;
+
+/// Words of a list that are looked at.
+const MAX_WORDS: usize = 256;
+/// Bytes of one word; a longer one is ignored.
+const MAX_WORD: usize = 255;
+/// How much of a text is searched.
+const MAX_TEXT: usize = 64 << 10;
+/// Bytes of rejected matches of one word in one text, past which the text
+/// is given up for the word: four times the text, more only when they
+/// overlap.
+const MAX_REJECTED: usize = 4 * MAX_TEXT;
+
+/// The words of a list that count.
+fn usable(words: &[String]) -> impl Iterator<Item = &str> {
+    let words = words.iter().take(MAX_WORDS).map(|w| w.trim());
+    words.filter(|w| !w.is_empty() && w.len() <= MAX_WORD)
+}
 
 /// Highlight words compiled once ([`Highlights::cached`]): blank words are
 /// ignored, a word that does not compile is skipped.
 #[derive(Debug, Clone, Default)]
 pub struct Highlights {
-    /// The list it was built from, as given (the cache key).
+    /// The words it was built from (the cache key).
     key: Vec<String>,
     res: Vec<Regex>,
 }
@@ -27,11 +46,8 @@ const CACHE_LEN: usize = 8;
 impl Highlights {
     pub fn new(words: &[String]) -> Self {
         Self {
-            key: words.to_vec(),
-            res: words
-                .iter()
-                .map(|w| w.trim())
-                .filter(|w| !w.is_empty())
+            key: usable(words).map(str::to_owned).collect(),
+            res: usable(words)
                 .filter_map(|w| Regex::new(&format!("(?i){}", regex::escape(w))).ok())
                 .collect(),
         }
@@ -46,7 +62,10 @@ impl Highlights {
     /// [`Highlights::cached`] with the cache `cache`.
     fn cached_in(cache: &Mutex<Vec<Arc<Self>>>, words: &[String]) -> Arc<Self> {
         let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(i) = cache.iter().position(|h| h.key == words) {
+        if let Some(i) = cache
+            .iter()
+            .position(|h| h.key.iter().map(String::as_str).eq(usable(words)))
+        {
             let hit = cache.remove(i);
             cache.insert(0, Arc::clone(&hit));
             return hit;
@@ -114,13 +133,21 @@ pub fn contains(text: &str, words: &[String]) -> bool {
     !text.is_empty() && !words.is_empty() && Highlights::cached(words).contains(text)
 }
 
-/// Every match of `re` in `text` that stands as a whole word, overlapping
-/// candidates included (a rejected match does not hide a later one).
+/// Every match of `re` in the first [`MAX_TEXT`] of `text` that stands as a
+/// whole word, overlapping candidates included (a rejected match does not
+/// hide a later one).
 fn matches(re: &Regex, text: &str) -> Vec<Range<usize>> {
+    search(re, text).0
+}
+
+/// [`matches`] and the bytes of the matches rejected on the way.
+fn search(re: &Regex, text: &str) -> (Vec<Range<usize>>, usize) {
     let mut out = Vec::new();
+    let head = &text[..floor_char_boundary(text, MAX_TEXT)];
     let mut pos = 0;
-    while let Some(m) = re.find_at(text, pos) {
-        if m.is_empty() {
+    let mut rejected = 0;
+    while let Some(m) = re.find_at(head, pos) {
+        if m.is_empty() || rejected > MAX_REJECTED {
             break;
         }
         let before = text[..m.start()].chars().next_back();
@@ -131,16 +158,26 @@ fn matches(re: &Regex, text: &str) -> Vec<Range<usize>> {
             out.push(m.range());
             pos = m.end();
         } else {
-            pos = m.start() + text[m.start()..].chars().next().map_or(1, char::len_utf8);
+            // The next whole word starts after a character that is not of a
+            // word.
+            rejected += m.len();
+            let mut rest = head[m.start()..].char_indices();
+            let Some((at, c)) = rest.find(|(_, c)| !is_word(*c)) else {
+                break;
+            };
+            pos = m.start() + at + c.len_utf8();
         }
     }
-    out
+    (out, rejected)
 }
 
 /// Rocket.Chat's word character class `[\p{L}\p{N}_]`.
 static WORD: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^[\p{L}\p{N}_]$").ok());
 
 fn is_word(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric() || c == '_';
+    }
     let mut buf = [0u8; 4];
     match WORD.as_ref() {
         Some(re) => re.is_match(c.encode_utf8(&mut buf)),
@@ -241,6 +278,50 @@ mod tests {
         assert_eq!(cache.lock().map(|c| c.len()).ok(), Some(CACHE_LEN));
         assert!(!Arc::ptr_eq(&a, &Highlights::cached_in(&cache, &words)));
         assert!(Highlights::new(&w(&["", " "])).is_empty());
+    }
+
+    /// After a refused match the search goes on at the next place a word can
+    /// start, and still finds what stands alone.
+    #[test]
+    fn a_refused_match_goes_to_the_next_word() {
+        assert_eq!(ranges("aaaaaaa-aa_ aa", &w(&["aa"])), vec![12..14]);
+        assert_eq!(ranges("x-a -a", &w(&["-a"])), vec![4..6]);
+        assert_eq!(ranges(":::::", &w(&["::"])), vec![0..2, 3..5]);
+        assert_eq!(ranges("жжж жж", &w(&["жж"])), vec![7..11]);
+        // Inside one long word there is nowhere to go on.
+        let work = |word: &str, text: &str| {
+            let h = Highlights::new(&w(&[word]));
+            let (found, rejected) = search(&h.res[0], text);
+            assert!(found.is_empty());
+            rejected
+        };
+        assert_eq!(work(&"a".repeat(200), &"a".repeat(MAX_TEXT)), 200);
+        // Matches that overlap and are all refused are given up on, long
+        // before the text's places times the word's length.
+        let text = format!("x{}", "-a".repeat(32 << 10));
+        let rejected = work(&"-a".repeat(100), &text);
+        assert!(rejected <= MAX_REJECTED + 200, "{rejected}");
+        // An ordinary long text is searched to its end.
+        let long = format!("{} deploy", "redeployment ".repeat(4_000));
+        assert_eq!(ranges(&long, &w(&["deploy"])).len(), 1);
+    }
+
+    #[test]
+    fn words_and_texts_are_bounded() {
+        let many: Vec<String> = (0..300).map(|i| format!("w{i}")).collect();
+        let h = Highlights::new(&many);
+        assert_eq!(h.res.len(), MAX_WORDS);
+        assert!(h.contains("w255") && !h.contains("w256"));
+        let longest = "x".repeat(MAX_WORD);
+        assert!(contains(&longest, std::slice::from_ref(&longest)));
+        let over = "x".repeat(MAX_WORD + 1);
+        assert!(!contains(&over, std::slice::from_ref(&over)));
+        let words = w(&["ship"]);
+        let at = |pad: usize| format!("{}ship", " ".repeat(pad));
+        assert!(contains(&at(MAX_TEXT - 4), &words));
+        assert!(!contains(&at(MAX_TEXT), &words));
+        // The end of what is searched is not the end of a word.
+        assert!(!contains(&format!("{}ment", at(MAX_TEXT - 4)), &words));
     }
 
     #[test]

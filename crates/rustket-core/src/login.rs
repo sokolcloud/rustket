@@ -308,7 +308,8 @@ impl std::fmt::Debug for ServiceStart {
 /// Why a login service cannot start.
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
-    /// No URL to open: a CAS service without a login URL.
+    /// No web address to open: a CAS service without a login URL, or one
+    /// configured with another kind of address.
     #[error("login service unavailable")]
     Unavailable,
     /// The service's configuration does not make an authorize URL.
@@ -317,8 +318,26 @@ pub enum StartError {
 }
 
 /// The browser URL, the pending-login kind and the polling request for one
-/// login service of `meta`.
+/// login service of `meta`. The URL is a web address (`http` or `https`
+/// with a host), whatever the server's configuration makes of it.
 pub fn start_service(
+    server: &ServerUrl,
+    meta: &LoginMeta,
+    service: &LoginServiceConfig,
+) -> Result<ServiceStart, StartError> {
+    let mut start = service_start(server, meta, service)?;
+    let url = url::Url::parse(&start.url).map_err(|_| StartError::Unavailable)?;
+    let host = url.host_str().is_some_and(|h| !h.is_empty());
+    if !host || !matches!(url.scheme(), "http" | "https") {
+        return Err(StartError::Unavailable);
+    }
+    // As checked: what the parser drops (white space, line ends) is not
+    // handed on.
+    start.url = url.into();
+    Ok(start)
+}
+
+fn service_start(
     server: &ServerUrl,
     meta: &LoginMeta,
     service: &LoginServiceConfig,
@@ -679,6 +698,45 @@ mod tests {
         ));
         // The modern flow needs no client id.
         assert!(start_service(&server, &modern, &svc(r#"{"name":"google"}"#)).is_ok());
+    }
+
+    /// The browser is given web addresses only.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn only_web_addresses_start_a_service() {
+        let server = ServerUrl::parse("https://chat.example.com").unwrap();
+        let meta = LoginMeta::default();
+        let cas = |url: &str| LoginServiceConfig {
+            service: Some("cas".into()),
+            login_url: Some(url.into()),
+            ..Default::default()
+        };
+        for bad in [
+            "file:///etc/hosts",
+            "smb://host/share",
+            "javascript:alert(1)",
+            "ms-settings:about",
+            "/usr/bin/true",
+            "https://",
+            "",
+        ] {
+            let r = start_service(&server, &meta, &cas(bad));
+            assert!(matches!(r, Err(StartError::Unavailable)), "{bad}");
+        }
+        for good in ["https://sso.example/cas", " HTTP://sso.example/cas\n"] {
+            let s = start_service(&server, &meta, &cas(good)).unwrap();
+            let web = ["https://sso.example/", "http://sso.example/"];
+            assert!(web.iter().any(|w| s.url.starts_with(w)), "{good}");
+        }
+        let oauth = |url: &str| LoginServiceConfig {
+            service: Some("kc".into()),
+            custom: Some(true),
+            client_id: Some("id".into()),
+            server_url: Some(url.into()),
+            ..Default::default()
+        };
+        assert!(start_service(&server, &meta, &oauth("file:///x")).is_err());
+        assert!(start_service(&server, &meta, &oauth("https://kc.example")).is_ok());
     }
 
     /// The errors that need no connection; `tests/login_meta.rs` has the

@@ -3302,6 +3302,20 @@ mod tests {
         (out, st)
     }
 
+    /// A method's error keeps its fields within the bound of a scalar: what
+    /// is heavier is skipped, never built, and the code stays.
+    #[test]
+    fn a_methods_error_is_bounded_while_read() {
+        let error = serde_json::json!({"details": vec![serde_json::json!({"": 0}); 5_000],
+            "reason": "r".repeat(1 << 20), "error": "error-x", "extra": [1, 2]});
+        let frame = serde_json::json!({"msg": "result", "error": error}).to_string();
+        let slots = (ErrorSlot::default(), ValueSlot::new("result", 1 << 20));
+        let (slot, _) = parse_slice(frame.as_bytes(), slots, 0).ok().unwrap().slots;
+        let kept = slot.found.as_ref().unwrap().error_body();
+        assert_eq!(kept, br#"{"error":"error-x"}"#);
+        assert!(matches!(slot.into_error(), Some(Error::Method(_))));
+    }
+
     /// The weight counted while reading is that of the built value, with the
     /// node of every map.
     #[test]
