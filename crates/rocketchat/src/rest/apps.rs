@@ -237,7 +237,7 @@ impl RestClient {
         let v: Value = self.apps_get("apps/languages", &Query::new()).await?;
         Ok(v.get("apps")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(AppLanguages::from_value).collect())
+            .map(|a| AppLanguages::of_apps(a))
             .unwrap_or_default())
     }
 

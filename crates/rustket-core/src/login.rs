@@ -9,12 +9,15 @@ use std::time::{Duration, Instant};
 use rocketchat::auth::{
     OAuthOptions, browser_login_url, cas_login, modern_oauth_url, oauth_login, saml_login,
 };
+use rocketchat::bound::text::{ELLIPSIS, cut_owned, label_cut_chars};
+use rocketchat::bound::{MAX_ID, MAX_URL};
 use rocketchat::models::{LoginServiceConfig, LoginServiceKind, ServerInfo};
 use rocketchat::rest::{LoginRequest, LoginResult};
 use rocketchat::tls::Fingerprint;
 use rocketchat::{Error as RcError, RestClient, ServerUrl};
 use tokio::sync::watch;
 
+use crate::config::server_name;
 use crate::deeplink::PendingKind;
 use crate::session::tls_for;
 
@@ -67,6 +70,61 @@ const META_SETTINGS: &[&str] = &[
     "API_Gitlab_URL",
 ];
 
+/// Login services shown (the first ones).
+const MAX_SERVICES: usize = 50;
+/// Characters of a service's button text.
+const MAX_SERVICE_LABEL: usize = 100;
+/// Bytes of a CSS colour.
+const MAX_COLOR: usize = 64;
+
+/// `text` when it is an address or a parameter of ordinary length: it is
+/// used as it is or not at all, never cut.
+fn whole(text: String) -> Option<String> {
+    (!text.is_empty() && text.len() <= MAX_URL).then_some(text)
+}
+
+/// `s` with its texts bounded; `None` for one whose name, which the sign-in
+/// is asked for by, is over an id's length.
+fn bounded_service(mut s: LoginServiceConfig) -> Option<LoginServiceConfig> {
+    if s.service_name().len() > MAX_ID {
+        return None;
+    }
+    if let Some(l) = &mut s.button_label_text
+        && let Some(at) = label_cut_chars(l, MAX_SERVICE_LABEL)
+    {
+        cut_owned(l, at, Some(ELLIPSIS));
+    }
+    for color in [&mut s.button_color, &mut s.button_label_color] {
+        color.take_if(|c| c.len() > MAX_COLOR);
+    }
+    if let Some(c) = &mut s.client_config {
+        c.provider.take_if(|p| p.len() > MAX_ID);
+        c.request_permissions
+            .take_if(|p| p.iter().map(|x| x.len() + 1).sum::<usize>() > MAX_URL);
+    }
+    for text in [
+        &mut s.id,
+        &mut s.service,
+        &mut s.name,
+        &mut s.client_id,
+        &mut s.app_id,
+        &mut s.consumer_key,
+        &mut s.server_url,
+        &mut s.authorize_path,
+        &mut s.token_path,
+        &mut s.identity_path,
+        &mut s.scope,
+        &mut s.login_style,
+        &mut s.entry_point,
+        &mut s.issuer,
+        &mut s.login_url,
+        &mut s.base_url,
+    ] {
+        text.take_if(|t| t.len() > MAX_URL);
+    }
+    Some(s)
+}
+
 /// `/api/info` + public settings + login services. When the network kept the
 /// server's answer to either of the last two away ([`no_answer`]), that is
 /// the error (the settings' one when both failed): the defaults could hide
@@ -85,9 +143,9 @@ pub async fn fetch_meta(rest: &RestClient) -> rocketchat::Result<(ServerInfo, Lo
     let meta = LoginMeta {
         site_name: get("Site_Name")
             .and_then(|s| s.as_str())
+            .map(server_name)
             .filter(|s| !s.is_empty())
-            .unwrap_or("Rocket.Chat")
-            .to_owned(),
+            .unwrap_or_else(|| "Rocket.Chat".to_owned()),
         show_form: get("Accounts_ShowFormLogin")
             .and_then(|s| s.as_bool())
             .unwrap_or(true),
@@ -105,12 +163,17 @@ pub async fn fetch_meta(rest: &RestClient) -> rocketchat::Result<(ServerInfo, Lo
                     .map(str::to_owned)
             })
             .flatten()
-            .filter(|s| !s.is_empty()),
+            .and_then(whole),
         gitlab_url: get("API_Gitlab_URL")
             .and_then(|s| s.as_str())
             .map(str::to_owned)
-            .filter(|s| !s.is_empty()),
-        services: services.into_iter().filter(|s| s.is_visible()).collect(),
+            .and_then(whole),
+        services: services
+            .into_iter()
+            .filter(LoginServiceConfig::is_visible)
+            .filter_map(bounded_service)
+            .take(MAX_SERVICES)
+            .collect(),
     };
     Ok((info, meta))
 }

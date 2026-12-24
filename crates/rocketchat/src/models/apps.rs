@@ -369,35 +369,86 @@ pub struct AppLogsDistinct {
 /// flattened with `.` (i18next key separator).
 pub type LanguageMap = BTreeMap<String, BTreeMap<String, String>>;
 
-fn flatten_into(prefix: &str, v: &Value, out: &mut BTreeMap<String, String>, depth: usize) {
+/// Bytes of a translation key (nested names joined) or language name.
+const MAX_TEXT_KEY: usize = 256;
+/// What an entry costs beside its key and text.
+const TEXT_ENTRY_COST: usize = 96;
+/// Texts of one app: keys, texts and entries.
+const APP_TEXTS_MAX: usize = 8 << 20;
+/// Texts of all apps together.
+const ALL_APPS_TEXTS_MAX: usize = 64 << 20;
+
+fn flatten_into(
+    prefix: &str,
+    v: &Value,
+    out: &mut BTreeMap<String, String>,
+    depth: usize,
+    left: &mut usize,
+) {
     match v {
         Value::String(s) => {
+            let cost = prefix.len() + s.len() + TEXT_ENTRY_COST;
+            // Once full, it stays full: which texts are kept does not depend
+            // on their sizes.
+            let Some(rest) = left.checked_sub(cost) else {
+                *left = 0;
+                return;
+            };
+            *left = rest;
             out.insert(prefix.to_owned(), s.clone());
         }
         Value::Object(o) if depth < 8 => {
             for (k, c) in o {
+                let dot = usize::from(!prefix.is_empty());
+                if *left == 0 {
+                    return;
+                }
+                if prefix.len() + dot + k.len() > MAX_TEXT_KEY {
+                    continue;
+                }
                 let key = if prefix.is_empty() {
                     k.clone()
                 } else {
                     format!("{prefix}.{k}")
                 };
-                flatten_into(&key, c, out, depth + 1);
+                flatten_into(&key, c, out, depth + 1, left);
             }
         }
         _ => {}
     }
 }
 
-/// Parses a `languages` object leniently.
+/// Parses a `languages` object leniently: keys (joined) and language names
+/// to [`MAX_TEXT_KEY`] bytes, [`APP_TEXTS_MAX`] of texts; past them entries
+/// are left out.
 pub fn language_map(v: &Value) -> LanguageMap {
+    let mut left = APP_TEXTS_MAX;
+    language_map_within(v, &mut left)
+}
+
+/// [`language_map`] that also draws on `total`, shared by all apps.
+fn language_map_within(v: &Value, total: &mut usize) -> LanguageMap {
+    let allowed = APP_TEXTS_MAX.min(*total);
+    let mut left = allowed;
     let mut out = LanguageMap::new();
     if let Value::Object(langs) = v {
         for (lang, keys) in langs {
+            if lang.len() > MAX_TEXT_KEY {
+                continue;
+            }
             let mut m = BTreeMap::new();
-            flatten_into("", keys, &mut m, 0);
+            left = left.saturating_sub(lang.len() + TEXT_ENTRY_COST);
+            if left == 0 {
+                break;
+            }
+            flatten_into("", keys, &mut m, 0, &mut left);
             out.insert(lang.clone(), m);
         }
     }
+    if left == 0 {
+        tracing::warn!("an app's translations past their bound: cut");
+    }
+    *total -= allowed - left;
     out
 }
 
@@ -414,6 +465,21 @@ impl AppLanguages {
             app_id: v.get("id")?.as_str()?.to_owned(),
             languages: v.get("languages").map(language_map).unwrap_or_default(),
         })
+    }
+
+    /// Every app of an `apps` array; their texts share one bound.
+    pub(crate) fn of_apps(apps: &[Value]) -> Vec<Self> {
+        let mut left = ALL_APPS_TEXTS_MAX;
+        let one = |v: &Value| {
+            let app_id = v.get("id")?.as_str()?.to_owned();
+            let languages = v.get("languages");
+            let languages = languages.map(|l| language_map_within(l, &mut left));
+            Some(Self {
+                app_id,
+                languages: languages.unwrap_or_default(),
+            })
+        };
+        apps.iter().filter_map(one).collect()
     }
 }
 
@@ -569,5 +635,52 @@ impl AppsStreamEvent {
                 | Self::CommandUpdated(_)
                 | Self::CommandRemoved(_)
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use serde_json::json;
+
+    /// Nested names joined past their bound are left out, the others stay.
+    #[test]
+    fn long_text_keys_are_left_out() {
+        let k = "k".repeat(100);
+        let v =
+            json!({"en": {"a": "1", &k: {&k: {"b": "2", &k: "3"}}}, "l".repeat(300): {"a": "4"}});
+        let m = language_map(&v);
+        assert_eq!(m.keys().collect::<Vec<_>>(), ["en"]);
+        let keys: Vec<_> = m["en"].keys().map(String::len).collect();
+        assert_eq!(keys, [1, 203]);
+    }
+
+    /// Texts are counted in bytes: per app, and for all apps together.
+    #[test]
+    fn app_texts_are_bounded_together() {
+        let bytes = |m: &LanguageMap| -> usize {
+            let all = m.values().flatten();
+            all.map(|(k, t)| k.len() + t.len()).sum()
+        };
+        let texts: serde_json::Map<String, Value> = (0..12)
+            .map(|i| (format!("k{i}"), json!("t".repeat(1 << 20))))
+            .collect();
+        let v = json!({"en": texts});
+        let one = bytes(&language_map(&v));
+        assert!((6 << 20..APP_TEXTS_MAX).contains(&one), "{one}");
+
+        let apps = vec![json!({"id": "a", "languages": v}); 12];
+        let all = AppLanguages::of_apps(&apps);
+        assert_eq!(all.len(), 12);
+        let total: usize = all.iter().map(|a| bytes(&a.languages)).sum();
+        assert!((56 << 20..ALL_APPS_TEXTS_MAX).contains(&total), "{total}");
+
+        // Small entries count by what they cost, not by their text.
+        let mut left = 10_000;
+        let small: serde_json::Map<String, Value> =
+            (0..1_000).map(|i| (i.to_string(), json!(""))).collect();
+        let m = language_map_within(&json!({"en": small}), &mut left);
+        assert!((50..105).contains(&m["en"].len()), "{}", m["en"].len());
     }
 }

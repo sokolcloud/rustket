@@ -253,3 +253,45 @@ async fn the_probe_fails_with_a_half() {
         }
     }
 }
+
+/// What the server's texts become on the sign-in screen: one line, a number
+/// of services, no text used cut where it is an address or a name.
+#[tokio::test]
+async fn the_sign_in_texts_are_bounded() {
+    use serde_json::json;
+    let long = "x".repeat(20_000);
+    let settings = json!({"success": true, "settings": [
+        {"_id": "Site_Name", "value": format!("A\n{}", "é".repeat(5_000))},
+        {"_id": "API_Gitlab_URL", "value": format!("https://git.example/{long}")},
+        {"_id": "CAS_enabled", "value": true},
+        {"_id": "CAS_login_url", "value": "https://cas.example/login"}]});
+    let mut services = vec![
+        json!({"service": long, "custom": true}),
+        json!({"service": "kc", "custom": true, "buttonLabelText": long, "buttonColor": long,
+            "buttonLabelColor": "#ffffff", "serverURL": format!("https://{long}"),
+            "clientId": "id", "scope": "openid email"}),
+        json!({"service": "hidden", "custom": true, "showButton": false}),
+    ];
+    services.extend((0..100).map(|i| json!({"service": format!("s{i}"), "custom": true})));
+    let services = json!({"success": true, "services": services});
+    let body = |v: serde_json::Value| -> Answer {
+        Answer::Full("200 OK", "", Box::leak(v.to_string().into_boxed_str()))
+    };
+    let mock = mock(&[(HALVES[0], body(settings)), (HALVES[1], body(services))]).await;
+    let (_, meta) = fetch(&mock).await.unwrap();
+    assert_eq!(meta.site_name.chars().count(), 100);
+    assert!(meta.site_name.starts_with("A é") && meta.site_name.ends_with('…'));
+    assert_eq!(meta.gitlab_url, None);
+    assert_eq!(
+        meta.cas_login_url.as_deref(),
+        Some("https://cas.example/login")
+    );
+    assert_eq!(meta.services.len(), 50);
+    let kc = &meta.services[0];
+    assert_eq!(kc.service_name(), "kc");
+    assert_eq!(kc.button_label_text.as_ref().unwrap().chars().count(), 100);
+    assert_eq!((&kc.button_color, &kc.server_url), (&None, &None));
+    assert_eq!(kc.button_label_color.as_deref(), Some("#ffffff"));
+    assert_eq!(kc.scope.as_deref(), Some("openid email"));
+    assert_eq!(meta.services[1].service_name(), "s0");
+}

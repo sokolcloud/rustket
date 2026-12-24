@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use std::collections::BTreeMap;
 
+use rocketchat::bound::text::{ELLIPSIS, cut_owned, floor_char_boundary, label_cut_chars};
 use serde::{Deserialize, Serialize};
 
 pub use crate::sidebar_layout::{
@@ -111,13 +112,34 @@ pub enum TokenKind {
     Pat,
 }
 
+/// Characters of a server's name ([`server_name`]).
+const MAX_SERVER_NAME: usize = 100;
+
+/// A server's name as one line of at most 100 characters, without control
+/// characters. Every server name is stored and loaded so.
+pub fn server_name(name: &str) -> String {
+    let clean = |c: char| if c.is_control() { ' ' } else { c };
+    // Not more is read than a name of the longest characters can need.
+    let head = &name[..floor_char_boundary(name, 16 * MAX_SERVER_NAME)];
+    let mut out: String = head.chars().map(clean).collect();
+    if let Some(at) = label_cut_chars(&out, MAX_SERVER_NAME) {
+        cut_owned(&mut out, at, Some(ELLIPSIS));
+    }
+    out.trim().to_owned()
+}
+
+fn stored_name<S: serde::Serializer>(name: &str, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&server_name(name))
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ServerEntry {
     pub id: ServerId,
     /// Normalised server URL (as produced by `rocketchat::ServerUrl`).
     pub url: String,
-    /// Shown in the server switcher; usually `Site_Name`.
+    /// Shown in the server switcher; usually `Site_Name` ([`server_name`]).
+    #[serde(serialize_with = "stored_name")]
     pub display_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
@@ -439,7 +461,7 @@ impl ServerEntry {
         Self {
             id: ServerId::new_random(),
             url: url.into(),
-            display_name: display_name.into(),
+            display_name: server_name(&display_name.into()),
             added_at: chrono::Utc::now().timestamp(),
             ..Default::default()
         }
@@ -1144,6 +1166,7 @@ impl AppConfig {
         crate::sidebar_layout::sanitize_prefs(&mut self.ui);
         for s in &mut self.servers {
             crate::sidebar_layout::sanitize_kept_threads(&mut s.kept_threads_all_accounts);
+            s.display_name = server_name(&s.display_name);
         }
         self.recent_emoji.truncate(MAX_RECENT_EMOJI);
         let texts = std::mem::take(&mut self.recent_status_texts);
@@ -1413,6 +1436,28 @@ mod tests {
         assert_eq!(
             AppConfig::parse(&bad).unwrap().servers[0].http_confirmed_url,
             None
+        );
+    }
+
+    /// A server's name is bounded when it is made, stored and loaded.
+    #[test]
+    fn server_names_are_bounded() {
+        let long = "n".repeat(300);
+        let short = format!("{}…", "n".repeat(99));
+        assert_eq!(
+            ServerEntry::new("https://a", long.clone()).display_name,
+            short
+        );
+        assert_eq!(ServerEntry::new("https://a", " A\nB ").display_name, "A B");
+        let mut cfg = AppConfig::default();
+        let id = cfg.add_server(ServerEntry::new("https://a.example", "A"));
+        cfg.server_mut(&id).unwrap().display_name = long.clone();
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        assert!(text.contains(&short) && !text.contains(&long), "{text}");
+        let old = text.replace(&short, &long);
+        assert_eq!(
+            AppConfig::parse(&old).unwrap().servers[0].display_name,
+            short
         );
     }
 
