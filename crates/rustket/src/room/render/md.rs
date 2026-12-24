@@ -5,7 +5,7 @@
 //! (`super::message_body_with`).
 
 use std::borrow::Cow;
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -18,7 +18,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, Element, Font, Length, Padding, border};
 use rocketchat::RcDate;
-use rocketchat::models::md::{Block, CodeLine, Inline, ListItem, TableCell, TimestampValue};
+use rocketchat::models::md::{Block, CodeLine, Inline, ListItem, Root, TableCell, TimestampValue};
 use rocketchat::models::{ChannelRef, Mention, Message};
 use rust_i18n::t;
 use rustket_core::emoji::ResolvedEmoji;
@@ -35,7 +35,7 @@ use rustket_ui::widget::selectable::rich;
 use rustket_ui::widget::{TooltipPosition, divider, tooltip};
 use serde_json::Value;
 
-use super::fold::Spent;
+use super::fold::{BLOCK_COST, CELL_COST, Spent};
 use super::linkify::{find_links, safe_url};
 use super::{RenderCtx, RenderMsg, tokens};
 
@@ -73,6 +73,10 @@ pub(super) struct Cx<'r, 'a> {
     cut: Cell<bool>,
     /// The part is folded: tables, code lines and KaTeX are clipped.
     clips: Cell<bool>,
+    /// Items one list builds: fewer while the body is folded by its height.
+    max_items: Cell<usize>,
+    /// Addresses of the pictures the row has paid for ([`Cx::charge_picture`]).
+    pictures: RefCell<HashSet<String>>,
 }
 
 /// The mentions of a message by what each look looks them up by.
@@ -149,6 +153,8 @@ impl<'r, 'a> Cx<'r, 'a> {
             left: Cell::new(usize::MAX),
             cut: Cell::new(false),
             clips: Cell::new(false),
+            max_items: Cell::new(usize::MAX),
+            pictures: RefCell::default(),
         }
     }
 
@@ -181,23 +187,44 @@ impl<'r, 'a> Cx<'r, 'a> {
         spent
     }
 
-    /// Whether the budget of the part is spent.
-    pub fn is_spent(&self) -> bool {
-        self.spent()
-    }
-
-    /// The part of `s` the budget still allows, not taken from it (input
-    /// that is parsed before it is rendered).
-    pub fn allowed<'s>(&self, s: &'s str) -> &'s str {
+    /// Takes `n` characters for a widget; `false` when the budget does not
+    /// have them: the widget and what comes after it are left out.
+    pub fn charge(&self, n: usize) -> bool {
         let left = self.left.get();
         if left == usize::MAX {
-            return s;
+            return true;
         }
-        let p = super::char_prefix(s, left);
-        if p.len() < s.len() {
+        if left < n {
+            self.left.set(0);
+            self.cut.set(true);
+            return false;
+        }
+        self.left.set(left - n);
+        true
+    }
+
+    /// [`Cx::charge`] of the picture at `url` and `n` characters more; what
+    /// shows the same address after it has it already.
+    pub fn charge_picture(&self, url: String, n: usize) -> bool {
+        let paid = self.charge(super::fold::PICTURE_COST + n);
+        if paid {
+            self.pictures.borrow_mut().insert(url);
+        }
+        paid
+    }
+
+    /// Whether the row has paid for the picture at `url`.
+    pub fn has_picture(&self, url: &str) -> bool {
+        self.pictures.borrow().contains(url)
+    }
+
+    /// The tree of what the budget still allows of `s`, not taken from it.
+    pub fn parse(&self, s: &str) -> Root {
+        let left = self.left.get();
+        if super::char_prefix(s, left).len() < s.len() {
             self.cut.set(true);
         }
-        p
+        crate::e2e::markdown::parse_start(s, left)
     }
 
     /// The part of `s` the budget still allows, taken from it.
@@ -245,11 +272,12 @@ impl<'r, 'a> Cx<'r, 'a> {
         r
     }
 
-    /// Pushes `s` cut to what the budget allows (nothing once it is spent).
+    /// Pushes `s` cut to what the budget allows: nothing once it is spent,
+    /// and never a span without text, which would cost nothing.
     fn push(&self, out: &mut Vec<Sp>, mut s: Sp) {
         let full = s.text.len();
         let n = self.take(&s.text).len();
-        if n == 0 && full > 0 {
+        if n == 0 {
             return;
         }
         if n < full {
@@ -320,12 +348,31 @@ impl<'r, 'a> Cx<'r, 'a> {
         self
     }
 
-    /// Spoiler and code block indices start at `base` (attachments use
-    /// their own range so they never share an index with the message text).
-    pub fn with_spoiler_base(self, base: usize) -> Self {
+    /// Spoiler and code block indices go on from `base` (each card has its
+    /// own range, apart from the message text's).
+    pub fn number_from(&self, base: usize) {
         self.spoiler.set(base);
         self.code.set(base);
-        self
+    }
+
+    /// Leaves out `list` (at `depth`): what comes after it keeps its indices.
+    fn pass(&self, list: &[Block], depth: usize) {
+        let (code, spoilers) = numbered(list, depth);
+        self.code.set(self.code.get() + code);
+        self.pass_spoilers(spoilers);
+    }
+
+    fn pass_spoilers(&self, n: usize) {
+        self.spoiler.set(self.spoiler.get() + n);
+    }
+
+    /// Whether item `i` of a list is one too many for a folded body.
+    fn folds_item(&self, i: usize) -> bool {
+        let folds = i >= self.max_items.get();
+        if folds {
+            self.cut.set(true);
+        }
+        folds
     }
 
     fn next_code(&self) -> usize {
@@ -412,16 +459,21 @@ impl Cx<'_, '_> {
 }
 
 /// Renders a whole `md` root as a part of the row that may lay out `chars`
-/// characters (`clips`: folded).
+/// characters (`clips`: folded; `height`: also clipped to
+/// [`super::fold::BODY_FOLD_HEIGHT`]).
 pub(super) fn blocks(
     root: &[Block],
     msg: &Message,
     rc: &RenderCtx<'_>,
     chars: usize,
     clips: bool,
+    height: bool,
 ) -> (El, Spent) {
     let cx = Cx::new(rc, &msg.id, Some(msg)).with_highlights(msg);
     cx.start_part(chars, clips);
+    if height {
+        cx.max_items.set(super::fold::FOLDED_ITEMS);
+    }
     let el = block_list(root, &cx, 0);
     (el, cx.spent_of(chars))
 }
@@ -706,8 +758,12 @@ fn push_link_host(out: &mut Vec<Sp>, label: &str, src: &str, fmt: &Fmt, cx: &Cx<
 
 fn block_list(list: &[Block], cx: &Cx<'_, '_>, depth: usize) -> El {
     let mut col: Column<'static, RenderMsg> = column![].spacing(SPACE_1).width(Length::Fill);
-    for b in list {
-        if cx.spent() {
+    for (i, b) in list.iter().enumerate() {
+        if cx.folds_item(i) {
+            cx.pass(&list[i..], depth);
+            break;
+        }
+        if !cx.charge(BLOCK_COST) {
             break;
         }
         col = col.push(block(b, cx, depth));
@@ -715,18 +771,56 @@ fn block_list(list: &[Block], cx: &Cx<'_, '_>, depth: usize) -> El {
     col.into()
 }
 
-/// Code blocks [`block_list`] would render for `list` at `depth` (each
-/// takes a fold index).
-fn code_blocks(list: &[Block], depth: usize) -> usize {
+/// Code blocks and spoilers [`block_list`] would number for `list` at `depth`
+/// (each code block takes a fold index).
+fn numbered(list: &[Block], depth: usize) -> (usize, usize) {
     if depth > MAX_DEPTH {
-        return 0;
+        return (0, 0);
     }
-    list.iter()
-        .map(|b| match b {
-            Block::Code { .. } => 1,
+    let cells = |r: &[TableCell]| r.iter().map(|c| spoilers(&c.value)).sum::<usize>();
+    let (mut code, mut hidden) = (0, 0);
+    for b in list {
+        match b {
+            Block::Code { .. } => code += 1,
             Block::Quote { value }
             | Block::Blockquote { value }
-            | Block::SpoilerBlock { value } => code_blocks(value, depth + 1),
+            | Block::SpoilerBlock { value } => {
+                let inner = numbered(value, depth + 1);
+                code += inner.0;
+                hidden += inner.1 + usize::from(matches!(b, Block::SpoilerBlock { .. }));
+            }
+            Block::Paragraph { value }
+            | Block::BigEmoji { value }
+            | Block::Heading { value, .. }
+            | Block::ListItem { value, .. } => hidden += spoilers(value),
+            Block::UnorderedList { value } | Block::OrderedList { value } => {
+                hidden += value.iter().map(|i| spoilers(&i.value)).sum::<usize>();
+            }
+            Block::Tasks { value } => {
+                hidden += value.iter().map(|t| spoilers(&t.value)).sum::<usize>();
+            }
+            Block::Table { value, .. } => {
+                hidden += cells(&value.header);
+                hidden += value.rows.iter().map(|r| cells(&r.value)).sum::<usize>();
+            }
+            Block::LineBreak
+            | Block::HorizontalRule { .. }
+            | Block::Katex { .. }
+            | Block::Unknown(_) => {}
+        }
+    }
+    (code, hidden)
+}
+
+/// Spoilers [`push_inline`] numbers in `list`.
+fn spoilers(list: &[Inline]) -> usize {
+    list.iter()
+        .map(|i| match i {
+            Inline::Spoiler { value } => 1 + spoilers(value),
+            Inline::Bold { value } | Inline::Italic { value } | Inline::Strike { value } => {
+                spoilers(value)
+            }
+            Inline::Link { value } => spoilers(value.label.as_slice()),
             _ => 0,
         })
         .sum()
@@ -778,9 +872,9 @@ fn block(b: &Block, cx: &Cx<'_, '_>, depth: usize) -> El {
                     .width(Length::Fill)
                     .into()
             } else {
-                // Code blocks inside keep their indices, so revealing the
-                // spoiler does not shift the fold state of later blocks.
-                cx.code.set(cx.code.get() + code_blocks(value, depth + 1));
+                // Code blocks and spoilers inside keep their indices, so
+                // revealing this one does not shift the state of later ones.
+                cx.pass(value, depth + 1);
                 hidden_spoiler(cx.mid, idx)
             }
         }
@@ -788,8 +882,12 @@ fn block(b: &Block, cx: &Cx<'_, '_>, depth: usize) -> El {
         Block::OrderedList { value } => list(value, cx, true),
         Block::Tasks { value } => {
             let mut col = column![].spacing(2);
-            for task in value {
-                if cx.spent() {
+            for (i, task) in value.iter().enumerate() {
+                if cx.folds_item(i) {
+                    cx.pass_spoilers(value[i..].iter().map(|t| spoilers(&t.value)).sum());
+                    break;
+                }
+                if !cx.charge(BLOCK_COST) {
                     break;
                 }
                 let mark = if task.status {
@@ -1024,8 +1122,15 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
             };
             value.iter().for_each(|i| push_inline(out, i, &f, cx));
         }
-        Inline::InlineCode { value } => out.push(code_span(cx.take(&value.value), t, fmt)),
-        Inline::InlineKatex { value } => out.push(code_span(cx.take(value), t, fmt)),
+        Inline::InlineCode {
+            value: rocketchat::models::md::Plain { value },
+        }
+        | Inline::InlineKatex { value } => {
+            let code = cx.take(value);
+            if !code.is_empty() {
+                out.push(code_span(code, t, fmt));
+            }
+        }
         Inline::Link { value } => {
             let src = &value.src.value;
             let label = value.label.as_slice();
@@ -1486,6 +1591,10 @@ fn big_emoji(list: &[Inline], cx: &Cx<'_, '_>) -> El {
     // Copied on one line: only the first block starts a new line.
     let mut joiner = "\n";
     for i in list {
+        // Each is a widget of its own.
+        if !cx.charge(BLOCK_COST) {
+            break;
+        }
         match i {
             Inline::Emoji(e) => {
                 let piece = match (&e.unicode, &e.short_code, &e.value) {
@@ -1551,10 +1660,12 @@ fn code_block(language: Option<&str>, lines: &[CodeLine], cx: &Cx<'_, '_>, idx: 
         .iter()
         .map(|l| cx.clip(l, super::fold::CODE_LINE_CHARS))
         .collect();
+    let lang = cx.take(
+        language
+            .filter(|l| !l.is_empty() && *l != "none")
+            .unwrap_or_default(),
+    );
     let shown = cx.take(&shown.join("\n")).to_owned();
-    let lang = language
-        .filter(|l| !l.is_empty() && *l != "none")
-        .unwrap_or_default();
     let header = row![
         text(lang.to_owned())
             .size(TEXT_CAPTION)
@@ -1667,7 +1778,11 @@ fn hidden_spoiler(mid: &str, idx: usize) -> El {
 fn list(items: &[ListItem], cx: &Cx<'_, '_>, ordered: bool) -> El {
     let mut col = column![].spacing(2);
     for (i, item) in items.iter().enumerate() {
-        if cx.spent() {
+        if cx.folds_item(i) {
+            cx.pass_spoilers(items[i..].iter().map(|x| spoilers(&x.value)).sum());
+            break;
+        }
+        if !cx.charge(BLOCK_COST) {
             break;
         }
         let marker = if ordered {
@@ -1731,13 +1846,37 @@ fn table<'t>(
         .width(Length::FillPortion(1))
         .into()
     };
+    let max_columns = if cx.clips.get() {
+        super::fold::TABLE_COLUMNS
+    } else {
+        usize::MAX
+    };
+    // A row with all its cells, or none: the cells share its width, so those
+    // of a shorter one would stand under other headings.
+    let line = |cells: &[TableCell], head: bool| -> Option<Row<'static, RenderMsg>> {
+        let own = if head { 0 } else { BLOCK_COST };
+        if !cx.charge(own + CELL_COST * cells.len().min(max_columns)) {
+            return None;
+        }
+        let mut r = Row::new();
+        for (i, c) in cells.iter().enumerate() {
+            // What a cell leaves out keeps its spoiler indices.
+            let first = cx.spoiler.get();
+            if i < max_columns {
+                r = r.push(cell((i, c), head));
+            } else {
+                cx.cut.set(true);
+            }
+            cx.spoiler.set(first + spoilers(&c.value));
+        }
+        Some(r)
+    };
     let mut col = column![].spacing(0);
-    if !header.is_empty() {
+    if !header.is_empty()
+        && let Some(line) = line(header, true)
+    {
         col = col.push(
-            container(Row::with_children(
-                header.iter().enumerate().map(|c| cell(c, true)),
-            ))
-            .style(|theme: &iced::Theme| container::Style {
+            container(line).style(|theme: &iced::Theme| container::Style {
                 background: Some(rustket_ui::tokens(theme).surface_sunken.into()),
                 ..container::Style::default()
             }),
@@ -1749,14 +1888,16 @@ fn table<'t>(
         usize::MAX
     };
     for (n, r) in rows.enumerate() {
-        if n == max_rows || cx.spent() {
+        if n >= max_rows {
             cx.cut.set(true);
-            break;
+            cx.pass_spoilers(r.iter().map(|c| spoilers(&c.value)).sum());
+            continue;
         }
+        let Some(line) = line(r, false) else {
+            break;
+        };
         col = col.push(divider());
-        col = col.push(Row::with_children(
-            r.iter().enumerate().map(|c| cell(c, false)),
-        ));
+        col = col.push(line);
     }
     container(col)
         .width(Length::Fill)
@@ -1929,6 +2070,24 @@ mod tests {
 
     fn plain(v: &str) -> serde_json::Value {
         serde_json::json!({"type": "PLAIN_TEXT", "value": v})
+    }
+
+    /// Code and formula nodes without text are no spans: drawing would look
+    /// for the place of each.
+    #[test]
+    fn empty_code_spans_are_not_drawn() {
+        let fx = Fx::new();
+        let rc = fx.rc();
+        let cx = Cx::new(&rc, "m", None);
+        let mut nodes = vec![plain("a")];
+        for _ in 0..500 {
+            nodes.push(serde_json::json!({"type": "INLINE_KATEX"}));
+            nodes.push(serde_json::json!({"type": "INLINE_CODE", "value": plain("")}));
+        }
+        nodes.push(serde_json::json!({"type": "INLINE_CODE", "value": plain("x")}));
+        let spans = inline_spans(&para(nodes.into()), &cx);
+        let texts: Vec<&str> = spans.iter().map(|s| s.text.as_ref()).collect();
+        assert_eq!(texts, ["a", "x"]);
     }
 
     /// Someone else's message marks the user's highlight words (not in
@@ -2265,7 +2424,8 @@ mod tests {
         assert_eq!(spans[0].color, None, "shown in the text colour");
         // Attachment spoilers have their own index range.
         let rc = fx.rc();
-        let cx = Cx::new(&rc, "m1", None).with_spoiler_base(100);
+        let cx = Cx::new(&rc, "m1", None);
+        cx.number_from(100);
         let spans = inline_spans(&value, &cx);
         assert_eq!(
             spans[0].link,
@@ -2439,7 +2599,7 @@ mod tests {
             id: "m1".into(),
             ..Message::default()
         };
-        let el = blocks(&md, &msg, &rc, usize::MAX, false).0;
+        let el = blocks(&md, &msg, &rc, usize::MAX, false, false).0;
         let mut renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
             iced::Font::DEFAULT,
             iced::Pixels(14.0),

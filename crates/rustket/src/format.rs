@@ -118,6 +118,16 @@ fn localized_in(local: &DateTime<Local>, key: &str, locale: &str) -> String {
 /// announcement): markup removed, spoilers masked, `<t:…>` timestamps in
 /// local time, line breaks collapsed.
 pub fn md_one_line(text: &str, clock_24h: bool) -> String {
+    one_line(crate::e2e::markdown::parse(text), clock_24h)
+}
+
+/// [`md_one_line`] of the first `chars` characters of `text`; a spoiler cut
+/// open stays masked.
+pub fn md_one_line_start(text: &str, chars: usize, clock_24h: bool) -> String {
+    one_line(crate::e2e::markdown::parse_start(text, chars), clock_24h)
+}
+
+fn one_line(root: rocketchat::models::md::Root, clock_24h: bool) -> String {
     use rocketchat::models::md::{Block, Inline};
     fn walk(i: &Inline, out: &mut String, clock_24h: bool) {
         match i {
@@ -133,7 +143,7 @@ pub fn md_one_line(text: &str, clock_24h: bool) -> String {
     }
     let inline = |i: &Inline, out: &mut String| walk(i, out, clock_24h);
     let mut out = String::new();
-    for b in crate::e2e::markdown::parse(text) {
+    for b in root {
         let start = out.len();
         if !out.is_empty() {
             out.push(' ');

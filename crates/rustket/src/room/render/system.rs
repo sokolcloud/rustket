@@ -11,6 +11,19 @@ use rustket_ui::widget::sanitize_bidi;
 
 pub use rustket_core::system_text::is_hidden;
 
+/// Most characters of a server text in a system message (a new topic, a
+/// room's new name, a comment), as in the mobile apps.
+const MAX_ARG_CHARS: usize = 1_000;
+
+/// `s`, or its start and "…" when it is longer than [`MAX_ARG_CHARS`].
+pub(crate) fn cut(s: String) -> String {
+    let start = super::char_prefix(&s, MAX_ARG_CHARS);
+    if start.len() == s.len() {
+        return s;
+    }
+    format!("{}…", super::char_prefix(start, MAX_ARG_CHARS - 1))
+}
+
 /// The localised text of system message `m`.
 pub fn system_text(m: &Message, real_names: bool) -> String {
     system_text_in(m, real_names, &rust_i18n::locale())
@@ -19,7 +32,7 @@ pub fn system_text(m: &Message, real_names: bool) -> String {
 /// [`system_text`] in locale `loc`.
 pub fn system_text_in(m: &Message, real_names: bool, loc: &str) -> String {
     if let Some(s) = crate::omnichannel::system::text(m, loc) {
-        return s;
+        return cut(s);
     }
     let d = describe(m, real_names);
     let text = t!(d.key, locale = loc);
@@ -32,7 +45,7 @@ pub fn system_text_in(m: &Message, real_names: bool, loc: &str) -> String {
         .into_iter()
         .map(|(name, arg)| {
             let value = match arg {
-                Arg::Text(s) => sanitize_bidi(&s).into_owned(),
+                Arg::Text(s) => cut(sanitize_bidi(&s).into_owned()),
                 Arg::Key(k) => t!(k, locale = loc).into_owned(),
             };
             (name, value)
@@ -108,6 +121,26 @@ mod tests {
 
     fn en(m: &Message, rn: bool) -> String {
         system_text_in(m, rn, "en")
+    }
+
+    /// Each server text of a system message is cut at 1,000 characters,
+    /// "…" included; one of exactly that length is whole.
+    #[test]
+    fn system_texts_are_cut() {
+        let topic = "т".repeat(MAX_ARG_CHARS);
+        let whole = en(&sys("room_changed_topic", &topic), false);
+        assert!(whole.contains(&topic) && !whole.contains('…'));
+        let long = en(&sys("room_changed_topic", &"т".repeat(1 << 20)), false);
+        assert_eq!(long.chars().filter(|c| *c == 'т').count(), 999);
+        assert!(long.ends_with('…'), "{long}");
+        // The actor's name as well.
+        let mut m = sys("uj", "");
+        m.u.name = Some("N".repeat(5_000));
+        let joined = en(&m, true);
+        assert!(joined.ends_with("… joined the channel"), "{joined}");
+        // And the comment of a closed omnichannel chat.
+        let closed = en(&sys("livechat-close", &"c".repeat(1 << 20)), false);
+        assert_eq!(closed.chars().count(), MAX_ARG_CHARS);
     }
 
     #[test]

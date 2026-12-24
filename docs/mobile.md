@@ -1028,6 +1028,11 @@ the notice.
   image's caption in `image_alt`) is parsed as Rocket.Chat markdown
   (`rustket_core::markdown`, the desktop's parser), so its `**bold**` and
   spoilers show as on the desktop; a card's text is not.
+  That parser (it also makes the tree of a decrypted message) builds at most
+  24,576 nodes: the text after them is one paragraph of plain text that keeps
+  its line breaks (inside a code block one line that does), so none of it is
+  lost. More than 255 bytes behind a code fence are the first line of the
+  code, not its language.
 
   Sizes of a row. Every publish builds every row and every callback copies
   them (the handles of a room or thread share one published snapshot inside

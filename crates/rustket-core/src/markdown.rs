@@ -12,7 +12,8 @@
 //! `#channel` and `:emoji:`.
 
 use rocketchat::models::md::{
-    Block, CodeLine, Emoji, Inline, LinkValue, OneOrMany, Plain, Root, TimestampValue,
+    Block, CodeLine, Emoji, Inline, LinkValue, MAX_MD_CODE_LANGUAGE, MAX_MD_NODES, OneOrMany,
+    Plain, Root, TimestampValue,
 };
 
 /// Bytes of inline formatting parsed per message; the lines after that are
@@ -20,12 +21,147 @@ use rocketchat::models::md::{
 /// (`md_dropped`) a reader replaces with a parse.
 pub const MAX_PARSE_BYTES: usize = 64 * 1024;
 
-/// Parses `text` into an `md` tree (empty for an empty text).
+/// Blocks, inline nodes and code lines of one parse; the text after them is
+/// one plain text.
+pub const MAX_PARSE_NODES: usize = MAX_MD_NODES;
+
+/// The line of `text` at byte `at` without its line end, and where the next
+/// one starts.
+fn line_at(text: &str, at: usize) -> (&str, Option<usize>) {
+    let rest = &text[at..];
+    let (line, next) = match rest.find('\n') {
+        Some(n) => (&rest[..n], Some(at + n + 1)),
+        None => (rest, None),
+    };
+    (line.trim_end_matches('\r'), next)
+}
+
+/// Inline nodes of `v`, nested ones included.
+fn count(v: &[Inline]) -> usize {
+    v.iter()
+        .map(|i| {
+            1 + match i {
+                Inline::Bold { value }
+                | Inline::Italic { value }
+                | Inline::Strike { value }
+                | Inline::Spoiler { value } => count(value),
+                Inline::Link { value } => count(value.label.as_slice()),
+                _ => 0,
+            }
+        })
+        .sum()
+}
+
+/// The code lines from byte `at` of `text` to the closing fence (or the
+/// end), at most `max` and one more that holds all the others; where the
+/// text after the fence starts, and whether there was one.
+fn code_lines(text: &str, at: Option<usize>, max: usize) -> (Vec<CodeLine>, Option<usize>, bool) {
+    let mut code = Vec::new();
+    // The bytes of the last line, once there are `max` others.
+    let mut others: Option<(usize, usize)> = None;
+    let mut next = at;
+    let mut closed = false;
+    while let Some(start) = next {
+        let (line, after) = line_at(text, start);
+        next = after;
+        if line.trim_start().starts_with("```") {
+            closed = true;
+            break;
+        }
+        if code.len() < max {
+            code.push(CodeLine { value: plain(line) });
+        } else {
+            let from = others.map_or(start, |(from, _)| from);
+            others = Some((from, start + line.len()));
+        }
+    }
+    if let Some((from, to)) = others {
+        code.push(CodeLine {
+            value: plain(&text[from..to]),
+        });
+    }
+    (code, next, closed)
+}
+
+/// [`parse`] of the first `chars` characters of `text`. A spoiler that the cut
+/// leaves open ends there: its start is not shown as plain text.
+pub fn parse_start(text: &str, chars: usize) -> Root {
+    let Some((cut, _)) = text.char_indices().nth(chars) else {
+        return parse(text);
+    };
+    let start = &text[..cut];
+    let tree = parse(start);
+    let line = start.rfind('\n').map_or(0, |i| i + 1);
+    let end = text[cut..].find('\n').map_or(text.len(), |i| cut + i);
+    // One pair of bars in the whole line, such as a shell's "or", opens nothing.
+    if !start[line..].contains("||")
+        || text[line..end].matches("||").nth(1).is_none()
+        || !shows_bars(&tree)
+    {
+        return tree;
+    }
+    // With the marks at the cut the closing bars may not close the spoiler.
+    let bare = start.trim_end_matches(['*', '_', '~', '`', '|']);
+    for open in [start, bare] {
+        let closed = parse(&format!("{open}||"));
+        if !shows_bars(&closed) {
+            return closed;
+        }
+    }
+    if !bare.get(line..).is_some_and(|l| l.contains("||")) {
+        // Nothing stands behind the bars yet.
+        return tree;
+    }
+    // A mark before the bars whose end is cut off pairs with one behind them:
+    // which bars belong together is not known, so all behind the first is
+    // hidden, as it was typed.
+    let bars = line + start[line..].find("||").unwrap_or(0);
+    let mut tree = parse(&start[..bars]);
+    let hidden = Inline::Spoiler {
+        value: vec![text_node(&start[bars + 2..])],
+    };
+    let last = match tree.last_mut() {
+        Some(Block::Quote { value }) => value.last_mut(),
+        last => last,
+    };
+    match last {
+        Some(Block::Paragraph { value } | Block::Heading { value, .. }) if bars > line => {
+            value.push(hidden);
+        }
+        _ => tree.push(Block::Paragraph {
+            value: vec![hidden],
+        }),
+    }
+    tree
+}
+
+/// Whether the last line of `root` shows `||` as text.
+fn shows_bars(root: &[Block]) -> bool {
+    fn shows(v: &[Inline]) -> bool {
+        v.iter().any(|i| match i {
+            Inline::PlainText { value } => value.contains("||"),
+            Inline::Bold { value } | Inline::Italic { value } | Inline::Strike { value } => {
+                shows(value)
+            }
+            Inline::Link { value } => shows(value.label.as_slice()),
+            _ => false,
+        })
+    }
+    match root.last() {
+        Some(Block::Paragraph { value } | Block::Heading { value, .. }) => shows(value),
+        Some(Block::Quote { value }) => shows_bars(value),
+        _ => false,
+    }
+}
+
+/// Parses `text` into an `md` tree (empty for an empty text) of at most
+/// [`MAX_PARSE_NODES`] nodes. No text is lost to that bound: what comes
+/// after it is one paragraph of plain text (inside a code block, one line).
 pub fn parse(text: &str) -> Root {
     let mut out = Vec::new();
     let mut budget = MAX_PARSE_BYTES;
-    let lines: Vec<&str> = text.split('\n').collect();
-    let mut i = 0;
+    // Room for the paragraph of the rest, its text and an open quote.
+    let mut nodes = MAX_PARSE_NODES - 3;
     let mut quote: Vec<Block> = Vec::new();
     let flush_quote = |out: &mut Vec<Block>, quote: &mut Vec<Block>| {
         if !quote.is_empty() {
@@ -34,74 +170,87 @@ pub fn parse(text: &str) -> Root {
             });
         }
     };
-    while i < lines.len() {
-        let line = lines[i].trim_end_matches('\r');
-        if let Some(lang) = line.trim_start().strip_prefix("```") {
+    let mut at = Some(0);
+    while let Some(start) = at {
+        let (line, next) = line_at(text, start);
+        if nodes > 1
+            && let Some(lang) = line.trim_start().strip_prefix("```")
+        {
             // A fence: everything up to the closing fence (or the end).
-            flush_quote(&mut out, &mut quote);
-            let mut code = Vec::new();
-            let mut j = i + 1;
-            let mut closed = false;
-            while j < lines.len() {
-                let l = lines[j].trim_end_matches('\r');
-                if l.trim_start().starts_with("```") {
-                    closed = true;
-                    break;
-                }
-                code.push(CodeLine { value: plain(l) });
-                j += 1;
-            }
+            let lang = lang.trim();
+            // Too long for a language: a line of the code.
+            let as_line = lang.len() > MAX_MD_CODE_LANGUAGE;
+            let room = nodes - 2 - usize::from(as_line && nodes > 2);
+            let (mut code, after, closed) = code_lines(text, next, room);
             if closed || !code.is_empty() {
-                let lang = lang.trim();
+                flush_quote(&mut out, &mut quote);
+                if as_line {
+                    code.insert(0, CodeLine { value: plain(lang) });
+                }
+                nodes = nodes.saturating_sub(1 + code.len());
                 out.push(Block::Code {
-                    language: (!lang.is_empty()).then(|| lang.to_owned()),
+                    language: (!lang.is_empty() && !as_line).then(|| lang.to_owned()),
                     value: code,
                 });
-                i = j + 1;
+                at = after;
                 continue;
             }
         }
-        if let Some((level, rest)) = heading(line) {
-            flush_quote(&mut out, &mut quote);
-            out.push(Block::Heading {
+        let mut quoted = false;
+        let block = if let Some((level, rest)) = heading(line) {
+            Block::Heading {
                 level,
                 value: inlines(rest, &mut budget),
-            });
-            i += 1;
-            continue;
-        }
-        if let Some(math) = line
+            }
+        } else if let Some(math) = line
             .trim()
             .strip_prefix("\\[")
             .and_then(|l| l.strip_suffix("\\]"))
             .filter(|m| !m.trim().is_empty())
         {
-            flush_quote(&mut out, &mut quote);
-            out.push(Block::Katex {
+            Block::Katex {
                 value: math.trim().to_owned(),
-            });
-            i += 1;
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix('>') {
-            let rest = rest.strip_prefix(' ').unwrap_or(rest);
-            quote.push(Block::Paragraph {
-                value: inlines(rest, &mut budget),
-            });
-            i += 1;
-            continue;
-        }
-        flush_quote(&mut out, &mut quote);
-        if line.trim().is_empty() {
-            out.push(Block::LineBreak);
+            }
+        } else if let Some(rest) = line.strip_prefix('>') {
+            quoted = true;
+            Block::Paragraph {
+                value: inlines(rest.strip_prefix(' ').unwrap_or(rest), &mut budget),
+            }
+        } else if line.trim().is_empty() {
+            Block::LineBreak
         } else if line.trim().len() >= 3 && line.trim().bytes().all(|b| b == b'-') {
-            out.push(Block::HorizontalRule { fallback: None });
+            Block::HorizontalRule { fallback: None }
         } else {
-            out.push(Block::Paragraph {
+            Block::Paragraph {
                 value: inlines(line, &mut budget),
-            });
+            }
+        };
+        // The block, its nodes, and the quote it opens.
+        let cost = usize::from(quoted && quote.is_empty())
+            + match &block {
+                Block::Heading { value, .. } | Block::Paragraph { value } => 1 + count(value),
+                _ => 1,
+            };
+        if !quoted {
+            flush_quote(&mut out, &mut quote);
         }
-        i += 1;
+        if cost > nodes {
+            flush_quote(&mut out, &mut quote);
+            let rest = text[start..].trim_end_matches(['\n', '\r']);
+            if !rest.trim().is_empty() {
+                out.push(Block::Paragraph {
+                    value: vec![text_node(rest)],
+                });
+            }
+            break;
+        }
+        nodes -= cost;
+        if quoted {
+            quote.push(block);
+        } else {
+            out.push(block);
+        }
+        at = next;
     }
     flush_quote(&mut out, &mut quote);
     // Trailing empty lines carry nothing.
@@ -255,10 +404,14 @@ impl Next {
 /// Length of a URL starting at `s` (`http://` / `https://`), trailing
 /// punctuation excluded.
 fn url_len(s: &str) -> Option<usize> {
-    let lower = s.get(..8).unwrap_or(s).to_ascii_lowercase();
-    if !lower.starts_with("http://") && !lower.starts_with("https://") {
-        return None;
-    }
+    let head = &s.as_bytes()[..s.len().min(8)];
+    #[cfg(test)]
+    tests::URL_BYTES_READ.with(|n| n.set(n.get() + head.len()));
+    let starts = |p: &str| {
+        head.get(..p.len())
+            .is_some_and(|b| b.eq_ignore_ascii_case(p.as_bytes()))
+    };
+    let scheme = ["http://", "https://"].into_iter().find(|p| starts(p))?;
     let mut end = s
         .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"'))
         .unwrap_or(s.len());
@@ -274,8 +427,7 @@ fn url_len(s: &str) -> Option<usize> {
         }
         end -= 1;
     }
-    let scheme = if lower.starts_with("https://") { 8 } else { 7 };
-    (end > scheme).then_some(end)
+    (end > scheme.len()).then_some(end)
 }
 
 /// Longest emoji short code.
@@ -491,6 +643,12 @@ fn parse_inline(s: &str, out: &mut Vec<Inline>, depth: usize) {
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// Bytes [`url_len`] has read to tell whether a link starts.
+        pub(super) static URL_BYTES_READ: std::cell::Cell<usize> =
+            const { std::cell::Cell::new(0) };
+    }
+
     fn inlines_all(line: &str) -> Vec<Inline> {
         let mut budget = usize::MAX;
         inlines(line, &mut budget)
@@ -531,6 +689,114 @@ mod tests {
         ));
     }
 
+    /// Asking whether a link starts here reads eight bytes, also where the
+    /// text has no character boundary after them.
+    #[test]
+    fn url_check_is_linear() {
+        let line = "h§".repeat(1_000);
+        URL_BYTES_READ.with(|n| n.set(0));
+        parse(&line);
+        let read = URL_BYTES_READ.with(std::cell::Cell::get);
+        assert!(read > 0 && read <= 8 * line.len(), "{read} bytes");
+    }
+
+    /// The start of a text shows nothing of a spoiler that ends behind it.
+    #[test]
+    fn a_spoiler_cut_open_stays_a_spoiler() {
+        let secret = "secret ".repeat(100);
+        let tight = secret.trim_end();
+        for text in [
+            format!("see ||{secret}|| end"),
+            format!("one\nsee ||{secret}|| end"),
+            format!("`||` and ||{secret}||"),
+            format!("||a|| and ||{secret}||"),
+            format!("*bold ||{secret}||*"),
+            format!("> ||{secret}||"),
+            // A mark before the spoiler pairs with none, or behind the cut.
+            format!("~||{tight}_~{tight}||"),
+            format!("*||{tight}`*{tight}||"),
+            format!("**||{tight}*[{tight}||**"),
+            format!("**||secret*|| and||{tight}||**"),
+        ] {
+            let marks = text.find(['_', '`', '[']).filter(|at| *at > 40);
+            for chars in [40, 45, 100].into_iter().chain(marks.map(|at| at + 2)) {
+                let root = parse_start(&text, chars);
+                let mut shown = String::new();
+                let mut stack: Vec<&Inline> = Vec::new();
+                for b in &root {
+                    match b {
+                        Block::Paragraph { value } => stack.extend(value),
+                        Block::Quote { value } => {
+                            for b in value {
+                                if let Block::Paragraph { value } = b {
+                                    stack.extend(value);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                while let Some(i) = stack.pop() {
+                    match i {
+                        Inline::Spoiler { .. } => {}
+                        Inline::Bold { value } => stack.extend(value),
+                        i => i.plain_text(&mut shown),
+                    }
+                }
+                assert!(!shown.contains("secret"), "{chars} of {text}: {shown}");
+            }
+        }
+        // A line break before the spoiler, and one in a quote.
+        assert_eq!(
+            parse_start(&format!("a\n> *b* **||{tight}*[{tight}||**"), 720),
+            vec![
+                Block::Paragraph {
+                    value: vec![text_node("a")]
+                },
+                Block::Quote {
+                    value: vec![Block::Paragraph {
+                        value: vec![
+                            Inline::Bold {
+                                value: vec![text_node("b")]
+                            },
+                            text_node(" **"),
+                            Inline::Spoiler {
+                                value: vec![text_node(&format!("{tight}*[secret "))]
+                            },
+                        ]
+                    }]
+                },
+            ]
+        );
+        // Marks at the cut are left out of the spoiler, not what stands before it.
+        let marks = "x ||a|| y ~||ab_~cd||";
+        assert_eq!(
+            parse_start(marks, 17),
+            vec![Block::Paragraph {
+                value: vec![
+                    text_node("x "),
+                    Inline::Spoiler {
+                        value: vec![text_node("a")]
+                    },
+                    text_node(" y ~"),
+                    Inline::Spoiler {
+                        value: vec![text_node("ab")]
+                    },
+                ]
+            }]
+        );
+        // Marks that open nothing, and a text that is not cut, stay as they are.
+        assert_eq!(
+            parse_start("make a || exit 1; echo done", 20),
+            parse("make a || exit 1; ec")
+        );
+        assert_eq!(parse_start("||a|| b c", 7), parse("||a|| b"));
+        assert_eq!(parse_start("a `||` b c", 8), parse("a `||` b"));
+        assert_eq!(parse_start("*a* ||b", 6), parse("*a* ||"));
+        assert_eq!(parse_start("a ||b", 100), parse("a ||b"));
+        assert_eq!(parse_start("```\na || b\nc", 10), parse("```\na || b"));
+    }
+
     fn text_of(n: &Inline) -> String {
         let mut s = String::new();
         n.plain_text(&mut s);
@@ -556,6 +822,101 @@ mod tests {
         assert!(matches!(&root[4], Block::Paragraph { .. }));
         assert_eq!(root.len(), 5);
         assert!(parse("").is_empty());
+    }
+
+    fn nodes(root: &[Block]) -> usize {
+        root.iter()
+            .map(|b| {
+                1 + match b {
+                    Block::Paragraph { value } | Block::Heading { value, .. } => count(value),
+                    Block::Quote { value } => nodes(value),
+                    Block::Code { value, .. } => value.len(),
+                    _ => 0,
+                }
+            })
+            .sum()
+    }
+
+    /// Whatever the text, the tree has at most `MAX_PARSE_NODES` nodes, and
+    /// every character that is not markup is in it, in order.
+    #[test]
+    fn parse_is_bounded_and_loses_no_text() {
+        let words = |root: &Root| rocketchat::models::md::to_plain_text(root);
+        let numbered = |f: &dyn Fn(usize) -> String| (0..40_000).map(f).collect::<String>();
+        let digits = |s: &str| -> String { s.chars().filter(char::is_ascii_digit).collect() };
+        for (name, text) in [
+            ("lines", numbered(&|i| format!("{i}\n"))),
+            ("quotes", numbered(&|i| format!("> {i}\n"))),
+            ("quotes apart", numbered(&|i| format!("> {i}\n{i}\n"))),
+            ("headings", numbered(&|i| format!("# {i}\n"))),
+            (
+                "code",
+                format!("```\n{}```\nend 77", numbered(&|i| format!("{i}\n"))),
+            ),
+            (
+                "open code",
+                format!("```\n{}", numbered(&|i| format!("{i}\n"))),
+            ),
+            ("blocks of code", numbered(&|i| format!("```\n{i}\n```\n"))),
+            ("one line", "7`8`".repeat(MAX_PARSE_BYTES / 4)),
+            (
+                "dense lines",
+                format!("{}\n", "7`8`".repeat(20)).repeat(800),
+            ),
+            ("nested", "*_~5~_*\n".repeat(7_000)),
+        ] {
+            let root = parse(&text);
+            let n = nodes(&root);
+            assert!(n <= MAX_PARSE_NODES, "{name}: {n} nodes");
+            assert!(n > MAX_PARSE_NODES / 2 || name == "one line", "{name}: {n}");
+            assert_eq!(digits(&words(&root)), digits(&text), "{name}");
+        }
+        // Empty lines are blocks as well; those at the end carry nothing.
+        assert!(nodes(&parse(&format!("a{}b", "\n".repeat(100_000)))) <= MAX_PARSE_NODES);
+        assert_eq!(parse(&"\n".repeat(100_000)), Root::new());
+        // What follows the code goes on being parsed.
+        let root = parse("```\na\r\nb\n```\n*c*");
+        assert!(matches!(&root[0], Block::Code { value, .. }
+            if value.len() == 2 && value[0].value.value == "a"));
+        assert!(matches!(&root[1], Block::Paragraph { value }
+            if matches!(value[0], Inline::Bold { .. })));
+    }
+
+    /// The longest messages a server allows by default (5,000 characters)
+    /// are parsed whole, however short their lines are.
+    #[test]
+    fn ordinary_texts_are_below_the_bound() {
+        for text in ["*a*\n".repeat(1_250), "a\n".repeat(2_500)] {
+            let root = parse(&text);
+            assert!(nodes(&root) < MAX_PARSE_NODES);
+            assert_eq!(root.len(), text.lines().count());
+        }
+    }
+
+    /// Text behind a fence that is too long to name a language is the first
+    /// line of the code: it is not a header, and it is not lost.
+    #[test]
+    fn a_long_code_language_is_a_line_of_the_code() {
+        let block = |lang: &str| match parse(&format!("```{lang}\nx\n```")).remove(0) {
+            Block::Code { language, value } => (
+                language,
+                value.into_iter().map(|l| l.value.value).collect::<Vec<_>>(),
+            ),
+            other => panic!("{other:?}"),
+        };
+        let longest = "l".repeat(MAX_MD_CODE_LANGUAGE);
+        assert_eq!(block(&longest), (Some(longest), vec!["x".to_owned()]));
+        let text = "l".repeat(MAX_MD_CODE_LANGUAGE + 1);
+        assert_eq!(block(&text), (None, vec![text, "x".to_owned()]));
+    }
+
+    #[test]
+    fn url_schemes_are_read_in_any_case() {
+        assert_eq!(url_len("HTTPS://x.org/§ b"), Some("HTTPS://x.org/§".len()));
+        assert_eq!(url_len("Http://x"), Some(8));
+        for s in ["http://", "https://", "https:/", "h§§§§§", "http:§§§", ""] {
+            assert_eq!(url_len(s), None, "{s}");
+        }
     }
 
     #[test]

@@ -119,6 +119,9 @@ pub struct RenderState {
     toggled: BTreeSet<(String, usize)>,
     expanded: BTreeMap<(String, usize), u32>,
     downloads: BTreeMap<(String, String), Transfer>,
+    /// The owner of a render that is not [`RenderCtx::interactive`] handles
+    /// "Show more" and "Show less" all the same.
+    expands: bool,
 }
 
 static EMPTY_STATE: RenderState = RenderState::new();
@@ -130,7 +133,16 @@ impl RenderState {
             toggled: BTreeSet::new(),
             expanded: BTreeMap::new(),
             downloads: BTreeMap::new(),
+            expands: false,
         }
+    }
+
+    /// The state of a view that only reads: its parts expand, all else is
+    /// inert.
+    pub const fn reading() -> Self {
+        let mut s = Self::new();
+        s.expands = true;
+        s
     }
 
     /// Applies the toggles of `msg`; returns whether it was one.
@@ -285,9 +297,15 @@ pub fn message_body(msg: &Message, ctx: &ViewCtx<'_>) -> Element<'static, Render
 
 /// The render context of [`message_body`]: no interaction state.
 pub fn stateless<'a>(ctx: &ViewCtx<'a>) -> RenderCtx<'a> {
+    reading(ctx, &EMPTY_STATE)
+}
+
+/// Like [`stateless`], with the expand levels of `state`
+/// ([`RenderState::reading`]).
+pub fn reading<'a>(ctx: &ViewCtx<'a>, state: &'a RenderState) -> RenderCtx<'a> {
     RenderCtx {
         interactive: false,
-        ..RenderCtx::from_view(ctx, &EMPTY_STATE)
+        ..RenderCtx::from_view(ctx, state)
     }
 }
 
@@ -391,7 +409,7 @@ fn body_part(
             } else {
                 root
             };
-            let (el, mut spent) = md::blocks(shown, msg, rc, chars, level == 0);
+            let (el, mut spent) = md::blocks(shown, msg, rc, chars, level == 0, height);
             spent.cut |= parsed.as_ref().is_some_and(|(_, left_out)| *left_out);
             (el, spent)
         }
@@ -417,9 +435,9 @@ fn dropped_md(msg: &Message, chars: usize) -> Option<(rocketchat::models::md::Ro
     if !msg.bounded.md_dropped || msg.msg.len() > rustket_core::markdown::MAX_PARSE_BYTES {
         return None;
     }
-    let shown = char_prefix(&msg.msg, chars);
-    let tree = crate::e2e::markdown::parse(shown);
-    (!tree.is_empty()).then_some((tree, shown.len() < msg.msg.len()))
+    let tree = crate::e2e::markdown::parse_start(&msg.msg, chars);
+    let left_out = char_prefix(&msg.msg, chars).len() < msg.msg.len();
+    (!tree.is_empty()).then_some((tree, left_out))
 }
 
 /// `el`, a part of a row, with its "Show more" (it was cut, or `height`:
@@ -461,7 +479,8 @@ fn part_controls_line(
 }
 
 /// "Show more" (one more step of part `key`) and "Show less" (fold it
-/// again) links; renders without interaction state show "Show more" inert.
+/// again) links; "Show more" is inert unless the caller is interactive or its
+/// state expands ([`RenderState::reading`]).
 fn more_less(
     mid: &str,
     key: usize,
@@ -470,6 +489,7 @@ fn more_less(
     rc: &RenderCtx<'_>,
 ) -> Element<'static, RenderMsg> {
     use iced::widget::{button, row};
+    let active = rc.interactive || rc.state.expands;
     let link = |label: std::borrow::Cow<'_, str>, on: Option<RenderMsg>| {
         button(
             iced::widget::text(label.into_owned())
@@ -484,11 +504,10 @@ fn more_less(
     if more {
         r = r.push(link(
             rust_i18n::t!("room_render.show_more"),
-            rc.interactive
-                .then(|| RenderMsg::ShowMore(mid.to_owned(), key)),
+            active.then(|| RenderMsg::ShowMore(mid.to_owned(), key)),
         ));
     }
-    if less && rc.interactive {
+    if less && active {
         r = r.push(link(
             rust_i18n::t!("room_render.show_less"),
             Some(RenderMsg::ToggleExpanded(mid.to_owned(), key)),

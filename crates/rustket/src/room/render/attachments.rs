@@ -21,6 +21,8 @@ use super::md::{Cx, blocks_for, format_date_with, mrkdwn_paragraph, quote};
 use super::preview::preview_handle;
 use super::{FileRef, ImageRef, RenderCtx, RenderMsg, Transfer, safe_url};
 
+use crate::images::is_server_avatar;
+
 type El = Element<'static, RenderMsg>;
 
 fn clean(s: &str) -> String {
@@ -34,7 +36,8 @@ const MAX_H: f32 = 300.0;
 const MAX_NESTING: usize = 3;
 /// Index offset of link previews in the collapse state.
 const PREVIEW_BASE: usize = 10_000;
-/// First spoiler index of attachments (the message text counts from 0).
+/// Spoiler indices from one card to the next (the message text counts from
+/// 0): more than one tree or text holds.
 const SPOILER_BASE: usize = 100_000;
 
 /// The attachments of `msg`, each a part of the row `budget`: what does
@@ -44,7 +47,7 @@ pub(super) fn attachments(msg: &Message, rc: &RenderCtx<'_>, budget: &mut Budget
     let Some(list) = &msg.attachments else {
         return Vec::new();
     };
-    let cx = Cx::new(rc, &msg.id, Some(msg)).with_spoiler_base(SPOILER_BASE);
+    let cx = Cx::new(rc, &msg.id, Some(msg));
     let mut counter = 0;
     let mut out = Vec::new();
     for (i, a) in list.iter().enumerate() {
@@ -56,7 +59,10 @@ pub(super) fn attachments(msg: &Message, rc: &RenderCtx<'_>, budget: &mut Budget
             continue;
         };
         cx.start_part(chars, level == 0);
-        let el = attachment(a, msg, &cx, &mut counter, 0);
+        let Some(el) = attachment(a, msg, &cx, &mut counter, 0) else {
+            budget.hide();
+            continue;
+        };
         let spent = cx.spent_of(chars);
         budget.spend(spent.used);
         out.push(super::part_controls(
@@ -81,7 +87,66 @@ fn cards(a: &MessageAttachment, depth: usize) -> usize {
     1 + nested
 }
 
+/// The name the card of `a` shows ([`card`]). It is shown whole: a file's name
+/// cut before its end would name another kind of file.
+fn shown_name<'m>(a: &'m MessageAttachment, msg: &'m Message) -> &'m str {
+    let is_file = a.kind.as_deref() == Some("file");
+    let name = if a.kind.as_deref() == Some("removed-file") {
+        None
+    } else if a.is_quote() {
+        a.author_name.as_deref()
+    } else if a.image_url.is_some() {
+        a.title.as_deref().filter(|_| is_file)
+    } else if is_file_card(a) {
+        a.title
+            .as_deref()
+            .or(msg.file.as_ref().map(|f| f.name.as_str()))
+    } else {
+        a.author_name.as_deref()
+    };
+    name.unwrap_or_default()
+}
+
+fn is_file_card(a: &MessageAttachment) -> bool {
+    a.audio_url.is_some()
+        || a.video_url.is_some()
+        || (a.kind.as_deref() == Some("file") && a.title_link.is_some())
+}
+
+/// The card of `a`; `None` (its index counted all the same) when the budget
+/// has too little left for it.
 fn attachment(
+    a: &MessageAttachment,
+    msg: &Message,
+    cx: &Cx<'_, '_>,
+    counter: &mut usize,
+    depth: usize,
+) -> Option<El> {
+    let removed = a.kind.as_deref() == Some("removed-file");
+    let picture = !removed && !a.is_quote() && a.image_url.is_some();
+    let name = shown_name(a, msg).chars().count();
+    let paid = if picture {
+        let url = cx
+            .rc
+            .server
+            .absolute(a.image_url.as_deref().unwrap_or_default());
+        // A preview of its own is one more picture.
+        if a.image_preview.is_none() && cx.has_picture(&url) {
+            cx.charge(fold::CARD_COST + name)
+        } else {
+            cx.charge_picture(url, name)
+        }
+    } else {
+        cx.charge(fold::CARD_COST + name)
+    };
+    if !paid {
+        *counter += cards(a, depth);
+        return None;
+    }
+    Some(card(a, msg, cx, counter, depth))
+}
+
+fn card(
     a: &MessageAttachment,
     msg: &Message,
     cx: &Cx<'_, '_>,
@@ -90,6 +155,9 @@ fn attachment(
 ) -> El {
     let idx = *counter;
     *counter += 1;
+    // Spoilers and code blocks of its own: those of the cards after it keep
+    // their index, whatever part of this one is shown.
+    cx.number_from(SPOILER_BASE * (idx + 1));
     if a.kind.as_deref() == Some("removed-file") {
         return text(t!("room_render.file_removed").into_owned())
             .size(TEXT_SMALL)
@@ -126,7 +194,7 @@ fn attachment(
         }
         return col.into();
     }
-    if a.audio_url.is_some() || a.video_url.is_some() || (is_file && a.title_link.is_some()) {
+    if is_file_card(a) {
         col = col.push(file_card(a, msg, cx));
         return col.into();
     }
@@ -211,7 +279,13 @@ fn image_attachment(a: &MessageAttachment, cx: &Cx<'_, '_>) -> El {
         _ => (0.0, 0.0),
     };
     let (bw, bh) = fit_size(w, h, MAX_W, MAX_H);
-    let content: El = match (loaded, a.image_preview.as_deref().and_then(preview_handle)) {
+    // The preview is not decoded once the picture is there.
+    let preview = if loaded.is_none() {
+        a.image_preview.as_deref().and_then(preview_handle)
+    } else {
+        None
+    };
+    let content: El = match (loaded, preview) {
         (Some(l), _) => image(l.handle.clone())
             .width(bw)
             .height(bh)
@@ -339,6 +413,15 @@ pub(crate) fn human_size(bytes: u64) -> String {
     }
 }
 
+/// The extension a card shows of the file `name`: that of the name the file
+/// is saved under, when it is one (1 to 10 letters or digits).
+fn extension(name: &str) -> Option<String> {
+    let name = rustket_core::files::safe_file_name(name);
+    let (_, ext) = name.rsplit_once('.')?;
+    let short = (1..=10).contains(&ext.chars().count());
+    (short && ext.chars().all(char::is_alphanumeric)).then(|| ext.to_uppercase())
+}
+
 fn file_card(a: &MessageAttachment, msg: &Message, cx: &Cx<'_, '_>) -> El {
     let rc = cx.rc;
     let (media, url, mime, size) = if let Some(u) = &a.audio_url {
@@ -385,9 +468,7 @@ fn file_card(a: &MessageAttachment, msg: &Message, cx: &Cx<'_, '_>) -> El {
     if let Some(s) = size {
         meta.push(human_size(s));
     }
-    if let Some(ext) = name.rsplit_once('.').map(|(_, e)| e.to_ascii_uppercase()) {
-        meta.push(ext);
-    }
+    meta.extend(extension(&name));
     let transfer = rc.state.transfer(cx.mid, &url);
     match transfer {
         Some(Transfer::Running { received, total }) => {
@@ -498,11 +579,15 @@ fn small_icon_button(i: Icon, label: String, msg: Option<RenderMsg>) -> El {
     )
 }
 
+/// The avatar of a quote's or card's author. A picture from anywhere but the
+/// server's own avatars costs what any picture costs, once in a row; without
+/// room for it the initials are shown.
 fn small_avatar(url: Option<&str>, name: &str, cx: &Cx<'_, '_>) -> El {
     let rc = cx.rc;
     let handle = url
         .filter(|u| !u.is_empty())
         .map(|u| rc.server.absolute(u))
+        .filter(|u| is_server_avatar(rc.server, u) || charge_shared(u, cx))
         .and_then(|u| rc.images.get(rc.server_id, &u).map(|l| l.handle.clone()));
     avatar(
         AvatarSource::initials(name, name).with_image(handle),
@@ -510,6 +595,12 @@ fn small_avatar(url: Option<&str>, name: &str, cx: &Cx<'_, '_>) -> El {
         AvatarShape::Rounded,
     )
     .into()
+}
+
+/// Charges the picture at `url` unless the row has paid for it: one fetch and
+/// one kept picture serve every place that shows it.
+fn charge_shared(url: &str, cx: &Cx<'_, '_>) -> bool {
+    cx.has_picture(url) || cx.charge_picture(url.to_owned(), 0)
 }
 
 /// The attachment's `text`: its `md` tree; without one, quoted and pinned
@@ -526,7 +617,7 @@ fn text_body(a: &MessageAttachment, msg: &Message, cx: &Cx<'_, '_>) -> Option<El
         Some("message_pinned" | "message_pinned_e2e")
     );
     Some(if a.is_quote() || pinned {
-        blocks_for(&crate::e2e::markdown::parse(cx.allowed(t)), cx)
+        blocks_for(&cx.parse(t), cx)
     } else {
         mrkdwn_paragraph(t, cx, TEXT_BODY, false)
     })
@@ -566,7 +657,9 @@ fn quote_card(
             if depth + 1 >= MAX_NESTING {
                 break;
             }
-            col = col.push(attachment(n, msg, cx, counter, depth + 1));
+            if let Some(el) = attachment(n, msg, cx, counter, depth + 1) {
+                col = col.push(el);
+            }
         }
     }
     if let Some(link) = a.message_link.as_deref().and_then(safe_url) {
@@ -643,9 +736,7 @@ fn generic_card(
         let mut r = row![small_avatar(a.author_icon.as_deref(), &name, cx)]
             .spacing(SPACE_2)
             .align_y(Alignment::Center);
-        let label = text(cx.take(&name).to_owned())
-            .size(TEXT_SMALL)
-            .font(font_semibold());
+        let label = text(name).size(TEXT_SMALL).font(font_semibold());
         r = match a.author_link.as_deref().and_then(safe_url) {
             Some(l) => r.push(
                 button(label)
@@ -688,25 +779,30 @@ fn generic_card(
         }
         if a.image_url.is_some() {
             col = col.push(image_attachment(a, cx));
-        } else if let Some(thumb) = a.thumb_url.as_deref() {
-            let url = rc.server.absolute(thumb);
-            if let Some(l) = rc.images.get(rc.server_id, &url) {
-                col = col.push(
-                    image(l.handle.clone())
-                        .width(80)
-                        .height(80)
-                        .content_fit(ContentFit::Cover),
-                );
-            }
+        } else if let Some(url) = a.thumb_url.as_deref().map(|u| rc.server.absolute(u))
+            && charge_shared(&url, cx)
+            && let Some(l) = rc.images.get(rc.server_id, &url)
+        {
+            col = col.push(
+                image(l.handle.clone())
+                    .width(80)
+                    .height(80)
+                    .content_fit(ContentFit::Cover),
+            );
         }
         if let Some(nested) = &a.attachments {
             for n in nested {
                 if depth + 1 >= MAX_NESTING {
                     break;
                 }
-                col = col.push(attachment(n, msg, cx, counter, depth + 1));
+                if let Some(el) = attachment(n, msg, cx, counter, depth + 1) {
+                    col = col.push(el);
+                }
             }
         }
+    } else {
+        // Collapse toggles of the cards after it keep their index.
+        *counter += cards(a, depth) - 1;
     }
     let color = a.color.as_deref().and_then(parse_color);
     row![
@@ -739,9 +835,12 @@ fn fields_grid(fields: &[AttachmentField], cx: &Cx<'_, '_>) -> El {
     };
     let mut col = column![].spacing(SPACE_2);
     let mut i = 0;
-    while i < fields.len() {
+    while i < fields.len() && cx.charge(fold::BLOCK_COST) {
         let f = &fields[i];
-        if f.short == Some(true) && fields.get(i + 1).is_some_and(|n| n.short == Some(true)) {
+        if f.short == Some(true)
+            && fields.get(i + 1).is_some_and(|n| n.short == Some(true))
+            && cx.charge(fold::BLOCK_COST)
+        {
             col = col.push(row![cell(f), cell(&fields[i + 1])].spacing(SPACE_3));
             i += 2;
         } else {
@@ -779,7 +878,7 @@ pub(super) fn link_previews(msg: &Message, rc: &RenderCtx<'_>, budget: &mut Budg
     cx.start_part(chars, level == 0);
     let mut out = Vec::new();
     for (i, d) in data {
-        if cx.is_spent() {
+        if !cx.charge(fold::BLOCK_COST) {
             break;
         }
         out.push(link_preview(&urls[i], d, PREVIEW_BASE + i, &cx));
@@ -833,6 +932,7 @@ fn link_preview(u: &MessageUrl, d: PreviewData, idx: usize, cx: &Cx<'_, '_>) -> 
             );
         }
         if let Some(img) = d.image.as_deref().and_then(safe_url)
+            && charge_shared(&img, cx)
             && let Some(l) = rc.images.get(rc.server_id, &img)
         {
             let (w, h) = fit_size(l.width as f32, l.height as f32, MAX_W, 200.0);
@@ -878,6 +978,27 @@ mod tests {
         assert_eq!(fit_size(1600.0, 1200.0, 360.0, 300.0), (360.0, 270.0));
         assert_eq!(fit_size(100.0, 50.0, 360.0, 300.0), (100.0, 50.0));
         assert_eq!(fit_size(0.0, 0.0, 360.0, 300.0), (240.0, 180.0));
+    }
+
+    /// A card shows the extension the saved file has, and only a short one.
+    #[test]
+    fn extensions_are_short_words() {
+        for (name, ext) in [
+            ("report.pdf", Some("PDF")),
+            ("a.tar.gz", Some("GZ")),
+            ("song.mp3", Some("MP3")),
+            ("a.документ", Some("ДОКУМЕНТ")),
+            ("a.0123456789", Some("0123456789")),
+            ("a.0123456789a", None),
+            ("Notes of 3. December", None),
+            ("a.p\u{2029}df", Some("PDF")),
+            ("a.p d", None),
+            ("noext", None),
+            ("a.", None),
+            (".profile", None),
+        ] {
+            assert_eq!(extension(name).as_deref(), ext, "{name:?}");
+        }
     }
 
     #[test]

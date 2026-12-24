@@ -3,23 +3,56 @@
 //! rebuild (a new `Handle` means a new texture).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use iced::widget::image;
 
-/// Most cached preview handles.
+/// Most cached preview handles; the oldest go first.
 const CAPACITY: usize = 256;
 /// Largest base64 preview accepted (the server sends ~1–3 KB).
 const MAX_LEN: usize = 64 * 1024;
-/// Largest preview dimension accepted (the server makes 32 px previews).
-const MAX_DIMENSION: u32 = 512;
+/// Largest preview dimension accepted (the server makes 32 px previews): a
+/// built row keeps its previews, so a page of them stays small.
+const MAX_DIMENSION: u32 = 64;
 /// Most memory one preview decode may allocate.
-const MAX_ALLOC: u64 = 4 * 1024 * 1024;
+const MAX_ALLOC: u64 = 256 * 1024;
+
+#[derive(Default)]
+struct Cache {
+    /// Content hash → decoded handle (`None`: invalid, not decoded again).
+    handles: HashMap<u64, Option<image::Handle>>,
+    /// The hashes in the order they came in.
+    order: VecDeque<u64>,
+}
+
+impl Cache {
+    fn insert(&mut self, key: u64, handle: Option<image::Handle>) {
+        if self.handles.insert(key, handle).is_none() {
+            self.order.push_back(key);
+        }
+        while self.order.len() > CAPACITY {
+            if let Some(oldest) = self.order.pop_front() {
+                self.handles.remove(&oldest);
+            }
+        }
+    }
+}
 
 thread_local! {
-    /// Content hash → decoded handle (`None`: invalid, not decoded again).
-    static CACHE: RefCell<HashMap<u64, Option<image::Handle>>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<Cache> = RefCell::default();
+}
+
+fn key(b64: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    b64.hash(&mut h);
+    h.finish()
+}
+
+/// Whether `b64` was decoded and is still kept.
+#[cfg(test)]
+pub(super) fn is_cached(b64: &str) -> bool {
+    CACHE.with(|c| c.borrow().handles.contains_key(&key(b64)))
 }
 
 /// Handle for a base64 preview (decoded once, with size limits: the bytes
@@ -28,19 +61,13 @@ pub fn preview_handle(b64: &str) -> Option<image::Handle> {
     if b64.len() > MAX_LEN {
         return None;
     }
-    let mut h = DefaultHasher::new();
-    b64.hash(&mut h);
-    let key = h.finish();
+    let key = key(b64);
     CACHE.with(|c| {
-        if let Some(h) = c.borrow().get(&key) {
+        if let Some(h) = c.borrow().handles.get(&key) {
             return h.clone();
         }
         let handle = decode_base64(b64).and_then(|bytes| decode_limited(&bytes));
-        let mut c = c.borrow_mut();
-        if c.len() >= CAPACITY {
-            c.clear();
-        }
-        c.insert(key, handle.clone());
+        c.borrow_mut().insert(key, handle.clone());
         handle
     })
 }
@@ -130,11 +157,29 @@ mod tests {
     #[test]
     fn previews_are_size_limited() {
         assert!(preview_handle(&png(32, 24)).is_some());
+        assert!(preview_handle(&png(MAX_DIMENSION, MAX_DIMENSION)).is_some());
+        assert!(preview_handle(&png(MAX_DIMENSION + 1, 1)).is_none());
+        assert!(preview_handle(&png(512, 512)).is_none());
         // A tiny PNG that would decode to a huge bitmap is refused.
         let bomb = png(1000, 1000);
         assert!(bomb.len() < MAX_LEN);
         assert!(preview_handle(&bomb).is_none());
         assert!(preview_handle("bm90IGFuIGltYWdl").is_none());
+    }
+
+    /// One preview more than the cache holds takes the place of the oldest,
+    /// not of all.
+    #[test]
+    fn the_oldest_preview_goes_first() {
+        let all: Vec<String> = (0..=CAPACITY as u32)
+            .map(|i| png(1 + i % 32, 1 + i / 32))
+            .collect();
+        for p in &all {
+            assert!(preview_handle(p).is_some());
+        }
+        let kept = all.iter().filter(|p| is_cached(p)).count();
+        assert_eq!(kept, CAPACITY);
+        assert!(!is_cached(&all[0]));
     }
 
     #[test]

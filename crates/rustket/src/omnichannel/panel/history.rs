@@ -18,7 +18,7 @@ use super::PanelKind;
 use super::info::source_icon;
 use crate::error::Res;
 use crate::room::panel::common::{self, list_row, load_more, search_field};
-use crate::room::render::RenderMsg;
+use crate::room::render::{RenderMsg, RenderState};
 use crate::room::{Action, Effect, UpdateCtx, ViewCtx, panel};
 
 const PAGE: u64 = 25;
@@ -52,6 +52,15 @@ pub struct HistoryPanel {
     error: Option<String>,
     query: String,
     seq: u64,
+    /// How far the long messages are expanded.
+    render: RenderState,
+}
+
+/// The text of the system message `m`, cut like that of a room's row.
+fn system_line(m: &RcMessage) -> String {
+    crate::room::render::system::cut(
+        crate::omnichannel::system::text(m, &rust_i18n::locale()).unwrap_or_else(|| m.msg.clone()),
+    )
 }
 
 impl HistoryPanel {
@@ -66,6 +75,7 @@ impl HistoryPanel {
             error: None,
             query: String::new(),
             seq: 0,
+            render: RenderState::reading(),
         }
     }
 
@@ -188,6 +198,9 @@ impl HistoryPanel {
             Msg::Render(RenderMsg::OpenUrl(u)) => {
                 return Action::effect(Effect::OpenUrl(u.to_string()));
             }
+            Msg::Render(m @ (RenderMsg::ShowMore(..) | RenderMsg::ToggleExpanded(..))) => {
+                self.render.handle(&m);
+            }
             Msg::Render(_) => {}
         }
         Action::none()
@@ -234,7 +247,7 @@ impl HistoryPanel {
     }
 
     fn message_row<'a>(
-        &self,
+        &'a self,
         m: &'a RcMessage,
         ctx: &ViewCtx<'a>,
         common: &crate::room::timeline::list::Common,
@@ -247,17 +260,14 @@ impl HistoryPanel {
             .or_else(|| m.u.username.clone())
             .unwrap_or_default();
         let body: Element<'a, Msg> = if m.is_system() {
-            text(
-                crate::omnichannel::system::text(m, &rust_i18n::locale())
-                    .unwrap_or_else(|| m.msg.clone()),
-            )
-            .size(TEXT_SMALL)
-            .style(style::text_secondary)
-            .into()
+            text(system_line(m))
+                .size(TEXT_SMALL)
+                .style(style::text_secondary)
+                .into()
         } else {
             // Built again only when what it shows changes, not per view pass.
-            let key = common.body_key(ctx, m, 0);
-            let rc = crate::room::render::stateless(ctx);
+            let key = common.body_key(ctx, m, self.render.key(&m.id));
+            let rc = crate::room::render::reading(ctx, &self.render);
             iced::widget::lazy(key, move |_| {
                 crate::room::render::message_body_with(m, &rc).map(Msg::Render)
             })
@@ -344,7 +354,7 @@ pub(crate) use tests::overflow_shot;
 mod tests {
     use super::*;
     use crate::images::Images;
-    use crate::tree_probe::{bounds_at, long_contents, overflow, shoot};
+    use crate::tree_probe::{bounds_at, click_text, long_contents, overflow, shoot, texts};
     use rocketchat::ServerUrl;
     use rustket_core::config::UiPrefs;
     use rustket_core::{ServerId, Workspace};
@@ -402,6 +412,56 @@ mod tests {
         assert_eq!(panel.more(), Some(3));
         panel.paged(10, 7);
         assert_eq!(panel.more(), None);
+    }
+
+    /// A long text of a system message is cut as in a room, also when it is
+    /// not one of omnichannel's.
+    #[test]
+    fn system_lines_are_cut() {
+        for t in ["livechat-close", "room_changed_topic"] {
+            let m = |text: String| RcMessage {
+                t: Some(t.into()),
+                msg: text,
+                ..RcMessage::default()
+            };
+            assert_eq!(system_line(&m("c".repeat(1 << 16))).chars().count(), 1_000);
+            assert!(system_line(&m("solved".into())).contains("solved"));
+        }
+    }
+
+    /// A message of more than a row shows is read to its end: its "Show more"
+    /// works although nothing else in it does.
+    #[test]
+    fn long_messages_expand() {
+        use crate::room::render::fold::EXPAND_BODY;
+        rust_i18n::set_locale("en");
+        let fx = Fx::new();
+        let cells: Vec<_> = (1..=60)
+            .map(|i| {
+                serde_json::json!({"type": "TABLE_CELL",
+                    "value": [{"type": "PLAIN_TEXT", "value": format!("c{i}")}]})
+            })
+            .collect();
+        let m: RcMessage = serde_json::from_value(serde_json::json!({
+            "_id": "m", "rid": "R1", "msg": "x", "u": {"_id": "u"},
+            "md": [{"type": "TABLE", "value": {"header": cells, "rows": []}}],
+        }))
+        .unwrap();
+        let mut panel = HistoryPanel::chat("R1");
+        let ctx = fx.ctx();
+        let common = crate::room::timeline::list::Common::new(&ctx, "R1");
+        let last = |panel: &HistoryPanel| {
+            texts(panel.message_row(&m, &ctx, &common))
+                .iter()
+                .any(|l| l == "c60")
+        };
+        assert!(!last(&panel));
+        let sent = click_text(panel.message_row(&m, &ctx, &common), "Show more").unwrap();
+        let [Msg::Render(more @ RenderMsg::ShowMore(_, EXPAND_BODY))] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        panel.render.handle(more);
+        assert!(last(&panel));
     }
 
     // Tags from the server ran over one another and past the panel; short

@@ -1,9 +1,9 @@
 //! Folding of long message bodies and big code blocks: thresholds and the
-//! rendered-height estimate; and the row text budget that bounds what one
-//! row lays out. The toggles live in [`super::RenderState`] (`expanded`, a
-//! level per message and part), keyed by message id and [`EXPAND_BODY`],
-//! another part key ([`EXPAND_REST`], [`EXPAND_PREVIEWS`],
-//! [`expand_attachment`]) or the code block's index in document order
+//! rendered-height estimate; and the row budget that bounds what one row lays
+//! out, in characters: its text, and a fixed number of them for each widget.
+//! The toggles live in [`super::RenderState`] (`expanded`, a level per
+//! message and part), keyed by message id and [`EXPAND_BODY`], another part
+//! key ([`EXPAND_REST`], [`EXPAND_PREVIEWS`], [`expand_attachment`]) or the code block's index in document order
 //! (blocks in hidden spoilers count too).
 
 use std::collections::HashMap;
@@ -40,12 +40,30 @@ pub const fn expand_attachment(i: usize) -> usize {
 /// Characters one row lays out while nothing in it is expanded, shared in
 /// order by the body, each attachment and the link previews.
 pub const ROW_FOLDED_CHARS: usize = 16_384;
+/// Items of a list, tasks or blocks of a quote that a body folded by its
+/// height builds: more than the clip shows, and few enough to leave the
+/// budget to the attachments.
+pub const FOLDED_ITEMS: usize = 100;
+/// What a block, a list item, a task or an attachment's field takes from the
+/// budget besides its text: about 400 of them in a folded row.
+pub const BLOCK_COST: usize = 40;
+/// What a table cell takes besides its text.
+pub const CELL_COST: usize = 4;
+/// What the card of a file, a quote or an integration takes besides its
+/// texts: it is built of a dozen widgets. About 230 in a folded row, which lay
+/// out no slower than its text or a table; 40 alerts of a bot fit whole.
+pub const CARD_COST: usize = 70;
+/// What a picture takes, its card included, besides its name: with a name of
+/// 32 characters 512 in all, 32 pictures in a folded row.
+pub const PICTURE_COST: usize = 480;
 /// Characters each "Show more" adds to its part.
 pub const EXPAND_STEP: usize = 65_536;
 /// While folded: characters of a table cell.
 pub const TABLE_CELL_CHARS: usize = 1_024;
 /// While folded: rows of a table.
 pub const TABLE_ROWS: usize = 50;
+/// While folded: columns of a table.
+pub const TABLE_COLUMNS: usize = 50;
 /// While folded: characters of a code line.
 pub const CODE_LINE_CHARS: usize = 1_024;
 /// While folded: characters of a KaTeX source.
@@ -95,6 +113,8 @@ pub fn visible(pool: usize, hidden: bool, level: u32) -> Shown {
 pub struct Budget {
     pool: usize,
     hidden: bool,
+    /// The characters the part's own "Show more" steps gave it.
+    own: usize,
 }
 
 fn step(level: u32) -> usize {
@@ -107,6 +127,7 @@ impl Budget {
         Self {
             pool: ROW_FOLDED_CHARS.saturating_add(step(rest)),
             hidden: false,
+            own: 0,
         }
     }
 
@@ -114,13 +135,21 @@ impl Budget {
     pub fn next(&mut self, level: u32) -> Shown {
         let shown = visible(self.pool, self.hidden, level);
         self.hidden |= shown == Shown::Hidden;
+        self.own = step(level);
         shown
     }
 
-    /// The part laid out `used` characters: they come from the shared ones
+    /// The part laid out `used` characters: they come from its own steps
     /// first, so expanding a part never takes from those after it.
     pub fn spend(&mut self, used: usize) {
-        self.pool -= used.min(self.pool);
+        self.pool -= used.saturating_sub(self.own).min(self.pool);
+    }
+
+    /// What is left is too little for the next part: it is hidden, and so is
+    /// every one after it that was not expanded.
+    pub fn hide(&mut self) {
+        self.pool = 0;
+        self.hidden = true;
     }
 
     /// Whether a part was hidden.
@@ -520,7 +549,13 @@ mod tests {
                     let after = shown_chars(&q, levels);
                     assert!(after >= before && after - before <= EXPAND_STEP);
                     let (old, new) = (plan(&p, levels), plan(&q, levels));
-                    assert_eq!(old[i + 1..], new[i + 1..], "{sizes:?} part {i}");
+                    let least = |s: &Shown| match s {
+                        Shown::Upto(n) => *n,
+                        Shown::Hidden => 0,
+                    };
+                    for (old, new) in old.iter().zip(&new).skip(i + 1) {
+                        assert!(least(new) >= least(old), "{sizes:?} part {i}");
+                    }
                 }
             }
         }

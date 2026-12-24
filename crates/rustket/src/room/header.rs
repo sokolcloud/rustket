@@ -111,17 +111,26 @@ pub fn threads_counter(
         .map(|(n, v)| (n, crate::workspace::sidebar::widget_kind(v)))
 }
 
-/// Characters of a topic the header reads: one line of it fits, and every
-/// layout pass lays out only this much.
+/// Characters of a topic or an announcement the header reads: one line of it
+/// fits, and every layout pass lays out only this much.
 const TOPIC_CHARS: usize = 1024;
 
 /// The header's one line of `topic` (its first [`TOPIC_CHARS`]
 /// characters).
 pub(crate) fn topic_line(topic: &str, clock_24h: bool) -> String {
-    crate::format::md_one_line(
-        crate::room::render::char_prefix(topic, TOPIC_CHARS),
-        clock_24h,
-    )
+    crate::format::md_one_line_start(topic, TOPIC_CHARS, clock_24h)
+}
+
+/// The line of the announcement bar of `rid` ([`topic_line`] of the room's
+/// announcement), `None` when there is nothing to show.
+fn announcement_line(ws: &Workspace, rid: &str, clock_24h: bool) -> Option<String> {
+    ws.room(rid)?
+        .room
+        .as_ref()?
+        .announcement
+        .as_deref()
+        .map(|t| topic_line(t, clock_24h))
+        .filter(|a| !a.is_empty())
 }
 
 /// 1:1 direct message partner (username), if `rid` is one.
@@ -824,12 +833,7 @@ impl Header {
     /// opens Room info with the whole text.
     fn announcement_bar<'a>(&'a self, ctx: &ViewCtx<'a>) -> Option<Element<'a, Message>> {
         let ws = ctx.workspace;
-        let line = ws
-            .room(&self.rid)
-            .and_then(|e| e.room.as_ref())
-            .and_then(|r| r.announcement.as_deref())
-            .map(|t| crate::format::md_one_line(t, ctx.prefs.clock_24h))
-            .filter(|a| !a.is_empty())?;
+        let line = announcement_line(ws, &self.rid, ctx.prefs.clock_24h)?;
         let content = row![
             icon::sized(Icon::Megaphone, 14.0),
             ellipsis(line)
@@ -1682,5 +1686,29 @@ mod tests {
         let line = topic_line(&huge, true);
         assert!(line.chars().count() <= TOPIC_CHARS, "{}", line.len());
         assert!(line.starts_with("word word"));
+    }
+
+    /// The announcement bar reads as much of an announcement.
+    #[test]
+    fn announcement_line_reads_a_prefix() {
+        let mut ws = Workspace::new();
+        let mut line = |announcement: &str| {
+            ws.apply_room(
+                rustket_core::workspace::Change::Updated,
+                rocketchat::models::Room {
+                    id: "r".into(),
+                    announcement: Some(announcement.into()),
+                    ..Default::default()
+                },
+            );
+            announcement_line(&ws, "r", true)
+        };
+        assert_eq!(line("Freeze **today**").as_deref(), Some("Freeze today"));
+        assert_eq!(line(" "), None);
+        let long = line(&"word ".repeat(10_000)).unwrap();
+        assert!(long.starts_with("word word") && long.chars().count() <= TOPIC_CHARS);
+        // A spoiler that ends behind the cut stays masked.
+        let hidden = line(&format!("Answer: ||{}||", "secret ".repeat(300)));
+        assert_eq!(hidden.as_deref(), Some("Answer: •••"));
     }
 }

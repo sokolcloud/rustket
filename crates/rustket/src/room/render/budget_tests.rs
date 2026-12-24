@@ -330,8 +330,8 @@ fn the_hidden_rest_expands_in_steps() {
     assert!(labels(&msg, &fx).iter().any(|l| l == "Show less"));
 }
 
-/// Renders without interaction state (the omnichannel history) keep the
-/// budget; their "Show more" is inert.
+/// Renders that are not interactive keep the budget; their "Show more" is
+/// inert unless the state expands ([`RenderState::reading`]).
 #[test]
 fn stateless_renders_keep_the_budget() {
     let fx = Fx::new();
@@ -571,4 +571,699 @@ fn probe_p3_md_dropped_render() {
         "P3 desktop one expanded marked row: build {:.1} ms (median of 5)",
         median(build)
     );
+}
+
+/// Blocks, list items, tasks and big emoji cost what a widget costs, also
+/// without text: a tree of 50,000 of them ends early, folded and after a
+/// "Show more".
+#[test]
+fn empty_blocks_are_charged() {
+    use super::fold::{BLOCK_COST, EXPAND_BODY, EXPAND_STEP, ROW_FOLDED_CHARS};
+    const N: usize = 50_000;
+    // An icon missing from the loaded fonts is looked for in all of them.
+    rustket_ui::probe::load_fonts();
+    let many = |v: serde_json::Value| vec![v; N];
+    let empty = serde_json::json!({"type": "PARAGRAPH", "value": []});
+    let item = serde_json::json!({"type": "LIST_ITEM", "value": []});
+    let trees = [
+        (
+            "quote",
+            serde_json::json!([{"type": "QUOTE", "value": many(empty.clone())}]),
+        ),
+        (
+            "spoiler",
+            serde_json::json!([{"type": "SPOILER_BLOCK", "value": many(empty.clone())}]),
+        ),
+        (
+            "list",
+            serde_json::json!([{"type": "UNORDERED_LIST", "value": many(item.clone())}]),
+        ),
+        (
+            "numbers",
+            serde_json::json!([{"type": "ORDERED_LIST", "value": many(item)}]),
+        ),
+        (
+            "tasks",
+            serde_json::json!([{"type": "TASKS", "value": many(
+            serde_json::json!({"type": "TASK", "status": true, "value": []}))}]),
+        ),
+        (
+            "emoji",
+            serde_json::json!([{"type": "BIG_EMOJI", "value": many(
+            serde_json::json!({"type": "EMOJI", "value": null, "unicode": "🎉"}))}]),
+        ),
+        (
+            "quotes",
+            serde_json::Value::Array(many(serde_json::json!({"type": "QUOTE", "value": [empty]}))),
+        ),
+    ];
+    for (name, md) in trees {
+        let msg = with_md(md);
+        // Without interaction nothing folds by height.
+        let mut fx = Fx {
+            interactive: false,
+            ..Fx::new()
+        };
+        for (level, chars) in [(0, ROW_FOLDED_CHARS), (1, ROW_FOLDED_CHARS + EXPAND_STEP)] {
+            if level == 1 {
+                fx.state
+                    .handle(&RenderMsg::ShowMore("m1".into(), EXPAND_BODY));
+            }
+            let l = labels(&msg, &fx);
+            // At most three texts for each (icon, marker, text).
+            assert!(
+                l.len() <= 3 * chars / BLOCK_COST + 10,
+                "{name} at {level}: {} texts",
+                l.len()
+            );
+            assert_eq!(show_more(&l), 1, "{name} at {level}");
+        }
+    }
+    // Lines and breaks have no text at all: what comes after them is left
+    // out.
+    for ty in ["LINE_BREAK", "HORIZONTAL_RULE"] {
+        let mut md = many(serde_json::json!({"type": ty}));
+        md.push(para("zz"));
+        let msg = with_md(md.into());
+        let fx = Fx {
+            interactive: false,
+            ..Fx::new()
+        };
+        assert!(!copied(&msg, &fx).contains('z'), "{ty}");
+        assert_eq!(show_more(&labels(&msg, &fx)), 1, "{ty}");
+    }
+}
+
+/// A table shows 50 columns while folded; a row of cells without text costs
+/// what its cells cost, also expanded.
+#[test]
+fn wide_tables_fold() {
+    use super::fold::{CELL_COST, EXPAND_BODY, EXPAND_STEP, ROW_FOLDED_CHARS, TABLE_COLUMNS};
+    let mut fx = Fx::new();
+    let cell = |v: &str| serde_json::json!({"type": "TABLE_CELL", "value": [plain(v)]});
+    let wide = |cells: Vec<serde_json::Value>, rows: Vec<serde_json::Value>| {
+        with_md(serde_json::json!([{"type": "TABLE", "value": {"header": cells, "rows": rows}}]))
+    };
+    // 60 named columns: the first 50, then "Show more" and all of them.
+    let names: Vec<_> = (1..=60).map(|i| cell(&format!("c{i}x"))).collect();
+    let row = serde_json::json!({"type": "TABLE_ROW", "value": names});
+    let msg = wide(names.clone(), vec![row]);
+    let shown = copied(&msg, &fx);
+    assert_eq!(shown.matches("c50x").count(), 2, "{shown}");
+    assert!(!shown.contains("c51x"), "{shown}");
+    assert_eq!(show_more(&labels(&msg, &fx)), 1);
+    let more = RenderMsg::ShowMore("m1".into(), EXPAND_BODY);
+    fx.state.handle(&more);
+    assert_eq!(copied(&msg, &fx).matches("c60x").count(), 2);
+    // 100,000 empty cells.
+    let mut fx = Fx::new();
+    let msg = wide(vec![cell(""); 100_000], Vec::new());
+    assert!(labels(&msg, &fx).len() <= TABLE_COLUMNS + 10);
+    fx.state.handle(&more);
+    let n = labels(&msg, &fx).len();
+    assert!(
+        n <= (ROW_FOLDED_CHARS + EXPAND_STEP) / CELL_COST + 10,
+        "{n}"
+    );
+}
+
+fn picture(name: &str, preview: Option<String>) -> MessageAttachment {
+    MessageAttachment {
+        kind: Some("file".into()),
+        title: Some(name.into()),
+        image_url: Some(format!("/file-upload/{name}")),
+        image_preview: preview,
+        ..Default::default()
+    }
+}
+
+/// 32 pictures with names of 32 characters fill a folded row; the others are
+/// not even asked for until "Show more".
+#[test]
+fn a_row_shows_32_pictures() {
+    use super::fold::EXPAND_REST;
+    let mut fx = Fx::new();
+    let msg = Message {
+        id: "m1".into(),
+        attachments: Some(
+            (0..40)
+                .map(|i| picture(&format!("{i:0>28}.png"), None))
+                .collect(),
+        ),
+        ..Message::default()
+    };
+    let names = |l: &[String]| l.iter().filter(|l| l.ends_with(".png")).count();
+    let l = labels(&msg, &fx);
+    assert_eq!(names(&l), 32);
+    assert_eq!(fx.images.queued(), 32);
+    assert_eq!(show_more(&l), 1);
+    fx.state
+        .handle(&RenderMsg::ShowMore("m1".into(), EXPAND_REST));
+    let l = labels(&msg, &fx);
+    assert_eq!((names(&l), show_more(&l)), (40, 0));
+}
+
+/// A picture's preview is decoded only while the picture is not there.
+#[test]
+fn a_loaded_picture_needs_no_preview() {
+    use crate::images::{Fetched, Loaded};
+    let mut fx = Fx::new();
+    // Not a picture: the answer is kept all the same.
+    let preview = "bm8gcGljdHVyZSBhdCBhbGw";
+    let msg = Message {
+        id: "m1".into(),
+        attachments: Some(vec![picture("a.png", Some(preview.into()))]),
+        ..Message::default()
+    };
+    let url = fx.server.absolute("/file-upload/a.png");
+    let _ = fx.images.get(&fx.server_id, &url);
+    fx.images.take_wanted(|_| true);
+    let loaded = Loaded {
+        handle: iced::widget::image::Handle::from_rgba(1, 1, vec![0; 4]),
+        width: 1,
+        height: 1,
+    };
+    fx.images
+        .finish(&fx.server_id, 0, url, Ok(Fetched::Image(loaded)));
+    let _ = labels(&msg, &fx);
+    assert!(!super::preview::is_cached(preview));
+    fx.images = Images::new(None);
+    let _ = labels(&msg, &fx);
+    assert!(super::preview::is_cached(preview));
+}
+
+fn file(name: &str) -> MessageAttachment {
+    MessageAttachment {
+        kind: Some("file".into()),
+        title: Some(name.into()),
+        title_link: Some("/file-upload/x".into()),
+        ..Default::default()
+    }
+}
+
+/// A name is shown whole or its card is behind "Show more", wherever the
+/// budget ends.
+#[test]
+fn names_are_whole_or_hidden() {
+    use super::fold::{BLOCK_COST, CARD_COST, PICTURE_COST, ROW_FOLDED_CHARS};
+    let fx = Fx {
+        interactive: false,
+        ..Fx::new()
+    };
+    let name = "invoice.pdf.exe";
+    let named = MessageAttachment {
+        author_name: Some(name.into()),
+        ..quote("q".into())
+    };
+    let bot = MessageAttachment {
+        author_name: Some(name.into()),
+        ..card("t".into())
+    };
+    for (what, last, cost) in [
+        ("file", file(name), CARD_COST),
+        ("picture", picture(name, None), PICTURE_COST),
+        ("quote", named, CARD_COST),
+        ("card", bot, CARD_COST),
+    ] {
+        let mut seen = [false; 2];
+        for left in cost - 1..cost + name.len() + 5 {
+            let body = "a".repeat(ROW_FOLDED_CHARS - BLOCK_COST - left);
+            let msg = Message {
+                attachments: Some(vec![last.clone()]),
+                ..with_md(serde_json::json!([para(&body)]))
+            };
+            let l = labels(&msg, &fx);
+            let whole = l.iter().any(|l| l == name);
+            assert_eq!(whole, left >= cost + name.len(), "{what} with {left}");
+            assert!(
+                !l.iter().any(|l| l != name && l.starts_with("inv")),
+                "{l:?}"
+            );
+            assert!(whole || show_more(&l) == 1, "{what} with {left}");
+            if whole && what == "file" {
+                assert!(l.iter().any(|l| l == "EXE"), "{l:?}");
+            }
+            seen[usize::from(whole)] = true;
+        }
+        assert_eq!(seen, [true; 2]);
+    }
+}
+
+/// An author's picture from another host costs what a picture costs; the
+/// server's own avatars, which are small, do not.
+#[test]
+fn author_pictures_are_charged() {
+    use super::fold::{PICTURE_COST, ROW_FOLDED_CHARS};
+    // An icon missing from the loaded fonts is looked for in all of them.
+    rustket_ui::probe::load_fonts();
+    let ask = |icon: &dyn Fn(usize) -> String| {
+        let fx = Fx::new();
+        let one = |i: usize| MessageAttachment {
+            author_name: Some("bot".into()),
+            author_icon: Some(icon(i)),
+            ..if i.is_multiple_of(2) {
+                quote("q".into())
+            } else {
+                card("t".into())
+            }
+        };
+        let msg = Message {
+            id: "m1".into(),
+            attachments: Some(
+                (0..4)
+                    .map(|i| MessageAttachment {
+                        attachments: Some((0..100).map(|k| one(100 * i + k)).collect()),
+                        ..one(1_000 + i)
+                    })
+                    .collect(),
+            ),
+            ..Message::default()
+        };
+        let l = labels(&msg, &fx);
+        assert!(show_more(&l) >= 1);
+        fx.images.queued()
+    };
+    let foreign = ask(&|i| format!("https://pics.example.org/{i}.png"));
+    assert!(
+        foreign > 0 && foreign <= ROW_FOLDED_CHARS / PICTURE_COST,
+        "{foreign}"
+    );
+    assert!(ask(&|i| format!("/avatar/user{i}")) > foreign);
+    // One picture for all cards is one fetch: the row pays for it once, and a
+    // digest of 40 alerts is whole.
+    let digest = |same: &dyn Fn(usize) -> MessageAttachment| Message {
+        id: "m1".into(),
+        attachments: Some((0..40).map(same).collect()),
+        ..Message::default()
+    };
+    let icon = Some("https://pics.example.org/logo.png".to_owned());
+    for (what, msg) in [
+        ("icon", digest(&|i| alert(i, icon.as_deref()))),
+        (
+            "thumbnail",
+            digest(&|i| MessageAttachment {
+                thumb_url: icon.clone(),
+                ..alert(i, None)
+            }),
+        ),
+    ] {
+        let fx = Fx::new();
+        let l = labels(&msg, &fx);
+        assert_eq!((alerts(&l), show_more(&l)), (40, 0), "{what}");
+        assert_eq!(fx.images.queued(), 1, "{what}");
+    }
+}
+
+/// The same picture shown again costs a card; one with a preview of its own
+/// costs a picture.
+#[test]
+fn a_repeated_picture_costs_a_card() {
+    // An icon missing from the loaded fonts is looked for in all of them.
+    rustket_ui::probe::load_fonts();
+    let shown = |preview: Option<&str>| {
+        let fx = Fx::new();
+        let msg = Message {
+            id: "m1".into(),
+            attachments: Some(vec![picture("logo.png", preview.map(Into::into)); 40]),
+            ..Message::default()
+        };
+        let l = labels(&msg, &fx);
+        assert_eq!(fx.images.queued(), 1);
+        l.iter().filter(|l| *l == "logo.png").count()
+    };
+    assert_eq!(shown(None), 40);
+    assert!(shown(Some("bm8gcGljdHVyZQ")) <= 34);
+}
+
+/// An alert as monitoring bots send them.
+fn alert(i: usize, icon: Option<&str>) -> MessageAttachment {
+    let field = |t: &str, v: &str| serde_json::json!({"title": t, "value": v, "short": true});
+    serde_json::from_value(serde_json::json!({
+        "author_name": "Alertmanager",
+        "author_icon": icon,
+        "title": format!("[FIRING] HighLatency on api-{i}"),
+        "title_link": "https://alerts.example.org/1",
+        "text": "p99 latency of the api is above 2 s for 10 minutes, see the runbook.",
+        "color": "danger",
+        "fields": [
+            field("Severity", "critical"),
+            field("Cluster", "eu-1"),
+            field("Instance", &format!("api-{i}")),
+            field("Since", "12:30"),
+        ],
+    }))
+    .unwrap()
+}
+
+fn alerts(labels: &[String]) -> usize {
+    labels.iter().filter(|l| l.starts_with("[FIRING]")).count()
+}
+
+/// A spoiler that ends behind what a folded row reads of a quote or of a
+/// body without its tree stays a spoiler, and the row says it was cut.
+#[test]
+fn a_cut_spoiler_stays_hidden() {
+    let fx = Fx::new();
+    let text = format!("start {}||{}||", "a ".repeat(8_000), "secret ".repeat(400));
+    let mut body = Message {
+        id: "m1".into(),
+        msg: text.clone(),
+        ..Message::default()
+    };
+    body.bounded.md_dropped = true;
+    let quoted = Message {
+        id: "m1".into(),
+        attachments: Some(vec![quote(text)]),
+        ..Message::default()
+    };
+    let mut leaks = Vec::new();
+    for (what, msg) in [("body", body), ("quote", quoted)] {
+        let shown = copied(&msg, &fx);
+        assert!(shown.contains("start"), "{what}");
+        if shown.contains("secret") {
+            leaks.push(what);
+        }
+        assert_eq!(show_more(&labels(&msg, &fx)), 1, "{what}");
+    }
+    assert!(leaks.is_empty(), "{leaks:?}");
+}
+
+/// A text that is mostly marks and is cut before the row is full says so too.
+#[test]
+fn a_cut_text_of_marks_says_so() {
+    let fx = Fx::new();
+    let text = "**b** ".repeat(6_000);
+    let mut body = Message {
+        id: "m1".into(),
+        msg: text.clone(),
+        ..Message::default()
+    };
+    body.bounded.md_dropped = true;
+    let quoted = Message {
+        id: "m1".into(),
+        attachments: Some(vec![quote(text)]),
+        ..Message::default()
+    };
+    for (what, msg) in [("body", body), ("quote", quoted)] {
+        assert_eq!(show_more(&labels(&msg, &fx)), 1, "{what}");
+    }
+}
+
+/// A spoiler keeps its index when parts left out before it are shown: the
+/// one that was revealed stays revealed, and no other one is.
+#[test]
+fn spoilers_keep_their_index() {
+    use super::fold::EXPAND_BODY;
+    let hidden = |v: &str| serde_json::json!({"type": "SPOILER", "value": [plain(v)]});
+    let cell = |v: serde_json::Value| serde_json::json!({"type": "TABLE_CELL", "value": [v]});
+    let row = |v: Vec<serde_json::Value>| serde_json::json!({"type": "TABLE_ROW", "value": v});
+    let table = |header: Vec<serde_json::Value>, rows: Vec<serde_json::Value>| serde_json::json!({"type": "TABLE", "value": {"header": header, "rows": rows}});
+    // In a column, a row, the end of a cell and a list that are left out.
+    let mut wide = vec![cell(plain("h")); 60];
+    wide[55] = cell(hidden("SECRET"));
+    let mut long = vec![row(vec![cell(plain("r"))]); 60];
+    long[55] = row(vec![cell(hidden("SECRET"))]);
+    let deep = serde_json::json!({"type": "TABLE_CELL",
+        "value": [plain(&"x".repeat(2_000)), hidden("SECRET")]});
+    let item = |v: serde_json::Value| serde_json::json!({"type": "LIST_ITEM", "value": [v]});
+    let mut items = vec![item(plain("i")); 150];
+    items[140] = item(hidden("SECRET"));
+    let after = serde_json::json!({"type": "PARAGRAPH", "value": [hidden("harmless")]});
+    for (name, md) in [
+        (
+            "columns",
+            serde_json::json!([table(wide, vec![row(vec![cell(hidden("harmless"))])])]),
+        ),
+        (
+            "rows",
+            serde_json::json!([{"type": "QUOTE", "value": [table(vec![], long), after]}]),
+        ),
+        (
+            "cell",
+            serde_json::json!([table(vec![deep, cell(hidden("harmless"))], vec![])]),
+        ),
+        (
+            "list",
+            serde_json::json!([{"type": "QUOTE", "value": [
+            {"type": "UNORDERED_LIST", "value": items}, after]}]),
+        ),
+    ] {
+        let mut fx = Fx::new();
+        let msg = with_md(md);
+        fx.state.handle(&RenderMsg::ToggleSpoiler("m1".into(), 1));
+        // A spoiler that is not revealed is not copied.
+        let folded = copied(&msg, &fx);
+        assert!(
+            folded.contains("harmless") && !folded.contains("SECRET"),
+            "{name}"
+        );
+        fx.state
+            .handle(&RenderMsg::ShowMore("m1".into(), EXPAND_BODY));
+        let shown = copied(&msg, &fx);
+        assert!(
+            shown.contains("harmless") && !shown.contains("SECRET"),
+            "{name}"
+        );
+    }
+    // Inside a spoiler that is revealed later.
+    let mut fx = Fx::new();
+    let inner = serde_json::json!({"type": "PARAGRAPH", "value": [hidden("SECRET")]});
+    let msg = with_md(serde_json::json!([{"type": "SPOILER_BLOCK", "value": [inner]}, after]));
+    fx.state.handle(&RenderMsg::ToggleSpoiler("m1".into(), 2));
+    assert!(copied(&msg, &fx).contains("harmless"));
+    fx.state.handle(&RenderMsg::ToggleSpoiler("m1".into(), 0));
+    let shown = copied(&msg, &fx);
+    assert!(
+        shown.contains("harmless") && !shown.contains("SECRET"),
+        "{shown}"
+    );
+    // In a card that is collapsed.
+    let mut fx = Fx::new();
+    let of = |v: serde_json::Value| MessageAttachment {
+        title: Some("title".into()),
+        md: Some(serde_json::from_value(serde_json::json!([v])).unwrap()),
+        ..Default::default()
+    };
+    let nest = MessageAttachment {
+        attachments: Some(vec![of(inner.clone())]),
+        ..of(inner)
+    };
+    let msg = Message {
+        id: "m1".into(),
+        attachments: Some(vec![nest, of(after)]),
+        ..Message::default()
+    };
+    fx.state
+        .handle(&RenderMsg::ToggleSpoiler("m1".into(), 300_000));
+    for _ in 0..2 {
+        let shown = copied(&msg, &fx);
+        assert!(
+            shown.contains("harmless") && !shown.contains("SECRET"),
+            "{shown}"
+        );
+        fx.state.handle(&RenderMsg::ToggleCollapsed("m1".into(), 0));
+    }
+}
+
+/// The last table row before the budget ends has all its cells.
+#[test]
+fn a_cut_table_has_whole_rows() {
+    let fx = Fx {
+        interactive: false,
+        ..Fx::new()
+    };
+    let cell = || serde_json::json!({"type": "TABLE_CELL", "value": []});
+    // Columns that do not divide what is left of the budget.
+    for columns in [7, 10, 33] {
+        let row = serde_json::json!({"type": "TABLE_ROW", "value": vec![cell(); columns]});
+        let table =
+            serde_json::json!({"type": "TABLE", "value": {"header": [], "rows": vec![row; 50]}});
+        let l = labels(&with_md(vec![table; 10].into()), &fx);
+        assert_eq!(show_more(&l), 1);
+        assert_eq!((l.len() - 1) % columns, 0, "{columns}");
+    }
+}
+
+/// A long list folded by its height leaves the budget to what comes after it.
+#[test]
+fn a_long_list_leaves_the_attachments() {
+    use super::fold::{EXPAND_BODY, FOLDED_ITEMS};
+    let item = |i: usize| serde_json::json!({"type": "LIST_ITEM", "value": [plain(&format!("item{i:<12}"))]});
+    let task = |i: usize| serde_json::json!({"type": "TASK", "status": false, "value": [plain(&format!("item{i:<12}"))]});
+    let para = |i: usize| para(&format!("item{i:<12}"));
+    for (ty, items) in [
+        ("UNORDERED_LIST", (0..330).map(item).collect::<Vec<_>>()),
+        ("TASKS", (0..330).map(task).collect()),
+        ("QUOTE", (0..330).map(para).collect()),
+    ] {
+        let mut fx = Fx::new();
+        let msg = Message {
+            attachments: Some(vec![quote("quoted".into()), picture("shot.png", None)]),
+            ..with_md(serde_json::json!([{"type": ty, "value": items}]))
+        };
+        let shown = copied(&msg, &fx);
+        assert_eq!(shown.matches("item").count(), FOLDED_ITEMS, "{ty}");
+        assert!(shown.contains("quoted"), "{ty}");
+        let l = labels(&msg, &fx);
+        assert!(l.iter().any(|l| l == "shot.png"), "{ty}");
+        assert_eq!(show_more(&l), 1, "{ty}");
+        fx.state
+            .handle(&RenderMsg::ShowMore("m1".into(), EXPAND_BODY));
+        assert_eq!(copied(&msg, &fx).matches("item").count(), 330, "{ty}");
+        assert_eq!(show_more(&labels(&msg, &fx)), 0, "{ty}");
+    }
+}
+
+/// A file card costs a card and its name; what stands after the last dot is
+/// shown only when it is an extension.
+#[test]
+fn file_cards_are_charged() {
+    use super::fold::{CARD_COST, ROW_FOLDED_CHARS};
+    let fx = Fx::new();
+    let msg = |files: Vec<MessageAttachment>| Message {
+        id: "m1".into(),
+        attachments: Some(files),
+        ..Message::default()
+    };
+    let l = labels(
+        &msg(vec![file(&format!("a.{}", "x".repeat(990))); 400]),
+        &fx,
+    );
+    let shown: usize = l.iter().map(|l| count(l, 'x') + count(l, 'X')).sum();
+    assert!(shown <= ROW_FOLDED_CHARS, "{shown}");
+    assert!(show_more(&l) >= 1);
+    // Cards with next to no name.
+    let l = labels(&msg(vec![file("n"); 512]), &fx);
+    let cards = l.iter().filter(|l| *l == "n").count();
+    assert_eq!(cards, ROW_FOLDED_CHARS / (CARD_COST + 1));
+    assert!(cards <= 240, "{cards}");
+    // An ordinary one.
+    let l = labels(&msg(vec![file("report.pdf")]), &fx);
+    assert!(l.iter().any(|l| l == "report.pdf") && l.iter().any(|l| l == "PDF"));
+    assert_eq!(show_more(&l), 0);
+}
+
+/// Fields, nested cards and quotes' names take from the row as well.
+#[test]
+fn the_parts_of_a_card_are_charged() {
+    use super::fold::{BLOCK_COST, ROW_FOLDED_CHARS};
+    let fx = Fx::new();
+    let one = |a: MessageAttachment| Message {
+        id: "m1".into(),
+        attachments: Some(vec![a]),
+        ..Message::default()
+    };
+    let fields: Vec<_> = (0..5_000)
+        .map(|_| serde_json::json!({"title": "", "value": "", "short": true}))
+        .collect();
+    let card: MessageAttachment =
+        serde_json::from_value(serde_json::json!({"fields": fields})).unwrap();
+    let l = labels(&one(card), &fx);
+    // Two texts a field.
+    assert!(
+        l.len() <= 2 * ROW_FOLDED_CHARS / BLOCK_COST + 10,
+        "{}",
+        l.len()
+    );
+    let named = MessageAttachment {
+        author_name: Some("n".repeat(1_000)),
+        ..quote(String::new())
+    };
+    let nest = MessageAttachment {
+        attachments: Some(vec![named; 128]),
+        ..quote("outer".into())
+    };
+    let l = labels(&one(nest), &fx);
+    let shown: usize = l.iter().map(|l| count(l, 'n')).sum();
+    assert!(shown <= ROW_FOLDED_CHARS + 200, "{shown}");
+}
+
+/// The language of a code block is part of the row's text.
+#[test]
+fn a_code_language_is_charged() {
+    let fx = Fx {
+        interactive: false,
+        ..Fx::new()
+    };
+    let code = serde_json::json!({"type": "CODE", "language": "w".repeat(255), "value": []});
+    let l = labels(&with_md(vec![code; 400].into()), &fx);
+    let shown: usize = l.iter().map(|l| count(l, 'w')).sum();
+    assert!(shown <= super::fold::ROW_FOLDED_CHARS, "{shown}");
+}
+
+/// Expanding a body of many short lines does not hide what stands after it.
+#[test]
+fn an_expanded_body_leaves_the_attachments() {
+    use super::fold::EXPAND_BODY;
+    let mut fx = Fx::new();
+    let lines: Vec<_> = (0..450).map(|i| para(&format!("host{i}"))).collect();
+    let msg = Message {
+        attachments: Some(vec![quote("quoted".into())]),
+        ..with_md(lines.into())
+    };
+    assert!(copied(&msg, &fx).contains("quoted"));
+    fx.state
+        .handle(&RenderMsg::ShowMore("m1".into(), EXPAND_BODY));
+    let shown = copied(&msg, &fx);
+    assert!(shown.contains("host449") && shown.contains("quoted"));
+}
+
+/// Messages as large as people send them (5,000 characters of text, the
+/// server's default limit) are whole; what folded by its height is whole
+/// after one "Show more".
+#[test]
+fn large_ordinary_messages_are_whole() {
+    use super::fold::EXPAND_BODY;
+    let words = |n: usize| "word ".repeat(n);
+    let mut fx = Fx::new();
+    // Ten pictures (the web client's limit), 5,000 characters, three quotes.
+    let mut attachments: Vec<_> = (0..10)
+        .map(|i| picture(&format!("photo-{i}.png"), None))
+        .collect();
+    attachments.extend((0..3).map(|_| quote(words(200))));
+    let msg = Message {
+        attachments: Some(attachments),
+        ..with_md(serde_json::json!([para(&words(1_000))]))
+    };
+    let l = labels(&msg, &fx);
+    assert_eq!(l.iter().filter(|l| l.starts_with("photo-")).count(), 10);
+    assert_eq!(count(&copied(&msg, &fx), 'w'), 1_000 + 3 * 200);
+    // Only the body's own fold.
+    assert_eq!(show_more(&l), 1);
+    // A table of 50 rows and 10 columns.
+    let cell = |v: &str| serde_json::json!({"type": "TABLE_CELL", "value": [plain(v)]});
+    let row = serde_json::json!({"type": "TABLE_ROW", "value": vec![cell("12345678"); 10]});
+    let msg = with_md(serde_json::json!([{"type": "TABLE", "value": {
+        "header": vec![cell("name"); 10], "rows": vec![row; 50]}}]));
+    assert_eq!(copied(&msg, &fx).matches("12345678").count(), 500);
+    // A list of 280 items of 17 characters.
+    let item = |i: usize| serde_json::json!({"type": "LIST_ITEM", "value": [plain(&format!("item {i:<12}"))]});
+    let msg = with_md(serde_json::json!([{"type": "UNORDERED_LIST",
+        "value": (0..280).map(item).collect::<Vec<_>>()}]));
+    fx.state
+        .handle(&RenderMsg::ShowMore("m1".into(), EXPAND_BODY));
+    assert_eq!(copied(&msg, &fx).matches("item").count(), 280);
+    fx.state
+        .handle(&RenderMsg::ToggleExpanded("m1".into(), EXPAND_BODY));
+    // 1,600 lines of three characters: folded, then whole.
+    let msg = with_md((0..1_600).map(|_| para("abc")).collect::<Vec<_>>().into());
+    fx.state
+        .handle(&RenderMsg::ShowMore("m1".into(), EXPAND_BODY));
+    assert_eq!(copied(&msg, &fx).matches("abc").count(), 1_600);
+    assert_eq!(show_more(&labels(&msg, &fx)), 0);
+    // An app's card with 20 fields.
+    let fields: Vec<_> = (0..20)
+        .map(|i| serde_json::json!({"title": format!("Field {i}"), "value": words(10), "short": true}))
+        .collect();
+    let card: MessageAttachment = serde_json::from_value(
+        serde_json::json!({"title": "Build", "text": words(400), "fields": fields}),
+    )
+    .unwrap();
+    let msg = Message {
+        id: "m2".into(),
+        attachments: Some(vec![card]),
+        ..Message::default()
+    };
+    assert_eq!(count(&copied(&msg, &fx), 'w'), 400 + 200);
+    assert_eq!(show_more(&labels(&msg, &fx)), 0);
 }

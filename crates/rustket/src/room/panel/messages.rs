@@ -1,11 +1,13 @@
 //! Message lists: threads (with filters), pinned, starred, mentions and the
 //! room search. Bodies go through the shared message renderer.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use iced::widget::{column, container, mouse_area, row, scrollable, text};
 use iced::{Alignment, Element, Length};
-use rocketchat::models::{Message as RcMessage, Paginated, RoomType};
+use rocketchat::models::md::{Block, Inline};
+use rocketchat::models::{Message as RcMessage, MessageAttachment, Paginated, RoomType};
 use rust_i18n::t;
 use rustket_core::room_list::{self, PreviewKind};
 use rustket_core::thread_index::follows;
@@ -24,7 +26,9 @@ use super::api::{self, MessageList, ThreadFilter};
 use super::common;
 use super::paged::{LoadState, PageReq, Paged};
 use super::{Kind, debounce};
+use crate::e2e::markdown::parse_start;
 use crate::error::Res;
+use crate::room::render::char_prefix;
 use crate::room::timeline::{Viewer, ViewerMsg};
 use crate::room::{Action, Effect, UpdateCtx, ViewCtx};
 
@@ -80,21 +84,49 @@ fn thread_preview(ws: &Workspace, m: &RcMessage, use_real: bool, clock_24h: bool
         // The label names the first attachment by its title, else its text:
         // that text is the quoted message's raw markdown, so flatten it the
         // same way (spoilers masked, markers dropped).
-        let mut bare = m.clone();
-        bare.msg.clear();
-        bare.md = None;
-        if let Some(a) = bare.attachments.as_mut().and_then(|l| l.first_mut())
-            && a.title.is_none()
-            && let Some(raw) = a.text.as_deref()
-        {
-            let quotes = a.attachments.as_deref().unwrap_or_default();
-            a.text = match &a.md {
-                Some(md) if !md.is_empty() => flatten(md, quotes, clock_24h),
-                _ => flatten(&crate::e2e::markdown::parse(raw), quotes, clock_24h),
-            };
-        }
+        let bare = RcMessage {
+            u: m.u.clone(),
+            file: m.file.clone(),
+            files: m
+                .files
+                .as_ref()
+                .map(|f| f.iter().take(1).cloned().collect()),
+            attachments: m
+                .attachments
+                .as_ref()
+                .and_then(|l| l.first())
+                .map(|a| vec![label_source(a, clock_24h)]),
+            ..RcMessage::default()
+        };
         label(&bare).map_or_else(|| t!("preview.text").into_owned(), |(_, l)| l)
     })
+}
+
+/// What the sidebar's label reads of a message's first attachment `a`, its
+/// text flattened when it has no title.
+fn label_source(a: &MessageAttachment, clock_24h: bool) -> MessageAttachment {
+    let start = |s: &Option<String>| {
+        s.as_deref()
+            .map(|s| char_prefix(s, TEXT_SOURCE_CHARS).to_owned())
+    };
+    // Only whether there is one is asked.
+    let is = |s: &Option<String>| s.as_ref().map(|_| String::new());
+    let quotes = a.attachments.as_deref().unwrap_or_default();
+    MessageAttachment {
+        title: start(&a.title),
+        text: match (&a.title, &a.text, &a.md) {
+            (Some(_), _, _) | (_, None, _) => None,
+            (None, Some(_), Some(md)) if !md.is_empty() => flatten(md, quotes, clock_24h),
+            (None, Some(raw), _) => {
+                flatten(&parse_start(raw, TEXT_SOURCE_CHARS), quotes, clock_24h)
+            }
+        },
+        description: start(&a.description),
+        image_url: is(&a.image_url),
+        video_url: is(&a.video_url),
+        audio_url: is(&a.audio_url),
+        ..MessageAttachment::default()
+    }
 }
 
 /// One-line plain text of a thread root for the Threads panel, like the root
@@ -109,126 +141,241 @@ fn thread_preview_text(m: &RcMessage, clock_24h: bool) -> Option<String> {
     let quotes = m.attachments.as_deref().unwrap_or_default();
     match &m.md {
         Some(md) if !md.is_empty() => flatten(md, quotes, clock_24h),
-        _ => flatten(&crate::e2e::markdown::parse(&m.msg), quotes, clock_24h),
+        _ => flatten(&parse_start(&m.msg, TEXT_SOURCE_CHARS), quotes, clock_24h),
     }
 }
 
 /// [`thread_preview_text`] of an `md` tree whose message carries the
 /// attachments `quotes` (their permalinks are dropped).
-fn flatten(
-    md: &[rocketchat::models::md::Block],
-    quotes: &[rocketchat::models::MessageAttachment],
+fn flatten(md: &[Block], quotes: &[MessageAttachment], clock_24h: bool) -> Option<String> {
+    let mut w = Walk::new(quotes, clock_24h);
+    w.each(md, Walk::block);
+    w.finish()
+}
+
+/// The walk of [`flatten`]: it ends once it has one character more than it
+/// shows, or has read [`TEXT_SOURCE_CHARS`] characters and nodes.
+struct Walk<'a> {
+    quotes: &'a [MessageAttachment],
+    /// The permalinks of `quotes`, once one is asked for.
+    links: OnceCell<HashSet<&'a str>>,
     clock_24h: bool,
-) -> Option<String> {
-    use rocketchat::models::md::{Block, Inline};
-    struct Walk<'a> {
-        quotes: &'a [rocketchat::models::MessageAttachment],
-        clock_24h: bool,
-        out: String,
+    /// The text so far, on one line.
+    out: String,
+    /// Characters of `out`.
+    len: usize,
+    /// Whitespace was read since the last character of `out`.
+    space: bool,
+    /// Characters and nodes it may still read.
+    left: usize,
+}
+
+impl<'a> Walk<'a> {
+    fn new(quotes: &'a [MessageAttachment], clock_24h: bool) -> Self {
+        Self {
+            quotes,
+            links: OnceCell::new(),
+            clock_24h,
+            out: String::new(),
+            len: 0,
+            space: false,
+            left: TEXT_SOURCE_CHARS,
+        }
     }
-    impl Walk<'_> {
-        fn line(&mut self, v: &[Inline]) {
-            v.iter().for_each(|i| self.inline(i));
-            self.out.push(' ');
+
+    fn done(&self) -> bool {
+        self.left == 0 || self.len > THREAD_PREVIEW_MAX_CHARS
+    }
+
+    /// The text, `None` when there is none.
+    fn finish(mut self) -> Option<String> {
+        if self.len > THREAD_PREVIEW_MAX_CHARS {
+            let kept = char_prefix(&self.out, THREAD_PREVIEW_MAX_CHARS - 1);
+            self.out.truncate(kept.trim_end().len());
+            self.out.push('…');
         }
-        fn block(&mut self, b: &Block) {
-            match b {
-                Block::Paragraph { value }
-                | Block::BigEmoji { value }
-                | Block::Heading { value, .. } => self.line(value),
-                Block::Code { value, .. } => {
-                    for l in value {
-                        self.out.push_str(&l.value.value);
-                        self.out.push(' ');
-                    }
-                }
-                Block::SpoilerBlock { .. } => self.out.push_str("••• "),
-                Block::Quote { value } | Block::Blockquote { value } => {
-                    value.iter().for_each(|b| self.block(b));
-                }
-                Block::UnorderedList { value } | Block::OrderedList { value } => {
-                    value.iter().for_each(|i| self.line(&i.value));
-                }
-                Block::Tasks { value } => value.iter().for_each(|t| self.line(&t.value)),
-                Block::ListItem { value, .. } => self.line(value),
-                Block::Table { value, .. } => {
-                    for row in
-                        std::iter::once(&value.header).chain(value.rows.iter().map(|r| &r.value))
-                    {
-                        row.iter().for_each(|c| self.line(&c.value));
-                    }
-                }
-                Block::Katex { value } => {
-                    self.out.push_str(value);
-                    self.out.push(' ');
-                }
-                Block::LineBreak | Block::HorizontalRule { .. } | Block::Unknown(_) => {}
+        (!self.out.is_empty()).then_some(self.out)
+    }
+
+    /// Reads `s`, whitespace runs as one space.
+    fn text(&mut self, s: &str) {
+        for c in s.chars() {
+            if self.done() {
+                return;
             }
-        }
-        /// Emoji shortcodes become the Unicode emoji where Rocket.Chat has
-        /// one (custom emoji stay `:name:`).
-        fn inline(&mut self, i: &Inline) {
-            match i {
-                Inline::Bold { value } | Inline::Italic { value } | Inline::Strike { value } => {
-                    value.iter().for_each(|i| self.inline(i));
-                }
-                Inline::Spoiler { .. } => self.out.push_str("•••"),
-                Inline::Timestamp { value, .. } => self.out.push_str(
-                    &crate::room::render::format_timestamp(value, self.clock_24h),
-                ),
-                Inline::Link { value } if self.quote_link(value) => {}
-                Inline::Emoji(e) => {
-                    let code = e
-                        .short_code
-                        .as_deref()
-                        .or(e.value.as_ref().map(|v| v.value.as_str()));
-                    match (&e.unicode, code) {
-                        (Some(u), _) => self.out.push_str(u),
-                        (None, Some(code)) => match rustket_core::emoji::to_unicode(code) {
-                            Some(u) => self.out.push_str(u),
-                            None => {
-                                self.out.push(':');
-                                self.out.push_str(code.trim_matches(':'));
-                                self.out.push(':');
-                            }
-                        },
-                        (None, None) => {}
-                    }
-                }
-                other => other.plain_text(&mut self.out),
+            self.left -= 1;
+            if c.is_whitespace() {
+                self.space = !self.out.is_empty();
+                continue;
             }
+            if std::mem::take(&mut self.space) {
+                self.out.push(' ');
+                self.len += 1;
+            }
+            self.out.push(c);
+            self.len += 1;
         }
-        /// The `[ ](permalink)` Rocket.Chat puts in quote replies and
-        /// forwards: a blank label and an attachment's `message_link`.
-        fn quote_link(&self, v: &rocketchat::models::md::LinkValue) -> bool {
-            let src = v.src.value.as_str();
-            let blank = v.label.as_slice().iter().all(|i| {
-                let mut s = String::new();
-                i.plain_text(&mut s);
-                s.trim().is_empty()
-            });
-            blank
-                && self
-                    .quotes
+    }
+
+    /// `read` of each of `items` until the walk is done.
+    fn each<T>(&mut self, items: &[T], mut read: impl FnMut(&mut Self, &T)) {
+        for x in items {
+            if self.done() {
+                return;
+            }
+            self.left -= 1;
+            read(self, x);
+        }
+    }
+
+    fn line(&mut self, v: &[Inline]) {
+        self.each(v, Self::inline);
+        self.text(" ");
+    }
+
+    fn block(&mut self, b: &Block) {
+        match b {
+            Block::Paragraph { value }
+            | Block::BigEmoji { value }
+            | Block::ListItem { value, .. }
+            | Block::Heading { value, .. } => self.line(value),
+            Block::Code { value, .. } => self.each(value, |w, l| {
+                w.text(&l.value.value);
+                w.text(" ");
+            }),
+            Block::SpoilerBlock { .. } => self.text("••• "),
+            Block::Quote { value } | Block::Blockquote { value } => self.each(value, Self::block),
+            Block::UnorderedList { value } | Block::OrderedList { value } => {
+                self.each(value, |w, i| w.line(&i.value));
+            }
+            Block::Tasks { value } => self.each(value, |w, t| w.line(&t.value)),
+            Block::Table { value, .. } => {
+                self.each(&value.header, |w, c| w.line(&c.value));
+                self.each(&value.rows, |w, r| {
+                    w.each(&r.value, |w, c| w.line(&c.value))
+                });
+            }
+            Block::Katex { value } => {
+                self.text(value);
+                self.text(" ");
+            }
+            Block::LineBreak | Block::HorizontalRule { .. } | Block::Unknown(_) => {}
+        }
+    }
+
+    /// Emoji shortcodes become the Unicode emoji where Rocket.Chat has one
+    /// (custom emoji stay `:name:`).
+    fn inline(&mut self, i: &Inline) {
+        match i {
+            Inline::PlainText { value } | Inline::InlineKatex { value } => self.text(value),
+            Inline::InlineCode { value } => self.text(&value.value),
+            Inline::Bold { value } | Inline::Italic { value } | Inline::Strike { value } => {
+                self.each(value, Self::inline);
+            }
+            Inline::Spoiler { .. } => self.text("•••"),
+            Inline::Timestamp { value, .. } => {
+                self.text(&crate::room::render::format_timestamp(
+                    value,
+                    self.clock_24h,
+                ));
+            }
+            Inline::Link { value } => {
+                let src = value.src.value.as_str();
+                if !self.blank(value.label.as_slice()) {
+                    self.each(value.label.as_slice(), Self::inline);
+                } else if !self.quoted(src) {
+                    self.text(src);
+                }
+            }
+            Inline::Image { value } => self.each(value.label.as_slice(), Self::inline),
+            Inline::MentionUser { value } => {
+                self.text("@");
+                self.text(&value.value);
+            }
+            Inline::MentionChannel { value } => {
+                self.text("#");
+                self.text(&value.value);
+            }
+            Inline::Emoji(e) => {
+                let code = e
+                    .short_code
+                    .as_deref()
+                    .or(e.value.as_ref().map(|v| v.value.as_str()));
+                match (&e.unicode, code) {
+                    (Some(u), _) => self.text(u),
+                    (None, Some(code)) => match rustket_core::emoji::to_unicode(code) {
+                        Some(u) => self.text(u),
+                        None => {
+                            self.text(":");
+                            self.text(code.trim_matches(':'));
+                            self.text(":");
+                        }
+                    },
+                    (None, None) => {}
+                }
+            }
+            Inline::Color { value } => {
+                self.text(&format!("#{:02x}{:02x}{:02x}", value.r, value.g, value.b));
+            }
+            Inline::Unknown(_) => {}
+        }
+    }
+
+    /// The `[ ](permalink)` Rocket.Chat puts in quote replies and forwards:
+    /// a link without a label (the caller looks) to an attachment's
+    /// `message_link`.
+    fn quoted(&self, src: &str) -> bool {
+        self.links
+            .get_or_init(|| {
+                self.quotes
                     .iter()
-                    .any(|a| a.message_link.as_deref() == Some(src))
+                    .filter_map(|a| a.message_link.as_deref())
+                    .collect()
+            })
+            .contains(src)
+    }
+
+    /// Whether a link's label shows nothing, read up to its first character
+    /// that is not whitespace (and no further than the walk may read).
+    fn blank(&mut self, label: &[Inline]) -> bool {
+        label.iter().all(|i| {
+            self.left = self.left.saturating_sub(1);
+            match i {
+                Inline::PlainText { value } | Inline::InlineKatex { value } => self.empty(value),
+                Inline::InlineCode { value } => self.empty(&value.value),
+                Inline::Bold { value }
+                | Inline::Italic { value }
+                | Inline::Strike { value }
+                | Inline::Spoiler { value } => self.blank(value),
+                Inline::Link { value } => {
+                    self.blank(value.label.as_slice()) && self.empty(&value.src.value)
+                }
+                Inline::Image { value } => self.blank(value.label.as_slice()),
+                Inline::Emoji(e) => match (&e.unicode, &e.short_code) {
+                    (Some(u), _) => self.empty(u),
+                    (None, code) => code.is_none(),
+                },
+                Inline::Timestamp { value, .. } => self.empty(&value.timestamp),
+                Inline::MentionUser { .. }
+                | Inline::MentionChannel { .. }
+                | Inline::Color { .. } => false,
+                Inline::Unknown(_) => true,
+            }
+        })
+    }
+
+    fn empty(&mut self, s: &str) -> bool {
+        for c in s.chars() {
+            if self.left == 0 {
+                break;
+            }
+            self.left -= 1;
+            if !c.is_whitespace() {
+                return false;
+            }
         }
+        true
     }
-    let mut w = Walk {
-        quotes,
-        clock_24h,
-        out: String::new(),
-    };
-    md.iter().for_each(|b| w.block(b));
-    let mut flat = w.out.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() > THREAD_PREVIEW_MAX_CHARS
-        && let Some((cut, _)) = flat.char_indices().nth(THREAD_PREVIEW_MAX_CHARS - 1)
-    {
-        flat.truncate(cut);
-        flat.truncate(flat.trim_end().len());
-        flat.push('…');
-    }
-    (!flat.is_empty()).then_some(flat)
 }
 
 /// Follower avatars shown before "+N" in a Threads panel item.
@@ -1106,6 +1253,71 @@ mod tests {
         assert_eq!(p.chars().count(), THREAD_PREVIEW_MAX_CHARS - 1);
         let exact = "x".repeat(THREAD_PREVIEW_MAX_CHARS);
         assert_eq!(text(&exact).unwrap(), exact);
+    }
+
+    /// The preview reads a root only as far as what it shows, whatever the
+    /// tree, the text or the attachments hold.
+    #[test]
+    fn thread_preview_reads_what_it_shows() {
+        let read = |md: serde_json::Value| {
+            let md: rocketchat::models::md::Root = serde_json::from_value(md).unwrap();
+            let mut w = Walk::new(&[], true);
+            w.each(&md, Walk::block);
+            let read = TEXT_SOURCE_CHARS - w.left;
+            (read, w.finish())
+        };
+        let para = |v: &str| serde_json::json!({"type": "PARAGRAPH", "value": [{"type": "PLAIN_TEXT", "value": v}]});
+        // 5,000 lines of text, and one very long one.
+        for md in [
+            vec![para("some words"); 5_000],
+            vec![para(&"word ".repeat(100_000))],
+        ] {
+            let (n, text) = read(md.into());
+            assert!(n < 2 * THREAD_PREVIEW_MAX_CHARS, "{n} read");
+            let text = text.unwrap();
+            assert!(text.ends_with('…') && text.chars().count() <= THREAD_PREVIEW_MAX_CHARS);
+        }
+        // Blocks without text end it as well.
+        let (n, text) = read(vec![para(""); 20_000].into());
+        assert_eq!((n, text), (TEXT_SOURCE_CHARS, None));
+
+        // So do the labels of links.
+        let link = |label: &str| {
+            serde_json::json!({"type": "LINK", "value": {
+                "src": {"type": "PLAIN_TEXT", "value": "https://x.org/q"},
+                "label": [{"type": "PLAIN_TEXT", "value": label}]}})
+        };
+        let links = vec![link(&" ".repeat(8_000)); 100];
+        let md: rocketchat::models::md::Root =
+            serde_json::from_value(serde_json::json!([{"type": "PARAGRAPH", "value": links}]))
+                .unwrap();
+        let quotes = [MessageAttachment {
+            message_link: Some("https://x.org/q".into()),
+            ..Default::default()
+        }];
+        let mut w = Walk::new(&quotes, true);
+        w.each(&md, Walk::block);
+        assert_eq!((w.left, w.finish()), (0, None));
+
+        // Without a tree the start of the text is parsed; a spoiler cut open
+        // stays masked.
+        assert!(parse_start(&"a\n".repeat(100_000), TEXT_SOURCE_CHARS).len() <= TEXT_SOURCE_CHARS);
+        let long = format!("x\nsee ||{}|| end", "secret ".repeat(5_000));
+        let m = root(serde_json::json!({"msg": long}));
+        assert_eq!(thread_preview_text(&m, true).unwrap(), "x see •••");
+
+        // The label of a quote is made from the start of the first one.
+        let a = MessageAttachment {
+            text: Some("quoted ".repeat(100_000)),
+            description: Some("d".repeat(100_000)),
+            image_preview: Some("i".repeat(1_000)),
+            attachments: Some(vec![MessageAttachment::default(); 3]),
+            ..Default::default()
+        };
+        let source = label_source(&a, true);
+        assert!(source.text.unwrap().chars().count() <= THREAD_PREVIEW_MAX_CHARS);
+        assert_eq!(source.description.unwrap().len(), TEXT_SOURCE_CHARS);
+        assert!(source.image_preview.is_none() && source.attachments.is_none());
     }
 
     #[test]

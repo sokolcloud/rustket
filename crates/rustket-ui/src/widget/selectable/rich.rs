@@ -162,9 +162,51 @@ fn concealed_ranges<Link>(spans: &[Span<'static, Link, Font>]) -> Vec<std::ops::
     out
 }
 
+/// Where the text of each span is drawn, relative to the paragraph origin:
+/// span index and rectangle, one per line and per run of adjacent glyphs, by
+/// index. One pass over the glyphs, whatever the number of spans. The glyphs of
+/// a right-to-left run come from the right.
+fn span_regions(paragraph: &Paragraph) -> Vec<(usize, Rectangle)> {
+    let mut out: Vec<(usize, Rectangle)> = Vec::new();
+    for run in paragraph.buffer().layout_runs() {
+        for g in run.glyphs {
+            #[cfg(test)]
+            tests::GLYPHS_READ.with(|n| n.set(n.get() + 1));
+            let y = run.line_top + g.y;
+            match out.last_mut() {
+                Some((index, r)) if *index == g.metadata && r.y == y => {
+                    let right = (r.x + r.width).max(g.x + g.w);
+                    r.x = r.x.min(g.x);
+                    r.width = right - r.x;
+                }
+                _ => out.push((
+                    g.metadata,
+                    Rectangle::new(
+                        Point::new(g.x, y),
+                        Size::new(g.w, g.line_height_opt.unwrap_or(run.line_height)),
+                    ),
+                )),
+            }
+        }
+    }
+    // Stable: the rectangles of one span stay in the order of its lines.
+    out.sort_by_key(|(index, _)| *index);
+    out
+}
+
+/// The rectangles of span `index` in `regions` ([`span_regions`]).
+fn regions_of(regions: &[(usize, Rectangle)], index: usize) -> &[(usize, Rectangle)] {
+    let from = regions.partition_point(|(i, _)| *i < index);
+    let len = regions[from..].partition_point(|(i, _)| *i == index);
+    &regions[from..from + len]
+}
+
 struct State<Link> {
     core: Core,
     spans: Vec<Span<'static, Link, Font>>,
+    /// [`span_regions`] of the paragraph as it is laid out, once a span had a
+    /// background or a line.
+    regions: Option<Vec<(usize, Rectangle)>>,
     hovered: Option<usize>,
     /// Link span pressed and where (a drag cancels the click).
     pressed: Option<(usize, Point)>,
@@ -184,6 +226,7 @@ impl<Link: Clone + 'static, Message> Widget<Message, Theme, iced::Renderer>
                 ..Core::default()
             },
             spans: Vec::new(),
+            regions: None,
             hovered: None,
             pressed: None,
         })
@@ -217,6 +260,7 @@ impl<Link: Clone + 'static, Message> Widget<Message, Theme, iced::Renderer>
                 shaping: Shaping::Advanced,
                 wrapping: self.wrapping,
             };
+            let mut changed = true;
             if state.spans != self.spans {
                 state.core.paragraph =
                     Paragraph::with_spans(text.with_content(self.spans.as_slice()));
@@ -224,10 +268,9 @@ impl<Link: Clone + 'static, Message> Widget<Message, Theme, iced::Renderer>
                 state
                     .core
                     .set_text(self.spans.iter().map(|s| s.text.as_ref()).collect());
-                state.core.concealed = concealed_ranges(&self.spans);
             } else {
                 match state.core.paragraph.compare(text) {
-                    iced::advanced::text::Difference::None => {}
+                    iced::advanced::text::Difference::None => changed = false,
                     iced::advanced::text::Difference::Bounds => {
                         state.core.paragraph.resize(bounds);
                     }
@@ -236,6 +279,20 @@ impl<Link: Clone + 'static, Message> Widget<Message, Theme, iced::Renderer>
                             Paragraph::with_spans(text.with_content(self.spans.as_slice()));
                     }
                 }
+            }
+            if changed {
+                state.regions = None;
+            }
+            // Spans that differ only in their background, lines or link are
+            // equal: these are read from the new ones. A link gets its line
+            // when the pointer is on it.
+            state.core.concealed = concealed_ranges(&self.spans);
+            if state.regions.is_none()
+                && self.spans.iter().any(|s| {
+                    s.highlight.is_some() || s.underline || s.strikethrough || s.link.is_some()
+                })
+            {
+                state.regions = Some(span_regions(&state.core.paragraph));
             }
             state.core.paragraph.min_bounds()
         });
@@ -375,9 +432,9 @@ impl<Link: Clone + 'static, Message> Widget<Message, Theme, iced::Renderer>
             if span.highlight.is_none() && !span.underline && !span.strikethrough && !hovered {
                 continue;
             }
-            let regions = core.paragraph.span_bounds(index);
+            let regions = regions_of(state.regions.as_deref().unwrap_or_default(), index);
             if let Some(highlight) = span.highlight {
-                for r in &regions {
+                for (_, r) in regions {
                     let r = Rectangle::new(
                         r.position() - Vector::new(span.padding.left, span.padding.top),
                         r.size() + Size::new(span.padding.x(), span.padding.y()),
@@ -402,7 +459,7 @@ impl<Link: Clone + 'static, Message> Widget<Message, Theme, iced::Renderer>
                 let baseline =
                     translation + Vector::new(0.0, size.0 + (line_height.0 - size.0) / 2.0);
                 let mut line = |dy: f32| {
-                    for r in &regions {
+                    for (_, r) in regions {
                         renderer.fill_quad(
                             renderer::Quad {
                                 bounds: Rectangle::new(
@@ -454,5 +511,191 @@ where
 {
     fn from(r: Rich<'a, Link, Message>) -> Self {
         Element::new(r)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::cell::Cell;
+
+    use iced::advanced::renderer::Style;
+    use iced::widget::span;
+
+    use super::*;
+
+    thread_local! {
+        /// Glyphs [`span_regions`] has read.
+        pub(super) static GLYPHS_READ: Cell<usize> = const { Cell::new(0) };
+    }
+
+    type Block = Rich<'static, String, ()>;
+
+    fn renderer() -> iced::Renderer {
+        iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(Font::DEFAULT, Pixels(14.0)))
+    }
+
+    fn lay_out(
+        block: &mut Block,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        width: f32,
+    ) -> layout::Node {
+        let limits = layout::Limits::new(Size::ZERO, Size::new(width, f32::INFINITY));
+        block.layout(tree, renderer, &limits)
+    }
+
+    fn state(tree: &Tree) -> &State<String> {
+        tree.state.downcast_ref()
+    }
+
+    /// Drawing asks for the places of 2,000 highlighted spans; the glyphs are
+    /// read for them once, at the layout.
+    #[test]
+    fn span_bounds_read_the_glyphs_once() {
+        // A font that another test loads meanwhile shapes every text anew.
+        let version = || {
+            iced::advanced::graphics::text::font_system()
+                .read()
+                .unwrap()
+                .version()
+        };
+        loop {
+            let before = version();
+            let (read, glyphs) = glyphs_read();
+            if version() == before {
+                assert_eq!(read, glyphs);
+                break;
+            }
+        }
+    }
+
+    /// Glyphs read by four layouts and three drawings, and glyphs there are.
+    fn glyphs_read() -> (usize, usize) {
+        let mut renderer = renderer();
+        let mut block: Block = rich(
+            (0..2_000)
+                .map(|i| span(format!("s{i} ")).background(Color::BLACK))
+                .collect(),
+        )
+        .on_link_click(|_| ());
+        let mut tree = Tree::new(&block as &dyn Widget<(), Theme, iced::Renderer>);
+        GLYPHS_READ.with(|n| n.set(0));
+        let node = lay_out(&mut block, &mut tree, &renderer, 400.0);
+        let glyphs: usize = state(&tree)
+            .core
+            .paragraph
+            .buffer()
+            .layout_runs()
+            .map(|r| r.glyphs.len())
+            .sum();
+        assert!(glyphs > 2_000, "{glyphs}");
+        for _ in 0..3 {
+            // Nothing changed: the layout keeps what it has.
+            lay_out(&mut block, &mut tree, &renderer, 400.0);
+            block.draw(
+                &tree,
+                &mut renderer,
+                &Theme::Light,
+                &Style {
+                    text_color: Color::BLACK,
+                },
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &Rectangle::with_size(Size::new(400.0, 1e6)),
+            );
+        }
+        (GLYPHS_READ.with(Cell::get), glyphs)
+    }
+
+    /// A text whose words stay and whose decoration changes is drawn with the
+    /// new one, and a cover put over it conceals it.
+    #[test]
+    fn a_new_decoration_is_drawn() {
+        let renderer = renderer();
+        let mut plain: Block = rich(vec![span("buy "), span("milk").color(Color::BLACK)]);
+        let mut tree = Tree::new(&plain as &dyn Widget<(), Theme, iced::Renderer>);
+        lay_out(&mut plain, &mut tree, &renderer, 300.0);
+        assert!(state(&tree).regions.is_none());
+        let milk = |s: Span<'static, String, Font>| -> Block { rich(vec![span("buy "), s]) };
+        let word = || span("milk").color(Color::BLACK);
+        for mut block in [
+            milk(word().strikethrough(true)),
+            milk(word().underline(true)),
+            milk(word().link("https://x.org".to_owned())),
+            milk(word().background(Color::BLACK)),
+        ] {
+            let mut tree = Tree::new(&plain as &dyn Widget<(), Theme, iced::Renderer>);
+            lay_out(&mut plain, &mut tree, &renderer, 300.0);
+            lay_out(&mut block, &mut tree, &renderer, 300.0);
+            let regions = state(&tree).regions.as_deref().unwrap();
+            assert_eq!(regions_of(regions, 1).len(), 1);
+            let covered = block.spans[1].highlight.is_some();
+            assert_eq!(!state(&tree).core.concealed.is_empty(), covered);
+            // And the other way round.
+            lay_out(&mut plain, &mut tree, &renderer, 300.0);
+            assert!(state(&tree).core.concealed.is_empty());
+        }
+    }
+
+    /// The place of a span in a right-to-left line holds its glyphs.
+    #[test]
+    fn right_to_left_spans_are_covered() {
+        let renderer = renderer();
+        let mut block: Block = rich(vec![
+            span("שלום "),
+            span("עולם טוב").background(Color::BLACK),
+            span(" חברים"),
+        ]);
+        let mut tree = Tree::new(&block as &dyn Widget<(), Theme, iced::Renderer>);
+        lay_out(&mut block, &mut tree, &renderer, 400.0);
+        let s = state(&tree);
+        let run = s.core.paragraph.buffer().layout_runs().next().unwrap();
+        let glyphs = || run.glyphs.iter().filter(|g| g.metadata == 1);
+        assert!(glyphs().next().unwrap().x > glyphs().next_back().unwrap().x);
+        let left = glyphs().map(|g| g.x).fold(f32::MAX, f32::min);
+        let right = glyphs().map(|g| g.x + g.w).fold(0.0, f32::max);
+        let [(_, r)] = regions_of(s.regions.as_deref().unwrap(), 1) else {
+            panic!("one place");
+        };
+        assert!((r.x - left).abs() < 0.01 && (r.x + r.width - right).abs() < 0.01);
+    }
+
+    /// The places are those the paragraph gives span by span, also after the
+    /// text wrapped anew; a span without text has none.
+    #[test]
+    fn span_regions_are_the_bounds_of_the_spans() {
+        let renderer = renderer();
+        let mut spans: Vec<Span<'static, String, Font>> = Vec::new();
+        for i in 0..40 {
+            spans.push(span(format!("word{i} and more ")).underline(i % 2 == 0));
+            spans.push(span("").background(Color::BLACK));
+            spans.push(span("code\nline").size(20).background(Color::BLACK));
+        }
+        let count = spans.len();
+        let mut block: Block = rich(spans);
+        let mut tree = Tree::new(&block as &dyn Widget<(), Theme, iced::Renderer>);
+        for width in [300.0, 90.0] {
+            lay_out(&mut block, &mut tree, &renderer, width);
+            let s = state(&tree);
+            for i in 0..count {
+                let ours: Vec<Rectangle> = regions_of(s.regions.as_deref().unwrap(), i)
+                    .iter()
+                    .map(|(_, r)| *r)
+                    .collect();
+                let theirs = s.core.paragraph.span_bounds(i);
+                assert_eq!(ours.len(), theirs.len(), "span {i} at {width}");
+                for (a, b) in ours.iter().zip(&theirs) {
+                    assert_eq!((a.x, a.y, a.height), (b.x, b.y, b.height));
+                    assert!((a.width - b.width).abs() < 0.1, "span {i}: {a:?} {b:?}");
+                }
+                assert_eq!(ours.is_empty(), i % 3 == 1, "span {i}");
+            }
+        }
+        // Plain text needs no places.
+        let mut block: Block = rich(vec![span("plain")]);
+        let mut tree = Tree::new(&block as &dyn Widget<(), Theme, iced::Renderer>);
+        lay_out(&mut block, &mut tree, &renderer, 300.0);
+        assert!(state(&tree).regions.is_none());
     }
 }
