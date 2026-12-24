@@ -16,10 +16,13 @@
 //!   a pending login of that server.
 //!
 //! Room and invite links switch to a known server or offer to add the server;
-//! a link to another scheme/port of a configured host is never offered.
+//! a link to another scheme/port of a configured host is never offered, and a
+//! host that is not configured is offered over https, whatever the link says
+//! (only this device may be offered over http).
 
 use std::time::{Duration, Instant};
 
+use crate::cleartext::https_url;
 use crate::{ServerId, Workspace};
 use rocketchat::auth::{AuthDeepLink, DeepLink};
 use rocketchat::{Credentials, ServerUrl};
@@ -293,7 +296,9 @@ fn offer(link: &DeepLink, servers: &[(ServerId, ServerUrl)]) -> Decision {
             server_id: id.clone(),
             url,
         },
-        None => Decision::OfferAddServer { url },
+        None => Decision::OfferAddServer {
+            url: https_url(url),
+        },
     }
 }
 
@@ -670,6 +675,65 @@ mod tests {
         );
         assert_eq!(room_name_from_path("direct/bob"), Some(("direct", "bob")));
         assert_eq!(room_name_from_path("nothing"), None);
+    }
+
+    /// A server that a link offers is never one on plain http elsewhere.
+    #[test]
+    fn http_links_become_https() {
+        for (host, offered) in [
+            ("http://chat.example.com", "https://chat.example.com"),
+            ("HTTP://Chat.Example.com/", "https://chat.example.com"),
+            ("http://chat.example.com:80", "https://chat.example.com"),
+            ("http://chat.example.com:443", "https://chat.example.com"),
+            (
+                "http://chat.example.com:8080/sub/",
+                "https://chat.example.com:8080/sub",
+            ),
+            ("http://192.168.1.10:3000", "https://192.168.1.10:3000"),
+            ("http://[fe80::1]:3000", "https://[fe80::1]:3000"),
+            (
+                "http://localhost.example.com",
+                "https://localhost.example.com",
+            ),
+            (
+                "http://127.0.0.1.example.com",
+                "https://127.0.0.1.example.com",
+            ),
+            ("http://chat.example.com.", "https://chat.example.com"),
+            (
+                "http://b\u{fc}cher.example",
+                "https://xn--bcher-kva.example",
+            ),
+            ("http://0.0.0.0:3000", "https://0.0.0.0:3000"),
+            ("http://[::ffff:10.0.0.1]", "https://[::ffff:a00:1]"),
+            // Left as they are.
+            ("https://chat.example.com", "https://chat.example.com"),
+            ("https://chat.example.com:80", "https://chat.example.com:80"),
+            ("chat.example.com:3000", "https://chat.example.com:3000"),
+            ("http://localhost:3000", "http://localhost:3000"),
+            ("http://127.0.0.1:3000", "http://127.0.0.1:3000"),
+            ("http://[::1]:3000", "http://[::1]:3000"),
+            ("http://localhost.:3000", "http://localhost:3000"),
+            ("http://0x7f.1", "http://127.0.0.1"),
+            ("http://2130706433", "http://127.0.0.1"),
+            ("http://[::ffff:127.0.0.1]", "http://[::ffff:7f00:1]"),
+        ] {
+            for l in [
+                format!("rocketchat://room?host={host}&rid=R1"),
+                format!("rocketchat://invite?host={host}&path=invite/ABC"),
+            ] {
+                let Decision::OfferAddServer { url } = decide(&link(&l), &[], &[], Instant::now())
+                else {
+                    panic!("no offer: {l}");
+                };
+                assert_eq!(url.as_str(), offered, "{l}");
+            }
+        }
+        let l = link("rocketchat://room?host=http://localhost@chat.example.com&rid=R1");
+        assert!(matches!(
+            decide(&l, &[], &[], Instant::now()),
+            Decision::Ignore(_)
+        ));
     }
 
     #[test]

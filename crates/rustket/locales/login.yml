@@ -263,3 +263,21 @@ login.methods_off_by:
   es: "%{name} ha desactivado algunos métodos de inicio de sesión"
   th: "%{name} ปิดวิธีลงชื่อเข้าใช้บางวิธี"
   zh: "%{name} 已关闭部分登录方式"
+login.http_warning:
+  en: "This server is not using HTTPS: anything sent to it, including your password, can be read on the way."
+  ru: "Сервер не использует HTTPS: всё, что вы ему отправляете, включая пароль, могут прочитать по пути."
+  es: "Este servidor no usa HTTPS: todo lo que se le envía, incluida tu contraseña, se puede leer por el camino."
+  th: "เซิร์ฟเวอร์นี้ไม่ได้ใช้ HTTPS: ทุกสิ่งที่ส่งไปยังเซิร์ฟเวอร์ รวมถึงรหัสผ่านของคุณ อาจถูกอ่านได้ระหว่างทาง"
+  zh: "此服务器未使用 HTTPS：发送给它的任何内容（包括你的密码）都可能在途中被读取。"
+login.http_question:
+  en: "Sign in to %{server} over this unprotected connection?"
+  ru: "Войти на %{server} по этому незащищённому соединению?"
+  es: "¿Iniciar sesión en %{server} por esta conexión sin protección?"
+  th: "ลงชื่อเข้าใช้ %{server} ผ่านการเชื่อมต่อที่ไม่มีการป้องกันนี้หรือไม่"
+  zh: "通过此不受保护的连接登录 %{server}？"
+login.http_go_on:
+  en: "Sign in anyway"
+  ru: "Всё равно войти"
+  es: "Iniciar sesión de todos modos"
+  th: "ลงชื่อเข้าใช้เลย"
+  zh: "仍然登录"

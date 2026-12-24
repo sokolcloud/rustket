@@ -41,6 +41,7 @@ impl App {
             return Task::none();
         }
         let handler_registered = self.handler_registered;
+        let http_confirmed = self.http_confirmed(sid);
         let Some(s) = self.servers.get_mut(sid) else {
             return Task::none();
         };
@@ -49,6 +50,7 @@ impl App {
             Ok((mut login, task)) => {
                 login.handler_registered = handler_registered;
                 login.set_rules(login::SignInRules::of(&self.policy));
+                login.set_http_confirmed(http_confirmed);
                 s.login = Some(login);
                 let sid = sid.clone();
                 task.map(move |m| Message::Login(sid.clone(), m))
@@ -154,7 +156,45 @@ impl App {
             });
         }
         self.disarm_covered_confirmations();
-        self.rearm_top_confirmation()
+        Task::batch([self.rearm_top_confirmation(), self.rearm_http_question()])
+    }
+
+    /// The question about plain http of a login screen counts like a
+    /// confirmation: from when it is (again) on screen, a yes is taken after
+    /// [`CONFIRM_ARM_DELAY`].
+    fn rearm_http_question(&mut self) -> Task<Message> {
+        let shown = self
+            .active
+            .clone()
+            .filter(|_| {
+                self.modals.is_empty()
+                    && self.calls.dialog.is_none()
+                    && matches!(self.screen, Screen::Server)
+                    && self.accounts_live()
+            })
+            .filter(|sid| {
+                self.servers
+                    .get(sid)
+                    .is_some_and(|s| crate::e2e::view::modal(s).is_none())
+            });
+        for (sid, s) in &mut self.servers {
+            if shown.as_ref() != Some(sid)
+                && let Some(l) = s.login.as_mut()
+            {
+                l.http_question_hidden();
+            }
+        }
+        let stamp = self.next_stamp();
+        let Some(sid) = shown else {
+            return Task::none();
+        };
+        let login = self.servers.get_mut(&sid).and_then(|s| s.login.as_mut());
+        if !login.is_some_and(|l| l.http_question_shown(stamp)) {
+            return Task::none();
+        }
+        Task::perform(tokio::time::sleep(CONFIRM_ARM_DELAY), move |()| {
+            Message::Login(sid.clone(), login::Message::HttpArm(stamp))
+        })
     }
 
     /// When a confirmation is (or became) the top dialog it starts disarmed and
@@ -312,6 +352,7 @@ impl App {
                 };
                 login.handler_registered = self.handler_registered;
                 login.set_rules(login::SignInRules::of(&self.policy));
+                login.set_http_confirmed(self.policy.is_managed_server(&state.url));
                 state.login = Some(login);
                 let sid = self.config.add_server(entry);
                 self.config.active_server = Some(sid.clone());
@@ -330,6 +371,20 @@ impl App {
         }
     }
 
+    /// Whether signing in to `sid` over plain http needs no question: the
+    /// user answered it for this address, or the administrator prescribes
+    /// the server (docs/policy.md section 9.1).
+    pub(super) fn http_confirmed(&self, sid: &ServerId) -> bool {
+        let Some(url) = self.servers.get(sid).map(|s| &s.url) else {
+            return false;
+        };
+        self.policy.is_managed_server(url)
+            || self
+                .config
+                .server(sid)
+                .is_some_and(|e| e.http_confirmed(url))
+    }
+
     pub(super) fn on_login(&mut self, sid: ServerId, m: login::Message) -> Task<Message> {
         let Some(l) = self.servers.get_mut(&sid).and_then(|s| s.login.as_mut()) else {
             // Signed in otherwise while this login was on its way.
@@ -340,11 +395,20 @@ impl App {
                 _ => Task::none(),
             };
         };
+        let asked = !l.http_confirmed();
         let (task, out) = l.update(m);
+        let confirmed = (asked && l.http_confirmed()).then(|| l.server.as_str().to_owned());
         let site = l.meta.as_ref().map(|meta| meta.site_name.clone());
         if l.pending.is_none() {
             self.drop_token_confirmations(&sid);
         }
+        let kept = match (confirmed, self.config.server_mut(&sid)) {
+            (Some(url), Some(entry)) => {
+                entry.http_confirmed_url = Some(url);
+                self.save_config()
+            }
+            _ => Task::none(),
+        };
         // A managed server still named by its host takes the site name of
         // the server's public settings (docs/policy.md section 9.1).
         let named = match site {
@@ -361,7 +425,7 @@ impl App {
             login::Out::DeepLink(link) => self.handle_link(&link),
             login::Out::RegisterHandler => self.open_register_handler(),
         };
-        Task::batch([task, out_task, named])
+        Task::batch([kept, task, out_task, named])
     }
 
     /// A successful login: persist the token and the server entry, start the session.
@@ -920,6 +984,274 @@ mod tests {
                 username: Some(uid.to_lowercase()),
                 ..Default::default()
             }),
+        }
+    }
+
+    // --- plain http --------------------------------------------------------------
+
+    const HTTP: &str = "http://chat.example.org:3000";
+
+    /// The app started from the config in `dir`, with `token` in the store
+    /// for its accounts.
+    fn started_from(dir: &std::path::Path, token: Option<&str>) -> App {
+        let (mut app, _task) = App::new(Flags {
+            config_dir: Some(dir.to_owned()),
+            cache_dir: Some(dir.join("cache")),
+            secrets: SecretsMode::Memory,
+            ..Flags::default()
+        });
+        let tokens = app
+            .startup_token_reads()
+            .into_iter()
+            .map(|(sid, _)| (sid, token.map(str::to_owned)))
+            .collect();
+        let store = Arc::new(MemoryStore::new());
+        let _ = app.update(Message::SecretsReady(SecretsReady {
+            store: Arc::new(SwitchableStore::new(
+                Box::new(store),
+                SecretBackend::Memory,
+                None,
+            )),
+            tokens,
+            notices: vec![],
+        }));
+        app.open_urls = false;
+        app
+    }
+
+    fn http_config(dir: &std::path::Path, uid: Option<&str>) -> ServerId {
+        let mut cfg = AppConfig::default();
+        crate::legal::accept_terms(&mut cfg);
+        let mut entry = ServerEntry::new(HTTP, "Corp");
+        entry.user_id = uid.map(str::to_owned);
+        let sid = cfg.add_server(entry);
+        cfg.save(dir).unwrap();
+        sid
+    }
+
+    /// Asks for the browser sign-in of `sid`; whether the question came.
+    fn asked(app: &mut App, sid: &ServerId) -> bool {
+        let _ = app.update(Message::Login(sid.clone(), login::Message::BrowserLogin));
+        let l = app.servers[sid].login.as_ref().unwrap();
+        assert_ne!(l.overlay().is_some(), l.pending.is_some());
+        l.pending.is_none()
+    }
+
+    fn answer(app: &mut App, sid: &ServerId, m: login::Message) {
+        let _ = app.update(Message::Login(sid.clone(), m));
+    }
+
+    fn http_stamp(app: &App, sid: &ServerId) -> u64 {
+        app.servers[sid]
+            .login
+            .as_ref()
+            .and_then(|l| l.http_stamp())
+            .expect("the question")
+    }
+
+    /// A second click where the first one opened the question answers nothing
+    /// and saves nothing. The question is armed by the app after a while, and
+    /// again from the start when something covered it.
+    #[tokio::test]
+    async fn a_yes_about_http_counts_after_a_while() {
+        use login::Message as L;
+        let dir = tempfile::tempdir().unwrap();
+        let sid = http_config(dir.path(), None);
+        let mut app = started_from(dir.path(), None);
+        let ask = Message::Login(sid.clone(), L::BrowserLogin);
+        let armed = run(app.update(ask));
+        let refused = |app: &mut App| {
+            answer(app, &sid, L::HttpGoOn);
+            let l = app.servers[&sid].login.as_ref().unwrap();
+            assert!(l.pending.is_none() && l.overlay().is_some());
+            assert_eq!(app.config.server(&sid).unwrap().http_confirmed_url, None);
+        };
+        refused(&mut app);
+        let mut arm = armed.await.unwrap();
+        arm.retain(|m| matches!(m, Message::Login(_, L::HttpArm(_))));
+        let [arm] = &arm[..] else {
+            panic!("one message arms the question: {arm:?}");
+        };
+        // Covered and uncovered meanwhile.
+        let offered = rocketchat::ServerUrl::parse("https://other.example").unwrap();
+        app.modals.push(Modal::OfferAddServer { url: offered });
+        let _ = app.update(Message::Noop);
+        assert_eq!(http_stamp(&app, &sid), 0);
+        let _ = app.update(Message::CloseModal);
+        let _ = app.update(arm.clone());
+        refused(&mut app);
+        let stamp = http_stamp(&app, &sid);
+        assert_ne!(stamp, 0);
+        answer(&mut app, &sid, L::HttpArm(stamp));
+        answer(&mut app, &sid, L::HttpGoOn);
+        assert!(app.servers[&sid].login.as_ref().unwrap().pending.is_some());
+        let kept = &app.config.server(&sid).unwrap().http_confirmed_url;
+        assert_eq!(kept.as_deref(), Some(HTTP));
+    }
+
+    /// Escape and the backdrop answer the question with no, at once.
+    #[tokio::test]
+    async fn escape_closes_the_question_about_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = http_config(dir.path(), None);
+        let mut app = started_from(dir.path(), None);
+        assert!(asked(&mut app, &sid));
+        let Some(dismiss @ Message::Login(_, login::Message::HttpCancel)) = app.overlay().1 else {
+            panic!("{:?}", app.overlay().1);
+        };
+        let _ = app.update(dismiss);
+        assert!(app.overlay().0.is_none());
+        let l = app.servers[&sid].login.as_ref().unwrap();
+        assert!(l.pending.is_none() && !l.http_confirmed());
+    }
+
+    /// The account of a browser login that ends with the policy's server is
+    /// not asked about any more.
+    #[tokio::test]
+    async fn a_withdrawn_http_server_drops_the_account_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = http_config(dir.path(), None);
+        let mut app = started_from(dir.path(), None);
+        let _ = app.set_policy(admin_policy("ManagedServers", HTTP));
+        assert!(!asked(&mut app, &sid));
+        let link = format!("rocketchat://auth?host={HTTP}&userId=EVE&token=WEB");
+        let _ = app.update(Message::DeepLinks(vec![link]));
+        let _ = app.update(Message::TokenUser(
+            sid.clone(),
+            Credentials::new("EVE", "WEB"),
+            Ok(login_result("EVE", "WEB").me.unwrap()),
+        ));
+        assert!(confirmation_shown(&app));
+        let _ = app.set_policy(Arc::default());
+        let _ = app.update(Message::Noop);
+        assert!(!confirmation_shown(&app));
+    }
+
+    /// The dialogs that name a server show a long address to its end.
+    #[tokio::test]
+    async fn a_long_address_in_a_dialog_is_not_cut() {
+        let host = format!("chat.example.com.{}.example.net", "a".repeat(60));
+        let dir = tempfile::tempdir().unwrap();
+        let sid = http_config(dir.path(), None);
+        let mut app = started_from(dir.path(), None);
+        let whole = |app: &App| {
+            for width in [240.0, 480.0, 1280.0] {
+                let o = crate::tree_probe::overflow(app.overlay().0.unwrap(), width, 700.0);
+                let cut: Vec<_> = o.overdrawn.iter().filter(|t| t.contains("chat.")).collect();
+                assert!(cut.is_empty(), "at {width}: {cut:?}");
+            }
+        };
+        let link = format!("rocketchat://room?host=http://{host}&rid=R1");
+        let _ = app.update(Message::DeepLinks(vec![link]));
+        assert!(matches!(
+            app.modals.last(),
+            Some(Modal::OfferAddServer { .. })
+        ));
+        whole(&app);
+        app.modals.clear();
+        let url = rocketchat::ServerUrl::parse(&format!("https://{host}")).unwrap();
+        app.servers.get_mut(&sid).unwrap().url = url;
+        app.modals.push(Modal::ConfirmToken {
+            server_id: sid.clone(),
+            credentials: Credentials::new("EVE", "WEB"),
+            user: Box::new(login_result("EVE", "WEB").me.unwrap()),
+            armed: false,
+            stamp: 0,
+        });
+        whole(&app);
+    }
+
+    fn admin_policy(key: &str, value: &str) -> Arc<rustket_core::policy::Policy> {
+        use rustket_core::policy::{RawValue, Snapshot, SourceId, Trust, resolve};
+        let snap = Snapshot::new(SourceId::Test("admin".into()), Trust::Full)
+            .with(key, RawValue::List(vec![RawValue::String(value.into())]));
+        Arc::new(resolve(&[snap], &crate::policy::context()))
+    }
+
+    /// Only a yes is kept: with the server's entry, over a restart, and it
+    /// goes with the entry.
+    #[tokio::test]
+    async fn the_answer_about_http_is_kept_with_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = http_config(dir.path(), None);
+        let mut app = started_from(dir.path(), None);
+        assert!(asked(&mut app, &sid));
+        answer(&mut app, &sid, login::Message::HttpCancel);
+        assert_eq!(app.config.server(&sid).unwrap().http_confirmed_url, None);
+        assert!(asked(&mut app, &sid));
+        let stamp = http_stamp(&app, &sid);
+        answer(&mut app, &sid, login::Message::HttpArm(stamp));
+        answer(&mut app, &sid, login::Message::HttpGoOn);
+        assert!(app.servers[&sid].login.as_ref().unwrap().pending.is_some());
+        app.flush_config();
+        drop(app);
+
+        let mut app = started_from(dir.path(), None);
+        assert!(!asked(&mut app, &sid), "asked after a restart");
+        // The same server at another address was not agreed to.
+        let other = rocketchat::ServerUrl::parse("http://chat.example.org:3001").unwrap();
+        app.servers.get_mut(&sid).unwrap().url = other;
+        assert!(!app.http_confirmed(&sid));
+        let _ = app.remove_server(&sid);
+        app.flush_config();
+        let text =
+            std::fs::read_to_string(dir.path().join(rustket_core::config::CONFIG_FILE)).unwrap();
+        assert!(!text.contains("chat.example.org"), "{text}");
+    }
+
+    /// A signed-in account starts as before; signing in again asks.
+    #[tokio::test]
+    async fn a_signed_in_account_on_http_starts_without_a_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = http_config(dir.path(), Some("U1"));
+        let mut app = started_from(dir.path(), Some("T1"));
+        assert_eq!(signed_in(&app, &sid).as_deref(), Some("U1"));
+        assert!(app.servers[&sid].login.is_none() && app.overlay().0.is_none());
+        let _ = app.logged_out(&sid, None);
+        assert!(asked(&mut app, &sid));
+    }
+
+    /// A server the administrator prescribes is warned of but asks nothing;
+    /// one that is only allowed asks, as does one that was prescribed.
+    #[tokio::test]
+    async fn a_prescribed_http_server_asks_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = http_config(dir.path(), None);
+        let mut app = started_from(dir.path(), None);
+        let _ = app.set_policy(admin_policy(
+            "AllowedServers",
+            "http://chat.example.org:3000",
+        ));
+        assert!(asked(&mut app, &sid));
+        let _ = app.set_policy(admin_policy("ManagedServers", HTTP));
+        assert!(app.overlay().0.is_none(), "the question goes");
+        assert!(!asked(&mut app, &sid));
+        assert_eq!(app.config.server(&sid).unwrap().http_confirmed_url, None);
+        let l = app.servers[&sid].login.as_ref().unwrap();
+        let warning = t!("login.http_warning").into_owned();
+        assert!(crate::tree_probe::texts(l.view()).contains(&warning));
+        let _ = app.set_policy(Arc::default());
+        assert!(app.servers[&sid].login.as_ref().unwrap().pending.is_none());
+        assert!(asked(&mut app, &sid));
+    }
+
+    /// A link signs nobody in while the question stands.
+    #[tokio::test]
+    async fn a_link_does_not_answer_the_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = http_config(dir.path(), None);
+        let mut app = started_from(dir.path(), None);
+        assert!(asked(&mut app, &sid));
+        for query in [
+            "credentialToken=T&credentialSecret=S",
+            "type=saml&credentialToken=T",
+            "userId=U&token=T",
+        ] {
+            let link = format!("rocketchat://auth?host={HTTP}&{query}");
+            let _ = app.update(Message::DeepLinks(vec![link]));
+            let l = app.servers[&sid].login.as_ref().unwrap();
+            assert!(!l.busy && l.pending.is_none() && l.overlay().is_some());
+            assert!(!l.http_confirmed() && app.modals.is_empty());
         }
     }
 

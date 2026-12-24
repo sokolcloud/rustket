@@ -184,6 +184,13 @@ pub struct ServerEntry {
         deserialize_with = "lenient_vec"
     )]
     pub e2e_kept_passphrases: Vec<String>,
+    /// The plain `http` address the user agreed to sign in to; read it
+    /// through [`Self::http_confirmed()`].
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_opt"
+    )]
+    pub http_confirmed_url: Option<String>,
     /// Unix seconds.
     pub added_at: i64,
     pub sort_order: i32,
@@ -420,6 +427,12 @@ impl ServerEntry {
     /// Returns whether the entry changed.
     pub fn set_pending_flags(&mut self, uid: &str, blob: &crate::flags::FlagBlob) -> bool {
         self.set_pending_blob(uid, blob)
+    }
+
+    /// Whether the user agreed to sign in to `server` over plain `http`: the
+    /// answer holds for the address it was given for.
+    pub fn http_confirmed(&self, server: &rocketchat::ServerUrl) -> bool {
+        self.http_confirmed_url.as_deref() == Some(server.as_str())
     }
 
     pub fn new(url: impl Into<String>, display_name: impl Into<String>) -> Self {
@@ -887,6 +900,7 @@ const SERVER_KEYS: &[&str] = &[
     "status_hold",
     "status_expiry",
     "e2e_kept_passphrases",
+    "http_confirmed_url",
     "added_at",
     "sort_order",
 ];
@@ -1374,6 +1388,34 @@ mod tests {
         assert_eq!(AppConfig::parse(&none).unwrap().servers[0].token_kind, None);
     }
 
+    /// The answer about plain http is saved and belongs to one address.
+    #[test]
+    fn http_confirmation_is_of_one_address() {
+        let url = |s: &str| rocketchat::ServerUrl::parse(s).unwrap();
+        let mut cfg = AppConfig::default();
+        let mut e = ServerEntry::new("http://a.example:3000", "A");
+        assert!(!e.http_confirmed(&url("http://a.example:3000")));
+        e.http_confirmed_url = Some("http://a.example:3000".into());
+        cfg.add_server(e);
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        let saved = AppConfig::parse(&text).unwrap().servers[0].clone();
+        assert!(saved.http_confirmed(&url("http://A.example:3000/")));
+        for other in [
+            "http://a.example",
+            "http://a.example:3001",
+            "http://a.example:3000/sub",
+            "http://b.a.example:3000",
+        ] {
+            assert!(!saved.http_confirmed(&url(other)), "{other}");
+        }
+        let bad = text.replace("= \"http://a.example:3000\"\nadded_at", "= 1\nadded_at");
+        assert_ne!(bad, text);
+        assert_eq!(
+            AppConfig::parse(&bad).unwrap().servers[0].http_confirmed_url,
+            None
+        );
+    }
+
     #[test]
     fn missing_file_gives_defaults() {
         let dir = tempfile::tempdir().unwrap();
@@ -1673,6 +1715,7 @@ mod tests {
             &crate::service_sync::tests::toy(&[("a", Some("1"), 1)]),
         );
         s.e2e_kept_passphrases = vec!["u".into()];
+        s.http_confirmed_url = Some("http://a.example".into());
         c.add_server(s);
         c.ensure_device_id();
         c.mark_secret_deletion("rustket:s:u");

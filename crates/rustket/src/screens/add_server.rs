@@ -6,11 +6,12 @@ use iced::{Element, Length, Task};
 use rocketchat::tls::Fingerprint;
 use rocketchat::{CertificateInfo, ServerUrl};
 use rust_i18n::t;
+use rustket_core::cleartext::insecure_url;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4, TEXT_CAPTION, font_mono};
 use rustket_ui::widget::{
-    BannerKind, banner, dialog, ghost_button, primary_button, secondary_button, text_field,
+    BannerKind, above, banner, dialog, ghost_button, primary_button, secondary_button, text_field,
 };
 
 use super::cert::CertView;
@@ -172,6 +173,9 @@ impl AddServer {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        let warning = ServerUrl::parse(&self.url)
+            .is_ok_and(|u| insecure_url(&u))
+            .then(|| banner(BannerKind::Warning, t!("login.http_warning"), None));
         let mut body = column![
             text_field(t!("add_server.url_label"), &self.url, Message::UrlChanged)
                 .placeholder(t!("add_server.url_placeholder"))
@@ -179,12 +183,16 @@ impl AddServer {
                 .error(self.error.clone())
                 .id(URL_INPUT_ID)
                 .on_submit(Message::Submit),
-            primary_button(
-                t!("add_server.connect"),
-                (!self.url.trim().is_empty()).then_some(Message::Submit)
-            )
-            .loading(self.busy)
-            .width(Length::Fill),
+            above(
+                warning,
+                SPACE_4,
+                primary_button(
+                    t!("add_server.connect"),
+                    (!self.url.trim().is_empty()).then_some(Message::Submit)
+                )
+                .loading(self.busy)
+                .width(Length::Fill)
+            ),
         ]
         .spacing(SPACE_4);
         if self.can_cancel {
@@ -333,6 +341,28 @@ mod tests {
         // The window's narrowest width: the dialog is narrower still.
         let o = crate::tree_probe::overflow(a.overlay(true).unwrap(), 480.0, 600.0);
         assert!(!o.overdrawn.contains(&fp), "{:?}", o.overdrawn);
+    }
+
+    /// An address on plain http is shown with its scheme and the warning;
+    /// this device's and https ones are not warned of.
+    #[test]
+    fn http_addresses_are_warned_of() {
+        let warned = |url: &str| {
+            let a = AddServer::new(false).with_url(url);
+            crate::tree_probe::texts(a.view()).contains(&t!("login.http_warning").into_owned())
+        };
+        assert!(warned("http://chat.example.org"));
+        assert!(warned(" HTTP://192.168.1.10:3000/chat"));
+        for url in [
+            "",
+            "http://",
+            "chat.example.org",
+            "https://chat.example.org",
+            "http://localhost:3000",
+            "http://127.0.0.1",
+        ] {
+            assert!(!warned(url), "{url}");
+        }
     }
 
     /// A refusal abandons a running check and shows inline.

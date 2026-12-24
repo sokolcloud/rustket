@@ -53,6 +53,7 @@ use rocketchat::e2e::{RoomE2eKeyRequest, Zeroizing};
 use rocketchat::models::{Message, Room, RoomType, Setting, Subscription};
 use rocketchat::session::ChangeKind;
 use rocketchat::{RcDate, SessionEvent};
+use rustket_core::cleartext::insecure_url;
 use rustket_core::e2e::shown::{Shown, WantedQuote};
 use rustket_core::e2e::status::{self, PendingPassphrase};
 use rustket_core::e2e::{
@@ -1407,7 +1408,7 @@ fn encryption_of(
 
 /// Whether the snapshot warns of an unprotected connection.
 pub(super) fn insecure(actor: &Actor, encryption: Encryption) -> bool {
-    encryption != Encryption::Off && status::insecure_url(actor.url.url())
+    encryption != Encryption::Off && insecure_url(&actor.url)
 }
 
 /// For the facade's own tests (Rust only, not exported to the apps).

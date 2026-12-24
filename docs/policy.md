@@ -283,6 +283,8 @@ user) never changes or saves the user's own preference.
   name, and a later change of the policy item's name does not rename it. Its certificate must be
   trusted by the OS: stored pins of a managed server are never used, whatever
   `AllowCertificateExceptions` says, and apply again once it leaves `ManagedServers`.
+  Signing in to a managed server on plain `http://` shows the usual warning but asks for no
+  confirmation: the administrator chose the address.
   A server that leaves the policy stays in the user's list as an ordinary server.
 - A server is **allowed** when it is managed, or `AllowedServers` is not set, or it matches a
   pattern. Pattern: `[scheme://]host[:port][/path-prefix]`. `host` is compared case-insensitively

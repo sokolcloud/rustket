@@ -35,19 +35,6 @@ pub fn banner(enabled: Option<bool>, state: &AccountE2eState, hidden: bool) -> O
     }
 }
 
-/// Whether `url` is a plain `http` address of a host that is not loopback
-/// (`localhost`, `127.0.0.0/8`, `::1`): keys and the encrypted key backup
-/// would travel over an unprotected connection (§7.1).
-pub fn insecure_url(url: &url::Url) -> bool {
-    let local = match url.host() {
-        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    };
-    url.scheme() == "http" && !local
-}
-
 /// What replaces an encrypted room's body (§10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyState {
@@ -130,18 +117,6 @@ pub fn pending_passphrase<T, E>(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn insecure_urls() {
-        let u = |s: &str| url::Url::parse(s).unwrap();
-        assert!(!insecure_url(&u("http://localhost:3000")));
-        assert!(!insecure_url(&u("http://127.0.0.2/")));
-        assert!(!insecure_url(&u("http://[::1]:3000")));
-        assert!(!insecure_url(&u("https://chat.example.org")));
-        assert!(insecure_url(&u("http://localhost.example.org")));
-        assert!(insecure_url(&u("http://127.0.0.1.attacker.net")));
-        assert!(insecure_url(&u("http://chat.example.org")));
-    }
 
     #[test]
     fn banner_decisions() {

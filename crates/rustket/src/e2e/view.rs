@@ -274,7 +274,7 @@ pub fn plaintext_note<M: 'static>(m: &RcMessage) -> Option<Element<'static, M>> 
 /// A plain `http://` server that is not local: keys and the encrypted key
 /// backup travel over an unprotected connection (§7.1).
 fn insecure_server(s: &ServerState) -> bool {
-    rustket_core::e2e::status::insecure_url(s.url.url())
+    rustket_core::cleartext::insecure_url(&s.url)
 }
 
 fn insecure_note<'a>() -> Element<'a, Message> {

@@ -15,6 +15,7 @@ use rocketchat::{
 };
 use rust_i18n::t;
 use rustket_core::ServerId;
+use rustket_core::cleartext::insecure_url;
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{
@@ -150,6 +151,12 @@ pub enum Message {
     BrowserLogin,
     OpenAgain,
     CancelPending,
+    /// The question before a sign-in over plain http has been shown for
+    /// some time (its stamp): it may be answered with [`Self::HttpGoOn`].
+    HttpArm(u64),
+    /// The answers to it.
+    HttpGoOn,
+    HttpCancel,
     Paste(String),
     SubmitPaste,
     RegisterHandler,
@@ -182,6 +189,9 @@ impl std::fmt::Debug for Message {
             Self::BrowserLogin => "BrowserLogin",
             Self::OpenAgain => "OpenAgain",
             Self::CancelPending => "CancelPending",
+            Self::HttpArm(_) => "HttpArm",
+            Self::HttpGoOn => "HttpGoOn",
+            Self::HttpCancel => "HttpCancel",
             Self::Paste(_) => "Paste(<redacted>)",
             Self::SubmitPaste => "SubmitPaste",
             Self::RegisterHandler => "RegisterHandler",
@@ -275,6 +285,16 @@ pub fn quote_untrusted(s: &str, max: usize) -> String {
     format!("“{}”", out.trim())
 }
 
+/// The question before the first secret goes out over plain http.
+struct HttpQuestion {
+    /// What waits for the answer.
+    step: Message,
+    /// Whether a yes counts already ([`Login::http_question_shown`]).
+    armed: bool,
+    /// Identifies this showing; 0 while it is not on screen.
+    stamp: u64,
+}
+
 pub struct Login {
     pub server_id: ServerId,
     pub server: ServerUrl,
@@ -299,6 +319,11 @@ pub struct Login {
     pub handler_registered: bool,
     /// The sign-in methods the policy allows ([`Self::set_rules`]).
     rules: SignInRules,
+    /// The user (or the policy) agreed to send secrets to this server over
+    /// plain http ([`Self::set_http_confirmed`]); without, each way in asks
+    /// first. Says nothing about a server that is not [`insecure_url`].
+    http_confirmed: bool,
+    http_question: Option<HttpQuestion>,
     last_request: Option<LoginRequest>,
     /// The request of [`Self::complete_unconfirmed`], for its 2FA round.
     link_request: Option<LoginRequest>,
@@ -341,6 +366,8 @@ impl Login {
                 pat_token: String::new(),
                 handler_registered: false,
                 rules: SignInRules::default(),
+                http_confirmed: false,
+                http_question: None,
                 last_request: None,
                 link_request: None,
             },
@@ -380,6 +407,7 @@ impl Login {
     /// dropped, and a code dialog of a password sign-in closes. A request
     /// already sent finishes.
     pub fn set_rules(&mut self, rules: SignInRules) {
+        self.http_question = None;
         if !rules.password {
             self.password.clear();
             if self
@@ -396,6 +424,62 @@ impl Login {
             self.pat_token.clear();
         }
         self.rules = rules;
+    }
+
+    pub fn http_confirmed(&self) -> bool {
+        self.http_confirmed
+    }
+
+    /// Whether secrets may go to this server over plain http without a
+    /// question. Taken back, a browser login under way ends: its token would
+    /// come over the same connection.
+    pub fn set_http_confirmed(&mut self, confirmed: bool) {
+        if self.http_confirmed && !confirmed && insecure_url(&self.server) {
+            self.cancel_pending();
+        }
+        self.http_confirmed = confirmed;
+        self.http_question = None;
+    }
+
+    /// Whether `step`, which sends a secret or asks for one to be sent back,
+    /// has to wait for the user's answer about plain http; the question then
+    /// shows. Nothing else changes.
+    fn http_asks(&mut self, step: Message) -> bool {
+        let ask = insecure_url(&self.server) && !self.http_confirmed;
+        if ask {
+            self.http_question = Some(HttpQuestion {
+                step,
+                armed: false,
+                stamp: 0,
+            });
+        }
+        ask
+    }
+
+    /// The question about plain http is on screen: `true` when it was not
+    /// before. It can be answered with yes from [`Message::HttpArm`] with
+    /// this `stamp` on, so a click or key meant for what it covers cannot.
+    pub fn http_question_shown(&mut self, stamp: u64) -> bool {
+        match self.http_question.as_mut() {
+            Some(q) if q.stamp == 0 => {
+                q.stamp = stamp;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The question, if any, is covered or out of sight.
+    pub fn http_question_hidden(&mut self) {
+        if let Some(q) = self.http_question.as_mut() {
+            q.armed = false;
+            q.stamp = 0;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn http_stamp(&self) -> Option<u64> {
+        self.http_question.as_ref().map(|q| q.stamp)
     }
 
     pub fn pending_login(&self) -> Option<&PendingLogin> {
@@ -738,6 +822,9 @@ impl Login {
                 if self.busy || self.user.trim().is_empty() || self.password.is_empty() {
                     return none;
                 }
+                if self.http_asks(Message::Submit) {
+                    return none;
+                }
                 self.two_factor = None;
                 let req = self.form_request();
                 return (self.run_login(req, None), Out::None);
@@ -756,11 +843,14 @@ impl Login {
                 if tf.busy || tf.code.trim().is_empty() {
                     return none;
                 }
+                let (req, link) = (tf.request.clone(), tf.unconfirmed);
                 let code = match &tf.method {
                     TwoFactorMethod::Password => TwoFactorCode::password(&tf.code),
                     m => TwoFactorCode::new(&tf.code, m.clone()),
                 };
-                let (req, link) = (tf.request.clone(), tf.unconfirmed);
+                if self.http_asks(Message::SubmitCode) {
+                    return none;
+                }
                 return (self.run_login_from(req, Some(code), link, None), Out::None);
             }
             Message::ResendCode => {
@@ -804,9 +894,15 @@ impl Login {
                 else {
                     return none;
                 };
+                if self.http_asks(Message::Service(i)) {
+                    return none;
+                }
                 return self.start_service(&service);
             }
             Message::BrowserLogin => {
+                if self.http_asks(Message::BrowserLogin) {
+                    return none;
+                }
                 let url = browser_login_url(&self.server);
                 let out =
                     self.start_pending(PendingKind::Browser, t!("login.browser").into_owned(), url);
@@ -818,6 +914,27 @@ impl Login {
                 }
             }
             Message::CancelPending => self.cancel_pending(),
+            Message::HttpArm(stamp) => {
+                if let Some(q) = self.http_question.as_mut()
+                    && q.stamp == stamp
+                    && stamp != 0
+                {
+                    q.armed = true;
+                }
+            }
+            Message::HttpGoOn => {
+                if let Some(q) = self.http_question.take_if(|q| q.armed) {
+                    self.http_confirmed = true;
+                    return self.update(q.step);
+                }
+            }
+            Message::HttpCancel => {
+                self.http_question = None;
+                if self.two_factor.is_some() {
+                    // The code dialog comes back in place of the question.
+                    return (iced::widget::operation::focus(CODE_ID), Out::None);
+                }
+            }
             Message::Paste(s) => {
                 if let Some(p) = self.pending.as_mut() {
                     p.paste = s;
@@ -845,6 +962,9 @@ impl Login {
             Message::SubmitPat => {
                 let creds = Credentials::new(self.pat_user_id.trim(), self.pat_token.trim());
                 if creds.user_id.is_empty() || creds.auth_token.is_empty() || self.busy {
+                    return none;
+                }
+                if self.http_asks(Message::SubmitPat) {
                     return none;
                 }
                 self.busy = true;
@@ -927,6 +1047,10 @@ impl Login {
         if let Some(reason) = &self.reason {
             body = body.push(banner(BannerKind::Warning, reason.clone(), None));
         }
+        let insecure = insecure_url(&self.server);
+        if insecure {
+            body = body.push(banner(BannerKind::Warning, t!("login.http_warning"), None));
+        }
         let notice = self.policy_hides_something().then(|| {
             row![
                 rustket_ui::icon::sized(Icon::Lock, TEXT_CAPTION).style(style::text_secondary),
@@ -965,7 +1089,12 @@ impl Login {
         }
         // The notice can go when the options come, with a field in use below.
         body = body.push(above(notice, SPACE_4, ways));
-        super::card(title, Some(self.server.host()), body.into())
+        let address = if insecure {
+            self.server.as_str().to_owned()
+        } else {
+            self.server.host()
+        };
+        super::card(title, Some(address), body.into())
     }
 
     fn form_view(&self) -> Element<'_, Message> {
@@ -1158,8 +1287,43 @@ impl Login {
         col.push(above(error, SPACE_3, rest)).into()
     }
 
-    /// The 2FA dialog.
+    /// The message that closes [`Self::overlay`] (Escape, the backdrop).
+    pub fn dismiss_overlay(&self) -> Message {
+        if self.http_question.is_some() {
+            Message::HttpCancel
+        } else {
+            Message::CancelCode
+        }
+    }
+
+    /// The question before the first secret goes out over plain http.
+    fn http_dialog(&self, armed: bool) -> Element<'_, Message> {
+        let question = t!("login.http_question", server = self.server.as_str());
+        let answers = http_answers(
+            t!("login.cancel").into_owned(),
+            t!("login.http_go_on").into_owned(),
+            armed,
+        );
+        dialog(
+            t!("login.title_generic"),
+            column![
+                banner(BannerKind::Warning, t!("login.http_warning"), None),
+                text(question)
+                    .size(TEXT_BODY)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                container(answers).align_right(Length::Fill),
+            ]
+            .spacing(SPACE_3),
+            Vec::new(),
+            Some(Message::HttpCancel),
+        )
+    }
+
+    /// The question about plain http, or the 2FA dialog.
     pub fn overlay(&self) -> Option<Element<'_, Message>> {
+        if let Some(q) = &self.http_question {
+            return Some(self.http_dialog(q.armed));
+        }
         let tf = self.two_factor.as_ref()?;
         let (help, label) = match tf.method {
             TwoFactorMethod::Email => (
@@ -1218,6 +1382,18 @@ impl Login {
             Some(Message::CancelCode),
         ))
     }
+}
+
+/// The buttons of the question about plain http: one below the other where
+/// both do not fit (a large interface scale).
+fn http_answers<'a>(cancel: String, go_on: String, armed: bool) -> Element<'a, Message> {
+    row![
+        secondary_button(cancel, Some(Message::HttpCancel)),
+        secondary_button(go_on, armed.then_some(Message::HttpGoOn)),
+    ]
+    .spacing(SPACE_2)
+    .wrap()
+    .into()
 }
 
 /// How long to wait before asking for the options again, after a rate limit
@@ -1407,6 +1583,239 @@ mod tests {
         Login::new(ServerId("s".into()), server, tls, Some(meta), None)
             .unwrap()
             .0
+    }
+
+    /// A login screen with typed secrets, for the server `url`, with each
+    /// step that sends one or has one sent back.
+    fn ways_in(url: &str, ldap: bool) -> (Login, Vec<Message>) {
+        let service = |name: &str| LoginServiceConfig {
+            service: Some(name.into()),
+            client_id: Some("C".into()),
+            ..Default::default()
+        };
+        let tls = rocketchat::TlsConfig::new().build().unwrap();
+        let meta = LoginMeta {
+            site_name: "x".into(),
+            show_form: true,
+            ldap,
+            services: vec![service("saml"), service("github")],
+            ..Default::default()
+        };
+        let server = ServerUrl::parse(url).unwrap();
+        let mut l = Login::new(ServerId("s".into()), server, tls, Some(meta), None)
+            .unwrap()
+            .0;
+        l.user = "alice".into();
+        l.password = "secret".into();
+        l.pat_user_id = "U1".into();
+        l.pat_token = "T1".into();
+        let steps = vec![
+            Message::Submit,
+            Message::SubmitUser,
+            Message::SubmitPat,
+            Message::Service(0),
+            Message::Service(1),
+            Message::BrowserLogin,
+        ];
+        (l, steps)
+    }
+
+    /// The answer yes, to a question that has been on screen long enough.
+    fn go_on(l: &mut Login) -> (Task<Message>, Out) {
+        assert!(l.http_question_shown(7));
+        let _ = l.update(Message::HttpArm(7));
+        l.update(Message::HttpGoOn)
+    }
+
+    /// Whether anything of a sign-in is under way.
+    fn under_way(l: &Login, task: &Task<Message>, out: &Out) -> bool {
+        l.busy || l.pending.is_some() || task.units() > 0 || !matches!(out, Out::None)
+    }
+
+    /// On plain http every way in waits for one answer, which leaves what was
+    /// typed in place; after a yes the step goes on and nothing asks again.
+    #[tokio::test]
+    async fn http_waits_for_the_confirmation() {
+        const URL: &str = "http://chat.example.org:3000";
+        for ldap in [false, true] {
+            for i in 0..ways_in(URL, ldap).1.len() {
+                let (mut l, steps) = ways_in(URL, ldap);
+                let step = || steps[i].clone();
+                for _ in 0..2 {
+                    let (task, out) = l.update(step());
+                    assert!(!under_way(&l, &task, &out), "{:?} went on", step());
+                    let t = crate::tree_probe::texts(l.overlay().expect("the question"));
+                    assert!(t.iter().any(|t| t.contains(URL)), "{t:?}");
+                    assert!(has(&t, &t!("login.http_warning")), "{t:?}");
+                    assert!(matches!(l.dismiss_overlay(), Message::HttpCancel));
+                    let (task, out) = l.update(l.dismiss_overlay());
+                    assert!(!under_way(&l, &task, &out), "{:?}", step());
+                    assert!(l.overlay().is_none() && !l.http_confirmed());
+                    let typed = [&l.user, &l.password, &l.pat_user_id, &l.pat_token];
+                    assert_eq!(typed, ["alice", "secret", "U1", "T1"]);
+                    // A late answer to a question that is gone.
+                    let (task, out) = l.update(Message::HttpGoOn);
+                    assert!(!under_way(&l, &task, &out) && !l.http_confirmed());
+                }
+                let _ = l.update(step());
+                let (task, out) = go_on(&mut l);
+                assert!(under_way(&l, &task, &out), "{:?} did not go on", step());
+                assert!(l.http_confirmed() && l.overlay().is_none());
+                l.busy = false;
+                l.cancel_pending();
+                for next in &steps {
+                    let (task, out) = l.update(next.clone());
+                    assert!(under_way(&l, &task, &out), "{next:?} asked again");
+                    l.busy = false;
+                    l.cancel_pending();
+                }
+            }
+        }
+    }
+
+    /// A two-factor code waits as well when the agreement was taken back, and
+    /// the browser login under way ends.
+    #[tokio::test]
+    async fn an_agreement_taken_back_asks_again() {
+        use crate::tree_probe::focus_after;
+        let (mut l, _) = ways_in("http://chat.example.org", false);
+        l.set_http_confirmed(true);
+        let _ = l.update(Message::BrowserLogin);
+        assert!(l.pending.is_some());
+        let _ = l.update(two_factor_challenge());
+        let _ = l.update(Message::Code("123456".into()));
+        let _ = l.update(Message::BrowserLogin);
+        l.set_http_confirmed(false);
+        assert!(l.pending.is_none());
+        let (task, out) = l.update(Message::SubmitCode);
+        assert!(!under_way(&l, &task, &out));
+        let (task, _) = l.update(l.dismiss_overlay());
+        assert_eq!(
+            focus_after(l.overlay().unwrap(), None, task),
+            [Some(iced::advanced::widget::Id::new(CODE_ID))]
+        );
+        assert_eq!(l.two_factor.as_ref().unwrap().code, "123456");
+        let _ = l.update(Message::SubmitCode);
+        let (task, _) = go_on(&mut l);
+        assert!(l.busy && task.units() > 0);
+    }
+
+    /// A yes counts only once the question has been on screen for a while, by
+    /// the stamp of this showing; Cancel counts at once.
+    #[tokio::test]
+    async fn the_question_is_armed_by_its_own_stamp() {
+        let (mut l, _) = ways_in("http://chat.example.org", false);
+        let waits = |l: &mut Login| {
+            let (task, out) = l.update(Message::HttpGoOn);
+            assert!(!under_way(l, &task, &out) && !l.http_confirmed());
+            assert!(matches!(l.dismiss_overlay(), Message::HttpCancel));
+            let click = |label: &str| {
+                crate::tree_probe::click_text(l.overlay().unwrap(), label).expect("the button")
+            };
+            assert!(click(&t!("login.http_go_on")).is_empty());
+            assert!(matches!(
+                click(&t!("login.cancel"))[..],
+                [Message::HttpCancel]
+            ));
+        };
+        let _ = l.update(Message::Submit);
+        // Not on screen yet: no stamp is right.
+        let _ = l.update(Message::HttpArm(0));
+        waits(&mut l);
+        assert!(l.http_question_shown(3) && !l.http_question_shown(4));
+        let _ = l.update(Message::HttpArm(4));
+        waits(&mut l);
+        // Asked anew: the count of the first question arms nothing.
+        let _ = l.update(Message::HttpCancel);
+        let _ = l.update(Message::Submit);
+        assert!(l.http_question_shown(5));
+        let _ = l.update(Message::HttpArm(3));
+        waits(&mut l);
+        // Covered while armed.
+        let _ = l.update(Message::HttpArm(5));
+        l.http_question_hidden();
+        waits(&mut l);
+        let _ = l.update(Message::HttpArm(5));
+        waits(&mut l);
+        assert!(l.http_question_shown(6));
+        let _ = l.update(Message::HttpArm(6));
+        let clicked =
+            crate::tree_probe::click_text(l.overlay().unwrap(), &t!("login.http_go_on")).unwrap();
+        assert!(matches!(clicked[..], [Message::HttpGoOn]));
+        let _ = l.update(Message::HttpGoOn);
+        assert!(l.busy && l.http_confirmed());
+    }
+
+    /// The answers of every language stay in the dialog in a window 300 wide.
+    #[test]
+    fn the_answers_fit_a_narrow_dialog() {
+        use rustket_ui::theme::SPACE_6;
+        for locale in ["en", "ru", "es", "th", "zh"] {
+            let answers = http_answers(
+                t!("login.cancel", locale = locale).into_owned(),
+                t!("login.http_go_on", locale = locale).into_owned(),
+                true,
+            );
+            let o = crate::tree_probe::overflow(answers, 300.0 - 2.0 * SPACE_6, 200.0);
+            assert!(o.overdrawn.is_empty(), "{locale}: {:?}", o.overdrawn);
+            assert_eq!(o.ink_beyond, 0, "{locale}");
+        }
+    }
+
+    /// This device and https servers: no warning, no question, no scheme.
+    #[tokio::test]
+    async fn loopback_is_silent() {
+        for url in [
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "http://[::1]:3000",
+            "https://chat.example.org",
+        ] {
+            let (l, steps) = ways_in(url, false);
+            let t = texts(&l);
+            assert!(!has(&t, &t!("login.http_warning")), "{url}: {t:?}");
+            assert!(t.contains(&l.server.host()), "{url}: {t:?}");
+            for step in steps {
+                let (mut l, _) = ways_in(url, false);
+                let (task, out) = l.update(step.clone());
+                assert!(under_way(&l, &task, &out), "{url}: {step:?} waited");
+                assert!(l.overlay().is_none());
+            }
+        }
+    }
+
+    /// The card of a server on plain http names its whole address and warns,
+    /// with and without the agreement.
+    #[test]
+    fn the_card_says_http() {
+        for url in [
+            "http://chat.example.org:3000/sub",
+            "http://localhost.example.org",
+        ] {
+            let (mut l, _) = ways_in(url, false);
+            for confirmed in [false, true] {
+                l.set_http_confirmed(confirmed);
+                let t = texts(&l);
+                assert!(has(&t, &t!("login.http_warning")), "{t:?}");
+                assert!(t.iter().any(|t| t == url), "{t:?}");
+            }
+        }
+    }
+
+    /// A long address shows whole, on the card and in the question, in the
+    /// narrowest window and at a large interface scale.
+    #[test]
+    fn a_long_http_address_is_not_cut() {
+        let url = format!("http://chat.example.com.{}.example.net", "a".repeat(60));
+        let (mut l, _) = ways_in(&url, false);
+        let _ = l.update(Message::Submit);
+        for width in [240.0, 480.0, 700.0] {
+            for view in [l.view(), l.overlay().unwrap()] {
+                let o = crate::tree_probe::overflow(view, width, 700.0);
+                let cut: Vec<_> = o.overdrawn.iter().filter(|t| t.contains("chat.")).collect();
+                assert!(cut.is_empty(), "at {width}: {cut:?}");
+            }
+        }
     }
 
     /// The help of a pending login names the button to press again on the

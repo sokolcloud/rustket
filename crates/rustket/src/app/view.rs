@@ -446,7 +446,7 @@ impl App {
                         let sid2 = sid.clone();
                         (
                             Some(o.map(move |m| Message::Login(sid.clone(), m))),
-                            Some(Message::Login(sid2, login::Message::CancelCode)),
+                            Some(Message::Login(sid2, l.dismiss_overlay())),
                         )
                     }
                     None => (None, None),
@@ -506,10 +506,15 @@ impl App {
                         text(t!("deeplink.confirm_server"))
                             .size(TEXT_CAPTION)
                             .style(style::text_secondary),
-                        container(text(host).font(font_mono()).size(TEXT_BODY))
-                            .padding(SPACE_2)
-                            .width(Length::Fill)
-                            .style(style::container_code_block),
+                        container(
+                            text(host)
+                                .font(font_mono())
+                                .size(TEXT_BODY)
+                                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                        )
+                        .padding(SPACE_2)
+                        .width(Length::Fill)
+                        .style(style::container_code_block),
                         banner(BannerKind::Warning, t!("deeplink.confirm_warning"), None),
                     ]
                     .spacing(SPACE_3),
@@ -526,7 +531,10 @@ impl App {
             }
             Modal::OfferAddServer { url } => dialog(
                 t!("deeplink.add_server_title"),
-                text(t!("deeplink.add_server_body", server = url.as_str())).size(TEXT_BODY),
+                text(t!("deeplink.add_server_body", server = url.as_str()))
+                    .size(TEXT_BODY)
+                    // The end of a long address names its owner.
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 vec![
                     secondary_button(t!("app.cancel"), Some(Message::CloseModal)).into(),
                     primary_button(

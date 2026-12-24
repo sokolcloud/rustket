@@ -81,9 +81,19 @@ pub fn banner<'a, Message: Clone + 'a>(
     message: impl Into<String>,
     action: Option<(String, Message)>,
 ) -> Element<'a, Message> {
+    // Beside a button that leaves the text no width, a line per letter would
+    // make the banner thousands of pixels high.
+    let wrapping = if action.is_some() {
+        text::Wrapping::Word
+    } else {
+        text::Wrapping::WordOrGlyph
+    };
     let mut content = row![
         icon::sized(kind.icon(), 16.0),
-        text(message.into()).size(TEXT_BODY).width(Length::Fill),
+        text(message.into())
+            .size(TEXT_BODY)
+            .wrapping(wrapping)
+            .width(Length::Fill),
     ]
     .spacing(SPACE_2)
     .align_y(Alignment::Center);
@@ -165,5 +175,38 @@ mod tests {
                 assert_eq!(o.ink_beyond, 0, "{name} at {width}");
             }
         }
+    }
+
+    /// A word longer than the line breaks inside the box.
+    #[test]
+    fn a_banner_keeps_its_text_inside() {
+        let r = &mut renderer();
+        for text in ["Konstantinopolsky".repeat(4), "ระหว่างทาง".repeat(6)] {
+            let b = banner::<()>(BannerKind::Warning, text, None);
+            let o = check(r, b, 120.0, 1000.0);
+            assert!(o.overdrawn.is_empty(), "{:?}", o.overdrawn);
+            assert_eq!(o.ink_beyond, 0);
+        }
+    }
+
+    #[test]
+    fn a_banner_with_a_button_stays_low() {
+        let r = &mut renderer();
+        let text = "Finish signing in in the browser, then paste the address here.";
+        let mut b = banner(
+            BannerKind::Info,
+            text,
+            Some(("Open the browser again".to_owned(), ())),
+        );
+        let mut tree = iced::advanced::widget::Tree::new(&b);
+        let node = b.as_widget_mut().layout(
+            &mut tree,
+            r,
+            &iced::advanced::layout::Limits::new(
+                iced::Size::ZERO,
+                iced::Size::new(200.0, f32::INFINITY),
+            ),
+        );
+        assert!(node.size().height < 400.0, "{:?}", node.size());
     }
 }

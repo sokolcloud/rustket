@@ -111,14 +111,25 @@ impl App {
     }
 
     /// Section 9.4 at a refresh: every open login screen takes the new
-    /// sign-in rules at once; a running session is not affected.
+    /// sign-in rules at once, and whether plain http needs no question
+    /// (section 9.1); a running session is not affected.
     pub(super) fn apply_sign_in_policy(&mut self) -> Task<Message> {
         let rules = SignInRules::of(&self.policy);
-        for s in self.servers.values_mut() {
-            if let Some(l) = s.login.as_mut()
-                && *l.rules() != rules
-            {
+        let sids: Vec<_> = self.servers.keys().cloned().collect();
+        for sid in sids {
+            let http_confirmed = self.http_confirmed(&sid);
+            let Some(l) = self.servers.get_mut(&sid).and_then(|s| s.login.as_mut()) else {
+                continue;
+            };
+            if *l.rules() != rules {
                 l.set_rules(rules.clone());
+            }
+            if l.http_confirmed() != http_confirmed {
+                l.set_http_confirmed(http_confirmed);
+                if l.pending.is_none() {
+                    // Nor is the account of an ended browser login asked about.
+                    self.drop_token_confirmations(&sid);
+                }
             }
         }
         Task::none()

@@ -42,6 +42,8 @@ pub fn card<'a, M: 'a>(
             text(s)
                 .size(TEXT_BODY)
                 .style(style::text_secondary)
+                // A long address breaks instead of losing its end.
+                .wrapping(text::Wrapping::WordOrGlyph)
                 .width(Length::Fill)
                 .align_x(iced::alignment::Horizontal::Center),
         );
