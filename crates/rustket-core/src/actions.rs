@@ -286,7 +286,11 @@ pub fn plain_edit_block(ws: &Workspace, rid: &str) -> Option<EditBlock> {
     match outgoing::mode(ws, rid) {
         Mode::Plain | Mode::Unencrypted => None,
         Mode::Blocked => Some(EditBlock::Blocked),
-        Mode::Encrypt(_) if outgoing::settings(ws).allow_unencrypted => None,
+        Mode::Encrypt(_)
+            if outgoing::settings(ws).allow_unencrypted && !ws.asks_before_readable() =>
+        {
+            None
+        }
         Mode::Encrypt(_) => Some(EditBlock::PlaintextRefused),
     }
 }
@@ -294,8 +298,8 @@ pub fn plain_edit_block(ws: &Workspace, rid: &str) -> Option<EditBlock> {
 /// Whether `m` can be edited: never when the gate shortened it
 /// ([`perm::bound_edit_refusal`], checked first); an encrypted message only
 /// when it is shown decrypted (`decrypted`, which the caller knows) and the
-/// room key is ready; a plaintext message in an encrypted room only where
-/// unencrypted messages are allowed (it cannot be turned into an encrypted
+/// room key is ready; a plaintext message where a new message would go out
+/// readable too ([`plain_edit_block`]: it cannot be turned into an encrypted
 /// one).
 pub fn check_edit(ws: &Workspace, m: &Message, decrypted: bool) -> Result<(), EditBlock> {
     if let Some(r) = perm::bound_edit_refusal(m) {

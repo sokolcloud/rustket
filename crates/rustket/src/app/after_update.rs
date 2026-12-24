@@ -61,6 +61,17 @@ impl App {
             let Some(s) = self.servers.get_mut(&sid) else {
                 continue;
             };
+            // Before anything is sent: which rooms were encrypted.
+            let account = s
+                .credentials
+                .as_ref()
+                .map(|c| c.user_id.clone())
+                .or_else(|| self.config.server(&sid).and_then(|e| e.user_id.clone()));
+            if let (Some(k), Some(user)) = (&mut self.kept_rooms, &account) {
+                let entry = self.config.server_mut(&sid);
+                let kept = entry.map(|e| &mut e.encrypted_rooms_kept);
+                save_synced |= k.follow(s, user, kept.unwrap_or(&mut false));
+            }
             // Scheduled messages whose time came join the outbox (sent
             // below with the queued ones); late ones wait for the user.
             // One with an open edit or reschedule dialog does not go out.
@@ -81,6 +92,7 @@ impl App {
             dropped.extend(s.workspace.take_dropped_scheduled());
             // E2E: start/feed the manager and decrypt what is shown.
             tasks.push(crate::e2e::after_update(s, self.secrets.as_ref()));
+            s.workspace.note_room_keys();
             // Offline cache: open, write changes, outbox, offline reading.
             let last_room = self
                 .config

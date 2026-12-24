@@ -65,6 +65,12 @@ cache.waiting_encryption:
   es: "Solo se envía cifrado y el cifrado está desactivado aquí ahora; se perderá al salir de la aplicación"
   th: "ส่งแบบเข้ารหัสเท่านั้น แต่ตอนนี้การเข้ารหัสที่นี่ปิดอยู่ จะหายไปเมื่อปิดโปรแกรม"
   zh: "仅以加密方式发送，而此处的加密目前已关闭；退出应用时会丢失"
+cache.waiting_ask:
+  en: "Sent once you agree below to write unencrypted; lost when you quit the app"
+  ru: "Отправится, когда вы ниже согласитесь писать без шифрования; пропадёт при выходе из приложения"
+  es: "Se enviará cuando aceptes abajo escribir sin cifrar; se perderá al salir de la aplicación"
+  th: "จะส่งเมื่อคุณยอมรับด้านล่างว่าจะเขียนแบบไม่เข้ารหัส จะหายไปเมื่อปิดโปรแกรม"
+  zh: "在你于下方同意以未加密方式书写后发出；退出应用时会丢失"
 cache.waiting_consent:
   en: "Encryption is off here now; “Send now” sends it unencrypted; lost when you quit the app"
   ru: "Шифрование здесь сейчас выключено; «Отправить сейчас» отправит без шифрования; пропадёт при выходе из приложения"

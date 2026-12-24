@@ -97,6 +97,29 @@ pub enum Request {
     },
 }
 
+/// Whether the room `req` asks for has to come encrypted: it is asked for so,
+/// the server says that it encrypts every private room, or it is a discussion
+/// of an encrypted room (the server's `createDiscussion`). One that comes
+/// otherwise is remembered as encrypted ([`Workspace::switched_room_on`]).
+pub fn asks_encrypted(ws: &Workspace, req: &Request) -> bool {
+    let private_room = |extra: Option<&Value>| {
+        private_encryption(ws).forced
+            || extra
+                .and_then(|e| e.get("encrypted"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+    };
+    match req {
+        Request::Room { private, params } => *private && private_room(params.extra_data.as_ref()),
+        Request::Team(body) => {
+            body.get("type").and_then(Value::as_u64) == Some(1)
+                && private_room(body.pointer("/room/extraData"))
+        }
+        Request::Direct(_) => false,
+        Request::Discussion { prid, .. } => ws.room(prid).is_some_and(|e| e.is_encrypted()),
+    }
+}
+
 /// Creates the room and fetches it (with the subscription) for the workspace.
 pub async fn create(rest: RestClient, req: Request) -> rocketchat::Result<Opened> {
     let rid = match req {
@@ -142,6 +165,64 @@ pub async fn create(rest: RestClient, req: Request) -> rocketchat::Result<Opened
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_room_asked_for_as_encrypted_is_known_as_one() {
+        use crate::workspace::Change;
+        let mut ws = Workspace::new();
+        ws.apply_room(
+            Change::Updated,
+            rocketchat::models::Room {
+                id: "E".into(),
+                encrypted: Some(true),
+                ..Default::default()
+            },
+        );
+        let room = |private: bool, extra: Value| Request::Room {
+            private,
+            params: CreateParams {
+                extra_data: Some(extra),
+                ..Default::default()
+            },
+        };
+        let team = |kind: u8, extra: Value| {
+            Request::Team(json!({ "type": kind, "room": { "extraData": extra } }))
+        };
+        let discussion = |prid: &str| Request::Discussion {
+            prid: prid.into(),
+            name: "d".into(),
+            reply: None,
+            users: Vec::new(),
+            pmid: None,
+        };
+        let on = || json!({ "encrypted": true });
+        assert!(asks_encrypted(&ws, &room(true, on())));
+        assert!(asks_encrypted(&ws, &team(1, on())));
+        assert!(asks_encrypted(&ws, &discussion("E")));
+        let plain = [
+            room(false, on()),
+            room(true, json!({})),
+            team(0, on()),
+            team(1, json!({})),
+            Request::Direct(vec!["bob".into()]),
+            discussion("other"),
+        ];
+        for r in &plain {
+            assert!(!asks_encrypted(&ws, r), "{r:?}");
+        }
+        for id in ["E2E_Enable", "E2E_Force_Encryption_For_Private_Rooms"] {
+            ws.apply_setting(
+                Change::Updated,
+                rocketchat::models::Setting {
+                    id: id.into(),
+                    value: true.into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let forced: Vec<bool> = plain.iter().map(|r| asks_encrypted(&ws, r)).collect();
+        assert_eq!(forced, [false, true, false, true, false, false]);
+    }
 
     #[test]
     fn private_encryption_follows_the_settings() {

@@ -189,7 +189,7 @@ pub(super) fn spawn(
         cmd_rx,
         done_tx,
         done_rx,
-        ws: Workspace::new(),
+        ws: workspace(),
         phase: AccountPhase::SignedOut { reason: None },
         credentials: None,
         rest: None,
@@ -259,6 +259,14 @@ async fn sleep_until(at: Option<Instant>) {
         Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
         None => std::future::pending().await,
     }
+}
+
+/// An account's empty workspace. The apps have no question before readable
+/// text goes into a room that was encrypted: the core decides without it.
+pub(crate) fn workspace() -> Workspace {
+    let mut ws = Workspace::new();
+    ws.set_asks_before_readable(false);
+    ws
 }
 
 impl Actor {
@@ -468,7 +476,7 @@ impl Actor {
         e2e::files::workspace_replaced(self);
         calls::workspace_replaced(self);
         self.epoch += 1;
-        self.ws = Workspace::new();
+        self.ws = workspace();
         self.timers.abort_all();
         session::stop(self);
     }
@@ -542,6 +550,41 @@ pub(super) mod tests {
     use crate::dto::room_list::RoomListSnapshot;
     use crate::{HostDirs, Rustket};
     use rustket_core::secrets::{SecretStore as _, secret_key};
+
+    /// The apps have no button for the question before readable text: a room
+    /// whose encryption was switched off is written as it is now.
+    #[test]
+    fn an_accounts_workspace_does_not_ask() {
+        use rocketchat::models::{Room, Setting, Subscription};
+        use rustket_core::Change;
+        use rustket_core::e2e::outgoing::{Mode, mode};
+        let mut ws = workspace();
+        ws.apply_setting(
+            Change::Updated,
+            Setting {
+                id: "E2E_Enable".into(),
+                value: true.into(),
+                ..Default::default()
+            },
+        );
+        let sub = Subscription {
+            rid: "r".into(),
+            ..Default::default()
+        };
+        ws.apply_subscription(Change::Inserted, sub);
+        for encrypted in [true, false] {
+            let room = Room {
+                id: "r".into(),
+                encrypted: Some(encrypted),
+                ..Default::default()
+            };
+            ws.apply_room(Change::Updated, room);
+        }
+        // Nobody takes what is remembered: nothing is.
+        let memory = ws.encryption_memory();
+        assert!(!memory.holds("r") && memory.changes().is_empty());
+        assert!(matches!(mode(&ws, "r"), Mode::Plain));
+    }
 
     struct States(Mutex<Sender<AccountSnapshot>>);
 
@@ -874,7 +917,7 @@ pub(super) mod tests {
             cmd_rx,
             done_tx,
             done_rx,
-            ws: Workspace::new(),
+            ws: workspace(),
             phase: AccountPhase::SignedOut { reason: None },
             credentials: None,
             rest: None,

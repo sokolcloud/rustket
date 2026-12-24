@@ -3,9 +3,10 @@
 //! of the timeline (§10) and the composer notices (§7.6).
 
 use crate::i18n::t;
-use iced::widget::{column, container, row, tooltip};
+use iced::widget::{button, column, container, row, tooltip};
 use iced::{Alignment, Element, Length};
 use rustket_core::Workspace;
+use rustket_core::e2e::memory::Why;
 use rustket_core::e2e::{AccountE2eState, E2eManagerError};
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
@@ -13,8 +14,8 @@ use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_SMALL, TEXT_SUBTITLE, font_semibold,
 };
 use rustket_ui::widget::{
-    BannerKind, MenuEntry, MenuItem, danger_button, dialog, ghost_button, primary_button,
-    secondary_button, text,
+    BannerKind, MenuEntry, MenuItem, danger_button, dialog, focus_ring, ghost_button,
+    primary_button, secondary_button, settle, text,
 };
 
 use super::RoomRequest;
@@ -149,6 +150,23 @@ fn error_text(e: &E2eManagerError) -> String {
     }
 }
 
+/// The server accepted dialog `d` for the room: what the person switched is
+/// known before the room says so.
+fn switched(ws: &mut Workspace, rid: &str, d: Dialog) {
+    match d {
+        Dialog::Enable => ws.switched_room_on(rid),
+        Dialog::Disable => ws.switched_room_off(rid),
+        Dialog::Reset => {}
+    }
+}
+
+/// [`Msg::Done`] of a room whose view is gone.
+pub fn orphan_result(m: &Msg, rid: &str, ws: &mut Workspace) {
+    if let Msg::Done(d, Ok(())) = m {
+        switched(ws, rid, *d);
+    }
+}
+
 impl RoomE2e {
     pub fn update(&mut self, msg: Msg, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
         match msg {
@@ -194,6 +212,7 @@ impl RoomE2e {
                 match r {
                     Ok(()) => {
                         super::shown::keys_changed();
+                        switched(ctx.workspace, ctx.rid, d);
                         let key = match d {
                             Dialog::Enable => "e2e.enabled_for_room",
                             Dialog::Disable => "e2e.disabled_for_room",
@@ -346,10 +365,28 @@ pub fn body<'a>(ctx: &ViewCtx<'a>, room_name: String) -> Option<Element<'a, Msg>
 }
 
 /// The composer notice replacing the editor while sending is blocked
-/// (encrypted room without its key, unencrypted messages not allowed).
-pub fn composer_block<'a, M: 'a>(ws: &Workspace, rid: &str) -> Option<Element<'a, M>> {
+/// (encrypted room without its key, unencrypted messages not allowed). In a
+/// room that was encrypted it is the question before readable text, with one
+/// button (`agree`); the composer shows its text above it meanwhile. `seen`:
+/// [`crate::room::ViewCtx::uncovered`].
+pub fn composer_block<'a, M: Clone + 'a>(
+    ws: &Workspace,
+    rid: &str,
+    seen: u64,
+    agree: impl Fn(Why) -> M,
+) -> Option<Element<'a, M>> {
     if !matches!(outgoing::mode(ws, rid), Mode::Blocked) {
         return None;
+    }
+    if let Some(why) = outgoing::open_question(ws, rid) {
+        let help = outgoing::ask_help(ws, why);
+        return Some(ask_in(
+            why,
+            help,
+            agree(why),
+            (rid, seen),
+            &rust_i18n::locale(),
+        ));
     }
     let key = match ws.e2e().map(|m| m.account_state()) {
         _ if !outgoing::settings_loaded(ws) => "e2e.composer_settings_unknown",
@@ -359,6 +396,35 @@ pub fn composer_block<'a, M: 'a>(ws: &Workspace, rid: &str) -> Option<Element<'a
         _ => "e2e.composer_unavailable",
     };
     Some(notice(Icon::Lock, t!(key).into_owned()))
+}
+
+/// The question `why` of room `rid` with its button, in the language `locale`;
+/// `help`: the key of the sentence that names another way.
+/// It takes the toolbar's place, so the button waits before it can be pressed.
+pub(crate) fn ask_in<'a, M: Clone + 'a>(
+    why: Why,
+    help: Option<&'static str>,
+    agree: M,
+    (rid, seen): (&str, u64),
+    locale: &str,
+) -> Element<'a, M> {
+    // Wraps in a narrow composer, unlike `secondary_button`.
+    let agree_button = button(
+        text(t!("e2e.ask_agree", locale = locale))
+            .size(TEXT_SMALL)
+            .font(font_semibold())
+            .wrapping(text::Wrapping::WordOrGlyph),
+    )
+    .padding([SPACE_1, SPACE_3])
+    .style(style::button_secondary)
+    .on_press(agree.clone());
+    let agree = settle(focus_ring(agree_button, Some(agree)), (rid, why, seen));
+    column![
+        notice(Icon::LockOpen, outgoing::ask_with_help(why, help, locale)),
+        container(agree).padding([0.0, SPACE_3]),
+    ]
+    .spacing(SPACE_1)
+    .into()
 }
 
 /// A hint above the editor: messages go out unencrypted (§7.6).
@@ -371,8 +437,10 @@ pub fn composer_hint<'a, M: 'a>(ws: &Workspace, rid: &str) -> Option<Element<'a,
 /// not run (§2.1; the web lists them disabled as "Unavailable in encrypted
 /// channels").
 pub fn slash_hint<'a, M: 'a>(ws: &Workspace, rid: &str, slash: bool) -> Option<Element<'a, M>> {
-    (slash && outgoing::slash_commands_blocked(ws, rid))
-        .then(|| notice(Icon::Lock, t!("e2e.slash_unavailable").into_owned()))
+    if !slash || !outgoing::slash_commands_blocked(ws, rid) {
+        return None;
+    }
+    Some(notice(Icon::Lock, t!("e2e.slash_unavailable").into_owned()))
 }
 
 /// The search panel's note for encrypted rooms (the server cannot search
@@ -395,7 +463,11 @@ fn notice<'a, M: 'a>(ic: Icon, label: String) -> Element<'a, M> {
     container(
         row![
             icon::sized(ic, 14.0).style(style::text_secondary),
-            text(label).size(TEXT_SMALL).style(style::text_secondary),
+            text(label)
+                .size(TEXT_SMALL)
+                .style(style::text_secondary)
+                .width(Length::Fill)
+                .wrapping(text::Wrapping::WordOrGlyph),
         ]
         .spacing(SPACE_2)
         .align_y(Alignment::Center),
@@ -501,6 +573,51 @@ mod tests {
         w
     }
 
+    /// The server accepted the switch: from that moment nothing readable goes
+    /// out unasked, also when the room itself says it later, or when the room
+    /// was left before the answer came.
+    #[test]
+    fn an_accepted_switch_counts_before_the_room_says_so() {
+        use rustket_core::e2e::outgoing::blocked;
+        let done = |d, ok: bool| Msg::Done(d, if ok { Ok(()) } else { Err("no".into()) });
+        let ask = rustket_core::e2e::outgoing::Blocked::Ask(Why::RoomOff);
+        for open in [true, false] {
+            let mut w = ws(RoomType::Private, false, true);
+            let settle = |w: &mut Workspace, m: Msg| {
+                if open {
+                    let sid = rustket_core::ServerId("s".into());
+                    let url = rocketchat::ServerUrl::parse("http://localhost:3000").unwrap();
+                    let images = crate::images::Images::new(None);
+                    let prefs = rustket_core::config::UiPrefs::default();
+                    let _ = RoomE2e::default().update(
+                        m,
+                        &mut UpdateCtx {
+                            server_id: &sid,
+                            server: &url,
+                            rid: "r",
+                            workspace: w,
+                            session: None,
+                            images: &images,
+                            prefs: &prefs,
+                        },
+                    );
+                } else {
+                    let sid = rustket_core::ServerId("s".into());
+                    let m = crate::room::Message::Header(crate::room::header::Message::E2e(m));
+                    let _ = crate::room::orphan_result(m, &sid, "r", w);
+                }
+            };
+            settle(&mut w, done(Dialog::Enable, false));
+            settle(&mut w, done(Dialog::Reset, true));
+            assert!(matches!(outgoing::mode(&w, "r"), Mode::Plain), "{open}");
+            settle(&mut w, done(Dialog::Enable, true));
+            assert!(matches!(outgoing::mode(&w, "r"), Mode::Blocked), "{open}");
+            assert_eq!(blocked(&w, "r"), ask);
+            settle(&mut w, done(Dialog::Disable, true));
+            assert!(matches!(outgoing::mode(&w, "r"), Mode::Plain), "{open}");
+        }
+    }
+
     /// Like the web: encrypted messages cannot be forwarded (nor selected
     /// for it); plaintext ones in the same room can.
     #[test]
@@ -543,7 +660,7 @@ mod tests {
     fn body_and_composer_states_without_manager() {
         let w = ws(RoomType::Private, true, true);
         assert_eq!(body_state(&w, "r"), None);
-        assert!(composer_block::<()>(&w, "r").is_some());
+        assert!(composer_block(&w, "r", 0, |_| ()).is_some());
         assert!(composer_hint::<()>(&w, "r").is_none());
         assert!(header_icon::<()>(&w, "r").is_some());
         assert!(header_icon::<()>(&ws(RoomType::Private, false, true), "r").is_none());

@@ -929,18 +929,164 @@ the previous key under its old kid to the room's old keys immediately (the serve
   (never locally derived quote attachments), never fall back to `text`, and tolerate duplicate quote
   attachments when reading. A plaintext message (sent before encryption was turned on) cannot be
   edited into an encrypted one (`chat.update {content}` → "Only encrypted messages can have content
-  updated." [live]; the 8.9 web hits this): Rustket edits it with `text` only when
-  `E2E_Allow_Unencrypted_Messages` is on, otherwise it hides Edit and refuses before the edit text
-  is dropped.
+  updated." [live]; the 8.9 web hits this): Rustket hides Edit where the room encrypts and refuses
+  before the edit text is dropped, also when `E2E_Allow_Unencrypted_Messages` is on. It edits such a
+  message with `text` where a new message would go out readable too (§7.6.1). The mobile apps still
+  follow the setting.
 - If the room is encrypted but not `READY`, the web sends plaintext (server rejects unless
   unencrypted messages are allowed; the composer shows `E2EE_Composer_Unencrypted_Message` when
   they are allowed, `RC:apps/meteor/client/views/room/composer/messageBox/MessageBoxHint.tsx`).
-  Rustket: **never downgrade silently** — disable sending while the room key is missing unless
-  `E2E_Allow_Unencrypted_Messages` is true, in which case show the hint.
+  Rustket: **never downgrade silently** — sending waits while the room key is missing; where
+  `E2E_Allow_Unencrypted_Messages` is on and this device has no key, the person is asked once
+  (§7.6.1) and the hint is shown from then on.
 - Discussions from an encrypted room: the first-message field is disabled
   (`Discussion_first_message_disabled_due_to_e2e`), and the server refuses a `reply` for encrypted
   discussions (`error-invalid-arguments`); the server replaces the quoted parent text with
   the server-language string `Encrypted message` (`RC:apps/meteor/server/meteor-methods/messages/createDiscussion.ts:189`).
+
+  Rustket sends a first message only when the parent room is known and takes readable text (§7.6.1).
+
+#### 7.6.1 The question before readable text (Rustket)
+
+A room that was encrypted once does not become a readable one because the server says so. The
+client remembers it, and the person is asked before anything readable goes out: once for each room
+and each switch-off, when they are about to write, never as a dialog and never for many rooms at
+once. Where nothing was ever encrypted nobody is asked and nothing is stored.
+"Ever encrypted" is what the client saw or finds a sign of; only where it cannot tell (its memory
+is full, was damaged or lost, or cannot be read) does every readable room ask once.
+
+**One rule.** `rustket_core::e2e::outgoing::mode` decides, read again at each send: by the composer,
+the queue of waiting messages, "Retry", a scheduled message whose time came, an edit, a file, a
+poll, a command, a forward, an app button's text, a discussion's first message. A room with an open
+question is `Mode::Blocked` with the reason `Blocked::Ask(why)`, so whatever knows a blocked room
+stays closed.
+
+| The room now | What is known of it | What happens |
+|---|---|---|
+| not encrypted | never seen encrypted, no sign of it | readable, no question |
+| not encrypted | seen encrypted, or it bears a sign that it was | `Ask(RoomOff)`; after the yes readable |
+| not encrypted | nothing, and the memory is full, was damaged or lost, or cannot be read now | `Ask(RoomOff)`; after the yes readable |
+| not encrypted | its id is not one Rocket.Chat makes | `Ask(RoomOff)`; the yes holds until the app is closed |
+| not encrypted (yet) | the server accepted "Enable encryption", or the room was asked for as encrypted | `Ask(RoomOff)` until the room says that it is encrypted |
+| not in the workspace, or only its subscription is known | seen encrypted, or the memory is incomplete | waits until the room is known |
+| encrypted | settings not loaded | waits |
+| encrypted, `E2E_Enable` off | — | `Ask(ServerOff)`; after the yes readable |
+| encrypted, key ready | — | encrypted, whatever was agreed before |
+| encrypted, keys loading or no manager yet | — | waits; no question |
+| encrypted, no key here, `E2E_Allow_Unencrypted_Messages` off | — | waits for the key |
+| the same, setting on | — | `Ask(NoKey)`; after the yes readable, with the hint |
+
+"No key here": the account's keys wait for the E2E password or failed to load, or the room's
+handshake ended without a key (another member has to give it). The question names that way out too.
+
+**While the question is open** the composer shows the typed text above it, to read, select and copy;
+no key changes or sends it. Files dropped then open the upload dialog at once, with the question and
+its own "Send unencrypted": that yes is the yes for the room.
+
+**What is remembered.** Two lists of rooms the person has a subscription to, kept apart:
+
+- *seen encrypted*: seen with `encrypted: true`, or the person has or had a key of it in the
+  subscription (`E2EKey`, `oldRoomKeys`);
+- *only a sign*: the room's `e2eKeyId` (the server keeps it after a switch-off and publishes it,
+  `RC:apps/meteor/lib/publishFields.ts`), an encrypted last message, or a key that another member
+  offers (`E2ESuggestedKey`, `suggestedOldRoomKeys`). Any member can leave such a sign
+  (`e2e.setRoomKeyID` checks only the access to the room,
+  `RC:apps/meteor/server/meteor-methods/platform/setRoomKeyID.ts`). It counts only in private groups
+  and direct messages, the only rooms the server lets be encrypted (`RoomSettingsEnum.E2E` in
+  `RC:apps/meteor/server/lib/rooms/roomTypes`), and it only makes the room ask: after the yes the
+  room is a plain one, also for the disk (below).
+
+So a new installation asks once in a room whose encryption was switched off long ago. A room whose
+subscription comes later is noted then; rooms the person is not in are never noted. The person's own
+"Enable encryption" counts from the moment the server accepts it, and so does a room that was asked
+for as encrypted (a discussion of an encrypted room, a private room where the server encrypts all)
+whatever the server delivers. No event of the server erases a room: not the flag, not a removed
+subscription, not a room that comes back under the same id.
+
+**How long an answer holds.** For its room and its reason only, and until the encryption it was
+given for is back: `RoomOff` until the server says `encrypted: true` for the room, `ServerOff` until
+it says `E2E_Enable: true`, `NoKey` until the room can encrypt here. The next switch-off asks again.
+While an answer is in use the empty field says "Not encrypted: …" where it names the room.
+Settings that are not loaded and state read from the offline cache take no answer back. An answer
+counts only for the question that is open when it is given. The person's own "Disable encryption"
+dialog says what follows, so it is the answer for that switch-off, also when another room was opened
+before the server accepted it.
+
+**The button** stands where the composer's toolbar was, and a room can change at any moment: it takes
+clicks and keys only after 800 ms in sight (`rustket_ui::widget::settle`), as does "Send unencrypted"
+in the upload dialog. Another question in its place counts anew, and so does one that something stood
+over: a dialog, a call's dialog, the terms, a card in the corner (`App::covers`, handed down as
+`room::ViewCtx::uncovered`). The questions that are dialogs of the app follow the same time and rule.
+
+**Messages that wait.** One accepted while the room encrypted goes out encrypted or not at all; the
+answer does not change that. One written while the room was plain waits with the question and goes
+out by itself after the yes. A scheduled text that was edited while the question was open goes with
+the yes to that question; edited in a room without a key after its yes, it asks once more when the
+room is readable for another reason.
+
+**Where text has no encrypted form.** The server reads a command and what follows it. So a command
+runs in `Mode::Plain` and `Mode::Unencrypted`, after a yes too, and is then never posted as a
+message; where the room's messages go out encrypted it never runs, its text is an encrypted message
+and the composer says so. That is stricter than the web client, on purpose: there a command runs in
+every encrypted room of a server that allows unencrypted messages (`isSlashCommandAllowed`), readable
+and unasked. An app button gets the composer's text only in `Mode::Plain`; forwards go only into
+rooms that do not encrypt and have no open question. A file that would go out readable from an
+encrypted room (`E2E_Enable_Encrypt_Files` off and unencrypted messages allowed, or no key here after
+the yes) needs a warning and its own button in the upload dialog, for each file; Enter does not press
+it.
+
+**Where the memory lives.** In `<config dir>/encrypted-rooms/<server id>.json` (mode 0600; no name
+and no text), not in the offline cache: the cache may be switched off or damaged, and signing out
+deletes it. The file is read before an account's workspace can send anything, written by a thread of
+its own, and removed only together with the server. "Clear" of the cache and signing out keep it.
+The rooms the offline cache shows as encrypted are added when it is read.
+
+```json
+{ "rooms": ["<rid>", …], "signs": ["<rid>", …], "users": { "<uid>": { "<rid>": { "room_off": true } } }, "incomplete": true }
+```
+
+- The rooms count for every account of the server, so a login that ends in another user id knows
+  them; the answers are each account's own. Somebody with two accounts on a server is asked once in
+  each. When one account sees the encryption back, the other's `RoomOff` and `ServerOff` end too.
+  `signs` are the rooms with only a sign; one that is then seen encrypted moves to `rooms`.
+- At most 50 000 rooms are kept in both lists, with ids of up to 128 printable ASCII characters
+  (Rocket.Chat makes 17 letters and digits). None is dropped to make place: past that the file says `incomplete`, and a
+  room that is not in it asks. The yes to it is kept all the same.
+- A save joins what changed into the file as it stands by then, under a lock file, so two processes
+  lose nothing of each other. At most 16 MiB are written and 32 MiB read; a file that would be larger
+  does not replace the one that is there.
+- A file that cannot be opened now (rights, another program's lock) is not written over; it is tried
+  again before each save and every five seconds of use, and until it was read every readable room asks.
+- A file that was read and cannot be understood is copied aside (`.broken-<time>`) and replaced by an
+  empty one that says `incomplete`.
+- `encrypted_rooms_kept` of the server in `config.toml` says that a file was written. Where it is not
+  there although it was, it counts as damaged.
+- `incomplete` stays until the server is removed from the app. The server's list of rooms cannot end
+  it: it does not say which of them were encrypted once, nor which rooms it leaves out or another
+  account has, and what the server says later is just what this memory does not rely on.
+- What is learnt in the last moment is written before the app ends; a write that fails then is logged
+  and tried once more.
+
+**When nobody is asked although the room was encrypted.** The client has no sign of it:
+
+- the client meets the room only after the switch-off (or both the file and its mark in `config.toml`
+  are gone), and the server took back or hides every sign named above;
+- all it has is a sign, in a room that is no private group or direct message now;
+- the room was seen encrypted only while the person had no subscription to it;
+- the app runs without a config directory (nothing outlives the process);
+- encryption came back and was switched off again while the client was away: an answer given before
+  still holds;
+- the conversation goes on in another room (another room id): it is a new room.
+
+**On the disk.** Text of a room that was seen encrypted is never written down, also after the yes: no
+draft, no waiting message, no scheduled one (scheduling is not offered there), and what stood there
+goes. In a room with only a sign, or while the memory cannot tell, nothing new is written until the
+yes and what is on the disk stays; after it the room is like any other. An upload cut by quitting is
+reported at the next start without the file's name when the name may not be written down.
+
+**The mobile apps** do not ask yet: `Workspace::set_asks_before_readable(false)`, set where the
+facade makes an account's workspace, keeps the rule they had (`outgoing::mode` without the memory,
+and the facade's own `send_mode` over it). Nothing is remembered there then.
 
 ### 7.7 Receiving and decrypting
 
@@ -1018,7 +1164,8 @@ Web sequence (`RC:apps/meteor/client/lib/chats/flows/uploadFiles.ts`,
 reproduced live:
 
 1. Preconditions: room instance exists and `E2E_Enable_Encrypt_Files`; else plain upload (or refusal
-   as in §2.1). Room must be `READY` (`Error_encrypting_file` otherwise).
+   as in §2.1). Room must be `READY` (`Error_encrypting_file` otherwise). In Rustket a plain
+   upload from an encrypted room needs its own button (§7.6.1).
 2. `hash = sha256hex(plaintext)`; `iv = 16 random bytes`; random AES-256-CTR key; encrypt (§3.8);
    upload name `sha256hex(utf8(name))` (Rustket: 32 random bytes as hex, §3.8).
 3. `fileContentData = {type, typeGroup: type.split('/')[0], name, encryption: {key: JWK, iv: b64(iv)}, hashes: {sha256: hash}}`.
@@ -1594,9 +1741,10 @@ Cached messages are seeded into timelines and decrypted on display as usual (`e2
 the manager is not running (offline start) they show the locked placeholder.
 
 **Outbox decision:** pending messages of encrypted rooms are **not persisted**. Only a pending
-message of a room whose room object is known and unencrypted, and whose subscription holds no
-room key, is written (`cache::persistable`); one already on disk stays while its room is not
-known yet (cleared cache, initial load not in) and is dropped once the room turns out encrypted.
+message of a room whose room object is known and unencrypted, whose subscription holds no room key
+and that was never seen encrypted (§7.6.1), is written (`cache::persistable`); one already on disk
+stays while its room is not known yet (cleared cache, initial load not in) or only may have been
+encrypted (§7.6.1), and is dropped once the room turns out encrypted.
 The storage layer also skips encrypted shapes and messages of a room stored as encrypted, and
 runs with `secure_delete` so removed rows do not linger in free pages. A pending E2E message holds
 the plaintext until `outgoing::prepare_send` encrypts it at send time, and encrypting it at write
@@ -1616,13 +1764,15 @@ persisted either. Both mark their room and thread as holding an unsent message, 
 scheduled message that falls due while encryption is off goes back to "Drafts & scheduled" as missed.
 One that falls due while the rooms are still being brought up to date waits in its room instead, from
 the end of the grace minute on, with its reason. Quitting drops the messages that are not persisted.
-**Composer drafts** follow the same rule (`cache::drafts`, the desktop only): a draft is written only
-for a room that `room_plaintext_on_disk` allows, asked again at every write; a room that turns
+**Composer drafts** follow the same rule (`cache::drafts`, the desktop only): a draft is written
+only for a room that `room_plaintext_on_disk` allows, asked again at every write; a room that turns
 encrypted loses its row (as it does its outbox rows) and the journal is emptied right after, or at
-one of the next writes when another process holds that up. A draft that was there while its room
-was encrypted stays off the disk until it is sent or cleared, also when encryption is switched off
-again: in such a room the composer hands its text to the workspace at the first key, without the
-usual pause. The open cache remembers this; a server that the policy stops meanwhile starts anew. "Drafts & scheduled" says of such a draft that quitting drops it.
+one of the next writes when another process holds that up; the next start does it when the app ended
+before. A stored one stays while its room only may have been encrypted (§7.6.1). A draft that was
+there while its room was encrypted stays off the disk until it is sent or cleared, also when
+encryption is switched off again: in such a room the composer hands its text to the workspace at the
+first key, without the usual pause. The open cache remembers this; a server that the policy stops
+meanwhile starts anew. "Drafts & scheduled" says of such a draft that quitting drops it.
 Tests: `rustket-core cache::tests::e2e_plaintext_never_reaches_the_file` scans the database and
 WAL files (before and after a checkpoint) for the plaintext, the room key and the private key;
 `rustket tests/cache_flows.rs` checks that a realistic pending message (plaintext, no `t`) of a

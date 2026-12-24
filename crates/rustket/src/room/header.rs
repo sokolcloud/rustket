@@ -808,6 +808,7 @@ impl Header {
                 prefs,
                 connected,
                 panel: panel_kind,
+                uncovered: 0,
                 now,
             };
             self.bar(&ctx, size.width)
@@ -1653,6 +1654,7 @@ mod tests {
             prefs: &prefs,
             connected: true,
             panel: None,
+            uncovered: 0,
             now: std::time::Instant::now(),
         };
         let mut h = Header::new("r");

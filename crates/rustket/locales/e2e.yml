@@ -419,6 +419,42 @@ e2e.composer_unencrypted:
   es: "Los mensajes se envían sin cifrar hasta que la clave de la sala esté disponible"
   th: "ข้อความจะถูกส่งแบบไม่เข้ารหัสจนกว่าคีย์ของห้องจะพร้อม"
   zh: "在聊天室密钥可用之前，消息将以未加密方式发送"
+e2e.ask_room_off:
+  en: "Encryption was switched off in this room. Whoever runs the server can read what you write and the files you send here from now on."
+  ru: "В этой комнате выключили шифрование. С этого момента тот, кто управляет сервером, сможет читать всё, что вы здесь напишете, и файлы, которые отправите."
+  es: "Se ha desactivado el cifrado en esta sala. A partir de ahora, quien controla el servidor puede leer lo que escribas y los archivos que envíes aquí."
+  th: "ห้องนี้ถูกปิดการเข้ารหัสแล้ว นับจากนี้ผู้ที่ควบคุมเซิร์ฟเวอร์จะอ่านข้อความที่คุณเขียนและไฟล์ที่คุณส่งที่นี่ได้"
+  zh: "此聊天室的加密已被关闭。从现在起，控制服务器的人可以读取你在此发送的消息和文件。"
+e2e.ask_server_off:
+  en: "Encryption was switched off on the server. Whoever runs it can read what you write and the files you send in this room from now on."
+  ru: "На сервере выключили шифрование. С этого момента тот, кто управляет сервером, сможет читать всё, что вы напишете в этой комнате, и файлы, которые отправите."
+  es: "Se ha desactivado el cifrado en el servidor. A partir de ahora, quien lo controla puede leer lo que escribas y los archivos que envíes en esta sala."
+  th: "การเข้ารหัสบนเซิร์ฟเวอร์ถูกปิดแล้ว นับจากนี้ผู้ที่ควบคุมเซิร์ฟเวอร์จะอ่านข้อความที่คุณเขียนและไฟล์ที่คุณส่งในห้องนี้ได้"
+  zh: "服务器上的加密已被关闭。从现在起，控制服务器的人可以读取你在此聊天室发送的消息和文件。"
+e2e.ask_no_key:
+  en: "This room is encrypted, but this device does not have its key. What you send now goes out unencrypted: whoever runs the server can read it."
+  ru: "Комната зашифрована, но на этом устройстве нет её ключа. Всё, что вы сейчас отправите, уйдёт без шифрования: тот, кто управляет сервером, сможет это прочитать."
+  es: "Esta sala está cifrada, pero este dispositivo no tiene su clave. Lo que envíes ahora saldrá sin cifrar: quien controla el servidor puede leerlo."
+  th: "ห้องนี้เข้ารหัสอยู่ แต่อุปกรณ์นี้ไม่มีคีย์ของห้อง สิ่งที่คุณส่งตอนนี้จะไม่ถูกเข้ารหัส ผู้ที่ควบคุมเซิร์ฟเวอร์จะอ่านได้"
+  zh: "此聊天室已加密，但此设备没有它的密钥。你现在发送的内容不会加密：控制服务器的人可以读取。"
+e2e.ask_key_password:
+  en: "To write encrypted, enter your E2E password: it brings the key."
+  ru: "Чтобы писать с шифрованием, введите пароль E2E: с ним появится и ключ."
+  es: "Para escribir cifrado, introduce tu contraseña E2E: con ella llega la clave."
+  th: "หากต้องการเขียนแบบเข้ารหัส ให้ป้อนรหัสผ่าน E2E แล้วคุณจะได้คีย์"
+  zh: "如需加密发送，请输入你的 E2EE 密码，即可获得密钥。"
+e2e.ask_key_member:
+  en: "Another member of the room can give you the key: they need to be online."
+  ru: "Ключ может передать другой участник комнаты: для этого он должен быть в сети."
+  es: "Otro miembro de la sala puede darte la clave: tiene que estar conectado."
+  th: "สมาชิกคนอื่นในห้องแชร์คีย์ให้คุณได้ โดยต้องออนไลน์อยู่"
+  zh: "聊天室的其他成员可以与你共享密钥，但需要在线。"
+e2e.ask_agree:
+  en: "Write unencrypted"
+  ru: "Писать без шифрования"
+  es: "Escribir sin cifrar"
+  th: "เขียนแบบไม่เข้ารหัส"
+  zh: "以未加密方式发送"
 e2e.enable_room:
   en: "Enable encryption"
   ru: "Включить шифрование"

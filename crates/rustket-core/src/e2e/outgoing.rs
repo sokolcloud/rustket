@@ -6,6 +6,7 @@ use rocketchat::models::Message;
 
 use crate::Workspace;
 use crate::actions::{EditBlock, check_edit, plain_edit_block};
+use crate::e2e::memory::Why;
 use crate::e2e::{
     AccountE2eState, DecryptResult, E2eManager, E2eManagerError, E2eSettings, OutgoingEncrypted,
     RoomE2eState, UploadSealer,
@@ -70,8 +71,11 @@ pub fn settings_loaded(ws: &Workspace) -> bool {
     E2eSettings::loaded(ws.settings())
 }
 
-/// The send mode of `rid`.
+/// The send mode of `rid`, read again at each send.
 pub fn mode(ws: &Workspace, rid: &str) -> Mode {
+    if ws.asks_before_readable() {
+        return decide(ws, rid).unwrap_or(Mode::Blocked);
+    }
     let state = encrypted_state(ws, rid);
     if state == Some(false) {
         return Mode::Plain;
@@ -95,6 +99,51 @@ pub fn mode(ws: &Workspace, rid: &str) -> Mode {
     } else {
         Mode::Blocked
     }
+}
+
+/// [`mode`] where the person is asked before readable text goes into a room
+/// that was encrypted once (docs/e2e.md §7.6.1), or why nothing goes out.
+fn decide(ws: &Workspace, rid: &str) -> Result<Mode, Blocked> {
+    // Also a room of which it cannot be said that it never was encrypted
+    // (`Memory::asks`).
+    let memory = ws.encryption_memory();
+    // What the person agreed to is written as the room is now.
+    let agreed = |why, mode| {
+        if memory.answered(rid, why) {
+            Ok(mode)
+        } else {
+            Err(Blocked::Ask(why))
+        }
+    };
+    let loaded = settings_loaded(ws);
+    let s = settings(ws);
+    match encrypted_state(ws, rid) {
+        Some(false) if !memory.asks(rid) => return Ok(Mode::Plain),
+        Some(false) if ws.room(rid).is_none() => return Err(Blocked::RoomUnknown),
+        Some(false) => return agreed(Why::RoomOff, Mode::Plain),
+        _ if !loaded => return Err(Blocked::SettingsUnknown),
+        // Never encrypted as far as is known, and nothing is on this server.
+        None if !s.enabled && !memory.asks(rid) => return Ok(Mode::Plain),
+        None => return Err(Blocked::RoomUnknown),
+        Some(true) if !s.enabled => return agreed(Why::ServerOff, Mode::Plain),
+        Some(true) => {}
+    }
+    if let Some(m) = ws.e2e().filter(|m| m.can_encrypt(rid)) {
+        return Ok(Mode::Encrypt(m.clone()));
+    }
+    if s.allow_unencrypted && ws.key_missing(rid) {
+        agreed(Why::NoKey, Mode::Unencrypted)
+    } else {
+        Err(Blocked::NoKey)
+    }
+}
+
+/// Whether text goes readable into a room that was encrypted, because the
+/// person agreed to it.
+pub fn readable_by_answer(ws: &Workspace, rid: &str) -> bool {
+    ws.asks_before_readable()
+        && ws.encryption_memory().holds(rid)
+        && matches!(mode(ws, rid), Mode::Plain | Mode::Unencrypted)
 }
 
 /// How pending message `m` goes out: as its room asks, except that a sealed
@@ -128,12 +177,25 @@ pub fn held_for(ws: &Workspace, m: &Message) -> WaitFor {
     }
 }
 
-/// Slash commands are not run in rooms that must stay encrypted (§2.1:
-/// `isSlashCommandAllowed`).
+/// Slash commands go to the server readable: they run where the person's text
+/// may go out readable, a yes included, and never where it goes out encrypted.
+/// An app that does not ask follows the web client (§2.1:
+/// `isSlashCommandAllowed`), which runs them in every encrypted room of a
+/// server that allows unencrypted messages.
 pub fn slash_commands_blocked(ws: &Workspace, rid: &str) -> bool {
+    if ws.asks_before_readable() {
+        return !matches!(mode(ws, rid), Mode::Plain | Mode::Unencrypted);
+    }
     let s = settings(ws);
     encrypted_state(ws, rid) != Some(false)
         && (!settings_loaded(ws) || (s.enabled && !s.allow_unencrypted))
+}
+
+/// Whether a text that has no encrypted form may go into `rid` beside the
+/// messages: an app button's text, a discussion's first message. Only into a
+/// room that is known and [`Mode::Plain`].
+pub fn takes_readable_text(ws: &Workspace, rid: &str) -> bool {
+    ws.room(rid).is_some_and(|e| e.room.is_some()) && matches!(mode(ws, rid), Mode::Plain)
 }
 
 /// Why sending to a room is refused ([`Mode::Blocked`]), checked in this
@@ -144,12 +206,21 @@ pub enum Blocked {
     SettingsUnknown,
     /// Whether the room is encrypted is not known.
     RoomUnknown,
-    /// The room key is not usable and unencrypted messages are not allowed.
+    /// The room key is not usable and unencrypted messages are not allowed,
+    /// or the key may still come by itself.
     NoKey,
+    /// The room was encrypted: the person has to agree first
+    /// ([`Workspace::agree_to_readable`]).
+    Ask(Why),
 }
 
 /// The reason of a [`Mode::Blocked`] room `rid`.
 pub fn blocked(ws: &Workspace, rid: &str) -> Blocked {
+    if ws.asks_before_readable()
+        && let Err(b) = decide(ws, rid)
+    {
+        return b;
+    }
     if !settings_loaded(ws) {
         Blocked::SettingsUnknown
     } else if !room_known(ws, rid) {
@@ -246,6 +317,14 @@ pub fn upload_mode_with(ws: &Workspace, rid: &str, mode: Mode) -> UploadMode {
         Mode::Encrypt(_) => UploadMode::Refused(UploadRefusal::FilesMustBeEncrypted),
         Mode::Blocked => UploadMode::Refused(UploadRefusal::Blocked(blocked(ws, rid))),
     }
+}
+
+/// Whether a file sent to `rid` now goes out readable although the room is
+/// encrypted (the server does not encrypt files, or this device cannot): it
+/// needs a warning and a button of its own.
+pub fn file_goes_readable(ws: &Workspace, rid: &str) -> bool {
+    matches!(mode(ws, rid), Mode::Encrypt(_) | Mode::Unencrypted)
+        && matches!(upload_mode(ws, rid), UploadMode::Plain)
 }
 
 /// Whether an upload to `rid` that [`upload_mode`] refuses as
@@ -520,11 +599,12 @@ mod tests {
         }
     }
 
-    /// The send gate without an E2E manager (no usable room key): an
-    /// encrypted room, or one whose state or settings are unknown, never
-    /// gives plaintext unless the server allows unencrypted messages.
+    /// The rule of an app that does not ask (the mobile apps), without an E2E
+    /// manager: an encrypted room, or one whose state or settings are unknown,
+    /// never gives plaintext unless the server allows unencrypted messages. A
+    /// room seen encrypted before changes nothing.
     #[test]
-    fn mode_decision_table() {
+    fn the_phones_keep_their_rule() {
         use RoomIs::*;
         let loaded = |enabled, allow| Some((enabled, allow));
         #[rustfmt::skip]
@@ -547,15 +627,643 @@ mod tests {
             (loaded(true, true), SubOnly,     M::Blocked,     false, false, false),
         ];
         for (settings, room, want, slash, known, encrypted) in table {
-            let w = ws(settings, room);
-            let case = format!("{settings:?} {room:?}");
-            assert_eq!(settings_loaded(&w), settings.is_some(), "{case}");
-            assert_eq!(kind(mode(&w, "r")), want, "{case}");
-            assert!(mode(&w, "r").manager().is_none(), "{case}");
-            assert_eq!(slash_commands_blocked(&w, "r"), slash, "{case}");
-            assert_eq!(room_known(&w, "r"), known, "{case}");
-            assert_eq!(room_encrypted(&w, "r"), encrypted, "{case}");
+            for seen in [false, true] {
+                let mut w = ws(settings, room);
+                w.set_asks_before_readable(false);
+                if seen {
+                    w.encryption_memory_mut().note("r");
+                }
+                let case = format!("{settings:?} {room:?} {seen}");
+                assert_eq!(settings_loaded(&w), settings.is_some(), "{case}");
+                assert_eq!(kind(mode(&w, "r")), want, "{case}");
+                assert!(mode(&w, "r").manager().is_none(), "{case}");
+                assert_eq!(slash_commands_blocked(&w, "r"), slash, "{case}");
+                assert_eq!(room_known(&w, "r"), known, "{case}");
+                assert_eq!(room_encrypted(&w, "r"), encrypted, "{case}");
+            }
         }
+        // An old plaintext message is edited where the server allows it.
+        let mut w = ws(Some((true, true)), RoomIs::Encrypted);
+        w.set_asks_before_readable(false);
+        assert!(plain_edit_block(&w, "r").is_none());
+        assert!(matches!(upload_mode(&w, "r"), UploadMode::Plain));
+        assert_eq!(
+            blocked(&ws_unasked(Some((true, false))), "r"),
+            Blocked::NoKey
+        );
+    }
+
+    fn ws_unasked(settings: Option<(bool, bool)>) -> Workspace {
+        let mut w = ws(settings, RoomIs::Encrypted);
+        w.set_asks_before_readable(false);
+        w
+    }
+
+    /// What this device knows of the room's key.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Key {
+        /// No manager runs.
+        NoManager,
+        Loading,
+        /// The account's keys are locked.
+        Locked,
+        /// The account's keys are there, the room's is another member's to give.
+        Waiting,
+        Ready,
+    }
+
+    fn set_key(w: &mut Workspace, mgr: &E2eManager, key: Key) {
+        w.set_e2e((key != Key::NoManager).then(|| mgr.clone()));
+        mgr.set_account_state(match key {
+            Key::NoManager | Key::Loading => AccountE2eState::LoadingKeys,
+            Key::Locked => AccountE2eState::EnterPassword { failed: false },
+            Key::Waiting | Key::Ready => AccountE2eState::Ready,
+        });
+        let mut rooms = crate::e2e::write(&mgr.inner.summaries);
+        let room = rooms.get_mut("r").unwrap();
+        // What `can_encrypt` reads.
+        room.encrypted = key == Key::Ready;
+        room.state = if room.encrypted {
+            RoomE2eState::Ready
+        } else {
+            RoomE2eState::WaitingKeys
+        };
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Goes {
+        Plain,
+        Encrypted,
+        /// Readable, with the hint.
+        Hinted,
+        No(Blocked),
+    }
+
+    fn goes(w: &Workspace) -> Goes {
+        match mode(w, "r") {
+            Mode::Plain => Goes::Plain,
+            Mode::Encrypt(_) => Goes::Encrypted,
+            Mode::Unencrypted => Goes::Hinted,
+            Mode::Blocked => Goes::No(blocked(w, "r")),
+        }
+    }
+
+    /// Every combination of the server's settings, the room as it is said to
+    /// be now, whether it was seen encrypted, what was agreed to, and the key:
+    /// what a text does, and with it a command, the edit of a plaintext
+    /// message, a file, and a text that has no encrypted form.
+    #[tokio::test]
+    async fn mode_decision_table() {
+        use Blocked::{Ask, NoKey, RoomUnknown, SettingsUnknown};
+        use Goes::*;
+        let mgr = ready_manager().await;
+        let keys = [
+            Key::NoManager,
+            Key::Loading,
+            Key::Locked,
+            Key::Waiting,
+            Key::Ready,
+        ];
+        let settings = [
+            None,
+            Some((false, false)),
+            Some((false, true)),
+            Some((true, false)),
+            Some((true, true)),
+        ];
+        let rooms = [
+            RoomIs::Plain,
+            RoomIs::Encrypted,
+            RoomIs::SubOnly,
+            RoomIs::SubWithKey,
+            RoomIs::Absent,
+        ];
+        let agreed = [
+            None,
+            Some(Why::RoomOff),
+            Some(Why::ServerOff),
+            Some(Why::NoKey),
+        ];
+        let mut asked = 0;
+        for set in settings {
+            for room in rooms {
+                for seen in [false, true] {
+                    for yes in agreed {
+                        for key in keys {
+                            let mut w = ws(set, room);
+                            set_key(&mut w, &mgr, key);
+                            if seen {
+                                w.encryption_memory_mut().note("r");
+                            }
+                            if let Some(why) = yes {
+                                w.encryption_memory_mut().answer("r", why);
+                            }
+                            // An answer and a held key both mean it was seen.
+                            let seen = seen || yes.is_some();
+                            let ask = |why| yes != Some(why);
+                            let encrypted = matches!(room, RoomIs::Encrypted | RoomIs::SubWithKey);
+                            let on = matches!(set, Some((true, _)));
+                            let want = match room {
+                                RoomIs::Plain if !seen => Plain,
+                                RoomIs::Absent if !seen => Plain,
+                                RoomIs::Absent => No(RoomUnknown),
+                                RoomIs::Plain if ask(Why::RoomOff) => No(Ask(Why::RoomOff)),
+                                RoomIs::Plain => Plain,
+                                _ if set.is_none() => No(SettingsUnknown),
+                                RoomIs::SubOnly if !seen && !on => Plain,
+                                RoomIs::SubOnly => No(RoomUnknown),
+                                _ if !on && ask(Why::ServerOff) => No(Ask(Why::ServerOff)),
+                                _ if !on => Plain,
+                                _ if key == Key::Ready => Encrypted,
+                                _ if set == Some((true, true))
+                                    && matches!(key, Key::Locked | Key::Waiting) =>
+                                {
+                                    if ask(Why::NoKey) {
+                                        No(Ask(Why::NoKey))
+                                    } else {
+                                        Hinted
+                                    }
+                                }
+                                _ => No(NoKey),
+                            };
+                            let case = format!("{set:?} {room:?} {seen} {yes:?} {key:?}");
+                            assert_eq!(goes(&w), want, "{case}");
+                            asked += usize::from(matches!(want, No(Ask(_))));
+                            // Only where a text goes out readable.
+                            let runs = matches!(want, Plain | Hinted);
+                            assert_eq!(slash_commands_blocked(&w, "r"), !runs, "{case}");
+                            assert_eq!(
+                                takes_readable_text(&w, "r"),
+                                want == Plain && matches!(room, RoomIs::Plain | RoomIs::Encrypted),
+                                "{case}"
+                            );
+                            let edit = plain_edit_block(&w, "r");
+                            assert_eq!(edit.is_none(), matches!(want, Plain | Hinted), "{case}");
+                            assert_eq!(
+                                edit == Some(EditBlock::PlaintextRefused),
+                                want == Encrypted,
+                                "{case}"
+                            );
+                            match (upload_mode(&w, "r"), &want) {
+                                (UploadMode::Plain, Plain) => {
+                                    assert!(!file_goes_readable(&w, "r"), "{case}");
+                                }
+                                (UploadMode::Plain, Hinted) => {
+                                    assert!(encrypted && file_goes_readable(&w, "r"), "{case}");
+                                }
+                                (UploadMode::Encrypt(_), Encrypted) => {}
+                                (UploadMode::Refused(UploadRefusal::Blocked(b)), No(why)) => {
+                                    assert_eq!(b, *why, "{case}");
+                                }
+                                (got, _) => panic!("{case}: {got:?}"),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(asked > 100, "the table asks somewhere: {asked}");
+    }
+
+    fn set(w: &mut Workspace, id: &str, v: bool) {
+        w.apply_setting(
+            Change::Updated,
+            Setting {
+                id: id.into(),
+                value: serde_json::json!(v),
+                ..Default::default()
+            },
+        );
+    }
+
+    fn room_is(w: &mut Workspace, encrypted: bool) {
+        w.apply_room(
+            Change::Updated,
+            Room {
+                id: "r".into(),
+                t: RoomType::Private,
+                encrypted: Some(encrypted),
+                ..Default::default()
+            },
+        );
+    }
+
+    fn sub_of(rid: &str) -> Subscription {
+        Subscription {
+            rid: rid.into(),
+            t: RoomType::Private,
+            ..Default::default()
+        }
+    }
+
+    /// What the server leaves behind when a room's encryption goes off says
+    /// that it was on, however the room reaches the client.
+    #[test]
+    fn a_sign_of_encryption_is_enough_to_ask() {
+        use rocketchat::models::OldRoomKey;
+        let off = || Room {
+            id: "r".into(),
+            encrypted: Some(false),
+            ..Default::default()
+        };
+        let key = || Some(vec![OldRoomKey::default()]);
+        // A key of the person's own, not a sign that a member can leave.
+        let own = ["a key", "old keys"];
+        let encrypted = Message {
+            t: Some("e2e".into()),
+            ..new("sealed")
+        };
+        let mut too_large = new("");
+        too_large.bounded.encrypted_too_large = true;
+        let signs: Vec<(&str, bool, Room, Subscription)> = vec![
+            ("nothing", false, off(), sub_of("r")),
+            (
+                "no old keys, a readable message",
+                false,
+                Room {
+                    last_message: Some(Box::new(new("hi"))),
+                    ..off()
+                },
+                Subscription {
+                    old_room_keys: Some(Vec::new()),
+                    ..sub_of("r")
+                },
+            ),
+            (
+                "the room's key id",
+                true,
+                Room {
+                    e2e_key_id: Some("k".into()),
+                    ..off()
+                },
+                sub_of("r"),
+            ),
+            (
+                "the last message",
+                true,
+                Room {
+                    last_message: Some(Box::new(encrypted)),
+                    ..off()
+                },
+                sub_of("r"),
+            ),
+            (
+                "a last message too large to be read",
+                true,
+                Room {
+                    last_message: Some(Box::new(too_large)),
+                    ..off()
+                },
+                sub_of("r"),
+            ),
+            (
+                "a key",
+                true,
+                off(),
+                Subscription {
+                    e2e_key: Some("k".into()),
+                    ..sub_of("r")
+                },
+            ),
+            (
+                "an offered key",
+                true,
+                off(),
+                Subscription {
+                    e2e_suggested_key: Some("k".into()),
+                    ..sub_of("r")
+                },
+            ),
+            (
+                "old keys",
+                true,
+                off(),
+                Subscription {
+                    old_room_keys: key(),
+                    ..sub_of("r")
+                },
+            ),
+            (
+                "offered old keys",
+                true,
+                off(),
+                Subscription {
+                    suggested_old_room_keys: key(),
+                    ..sub_of("r")
+                },
+            ),
+        ];
+        let kinds = [
+            (RoomType::Private, true),
+            (RoomType::Direct, true),
+            (RoomType::Channel, false),
+            (RoomType::Livechat, false),
+        ];
+        let ways = ["realtime", "the subscription later", "load", "the cache"];
+        for (what, found, room, sub) in signs {
+            for (way, (kind, encrypts)) in
+                ways.iter().flat_map(|w| kinds.iter().map(move |k| (w, k)))
+            {
+                let certain = own.contains(&what);
+                let sign = found && (*encrypts || certain);
+                let what = format!("{what}, {way}, {kind:?}");
+                let mut w = ws(Some((true, false)), RoomIs::Absent);
+                let (mut r, mut s) = (room.clone(), sub.clone());
+                (r.t, s.t) = (*kind, *kind);
+                let way = *way;
+                match way {
+                    "realtime" => {
+                        w.apply_subscription(Change::Inserted, s);
+                        w.apply_room(Change::Inserted, r);
+                    }
+                    "the subscription later" => {
+                        w.apply_room(Change::Inserted, r);
+                        w.apply_subscription(Change::Inserted, s);
+                    }
+                    "load" => w.apply_initial(crate::sync::InitialData {
+                        rooms: vec![r],
+                        subscriptions: vec![s],
+                        settings: Some(vec![Setting {
+                            id: "E2E_Enable".into(),
+                            value: true.into(),
+                            ..Default::default()
+                        }]),
+                        ..Default::default()
+                    }),
+                    _ => {
+                        w.apply_cached(crate::cache::CachedState {
+                            rooms: vec![r],
+                            subscriptions: vec![s],
+                            ..Default::default()
+                        });
+                        set(&mut w, "E2E_Enable", true);
+                    }
+                }
+                let want = if sign {
+                    Goes::No(Blocked::Ask(Why::RoomOff))
+                } else {
+                    Goes::Plain
+                };
+                assert_eq!(goes(&w), want, "{what}");
+                let memory = w.encryption_memory();
+                assert_eq!(memory.rooms().contains("r"), certain, "{what}");
+                let on_disk = |w: &Workspace| crate::cache::drafts::room_plaintext_on_disk(w, "r");
+                assert_eq!(on_disk(&w), Some(!sign), "{what}");
+                if sign {
+                    assert!(w.agree_to_readable("r", Why::RoomOff));
+                    assert_eq!(goes(&w), Goes::Plain, "{what}: once");
+                    assert_eq!(on_disk(&w), Some(!certain), "{what}: after the yes");
+                }
+            }
+        }
+    }
+
+    /// Without a key for good is also where the keys failed to load, or the
+    /// room's handshake did.
+    #[tokio::test]
+    async fn failed_keys_are_asked_about() {
+        let mgr = ready_manager().await;
+        let failed = |account: bool| {
+            let mut w = ws(Some((true, true)), RoomIs::Encrypted);
+            set_key(&mut w, &mgr, Key::Loading);
+            assert_eq!(goes(&w), Goes::No(Blocked::NoKey));
+            if account {
+                mgr.set_account_state(AccountE2eState::Error("offline".into()));
+            } else {
+                mgr.set_account_state(AccountE2eState::Ready);
+                let mut rooms = crate::e2e::write(&mgr.inner.summaries);
+                rooms.get_mut("r").unwrap().state = RoomE2eState::Error("bad".into());
+            }
+            w
+        };
+        for account in [true, false] {
+            let w = failed(account);
+            assert_eq!(goes(&w), Goes::No(Blocked::Ask(Why::NoKey)), "{account}");
+        }
+    }
+
+    /// Rooms the person is not in fill no memory; one is remembered from the
+    /// moment they are.
+    #[test]
+    fn only_rooms_of_the_person_are_remembered() {
+        let mut w = ws(Some((true, false)), RoomIs::Absent);
+        let room = |id: &str| Room {
+            id: id.into(),
+            t: RoomType::Private,
+            encrypted: Some(true),
+            ..Default::default()
+        };
+        for i in 0..100 {
+            w.apply_room(Change::Inserted, room(&format!("x{i}")));
+        }
+        w.apply_room(Change::Inserted, room("r"));
+        assert!(w.encryption_memory().rooms().is_empty());
+        w.apply_subscription(Change::Inserted, sub_of("r"));
+        assert_eq!(w.encryption_memory().rooms().len(), 1);
+        room_is(&mut w, false);
+        assert_eq!(goes(&w), Goes::No(Blocked::Ask(Why::RoomOff)));
+    }
+
+    /// While it cannot be said which rooms were encrypted, one that is not
+    /// asks; an encrypted one goes on encrypting.
+    #[test]
+    fn an_unread_memory_asks_until_it_is_read() {
+        let mut w = ws(Some((true, false)), RoomIs::Plain);
+        assert_eq!(goes(&w), Goes::Plain);
+        w.restore_encryption_memory("me", None);
+        assert_eq!(goes(&w), Goes::No(Blocked::Ask(Why::RoomOff)));
+        w.restore_encryption_memory("me", Some(Default::default()));
+        assert_eq!(goes(&w), Goes::Plain, "it holds no such room");
+        w.restore_encryption_memory("me", None);
+        assert!(w.agree_to_readable("r", Why::RoomOff));
+        assert_eq!(goes(&w), Goes::Plain);
+        w.restore_encryption_memory("me", Some(Default::default()));
+        assert_eq!(goes(&w), Goes::Plain, "answered meanwhile");
+        room_is(&mut w, true);
+        assert_eq!(goes(&w), Goes::No(Blocked::NoKey));
+        room_is(&mut w, false);
+        assert_eq!(goes(&w), Goes::No(Blocked::Ask(Why::RoomOff)));
+    }
+
+    /// The server accepted the encryption: nothing readable goes out unasked
+    /// before the room itself says so, also after an earlier yes.
+    #[test]
+    fn an_accepted_encryption_counts_at_once() {
+        let mut w = ws(Some((true, false)), RoomIs::Plain);
+        w.switched_room_on("r");
+        assert_eq!(goes(&w), Goes::No(Blocked::Ask(Why::RoomOff)));
+        assert!(w.agree_to_readable("r", Why::RoomOff));
+        w.switched_room_on("r");
+        assert_eq!(goes(&w), Goes::No(Blocked::Ask(Why::RoomOff)));
+        room_is(&mut w, true);
+        assert_eq!(goes(&w), Goes::No(Blocked::NoKey));
+    }
+
+    /// Where nothing was ever encrypted nobody is asked and nothing is kept.
+    #[test]
+    fn a_server_without_encryption_never_asks() {
+        for settings in [None, Some((false, false)), Some((true, true))] {
+            let mut w = ws(settings, RoomIs::Plain);
+            for on in [true, false, true, false] {
+                set(&mut w, "E2E_Enable", on);
+                assert_eq!(goes(&w), Goes::Plain);
+            }
+            assert!(w.encryption_memory().rooms().is_empty());
+            assert!(w.encryption_memory().changes().is_empty());
+        }
+    }
+
+    /// Each switch-off is asked about once; an answer covers its own room and
+    /// its own reason, and is gone once the encryption was back.
+    #[tokio::test]
+    async fn each_switch_off_asks_once() {
+        let ask = |why| Goes::No(Blocked::Ask(why));
+        let mut w = ws(Some((true, false)), RoomIs::Encrypted);
+        // Not the open question: nothing is agreed to.
+        for why in Why::ALL {
+            assert!(!w.agree_to_readable("r", why));
+        }
+        for _ in 0..2 {
+            room_is(&mut w, false);
+            assert_eq!(goes(&w), ask(Why::RoomOff));
+            assert!(!w.agree_to_readable("r", Why::ServerOff));
+            assert!(!w.agree_to_readable("other", Why::RoomOff));
+            assert!(w.agree_to_readable("r", Why::RoomOff));
+            assert_eq!(goes(&w), Goes::Plain);
+            // Said again, moved by the server's settings: still answered.
+            room_is(&mut w, false);
+            set(&mut w, "E2E_Enable", false);
+            set(&mut w, "E2E_Enable", true);
+            assert_eq!(goes(&w), Goes::Plain);
+            room_is(&mut w, true);
+            assert_eq!(goes(&w), Goes::No(Blocked::NoKey));
+        }
+        for _ in 0..2 {
+            set(&mut w, "E2E_Enable", false);
+            assert_eq!(goes(&w), ask(Why::ServerOff));
+            assert!(w.agree_to_readable("r", Why::ServerOff));
+            assert_eq!(goes(&w), Goes::Plain);
+            // The room itself is another switch-off.
+            room_is(&mut w, false);
+            assert_eq!(goes(&w), ask(Why::RoomOff));
+            room_is(&mut w, true);
+            assert_eq!(goes(&w), Goes::Plain);
+            set(&mut w, "E2E_Enable", true);
+        }
+        // The key: asked again once it was here and is gone.
+        let mgr = ready_manager().await;
+        set(&mut w, "E2E_Allow_Unencrypted_Messages", true);
+        for _ in 0..2 {
+            set_key(&mut w, &mgr, Key::Loading);
+            assert_eq!(goes(&w), Goes::No(Blocked::NoKey), "it may come yet");
+            set_key(&mut w, &mgr, Key::Waiting);
+            assert_eq!(goes(&w), ask(Why::NoKey));
+            assert!(w.agree_to_readable("r", Why::NoKey));
+            w.note_room_keys();
+            assert_eq!(goes(&w), Goes::Hinted);
+            set_key(&mut w, &mgr, Key::Ready);
+            w.note_room_keys();
+            assert_eq!(goes(&w), Goes::Encrypted);
+        }
+        // The person's own switch-off is not asked about.
+        w.switched_room_off("r");
+        room_is(&mut w, false);
+        assert_eq!(goes(&w), Goes::Plain);
+    }
+
+    /// Leaving, being removed and coming back erase nothing.
+    #[test]
+    fn a_room_added_again_still_asks() {
+        let mut w = ws(Some((true, false)), RoomIs::Encrypted);
+        let sub = Subscription {
+            rid: "r".into(),
+            t: RoomType::Private,
+            ..Default::default()
+        };
+        w.apply_subscription(Change::Removed, sub.clone());
+        assert!(w.room("r").is_none());
+        assert_eq!(goes(&w), Goes::No(Blocked::RoomUnknown));
+        // Its subscription alone, on a server that says encryption is off.
+        w.apply_subscription(Change::Inserted, sub);
+        set(&mut w, "E2E_Enable", false);
+        assert_eq!(goes(&w), Goes::No(Blocked::RoomUnknown));
+        room_is(&mut w, false);
+        assert_eq!(goes(&w), Goes::No(Blocked::Ask(Why::RoomOff)));
+        // A subscription that held a key is enough to remember.
+        let mut w = ws(Some((true, false)), RoomIs::SubWithKey);
+        room_is(&mut w, false);
+        assert_eq!(goes(&w), Goes::No(Blocked::Ask(Why::RoomOff)));
+    }
+
+    /// What was saved is there after a restart, before the server says
+    /// anything; a saved state of the rooms takes no answer back.
+    #[test]
+    fn an_open_question_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::e2e::memory::Store::new(dir.path());
+        let sid = crate::ServerId("s".into());
+        let mut w = ws(Some((true, false)), RoomIs::Encrypted);
+        room_is(&mut w, false);
+        store
+            .save(&sid, "me", &w.take_encryption_changes())
+            .unwrap();
+        let cached = crate::cache::CachedState {
+            rooms: vec![Room {
+                id: "r".into(),
+                encrypted: Some(true),
+                ..Default::default()
+            }],
+            subscriptions: vec![sub_of("r")],
+            ..Default::default()
+        };
+        let start = |off: bool| {
+            let mut w = Workspace::new();
+            w.restore_encryption_memory("me", store.load(&sid, "me").ok());
+            if off {
+                room_is(&mut w, false);
+            }
+            w
+        };
+        assert_eq!(goes(&start(false)), Goes::No(Blocked::RoomUnknown));
+        let mut w = start(true);
+        assert_eq!(goes(&w), Goes::No(Blocked::Ask(Why::RoomOff)));
+        assert!(w.agree_to_readable("r", Why::RoomOff));
+        store
+            .save(&sid, "me", &w.take_encryption_changes())
+            .unwrap();
+        assert_eq!(goes(&start(true)), Goes::Plain);
+        let mut w = Workspace::new();
+        w.restore_encryption_memory("me", store.load(&sid, "me").ok());
+        w.apply_cached(cached.clone());
+        room_is(&mut w, false);
+        assert_eq!(goes(&w), Goes::Plain);
+        // The rooms of the version before: from its saved state.
+        let mut w = Workspace::new();
+        w.apply_cached(cached.clone());
+        room_is(&mut w, false);
+        assert_eq!(goes(&w), Goes::No(Blocked::Ask(Why::RoomOff)));
+    }
+
+    /// The server said the room is encrypted before the saved answers were
+    /// read: they are older.
+    #[test]
+    fn what_the_server_said_counts_over_a_saved_answer() {
+        let mut before = Workspace::new();
+        for why in Why::ALL {
+            before.encryption_memory_mut().answer("r", why);
+        }
+        let saved = crate::e2e::memory::Saved {
+            answers: before.encryption_memory().answers().clone(),
+            ..Default::default()
+        };
+        let mut w = ws(Some((true, false)), RoomIs::Encrypted);
+        w.restore_encryption_memory("me", Some(saved));
+        assert!(w.encryption_memory().answered("r", Why::NoKey));
+        room_is(&mut w, false);
+        assert_eq!(goes(&w), Goes::No(Blocked::Ask(Why::RoomOff)));
+        room_is(&mut w, true);
+        set(&mut w, "E2E_Enable", false);
+        assert_eq!(goes(&w), Goes::No(Blocked::Ask(Why::ServerOff)));
     }
 
     /// The refusals without a manager, in the desktop's order of checks.
@@ -572,8 +1280,14 @@ mod tests {
         assert_eq!(blocked_of(Some((true, false)), Encrypted), Blocked::NoKey);
         let send = |settings, room| prepare_send(&ws(settings, room), &new("secret"));
         assert!(send(None, Plain).is_none());
-        assert!(send(Some((true, true)), Encrypted).is_none());
         for (settings, room, want) in [
+            // Allowed unencrypted, and the key may still come.
+            (Some((true, true)), Encrypted, Blocked::NoKey),
+            (
+                Some((false, false)),
+                Encrypted,
+                Blocked::Ask(Why::ServerOff),
+            ),
             (None, Encrypted, Blocked::SettingsUnknown),
             (Some((true, false)), SubOnly, Blocked::RoomUnknown),
             (Some((true, false)), Encrypted, Blocked::NoKey),
@@ -624,8 +1338,13 @@ mod tests {
             edit(&w, &cut_e2e, true),
             Some(Err(EditRefusal::Bound(_)))
         ));
-        // Allowed unencrypted: a plaintext message stays plaintext.
-        let w = ws(Some((true, true)), Encrypted);
+        // Agreed to: a plaintext message stays plaintext.
+        let mut w = ws(Some((false, true)), Encrypted);
+        assert!(matches!(
+            edit(&w, &plain, false),
+            Some(Err(EditRefusal::Blocked(Blocked::Ask(Why::ServerOff))))
+        ));
+        assert!(w.agree_to_readable("r", Why::ServerOff));
         assert!(edit(&w, &plain, false).is_none());
         assert!(is_encrypted_message(&e2e) && !is_encrypted_message(&plain));
         let envelope_only = Message {
@@ -760,13 +1479,19 @@ mod tests {
             )),
             Some(UploadRefusal::Blocked(Blocked::NoKey))
         );
-        assert!(matches!(
-            upload_mode(&ws(Some((true, true)), RoomIs::Encrypted), "r"),
-            UploadMode::Plain
-        ));
+        // The key may still come.
+        assert_eq!(
+            refusal(upload_mode(&ws(Some((true, true)), RoomIs::Encrypted), "r")),
+            Some(UploadRefusal::Blocked(Blocked::NoKey))
+        );
         // E2E off on the server, files kept from going unencrypted.
         let mut w = ws(Some((false, false)), RoomIs::Encrypted);
         set(&mut w, "E2E_Enable_Encrypt_Files", false);
+        assert_eq!(
+            refusal(upload_mode(&w, "r")),
+            Some(UploadRefusal::Blocked(Blocked::Ask(Why::ServerOff)))
+        );
+        assert!(w.agree_to_readable("r", Why::ServerOff));
         assert_eq!(
             refusal(upload_mode(&w, "r")),
             Some(UploadRefusal::FilesMustBeEncrypted)
@@ -787,6 +1512,7 @@ mod tests {
         );
         set(&mut w, "E2E_Allow_Unencrypted_Messages", true);
         assert!(matches!(upload_mode(&w, "r"), UploadMode::Plain));
+        assert!(file_goes_readable(&w, "r"), "a warning and its own button");
     }
 
     /// The key an upload took serves only where nothing but a running
@@ -1037,12 +1763,19 @@ mod tests {
             w.set_e2e(None);
             assert_eq!(refusal(&w, &m), "no key", "{how}");
             assert_eq!(held_for(&w, &m), WaitFor::Room(Blocked::NoKey));
-            assert_eq!(refusal(&w, &plain), "plain");
-            // Off on the server, off in the room.
+            assert_eq!(refusal(&w, &plain), "no key");
+            // Off on the server, off in the room: an agreement is for the
+            // others, never for this one.
             set(&mut w, "E2E_Enable", false);
+            assert_eq!(refusal(&w, &m), "other", "{how}");
+            assert!(w.agree_to_readable("r", Why::ServerOff));
             assert_eq!(refusal(&w, &m), "off", "{how}");
             set(&mut w, "E2E_Enable", true);
             room(&mut w, false);
+            let ask = WaitFor::Room(Blocked::Ask(Why::RoomOff));
+            assert_eq!(held_for(&w, &m), ask);
+            assert!(!held_by_seal(&w, &m));
+            assert!(w.agree_to_readable("r", Why::RoomOff));
             assert_eq!(refusal(&w, &m), "off", "{how}");
             assert!(held_by_seal(&w, &m) && !held_by_seal(&w, &plain));
             assert_eq!(held_for(&w, &m), WaitFor::Encryption);
@@ -1052,6 +1785,7 @@ mod tests {
         let mut w = encrypting();
         w.schedule_message(m.clone(), 1);
         room(&mut w, false);
+        assert!(w.agree_to_readable("r", Why::RoomOff));
         for back in [false, true] {
             if back {
                 w.return_failed_scheduled(m.clone(), "refused");
@@ -1113,6 +1847,7 @@ mod tests {
             assert_eq!(w.is_sealed("n"), sealed, "{at}");
             assert_eq!(w.asks_before_plain("n"), !sealed, "{at}");
             room(&mut w, false);
+            assert!(w.agree_to_readable("r", Why::RoomOff));
             let m = w.scheduled().get("n").unwrap().message.clone();
             assert!(w.set_scheduled_text("n", "other"));
             assert_eq!(w.is_sealed("n"), sealed, "{at}");
@@ -1128,6 +1863,112 @@ mod tests {
         w.schedule_message(new("plain"), 1);
         assert!(w.set_scheduled_text("n", "text"));
         assert!(w.asks_before_plain("n"));
+    }
+
+    /// A scheduled text that was edited under the open question goes with the
+    /// yes to that question, and with no other.
+    #[test]
+    fn one_yes_covers_a_text_edited_under_the_question() {
+        let room = |w: &mut Workspace, id: &str, encrypted: bool| {
+            let room = Room {
+                id: id.into(),
+                t: RoomType::Private,
+                encrypted: Some(encrypted),
+                ..Default::default()
+            };
+            w.apply_room(Change::Updated, room);
+        };
+        let mut w = ws(Some((true, false)), RoomIs::Encrypted);
+        room(&mut w, "r", false);
+        w.schedule_message(new("plain"), 1);
+        assert!(w.set_scheduled_text("n", "under the question"));
+        assert!(w.asks_before_plain("n"), "not written to disk");
+        assert!(!w.agree_to_readable("r", Why::ServerOff));
+        assert!(w.asks_before_plain("n"));
+        assert!(w.agree_to_readable("r", Why::RoomOff));
+        assert!(!w.asks_before_plain("n"));
+        let m = w.scheduled().get("n").unwrap().message.clone();
+        assert!(matches!(message_mode(&w, &m), Mode::Plain));
+
+        // The question of another reason, or of another room.
+        room(&mut w, "r", true);
+        room(&mut w, "r", false);
+        assert!(w.set_scheduled_text("n", "again"));
+        room(&mut w, "r", true);
+        w.apply_setting(
+            Change::Updated,
+            Setting {
+                id: "E2E_Enable".into(),
+                value: serde_json::json!(false),
+                ..Default::default()
+            },
+        );
+        assert!(w.agree_to_readable("r", Why::ServerOff));
+        assert!(w.asks_before_plain("n"), "asked for another reason");
+
+        // The yes of one room is none for the text of another.
+        let mut w = ws(Some((true, false)), RoomIs::Encrypted);
+        w.apply_subscription(Change::Inserted, sub_of("q"));
+        room(&mut w, "q", true);
+        room(&mut w, "q", false);
+        room(&mut w, "r", false);
+        w.schedule_message(new("plain"), 1);
+        assert!(w.set_scheduled_text("n", "in the first room"));
+        assert!(w.agree_to_readable("q", Why::RoomOff));
+        assert!(w.waits_for_answer("n"));
+    }
+
+    /// A text written without a key after the yes is not covered by a later
+    /// question's yes when it is edited under it.
+    #[tokio::test]
+    async fn an_edit_under_the_question_weakens_no_seal() {
+        let mgr = ready_manager().await;
+        let mut w = ws(Some((true, true)), RoomIs::Encrypted);
+        set_key(&mut w, &mgr, Key::Locked);
+        assert!(w.agree_to_readable("r", Why::NoKey));
+        w.schedule_message(new("written without a key"), 1);
+        assert!(w.asks_before_plain("n"));
+        room_is(&mut w, false);
+        assert!(w.set_scheduled_text("n", "edited under the question"));
+        assert!(w.agree_to_readable("r", Why::RoomOff));
+        assert!(w.asks_before_plain("n"));
+    }
+
+    /// The settings of a full load and of a delta end the answers given while
+    /// encryption was off on the server.
+    #[test]
+    fn a_load_that_brings_encryption_back_ends_the_answers() {
+        for full in [true, false] {
+            let mut w = ws(Some((false, false)), RoomIs::Encrypted);
+            assert!(w.agree_to_readable("r", Why::ServerOff));
+            let on: Vec<Setting> = [
+                ("E2E_Enable", true),
+                ("E2E_Allow_Unencrypted_Messages", false),
+            ]
+            .map(|(id, v)| Setting {
+                id: id.into(),
+                value: serde_json::json!(v),
+                ..Default::default()
+            })
+            .into();
+            if full {
+                w.apply_initial(crate::sync::InitialData {
+                    settings: Some(on),
+                    // After what realtime said.
+                    started_at: Some(std::time::Instant::now()),
+                    ..Default::default()
+                });
+            } else {
+                w.apply_delta(crate::sync::DeltaData {
+                    settings: Some(on),
+                    started_at: Some(std::time::Instant::now()),
+                    ..Default::default()
+                });
+            }
+            assert!(settings(&w).enabled, "{full}");
+            let left = w.encryption_memory().answers();
+            assert!(left.values().all(|a| !a.given(Why::ServerOff)), "{full}");
+        }
     }
 
     /// With the keys ready: sends and edits are encrypted, a text too large

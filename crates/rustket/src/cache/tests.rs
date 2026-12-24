@@ -371,7 +371,10 @@ fn a_suspension_does_not_record_running_uploads() {
         url: "http://localhost:3000".into(),
         ..Default::default()
     };
-    let s = ServerState::from_entry(&entry, &Default::default()).unwrap();
+    let mut s = ServerState::from_entry(&entry, &Default::default()).unwrap();
+    s.workspace.apply_room(Change::Inserted, room("R1"));
+    s.workspace
+        .apply_subscription(Change::Inserted, sub("R1", 0));
     let handle = crate::room::upload::register_pending(s.id.as_str(), "report.pdf");
     assert_eq!(
         quit_batch(&s).interrupted_uploads,
@@ -380,6 +383,128 @@ fn a_suspension_does_not_record_running_uploads() {
     assert!(suspend_batch(&s).interrupted_uploads.is_none());
     crate::room::upload::cancel_server(s.id.as_str());
     assert!(handle.is_aborted());
+}
+
+/// While it cannot be said that a room never was encrypted its new text is not
+/// written down; what is on the disk already stays, and a yes ends it.
+#[test]
+fn an_unread_memory_writes_no_new_text_and_deletes_none() {
+    use rustket_core::e2e::memory::{Saved, Why};
+    let mut s = room_a_server();
+    let ws = &mut s.workspace;
+    ws.apply_room(Change::Updated, room("a"));
+    let m = msg("m", "a", 1);
+    let written = |ws: &Workspace| [false, true].map(|disk| persistable(ws, &m, disk));
+    ws.restore_encryption_memory("me", Some(Saved::default()));
+    assert_eq!(written(ws), [true, true]);
+    ws.restore_encryption_memory("me", None);
+    assert_eq!(written(ws), [false, true]);
+    assert!(ws.agree_to_readable("a", Why::RoomOff));
+    assert_eq!(written(ws), [true, true]);
+    let seen = Saved {
+        rooms: ["a".to_owned()].into(),
+        ..Saved::default()
+    };
+    ws.restore_encryption_memory("me", Some(seen));
+    assert_eq!(written(ws), [false, false], "it was encrypted");
+}
+
+/// What was scheduled is on the disk, and a member leaves a sign that the room
+/// was encrypted: the row stays until the answer, edited or not, and after it.
+/// Once the room was seen encrypted it goes.
+#[test]
+fn a_sign_takes_no_scheduled_message_off_the_disk() {
+    use rustket_core::e2e::memory::{Saved, Why};
+    let mut s = room_a_server();
+    s.workspace
+        .restore_encryption_memory("me", Some(Saved::default()));
+    let private = |encrypted: bool, key_id: Option<&str>| Room {
+        t: rocketchat::models::RoomType::Private,
+        encrypted: Some(encrypted),
+        e2e_key_id: key_id.map(str::to_owned),
+        ..room("a")
+    };
+    s.workspace
+        .apply_room(Change::Updated, private(false, None));
+    let schedule = |s: &mut ServerState, text: &str| {
+        let m = s.workspace.new_local_message("a", text, None, false);
+        let id = m.id.clone();
+        s.workspace.schedule_message(m, i64::MAX);
+        id
+    };
+    let id = schedule(&mut s, "typed for tomorrow");
+    // The rows that stand on the disk after a look, and whether it scrubs.
+    let mut rows: Vec<String> = Vec::new();
+    let mut look = |s: &mut ServerState| {
+        let mut batch = Batch::default();
+        collect_outbox(s, &mut batch);
+        if let Some(new) = batch.outbox {
+            rows = new.into_iter().map(|e| e.message.msg).collect();
+        }
+        (rows.clone(), batch.scrub)
+    };
+    let stays = |text: &str| (vec![text.to_owned()], false);
+    assert_eq!(look(&mut s), stays("typed for tomorrow"));
+    s.workspace
+        .apply_room(Change::Updated, private(false, Some("k")));
+    let asked = rustket_core::e2e::outgoing::blocked(&s.workspace, "a");
+    assert_eq!(
+        asked,
+        rustket_core::e2e::outgoing::Blocked::Ask(Why::RoomOff)
+    );
+    assert_eq!(look(&mut s), stays("typed for tomorrow"));
+    assert!(s.workspace.set_scheduled_text(&id, "edited"));
+    assert_eq!(look(&mut s), stays("edited"));
+    let new = schedule(&mut s, "scheduled under the question");
+    assert_eq!(look(&mut s), stays("edited"), "a new one waits");
+    assert!(s.workspace.agree_to_readable("a", Why::RoomOff));
+    assert_eq!(look(&mut s).0.len(), 2);
+    let _ = s.workspace.remove_scheduled(&new);
+    assert_eq!(look(&mut s), stays("edited"));
+    s.workspace
+        .apply_room(Change::Updated, private(true, Some("k")));
+    assert_eq!(look(&mut s), (Vec::new(), true));
+}
+
+/// An upload cut by quitting is reported without the file's name where the
+/// room is, was or may be encrypted; the name is not in the database either.
+#[tokio::test]
+async fn an_encrypted_upload_leaves_no_name() {
+    let mut e = Env::new();
+    e.open().await;
+    let ws = e.ws();
+    for rid in ["plain", "enc", "was", "half"] {
+        ws.apply_subscription(Change::Inserted, sub(rid, 0));
+    }
+    ws.apply_room(Change::Inserted, room("plain"));
+    for rid in ["enc", "was"] {
+        ws.apply_room(
+            Change::Inserted,
+            Room {
+                encrypted: Some(true),
+                ..room(rid)
+            },
+        );
+    }
+    ws.apply_room(Change::Updated, room("was"));
+    assert!(ws.agree_to_readable("was", rustket_core::e2e::memory::Why::RoomOff));
+    let sid = e.s().id.clone();
+    for rid in ["plain", "enc", "was", "half", "unknown"] {
+        let _ =
+            crate::room::upload::register_pending_in(sid.as_str(), rid, &format!("name-{rid}.pdf"));
+    }
+    let mut names = quit_batch(e.s()).interrupted_uploads.unwrap();
+    on_quit(&mut e.app);
+    crate::room::upload::cancel_server(sid.as_str());
+    names.sort();
+    let nameless = t!("room_composer.upload.nameless").into_owned();
+    let mut want = vec![nameless; 4];
+    want.push("name-plain.pdf".into());
+    want.sort();
+    assert_eq!(names, want);
+    let mut kept = e.db().take_interrupted_uploads().unwrap();
+    kept.sort();
+    assert_eq!(kept, want);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1851,11 +1976,26 @@ impl Live {
             .is_some_and(|i| i.state == DeliveryState::Sending)
     }
 
-    /// E2E is on, the server allows plaintext, no key is loaded.
-    fn allow_plaintext(&mut self) {
+    /// E2E is on, the server takes plaintext in encrypted rooms, and this device has no
+    /// key of any.
+    async fn allow_plaintext(&mut self) {
         for id in ["E2E_Enable", "E2E_Allow_Unencrypted_Messages"] {
             self.setting(id, true);
         }
+        self.lose_keys().await;
+    }
+
+    async fn lose_keys(&mut self) {
+        let mgr = crate::e2e::shown::tests::locked_manager().await;
+        crate::e2e::tests::install(self.e.sm(), mgr);
+    }
+
+    /// The person answers the open question of room `a`, if there is one.
+    fn agree(&mut self) -> bool {
+        let ws = self.e.ws();
+        rustket_core::e2e::memory::Why::ALL
+            .into_iter()
+            .any(|why| ws.agree_to_readable("a", why))
     }
 
     fn setting(&mut self, id: &str, value: bool) {
@@ -2045,8 +2185,9 @@ async fn a_waiting_message_is_sent_after_a_restart() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_waiting_for_the_room_key_goes_out_plain_only_on_the_users_word() {
     let mut l = Live::new(&[Answer::Reset]).await;
-    l.allow_plaintext();
+    l.allow_plaintext().await;
     l.encrypt_room();
+    assert!(l.agree());
     assert!(matches!(
         crate::e2e::outgoing::mode(&l.e.s().workspace, "a"),
         Mode::Unencrypted
@@ -2070,18 +2211,48 @@ fn encrypted_a() -> Room {
     }
 }
 
+/// A message written while its room was plain waits once the room was
+/// encrypted and is not any more: nothing sends it but the person's answer,
+/// and then it goes out by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_message_goes_out_once_the_question_is_answered() {
+    use rustket_core::e2e::memory::Why;
+    use rustket_core::e2e::outgoing::Blocked;
+    let mut l = Live::new(&[]).await;
+    let session = l.e.sm().session.take();
+    l.send("hello");
+    l.setting("E2E_Enable", true);
+    l.encrypt_room();
+    l.e.ws().apply_room(Change::Updated, room("a"));
+    l.e.sm().session = session;
+    let held = Some(WaitFor::Room(Blocked::Ask(Why::RoomOff)));
+    for _ in 0..2 {
+        l.update(Message::Noop);
+        assert_eq!(l.waiting("hello"), held);
+        l.again("hello");
+        assert_eq!(l.waiting("hello"), held);
+    }
+    assert!(l.e.s().cache.sending.is_empty());
+    assert!(l.e.s().workspace.rooms_with_unsent().contains_key("a"));
+    assert_eq!(on_disk(&mut l), "", "not written down either");
+    assert!(l.agree());
+    l.until_sent().await;
+    assert_eq!(l.stored(), ["hello"]);
+}
+
 /// "Send now" while nothing can be sent is not kept: the room was encrypted
 /// before the connection came back, and the text does not go out plain.
 #[tokio::test(flavor = "multi_thread")]
 async fn send_now_is_not_kept_for_later() {
     let mut l = Live::new(&[]).await;
-    l.allow_plaintext();
+    l.allow_plaintext().await;
     let session = l.e.sm().session.take();
     l.send("secret");
     l.again("secret");
     l.update(Message::Noop);
     assert!(l.e.s().cache.now.is_empty());
     l.encrypt_room();
+    assert!(l.agree());
     l.e.sm().session = session;
     l.update(Message::Noop);
     assert_eq!(l.waiting("secret"), Some(WaitFor::RoomKey));
@@ -2094,10 +2265,11 @@ async fn send_now_is_not_kept_for_later() {
 #[tokio::test(flavor = "multi_thread")]
 async fn retry_goes_out_plain_only_once_the_row_said_so() {
     let mut l = Live::new(&[Answer::Refuse]).await;
-    l.allow_plaintext();
+    l.allow_plaintext().await;
     l.send("hello");
     l.until("refused", |l| l.unsent("hello")).await;
     l.encrypt_room();
+    assert!(l.agree());
     l.again("hello");
     assert_eq!(l.waiting("hello"), Some(WaitFor::RoomKey));
     assert_eq!(l.count("send"), 1);
@@ -2201,7 +2373,7 @@ async fn a_message_behind_one_held_back_waits_for_the_connection() {
     l.connection(ConnectionState::Disconnected);
     l.send("one");
     l.until_called("send").await;
-    switch_off(&mut l, Off::Room);
+    switch_off(&mut l, Off::Room).await;
     l.send("two");
     assert_eq!(l.waiting("two"), Some(WaitFor::InFlight));
     l.release();
@@ -2242,11 +2414,12 @@ async fn a_message_behind_one_that_was_refused_waits_for_the_connection() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_behind_one_in_flight_follows_its_room() {
     let mut l = Live::new(&[Answer::Late]).await;
-    l.allow_plaintext();
+    l.allow_plaintext().await;
     l.send("one");
     l.until_called("send one").await;
     l.send("two");
     l.encrypt_room();
+    assert!(l.agree());
     l.release();
     l.until("one is sent", |l| l.item("one").is_none()).await;
     l.update(Message::Noop);
@@ -2337,6 +2510,11 @@ async fn a_resend_leaves_a_scrolled_up_reader_there() {
 /// its key is there.
 async fn encrypting(plan: &[Answer], plain: bool) -> (Live, E2eManager) {
     let mut l = Live::new(plan).await;
+    let mgr = start_encrypting(&mut l, plain).await;
+    (l, mgr)
+}
+
+async fn start_encrypting(l: &mut Live, plain: bool) -> E2eManager {
     let (mgr, ..) = crate::e2e::shown::tests::ready_manager_with_key("a").await;
     l.setting("E2E_Enable", true);
     l.setting("E2E_Allow_Unencrypted_Messages", plain);
@@ -2346,7 +2524,7 @@ async fn encrypting(plan: &[Answer], plain: bool) -> (Live, E2eManager) {
         crate::e2e::outgoing::mode(&l.e.s().workspace, "a"),
         Mode::Encrypt(_)
     ));
-    (l, mgr)
+    mgr
 }
 
 /// How a room stops encrypting.
@@ -2358,12 +2536,14 @@ enum Off {
     Key,
 }
 
-fn switch_off(l: &mut Live, off: Off) {
+/// The room stops encrypting, and the person agrees to write readable text.
+async fn switch_off(l: &mut Live, off: Off) {
     match off {
         Off::Room => l.e.ws().apply_room(Change::Updated, room("a")),
         Off::Server => l.setting("E2E_Enable", false),
-        Off::Key => l.e.ws().set_e2e(None),
+        Off::Key => l.lose_keys().await,
     }
+    l.agree();
 }
 
 /// A message accepted for encryption goes out encrypted or waits: by itself,
@@ -2378,7 +2558,7 @@ async fn a_sealed_message_never_goes_out_readable() {
             let (mut l, mgr) = encrypting(&[first], true).await;
             l.send("secret");
             // Before the answer: the queue finds the room so.
-            switch_off(&mut l, off);
+            switch_off(&mut l, off).await;
             l.until("the send failed", |l| {
                 l.unsent("secret") || l.waits("secret")
             })
@@ -2423,7 +2603,7 @@ async fn a_sealed_message_never_goes_out_readable() {
 async fn a_sealed_scheduled_message_never_goes_out_readable() {
     // Accepted by a plain room, sent encrypted once.
     let (mut l, _) = encrypting(&[Answer::Refuse], true).await;
-    l.e.ws().apply_room(Change::Updated, room("a"));
+    switch_off(&mut l, Off::Room).await;
     let m = l.e.ws().new_local_message("a", "secret", None, false);
     let id = m.id.clone();
     l.e.ws().schedule_message(m, 1);
@@ -2436,7 +2616,7 @@ async fn a_sealed_scheduled_message_never_goes_out_readable() {
         l.e.s().workspace.scheduled().get(&id).is_some()
     })
     .await;
-    l.e.ws().apply_room(Change::Updated, room("a"));
+    switch_off(&mut l, Off::Room).await;
     let due = l.e.ws().take_scheduled_now(&id, 3).unwrap();
     enqueue_scheduled(l.e.sm(), due.message);
     l.update(Message::Noop);
@@ -2447,7 +2627,7 @@ async fn a_sealed_scheduled_message_never_goes_out_readable() {
     let m = l.e.ws().new_local_message("a", "secret two", None, false);
     let id = m.id.clone();
     l.e.ws().schedule_message(m, 1);
-    l.e.ws().apply_room(Change::Updated, room("a"));
+    switch_off(&mut l, Off::Room).await;
     let due = l.e.ws().take_due_scheduled(2, true).send.remove(0);
     assert_eq!(due.message.id, id);
     enqueue_scheduled(l.e.sm(), due.message);
@@ -2486,14 +2666,13 @@ async fn a_new_text_of_a_scheduled_message_never_goes_out_readable() {
     for key in [true, false] {
         for off in [Off::Room, Off::Server, Off::Key] {
             let at = format!("{off:?} {key}");
-            let (mut l, _) = encrypting(&[], false).await;
-            l.e.ws().apply_room(Change::Updated, room("a"));
+            let mut l = Live::new(&[]).await;
             let m = l.e.ws().new_local_message("a", "plain", None, false);
             let id = m.id.clone();
             let now = chrono::Utc::now().timestamp_millis();
             l.e.ws().schedule_message(m, now + 3_600_000);
             assert_eq!(on_disk(&mut l), "plain", "{at}");
-            l.encrypt_room();
+            start_encrypting(&mut l, false).await;
             if !key {
                 l.e.ws().set_e2e(None);
             }
@@ -2505,7 +2684,7 @@ async fn a_new_text_of_a_scheduled_message_never_goes_out_readable() {
             let entry = |l: &Live| l.e.s().workspace.scheduled().get(&id).cloned();
             assert_eq!(entry(&l).unwrap().message.msg, "secret plan", "{at}");
 
-            switch_off(&mut l, off);
+            switch_off(&mut l, off).await;
             l.setting("E2E_Allow_Unencrypted_Messages", true);
             assert_eq!(on_disk(&mut l), "", "{at}");
             let now = chrono::Utc::now().timestamp_millis();
@@ -2537,14 +2716,15 @@ async fn a_new_text_of_a_scheduled_message_never_goes_out_readable() {
 async fn a_message_that_needs_the_users_word_asks_also_once_encryption_is_off() {
     for off in [Off::Room, Off::Server] {
         let mut l = Live::new(&[]).await;
-        l.allow_plaintext();
+        l.allow_plaintext().await;
         l.encrypt_room();
+        assert!(l.agree());
         let session = l.e.sm().session.take();
         l.send("secret");
         l.e.sm().session = session;
         l.update(Message::Noop);
         assert_eq!(l.waiting("secret"), Some(WaitFor::RoomKey), "{off:?}");
-        switch_off(&mut l, off);
+        switch_off(&mut l, off).await;
         l.update(Message::Noop);
         assert_eq!(l.waiting("secret"), Some(WaitFor::Consent), "{off:?}");
         assert_eq!(on_disk(&mut l), "", "{off:?}");
@@ -2571,13 +2751,22 @@ async fn a_sealed_message_is_not_in_the_outbox_file() {
     l.e.ws().schedule_message(m, i64::MAX);
     l.until("refused", |l| l.unsent("secret")).await;
     l.e.ws().apply_room(Change::Updated, room("a"));
-    let m = l.e.ws().new_local_message("a", "readable", None, false);
-    l.e.ws().schedule_message(m, i64::MAX);
+    assert!(l.agree());
+    for rid in ["a", "b"] {
+        let m =
+            l.e.ws()
+                .new_local_message(rid, &format!("readable {rid}"), None, false);
+        l.e.ws().schedule_message(m, i64::MAX);
+    }
     l.update(Message::Noop);
     l.e.flush();
     let entries = l.e.db().load_outbox().unwrap();
     let texts: Vec<_> = entries.iter().map(|e| e.message.msg.as_str()).collect();
-    assert_eq!(texts, ["readable"]);
+    assert_eq!(
+        texts,
+        ["readable b"],
+        "no text of a room that was encrypted"
+    );
 }
 
 /// After a reconnect a message goes out by itself only once the resync said
@@ -2590,7 +2779,7 @@ async fn a_waiting_message_waits_for_the_resync() {
     use rustket_core::sync::{DeltaData, driver};
     for encrypted in [false, true] {
         let mut l = Live::new(&[Answer::Reset]).await;
-        l.allow_plaintext();
+        l.allow_plaintext().await;
         let lost = SessionEvent::Connection(Link::Connecting);
         apply_event(l.e.ws(), &lost);
         l.send("secret");
@@ -2615,6 +2804,8 @@ async fn a_waiting_message_waits_for_the_resync() {
             ..Default::default()
         };
         assert!(driver::apply_resync(l.e.ws(), Ok::<_, String>(delta), Vec::new()).is_none());
+        l.update(Message::Noop);
+        assert_eq!(l.agree(), encrypted);
         l.update(Message::Noop);
         if encrypted {
             assert_eq!(l.waiting("secret"), Some(WaitFor::RoomKey));
@@ -2882,7 +3073,7 @@ async fn hanging_sends_of_the_queue_hold_no_place() {
 async fn a_send_given_up_follows_its_room() {
     for queue in [false, true] {
         let mut l = Live::new(&[Answer::Hang]).await;
-        l.allow_plaintext();
+        l.allow_plaintext().await;
         send_one_of(&mut l, queue).await;
         l.lost();
         l.back();
@@ -2893,6 +3084,8 @@ async fn a_send_given_up_follows_its_room() {
             },
             ..Default::default()
         });
+        assert!(l.agree());
+        l.update(Message::Noop);
         assert_eq!(l.waiting("one"), Some(WaitFor::RoomKey));
         assert!(l.e.s().cache.sending.is_empty());
         assert_eq!(l.count("send"), 1);
@@ -3034,7 +3227,7 @@ async fn a_poll_that_is_not_there_gets_no_reactions() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_resync_brings_a_send_given_up() {
     let mut l = Live::new(&[Answer::Late]).await;
-    l.allow_plaintext();
+    l.allow_plaintext().await;
     l.send("one");
     l.until_called("send one").await;
     l.lost();
@@ -3159,7 +3352,7 @@ async fn a_scheduled_message_is_judged_by_a_room_up_to_date() {
         let m = l.e.ws().new_local_message("a", "secret", None, false);
         let id = m.id.clone();
         l.e.ws().schedule_message(m, 5_000);
-        switch_off(&mut l, Off::Room);
+        switch_off(&mut l, Off::Room).await;
         // As `after_update` does, with the test's clock.
         let tick = |l: &mut Live, at: i64| {
             let missed = tick_scheduled(l.e.sm(), at);

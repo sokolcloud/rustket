@@ -6,6 +6,7 @@ use rocketchat::models::{
     Subscription, User, UserStatus,
 };
 
+use crate::e2e::memory::Why;
 use crate::timeline::Timeline;
 use crate::uikit::UiKitStore;
 
@@ -61,6 +62,7 @@ impl Workspace {
     /// started earlier).
     pub fn apply_setting(&mut self, change: Change, setting: Setting) {
         let m = self.realtime.next();
+        let e2e = setting.id == "E2E_Enable";
         match change {
             Change::Removed => {
                 self.realtime.settings.insert(setting.id.clone(), (m, None));
@@ -72,6 +74,9 @@ impl Workspace {
                     .insert(setting.id.clone(), (m, Some(setting.clone())));
                 self.settings.set(setting);
             }
+        }
+        if e2e {
+            self.note_e2e_settings();
         }
         self.mark(Dirty::SETTINGS);
     }
@@ -341,6 +346,7 @@ impl Workspace {
         self.realtime.rooms.insert(sub.rid.clone(), m);
         self.cached_rooms.remove(&sub.rid);
         let rid = sub.rid.clone();
+        self.note_subscription(&sub);
         let entry = self.rooms.entry(rid.clone()).or_default();
         if let Some(old) = entry.sub.as_ref()
             && (old == &sub || is_older(sub.updated_at, old.updated_at))
@@ -348,6 +354,7 @@ impl Workspace {
             return;
         }
         entry.sub = Some(sub);
+        self.note_room(&rid);
         self.mark_room(&rid);
     }
 
@@ -416,11 +423,18 @@ impl Workspace {
         self.realtime.removed.remove(&room.id);
         self.realtime.rooms.insert(room.id.clone(), m);
         self.cached_rooms.remove(&room.id);
+        self.note_room_copy(&room);
         let rid = room.id.clone();
         let entry = self.rooms.entry(rid.clone()).or_default();
         if let Some(old) = entry.room.as_ref()
-            && (old == &room || is_older(room.updated_at, old.updated_at))
+            && is_older(room.updated_at, old.updated_at)
         {
+            return;
+        }
+        if room.encrypted == Some(true) {
+            self.encryption.take_back(&rid, Why::RoomOff);
+        }
+        if entry.room.as_ref() == Some(&room) {
             return;
         }
         entry.room = Some(room);

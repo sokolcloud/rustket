@@ -111,9 +111,13 @@ impl TimelineItem {
     }
 
     /// Not sent, and left to the user: also one that would go out by itself
-    /// only if encryption, off now, is switched on again.
+    /// only if encryption, off now, is switched on again, or on their word.
     pub fn needs_user(&self) -> bool {
-        self.is_unsent() || matches!(self.waiting(), Some(WaitFor::Encryption | WaitFor::Consent))
+        self.is_unsent()
+            || matches!(
+                self.waiting(),
+                Some(WaitFor::Encryption | WaitFor::Consent | WaitFor::Room(Blocked::Ask(_)))
+            )
     }
 }
 

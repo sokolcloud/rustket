@@ -105,6 +105,7 @@ fn selection_survives_a_new_message() {
             prefs,
             connected: true,
             panel: None,
+            uncovered: 0,
             now: std::time::Instant::now(),
         }
     }

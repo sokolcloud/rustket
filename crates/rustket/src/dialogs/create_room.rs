@@ -16,7 +16,7 @@ use rocketchat::models::{RoomSummary, RoomType, UserSummary};
 use rocketchat::rest::CreateRoom as CreateParams;
 use rustket_core::Workspace;
 use rustket_core::create_room::extra_data as extra;
-pub use rustket_core::create_room::{Kind, Request, allowed, create};
+pub use rustket_core::create_room::{Kind, Request, allowed, asks_encrypted, create};
 use rustket_core::permissions;
 use rustket_core::room_list::Avatar;
 use rustket_ui::icon::{self, Icon};
@@ -128,7 +128,8 @@ pub enum Message {
     Parent(String, String),
     ClearParent,
     Submit,
-    Created(Box<Res<Opened>>),
+    /// The room, and whether it was to come encrypted.
+    Created(Box<Res<Opened>>, bool),
     Close,
 }
 
@@ -166,6 +167,21 @@ pub struct CreateRoom {
     pub pmid: Option<(String, String)>,
     pub busy: bool,
     pub error: Option<String>,
+}
+
+/// A room that was to come encrypted counts as one that was, whatever the
+/// server made.
+fn remember(ws: &mut Workspace, r: &Res<Opened>, encrypted: bool) {
+    if let (Ok(o), true) = (r, encrypted) {
+        ws.switched_room_on(&o.room.id);
+    }
+}
+
+/// The late result of a dialog that is closed: nothing opens.
+pub fn orphan_result(m: &Message, ws: &mut Workspace) {
+    if let Message::Created(r, encrypted) = m {
+        remember(ws, r, *encrypted);
+    }
 }
 
 impl CreateRoom {
@@ -534,12 +550,14 @@ impl CreateRoom {
                     self.error = Some(t!("room_composer.cannot_send_too_long").into_owned());
                     return Action::none();
                 }
+                let encrypted = asks_encrypted(ctx.workspace, &req);
                 Action::task(ctx.rest_task(
                     move |rest| create(rest, req),
-                    |r| Message::Created(Box::new(r)),
+                    move |r| Message::Created(Box::new(r), encrypted),
                 ))
             }
-            Message::Created(r) => {
+            Message::Created(r, encrypted) => {
+                remember(ctx.workspace, &r, encrypted);
                 let r = *r;
                 self.busy = false;
                 match open::finish(ctx.workspace, r) {
@@ -563,12 +581,22 @@ impl CreateRoom {
             .is_some_and(|e| e.is_encrypted())
     }
 
-    /// [`Self::request`] adjusted to the workspace: no first message in a
-    /// discussion of an encrypted room (the server refuses it).
+    /// The first message goes to the server readable: only a parent that is
+    /// known, not encrypted and without an open question takes one
+    /// (docs/e2e.md §7.6.1). `true` while no parent is chosen.
+    fn takes_first_message(&self, ws: &Workspace) -> bool {
+        self.parent.as_ref().is_none_or(|(rid, _)| {
+            !self.parent_encrypted(ws) && crate::e2e::outgoing::takes_readable_text(ws, rid)
+        })
+    }
+
+    /// [`Self::request`] adjusted to the workspace: no first message where
+    /// [`Self::takes_first_message`] says no (a server refuses one in a
+    /// discussion of an encrypted room).
     pub fn submit_request(&self, kind: Kind, ws: &Workspace) -> Request {
         let mut req = self.request(kind);
         if let Request::Discussion { reply, .. } = &mut req
-            && self.parent_encrypted(ws)
+            && !self.takes_first_message(ws)
         {
             *reply = None;
         }
@@ -704,16 +732,26 @@ impl CreateRoom {
         }
         body = body.push(self.member_picker(ctx, kind));
         if kind == Kind::Discussion {
-            let encrypted = self.parent_encrypted(ws);
+            let refused = !self.takes_first_message(ws);
             let mut f = text_field(
                 t!("create_room.first_message"),
-                if encrypted { "" } else { &self.first_message },
+                if refused { "" } else { &self.first_message },
                 Message::FirstMessage,
             )
             .placeholder(t!("create_room.first_message_placeholder"))
-            .disabled(encrypted);
-            if encrypted {
-                f = f.help(t!("create_room.first_message_encrypted"));
+            .disabled(refused);
+            if refused {
+                let asks = self
+                    .parent
+                    .as_ref()
+                    .is_some_and(|(rid, _)| crate::e2e::outgoing::open_question(ws, rid).is_some());
+                f = f.help(if self.parent_encrypted(ws) {
+                    t!("create_room.first_message_encrypted")
+                } else if asks {
+                    t!("create_room.first_message_asks")
+                } else {
+                    t!("create_room.first_message_unknown")
+                });
             }
             body = body.push(f);
         }
@@ -1210,6 +1248,14 @@ mod tests {
                 ..Default::default()
             },
         );
+        w.apply_subscription(
+            Change::Inserted,
+            rocketchat::models::Subscription {
+                rid: "E".into(),
+                t: RoomType::Private,
+                ..Default::default()
+            },
+        );
         let mut c = CreateRoom::discussion_in("E", "secret");
         c.name = "disc".into();
         c.first_message = "hello".into();
@@ -1220,6 +1266,7 @@ mod tests {
             c.submit_request(Kind::Discussion, &w),
             Request::Discussion { reply: None, .. }
         ));
+        // Not any more: the open question counts, then the answer.
         w.apply_room(
             Change::Updated,
             rocketchat::models::Room {
@@ -1228,10 +1275,145 @@ mod tests {
                 ..Default::default()
             },
         );
+        assert!(!c.parent_encrypted(&w));
+        assert!(matches!(
+            c.submit_request(Kind::Discussion, &w),
+            Request::Discussion { reply: None, .. }
+        ));
+        assert!(w.agree_to_readable("E", rustket_core::e2e::memory::Why::RoomOff));
         assert!(matches!(
             c.submit_request(Kind::Discussion, &w),
             Request::Discussion { reply: Some(_), .. }
         ));
+    }
+
+    /// The discussion of an encrypted room comes back not encrypted: it asks,
+    /// also when the dialog was closed before.
+    #[test]
+    fn a_discussion_that_comes_unencrypted_asks() {
+        use rustket_core::e2e::memory::Why;
+        use rustket_core::e2e::outgoing::{Blocked, blocked, takes_readable_text};
+        let opened = |id: &str| {
+            Box::new(Ok(Opened {
+                room: rocketchat::models::Room {
+                    id: id.into(),
+                    t: RoomType::Private,
+                    encrypted: Some(false),
+                    ..Default::default()
+                },
+                sub: None,
+            }))
+        };
+        for closed in [false, true] {
+            let mut w = ws(&["start-discussion"]);
+            for (id, encrypted) in [("asked", true), ("plain", false)] {
+                let m = Message::Created(opened(id), encrypted);
+                if closed {
+                    orphan_result(&m, &mut w);
+                    let o = opened(id).unwrap();
+                    rustket_core::open::apply(&mut w, o);
+                } else {
+                    with_ctx(&mut w, |ctx| {
+                        let _ = CreateRoom::discussion_in("E", "secret").update(m, ctx);
+                    });
+                }
+            }
+            assert_eq!(blocked(&w, "asked"), Blocked::Ask(Why::RoomOff));
+            assert!(!takes_readable_text(&w, "asked"));
+            assert!(takes_readable_text(&w, "plain"));
+        }
+    }
+
+    /// Whether the parent is encrypted has to be known: a room that is not
+    /// loaded, or whose subscription alone is, takes no first message, and the
+    /// form says so.
+    #[test]
+    fn an_unknown_parent_sends_no_first_message() {
+        let mut w = ws(&["start-discussion"]);
+        let mut c = CreateRoom::discussion_in("U", "somewhere");
+        c.name = "disc".into();
+        c.first_message = "hello".into();
+        let sent = |c: &CreateRoom, w: &mut Workspace| {
+            let help = t!("create_room.first_message_unknown").into_owned();
+            let mut said = false;
+            with_ctx(w, |ctx| {
+                let view = c.view(&ViewCtx {
+                    server_id: ctx.server_id,
+                    server: ctx.server,
+                    workspace: ctx.workspace,
+                    images: ctx.images,
+                    config: ctx.config,
+                    connected: true,
+                    now: std::time::Instant::now(),
+                });
+                said = crate::tree_probe::texts(view).contains(&help);
+            });
+            let reply = match c.submit_request(Kind::Discussion, w) {
+                Request::Discussion { reply, .. } => reply,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(said, reply.is_none());
+            reply
+        };
+        assert_eq!(sent(&c, &mut w), None);
+        w.apply_subscription(
+            Change::Inserted,
+            rocketchat::models::Subscription {
+                rid: "U".into(),
+                t: RoomType::Private,
+                ..Default::default()
+            },
+        );
+        assert_eq!(sent(&c, &mut w), None);
+        w.apply_room(
+            Change::Inserted,
+            rocketchat::models::Room {
+                id: "U".into(),
+                t: RoomType::Private,
+                ..Default::default()
+            },
+        );
+        assert_eq!(sent(&c, &mut w), Some("hello".into()));
+    }
+
+    /// The parent has an open question: the form says where to answer it.
+    #[test]
+    fn a_parent_that_asks_is_named_as_the_reason() {
+        let mut w = ws(&["start-discussion"]);
+        for encrypted in [true, false] {
+            w.apply_subscription(
+                Change::Inserted,
+                rocketchat::models::Subscription {
+                    rid: "A".into(),
+                    t: RoomType::Private,
+                    ..Default::default()
+                },
+            );
+            w.apply_room(
+                Change::Updated,
+                rocketchat::models::Room {
+                    id: "A".into(),
+                    t: RoomType::Private,
+                    encrypted: Some(encrypted),
+                    ..Default::default()
+                },
+            );
+        }
+        let c = CreateRoom::discussion_in("A", "asking");
+        with_ctx(&mut w, |ctx| {
+            let shown = crate::tree_probe::texts(c.view(&ViewCtx {
+                server_id: ctx.server_id,
+                server: ctx.server,
+                workspace: ctx.workspace,
+                images: ctx.images,
+                config: ctx.config,
+                connected: true,
+                now: std::time::Instant::now(),
+            }));
+            let has = |key: &str| shown.contains(&t!(key).into_owned());
+            assert!(has("create_room.first_message_asks"), "{shown:?}");
+            assert!(!has("create_room.first_message_unknown"));
+        });
     }
 
     #[test]

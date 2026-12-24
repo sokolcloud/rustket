@@ -121,8 +121,9 @@ pub fn message_entries<M: Clone>(
 }
 
 /// Composer app buttons (`category: ai` is not shown, §6.2); `text` is the
-/// composer text sent as `payload.message`, except in end-to-end encrypted
-/// rooms, where the unsent plaintext must not leave the device.
+/// composer text sent as `payload.message`, only in a room that takes
+/// readable text (docs/e2e.md §7.6.1): elsewhere the unsent plaintext must not
+/// leave the device. The composer asks once more when a button is pressed.
 pub fn composer_entries<M>(
     ws: &Workspace,
     rid: &str,
@@ -130,8 +131,7 @@ pub fn composer_entries<M>(
     text: &str,
     wrap: impl Fn(UiKitMsg) -> M,
 ) -> Vec<MenuEntry<M>> {
-    let encrypted = ws.room(rid).is_some_and(|r| r.is_encrypted());
-    let message = (!encrypted).then(|| text.to_owned());
+    let message = crate::e2e::outgoing::takes_readable_text(ws, rid).then(|| text.to_owned());
     visible_buttons(ws, ws.uikit().buttons(), &ButtonQuery::composer(rid))
         .into_iter()
         .map(|b| {

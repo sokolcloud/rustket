@@ -67,7 +67,7 @@ use rustket_core::cache::account::{
     AccountCache, Epoch, OpenOutcome, Pass, PurgeJob, PurgedDirs, Restored, SeedAsk, apply_seed,
     live,
 };
-pub(crate) use rustket_core::cache::drafts::room_plaintext_on_disk;
+pub(crate) use rustket_core::cache::drafts::{plain_room, room_plaintext_on_disk};
 use rustket_core::cache::{
     Batch, CacheHandle, CachedTimeline, Opened, OutboxEntry, TimelineKey, server_dir,
 };
@@ -358,14 +358,26 @@ pub(crate) fn online(s: &ServerState) -> bool {
 
 /// Pending messages hold the plaintext until they are encrypted at send
 /// time, so only those of rooms known to be unencrypted are persisted, and none
-/// written for an encrypted one. One read from disk stays while its room is not
-/// known yet (the cached rooms were cleared, the initial load is not in); a room
-/// holding a room key counts as encrypted.
-fn persistable(ws: &Workspace, m: &RcMessage, from_disk: bool) -> bool {
-    if m.is_encrypted() || m.e2e.is_some() || ws.is_sealed(&m.id) || ws.asks_before_plain(&m.id) {
+/// written for an encrypted one. One that is on the disk stays while its room
+/// is not known yet (the cached rooms were cleared, the initial load is not in)
+/// or only may have been encrypted; a room holding a room key counts as
+/// encrypted.
+fn persistable(ws: &Workspace, m: &RcMessage, on_disk: bool) -> bool {
+    // It is not lost by a sign, or because the memory cannot tell.
+    let stays = on_disk && !ws.encryption_memory().rooms().contains(&m.rid);
+    if m.is_encrypted()
+        || m.e2e.is_some()
+        || ws.is_sealed(&m.id)
+        || (ws.asks_before_plain(&m.id) && !(stays && ws.waits_for_answer(&m.id)))
+    {
         return false;
     }
-    room_plaintext_on_disk(ws, &m.rid).unwrap_or(from_disk && !live(ws))
+    let known = if stays {
+        plain_room(ws, &m.rid)
+    } else {
+        room_plaintext_on_disk(ws, &m.rid)
+    };
+    known.unwrap_or(on_disk && !live(ws))
 }
 
 /// After every update (before the changes are taken): opens the cache,
@@ -499,9 +511,16 @@ fn collect_outbox(s: &mut ServerState, batch: &mut Batch) {
         .chain(scheduled.iter().map(|s| s.id()))
         .collect();
     c.restored.retain(|id| ids.contains(id.as_str()));
+    let on_disk: HashSet<&str> = c
+        .outbox_sig
+        .iter()
+        .flatten()
+        .map(|e| e.0.as_str())
+        .chain(c.restored.iter().map(String::as_str))
+        .collect();
     let mut entries: Vec<OutboxEntry> = items
         .iter()
-        .filter(|i| persistable(ws, &i.message, c.restored.contains(&i.message.id)))
+        .filter(|i| persistable(ws, &i.message, on_disk.contains(i.message.id.as_str())))
         .map(|i| {
             let sending = i.state == DeliveryState::Sending;
             OutboxEntry {
@@ -526,7 +545,7 @@ fn collect_outbox(s: &mut ServerState, batch: &mut Batch) {
     entries.extend(
         scheduled
             .iter()
-            .filter(|e| persistable(ws, &e.message, c.restored.contains(e.id())))
+            .filter(|e| persistable(ws, &e.message, on_disk.contains(e.id())))
             .map(|e| OutboxEntry {
                 message: e.message.clone(),
                 queued: false,
@@ -557,9 +576,8 @@ fn collect_outbox(s: &mut ServerState, batch: &mut Batch) {
     if c.outbox_sig.as_ref() != Some(&sig) {
         // Still waiting, but no longer to be on the disk.
         let written: HashSet<&str> = sig.iter().map(|e| e.0.as_str()).collect();
-        let before = c.outbox_sig.iter().flatten().map(|e| e.0.as_str());
-        batch.scrub |= before
-            .chain(c.restored.iter().map(String::as_str))
+        batch.scrub |= on_disk
+            .iter()
             .any(|id| ids.contains(id) && !written.contains(id));
         c.outbox_sig = Some(sig);
         batch.outbox = Some(entries);
@@ -1414,7 +1432,7 @@ pub fn size_task(app: &App) -> Task<Message> {
 /// What quitting writes: running uploads and the latest thread data (data
 /// kept current live is current now).
 fn quit_batch(s: &ServerState) -> Batch {
-    let names = crate::room::upload::running_names(s.id.as_str());
+    let names = crate::room::upload::running_names_for_disk(&s.workspace, s.id.as_str());
     Batch {
         interrupted_uploads: (!names.is_empty()).then_some(names),
         ..suspend_batch(s)

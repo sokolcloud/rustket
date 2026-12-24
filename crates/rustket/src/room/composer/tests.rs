@@ -7,6 +7,7 @@ use rocketchat::models::{
 };
 use rocketchat::{RcDate, ServerUrl};
 use rustket_core::config::UiPrefs;
+use rustket_core::e2e::memory::Why;
 use rustket_core::sync::InitialData;
 use rustket_core::timeline::DeliveryState;
 use rustket_core::{ServerId, Workspace};
@@ -1202,6 +1203,7 @@ fn view_ctx(env: &Env) -> ViewCtx<'_> {
         prefs: &env.prefs,
         connected: true,
         panel: None,
+        uncovered: 0,
         now: std::time::Instant::now(),
     }
 }
@@ -1260,8 +1262,8 @@ fn editor_keeps_its_tree_when_bars_and_popups_come_and_go() {
 
 /// The E2E "sent unencrypted" hint shares the bars slot: E2E being switched
 /// on for the room (or the room key arriving) must not rebuild the editor.
-#[test]
-fn editor_keeps_its_tree_when_the_e2e_hint_comes_and_goes() {
+#[tokio::test]
+async fn editor_keeps_its_tree_when_the_e2e_hint_comes_and_goes() {
     use crate::tree_probe::{assert_kept, text_editor_tag};
     use iced::advanced::widget::Tree;
     let mut env = Env::new("t-tree-e2e");
@@ -1286,10 +1288,14 @@ fn editor_keeps_its_tree_when_the_e2e_hint_comes_and_goes() {
     let mut tree = Tree::new(c.view(&view_ctx(&env)).as_widget());
     set(&mut env, "E2E_Enable", true);
     set(&mut env, "E2E_Allow_Unencrypted_Messages", true);
+    env.ws
+        .set_e2e(Some(crate::e2e::shown::tests::locked_manager().await));
     encrypted(&mut env, true);
+    assert!(env.ws.agree_to_readable("R1", Why::NoKey));
     assert!(crate::e2e::room::composer_hint::<()>(&env.ws, "R1").is_some());
     assert_kept(&mut tree, &c.view(&view_ctx(&env)), ed, "hint appears");
     encrypted(&mut env, false);
+    assert!(env.ws.agree_to_readable("R1", Why::RoomOff));
     assert!(crate::e2e::room::composer_hint::<()>(&env.ws, "R1").is_none());
     assert_kept(&mut tree, &c.view(&view_ctx(&env)), ed, "hint goes");
 }
@@ -2023,17 +2029,22 @@ fn rooms_the_cache_keeps_off_disk_cannot_schedule() {
     let mut r = room("R1", "general", RoomType::Private);
     r.encrypted = Some(true);
     env.ws.apply_room(rustket_core::Change::Updated, r);
+    assert!(env.ws.agree_to_readable("R1", Why::ServerOff));
     assert!(matches!(
         crate::e2e::outgoing::mode(&env.ws, "R1"),
         crate::e2e::outgoing::Mode::Plain
     ));
     let c = Composer::new("R1");
     assert!(!c.can_schedule(&env.ws));
-    // Encryption turned off, the room key still held.
+    // Encryption turned off in the room, and agreed to.
     env.ws.apply_room(
         rustket_core::Change::Updated,
         room("R1", "general", RoomType::Private),
     );
+    assert!(env.ws.agree_to_readable("R1", Why::RoomOff));
+    assert!(!c.can_schedule(&env.ws));
+    // Never encrypted, then its room key arrives.
+    let mut env = Env::new("t-schedule-e2e-key");
     assert!(c.can_schedule(&env.ws));
     let mut s = sub("R1", "general", RoomType::Private);
     s.e2e_key = Some("key".into());
@@ -2846,4 +2857,497 @@ fn the_placeholder_names_the_room_cleaned() {
     );
     let shown = Composer::new("R1").placeholder_text(&env.ws);
     assert!(shown.contains("#general"), "{shown:?}");
+}
+
+fn e2e_setting(env: &mut Env, id: &str, v: bool) {
+    env.ws.apply_setting(
+        rustket_core::Change::Updated,
+        rocketchat::models::Setting {
+            id: id.into(),
+            value: serde_json::json!(v),
+            ..Default::default()
+        },
+    );
+}
+
+fn encrypt_r1(env: &mut Env, on: bool) {
+    let mut r = room("R1", "general", RoomType::Private);
+    r.encrypted = Some(on);
+    env.ws.apply_room(rustket_core::Change::Updated, r);
+}
+
+/// A room whose encryption was switched off asks before it takes text: what
+/// happened, one button, and the typed text is kept and sent once, by the
+/// person, after the answer.
+#[test]
+fn the_question_has_one_button_and_keeps_the_text() {
+    let mut env = Env::new("t-ask");
+    env.ws.apply_subscription(
+        rustket_core::Change::Inserted,
+        sub("R1", "general", RoomType::Private),
+    );
+    e2e_setting(&mut env, "E2E_Enable", true);
+    let mut c = Composer::new("R1");
+    let mut thread = Composer::new("R1");
+    thread.tmid = Some("T1".into());
+    type_text(&mut c, &mut env, "hello");
+    encrypt_r1(&mut env, true);
+    let texts = |c: &Composer, env: &Env| crate::tree_probe::texts(c.view(&view_ctx(env)));
+    let button = t!("e2e.ask_agree").into_owned();
+    assert!(!texts(&c, &env).contains(&button), "the room encrypts");
+    encrypt_r1(&mut env, false);
+    // The typed text stays in sight, where there is some.
+    let editors = |c: &Composer, env: &Env| {
+        let tree = iced::advanced::widget::Tree::new(c.view(&view_ctx(env)).as_widget());
+        crate::tree_probe::states(&tree, crate::tree_probe::text_editor_tag()).len()
+    };
+    assert_eq!((editors(&c, &env), editors(&thread, &env)), (1, 0));
+    for c in [&c, &thread] {
+        let shown = texts(c, &env);
+        assert!(
+            shown.contains(&t!("e2e.ask_room_off").into_owned()),
+            "{shown:?}"
+        );
+        assert_eq!(
+            shown.len(),
+            3,
+            "an icon, the sentence, one button: {shown:?}"
+        );
+    }
+    // Enter sends nothing and loses nothing.
+    for _ in 0..2 {
+        let a = c.update(Message::Send, &mut env.ctx());
+        assert!(matches!(&a.effects[..], [Effect::Toast(..)]));
+    }
+    assert!(env.ws.pending_messages("R1").is_empty());
+    // The button stands where the toolbar was: a click that was meant for
+    // that is no answer.
+    let click = |after| {
+        crate::tree_probe::click_text_after(c.view(&view_ctx(&env)), &button, after).unwrap()
+    };
+    let seen = rustket_ui::widget::SETTLE;
+    assert!(click(seen - std::time::Duration::from_millis(1)).is_empty());
+    assert!(matches!(
+        click(seen)[..],
+        [Message::WriteReadable(Why::RoomOff)]
+    ));
+    let plain = |c: &Composer, env: &Env| !c.placeholder_text(&env.ws).starts_with("Not encrypted");
+    assert!(plain(&c, &env) && plain(&thread, &env));
+    // Pressed under another sentence than the one shown now: not an answer.
+    let _ = c.update(Message::WriteReadable(Why::ServerOff), &mut env.ctx());
+    assert!(texts(&c, &env).contains(&button));
+    let _ = thread.update(Message::WriteReadable(Why::RoomOff), &mut env.ctx());
+    assert!(
+        !texts(&c, &env).contains(&button),
+        "asked once for the room"
+    );
+    assert_eq!(c.content.text().trim(), "hello");
+    assert!(
+        !plain(&c, &env) && !plain(&thread, &env),
+        "the field says that the room is readable"
+    );
+    assert!(
+        env.ws.pending_messages("R1").is_empty(),
+        "an answer is no send"
+    );
+    let _ = c.update(Message::Send, &mut env.ctx());
+    assert_eq!(env.ws.pending_messages("R1").len(), 1);
+    // The next switch-off asks again.
+    encrypt_r1(&mut env, true);
+    encrypt_r1(&mut env, false);
+    assert!(texts(&c, &env).contains(&button));
+    encrypt_r1(&mut env, true);
+    assert!(plain(&c, &env), "no answer in use");
+}
+
+/// The question fits beside a panel, at a large text size and in every
+/// language.
+#[test]
+fn the_question_fits_a_narrow_composer() {
+    for locale in ["en", "ru", "es", "th", "zh"] {
+        for why in Why::ALL {
+            // 240 px at twice the size is 120 px at one.
+            for width in [120.0, 180.0, 240.0, 400.0, 900.0] {
+                for help in [
+                    None,
+                    Some("e2e.ask_key_password"),
+                    Some("e2e.ask_key_member"),
+                ] {
+                    let view = crate::e2e::room::ask_in(why, help, (), ("R1", 0), locale);
+                    let o = crate::tree_probe::overflow(view, width, 1200.0);
+                    assert!(
+                        o.overdrawn.is_empty(),
+                        "{locale} {width}: {:?}",
+                        o.overdrawn
+                    );
+                    assert_eq!(o.ink_beyond, 0, "{locale} {width}");
+                }
+            }
+        }
+    }
+}
+
+/// The text above the question can be read, selected and copied; nothing
+/// changes or sends it.
+#[test]
+fn the_text_above_the_question_only_reads() {
+    let mut env = Env::new("t-held");
+    let mut c = Composer::new("R1");
+    type_text(&mut c, &mut env, "one two");
+    let press = |key: Key, modifiers, text: Option<&str>| {
+        super::view::held_binding(KeyPress {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            modifiers,
+            text: text.map(Into::into),
+            status: Status::Focused { is_hovered: false },
+        })
+    };
+    let ch = |c: &str| Key::Character(c.into());
+    let none = Modifiers::empty();
+    let named = Key::Named;
+    assert!(press(named(key::Named::Enter), none, Some("\r")).is_none());
+    assert!(press(named(key::Named::Backspace), none, None).is_none());
+    assert!(press(named(key::Named::Delete), none, None).is_none());
+    assert!(press(ch("x"), none, Some("x")).is_none());
+    assert!(press(ch("x"), Modifiers::COMMAND, None).is_none(), "cut");
+    assert!(press(ch("v"), Modifiers::COMMAND, None).is_none(), "paste");
+    assert!(matches!(
+        press(ch("c"), Modifiers::COMMAND, None),
+        Some(Binding::Copy)
+    ));
+    assert!(matches!(
+        press(ch("a"), Modifiers::COMMAND, None),
+        Some(Binding::SelectAll)
+    ));
+    // An input method commits its text without a key.
+    let _ = c.update(
+        Message::Held(EditorAction::Edit(Edit::Insert('x'))),
+        &mut env.ctx(),
+    );
+    assert_eq!(c.text(), "one two");
+    let _ = c.update(Message::Held(EditorAction::SelectAll), &mut env.ctx());
+    assert_eq!(c.content.selection().as_deref(), Some("one two"));
+}
+
+/// Without the key the question names the way to it.
+#[tokio::test]
+async fn the_question_without_a_key_says_who_has_it() {
+    let mut env = Env::new("t-ask-help");
+    e2e_setting(&mut env, "E2E_Enable", true);
+    e2e_setting(&mut env, "E2E_Allow_Unencrypted_Messages", true);
+    encrypt_r1(&mut env, true);
+    let locked = crate::e2e::shown::tests::locked_manager().await;
+    env.ws.set_e2e(Some(locked));
+    let shown = crate::tree_probe::texts(Composer::new("R1").view(&view_ctx(&env)));
+    let (ask, help) = (t!("e2e.ask_no_key"), t!("e2e.ask_key_password"));
+    let both = |t: &String| t.starts_with(&*ask) && t.ends_with(&*help);
+    assert!(shown.iter().any(both), "{shown:?}");
+    // The account's keys are here, the room's is another member's to give.
+    let (ready, ..) = crate::e2e::shown::tests::ready_manager_with_key("R2").await;
+    env.ws.set_e2e(Some(ready));
+    let help = |why| crate::e2e::outgoing::ask_help(&env.ws, why);
+    assert_eq!(help(Why::NoKey), Some("e2e.ask_key_member"));
+    assert_eq!((help(Why::RoomOff), help(Why::ServerOff)), (None, None));
+}
+
+/// Files dropped while the question is open: their dialog is in sight at
+/// once, with the question and a button of its own; its yes is the room's.
+#[test]
+fn files_dropped_under_the_question_ask_in_their_dialog() {
+    let mut env = Env::new("t-ask-drop");
+    e2e_setting(&mut env, "E2E_Enable", true);
+    encrypt_r1(&mut env, true);
+    encrypt_r1(&mut env, false);
+    let mut c = Composer::new("R1");
+    let file = upload::load_bytes(
+        "a.txt".into(),
+        "text/plain".into(),
+        std::sync::Arc::new(b"x".to_vec()),
+        env.ws.settings(),
+    );
+    let loaded = Message::Upload(upload::Message::Loaded(vec![file]));
+    let _ = c.update(loaded, &mut env.ctx());
+    let button = t!("room_composer.upload.send_readable").into_owned();
+    let ask = t!("e2e.ask_room_off").into_owned();
+    let shown = crate::tree_probe::texts(c.view(&view_ctx(&env)));
+    assert!(shown.contains(&button), "{shown:?}");
+    assert_eq!(shown.iter().filter(|t| **t == ask).count(), 2, "{shown:?}");
+    let covered = crate::tree_probe::texts(c.view_under(&view_ctx(&env), true));
+    assert!(!covered.contains(&button), "another composer's dialog");
+    // The usual way sends nothing.
+    let a = c.update(Message::Upload(upload::Message::Send), &mut env.ctx());
+    assert!(matches!(&a.effects[..], [Effect::Toast(_, _, text)] if *text == ask));
+    let mut pressed = crate::tree_probe::click_text(c.view(&view_ctx(&env)), &button).unwrap();
+    let agreed = pressed.pop().unwrap();
+    assert!(matches!(
+        agreed,
+        Message::Upload(upload::Message::SendAgreed(Why::RoomOff))
+    ));
+    let _ = c.update(
+        Message::Upload(upload::Message::SendAgreed(Why::ServerOff)),
+        &mut env.ctx(),
+    );
+    assert!(crate::e2e::outgoing::open_question(&env.ws, "R1").is_some());
+    // Without a session the file stops at "not connected".
+    let a = c.update(agreed, &mut env.ctx());
+    let offline = t!("room_composer.upload.not_connected").into_owned();
+    assert!(matches!(&a.effects[..], [Effect::Toast(_, _, text)] if *text == offline));
+    assert!(crate::e2e::outgoing::open_question(&env.ws, "R1").is_none());
+}
+
+/// The question's button takes a click only after this very question was in
+/// sight: not when the question changed under the pointer, and not when
+/// something stood over it. The same for the button in the upload dialog.
+#[tokio::test]
+async fn a_changed_or_covered_question_counts_anew() {
+    use crate::tree_probe::seen_long;
+    let seen = rustket_ui::widget::SETTLE;
+    let file = |env: &Env| {
+        upload::load_bytes(
+            "a.txt".into(),
+            "text/plain".into(),
+            std::sync::Arc::new(b"x".to_vec()),
+            env.ws.settings(),
+        )
+    };
+    let asking = |sid: &str, why: Why| {
+        let mut env = Env::new(sid);
+        e2e_setting(&mut env, "E2E_Enable", true);
+        encrypt_r1(&mut env, true);
+        match why {
+            Why::RoomOff => encrypt_r1(&mut env, false),
+            _ => e2e_setting(&mut env, "E2E_Enable", false),
+        }
+        env
+    };
+    let off = asking("t-changed-1", Why::RoomOff);
+    let server = asking("t-changed-2", Why::ServerOff);
+    for dialog in [false, true] {
+        let button = if dialog {
+            t!("room_composer.upload.send_readable")
+        } else {
+            t!("e2e.ask_agree")
+        };
+        let mut c = Composer::new("R1");
+        let mut other_room = Composer::new("R2");
+        let mut all = asking("t-changed-3", Why::RoomOff);
+        all.ws.apply_subscription(
+            rustket_core::Change::Inserted,
+            sub("R2", "other", RoomType::Private),
+        );
+        for on in [true, false] {
+            let mut r = room("R2", "other", RoomType::Private);
+            r.encrypted = Some(on);
+            all.ws.apply_room(rustket_core::Change::Updated, r);
+        }
+        if dialog {
+            for c in [&mut c, &mut other_room] {
+                let loaded = Message::Upload(upload::Message::Loaded(vec![file(&all)]));
+                let _ = c.update(loaded, &mut all.ctx());
+            }
+        }
+        let count = |env, uncovered| ViewCtx {
+            uncovered,
+            ..view_ctx(env)
+        };
+        let click =
+            |c: &Composer, before: &ViewCtx<'_>, c2: &Composer, now: &ViewCtx<'_>, after| {
+                seen_long(c.view(before))
+                    .click(c2.view(now), &button, after)
+                    .unwrap()
+                    .len()
+            };
+        let zero = std::time::Duration::ZERO;
+        let (a, b) = (count(&off, 0), count(&server, 0));
+        assert_eq!(click(&c, &a, &c, &a, zero), 1, "the same: {dialog}");
+        assert_eq!(click(&c, &a, &c, &b, zero), 0, "another reason: {dialog}");
+        assert_eq!(click(&c, &a, &c, &b, seen), 1, "{dialog}");
+        let one = count(&all, 0);
+        assert_eq!(
+            click(&c, &one, &other_room, &one, zero),
+            0,
+            "another room: {dialog}"
+        );
+        let uncovered = count(&off, 1);
+        assert_eq!(click(&c, &a, &c, &uncovered, zero), 0, "covered: {dialog}");
+        assert_eq!(click(&c, &a, &c, &uncovered, seen), 1, "{dialog}");
+        if dialog {
+            // The upload dialog itself stood over the room's question.
+            let closed = Composer::new("R1");
+            let ask = t!("e2e.ask_agree");
+            let n = |after| {
+                seen_long(c.view(&a))
+                    .click(closed.view(&a), &ask, after)
+                    .unwrap()
+                    .len()
+            };
+            assert_eq!((n(zero), n(seen)), (0, 1));
+        }
+    }
+}
+
+/// The yes of the upload dialog comes after the dialog was closed: no answer.
+#[test]
+fn the_yes_of_a_closed_dialog_is_none() {
+    let mut env = Env::new("t-ask-closed");
+    e2e_setting(&mut env, "E2E_Enable", true);
+    encrypt_r1(&mut env, true);
+    encrypt_r1(&mut env, false);
+    let mut c = Composer::new("R1");
+    let yes = Message::Upload(upload::Message::SendAgreed(Why::RoomOff));
+    let _ = c.update(yes, &mut env.ctx());
+    assert!(crate::e2e::outgoing::open_question(&env.ws, "R1").is_some());
+}
+
+/// The composer with `/leave` and `/away` known to the server.
+fn with_commands(sid: &str) -> Env {
+    let env = Env::new(sid);
+    let list = ["leave", "away"].map(|c| SlashCommand {
+        command: c.into(),
+        ..Default::default()
+    });
+    store_commands(&env.sid, list.into());
+    env
+}
+
+/// A command goes to the server readable: it runs where a message may go out
+/// so, after the yes too, and is never posted there as a message. In a room
+/// that must stay encrypted its text is a message like any other; while the
+/// question is open it stays in the composer.
+#[tokio::test]
+async fn commands_run_where_readable_text_may_go() {
+    let mut env = with_commands("t-commands-plain");
+    let locked = crate::e2e::shown::tests::locked_manager().await;
+    let (ready, ..) = crate::e2e::shown::tests::ready_manager_with_key("R1").await;
+    let send = |env: &mut Env| {
+        let mut c = Composer::new("R1");
+        type_text(&mut c, env, "/leave");
+        let _ = c.update(Message::AcClose, &mut env.ctx());
+        let a = c.update(Message::Send, &mut env.ctx());
+        let pending: Vec<String> = env
+            .ws
+            .pending_messages("R1")
+            .iter()
+            .map(|i| i.message.id.clone())
+            .collect();
+        for id in &pending {
+            env.ws.discard_pending("R1", None, id);
+        }
+        (runs_command(&a.effects, "leave"), pending.len(), c.text())
+    };
+    let kept = || (false, 0, "/leave".to_owned());
+    let as_message = || (false, 1, String::new());
+    let run = || (true, 0, String::new());
+    assert_eq!(send(&mut env), run());
+    e2e_setting(&mut env, "E2E_Enable", true);
+    e2e_setting(&mut env, "E2E_Allow_Unencrypted_Messages", true);
+    assert_eq!(send(&mut env), run(), "a plain room");
+    encrypt_r1(&mut env, true);
+    env.ws.set_e2e(Some(ready));
+    assert_eq!(send(&mut env), as_message(), "encrypted, though allowed");
+    e2e_setting(&mut env, "E2E_Allow_Unencrypted_Messages", false);
+    assert_eq!(send(&mut env), as_message(), "encrypted");
+    e2e_setting(&mut env, "E2E_Allow_Unencrypted_Messages", true);
+    env.ws.set_e2e(Some(locked));
+    assert_eq!(send(&mut env), kept(), "asked");
+    assert!(env.ws.agree_to_readable("R1", Why::NoKey));
+    assert_eq!(send(&mut env), run(), "agreed, the room is encrypted");
+    encrypt_r1(&mut env, false);
+    assert_eq!(send(&mut env), kept(), "asked");
+    assert!(env.ws.agree_to_readable("R1", Why::RoomOff));
+    assert_eq!(send(&mut env), run(), "agreed, a plain room");
+}
+
+/// In a room with an open question no way out takes text, a file or a command
+/// (`crate::ways_out` holds the list of the ways).
+#[test]
+fn every_way_out_is_closed_while_the_question_is_open() {
+    let mut env = with_commands("t-ways-out");
+    e2e_setting(&mut env, "E2E_Enable", true);
+    let old = msg("m1", "me", "old text");
+    env.ws.apply_message(old.clone());
+    let waiting = env.ws.new_local_message("R1", "waiting", None, false);
+    encrypt_r1(&mut env, true);
+    encrypt_r1(&mut env, false);
+    let nothing_went = |env: &Env, a: &Action<Message>, what: &str| {
+        assert!(env.ws.pending_messages("R1").is_empty(), "{what}");
+        assert_eq!(env.ws.scheduled().len(), 0, "{what}");
+        assert!(
+            !a.effects.iter().any(|e| matches!(e, Effect::UiKit(_))),
+            "{what}"
+        );
+    };
+    for (what, typed) in [("a message", "hello"), ("a command", "/leave")] {
+        let mut c = Composer::new("R1");
+        type_text(&mut c, &mut env, typed);
+        let _ = c.update(Message::AcClose, &mut env.ctx());
+        let a = c.update(Message::Send, &mut env.ctx());
+        nothing_went(&env, &a, what);
+        assert_eq!(c.text(), typed, "{what} is kept");
+        assert!(!c.can_schedule(&env.ws), "{what}");
+    }
+    let mut c = Composer::new("R1");
+    let a = c.send_poll("poll".into(), Vec::new(), &mut env.ctx());
+    nothing_went(&env, &a, "a poll");
+    use crate::e2e::outgoing::{self, UploadMode};
+    let ws = &env.ws;
+    assert!(matches!(
+        outgoing::prepare_edit(ws, "R1", &old, "new"),
+        Some(Err(_))
+    ));
+    assert!(matches!(outgoing::prepare_send(ws, &waiting), Some(Err(_))));
+    assert!(matches!(
+        outgoing::upload_mode(ws, "R1"),
+        UploadMode::Refused(_)
+    ));
+    assert!(
+        !outgoing::takes_readable_text(ws, "R1"),
+        "app buttons, first messages"
+    );
+    assert!(outgoing::slash_commands_blocked(ws, "R1"));
+}
+
+/// An app button's menu was opened over a plain room; the text typed goes with
+/// the press only if the room still is one.
+#[test]
+fn an_app_button_gets_the_text_only_while_the_room_is_plain() {
+    use crate::uikit::UiKitMsg;
+    let mut env = Env::new("t-app-button");
+    e2e_setting(&mut env, "E2E_Enable", true);
+    let press = |env: &mut Env, rid: &str| {
+        let button = UiKitMsg::Button {
+            button: Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "appId": "app", "actionId": "a", "labelI18n": "l",
+                    "context": "messageBoxAction"
+                }))
+                .unwrap(),
+            ),
+            rid: Some(rid.into()),
+            tmid: None,
+            mid: None,
+            message: Some("typed".into()),
+        };
+        let mut c = Composer::new(rid);
+        let mut a = c.update(Message::UiKit(Box::new(button)), &mut env.ctx());
+        match a.effects.pop() {
+            Some(Effect::UiKit(m)) => match *m {
+                UiKitMsg::Button { message, .. } => message,
+                m => panic!("{m:?}"),
+            },
+            e => panic!("{e:?}"),
+        }
+    };
+    assert_eq!(press(&mut env, "R1").as_deref(), Some("typed"));
+    assert_eq!(press(&mut env, "unknown"), None);
+    for on in [true, false] {
+        encrypt_r1(&mut env, on);
+        assert_eq!(press(&mut env, "R1"), None, "encrypted, then asked");
+    }
+    assert!(env.ws.agree_to_readable("R1", Why::RoomOff));
+    assert_eq!(press(&mut env, "R1").as_deref(), Some("typed"));
 }

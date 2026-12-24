@@ -124,7 +124,8 @@ pub fn results(
 
 /// Whether messages can be forwarded to joined room `e`: the user may post
 /// there, it is not end-to-end encrypted (the server must read the quote
-/// links) and not an omnichannel room.
+/// links) and has no open question before readable text, and not an
+/// omnichannel room.
 fn forward_target(ws: &Workspace, e: &RoomEntry) -> bool {
     use crate::e2e::outgoing::{Mode, mode};
     rustket_core::permissions::post_block(ws, e.rid()).is_none()
@@ -926,6 +927,15 @@ mod tests {
         );
         let fwd = rids(&results_for(&ws, &opts, "", Some(&remote), true));
         assert_eq!(fwd, vec!["d1", "r2"]);
+        // Encryption switched off: a target again once that is agreed to.
+        let mut off = ws.room("r3").unwrap().room.clone().unwrap();
+        off.encrypted = Some(false);
+        ws.apply_room(Change::Updated, off);
+        let fwd = |ws: &Workspace| rids(&results_for(ws, &opts, "", Some(&remote), true));
+        assert!(!fwd(&ws).contains(&"r3".to_owned()));
+        let why = rustket_core::e2e::memory::Why::RoomOff;
+        assert!(ws.agree_to_readable("r3", why));
+        assert!(fwd(&ws).contains(&"r3".to_owned()));
     }
 
     #[tokio::test]

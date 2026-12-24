@@ -82,6 +82,8 @@ pub mod uikit;
 pub mod updater;
 pub mod url_handler;
 pub mod videoconf;
+#[cfg(test)]
+mod ways_out;
 pub mod workspace;
 
 pub use app::App;

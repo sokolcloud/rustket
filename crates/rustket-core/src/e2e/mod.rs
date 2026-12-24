@@ -20,6 +20,7 @@ mod cache;
 mod crypt;
 mod distribution;
 pub mod files;
+pub mod memory;
 pub mod outgoing;
 pub mod passphrase;
 mod room;

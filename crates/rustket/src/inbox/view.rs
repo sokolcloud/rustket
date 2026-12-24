@@ -58,6 +58,7 @@ impl<'a> Ctx<'a> {
             prefs: self.prefs,
             connected: self.online,
             panel: None,
+            uncovered: 0,
             now: self.now,
         }
     }
@@ -72,6 +73,7 @@ impl<'a> Ctx<'a> {
             prefs: self.prefs,
             connected: self.online,
             panel: None,
+            uncovered: 0,
             now: self.now,
         }
     }

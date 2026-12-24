@@ -930,6 +930,7 @@ fn switching_threads_and_selection_rebuild_the_view_without_panicking() {
         prefs: &env.prefs,
         connected: true,
         panel: None,
+        uncovered: 0,
         now: std::time::Instant::now(),
     };
     let mut tree = Tree::new(t.view(&ctx).as_widget());
@@ -955,6 +956,7 @@ fn view_ctx(env: &Env) -> ViewCtx<'_> {
         prefs: &env.prefs,
         connected: true,
         panel: None,
+        uncovered: 0,
         now: std::time::Instant::now(),
     }
 }

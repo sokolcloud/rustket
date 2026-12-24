@@ -1017,7 +1017,7 @@ mod tests {
     }
 
     fn ws(w: &World<'_>) -> Workspace {
-        let mut ws = Workspace::new();
+        let mut ws = crate::account::actor::workspace();
         let mut room: Room = serde_json::from_value(w.room.clone()).unwrap();
         room.id = "r1".into();
         room.t = w.t;
@@ -1514,7 +1514,7 @@ mod tests {
         use rustket_core::workspace::Change;
         let rt = crate::runtime::runtime().unwrap();
         let mgr = rt.block_on(ready_manager(&["ra", "rb"]));
-        let mut w = Workspace::new();
+        let mut w = crate::account::actor::workspace();
         w.apply_setting(
             Change::Updated,
             Setting {
@@ -1564,7 +1564,7 @@ mod tests {
         use rustket_core::workspace::Change;
         let rt = crate::runtime::runtime().unwrap();
         let mgr = rt.block_on(ready_manager(&["ra"]));
-        let mut w = Workspace::new();
+        let mut w = crate::account::actor::workspace();
         w.apply_setting(
             Change::Updated,
             Setting {

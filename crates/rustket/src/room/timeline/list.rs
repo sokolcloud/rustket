@@ -1566,6 +1566,7 @@ mod tests {
                     prefs: &prefs,
                     connected: true,
                     panel: None,
+                    uncovered: 0,
                     now: std::time::Instant::now(),
                 }
             };
@@ -1702,6 +1703,7 @@ mod tests {
                 prefs: &self.prefs,
                 connected: true,
                 panel: None,
+                uncovered: 0,
                 now: std::time::Instant::now(),
             }
         }

@@ -4,6 +4,7 @@ use std::time::Instant;
 use rocketchat::RcDate;
 use rocketchat::models::{Message, Room, Subscription, User, UserStatus};
 
+use crate::e2e::memory::Why;
 use crate::settings::Settings;
 use crate::sync::{DeltaData, InitialData, Parts, RoomSync};
 use crate::timeline::TimelineItem;
@@ -67,6 +68,7 @@ impl Workspace {
             self.roles = roles.into_iter().map(|r| (r.id.clone(), r)).collect();
         }
         self.reapply_realtime_config(started_at);
+        self.note_e2e_settings();
 
         let newest_sub = subscriptions.iter().filter_map(|s| s.updated_at).max();
         let newest_room = rooms.iter().filter_map(|r| r.updated_at).max();
@@ -224,11 +226,14 @@ impl Workspace {
         }
         for s in subscriptions {
             let rid = s.rid.clone();
+            self.note_subscription(&s);
             self.rooms.entry(rid.clone()).or_default().sub = Some(s);
             self.cached_rooms.insert(rid);
         }
         for r in rooms {
             let rid = r.id.clone();
+            // A saved state takes no answer back.
+            self.note_room_copy(&r);
             self.rooms.entry(rid.clone()).or_default().room = Some(r);
             self.cached_rooms.insert(rid);
         }
@@ -444,6 +449,7 @@ impl Workspace {
             self.mark(Dirty::CUSTOM_STATUSES);
         }
         self.reapply_realtime_config(started);
+        self.note_e2e_settings();
         self.snapshot_presence(&d.presence, d.presence_full, started);
     }
 
@@ -459,6 +465,7 @@ impl Workspace {
             return;
         }
         let rid = sub.rid.clone();
+        self.note_subscription(&sub);
         let cached = self.cached_rooms.contains(&rid);
         let entry = self.rooms.entry(rid.clone()).or_default();
         if let Some(old) = entry.sub.as_ref()
@@ -472,6 +479,7 @@ impl Workspace {
             return;
         }
         entry.sub = Some(sub);
+        self.note_room(&rid);
         self.mark_room(&rid);
     }
 
@@ -484,6 +492,7 @@ impl Workspace {
             return;
         }
         let rid = room.id.clone();
+        self.note_room_copy(&room);
         let cached = self.cached_rooms.contains(&rid);
         let entry = self.rooms.entry(rid.clone()).or_default();
         if let Some(old) = entry.room.as_ref()
@@ -492,6 +501,9 @@ impl Workspace {
             && !is_newer(room.updated_at, old.updated_at)
         {
             return;
+        }
+        if room.encrypted == Some(true) {
+            self.encryption.take_back(&rid, Why::RoomOff);
         }
         if entry.room.as_ref() == Some(&room) {
             return;

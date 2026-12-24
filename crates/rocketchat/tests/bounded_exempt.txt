@@ -181,6 +181,7 @@ crates/rustket-core/src/config.rs: PinnedCertificate  LOCAL  a certificate pin t
 crates/rustket-core/src/config.rs: ServerEntry  LOCAL  a configured server in Rustket's config
 crates/rustket-core/src/config.rs: ServerId  LOCAL  Rustket's local id of a configured server
 crates/rustket-core/src/config.rs: UiPrefs  LOCAL  UI preferences in Rustket's config
+crates/rustket-core/src/e2e/memory.rs: File  LOCAL  Rustket's file of the rooms seen encrypted beside its config: account ids, room ids and answers
 crates/rustket-core/src/notify.rs: IncomingNotification  BUILT  built in the desktop's notifications (desktop/notifications) from the bounded DesktopNotification; the derive is read by tests only
 crates/rustket-core/src/notify.rs: NotificationMessage  BUILT  part of IncomingNotification, built in code
 crates/rustket-core/src/notify.rs: NotificationPayload  BUILT  part of IncomingNotification, built in code

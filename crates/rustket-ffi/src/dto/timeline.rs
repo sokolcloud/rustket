@@ -1745,7 +1745,7 @@ mod tests {
 
     /// Signed in as `me`; room `r` with `room` and `sub` when given.
     fn workspace(room: Option<Value>, sub: Option<Value>) -> Workspace {
-        let mut ws = Workspace::new();
+        let mut ws = crate::account::actor::workspace();
         ws.apply_me(
             serde_json::from_value::<User>(
                 json!({"_id": "me", "username": "me", "name": "Me Myself"}),

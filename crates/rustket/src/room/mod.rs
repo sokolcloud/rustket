@@ -51,7 +51,22 @@ pub struct ViewCtx<'a> {
     pub connected: bool,
     /// Which right panel is open (header buttons show it as active).
     pub panel: Option<&'a panel::Kind>,
+    /// How often something that stood over the room went away. A question whose
+    /// yes counts only after it was seen ([`rustket_ui::widget::settle`]) has
+    /// it in its key: once covered, it counts anew.
+    pub uncovered: u64,
     pub now: Instant,
+}
+
+impl<'a> ViewCtx<'a> {
+    /// The context of what stands under a dialog of the room while `covered`:
+    /// its count is another one then, and again when the dialog goes.
+    pub fn under(&self, covered: bool) -> ViewCtx<'a> {
+        ViewCtx {
+            uncovered: 2 * self.uncovered + u64::from(covered),
+            ..*self
+        }
+    }
 }
 
 /// Context for `update` / `on_changes`: mutable workspace plus the session.
@@ -141,7 +156,7 @@ impl Message {
 
 /// Results for a room view that is gone (room switched or closed): messages,
 /// replies and uploads of its composers still settle (see
-/// [`composer::orphan_result`]); anything else is dropped.
+/// [`composer::orphan_result`]), and so does a switch of its encryption; anything else is dropped.
 pub fn orphan_result(
     m: Message,
     server: &rustket_core::ServerId,
@@ -154,6 +169,10 @@ pub fn orphan_result(
             _,
             panel::BodyMsg::Thread(panel::thread::Msg::Composer(m)),
         )) => composer::orphan_result(m, server, rid, ws),
+        Message::Header(header::Message::E2e(m)) => {
+            crate::e2e::room::orphan_result(&m, rid, ws);
+            Vec::new()
+        }
         _ => Vec::new(),
     }
 }
@@ -1458,6 +1477,29 @@ impl RoomView {
     }
 
     pub fn view<'a>(&'a self, ctx: &ViewCtx<'a>) -> Element<'a, Message> {
+        // Dialogs and the image lightbox of the timeline and the panel
+        // cover the whole room.
+        let overlay = self
+            .timeline
+            .overlay(ctx)
+            .map(|(k, e, d)| (k, e.map(Message::Timeline), Message::Timeline(d)))
+            .or_else(|| {
+                self.panel
+                    .overlay(ctx)
+                    .map(|(k, e, d)| (k + 10, e.map(Message::Panel), Message::Panel(d)))
+            })
+            .or_else(|| {
+                self.omni
+                    .overlay(ctx)
+                    .map(|(k, e, d)| (k, e.map(Message::Omni), Message::Omni(d)))
+            })
+            .or_else(|| {
+                self.header
+                    .overlay(ctx)
+                    .map(|(e, d)| (40, e.map(Message::Header), Message::Header(d)))
+            });
+        let thread_dialog = self.panel.thread_dialog_shown(ctx.workspace);
+        let ctx = &ctx.under(overlay.is_some() || thread_dialog || self.panel.expanded());
         let timeline: Element<'a, Message> = if preview_blocked(ctx.workspace, &self.rid) {
             empty_state(
                 Icon::Lock,
@@ -1487,9 +1529,7 @@ impl RoomView {
         };
         // A dialog of the thread's composer hides the room composer's: one
         // composer dialog on screen, the only one that gets the keys.
-        let composer_view = self
-            .composer
-            .view_under(ctx, self.panel.thread_dialog_shown(ctx.workspace));
+        let composer_view = self.composer.view_under(ctx, thread_dialog);
         let main = column![
             self.header.view(ctx).map(Message::Header),
             container(timeline)
@@ -1555,27 +1595,6 @@ impl RoomView {
             side,
             side_width,
         );
-        // Dialogs and the image lightbox of the timeline and the panel
-        // cover the whole room.
-        let overlay = self
-            .timeline
-            .overlay(ctx)
-            .map(|(k, e, d)| (k, e.map(Message::Timeline), Message::Timeline(d)))
-            .or_else(|| {
-                self.panel
-                    .overlay(ctx)
-                    .map(|(k, e, d)| (k + 10, e.map(Message::Panel), Message::Panel(d)))
-            })
-            .or_else(|| {
-                self.omni
-                    .overlay(ctx)
-                    .map(|(k, e, d)| (k, e.map(Message::Omni), Message::Omni(d)))
-            })
-            .or_else(|| {
-                self.header
-                    .overlay(ctx)
-                    .map(|(e, d)| (40, e.map(Message::Header), Message::Header(d)))
-            });
         let (overlay, dismiss) = match overlay {
             Some((k, e, d)) => (Some((k, e)), Some(d)),
             None => (None, None),
@@ -3402,6 +3421,7 @@ mod tests {
             prefs,
             connected: true,
             panel: None,
+            uncovered: 0,
             now: std::time::Instant::now(),
         }
     }

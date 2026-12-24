@@ -205,24 +205,21 @@ pub fn focus_after<M: Send + 'static>(
     ids.0
 }
 
+const PROBE_SIZE: iced::Size = iced::Size::new(1280.0, 800.0);
+
 fn probe_ui<'a, M>(
     view: Element<'a, M>,
 ) -> (
     iced_runtime::user_interface::UserInterface<'a, M, iced::Theme, iced::Renderer>,
     iced::Renderer,
 ) {
-    use iced::{Pixels, Size};
+    use iced::Pixels;
     use iced_runtime::user_interface::{Cache, UserInterface};
     let mut renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
         rustket_ui::theme::font_regular(),
         Pixels(rustket_ui::theme::TEXT_BODY),
     ));
-    let ui = UserInterface::build(
-        view,
-        Size::new(1280.0, 800.0),
-        Cache::default(),
-        &mut renderer,
-    );
+    let ui = UserInterface::build(view, PROBE_SIZE, Cache::default(), &mut renderer);
     (ui, renderer)
 }
 
@@ -342,8 +339,29 @@ pub fn texts_in_turn<'a, M: 'a>(
 
 /// The messages a left click on the first text widget showing `label` in
 /// `view` (laid out at 1280x800) publishes; `None` when no such text is
-/// laid out.
+/// laid out. The view was in sight for a while
+/// (`rustket_ui::widget::settle`).
 pub fn click_text<M>(view: Element<'_, M>, label: &str) -> Option<Vec<M>> {
+    click_text_after(view, label, rustket_ui::widget::SETTLE)
+}
+
+/// [`click_text`] on a view that is in sight since `seen`.
+pub fn click_text_after<M>(
+    view: Element<'_, M>,
+    label: &str,
+    seen: std::time::Duration,
+) -> Option<Vec<M>> {
+    let (ui, renderer) = probe_ui(view);
+    click_in(ui, renderer, label, std::time::Instant::now(), seen)
+}
+
+fn click_in<M>(
+    mut ui: iced_runtime::user_interface::UserInterface<'_, M, iced::Theme, iced::Renderer>,
+    mut renderer: iced::Renderer,
+    label: &str,
+    first: std::time::Instant,
+    seen: std::time::Duration,
+) -> Option<Vec<M>> {
     use iced::advanced::widget::{Id, Operation};
     use iced::{Rectangle, mouse};
 
@@ -359,11 +377,13 @@ pub fn click_text<M>(view: Element<'_, M>, label: &str) -> Option<Vec<M>> {
         }
     }
 
-    let (mut ui, mut renderer) = probe_ui(view);
     let mut find = Find(label, None);
     ui.operate(&renderer, &mut find);
     let at = find.1?.center();
+    let redraw = |at| iced::Event::Window(iced::window::Event::RedrawRequested(at));
     let events = [
+        redraw(first),
+        redraw(first + seen),
         iced::Event::Mouse(mouse::Event::CursorMoved { position: at }),
         iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
         iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
@@ -377,6 +397,51 @@ pub fn click_text<M>(view: Element<'_, M>, label: &str) -> Option<Vec<M>> {
         &mut messages,
     );
     Some(messages)
+}
+
+/// What stays of a view that was in sight long enough for every button of it.
+pub struct Seen {
+    cache: iced_runtime::user_interface::Cache,
+    renderer: iced::Renderer,
+    at: std::time::Instant,
+}
+
+pub fn seen_long<M>(view: Element<'_, M>) -> Seen {
+    let (mut ui, mut renderer) = probe_ui(view);
+    let first = std::time::Instant::now();
+    let at = first + rustket_ui::widget::SETTLE * 3;
+    let events =
+        [first, at].map(|at| iced::Event::Window(iced::window::Event::RedrawRequested(at)));
+    let _ = ui.update(
+        &events,
+        iced::mouse::Cursor::Unavailable,
+        &mut renderer,
+        &mut iced::advanced::clipboard::Null,
+        &mut Vec::new(),
+    );
+    Seen {
+        cache: ui.into_cache(),
+        renderer,
+        at,
+    }
+}
+
+impl Seen {
+    /// [`click_text_after`] on `view` that takes the place of the seen one.
+    pub fn click<M>(
+        mut self,
+        view: Element<'_, M>,
+        label: &str,
+        seen: std::time::Duration,
+    ) -> Option<Vec<M>> {
+        let ui = iced_runtime::user_interface::UserInterface::build(
+            view,
+            PROBE_SIZE,
+            self.cache,
+            &mut self.renderer,
+        );
+        click_in(ui, self.renderer, label, self.at, seen)
+    }
 }
 
 /// The texts of the overlays (tooltips) that `view`, laid out `width` x

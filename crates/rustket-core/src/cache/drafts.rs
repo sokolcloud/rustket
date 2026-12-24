@@ -7,7 +7,9 @@
 //!   ([`room_plaintext_on_disk`], asked at every write), of at most
 //!   [`MAX_DRAFT_CHARS`], [`MAX_DRAFTS_BYTES`] in all (the shortest first),
 //!   each whole or not at all. A draft seen in an encrypted room stays off
-//!   the disk until it is sent or cleared, whatever the room is later.
+//!   the disk until it is sent or cleared, whatever the room is later. One
+//!   that is on the disk stays there while its room only may have been
+//!   encrypted.
 //! - Written as a set, also while offline, in the batch of the outbox row the
 //!   draft became: after a crash the text is one of the two, never both.
 
@@ -17,6 +19,7 @@ use rocketchat::bound::MAX_ID;
 
 use super::Batch;
 use super::account::{AccountCache, live};
+use crate::e2e::memory::Why;
 use crate::workspace::DraftKey;
 use crate::{Dirty, Workspace};
 
@@ -41,9 +44,21 @@ impl std::fmt::Debug for CachedDraft {
 }
 
 /// Whether plaintext of room `rid` may be written to disk: its room and
-/// subscription are known, it is not encrypted and holds no room key (it is
-/// not, and was not, an E2E room). `None`: its room object is not known.
+/// subscription are known, it is not encrypted and was never seen so, as far
+/// as that can be told (also where the person agreed to write readable text).
+/// `None`: its room object is not known.
 pub fn room_plaintext_on_disk(ws: &Workspace, rid: &str) -> Option<bool> {
+    let memory = ws.encryption_memory();
+    // It was never seen encrypted, and the person said that it is plain.
+    let plain = !memory.rooms().contains(rid) && memory.answered(rid, Why::RoomOff);
+    if ws.asks_before_readable() && memory.asks(rid) && !plain {
+        return Some(false);
+    }
+    plain_room(ws, rid)
+}
+
+/// The same by what the room is now.
+pub fn plain_room(ws: &Workspace, rid: &str) -> Option<bool> {
     match ws.room(rid) {
         Some(_) if encrypted(ws, rid) => Some(false),
         Some(e) if e.room.is_some() => Some(e.sub.is_some()),
@@ -104,13 +119,21 @@ impl DraftsState {
             return Vec::new();
         }
         let live = live(ws);
+        let seen = ws.encryption_memory().rooms();
+        let room = |k: &DraftKey| {
+            // It is not lost by a sign, or because the memory cannot tell.
+            if self.stored.binary_search(k).is_ok() && !seen.contains(&k.0) {
+                plain_room(ws, &k.0)
+            } else {
+                room_plaintext_on_disk(ws, &k.0)
+            }
+        };
         let mut kept: Vec<_> = ws
             .drafts()
             .iter()
             .filter(|(k, text)| {
                 !self.sealed.contains(k)
-                    && room_plaintext_on_disk(ws, &k.0)
-                        .unwrap_or_else(|| !live && self.from_disk.contains(k))
+                    && room(k).unwrap_or_else(|| !live && self.from_disk.contains(k))
                     && fits(&k.0, k.1.as_deref(), text)
             })
             .collect();

@@ -584,6 +584,7 @@ async fn a_delta_without_settings_does_not_trust_e2e_off() {
     );
     let from = SyncSince::owed_by(&ws).unwrap();
     ws.apply_owed(fetch_owed(&mock.rest, from).await);
+    assert!(ws.agree_to_readable("r1", crate::e2e::memory::Why::ServerOff));
     assert!(matches!(mode(&ws, "r1"), Mode::Plain));
 
     mock.answer(move |path, _| (path == SETTINGS).then(|| e2e(true)));

@@ -899,6 +899,7 @@ impl DeliveryTexts {
             Some(WaitFor::Room(Blocked::RoomUnknown)) => {
                 t!("e2e.composer_room_unknown", locale = locale)
             }
+            Some(WaitFor::Room(Blocked::Ask(_))) => t!("cache.waiting_ask", locale = locale),
         };
         let again = if waiting.is_some() {
             t!("scheduled.send_now", locale = locale)
@@ -988,6 +989,7 @@ fn thread_unsent(id: &str) -> El {
 mod tests {
     use super::*;
     use rocketchat::models::UserRef;
+    use rustket_core::e2e::memory::Why;
 
     #[test]
     fn plurals() {
@@ -2014,6 +2016,11 @@ mod tests {
                 false,
             ),
             (
+                WaitFor::Room(Blocked::Ask(Why::ServerOff)),
+                "Sent once you agree below to write unencrypted; lost when you quit the app",
+                false,
+            ),
+            (
                 WaitFor::Encryption,
                 "Only sent encrypted, and encryption is off here now; lost when you quit the app",
                 false,
@@ -2050,6 +2057,7 @@ mod tests {
             Some(WaitFor::Room(Blocked::NoKey)),
             Some(WaitFor::Room(Blocked::RoomUnknown)),
             Some(WaitFor::Room(Blocked::SettingsUnknown)),
+            Some(WaitFor::Room(Blocked::Ask(Why::RoomOff))),
         ];
         for locale in ["en", "ru", "es", "th", "zh"] {
             let reason = t!("e2e.composer_room_unknown", locale = locale);

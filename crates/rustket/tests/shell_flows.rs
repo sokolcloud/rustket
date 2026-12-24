@@ -367,7 +367,7 @@ async fn late_result_of_a_closed_dialog_skips_the_next_one() {
         a_instance,
         Box::new(Message::CreateRoom(
             sid.clone(),
-            create_room::Message::Created(Box::new(Err(failure))),
+            create_room::Message::Created(Box::new(Err(failure)), false),
         )),
     ));
     let open = app

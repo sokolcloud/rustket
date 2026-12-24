@@ -205,13 +205,15 @@ impl App {
 
     /// When a confirmation is (or became) the top dialog it starts disarmed and
     /// arms after [`CONFIRM_ARM_DELAY`]. It is not seen under a call dialog, the
-    /// terms or the blocking screen: there it neither arms nor stays armed. A
-    /// card that leaves the corner may have stood over the yes: it arms anew.
+    /// terms or the blocking screen: there it neither arms nor stays armed.
+    /// What goes may have stood over the yes (a card in the corner): it arms
+    /// anew, and so does a question in a room ([`App::uncovered`]).
     fn rearm_top_confirmation(&mut self) -> Task<Message> {
         let stamp = self.next_stamp();
-        let cards = self.corner_ids();
-        let left = self.corner_seen.iter().any(|c| !cards.contains(c));
-        self.corner_seen = cards;
+        let covers = self.covers();
+        let left = self.covers_seen.iter().any(|c| !covers.contains(c));
+        self.covers_seen = covers;
+        self.uncovered += u64::from(left);
         let covered = self.calls.dialog.is_some() || !self.accounts_live();
         let Some((armed, s)) = self.modals.last_mut().and_then(Modal::arming) else {
             return Task::none();
@@ -698,7 +700,7 @@ impl App {
         ])
     }
 
-    pub(super) fn remove_server(&mut self, sid: &ServerId) -> Task<Message> {
+    pub(crate) fn remove_server(&mut self, sid: &ServerId) -> Task<Message> {
         // Managed servers, and every server while adding and removing is
         // off, stay (docs/policy.md section 9.1).
         if !self.may_remove_server(sid) {
@@ -707,6 +709,9 @@ impl App {
         let t = self.logout(sid, false);
         self.servers.remove(sid);
         self.config.remove_server(sid);
+        if let Some(k) = &mut self.kept_rooms {
+            k.remove(sid);
+        }
         self.drop_token_confirmations(sid);
         self.active = self
             .config
@@ -1078,6 +1083,129 @@ mod tests {
         assert!(app.servers[&sid].login.as_ref().unwrap().pending.is_some());
         let kept = &app.config.server(&sid).unwrap().http_confirmed_url;
         assert_eq!(kept.as_deref(), Some(HTTP));
+    }
+
+    /// The question of a room under a dialog of the app or of the room: the
+    /// first click after the dialog went is no answer.
+    #[tokio::test]
+    async fn a_covered_question_takes_no_first_click() {
+        use crate::room;
+        use rocketchat::models::{Room, RoomType, Subscription};
+        use rustket_core::Change;
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let sid = http_config(dir.path(), Some("U1"));
+        let mut app = started_from(dir.path(), Some("T1"));
+        let ws = &mut app.servers.get_mut(&sid).unwrap().workspace;
+        ws.apply_subscription(
+            Change::Inserted,
+            Subscription {
+                rid: "r".into(),
+                t: RoomType::Private,
+                open: true,
+                ..Default::default()
+            },
+        );
+        for on in [true, false] {
+            let r = Room {
+                id: "r".into(),
+                t: RoomType::Private,
+                encrypted: Some(on),
+                ..Default::default()
+            };
+            ws.apply_room(Change::Updated, r);
+        }
+        let epoch = app.servers[&sid].generation;
+        let _ = app.open_room(&sid, "r");
+        let _ = app.update(Message::Noop);
+        let button = t!("e2e.ask_agree").into_owned();
+        let dialog = |app: &mut App, m| {
+            let m = room::Message::Header(room::header::Message::E2e(m));
+            let _ = app.update(Message::Room(sid.clone(), epoch, "r".into(), m));
+        };
+        for of_the_room in [false, true] {
+            if of_the_room {
+                use crate::e2e::room::{Dialog, Msg};
+                dialog(&mut app, Msg::Open(Dialog::Enable));
+            } else {
+                app.modals.push(Modal::Shortcuts);
+                let _ = app.update(Message::Noop);
+            }
+            let look = || crate::tree_probe::seen_long(app.view());
+            let under = [look(), look()];
+            if of_the_room {
+                dialog(&mut app, crate::e2e::room::Msg::Cancel);
+            } else {
+                let _ = app.update(Message::CloseModal);
+            }
+            let waits = [Duration::ZERO, rustket_ui::widget::SETTLE];
+            let clicks: Vec<usize> = under
+                .into_iter()
+                .zip(waits)
+                .map(|(seen, after)| seen.click(app.view(), &button, after).unwrap().len())
+                .collect();
+            assert_eq!(clicks[0] + 1, clicks[1], "{of_the_room}: {clicks:?}");
+        }
+    }
+
+    /// Whatever stood over a room and went makes its question count anew, once
+    /// each; what comes does not.
+    #[tokio::test]
+    async fn what_goes_from_over_a_room_is_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = http_config(dir.path(), Some("U1"));
+        let mut app = started_from(dir.path(), Some("T1"));
+        let _ = app.update(Message::Noop);
+        type Do = fn(&mut App, &ServerId);
+        let call: Do = |app, sid| {
+            let dialog = crate::videoconf::Dialog::Info {
+                call_id: "c".into(),
+            };
+            app.calls.dialog = Some((sid.clone(), dialog));
+        };
+        let covers: [(&str, Do, Do); 5] = [
+            (
+                "a dialog",
+                |app, _| app.modals.push(Modal::Shortcuts),
+                |app, _| app.modals.clear(),
+            ),
+            ("a call's dialog", call, |app, _| app.calls.dialog = None),
+            (
+                "the terms",
+                |app, _| app.config.accepted_terms = 0,
+                |app, _| crate::legal::accept_terms(&mut app.config),
+            ),
+            (
+                "a card",
+                |app, _| {
+                    let _ = app.toast(BannerKind::Info, "one", "");
+                },
+                |app, _| app.toasts.clear(),
+            ),
+            (
+                "the E2E dialog",
+                |app, sid| {
+                    let s = app.servers.get_mut(sid).unwrap();
+                    s.e2e.modal = Some(crate::e2e::Modal::EnterPassword {
+                        input: Default::default(),
+                        busy: false,
+                        error: None,
+                    });
+                },
+                |app, sid| app.servers.get_mut(sid).unwrap().e2e.modal = None,
+            ),
+        ];
+        for (what, comes, goes) in covers {
+            let before = app.uncovered;
+            comes(&mut app, &sid);
+            let _ = app.update(Message::Noop);
+            assert_eq!(app.uncovered, before, "{what} comes");
+            goes(&mut app, &sid);
+            for _ in 0..2 {
+                let _ = app.update(Message::Noop);
+                assert_eq!(app.uncovered, before + 1, "{what} goes");
+            }
+        }
     }
 
     /// Escape and the backdrop answer the question with no, at once.

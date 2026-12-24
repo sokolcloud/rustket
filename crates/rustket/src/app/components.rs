@@ -707,6 +707,9 @@ impl App {
             Modal::CreateRoom(id, c) if *id == sid => Some(c),
             _ => None,
         }) else {
+            if let Some(s) = self.servers.get_mut(&sid) {
+                create_room::orphan_result(&m, &mut s.workspace);
+            }
             return Task::none();
         };
         let Some((mut ctx, _)) =
@@ -760,6 +763,12 @@ impl App {
         match m {
             Message::CreateRoom(sid, m) if instance == self.dialog_instances.0 => {
                 self.on_create_room(sid, m)
+            }
+            Message::CreateRoom(sid, m) => {
+                if let Some(s) = self.servers.get_mut(&sid) {
+                    create_room::orphan_result(&m, &mut s.workspace);
+                }
+                Task::none()
             }
             Message::QuickSwitcher(sid, m) if instance == self.dialog_instances.1 => {
                 self.on_quick_switcher(sid, m)

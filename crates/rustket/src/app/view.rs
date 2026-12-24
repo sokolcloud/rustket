@@ -66,7 +66,7 @@ impl App {
 
     /// What stands in the corner now: the toasts and [`Self::corner_cards`],
     /// each by an id that lasts as long as its size.
-    pub(super) fn corner_ids(&self) -> Vec<String> {
+    fn corner_ids(&self) -> Vec<String> {
         let mut ids: Vec<_> = self.toasts.iter().map(|t| format!("t{}", t.id)).collect();
         for (sid, m) in self
             .servers
@@ -84,6 +84,34 @@ impl App {
         {
             let phase = std::mem::discriminant(self.updater.shown());
             ids.push(format!("u{phase:?}"));
+        }
+        ids
+    }
+
+    /// What may stand over a room's question now, by id: the corner's cards,
+    /// the dialogs, a call's dialog, the terms and the blocking screen; also
+    /// which server is shown.
+    pub(super) fn covers(&self) -> Vec<String> {
+        let mut ids = self.corner_ids();
+        ids.extend(self.modals.iter().enumerate().map(|(i, m)| {
+            let kind = std::mem::discriminant(m);
+            format!("m{i}{kind:?}")
+        }));
+        if self.calls.dialog.is_some() {
+            ids.push("call".into());
+        }
+        if crate::legal::terms_pending(&self.config) {
+            ids.push("terms".into());
+        }
+        if self.policy.is_blocked() {
+            ids.push("blocked".into());
+        }
+        if let Some(s) = self.active.as_ref().and_then(|id| self.servers.get(id)) {
+            ids.push(format!("s{}", s.id));
+            if s.e2e.modal.is_some() {
+                ids.push("e2e".into());
+            }
+            ids.extend(crate::uikit::overlay_key(&s.workspace).map(|k| format!("k{k}")));
         }
         ids
     }
@@ -343,6 +371,7 @@ impl App {
                         prefs: &self.config.ui,
                         connected: s.workspace.connection().clone() == ConnectionState::Connected,
                         panel: rv.panel.kind(),
+                        uncovered: self.uncovered,
                         now,
                     };
                     let (sid, rid, epoch) = (sid.clone(), rv.rid.clone(), s.generation);

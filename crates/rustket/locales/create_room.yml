@@ -227,6 +227,18 @@ create_room.first_message_encrypted:
   es: "La sala principal tiene cifrado de extremo a extremo: una discusión cifrada no puede empezar con un mensaje."
   th: "ห้องหลักเข้ารหัสแบบต้นทางถึงปลายทาง: การสนทนาที่เข้ารหัสไม่สามารถเริ่มด้วยข้อความได้"
   zh: "父聊天室已启用端到端加密：加密讨论不能以消息开始。"
+create_room.first_message_unknown:
+  en: "A first message is sent unencrypted, and it is not certain that the parent room allows this. Create the discussion first, then write in it."
+  ru: "Первое сообщение отправляется без шифрования, а допускает ли это родительская комната, неизвестно. Сначала создайте обсуждение, затем напишите в нём."
+  es: "El primer mensaje se envía sin cifrar y no se sabe con certeza si la sala principal lo permite. Crea primero la discusión y escribe después en ella."
+  th: "ข้อความแรกจะถูกส่งแบบไม่เข้ารหัส และยังไม่แน่ชัดว่าห้องหลักยอมให้ทำเช่นนั้นหรือไม่ ให้สร้างการสนทนาก่อน แล้วค่อยเขียนในนั้น"
+  zh: "第一条消息以未加密方式发送，而目前无法确定父聊天室是否允许这样做。请先创建讨论，然后再在其中发言。"
+create_room.first_message_asks:
+  en: "A first message is sent unencrypted, and the parent room asks before that. Answer the question in the parent room, or create the discussion first and then write in it."
+  ru: "Первое сообщение отправляется без шифрования, а родительская комната сначала спрашивает об этом. Ответьте на вопрос в родительской комнате или сначала создайте обсуждение, а затем напишите в нём."
+  es: "El primer mensaje se envía sin cifrar y la sala principal pregunta antes. Responde a la pregunta en la sala principal, o crea primero la discusión y escribe después en ella."
+  th: "ข้อความแรกจะถูกส่งแบบไม่เข้ารหัส และห้องหลักจะถามก่อน ให้ตอบคำถามในห้องหลัก หรือสร้างการสนทนาก่อน แล้วค่อยเขียนในนั้น"
+  zh: "第一条消息以未加密方式发送，而父聊天室会先就此询问。请先在父聊天室中回答该问题，或先创建讨论，然后再在其中发言。"
 create_room.title_discussion:
   en: "Create discussion"
   ru: "Создать обсуждение"

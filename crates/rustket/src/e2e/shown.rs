@@ -184,6 +184,33 @@ pub(crate) mod tests {
         (mgr, key, server)
     }
 
+    /// A manager whose keys wait for the E2E password: this device has no key
+    /// of any room.
+    pub(crate) async fn locked_manager() -> E2eManager {
+        let (public, _, backup) = my_keys();
+        let body =
+            serde_json::json!({"public_key": public, "private_key": backup, "success": true});
+        let tls = crate::session::tls_for(&[]).unwrap();
+        let rest = rocketchat::RestClient::new(stub_server(body.to_string()).await, &tls).unwrap();
+        let mgr = E2eManager::new(
+            rest,
+            std::sync::Arc::new(rustket_core::secrets::MemoryStore::new()),
+            &rustket_core::ServerId("s-locked".into()),
+            "me",
+            rustket_core::e2e::E2eSettings {
+                enabled: true,
+                ..Default::default()
+            },
+            Default::default(),
+        );
+        mgr.start().await.unwrap();
+        assert_eq!(
+            mgr.account_state(),
+            rustket_core::e2e::AccountE2eState::EnterPassword { failed: false }
+        );
+        mgr
+    }
+
     async fn manager_on(
         rid: &str,
         server: ServerUrl,

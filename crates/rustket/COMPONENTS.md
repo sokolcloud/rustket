@@ -562,6 +562,14 @@ passphrase; `e2e::forget_keys` on every rejected token (failed resume,
 - Sending: `e2e::outgoing::{mode, prepare_send, prepare_edit, upload_mode}`;
   an encrypted message is never sent or edited as plaintext (the composer
   keeps the message being edited and checks `e2e::room::check_edit`).
+- Rooms seen encrypted and the answers to the question before readable text
+  live in the workspace (`Workspace::encryption_memory`); `e2e::kept`
+  (`App::kept_rooms`) restores them for a server's account before it can send,
+  writes what changed on a thread of its own and is flushed when the app ends
+  (`docs/e2e.md` §7.6.1). `e2e::outgoing::open_question` says whether a room
+  asks now. A button that sends readable text sits in
+  `rustket_ui::widget::settle`: it takes no press in its first 800 ms, and none
+  again until then once something stood over it (`room::ViewCtx::uncovered` in the key).
 - Room UI: `e2e::room` (header key icon, menu entries and dialogs kept by
   `Header`, body replacement, composer notices, `filter_actions`). Room
   components ask for the account modal with `Effect::E2e(RoomRequest)`.

@@ -26,6 +26,7 @@ mod popover;
 mod presence;
 mod reorder;
 pub mod selectable;
+mod settle;
 mod side_panel;
 mod sidebar;
 mod spinner;
@@ -79,6 +80,7 @@ pub use overlay::{TOAST_WIDTH, Toast, dialog, modal, modal_keyed, toasts, toasts
 pub use popover::{Placement, popover};
 pub use presence::{Presence, presence_dot};
 pub use reorder::{ReorderArea, ReorderHandle, reorder_area};
+pub use settle::{SETTLE, settle};
 pub use side_panel::{MIN_MAIN_WIDTH, MIN_SIDE_WIDTH, side_panel};
 pub use sidebar::{
     Density, RailIcon, RoomListItemProps, RowColors, add_server_button, room_list_item, row_colors,

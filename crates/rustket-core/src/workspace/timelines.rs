@@ -2,6 +2,7 @@ use rocketchat::RcDate;
 use rocketchat::models::{Message, Paginated};
 use rocketchat::rest::HistoryCursor;
 
+use crate::e2e::memory::Why;
 use crate::e2e::outgoing;
 use crate::timeline::{DeliveryState, PageTicket, Timeline, TimelineItem, WaitFor};
 
@@ -407,11 +408,28 @@ impl Workspace {
     }
 
     pub(super) fn set_seal(&mut self, id: &str, seal: Seal) {
-        if seal == Seal::Encrypted {
+        let kept = match self.seals.get(id) {
+            Some(Seal::Encrypted) => true,
+            Some(Seal::Asks) => matches!(seal, Seal::Question(_)),
+            Some(Seal::Question(_)) | None => false,
+        };
+        if !kept {
             self.seals.insert(id.to_owned(), seal);
-        } else {
-            self.seals.entry(id.to_owned()).or_insert(seal);
         }
+    }
+
+    /// The person agreed to readable text in `rid`: what was written there
+    /// under that question ([`Seal::Question`]) needs no second word.
+    pub(super) fn unseal_answered(&mut self, rid: &str, why: Why) {
+        let (outbox, scheduled) = (&self.outbox, &self.scheduled);
+        self.seals.retain(|id, seal| {
+            let in_room = outbox
+                .get(id)
+                .map(|i| &i.message)
+                .or_else(|| scheduled.get(id).map(|s| &s.message))
+                .is_some_and(|m| m.rid == rid);
+            *seal != Seal::Question(why) || !in_room
+        });
     }
 
     /// Message `id` left the outbox or the schedule: its seal goes unless it
@@ -433,7 +451,13 @@ impl Workspace {
     /// was encrypted without a usable key: unencrypted it goes out only on the
     /// user's word, whatever the room is now, and is not written to disk.
     pub fn asks_before_plain(&self, id: &str) -> bool {
-        self.seals.get(id) == Some(&Seal::Asks)
+        matches!(self.seals.get(id), Some(Seal::Asks | Seal::Question(_)))
+    }
+
+    /// Whether the text of `id` was written while its room had an open question:
+    /// the yes to it lets the text go ([`Self::agree_to_readable`]).
+    pub fn waits_for_answer(&self, id: &str) -> bool {
+        matches!(self.seals.get(id), Some(Seal::Question(_)))
     }
 
     fn for_pending(&mut self, rid: &str, tmid: Option<&str>, f: impl Fn(&mut Timeline) -> bool) {

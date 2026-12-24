@@ -1449,7 +1449,52 @@ async fn a_room_that_turns_encrypted_loses_its_stored_draft() {
     ws.take_draft("a", None);
     write(&mut c, &ws);
     ws.set_draft("a", None, "a new one");
-    assert_eq!(write(&mut c, &ws).0, ["a", "b"]);
+    assert_eq!(write(&mut c, &ws).0, ["b"]);
+    assert!(ws.agree_to_readable("a", crate::e2e::memory::Why::RoomOff));
+    assert_eq!(write(&mut c, &ws).0, ["b"], "also after the yes");
+}
+
+/// A stored draft stays where its room only may have been encrypted: the
+/// memory cannot be read or says that rooms are missing, or a member left a
+/// sign. What is typed anew is written after the yes.
+#[tokio::test]
+async fn a_stored_draft_stays_until_the_answer() {
+    use crate::e2e::memory::{Saved, Why};
+    let lost = Saved {
+        incomplete: true,
+        ..Default::default()
+    };
+    for case in ["not read yet", "incomplete", "a sign"] {
+        let mut fx = Fx::new();
+        let mut ws = live_ws(&["a"]);
+        ws.apply_subscription(Change::Updated, sub("a", "a", RoomType::Private));
+        let mut c = fx.installed(&mut ws).await;
+        c.restore_drafts(&mut ws, vec![draft("a", None, "typed yesterday")]);
+        match case {
+            "a sign" => {
+                ws.restore_encryption_memory("me", Some(Saved::default()));
+                let mut r = room("a", "a", RoomType::Private);
+                r.e2e_key_id = Some("x".into());
+                ws.apply_room(Change::Updated, r);
+            }
+            "incomplete" => ws.restore_encryption_memory("me", Some(lost.clone())),
+            _ => ws.restore_encryption_memory("me", None),
+        }
+        ws.set_draft("a", Some("t"), "typed now");
+        let write = |c: &mut AccountCache, ws: &Workspace| {
+            let mut b = Batch::default();
+            c.collect_drafts(ws, &mut b);
+            let texts: Vec<_> = b.drafts.unwrap().into_iter().map(|d| d.text).collect();
+            (texts, b.scrub)
+        };
+        let old = vec!["typed yesterday".to_owned()];
+        assert_eq!(write(&mut c, &ws), (old, false), "{case}");
+        assert!(ws.agree_to_readable("a", Why::RoomOff), "{case}");
+        assert_eq!(write(&mut c, &ws).0.len(), 2, "{case}: after the yes");
+        // Seen encrypted: it goes.
+        set_encrypted(&mut ws, "a", true, 10);
+        assert_eq!(write(&mut c, &ws), (Vec::new(), true), "{case}");
+    }
 }
 
 /// Each draft whole or not at all, the shortest first within the total.

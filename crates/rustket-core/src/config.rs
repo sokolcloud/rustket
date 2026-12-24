@@ -213,6 +213,10 @@ pub struct ServerEntry {
         deserialize_with = "lenient_opt"
     )]
     pub http_confirmed_url: Option<String>,
+    /// Encrypted rooms of this server were written down
+    /// (`crate::e2e::memory::Store`): a file that is not there then was lost.
+    #[serde(skip_serializing_if = "is_false")]
+    pub encrypted_rooms_kept: bool,
     /// Unix seconds.
     pub added_at: i64,
     pub sort_order: i32,

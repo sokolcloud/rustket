@@ -1365,8 +1365,7 @@ the notice.
   menu left open can still be refused (with the kind that says why).
   Stricter than the
   desktop: `Quote` and `Edit` only where `send` would send (not in an
-  encrypted room: the desktop edits there where unencrypted messages are
-  allowed; `Quote` and `CopyLink` only where a link can be made), `Edit`
+  encrypted room; `Quote` and `CopyLink` only where a link can be made), `Edit`
   only of a source the server's limit allows (the list reads no text: it
   counts the UTF-16 units of a source only when its length in bytes lies
   between the limit and three times the limit). An

@@ -71,13 +71,18 @@ impl Workspace {
         let done = self.scheduled.set_text(id, text);
         if done {
             if let Some(rid) = self.scheduled.get(id).map(|s| s.message.rid.clone()) {
-                if !matches!(outgoing::mode(self, &rid), outgoing::Mode::Blocked) {
-                    self.seal_text(id, &rid);
-                } else if outgoing::blocked(self, &rid) == outgoing::Blocked::NoKey {
-                    self.set_seal(id, Seal::Encrypted);
+                if matches!(outgoing::mode(self, &rid), outgoing::Mode::Blocked) {
+                    let seal = match outgoing::blocked(self, &rid) {
+                        outgoing::Blocked::Ask(why) => Seal::Question(why),
+                        outgoing::Blocked::NoKey if !outgoing::settings(self).allow_unencrypted => {
+                            Seal::Encrypted
+                        }
+                        // The room may turn out to be a plain one.
+                        _ => Seal::Asks,
+                    };
+                    self.set_seal(id, seal);
                 } else {
-                    // The room may turn out to be a plain one.
-                    self.set_seal(id, Seal::Asks);
+                    self.seal_text(id, &rid);
                 }
             }
             self.mark(Dirty::SCHEDULED);

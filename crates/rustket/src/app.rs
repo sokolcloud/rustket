@@ -68,7 +68,7 @@ const TOAST_ACTION_TTL: Duration = Duration::from_secs(20);
 /// How long a room deep link waits for its server to load.
 pub const ROOM_LINK_TTL: Duration = Duration::from_secs(120);
 /// Delay before the confirm button of a token confirmation is enabled.
-pub const CONFIRM_ARM_DELAY: Duration = Duration::from_millis(800);
+pub const CONFIRM_ARM_DELAY: Duration = rustket_ui::widget::SETTLE;
 /// Longest wait for the server-side logout.
 pub const LOGOUT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Sidebar rows whose avatars are prefetched (the rest load when shown).
@@ -236,6 +236,8 @@ pub struct App {
     pub config_dir: Option<PathBuf>,
     pub ui_state: UiState,
     writer: Option<ConfigWriter>,
+    /// The rooms seen encrypted, beside the config (`None` without one).
+    pub(crate) kept_rooms: Option<crate::e2e::kept::KeptRooms>,
     /// The secret store: `secret_switch` as handed to sessions and E2E.
     pub secrets: Option<Arc<dyn SecretStore>>,
     /// The same instance, for switching its backend at runtime.
@@ -260,8 +262,10 @@ pub struct App {
     pub active: Option<ServerId>,
     pub screen: Screen,
     pub toasts: Vec<Toast<Message>>,
-    /// The corner's cards after the last update ([`App::corner_ids`]).
-    corner_seen: Vec<String>,
+    /// What stood over the room after the last update ([`App::covers`]).
+    covers_seen: Vec<String>,
+    /// How often something of it went ([`room::ViewCtx::uncovered`]).
+    uncovered: u64,
     next_toast: u64,
     pub modals: Vec<Modal>,
     pub images: Images,
@@ -402,6 +406,7 @@ impl App {
         crate::room::emoji_picker::set_recent(&config.recent_emoji);
         let ui_state = config_dir.as_deref().map(UiState::load).unwrap_or_default();
         let writer = config_dir.clone().and_then(ConfigWriter::spawn);
+        let kept_rooms = config_dir.as_deref().map(crate::e2e::kept::KeptRooms::new);
         let mut servers = BTreeMap::new();
         for entry in &config.servers {
             match ServerState::from_entry(entry, &policy) {
@@ -441,6 +446,7 @@ impl App {
             config_dir,
             ui_state,
             writer,
+            kept_rooms,
             secrets: None,
             secret_switch: None,
             secret_backend: None,
@@ -454,7 +460,8 @@ impl App {
             active: None,
             screen: Screen::Loading,
             toasts: Vec::new(),
-            corner_seen: Vec::new(),
+            covers_seen: Vec::new(),
+            uncovered: 0,
             next_toast: 0,
             modals: Vec::new(),
             images: Images::new(cache_dir),
@@ -819,6 +826,9 @@ impl App {
     pub fn flush_config(&self) {
         if let Some(w) = &self.writer {
             w.flush();
+        }
+        if let Some(k) = &self.kept_rooms {
+            k.finish();
         }
     }
 

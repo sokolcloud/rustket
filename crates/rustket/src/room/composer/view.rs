@@ -20,7 +20,7 @@ use rustket_ui::{Icon, icon, style};
 use super::autocomplete;
 use super::send::{can_join, needs_join_code};
 use super::text::Format;
-use super::{Composer, MAX_EDITOR_HEIGHT, Message, PickTarget};
+use super::{Composer, MAX_EDITOR_HEIGHT, MAX_HELD_HEIGHT, Message, PickTarget};
 use crate::keymap;
 use crate::room::{ViewCtx, emoji_picker, upload};
 
@@ -38,8 +38,19 @@ impl Composer {
         if let Some(block) = permissions::post_block(ctx.workspace, &self.rid) {
             return self.notice_view(block, ctx);
         }
-        if let Some(n) = crate::e2e::room::composer_block(ctx.workspace, &self.rid) {
-            return container(n).padding([SPACE_2, SPACE_4]).into();
+        // Under the upload dialog.
+        let seen = ctx.under(self.uploads.is_dialog_open()).uncovered;
+        if let Some(n) =
+            crate::e2e::room::composer_block(ctx.workspace, &self.rid, seen, Message::WriteReadable)
+        {
+            // What was typed stays in sight above the question.
+            let held = crate::e2e::outgoing::open_question(ctx.workspace, &self.rid)
+                .and_then(|_| self.held_text());
+            let body = container(column![].push(held).push(n).spacing(SPACE_1))
+                .padding([SPACE_2, SPACE_4])
+                .width(Length::Fill);
+            // Files dropped now: their dialog says what becomes of them.
+            return self.upload_modal(body, ctx, covered);
         }
         // Bars above the editor, in one slot so the editor keeps its tree
         // position (and focus) when they come and go.
@@ -176,8 +187,7 @@ impl Composer {
                 Some(Message::ScheduleCancelled),
             );
         }
-        let dialog = self.uploads.dialog_view().map(|d| d.map(Message::Upload));
-        modal(body, dialog, Some(Message::Upload(self.uploads.dismiss())))
+        self.upload_modal(body, ctx, false)
     }
 
     /// `base` with the emoji picker popover above it (while open).
@@ -293,9 +303,54 @@ impl Composer {
         )
     }
 
+    /// `body` under the upload dialog, while that is open and not `covered`.
+    fn upload_modal<'a>(
+        &'a self,
+        body: impl Into<Element<'a, Message>>,
+        ctx: &ViewCtx<'a>,
+        covered: bool,
+    ) -> Element<'a, Message> {
+        let dialog = (!covered)
+            .then(|| {
+                self.uploads
+                    .dialog_view(ctx.workspace, &self.rid, ctx.uncovered)
+            })
+            .flatten()
+            .map(|d| d.map(Message::Upload));
+        let close = Message::Upload(self.uploads.dismiss());
+        modal(body, dialog, (!covered).then_some(close))
+    }
+
+    /// The typed text while the editor is not there: to read, select and
+    /// copy; no key changes or sends it.
+    fn held_text<'a>(&'a self) -> Option<Element<'a, Message>> {
+        if self.content.text().trim().is_empty() {
+            return None;
+        }
+        let text = text_editor::TextEditor::new(&self.content)
+            .on_action(Message::Held)
+            .key_binding(held_binding)
+            .padding([10, 12])
+            .size(rustket_ui::theme::TEXT_BODY)
+            .max_height(MAX_HELD_HEIGHT)
+            .style(editor_style);
+        Some(
+            container(text)
+                .width(Length::Fill)
+                .style(style::container_composer(false))
+                .into(),
+        )
+    }
+
     pub(super) fn placeholder_text(&self, ws: &Workspace) -> String {
+        // After a yes to readable text the field goes on saying so.
+        let readable = rustket_core::e2e::outgoing::readable_by_answer(ws, &self.rid);
         if self.tmid.is_some() {
-            return t!("room_composer.placeholder_thread").into_owned();
+            return if readable {
+                t!("room_composer.placeholder_thread_readable").into_owned()
+            } else {
+                t!("room_composer.placeholder_thread").into_owned()
+            };
         }
         match ws.room(&self.rid) {
             Some(e) => {
@@ -304,7 +359,11 @@ impl Composer {
                     RoomType::Direct => format!("@{name}"),
                     _ => format!("#{name}"),
                 };
-                t!("room_composer.placeholder_room", room = room).into_owned()
+                if readable {
+                    t!("room_composer.placeholder_room_readable", room = room).into_owned()
+                } else {
+                    t!("room_composer.placeholder_room", room = room).into_owned()
+                }
             }
             None => t!("room_composer.placeholder").into_owned(),
         }
@@ -666,6 +725,27 @@ pub(super) fn key_binding(kp: KeyPress, k: Keys) -> Option<Binding<Message>> {
     }
     // Shift+Enter falls through to the default line break.
     Binding::from_key_press(kp)
+}
+
+/// The keys of [`Composer::held_text`]: moving, selecting and copying.
+pub(super) fn held_binding(kp: KeyPress) -> Option<Binding<Message>> {
+    if !matches!(kp.status, text_editor::Status::Focused { .. })
+        || keymap::global(&kp.key, kp.physical_key, kp.modifiers).is_some()
+    {
+        return None;
+    }
+    Binding::from_key_press(kp).filter(|b| {
+        matches!(
+            b,
+            Binding::Unfocus
+                | Binding::Copy
+                | Binding::Move(_)
+                | Binding::Select(_)
+                | Binding::SelectWord
+                | Binding::SelectLine
+                | Binding::SelectAll
+        )
+    })
 }
 
 #[cfg(test)]

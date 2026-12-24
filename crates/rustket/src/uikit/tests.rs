@@ -878,6 +878,11 @@ fn app_buttons_in_menus() {
         button(ButtonContext::MessageBoxAction, "box"),
         button(ButtonContext::UserDropdownAction, "user"),
     ]);
+    let mut r = rocketchat::models::Room {
+        id: "r1".into(),
+        ..Default::default()
+    };
+    fx.ws.apply_room(rustket_core::Change::Inserted, r.clone());
     let ws = &fx.ws;
     assert_eq!(
         labels(&buttons::room_entries(ws, "r1", |m| m)),
@@ -905,6 +910,32 @@ fn app_buttons_in_menus() {
     );
     let composer = buttons::composer_entries(ws, "r1", Some("t1"), "draft", |m| m);
     assert_eq!(labels(&composer), ["label-box"]);
+    // The text is in the entry only where the room takes readable text.
+    let text_for = |ws: &Workspace, rid: &str| {
+        let mut entries = buttons::composer_entries(ws, rid, None, "draft", |m| m);
+        match entries.pop() {
+            Some(MenuEntry::Item(i)) => match i.on_select {
+                UiKitMsg::Button { message, .. } => message,
+                m => panic!("{m:?}"),
+            },
+            _ => panic!("item expected"),
+        }
+    };
+    let mut other = fx.ws.clone();
+    assert_eq!(text_for(&other, "r1").as_deref(), Some("draft"));
+    assert_eq!(text_for(&other, "unknown"), None);
+    other.apply_subscription(
+        rustket_core::Change::Inserted,
+        rocketchat::models::Subscription {
+            rid: "r1".into(),
+            ..Default::default()
+        },
+    );
+    for encrypted in [true, false] {
+        r.encrypted = Some(encrypted);
+        other.apply_room(rustket_core::Change::Updated, r.clone());
+        assert_eq!(text_for(&other, "r1"), None, "{encrypted}");
+    }
     assert_eq!(buttons::user_menu(ws).len(), 1);
 
     // The composer button sends the composer text and the thread.

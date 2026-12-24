@@ -17,6 +17,18 @@ room_composer.placeholder_thread:
   es: "Responder en el hilo"
   th: "ตอบกลับในเธรด"
   zh: "在讨论串中回复"
+room_composer.placeholder_room_readable:
+  en: "Not encrypted: message %{room}"
+  ru: "Без шифрования: сообщение в %{room}"
+  es: "Sin cifrar: mensaje a %{room}"
+  th: "ไม่เข้ารหัส: ส่งข้อความถึง %{room}"
+  zh: "未加密：发送消息到 %{room}"
+room_composer.placeholder_thread_readable:
+  en: "Not encrypted: reply in thread"
+  ru: "Без шифрования: ответить в треде"
+  es: "Sin cifrar: responder en el hilo"
+  th: "ไม่เข้ารหัส: ตอบกลับในเธรด"
+  zh: "未加密：在讨论串中回复"
 room_composer.send:
   en: "Send"
   ru: "Отправить"
@@ -419,6 +431,24 @@ room_composer.upload.send:
   es: "Subir"
   th: "อัปโหลด"
   zh: "上传"
+room_composer.upload.send_readable:
+  en: "Send unencrypted"
+  ru: "Отправить без шифрования"
+  es: "Enviar sin cifrar"
+  th: "ส่งแบบไม่เข้ารหัส"
+  zh: "以未加密方式发送"
+room_composer.upload.readable:
+  en: "This room is encrypted, but this file will be sent unencrypted: whoever runs the server can open it and read its name and message."
+  ru: "Комната зашифрована, но этот файл отправится без шифрования: тот, кто управляет сервером, сможет открыть его и прочитать имя и сообщение."
+  es: "Esta sala está cifrada, pero este archivo se enviará sin cifrar: quien controla el servidor puede abrirlo y leer su nombre y su mensaje."
+  th: "ห้องนี้เข้ารหัสอยู่ แต่ไฟล์นี้จะถูกส่งแบบไม่เข้ารหัส ผู้ที่ควบคุมเซิร์ฟเวอร์จะเปิดไฟล์ อ่านชื่อไฟล์และข้อความได้"
+  zh: "此聊天室已加密，但此文件将以未加密方式发送：控制服务器的人可以打开文件，并读取文件名和附带的消息。"
+room_composer.upload.nameless:
+  en: "a file in a room that is or was encrypted"
+  ru: "файл в комнате, которая зашифрована или была зашифрована"
+  es: "un archivo de una sala que está o estuvo cifrada"
+  th: "ไฟล์ในห้องที่เข้ารหัสอยู่หรือเคยเข้ารหัส"
+  zh: "一个文件（所在聊天室已加密或曾经加密）"
 room_composer.upload.skip:
   en: "Skip"
   ru: "Пропустить"

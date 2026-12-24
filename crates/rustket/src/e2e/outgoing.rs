@@ -6,10 +6,11 @@ use rocketchat::RestClient;
 use rocketchat::models::Message;
 use rustket_core::Workspace;
 use rustket_core::e2e::files::{self, UploadError};
+use rustket_core::e2e::memory::Why;
 use rustket_core::e2e::outgoing::{self, Blocked, EditRefusal, SendRefusal, UploadRefusal};
 pub use rustket_core::e2e::outgoing::{
-    Mode, held_by_seal, held_for, is_group, message_mode, mode, room_known, settings,
-    settings_loaded, slash_commands_blocked,
+    Mode, file_goes_readable, held_by_seal, held_for, is_group, message_mode, mode, room_known,
+    settings, settings_loaded, slash_commands_blocked, takes_readable_text,
 };
 use rustket_core::e2e::{E2eManager, OutgoingEncrypted};
 
@@ -29,7 +30,57 @@ fn blocked_kind_text(b: Blocked) -> String {
         Blocked::SettingsUnknown => t!("e2e.composer_settings_unknown").into_owned(),
         Blocked::RoomUnknown => t!("e2e.composer_room_unknown").into_owned(),
         Blocked::NoKey => t!("e2e.send_blocked").into_owned(),
+        Blocked::Ask(why) => ask_text(why),
     }
+}
+
+/// The question of `rid` that is open before readable text goes into it.
+pub fn open_question(ws: &Workspace, rid: &str) -> Option<Why> {
+    match outgoing::blocked(ws, rid) {
+        Blocked::Ask(why) if matches!(mode(ws, rid), Mode::Blocked) => Some(why),
+        _ => None,
+    }
+}
+
+/// The other way out of the question `why`: where the room's key comes from.
+pub fn ask_help(ws: &Workspace, why: Why) -> Option<&'static str> {
+    if why != Why::NoKey {
+        return None;
+    }
+    Some(match ws.e2e().map(|m| m.account_state()) {
+        Some(rustket_core::e2e::AccountE2eState::EnterPassword { .. }) => "e2e.ask_key_password",
+        Some(s) if s.is_ready() => "e2e.ask_key_member",
+        _ => "e2e.composer_unavailable",
+    })
+}
+
+/// What happened to the room's encryption, and who can read what is written
+/// there now: the question before readable text goes into it.
+pub fn ask_text(why: Why) -> String {
+    ask_text_in(why, &rust_i18n::locale())
+}
+
+/// [`ask_text`] in the language `locale`.
+pub(crate) fn ask_text_in(why: Why, locale: &str) -> String {
+    match why {
+        Why::RoomOff => t!("e2e.ask_room_off", locale = locale),
+        Why::ServerOff => t!("e2e.ask_server_off", locale = locale),
+        Why::NoKey => t!("e2e.ask_no_key", locale = locale),
+    }
+    .into_owned()
+}
+
+/// [`ask_text`] followed by the sentence `help` of [`ask_help`].
+pub(crate) fn ask_with_help(why: Why, help: Option<&'static str>, locale: &str) -> String {
+    let mut text = ask_text_in(why, locale);
+    if let Some(key) = help {
+        // Chinese sentences end in a full-width stop, without a space.
+        if locale != "zh" {
+            text.push(' ');
+        }
+        text.push_str(&t!(key, locale = locale));
+    }
+    text
 }
 
 /// A local failure carried like a server error (shown with its text).
@@ -289,18 +340,26 @@ mod tests {
         }
     }
 
+    /// The person answered the open question of room `g`.
+    fn agreed(mut w: Workspace) -> Workspace {
+        let answered = Why::ALL
+            .into_iter()
+            .any(|why| w.agree_to_readable("g", why));
+        assert!(answered);
+        w
+    }
+
     #[test]
     fn modes() {
-        assert!(matches!(mode(&ws(false, false, true), "g"), Mode::Plain));
+        assert!(matches!(mode(&ws(false, false, true), "g"), Mode::Blocked));
+        assert!(matches!(
+            mode(&agreed(ws(false, false, true)), "g"),
+            Mode::Plain
+        ));
         assert!(matches!(mode(&ws(true, false, false), "g"), Mode::Plain));
         assert!(matches!(mode(&ws(true, false, true), "g"), Mode::Blocked));
-        assert!(matches!(
-            mode(&ws(true, true, true), "g"),
-            Mode::Unencrypted
-        ));
-        assert!(slash_commands_blocked(&ws(true, false, true), "g"));
-        assert!(!slash_commands_blocked(&ws(true, true, true), "g"));
-        assert!(!slash_commands_blocked(&ws(false, false, true), "g"));
+        // The key may still come.
+        assert!(matches!(mode(&ws(true, true, true), "g"), Mode::Blocked));
         assert!(matches!(
             upload_mode(&ws(true, false, true), "g"),
             UploadMode::Refused(_)
@@ -379,14 +438,14 @@ mod tests {
             Some(Err(_))
         ));
         assert!(super::super::room::check_edit(&w, &text("g")).is_err());
-        assert!(super::super::room::composer_block::<()>(&w, "g").is_some());
+        assert!(super::super::room::composer_block(&w, "g", 0, |_| ()).is_some());
         // Rooms that are not encrypted are not affected.
         assert!(matches!(mode(&w, "p"), Mode::Plain));
         assert!(prepare_send(&w, &text("p")).is_none());
         assert!(!slash_commands_blocked(&w, "p"));
         assert!(matches!(upload_mode(&w, "p"), UploadMode::Plain));
         assert!(prepare_edit(&w, "p", &text("p"), "edited").is_none());
-        // Once the settings arrive (E2E off), the encrypted room is writable.
+        // Once the settings arrive (E2E off), the person is asked first.
         let mut w = w;
         w.apply_setting(
             Change::Updated,
@@ -397,7 +456,9 @@ mod tests {
             },
         );
         assert!(settings_loaded(&w));
-        assert!(matches!(mode(&w, "g"), Mode::Plain));
+        assert_eq!(blocked_text(&w, "g"), ask_text(Why::ServerOff));
+        assert!(matches!(mode(&w, "g"), Mode::Blocked));
+        assert!(matches!(mode(&agreed(w), "g"), Mode::Plain));
     }
 
     #[test]
@@ -458,21 +519,31 @@ mod tests {
         assert!(matches!(prepare_send(&w, &text), Some(Err(_))));
         let reason = t!("e2e.composer_room_unknown").into_owned();
         assert!(matches!(upload_mode(&w, "s"), UploadMode::Refused(r) if r == reason));
+        let reason_unknown = reason;
         assert!(matches!(
             prepare_edit(&w, "s", &text, "edited"),
             Some(Err(_))
         ));
         assert!(slash_commands_blocked(&w, "s"));
-        assert!(super::super::room::composer_block::<()>(&w, "s").is_some());
+        assert!(super::super::room::composer_block(&w, "s", 0, |_| ()).is_some());
         // A subscription with a room key is an encrypted room.
         let w = ws_sub_only(true, Some("key"));
         assert!(room_encrypted(&w, "s"));
         assert!(matches!(mode(&w, "s"), Mode::Blocked));
         assert!(matches!(upload_mode(&w, "s"), UploadMode::Refused(_)));
-        // E2E off on the server: nothing to protect.
-        let w = ws_sub_only(false, None);
+        // E2E off on the server and the room never seen encrypted: nothing to
+        // protect. One that was stays closed until the room is known.
+        let mut w = ws_sub_only(false, None);
         assert!(matches!(mode(&w, "s"), Mode::Plain));
         assert!(matches!(upload_mode(&w, "s"), UploadMode::Plain));
+        let saved = rustket_core::e2e::memory::Saved {
+            rooms: ["s".to_owned()].into(),
+            ..Default::default()
+        };
+        w.restore_encryption_memory("me", Some(saved));
+        assert_eq!(blocked_text(&w, "s"), reason_unknown);
+        assert!(matches!(mode(&w, "s"), Mode::Blocked));
+        assert!(matches!(upload_mode(&w, "s"), UploadMode::Refused(_)));
     }
 
     #[tokio::test]
@@ -499,16 +570,20 @@ mod tests {
         super::super::room::filter_actions(&w, &plain, &mut acts);
         assert!(!acts.contains(&Act::Edit));
         assert!(acts.contains(&Act::CopyText));
-        // Allowed: a plaintext message stays plaintext (`chat.update {text}`).
+        // Also where the server takes unencrypted messages: what the room
+        // encrypts is not written readable by an edit.
         let mut w = ws(true, true, true);
         w.set_e2e(Some(mgr));
         assert!(matches!(mode(&w, "g"), Mode::Encrypt(_)));
-        assert!(prepare_edit(&w, "g", &plain, "x").is_none());
-        assert!(super::super::room::check_edit(&w, &plain).is_ok());
+        assert_eq!(
+            prepare_edit(&w, "g", &plain, "x").and_then(Result::err),
+            Some(t!("e2e.edit_plaintext_refused").into_owned())
+        );
+        assert!(super::super::room::check_edit(&w, &plain).is_err());
     }
 
-    #[test]
-    fn edits_never_go_out_as_plaintext() {
+    #[tokio::test]
+    async fn edits_never_go_out_as_plaintext() {
         let e2e = Message {
             id: "m".into(),
             rid: "g".into(),
@@ -532,9 +607,16 @@ mod tests {
             prepare_edit(&blocked, "g", &plain, "x"),
             Some(Err(_))
         ));
-        // Unencrypted messages allowed: a plaintext message may be edited as
-        // plaintext, an encrypted one (not decrypted here) never.
-        let allowed = ws(true, true, true);
+        // Unencrypted messages allowed and agreed to: a plaintext message may
+        // be edited as plaintext, an encrypted one (not decrypted here) never.
+        let mut allowed = ws(true, true, true);
+        allowed.set_e2e(Some(super::super::shown::tests::locked_manager().await));
+        assert!(matches!(
+            prepare_edit(&allowed, "g", &plain, "x"),
+            Some(Err(_))
+        ));
+        let allowed = agreed(allowed);
+        assert!(matches!(mode(&allowed, "g"), Mode::Unencrypted));
         assert!(matches!(
             prepare_edit(&allowed, "g", &e2e, "x"),
             Some(Err(_))
@@ -542,6 +624,8 @@ mod tests {
         assert!(prepare_edit(&allowed, "g", &plain, "x").is_none());
         // E2E off on the server: encrypted messages stay read-only.
         let off = ws(false, false, true);
+        assert!(matches!(prepare_edit(&off, "g", &plain, "x"), Some(Err(_))));
+        let off = agreed(off);
         assert!(matches!(prepare_edit(&off, "g", &e2e, "x"), Some(Err(_))));
         assert!(prepare_edit(&off, "g", &plain, "x").is_none());
         assert!(super::super::room::check_edit(&off, &e2e).is_err());

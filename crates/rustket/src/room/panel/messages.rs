@@ -1444,6 +1444,7 @@ mod tests {
                     prefs: &self.prefs,
                     connected: true,
                     panel: None,
+                    uncovered: 0,
                     now: std::time::Instant::now(),
                 }
             }
@@ -1765,6 +1766,7 @@ mod tests {
                 prefs: &prefs,
                 connected: true,
                 panel: None,
+                uncovered: 0,
                 now: std::time::Instant::now(),
             };
             let long = "A long root message that goes on and on. ".repeat(30);

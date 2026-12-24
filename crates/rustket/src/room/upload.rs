@@ -19,9 +19,7 @@ use rocketchat::rest::{Bytes, ProgressFn, UploadRequest, UploadSource};
 use rustket_core::files::mime_for;
 use rustket_core::settings::Settings;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_CAPTION, TEXT_SMALL};
-use rustket_ui::widget::{
-    BannerKind, ellipsis, icon_button_with, primary_button, secondary_button, text,
-};
+use rustket_ui::widget::{BannerKind, ellipsis, icon_button_with, text};
 use rustket_ui::{Icon, icon, style};
 
 use super::{Action, Effect, UpdateCtx};
@@ -61,6 +59,8 @@ pub struct Dialog {
     pub confirm: Option<super::composer::broad::BroadConfirm>,
     /// The confirmation was given for the current file.
     broad_ok: bool,
+    /// "Send unencrypted" was pressed for the current file.
+    readable_ok: bool,
     broad_seq: u64,
 }
 
@@ -73,6 +73,7 @@ impl Dialog {
             message: String::new(),
             confirm: None,
             broad_ok: false,
+            readable_ok: false,
             broad_seq: 0,
         };
         d.reset_fields();
@@ -89,6 +90,7 @@ impl Dialog {
         self.message.clear();
         self.confirm = None;
         self.broad_ok = false;
+        self.readable_ok = false;
     }
 
     pub fn current(&self) -> Option<&PendingFile> {
@@ -143,13 +145,30 @@ pub fn transfers(server: &str, rid: &str, tmid: Option<&str>) -> Vec<Transfer> {
         .collect()
 }
 
-/// File names of every running upload of `server` (reported on the next
-/// start when the app quits meanwhile, `crate::cache::on_quit`).
+/// File names of every running upload of `server`, to be shown now. What is
+/// written down is [`running_names_for_disk`].
 pub fn running_names(server: &str) -> Vec<String> {
     running()
         .values()
         .filter(|r| r.server == server)
         .map(|r| r.transfer.name.clone())
+        .collect()
+}
+
+/// The running uploads of `server` as the next start reports them when the
+/// app quits meanwhile (`crate::cache::on_quit`): by file name, and without it
+/// where the room's plaintext is not written to disk.
+pub fn running_names_for_disk(ws: &rustket_core::Workspace, server: &str) -> Vec<String> {
+    running()
+        .values()
+        .filter(|r| r.server == server)
+        .map(|r| {
+            if crate::cache::room_plaintext_on_disk(ws, &r.rid) == Some(true) {
+                r.transfer.name.clone()
+            } else {
+                t!("room_composer.upload.nameless").into_owned()
+            }
+        })
         .collect()
 }
 
@@ -197,12 +216,17 @@ pub fn cancel_server(server: &str) {
 /// its own (tests of the modules that cancel or report uploads).
 #[cfg(test)]
 pub(crate) fn register_pending(server: &str, name: &str) -> iced::task::Handle {
+    register_pending_in(server, "R1", name)
+}
+
+#[cfg(test)]
+pub(crate) fn register_pending_in(server: &str, rid: &str, name: &str) -> iced::task::Handle {
     let (_task, handle) =
         Task::<Message>::future(futures::future::pending::<Message>()).abortable();
     let id = NEXT_TRANSFER.fetch_add(1, Ordering::Relaxed);
     register(
         server,
-        "R1",
+        rid,
         None,
         Transfer {
             id,
@@ -272,6 +296,12 @@ pub enum Message {
     Text(String),
     /// Upload the current file of the dialog.
     Send,
+    /// The same for a file that goes out readable from an encrypted room: the
+    /// button beside the warning.
+    SendReadable,
+    /// The same button under the room's open question, for the reason it was
+    /// shown with: the yes holds for the room.
+    SendAgreed(rustket_core::e2e::memory::Why),
     /// The `@all`/`@here` confirmation of the message: upload anyway, or
     /// back to the dialog.
     BroadConfirmed,
@@ -395,10 +425,29 @@ impl Uploads {
                 self.dialog = None;
                 Action::none()
             }
+            Message::SendAgreed(why) => {
+                if self.dialog.is_none() || !ctx.workspace.agree_to_readable(ctx.rid, why) {
+                    return Action::none();
+                }
+                self.update(Message::SendReadable, ctx, tmid)
+            }
+            Message::SendReadable => {
+                let Some(d) = &mut self.dialog else {
+                    return Action::none();
+                };
+                d.readable_ok = true;
+                self.update(Message::Send, ctx, tmid)
+            }
             Message::Send => {
                 let Some(d) = &mut self.dialog else {
                     return Action::none();
                 };
+                // The dialog shows the warning and its button from now on.
+                if !d.readable_ok
+                    && crate::e2e::outgoing::file_goes_readable(ctx.workspace, ctx.rid)
+                {
+                    return Action::none();
+                }
                 let Some(file) = d.current().cloned() else {
                     return Action::none();
                 };
@@ -555,8 +604,13 @@ impl Uploads {
         Some(column(rows).spacing(SPACE_1).into())
     }
 
-    /// The upload dialog, while open.
-    pub fn dialog_view<'a>(&'a self) -> Option<Element<'a, Message>> {
+    /// The upload dialog, while open. `seen`: [`crate::room::ViewCtx::uncovered`].
+    pub fn dialog_view<'a>(
+        &'a self,
+        ws: &rustket_core::Workspace,
+        rid: &str,
+        seen: u64,
+    ) -> Option<Element<'a, Message>> {
         let d = self.dialog.as_ref()?;
         if let Some(c) = &d.confirm {
             return Some(super::composer::broad::dialog(
@@ -566,6 +620,17 @@ impl Uploads {
             ));
         }
         let file = d.current()?;
+        // Said before the file goes out readable, with a button of its own.
+        let question = crate::e2e::outgoing::open_question(ws, rid);
+        let warning = match question {
+            Some(why) => Some(crate::e2e::outgoing::ask_with_help(
+                why,
+                crate::e2e::outgoing::ask_help(ws, why),
+                &rust_i18n::locale(),
+            )),
+            None => crate::e2e::outgoing::file_goes_readable(ws, rid)
+                .then(|| t!("room_composer.upload.readable").into_owned()),
+        };
         let send = file.error.is_none().then_some(Message::Send);
         let preview: Element<'a, Message> = match &file.thumb {
             Some(h) => container(image(h.clone()).height(Length::Fixed(180.0)))
@@ -621,6 +686,22 @@ impl Uploads {
                 .align_y(Alignment::Center),
             );
         }
+        let readable = warning.is_some();
+        if let Some(warning) = warning.filter(|_| file.error.is_none()) {
+            body = body.push(
+                row![
+                    icon(Icon::LockOpen).size(14.0).style(style::text_danger),
+                    text(warning)
+                        .size(TEXT_SMALL)
+                        .style(style::text_danger)
+                        // Thai has no spaces to break at.
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .width(Length::Fill),
+                ]
+                .spacing(SPACE_2)
+                .align_y(Alignment::Center),
+            );
+        }
         let more = d.queue.len().saturating_sub(1);
         let title = if more > 0 {
             t!("room_composer.upload.title_more", count = more).into_owned()
@@ -629,18 +710,72 @@ impl Uploads {
         };
         let mut actions: Vec<Element<'a, Message>> = Vec::new();
         if more > 0 {
-            actions.push(
-                secondary_button(t!("room_composer.upload.skip"), Some(Message::Skip)).into(),
-            );
+            actions.push(action_button(
+                t!("room_composer.upload.skip"),
+                style::button_secondary,
+                Some(Message::Skip),
+            ));
         }
-        actions
-            .push(secondary_button(t!("room_composer.upload.cancel"), Some(Message::Close)).into());
-        actions.push(primary_button(t!("room_composer.upload.send"), send.clone()).into());
+        actions.push(action_button(
+            t!("room_composer.upload.cancel"),
+            style::button_secondary,
+            Some(Message::Close),
+        ));
+        // Enter does not press the button beside the warning.
+        let enter = send.clone().filter(|_| !readable);
+        actions.push(if readable {
+            let send = send.map(|_| question.map_or(Message::SendReadable, Message::SendAgreed));
+            // "Send" may have stood there when the room changed.
+            rustket_ui::widget::settle(
+                action_button(
+                    t!("room_composer.upload.send_readable"),
+                    style::button_danger,
+                    send,
+                ),
+                (rid, question, seen),
+            )
+        } else {
+            action_button(t!("room_composer.upload.send"), style::button_primary, send)
+        });
         Some(rustket_ui::widget::enter_key(
-            rustket_ui::widget::dialog(title, body, actions, Some(Message::Close)),
-            send,
+            rustket_ui::widget::dialog(
+                title,
+                body,
+                // On more than one line where they do not fit beside each other.
+                vec![action_row(actions)],
+                Some(Message::Close),
+            ),
+            enter,
         ))
     }
+}
+
+/// The dialog's buttons, on more than one line where they need it.
+fn action_row(actions: Vec<Element<'_, Message>>) -> Element<'_, Message> {
+    row(actions)
+        .spacing(SPACE_2)
+        .align_y(Alignment::Center)
+        .wrap()
+        .vertical_spacing(SPACE_2)
+        .align_x(iced::alignment::Horizontal::Right)
+        .into()
+}
+
+/// A button of the dialog: its label breaks in a narrow window, unlike that of
+/// `primary_button` and its like.
+fn action_button<'a>(
+    label: impl Into<String>,
+    look: fn(&iced::Theme, iced::widget::button::Status) -> iced::widget::button::Style,
+    on_press: Option<Message>,
+) -> Element<'a, Message> {
+    let label = text(label.into())
+        .font(rustket_ui::theme::font_medium())
+        .wrapping(text::Wrapping::WordOrGlyph);
+    let button = iced::widget::button(label)
+        .padding([8, 12])
+        .style(look)
+        .on_press_maybe(on_press.clone());
+    rustket_ui::widget::focus_ring(button, on_press).into()
 }
 
 fn field<'a>(label: String, input: Element<'a, Message>) -> Element<'a, Message> {
@@ -766,7 +901,12 @@ fn load_path(path: &Path, settings: &Settings) -> Option<PendingFile> {
     })
 }
 
-fn load_bytes(name: String, mime: String, bytes: Arc<Vec<u8>>, settings: &Settings) -> PendingFile {
+pub(super) fn load_bytes(
+    name: String,
+    mime: String,
+    bytes: Arc<Vec<u8>>,
+    settings: &Settings,
+) -> PendingFile {
     let size = bytes.len() as u64;
     let thumb = crate::images::decode(&bytes, THUMB_PX)
         .ok()
@@ -1111,6 +1251,105 @@ mod tests {
         assert!(validate(&s, "text/plain", 5).is_some());
     }
 
+    /// A file that goes out readable from an encrypted room: the dialog warns,
+    /// Enter and the usual button do not send it, the button beside the warning
+    /// does, for this file only.
+    #[tokio::test]
+    async fn a_readable_file_needs_its_own_button() {
+        use rocketchat::models::{Room, Setting};
+        use rustket_core::Change;
+        rust_i18n::set_locale("en");
+        let set = |ws: &mut rustket_core::Workspace, id: &str, v: bool| {
+            ws.apply_setting(
+                Change::Updated,
+                Setting {
+                    id: id.into(),
+                    value: json!(v),
+                    ..Default::default()
+                },
+            );
+        };
+        let mut ws = rustket_core::Workspace::new();
+        set(&mut ws, "E2E_Enable", true);
+        set(&mut ws, "E2E_Allow_Unencrypted_Messages", true);
+        set(&mut ws, "E2E_Enable_Encrypt_Files", true);
+        ws.apply_room(
+            Change::Inserted,
+            Room {
+                id: "g".into(),
+                encrypted: Some(true),
+                ..Default::default()
+            },
+        );
+        let (mgr, ..) = crate::e2e::shown::tests::ready_manager_with_key("g").await;
+        ws.set_e2e(Some(mgr));
+        let sid = rustket_core::ServerId("srv-readable".into());
+        let url = rocketchat::ServerUrl::parse("http://chat.test").unwrap();
+        let images = crate::images::Images::new(None);
+        let prefs = rustket_core::config::UiPrefs::default();
+        let file = |name: &str| {
+            load_bytes(
+                name.into(),
+                "text/plain".into(),
+                Arc::new(b"x".to_vec()),
+                &settings(&[]),
+            )
+        };
+        let mut up = Uploads {
+            dialog: Dialog::new(vec![file("a.txt"), file("b.txt")]),
+        };
+        let send = |up: &mut Uploads, ws: &mut rustket_core::Workspace, m| {
+            let mut ctx = UpdateCtx {
+                server_id: &sid,
+                server: &url,
+                rid: "g",
+                workspace: ws,
+                session: None,
+                images: &images,
+                prefs: &prefs,
+            };
+            up.update(m, &mut ctx, None).effects.len()
+        };
+        // Without a session a file that may go stops at "not connected".
+        let readable = t!("room_composer.upload.send_readable").into_owned();
+        let usual = t!("room_composer.upload.send").into_owned();
+        let texts = |up: &Uploads, ws: &rustket_core::Workspace| {
+            crate::tree_probe::texts(up.dialog_view(ws, "g", 0).unwrap())
+        };
+        assert!(texts(&up, &ws).contains(&usual) && !texts(&up, &ws).contains(&readable));
+        assert_eq!(send(&mut up, &mut ws, Message::Send), 1, "encrypted");
+        // The server stops encrypting files while the dialog is open.
+        set(&mut ws, "E2E_Enable_Encrypt_Files", false);
+        assert_eq!(send(&mut up, &mut ws, Message::Send), 0, "nothing goes");
+        let shown = texts(&up, &ws);
+        assert!(shown.contains(&t!("room_composer.upload.readable").into_owned()));
+        assert!(!shown.contains(&usual), "{shown:?}");
+        let enter = iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter);
+        let view = || up.dialog_view(&ws, "g", 0).unwrap();
+        assert!(!crate::tree_probe::key_captured(
+            view(),
+            "none",
+            enter.clone()
+        ));
+        let pressed = crate::tree_probe::click_text(view(), &readable).unwrap();
+        assert!(matches!(pressed[..], [Message::SendReadable]));
+        assert_eq!(send(&mut up, &mut ws, Message::SendReadable), 1);
+        // The next file asks for itself.
+        let _ = send(&mut up, &mut ws, Message::Skip);
+        assert_eq!(up.dialog.as_ref().unwrap().name, "b.txt");
+        assert_eq!(send(&mut up, &mut ws, Message::Send), 0);
+        // A plain room: as ever, Enter included.
+        ws.apply_room(
+            Change::Inserted,
+            Room {
+                id: "p".into(),
+                ..Default::default()
+            },
+        );
+        let view = up.dialog_view(&ws, "p", 0).unwrap();
+        assert!(crate::tree_probe::key_captured(view, "none", enter));
+    }
+
     #[test]
     fn mime_and_sizes() {
         rust_i18n::set_locale("en");
@@ -1181,6 +1420,35 @@ mod tests {
                     o.overdrawn
                 );
                 assert_eq!(o.ink_beyond, 0, "{name} at {width}");
+            }
+        }
+    }
+
+    /// With a second file three buttons stand there: all of them are whole in
+    /// a window of 300 and of 200 px, in every language.
+    #[test]
+    fn the_buttons_fit_a_narrow_window() {
+        for locale in ["en", "ru", "es", "th", "zh"] {
+            // The window less the margins around and in the dialog.
+            for width in [104.0, 204.0, 412.0] {
+                let label = |key: &str| t!(key, locale = locale).into_owned();
+                let quiet = |key| action_button(label(key), style::button_secondary, None);
+                let row = action_row(vec![
+                    quiet("room_composer.upload.skip"),
+                    quiet("room_composer.upload.cancel"),
+                    action_button(
+                        label("room_composer.upload.send_readable"),
+                        style::button_danger,
+                        Some(Message::SendReadable),
+                    ),
+                ]);
+                let o = crate::tree_probe::overflow(row, width, 1200.0);
+                assert!(
+                    o.overdrawn.is_empty(),
+                    "{locale} {width}: {:?}",
+                    o.overdrawn
+                );
+                assert_eq!(o.ink_beyond, 0, "{locale} {width}");
             }
         }
     }

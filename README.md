@@ -371,6 +371,7 @@ ICED_BACKEND=tiny-skia rustket
 |---|---|
 | Servers and preferences | `~/.config/rustket/config.toml` (`$XDG_CONFIG_HOME`) |
 | Offline cache: rooms, settings and the newest messages per room, plus messages not sent yet and drafts | `~/.local/share/rustket/<server id>/cache.sqlite` (`$XDG_DATA_HOME`), private to the user; one per server, deleted when you log out of or remove that server. **Settings → Storage → Offline cache → Clear** empties it but keeps unsent messages and drafts. Encrypted rooms are stored as ciphertext only and their unsent messages and drafts are not kept |
+| Rooms that were encrypted, and where you agreed to write unencrypted | `~/.config/rustket/encrypted-rooms/<server id>.json`, private to the user: room ids and answers by account id, no names and no text; written only once an encrypted room was seen, kept when you log out, deleted when you remove that server. If the file is lost, every room asks once before it takes unencrypted text |
 | Downloaded images | `~/.cache/rustket/images/` (`$XDG_CACHE_HOME`); the oldest files are removed past the limit in **Settings → Storage** (500 MB by default); safe to delete while the app is closed |
 | Notification sounds decoded at your volume | `~/.cache/rustket/sounds/`; on macOS the app also keeps copies named `rustket-*` in `~/Library/Sounds` so notifications can play them (unused ones are removed) |
 | Media opened in another app (video, audio, files) | `~/.cache/rustket/media/`, removed after 24 hours |

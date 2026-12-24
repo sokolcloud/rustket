@@ -75,6 +75,8 @@ const DRAFT_DELAY: Duration = Duration::from_millis(800);
 const DRAFT_LATEST: Duration = Duration::from_secs(5);
 /// The editor grows up to about ten lines, then scrolls.
 const MAX_EDITOR_HEIGHT: f32 = 204.0;
+/// The same for the text above a question: a few lines, the rest scrolls.
+const MAX_HELD_HEIGHT: f32 = 120.0;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -109,6 +111,11 @@ pub enum Message {
     Fetched(FetchFor, Res<Box<rocketchat::models::Message>>),
     Sent(String, Res<Box<rocketchat::models::Message>>),
     Updated(Res<Box<rocketchat::models::Message>>),
+    /// "Write unencrypted" under the question of a room that was encrypted,
+    /// for the reason it was shown with.
+    WriteReadable(rustket_core::e2e::memory::Why),
+    /// Selecting and scrolling in the text shown above that question.
+    Held(text_editor::Action),
     /// The composer's app menu (`crate::uikit::buttons`).
     UiKit(Box<crate::uikit::UiKitMsg>),
     Typed(Res<()>),
@@ -915,7 +922,25 @@ impl Composer {
                     e.user_text(),
                 )),
             },
-            Message::UiKit(m) => Action::effect(Effect::UiKit(m)),
+            Message::Held(action) => {
+                if !action.is_edit() {
+                    self.perform(action);
+                }
+                Action::none()
+            }
+            Message::WriteReadable(why) => {
+                ctx.workspace.agree_to_readable(&self.rid, why);
+                Action::task(self.focus())
+            }
+            Message::UiKit(mut m) => {
+                // The menu was built before: the room may ask or encrypt now.
+                if let crate::uikit::UiKitMsg::Button { message, .. } = &mut *m
+                    && !crate::e2e::outgoing::takes_readable_text(ctx.workspace, &self.rid)
+                {
+                    *message = None;
+                }
+                Action::effect(Effect::UiKit(m))
+            }
             Message::Typed(r) => {
                 if let Err(e) = r {
                     tracing::debug!(error = %e, "user-activity failed");

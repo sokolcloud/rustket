@@ -30,6 +30,7 @@ use crate::typing::{TypingLabel, TypingState};
 use crate::uikit::UiKitStore;
 
 mod catch_up;
+mod encryption;
 mod later;
 mod load;
 
@@ -298,6 +299,9 @@ pub(crate) enum Seal {
     /// The room had no usable key: it goes out unencrypted only on the user's
     /// word.
     Asks,
+    /// It was written under this open question of its room: the yes to it is
+    /// the user's word ([`Workspace::agree_to_readable`]).
+    Question(crate::e2e::memory::Why),
 }
 
 /// Ids of pending messages the composers leave for the app's queue of
@@ -371,6 +375,10 @@ pub struct Workspace {
     videoconf: crate::videoconf::VideoConfStore,
     /// End-to-end encryption of this account (set by the app while logged in).
     e2e: Option<crate::e2e::E2eManager>,
+    /// The rooms seen encrypted and where readable text was agreed to.
+    encryption: crate::e2e::memory::Memory,
+    /// The app does not ask before readable text (the mobile apps).
+    readable_unasked: bool,
     /// Shows the offline cache ([`Self::apply_cached`]) until the first
     /// initial load from the server.
     from_cache: bool,
