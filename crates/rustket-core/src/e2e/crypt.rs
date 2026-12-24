@@ -30,8 +30,49 @@ fn kept_by_the_gate(content: Value) -> Result<Value> {
     }
 }
 
+/// A room's key taken for one upload ([`E2eManager::upload_sealer`]): it
+/// seals the file's metadata and its message also after the manager stopped.
+/// Zeroed when dropped. No `Debug` and no `Clone`: the upload that took it is
+/// the only holder.
+pub struct UploadSealer {
+    pub(super) key: RoomKey,
+}
+
+impl UploadSealer {
+    /// Whether the key is the one named `kid` (a room's `e2eKeyId`).
+    pub(super) fn is(&self, kid: &str) -> bool {
+        self.key.kid == kid
+    }
+
+    /// [`E2eManager::encrypt_payload`] with this key.
+    pub fn encrypt_payload(&self, payload: &DecryptedMessage) -> Result<Value> {
+        kept_by_the_gate(self.key.encrypt_json(&payload.to_value())?.to_json())
+    }
+
+    /// [`E2eManager::encrypt_value`] with this key.
+    pub fn encrypt_value(&self, value: &Value) -> Result<Value> {
+        Ok(self.key.encrypt_json(value)?.to_json())
+    }
+}
+
 impl<A: E2eApi> E2eManager<A> {
     // ----- encryption -----------------------------------------------------------
+
+    /// The room's current key for one upload, with the checks of every
+    /// encryption (encryption on, the account ready, the room encrypted and
+    /// its key loaded).
+    pub fn upload_sealer(&self, rid: &str) -> Result<UploadSealer> {
+        self.current_key(rid).map(|key| UploadSealer { key })
+    }
+
+    /// Whether `key` is the current key of `rid` here and `kid` names one it
+    /// replaced: a workspace that still names `kid` has not heard of the reset
+    /// yet. Never for a key that is itself an old one.
+    pub(super) fn replaced_by(&self, rid: &str, kid: &str, key: &UploadSealer) -> bool {
+        read(&self.inner.keys).get(rid).is_some_and(|k| {
+            k.current.as_ref().is_some_and(|c| key.is(&c.kid)) && k.old.iter().any(|o| o.kid == kid)
+        })
+    }
 
     pub(super) fn current_key(&self, rid: &str) -> Result<RoomKey> {
         if !self.settings().enabled {
@@ -58,16 +99,14 @@ impl<A: E2eApi> E2eManager<A> {
     /// [`E2eManagerError::TooLarge`]: the message would come back to every
     /// client as "too large".
     pub fn encrypt_payload(&self, rid: &str, payload: &DecryptedMessage) -> Result<Value> {
-        let key = self.current_key(rid)?;
-        kept_by_the_gate(key.encrypt_json(&payload.to_value())?.to_json())
+        self.upload_sealer(rid)?.encrypt_payload(payload)
     }
 
     /// Encrypts any JSON object with the room's current key (e.g. edited
     /// upload metadata for `fileContent`). Top-level keys must not start with
     /// `$` (§11.15).
     pub fn encrypt_value(&self, rid: &str, value: &Value) -> Result<Value> {
-        let key = self.current_key(rid)?;
-        Ok(key.encrypt_json(value)?.to_json())
+        self.upload_sealer(rid)?.encrypt_value(value)
     }
 
     /// Encrypts a text message: `{msg}` + plaintext mentions (when enabled).

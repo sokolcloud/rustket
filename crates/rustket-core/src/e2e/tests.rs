@@ -2442,3 +2442,86 @@ async fn a_removed_file_keeps_kind_and_id() {
         assert_eq!(d.message.attachments.as_deref(), Some(&[expected][..]));
     }
 }
+
+/// The key an upload took seals its metadata and its message also once the
+/// manager stopped and forgot every key, with the manager's bound on size.
+#[tokio::test]
+async fn a_sealer_outlives_the_managers_stop() {
+    let key = RoomKey::generate();
+    let (m, _, _) = ready_room(&key).await;
+    let sealer = m.upload_sealer(RID).unwrap();
+    m.stop();
+    assert!(matches!(
+        m.encrypt_outgoing(RID, "x"),
+        Err(E2eManagerError::NotReady)
+    ));
+    let open = |v: &Value| {
+        let env = rocketchat::e2e::EncryptedContent::from_value(v).unwrap();
+        key.decrypt_json(&env).unwrap()
+    };
+    let mut enc = files::FileEncryptor::new();
+    enc.apply(&mut b"some bytes".to_vec());
+    let mut up = sealer.seal(enc, "a.pdf", "application/pdf").unwrap();
+    assert_eq!(open(&up.file_content)["name"], "a.pdf");
+    files::finish_upload_with(&sealer, &mut up, Some("about it".into()), "text", None).unwrap();
+    assert_eq!(up.metadata.alt_text.as_deref(), Some("about it"));
+    assert!(open(&up.file_content).to_string().contains("about it"));
+    let uploaded = UploadedFile {
+        id: "f1".into(),
+        url: "/file-upload/f1/x".into(),
+    };
+    let content = sealer
+        .encrypt_payload(&files::payload_for(&up, &uploaded, "text", None))
+        .unwrap();
+    assert_eq!(open(&content)["msg"], "text");
+    assert!(matches!(
+        files::finish_upload_with(&sealer, &mut up, None, &"a".repeat(800_000), None),
+        Err(files::UploadError::Encrypt(E2eManagerError::TooLarge))
+    ));
+}
+
+/// A key for an upload is given only where a message would be encrypted.
+#[tokio::test]
+async fn a_sealer_is_refused_where_a_key_is_refused() {
+    let key = RoomKey::generate();
+    let (m, _, _) = ready_room(&key).await;
+    assert!(m.upload_sealer(RID).is_ok());
+    assert!(matches!(
+        m.upload_sealer("elsewhere").err(),
+        Some(E2eManagerError::RoomNotReady)
+    ));
+    m.set_settings(E2eSettings::default());
+    assert!(matches!(
+        m.upload_sealer(RID).err(),
+        Some(E2eManagerError::Disabled)
+    ));
+    m.set_settings(enabled());
+    let mut plain = room(Some(&key.kid));
+    plain.encrypted = Some(false);
+    m.update_room(&plain).await;
+    assert!(matches!(
+        m.upload_sealer(RID).err(),
+        Some(E2eManagerError::RoomNotEncrypted)
+    ));
+    m.update_room(&room(Some(&key.kid))).await;
+    assert!(m.upload_sealer(RID).is_ok());
+    // Reset by another member: the old key is no longer handed out.
+    m.update_room(&room(Some("another"))).await;
+    assert!(matches!(
+        m.upload_sealer(RID).err(),
+        Some(E2eManagerError::RoomNotReady)
+    ));
+    // Locked: the server's keys are not the cached ones.
+    let (locked, _, store) = manager_with_my_keys();
+    let sid = ServerId("srv".into());
+    store.delete(&private_key_secret(&sid, ME)).unwrap();
+    locked.start().await.unwrap();
+    assert_eq!(
+        locked.account_state(),
+        AccountE2eState::EnterPassword { failed: false }
+    );
+    assert!(matches!(
+        locked.upload_sealer(RID).err(),
+        Some(E2eManagerError::NotReady)
+    ));
+}

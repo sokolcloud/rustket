@@ -23,7 +23,7 @@ use rocketchat::models::{FileInfo, FileItem, Message, MessageAttachment, Uploade
 use rocketchat::rest::{EncryptedMediaConfirm, ProgressFn, UploadSource};
 use rocketchat::{RestClient, ServerUrl};
 
-use super::{E2eApi, E2eManager, E2eManagerError, PreparedUpload, Result, blocking};
+use super::{E2eApi, E2eManager, E2eManagerError, PreparedUpload, Result, UploadSealer, blocking};
 use crate::Workspace;
 
 /// Starts the marker appended to the URLs of encrypted files.
@@ -582,8 +582,14 @@ impl<A: E2eApi> E2eManager<A> {
         name: &str,
         mime: &str,
     ) -> Result<PreparedUpload> {
-        let room_key = self.current_key(rid)?;
-        enc.seal(&room_key, name, mime, rocketchat::rest::Bytes::new())
+        self.upload_sealer(rid)?.seal(enc, name, mime)
+    }
+}
+
+impl UploadSealer {
+    /// [`E2eManager::seal_upload`] with this key.
+    pub fn seal(&self, enc: FileEncryptor, name: &str, mime: &str) -> Result<PreparedUpload> {
+        enc.seal(&self.key, name, mime, rocketchat::rest::Bytes::new())
     }
 }
 
@@ -706,6 +712,7 @@ pub enum UploadError {
 /// metadata and refuses, before anything is uploaded, a message too large
 /// to keep (a refused confirm would leave an unconfirmed file on the
 /// server). The description travels only inside the ciphertext (§11.27).
+/// Encrypts with the room's current key.
 pub fn finish_upload(
     mgr: &E2eManager,
     rid: &str,
@@ -714,18 +721,31 @@ pub fn finish_upload(
     caption: &str,
     dims: Option<(u32, u32)>,
 ) -> std::result::Result<(), UploadError> {
+    let sealer = mgr.upload_sealer(rid).map_err(UploadError::Encrypt)?;
+    finish_upload_with(&sealer, prepared, alt, caption, dims)
+}
+
+/// [`finish_upload`] with the key the upload took.
+pub fn finish_upload_with(
+    sealer: &UploadSealer,
+    prepared: &mut PreparedUpload,
+    alt: Option<String>,
+    caption: &str,
+    dims: Option<(u32, u32)>,
+) -> std::result::Result<(), UploadError> {
     if let Some(alt) = alt.filter(|a| !a.trim().is_empty()) {
         prepared.metadata.alt_text = Some(alt);
         let meta = serde_json::to_value(&prepared.metadata).map_err(|_| UploadError::Internal)?;
-        prepared.file_content = mgr
-            .encrypt_value(rid, &meta)
-            .map_err(UploadError::Encrypt)?;
+        prepared.file_content = sealer.encrypt_value(&meta).map_err(UploadError::Encrypt)?;
     }
-    mgr.encrypt_payload(
-        rid,
-        &payload_for(prepared, &placeholder(prepared), caption, dims),
-    )
-    .map_err(UploadError::Encrypt)?;
+    sealer
+        .encrypt_payload(&payload_for(
+            prepared,
+            &placeholder(prepared),
+            caption,
+            dims,
+        ))
+        .map_err(UploadError::Encrypt)?;
     Ok(())
 }
 
@@ -733,7 +753,8 @@ pub fn finish_upload(
 /// name (`rooms.media` with the encrypted metadata, no type), then confirms
 /// it as an encrypted message (`rooms.mediaConfirm` with `t: 'e2e'`, the
 /// encrypted `content` and `fileContent`, never `description` or
-/// `fileName`). The caption goes into the encrypted payload.
+/// `fileName`). The caption goes into the encrypted payload. The message is
+/// encrypted with the key the room has once the file is there.
 #[allow(clippy::too_many_arguments)]
 pub async fn send_upload(
     mgr: &E2eManager,
@@ -746,19 +767,63 @@ pub async fn send_upload(
     dims: Option<(u32, u32)>,
     progress: Option<ProgressFn>,
 ) -> std::result::Result<Message, UploadError> {
-    let uploaded: UploadedFile = rest
-        .e2e_upload_media(
-            rid,
-            prepared.hashed_name.clone(),
-            source,
-            &prepared.file_content,
-            progress,
-        )
-        .await
-        .map_err(UploadError::Rest)?;
+    let uploaded = upload_media(rest, rid, prepared, source, progress).await?;
     let content = mgr
         .encrypt_payload(rid, &payload_for(prepared, &uploaded, caption, dims))
         .map_err(UploadError::Encrypt)?;
+    confirm_media(rest, rid, tmid, prepared, &uploaded, content).await
+}
+
+/// The first step of [`send_upload`] alone; [`confirm_upload_with`] is the
+/// second.
+pub async fn upload_media(
+    rest: &RestClient,
+    rid: &str,
+    prepared: &PreparedUpload,
+    source: UploadSource,
+    progress: Option<ProgressFn>,
+) -> std::result::Result<UploadedFile, UploadError> {
+    rest.e2e_upload_media(
+        rid,
+        prepared.hashed_name.clone(),
+        source,
+        &prepared.file_content,
+        progress,
+    )
+    .await
+    .map_err(UploadError::Rest)
+}
+
+/// The second step of [`send_upload`] with a key the caller chose once the
+/// file was there: the metadata (sent again, as the web client does), the
+/// caption and the message go out under it.
+#[allow(clippy::too_many_arguments)]
+pub async fn confirm_upload_with(
+    sealer: &UploadSealer,
+    rest: &RestClient,
+    rid: &str,
+    tmid: Option<String>,
+    prepared: &mut PreparedUpload,
+    uploaded: &UploadedFile,
+    caption: &str,
+    dims: Option<(u32, u32)>,
+) -> std::result::Result<Message, UploadError> {
+    let meta = serde_json::to_value(&prepared.metadata).map_err(|_| UploadError::Internal)?;
+    prepared.file_content = sealer.encrypt_value(&meta).map_err(UploadError::Encrypt)?;
+    let content = sealer
+        .encrypt_payload(&payload_for(prepared, uploaded, caption, dims))
+        .map_err(UploadError::Encrypt)?;
+    confirm_media(rest, rid, tmid, prepared, uploaded, content).await
+}
+
+async fn confirm_media(
+    rest: &RestClient,
+    rid: &str,
+    tmid: Option<String>,
+    prepared: &PreparedUpload,
+    uploaded: &UploadedFile,
+    content: serde_json::Value,
+) -> std::result::Result<Message, UploadError> {
     rest.e2e_confirm_media(
         rid,
         &uploaded.id,

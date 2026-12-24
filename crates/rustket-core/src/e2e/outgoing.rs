@@ -6,7 +6,10 @@ use rocketchat::models::Message;
 
 use crate::Workspace;
 use crate::actions::{EditBlock, check_edit, plain_edit_block};
-use crate::e2e::{DecryptResult, E2eManager, E2eManagerError, E2eSettings, OutgoingEncrypted};
+use crate::e2e::{
+    AccountE2eState, DecryptResult, E2eManager, E2eManagerError, E2eSettings, OutgoingEncrypted,
+    RoomE2eState, UploadSealer,
+};
 use crate::timeline::WaitFor;
 
 /// How a message to a room goes out.
@@ -242,6 +245,74 @@ pub fn upload_mode_with(ws: &Workspace, rid: &str, mode: Mode) -> UploadMode {
         Mode::Encrypt(_) if s.allow_unencrypted => UploadMode::Plain,
         Mode::Encrypt(_) => UploadMode::Refused(UploadRefusal::FilesMustBeEncrypted),
         Mode::Blocked => UploadMode::Refused(UploadRefusal::Blocked(blocked(ws, rid))),
+    }
+}
+
+/// Whether an upload to `rid` that [`upload_mode`] refuses as
+/// [`Blocked::NoKey`] may start with `key`, which it took when it was
+/// accepted: files go encrypted by the settings, and nothing but a running
+/// manager is missing ([`only_the_manager_is_missing`]).
+pub fn kept_key_serves(ws: &Workspace, rid: &str, key: &UploadSealer) -> bool {
+    settings(ws).encrypt_files && only_the_manager_is_missing(ws, rid, key)
+}
+
+/// The key under which an upload whose file is at the server confirms it,
+/// as the web client does: the room's current one. `held`, the key it began
+/// with, stands in for it only where `suspended` (the app was suspended
+/// since the upload was accepted, which stopped the manager) and nothing but
+/// a running manager is missing. `None`: the upload fails, also under a
+/// current key the workspace knows to be old.
+pub fn confirm_key(
+    ws: &Workspace,
+    rid: &str,
+    held: UploadSealer,
+    suspended: bool,
+) -> Option<UploadSealer> {
+    if !settings(ws).enabled || !room_encrypted(ws, rid) {
+        return None;
+    }
+    match ws.e2e().and_then(|m| m.upload_sealer(rid).ok()) {
+        Some(key) => (!newer_key_known(ws, rid, &key)).then_some(key),
+        None => (suspended && only_the_manager_is_missing(ws, rid, &held)).then_some(held),
+    }
+}
+
+/// Encryption is on, the room is encrypted and has no newer key than `key`
+/// by its `e2eKeyId`, and the manager is not there (stopped by a suspension)
+/// or still loads the account's or this room's keys. A manager that found
+/// the keys locked, read-only or unusable, or the room without a key, has
+/// decided: no.
+fn only_the_manager_is_missing(ws: &Workspace, rid: &str, key: &UploadSealer) -> bool {
+    blocked(ws, rid) == Blocked::NoKey
+        && settings(ws).enabled
+        && room_encrypted(ws, rid)
+        && !newer_key_known(ws, rid, key)
+        && ws.e2e().is_none_or(|m| still_loading(m, rid))
+}
+
+/// Whether the room names another key than `key` (it was reset), or one
+/// whose id is too long to read. A manager may give `key` still: it learns
+/// of the reset a moment after the workspace; and the workspace a moment after
+/// a manager that made the new key itself (`E2eManager::replaced_by`).
+pub fn newer_key_known(ws: &Workspace, rid: &str, key: &UploadSealer) -> bool {
+    ws.room(rid).and_then(|e| e.room.as_ref()).is_some_and(|r| {
+        r.bounded.e2e_key_id_over
+            || r.e2e_key_id.as_deref().is_some_and(|kid| {
+                !kid.is_empty()
+                    && !key.is(kid)
+                    && !ws.e2e().is_some_and(|m| m.replaced_by(rid, kid, key))
+            })
+    })
+}
+
+fn still_loading(m: &E2eManager, rid: &str) -> bool {
+    match m.account_state() {
+        AccountE2eState::Disabled | AccountE2eState::LoadingKeys => true,
+        AccountE2eState::Ready | AccountE2eState::SavePassword => matches!(
+            m.room_state(rid),
+            RoomE2eState::NotStarted | RoomE2eState::Establishing
+        ),
+        _ => false,
     }
 }
 
@@ -716,6 +787,193 @@ mod tests {
         );
         set(&mut w, "E2E_Allow_Unencrypted_Messages", true);
         assert!(matches!(upload_mode(&w, "r"), UploadMode::Plain));
+    }
+
+    /// The key an upload took serves only where nothing but a running
+    /// manager is missing: not against the settings, the room or a newer key
+    /// of the room, nor against a manager that has decided.
+    #[tokio::test]
+    async fn a_kept_key_serves_only_without_a_manager() {
+        use AccountE2eState as A;
+        let mgr = ready_manager().await;
+        let key = mgr.upload_sealer("r").unwrap();
+        let kid = key.key.kid.clone();
+        let set = |w: &mut Workspace, id: &str, v: bool| {
+            w.apply_setting(
+                Change::Updated,
+                Setting {
+                    id: id.into(),
+                    value: serde_json::json!(v),
+                    ..Default::default()
+                },
+            );
+        };
+        let named = |w: &mut Workspace, room: serde_json::Value| {
+            let mut v = serde_json::json!({"_id": "r", "t": "p", "encrypted": true});
+            v.as_object_mut()
+                .unwrap()
+                .extend(room.as_object().unwrap().clone());
+            w.apply_room(Change::Updated, serde_json::from_value(v).unwrap());
+        };
+        let serves = |w: &Workspace| kept_key_serves(w, "r", &key);
+
+        // The settings and the room, without a manager.
+        for allow in [false, true] {
+            assert!(serves(&ws(Some((true, allow)), RoomIs::Encrypted)));
+            assert!(serves(&ws(Some((true, allow)), RoomIs::SubWithKey)));
+            assert!(!serves(&ws(Some((false, allow)), RoomIs::Encrypted)));
+            for room in [RoomIs::Plain, RoomIs::SubOnly, RoomIs::Absent] {
+                assert!(!serves(&ws(Some((true, allow)), room)), "{room:?}");
+            }
+            let mut w = ws(Some((true, allow)), RoomIs::Encrypted);
+            set(&mut w, "E2E_Enable_Encrypt_Files", false);
+            assert!(!serves(&w), "files go as they are");
+        }
+        assert!(!serves(&ws(None, RoomIs::Encrypted)), "settings unknown");
+
+        // The room's key id.
+        for (room, want) in [
+            (serde_json::json!({"e2eKeyId": kid}), true),
+            (serde_json::json!({"e2eKeyId": "another"}), false),
+            (
+                serde_json::json!({"e2eKeyId": "k".repeat(rocketchat::bound::MAX_KEY_ID + 1)}),
+                false,
+            ),
+            (serde_json::json!({"encrypted": false}), false),
+        ] {
+            let mut w = ws(Some((true, false)), RoomIs::Encrypted);
+            named(&mut w, room.clone());
+            assert_eq!(serves(&w), want, "{room}");
+        }
+
+        // The manager's states; `r`'s own key counts once the account's do.
+        let mut w = ws(Some((true, false)), RoomIs::Encrypted);
+        w.set_e2e(Some(mgr.clone()));
+        for (state, want) in [
+            (A::Disabled, true),
+            (A::LoadingKeys, true),
+            (A::DisabledReadOnly, false),
+            (A::EnterPassword { failed: false }, false),
+            (A::EnterPassword { failed: true }, false),
+            (A::Error("x".into()), false),
+        ] {
+            mgr.set_account_state(state.clone());
+            assert_eq!(serves(&w), want, "{state:?}");
+        }
+        for (room, want) in [
+            (RoomE2eState::NotStarted, true),
+            (RoomE2eState::Establishing, true),
+            (RoomE2eState::CreatingKeys, false),
+            (RoomE2eState::WaitingKeys, false),
+            (RoomE2eState::KeysReceived, false),
+            (RoomE2eState::Disabled, false),
+            (RoomE2eState::Error("x".into()), false),
+        ] {
+            crate::e2e::write(&mgr.inner.summaries)
+                .get_mut("r")
+                .unwrap()
+                .state = room.clone();
+            for account in [A::Ready, A::SavePassword] {
+                mgr.set_account_state(account);
+                assert_eq!(serves(&w), want, "{room:?}");
+            }
+        }
+    }
+
+    /// The key of a confirm: the manager's current one; the held one only
+    /// after a suspension and while a manager is missing; none under a key
+    /// known to be old, in a room or on a server that no longer encrypts, or
+    /// where the manager has decided.
+    #[tokio::test]
+    async fn the_confirm_takes_the_newest_key() {
+        let mgr = ready_manager().await;
+        let kid = mgr.upload_sealer("r").unwrap().key.kid;
+        let of = |kid: &str| {
+            let mut key = rocketchat::e2e::RoomKey::generate();
+            key.kid = kid.into();
+            UploadSealer { key }
+        };
+        let key = |w: &Workspace, held: &str, suspended| {
+            confirm_key(w, "r", of(held), suspended).map(|k| k.key.kid.clone())
+        };
+        let named = |w: &mut Workspace, kid: &str| {
+            let room =
+                serde_json::json!({"_id": "r", "t": "p", "encrypted": true, "e2eKeyId": kid});
+            w.apply_room(Change::Updated, serde_json::from_value(room).unwrap());
+        };
+        for suspended in [false, true] {
+            // The manager gives the current key.
+            let mut w = ws(Some((true, false)), RoomIs::Encrypted);
+            w.set_e2e(Some(mgr.clone()));
+            assert_eq!(key(&w, "held", suspended), Some(kid.clone()));
+            named(&mut w, &kid);
+            assert_eq!(key(&w, "held", suspended), Some(kid.clone()));
+            // It has not heard of a reset yet.
+            named(&mut w, "newer");
+            assert_eq!(key(&w, "held", suspended), None);
+            for (settings, room) in [
+                (Some((false, false)), RoomIs::Encrypted),
+                (Some((true, true)), RoomIs::Plain),
+                (Some((true, true)), RoomIs::Absent),
+                (None, RoomIs::Encrypted),
+            ] {
+                let mut w = ws(settings, room);
+                w.set_e2e(Some(mgr.clone()));
+                assert_eq!(key(&w, "held", suspended), None, "{room:?}");
+            }
+        }
+        // No manager.
+        let mut w = ws(Some((true, false)), RoomIs::Encrypted);
+        named(&mut w, "held");
+        assert_eq!(key(&w, "held", false), None);
+        assert_eq!(key(&w, "held", true), Some("held".into()));
+        assert_eq!(key(&w, "older", true), None);
+        // One that loads, then one that found the keys locked.
+        w.set_e2e(Some(mgr.clone()));
+        for (state, want) in [
+            (AccountE2eState::LoadingKeys, true),
+            (AccountE2eState::EnterPassword { failed: false }, false),
+        ] {
+            mgr.set_account_state(state);
+            assert_eq!(key(&w, "held", true).is_some(), want);
+        }
+    }
+
+    /// This device reset the room's key and the room's change is still on its
+    /// way: the new key is not taken for an old one.
+    #[tokio::test]
+    async fn an_own_reset_the_workspace_has_not_heard_of_gives_the_new_key() {
+        let mgr = ready_manager().await;
+        let old = mgr.upload_sealer("r").unwrap().key.kid;
+        let mut w = ws(Some((true, false)), RoomIs::Encrypted);
+        let room = serde_json::json!({"_id": "r", "t": "p", "encrypted": true, "e2eKeyId": old});
+        w.apply_room(Change::Updated, serde_json::from_value(room).unwrap());
+        w.set_e2e(Some(mgr.clone()));
+        let held = mgr.upload_sealer("r").unwrap();
+        mgr.reset_room_key("r").await.unwrap();
+        let new = mgr.upload_sealer("r").unwrap().key.kid;
+        assert_ne!(new, old);
+        assert_eq!(
+            confirm_key(&w, "r", held, false).map(|k| k.key.kid.clone()),
+            Some(new)
+        );
+    }
+
+    /// Only the manager's own current key passes for newer than the one the
+    /// workspace names: a key held since before that one does not.
+    #[tokio::test]
+    async fn a_held_key_older_than_the_rooms_is_known_to_be_old() {
+        let mgr = ready_manager().await;
+        let held = mgr.upload_sealer("r").unwrap();
+        mgr.reset_room_key("r").await.unwrap();
+        let named = mgr.upload_sealer("r").unwrap().key.kid;
+        mgr.reset_room_key("r").await.unwrap();
+        let mut w = ws(Some((true, false)), RoomIs::Encrypted);
+        let room = serde_json::json!({"_id": "r", "t": "p", "encrypted": true, "e2eKeyId": named});
+        w.apply_room(Change::Updated, serde_json::from_value(room).unwrap());
+        w.set_e2e(Some(mgr.clone()));
+        assert!(newer_key_known(&w, "r", &held));
+        assert!(!newer_key_known(&w, "r", &mgr.upload_sealer("r").unwrap()));
     }
 
     /// A message accepted or sent once while its room encrypted never gets a

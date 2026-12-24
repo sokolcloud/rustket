@@ -34,6 +34,7 @@ mod types;
 
 pub use api::E2eApi;
 pub use cache::DecryptCache;
+pub use crypt::UploadSealer;
 pub use files::{decrypt_download, decrypt_download_async, upload_payload};
 pub use room::RoomE2eState;
 pub use store::{E2E_SECRET_PREFIX, E2eSecrets, pending_passphrase_secret, private_key_secret};
