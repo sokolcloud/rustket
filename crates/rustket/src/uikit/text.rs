@@ -31,8 +31,9 @@ pub fn label(env: &Env<'_>, t: &TextObject, app_id: Option<&str>) -> String {
 pub fn body(env: &Env<'_>, t: &TextObject, app_id: Option<&str>) -> Element<'static, UiKitMsg> {
     let s = string(env, t, app_id);
     if t.is_mrkdwn() {
-        render::md_tree(&mrkdwn::parse_cached(&s), &env.surface.prefix(), &env.rc)
-            .map(|r| UiKitMsg::Render(Box::new(r)))
+        let root = mrkdwn::parse_cached(&s);
+        let (el, _) = render::md_tree(&root, &env.surface.prefix(), &env.rc, usize::MAX);
+        el.map(|r| UiKitMsg::Render(Box::new(r)))
     } else {
         text(sanitize_bidi(&s).into_owned()).size(TEXT_BODY).into()
     }
@@ -42,13 +43,14 @@ pub fn body(env: &Env<'_>, t: &TextObject, app_id: Option<&str>) -> Element<'sta
 pub fn small(env: &Env<'_>, t: &TextObject, app_id: Option<&str>) -> Element<'static, UiKitMsg> {
     let s = string(env, t, app_id);
     if t.is_mrkdwn() {
-        render::md_tree_sized(
+        let (el, _) = render::md_tree_sized(
             &mrkdwn::parse_cached(&s),
             &env.surface.prefix(),
             &env.rc,
             TEXT_CAPTION,
-        )
-        .map(|r| UiKitMsg::Render(Box::new(r)))
+            usize::MAX,
+        );
+        el.map(|r| UiKitMsg::Render(Box::new(r)))
     } else {
         text(sanitize_bidi(&s).into_owned())
             .size(TEXT_CAPTION)

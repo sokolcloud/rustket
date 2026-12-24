@@ -60,6 +60,14 @@ pub enum Shown {
     Hidden,
 }
 
+/// What a part of a row laid out: characters, and whether the budget or a
+/// folded clip cut something.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Spent {
+    pub used: usize,
+    pub cut: bool,
+}
+
 /// A part of a row for [`plan`]: its characters and expand level.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

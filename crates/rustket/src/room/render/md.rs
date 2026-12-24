@@ -35,6 +35,7 @@ use rustket_ui::widget::selectable::rich;
 use rustket_ui::widget::{TooltipPosition, divider, tooltip};
 use serde_json::Value;
 
+use super::fold::Spent;
 use super::linkify::{find_links, safe_url};
 use super::{RenderCtx, RenderMsg, tokens};
 
@@ -398,14 +399,6 @@ impl Fmt {
             ..font
         }
     }
-}
-
-/// What a part of a row laid out: characters, and whether the budget or a
-/// folded clip cut something.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Spent {
-    pub used: usize,
-    pub cut: bool,
 }
 
 impl Cx<'_, '_> {

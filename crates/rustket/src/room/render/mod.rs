@@ -332,8 +332,10 @@ pub fn message_body_with(msg: &Message, rc: &RenderCtx<'_>) -> Element<'static, 
     }
     let rest = rc.state.level(&msg.id, fold::EXPAND_REST);
     let mut budget = fold::Budget::new(rest);
-    // UIKit blocks hide the markdown body (docs/uikit.md §3.1).
-    let blocks = crate::uikit::message_blocks(msg, rc);
+    // UIKit blocks hide the markdown body (docs/uikit.md §3.1). They have a
+    // budget of their own, as large as the row's.
+    let mut own = fold::Budget::new(rest);
+    let (blocks, blocks_hidden) = crate::uikit::message_blocks(msg, rc, &mut own).unzip();
     if blocks.is_none()
         && let Some(text) = body_part(msg, rc, &mut budget)
     {
@@ -354,14 +356,9 @@ pub fn message_body_with(msg: &Message, rc: &RenderCtx<'_>) -> Element<'static, 
     for e in trailer(msg, rc, &mut budget) {
         col = col.push(e);
     }
-    if budget.hidden() || rest > 0 {
-        col = col.push(more_less(
-            &msg.id,
-            fold::EXPAND_REST,
-            budget.hidden(),
-            rest > 0,
-            rc,
-        ));
+    let hidden = budget.hidden() || blocks_hidden == Some(true);
+    if hidden || rest > 0 {
+        col = col.push(more_less(&msg.id, fold::EXPAND_REST, hidden, rest > 0, rc));
     }
     // One text selection over the whole body (text, attachments, blocks).
     rustket_ui::widget::selectable::scope(col)
@@ -522,13 +519,19 @@ pub(crate) fn highlight_words(ws: &Workspace) -> Vec<String> {
 }
 
 /// An `md` tree that is not a message's own (UIKit `mrkdwn` text objects,
-/// parsed by `crate::uikit`); `mid` keys spoilers.
+/// parsed by `crate::uikit`); `mid` keys spoilers. It lays out at most
+/// `chars` characters (what is left of the row; `usize::MAX`: no budget)
+/// and says how many it used and whether something was cut.
 pub fn md_tree(
     root: &[rocketchat::models::md::Block],
     mid: &str,
     rc: &RenderCtx<'_>,
-) -> Element<'static, RenderMsg> {
-    md::blocks_for(root, &md::Cx::new(rc, mid, None))
+    chars: usize,
+) -> (Element<'static, RenderMsg>, fold::Spent) {
+    let cx = md::Cx::new(rc, mid, None);
+    cx.start_part(chars, false);
+    let el = md::blocks_for(root, &cx);
+    (el, cx.spent_of(chars))
 }
 
 /// An `md` tree at `size` (UIKit context items): a single paragraph keeps
@@ -538,14 +541,17 @@ pub fn md_tree_sized(
     mid: &str,
     rc: &RenderCtx<'_>,
     size: f32,
-) -> Element<'static, RenderMsg> {
+    chars: usize,
+) -> (Element<'static, RenderMsg>, fold::Spent) {
     let cx = md::Cx::new(rc, mid, None);
-    match root {
+    cx.start_part(chars, false);
+    let el = match root {
         [rocketchat::models::md::Block::Paragraph { value }] => {
             md::inline_paragraph(value, &cx, size)
         }
         _ => md::blocks_for(root, &cx),
-    }
+    };
+    (el, cx.spent_of(chars))
 }
 
 /// Room id for a `#channel` mention ([`RenderMsg::OpenRoom`]): a joined

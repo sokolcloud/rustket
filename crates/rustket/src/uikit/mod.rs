@@ -40,6 +40,7 @@ pub use rustket_core::uikit::{
 
 use crate::error::Res;
 use crate::images::Images;
+use crate::room::render::fold::Budget;
 use crate::room::render::{RenderCtx, RenderMsg};
 
 /// An interaction with a UIKit surface or an app button.
@@ -192,8 +193,13 @@ pub(crate) fn lang() -> String {
 }
 
 /// The blocks of `msg` rendered on the message surface, `None` when the
-/// message has none (then its markdown body shows instead, §3.1).
-pub fn message_blocks(msg: &RcMessage, rc: &RenderCtx<'_>) -> Option<Element<'static, RenderMsg>> {
+/// message has none (then its markdown body shows instead, §3.1), and whether
+/// `budget`, the characters the blocks may lay out, left something hidden.
+pub fn message_blocks(
+    msg: &RcMessage,
+    rc: &RenderCtx<'_>,
+    budget: &mut Budget,
+) -> Option<(Element<'static, RenderMsg>, bool)> {
     let blocks = cache::blocks(msg)?;
     let surface = SurfaceKey::Message {
         rid: msg.rid.clone(),
@@ -203,10 +209,11 @@ pub fn message_blocks(msg: &RcMessage, rc: &RenderCtx<'_>) -> Option<Element<'st
     let renderable = Surface::Message.renderable(&blocks);
     let env = render::Env::message(msg, surface, rc);
     let el: Element<'static, UiKitMsg> = render::blocks(&env, None, &renderable);
-    Some(el.map(|m| match m {
+    let el = el.map(|m| match m {
         UiKitMsg::Render(r) => *r,
         m => RenderMsg::UiKit(Box::new(m)),
-    }))
+    });
+    Some((el, budget.hidden()))
 }
 
 /// Part of a timeline row's cache key for the UIKit state of `msg`: app
