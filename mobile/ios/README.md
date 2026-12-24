@@ -593,7 +593,8 @@ token could stand in it. The mock's page is tapped as a person does. Lines `page
 that it took more than 15 seconds to come, lines `confirmation` that the machine was too slow to see its
 "Sign in" off. Lines `typing`, in every pass, say that a field did not take at once what was typed; lines
 `keyboard`, that a tap on a field opened none and was made again. One now and then is the simulator's; the same
-field in several runs is a fault of the form.
+field in several runs is a fault of the form. The same holds of a line `terms.agree`, a tap on "I agree" that did
+nothing; passes 1 to 3, whose subject the terms are, tap once.
 A walk's `tearDown` is not `async`: a tap or a typing that fails ends the test on the main thread, and an
 `async` end waits there for itself, for as long as the step has time.
 The line `return` in pass 8 says how often the walk looked before the strip was back: 0 means that the machine

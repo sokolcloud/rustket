@@ -13,6 +13,16 @@ extension Walk {
         // With momentum: the largest text makes the terms long, and passes 1 and 3 walk through them.
         for _ in 0..<8 where !isShown(button("terms.agree")) { app.swipeUp(velocity: 6000) }
         try await tap("terms.agree")
+        // The simulator loses a tap now and then. One that came says "Saving…" at once.
+        let agree = try words("legal.terms_accept")
+        func waits() -> Bool {
+            let button = button("terms.agree")
+            return button.exists && (try? button.snapshot())?.label == agree
+        }
+        if try await !wait(10, { !waits() }) {
+            try note("terms.agree", "a tap did nothing")
+            try await tap("terms.agree")
+        }
         try await add(server, form: form)
         return server
     }
