@@ -49,6 +49,9 @@ extension Walk {
         func isTyping(_ part: Shown.Part) -> Bool {
             [.textField, .secureTextField].contains(part.type) && !part.id.isEmpty && part.id == typing
         }
+        // The audit takes seconds, and may name what came or changed after the picture.
+        lazy var later = (try? app.snapshot()).map(Shown.init)
+        func isEither(_ holds: (Shown) -> Bool) -> Bool { holds(shown) || later.map(holds) == true }
         let doubtsTyping = issues.contains { $0.type == .dynamicType && $0.place.map(isTyping) == true }
         for issue in issues {
             let type = Self.name(of: issue.type)
@@ -99,6 +102,12 @@ extension Walk {
             {
                 // A header of the form: it grows, and at the largest text, where pass 10 looks, no issue is left.
                 try note(name, type, issue.words, "\(place) (the display's sheet at half height)")
+            } else if issue.type == .dynamicType, Self.isBefore27, let part = issue.place,
+                isEither({ $0.isInStrip(part) })
+            {
+                // Its countdown draws it anew each second. iOS 26 says so of its texts in some audits and not in others,
+                // iOS 27 in none of 100, also of a slowed app. They do grow: `StripTextSizeTests`.
+                try note(name, type, issue.words, "\(place) (the strip, before iOS 27)")
             } else if issue.type == .dynamicType, shown.hasAlert {
                 // Its words grow, but not at every size.
                 try note(name, type, issue.words, "\(place) (the system's alert)")
@@ -109,7 +118,7 @@ extension Walk {
                 try note(name, type, issue.words, "\(place) (the field with the keyboard, before iOS 27)")
             } else if let part = issue.place, shown.search.contains(part) {
                 try note(name, type, issue.words, "\(place) (the system's search)")
-            } else if let part = issue.place, shown.isKeyboard(part) {
+            } else if let part = issue.place, isEither({ $0.isKeyboard(part) }) {
                 try note(name, type, issue.words, "\(place) (keyboard)")
             } else if issue.type == .sufficientElementDescription, let part = issue.place,
                 behindSheet?.isKeyboard(part) == true

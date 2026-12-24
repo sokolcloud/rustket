@@ -17,17 +17,6 @@ struct Shown {
             frame = element.frame
         }
 
-        /// The same but for less than half a point. On iOS 26.5 the audit's element was not found by its exact frame
-        /// among the parts of the turned keyboard, though both print the same one.
-        func isAlmost(_ other: Part) -> Bool {
-            let sides = [
-                (frame.minX, other.frame.minX), (frame.minY, other.frame.minY),
-                (frame.width, other.frame.width), (frame.height, other.frame.height),
-            ]
-            return type == other.type && id == other.id && label == other.label
-                && sides.allSatisfy { abs($0 - $1) < 0.5 }
-        }
-
         /// For a message: the identifier, else the words, else what there is.
         var name: String {
             // The identifier of a link in a text is its address.
@@ -43,6 +32,8 @@ struct Shown {
     private(set) var menu: [Part] = []
     /// The system's search field, its "Clear text" and "close", whose sizes the system decides.
     private(set) var search: [Part] = []
+    /// The lines of the strip over the rooms or a room.
+    private var strip: [CGRect] = []
     /// Of the display's sheet: "Close" in its bar, and the system's handle above it.
     private(set) var sheet: [Part] = []
     /// Links in the text of a message, as high as its lines. The message is one element, and each of them an action
@@ -83,7 +74,23 @@ struct Shown {
     }
 
     func isKeyboard(_ part: Part) -> Bool {
-        part.type == .keyboard || part.type == .key || keyboard.contains(where: part.isAlmost)
+        part.type == .keyboard || part.type == .key || keyboard.contains(part) || isEmptySuggestion(part)
+    }
+
+    /// An empty place in the keyboard's bar of suggestions: a button on iOS 27. On 26.5 the audit's element was no
+    /// button and none of the parts of the picture, likely since its kind changes.
+    private func isEmptySuggestion(_ part: Part) -> Bool {
+        [.button, .other].contains(part.type) && part.id.isEmpty && part.label.isEmpty
+            && keyboard.contains {
+                $0.id == "SystemInputAssistantView" && $0.frame.insetBy(dx: -0.5, dy: -0.5).contains(part.frame)
+            }
+    }
+
+    /// Its button, or a text by its place in a line: the audit names the text inside, which has no identifier.
+    func isInStrip(_ part: Part) -> Bool {
+        part.id.hasPrefix("strip.")
+            || part.id.isEmpty && part.type == .staticText
+                && strip.contains { $0.insetBy(dx: -1, dy: -1).contains(part.frame) }
     }
 
     private mutating func add(
@@ -103,6 +110,7 @@ struct Shown {
         let inSearch = inSearch || part.type == .searchField && part.id.isEmpty
         let inRow = inRow || hasTimeline && part.id.hasPrefix("row.")
         if part.type == .alert { hasAlert = true }
+        if part.id.hasPrefix("strip.") { strip.append(part.frame) }
         if inKeyboard {
             keyboard.append(part)
         } else if inRow, part.type == .link {

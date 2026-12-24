@@ -62,21 +62,39 @@ final class FindWalk: WalkCase {
         XCTAssertEqual(inside.controls.map(\.id), ["ours"])
     }
 
-    /// The empty places for suggestions over the turned keyboard have no words, and the audit's frame of one may have
-    /// other last digits. One that is a point away, one with words and one of ours are not the keyboard's.
+    /// The empty places for suggestions over the turned keyboard have no words, and are buttons now and then. One
+    /// beside their bar, one with words and one of ours are not the keyboard's.
     @MainActor
     func testWhatIsTheKeyboard() {
-        let place = CGRect(x: 75, y: 194, width: 241.3, height: 44)
+        let bar = CGRect(x: 75, y: 194, width: 724, height: 44)
+        let place = CGRect(x: 557.6666666666667, y: 194, width: 241.33333333333337, height: 44)
         let ours = Made(.button, "Ours", id: "ours", CGRect(x: 75, y: 60, width: 44, height: 44))
-        let keyboard = Made(.window, holds: [Made(.other, holds: [Made(.other, "", place)]), Made(.keyboard)])
+        let suggestions = Made(.other, id: "SystemInputAssistantView", bar, holds: [Made(.button, "", place)])
+        let keyboard = Made(.window, holds: [suggestions, Made(.keyboard)])
         let shown = Shown(Made(.application, holds: [Made(.window, holds: [ours]), keyboard]))
         func isKeyboard(_ made: Made) -> Bool { shown.isKeyboard(Shown.Part(made)) }
         XCTAssertTrue(isKeyboard(Made(.other, "", place)))
-        XCTAssertTrue(isKeyboard(Made(.other, "", CGRect(x: 75, y: 194, width: 241.33333333333337, height: 44))))
+        XCTAssertTrue(isKeyboard(Made(.button, "", place)))
         XCTAssertFalse(isKeyboard(Made(.other, "", place.offsetBy(dx: 1, dy: 0))))
-        XCTAssertFalse(isKeyboard(Made(.other, "", CGRect(x: 75, y: 194, width: 242.3, height: 44))))
+        XCTAssertFalse(isKeyboard(Made(.other, "", place.offsetBy(dx: 0, dy: -44))))
         XCTAssertFalse(isKeyboard(Made(.other, "Words", place)))
+        XCTAssertFalse(isKeyboard(Made(.other, "", id: "ours", place)))
+        XCTAssertFalse(isKeyboard(Made(.textField, "", place)))
         XCTAssertFalse(isKeyboard(ours))
+    }
+
+    /// Its button and the texts in its lines, not a message under it or beside it.
+    @MainActor
+    func testWhatIsTheStrip() {
+        let line = CGRect(x: 16, y: 122, width: 260, height: 54)
+        let shown = Shown(Made(.application, holds: [Made(.other, "Connection lost", id: "strip.0", line)]))
+        func isStrip(_ made: Made) -> Bool { shown.isInStrip(Shown.Part(made)) }
+        XCTAssertTrue(isStrip(Made(.staticText, "Next attempt", CGRect(x: 16, y: 158, width: 170, height: 18))))
+        XCTAssertTrue(isStrip(Made(.button, "Retry", id: "strip.retry", CGRect(x: 288, y: 127, width: 98, height: 44))))
+        XCTAssertFalse(isStrip(Made(.staticText, "Words", CGRect(x: 16, y: 170, width: 170, height: 18))))
+        XCTAssertFalse(isStrip(Made(.staticText, "Words", CGRect(x: 60, y: 122, width: 330, height: 18))))
+        XCTAssertFalse(isStrip(Made(.staticText, "Words", id: "ours", line)))
+        XCTAssertFalse(isStrip(Made(.button, "Words", line)))
     }
 
     /// The keyboard over the rooms, a match, no match, clear, cancel: the list as it was, with its folds.
