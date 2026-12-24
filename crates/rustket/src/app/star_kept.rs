@@ -346,7 +346,9 @@ impl App {
         e: &Failure,
     ) {
         if let rocketchat::Error::RateLimited { retry_after, .. } = e.error() {
-            let wait = retry_after.unwrap_or(RATE_LIMIT_PAUSE);
+            let wait = retry_after
+                .unwrap_or(RATE_LIMIT_PAUSE)
+                .min(crate::cache::MAX_RETRY_AFTER);
             self.star_kept.not_before = Some(Instant::now() + wait);
             self.star_kept.queue.push_front(Queued {
                 sid,

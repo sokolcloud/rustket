@@ -46,7 +46,7 @@ pub use push::{PushInfo, PushTokenKind, PushTokenRemoved};
 use record::Caps;
 pub(crate) use record::{LISTED_WEIGHT_MAX, body_within, error_fields, value_within};
 #[doc(hidden)]
-pub use record::{built_depth, streamed_parses};
+pub use record::{built_depth, streamed_parses, text_within};
 pub use rooms::{
     CreateRoom, IM_BLOCK_USER_SINCE, RoomMembersOptions, block_user_method, im_block_user_body,
 };
@@ -453,7 +453,7 @@ impl RestClient {
     /// Sends a request and unwraps the Rocket.Chat envelope into `T`.
     pub async fn send<T: DeserializeOwned>(&self, rb: RequestBuilder) -> Result<T> {
         let weight = self.value_cap();
-        let body = record::JSON_BODY_MAX;
+        let body = self.whole_body_max();
         self.send_within(rb, Caps { body, weight }).await
     }
 
@@ -469,7 +469,7 @@ impl RestClient {
         Ok(serde_json::from_value(value)?)
     }
 
-    /// Sends `rb`: the 2xx response with its status and `x-ratelimit-reset`,
+    /// Sends `rb`: the 2xx response with its status and rate-limit reset,
     /// or the error of a redirect or of a non-2xx answer (its body read to
     /// [`ERROR_BODY_MAX`]).
     pub(crate) async fn respond(
@@ -486,15 +486,12 @@ impl RestClient {
     }
 
     /// Sends `rb`: the answer of any status but a redirect (an error), with
-    /// its status and `x-ratelimit-reset`.
+    /// its status and rate-limit reset.
     async fn answer(&self, rb: RequestBuilder) -> Result<(reqwest::Response, u16, Option<i64>)> {
         let resp = rb.send().await?;
         let status = resp.status().as_u16();
-        let reset = resp
-            .headers()
-            .get("x-ratelimit-reset")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<i64>().ok());
+        let now = chrono::Utc::now().timestamp_millis();
+        let reset = apps::ratelimit_reset_ms(resp.headers(), now);
         if resp.status().is_redirection() {
             return Err(redirect_error(&resp));
         }
@@ -615,14 +612,12 @@ impl RestClient {
     /// `POST` of which only the success counts: what else the answer holds
     /// is skipped unbuilt.
     pub async fn post_ok<B: Serialize + ?Sized>(&self, path: &str, body: &B) -> Result<()> {
-        self.records(self.post_request(path, body), ())
-            .await
-            .map(drop)
+        self.success(self.post_request(path, body)).await
     }
 
     /// Calls a Meteor method over REST (`POST /api/v1/method.call/{name}`), the same
     /// as a DDP `method` frame. Use `anonymous` for `method.callAnon`. The body
-    /// is read to 64 MiB and the result within the weight of any answer
+    /// is read to 64 MiB (16 MiB on the phones) and the result within the weight of any answer
     /// ([`Error::BodyTooLarge`] past them).
     pub async fn method_call_raw(
         &self,
@@ -634,7 +629,7 @@ impl RestClient {
             name,
             params,
             anonymous,
-            record::JSON_BODY_MAX,
+            self.whole_body_max(),
             0,
             record::ValueSlot::new("result", self.value_cap()),
         )

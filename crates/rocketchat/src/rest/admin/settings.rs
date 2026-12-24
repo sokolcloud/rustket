@@ -11,10 +11,9 @@ use super::AdminUpload;
 use crate::RcDate;
 use crate::auth::TwoFactorCode;
 use crate::error::{Error, Result};
-use crate::models::UpdatedSince;
-use crate::models::admin::{
-    ActionResult, LookupOption, SamlMetadata, SettingChange, SettingDef, parse_private_settings,
-};
+use crate::models::admin::{ActionResult, LookupOption, SamlMetadata, SettingChange, SettingDef};
+use crate::models::{Removed, UpdatedSince};
+use crate::rest::record::{Found, ListSlot, NestedSlot};
 use crate::rest::{Query, RestClient};
 
 /// A translation file of the server (the largest of 8.9.1 has 752 KB and
@@ -38,16 +37,47 @@ impl RestClient {
     /// All settings the caller may manage, with full metadata (`private-settings/get`
     /// over `method.call`). Users without any settings permission get `[]`.
     pub async fn private_settings(&self) -> Result<Vec<SettingDef>> {
-        let v = self
-            .method_call_raw("private-settings/get", json!([]), false)
+        let caps = self.list_caps();
+        let list = ListSlot::<SettingDef>::new("result", caps.element);
+        let list = self
+            .method_call_into(
+                "private-settings/get",
+                json!([]),
+                false,
+                self.whole_body_max(),
+                caps.kept,
+                list,
+            )
             .await?;
-        Ok(parse_private_settings(v))
+        Ok(list.or_empty().items)
     }
 
-    /// Settings changed (`update`) or removed (`remove`) after `since`.
+    /// Settings changed (`update`) or removed (`remove`) after `since`; none
+    /// for a user who may not see them (the server answers `[]`).
     pub async fn private_settings_since(&self, since: RcDate) -> Result<UpdatedSince<SettingDef>> {
-        self.method_call("private-settings/get", json!([since.ddp()]))
-            .await
+        let caps = self.list_caps();
+        let lists = (
+            ListSlot::<SettingDef>::new("update", caps.element),
+            ListSlot::<Removed>::new("remove", caps.element),
+        );
+        let changed = self
+            .method_call_into(
+                "private-settings/get",
+                json!([since.ddp()]),
+                false,
+                self.whole_body_max(),
+                caps.kept,
+                NestedSlot::new("result", lists),
+            )
+            .await?;
+        if changed.found == Found::Other {
+            return Ok(UpdatedSince::default());
+        }
+        let (update, remove) = changed.into_inner()?;
+        Ok(UpdatedSince::from_counted(
+            update.or_empty(),
+            remove.or_empty(),
+        ))
     }
 
     /// Bulk save (`POST settings`). 2FA is asked on **every** call. All checks run

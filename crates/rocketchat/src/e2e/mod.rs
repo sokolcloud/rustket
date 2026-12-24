@@ -53,6 +53,10 @@ pub const ALGORITHM_V1: &str = "rc.v1.aes-sha2";
 /// `content.algorithm` of v2 envelopes (written by Rustket).
 pub const ALGORITHM_V2: &str = "rc.v2.aes-sha2";
 
+/// Bytes of a user's public key or key backup as the server gives them (an
+/// RSA-2048 backup has about 3 KB).
+const MAX_KEY_TEXT: usize = 64 << 10;
+
 /// Errors of the E2E primitives. Messages never contain key material or plaintext.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum E2eError {

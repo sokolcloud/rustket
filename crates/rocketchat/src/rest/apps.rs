@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use super::record::{JSON_BODY_MAX, ListCaps, ListSlot};
 use super::{Query, RestClient, field, redirect_error};
 use crate::error::{Error, Result};
 use crate::models::{
@@ -20,6 +21,12 @@ use crate::uikit::{InteractionResponse, UserInteraction};
 
 /// Client-side time limit of one UIKit interaction (`ActionManager` uses 5 s).
 pub const UI_INTERACTION_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Texts of all apps together ([`RestClient::apps_languages`]).
+const ALL_APPS_TEXTS_MAX: usize = 64 << 20;
+/// Weight of one app of a list, translations included (an app of 20
+/// languages of 1,000 keys has 11 MiB).
+const APP_WEIGHT_MAX: usize = 32 << 20;
 
 /// An app id for a URL path segment. App ids in blocks are untrusted, so ids
 /// with path or query characters are refused; the rest is percent-encoded.
@@ -37,7 +44,7 @@ fn app_segment(app_id: &str) -> Result<String> {
 /// Rate-limit reset (Unix ms) of an error answer. The apps router uses
 /// express-rate-limit 5: `Retry-After` in seconds on 429, `X-RateLimit-Reset`
 /// in Unix seconds; the REST API sends `x-ratelimit-reset` in Unix ms.
-fn ratelimit_reset_ms(headers: &reqwest::header::HeaderMap, now_ms: i64) -> Option<i64> {
+pub(super) fn ratelimit_reset_ms(headers: &reqwest::header::HeaderMap, now_ms: i64) -> Option<i64> {
     let num = |name: &str| {
         headers
             .get(name)
@@ -54,73 +61,6 @@ fn ratelimit_reset_ms(headers: &reqwest::header::HeaderMap, now_ms: i64) -> Opti
             r
         }
     })
-}
-
-/// `settings` of `GET /api/apps/{id}/settings` in the order the server sent
-/// (an object keyed by id in the app's declaration order, or an array).
-#[derive(Default)]
-struct OrderedSettings(Vec<AppSetting>);
-
-impl<'de> serde::Deserialize<'de> for OrderedSettings {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        struct V;
-        impl<'de> serde::de::Visitor<'de> for V {
-            type Value = OrderedSettings;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("an object or array of settings")
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                let mut out = Vec::new();
-                while let Some((_, v)) = map.next_entry::<serde::de::IgnoredAny, Value>()? {
-                    out.extend(lenient::try_convert(v));
-                }
-                Ok(OrderedSettings(out))
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                let mut out = Vec::new();
-                while let Some(v) = seq.next_element::<Value>()? {
-                    out.extend(lenient::try_convert(v));
-                }
-                Ok(OrderedSettings(out))
-            }
-            fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
-                Ok(OrderedSettings::default())
-            }
-            fn visit_bool<E>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(OrderedSettings::default())
-            }
-            fn visit_i64<E>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(OrderedSettings::default())
-            }
-            fn visit_u64<E>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(OrderedSettings::default())
-            }
-            fn visit_f64<E>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(OrderedSettings::default())
-            }
-            fn visit_str<E>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Ok(OrderedSettings::default())
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
-#[derive(serde::Deserialize)]
-struct SettingsBody {
-    #[serde(default)]
-    settings: OrderedSettings,
-}
-
-/// Parses a settings answer body, keeping the server's order.
-fn parse_settings(body: &[u8]) -> Result<Vec<AppSetting>> {
-    Ok(serde_json::from_slice::<SettingsBody>(body)?.settings.0)
 }
 
 fn logs_query(q: &AppLogsQuery) -> Query {
@@ -232,13 +172,19 @@ impl RestClient {
         Ok(lenient::vec_from_value(v))
     }
 
-    /// `GET /api/apps/languages`: every app's translations.
+    /// `GET /api/apps/languages`: the apps' translations, one app at a time.
+    /// Past the bound for all of them the later apps have none.
     pub async fn apps_languages(&self) -> Result<Vec<AppLanguages>> {
-        let v: Value = self.apps_get("apps/languages", &Query::new()).await?;
-        Ok(v.get("apps")
-            .and_then(Value::as_array)
-            .map(|a| AppLanguages::of_apps(a))
-            .unwrap_or_default())
+        let caps = ListCaps {
+            body: JSON_BODY_MAX,
+            kept: self.list_cap().min(ALL_APPS_TEXTS_MAX),
+            element: self.element_cap().min(APP_WEIGHT_MAX),
+        };
+        let list = ListSlot::<AppLanguages>::new("apps", caps.element).or_cut();
+        let url = self.inner.server.api_root("apps/languages");
+        let rb = self.request(Method::GET, &url, None);
+        let p = self.records_within(rb, (list,), caps).await?;
+        Ok(p.slots.0.or_empty().items)
     }
 
     /// `GET /api/apps/{id}/languages`.
@@ -257,17 +203,19 @@ impl RestClient {
         self.apps_get("apps/count", &Query::new()).await
     }
 
-    /// `GET /api/apps/installed?includeClusterStatus=true` (any logged-in user).
+    /// `GET /api/apps/installed?includeClusterStatus=true` (any logged-in user),
+    /// without the apps' `languages`: [`Self::app_languages`] has them.
     pub async fn installed_apps(&self) -> Result<Vec<AppInfo>> {
-        let v: Value = self
-            .apps_get(
-                "apps/installed",
-                &Query::new().push("includeClusterStatus", "true"),
-            )
-            .await?;
-        Ok(lenient::vec_from_value(
-            v.get("apps").cloned().unwrap_or_default(),
-        ))
+        let caps = ListCaps {
+            element: self.element_cap().min(APP_WEIGHT_MAX),
+            ..self.list_caps()
+        };
+        let list = ListSlot::<AppInfo>::new("apps", caps.element);
+        let query = Query::new().push("includeClusterStatus", "true");
+        let url = self.inner.server.api_root(&query.apply("apps/installed"));
+        let rb = self.request(Method::GET, &url, None);
+        let p = self.records_within(rb, (list,), caps).await?;
+        Ok(p.slots.0.or_empty().items)
     }
 
     /// `GET /api/apps/{id}` (`manage-apps`).
@@ -312,31 +260,16 @@ impl RestClient {
     /// say array); returned as a list in the app's declaration order (the
     /// object's key order). Hidden settings are removed by the server.
     pub async fn app_settings(&self, app_id: &str) -> Result<Vec<AppSetting>> {
-        // Parsed from the bytes: a `Value` (sorted map) would lose the order.
+        // One setting at a time: a `Value` (sorted map) would lose the order.
         let url = self
             .inner
             .server
             .api_root(&format!("apps/{}/settings", app_segment(app_id)?));
-        let resp = self.request(Method::GET, &url, None).send().await?;
-        if resp.status().is_redirection() {
-            return Err(redirect_error(&resp));
-        }
-        let status = resp.status().as_u16();
-        let reset = ratelimit_reset_ms(resp.headers(), chrono::Utc::now().timestamp_millis());
-        if !(200..300).contains(&status) {
-            let body = super::error_body(resp).await?;
-            return Err(Error::from_response(status, reset, &body));
-        }
-        let body = super::record::read_capped(resp, super::record::JSON_BODY_MAX).await?;
-        // Weighed as a whole; then its settings are read one at a time.
-        let (v, body) = super::record::weighed(body, self.value_cap()).await?;
-        let failed = v.get("success").and_then(Value::as_bool) == Some(false)
-            || v.get("status").and_then(Value::as_str) == Some("error");
-        drop(v);
-        if failed {
-            return Err(Error::from_response(status, reset, &body));
-        }
-        parse_settings(&body)
+        let caps = self.list_caps();
+        let list = ListSlot::<AppSetting>::new("settings", caps.element).or_values();
+        let rb = self.request(Method::GET, &url, None);
+        let p = self.records_within(rb, (list,), caps).await?;
+        Ok(p.slots.0.or_empty().items)
     }
 
     /// `POST /api/apps/{id}/settings` with an array (only entries whose value
@@ -346,7 +279,7 @@ impl RestClient {
         app_id: &str,
         settings: &[AppSetting],
     ) -> Result<Vec<AppSetting>> {
-        let v: Value = self
+        let mut v: Value = self
             .apps_send(
                 Method::POST,
                 &format!("apps/{}/settings", app_segment(app_id)?),
@@ -354,7 +287,7 @@ impl RestClient {
             )
             .await?;
         Ok(lenient::vec_from_value(
-            v.get("updated").cloned().unwrap_or_default(),
+            v.get_mut("updated").map(Value::take).unwrap_or_default(),
         ))
     }
 
@@ -396,11 +329,11 @@ impl RestClient {
 
     /// `GET /api/v1/banners?platform=web` (UIKit banners for the user).
     pub async fn banners(&self) -> Result<Vec<Banner>> {
-        let v: Value = self
+        let mut v: Value = self
             .get("banners", &Query::new().push("platform", "web"))
             .await?;
         Ok(lenient::vec_from_value(
-            v.get("banners").cloned().unwrap_or_default(),
+            v.get_mut("banners").map(Value::take).unwrap_or_default(),
         ))
     }
 
@@ -415,28 +348,6 @@ impl RestClient {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn settings_keep_the_server_order() {
-        let body = br#"{"settings":{"zeta":{"id":"zeta","type":"string","packageValue":"","required":false,"public":false,"i18nLabel":"Z"},
-            "alpha":{"id":"alpha","type":"boolean","packageValue":false,"required":false,"public":false,"i18nLabel":"A"},
-            "mid":{"id":"mid","type":"int","packageValue":1,"required":false,"public":false,"i18nLabel":"M"}},"success":true}"#;
-        let ids: Vec<String> = parse_settings(body)
-            .unwrap()
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
-        assert_eq!(ids, ["zeta", "alpha", "mid"]);
-        let arr = br#"{"settings":[{"id":"b"},{"id":"a"}]}"#;
-        let ids: Vec<String> = parse_settings(arr)
-            .unwrap()
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
-        assert_eq!(ids, ["b", "a"]);
-        assert!(parse_settings(br#"{"settings":null}"#).unwrap().is_empty());
-        assert!(parse_settings(br#"{}"#).unwrap().is_empty());
-    }
 
     #[test]
     fn ratelimit_reset_headers() {

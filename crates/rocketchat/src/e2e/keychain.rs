@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use super::codec::{b64_decode, b64_encode, latin1_bytes};
-use super::{E2eError, PassphrasePolicyReport, Result, random_bytes};
+use super::{E2eError, MAX_KEY_TEXT, PassphrasePolicyReport, Result, random_bytes};
 
 /// PBKDF2 iterations of v1 envelopes.
 const V1_ITERATIONS: u32 = 1000;
@@ -58,6 +58,9 @@ impl PrivateKeyEnvelope {
     /// Parses v2 (`{iv, ciphertext, salt, iterations}`) or v1 (`{"$binary"}`).
     /// Like RN, a v2 envelope without `salt` falls back to the user id.
     pub fn parse(stored: &str, user_id: &str) -> Result<Self> {
+        if stored.len() > MAX_KEY_TEXT {
+            return Err(E2eError::Format("private key too long"));
+        }
         let v: Value = serde_json::from_str(stored)?;
         let s = |k: &str| v.get(k).and_then(Value::as_str);
         if let (Some(iv), Some(ct), Some(iterations)) = (
@@ -380,6 +383,13 @@ mod tests {
         ] {
             assert!(PrivateKeyEnvelope::parse(bad, "u").is_err(), "{bad}");
         }
+        // Not read past what a key can need, whatever it holds.
+        let long = format!(
+            r#"{{"iv":"AAAA","ciphertext":"AAAA","iterations":1,"more":[{}0]}}"#,
+            "0,".repeat(MAX_KEY_TEXT / 2)
+        );
+        let e = PrivateKeyEnvelope::parse(&long, "u");
+        assert_eq!(e, Err(E2eError::Format("private key too long")));
         // Salt missing: falls back to the user id (RN behaviour).
         let env =
             PrivateKeyEnvelope::parse(r#"{"iv":"AAAA","ciphertext":"AAAA","iterations":1}"#, "uid")

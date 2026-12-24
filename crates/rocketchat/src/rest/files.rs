@@ -164,10 +164,6 @@ impl fmt::Debug for Download {
 }
 
 impl Download {
-    pub async fn bytes(self) -> Result<Bytes> {
-        Ok(self.response.bytes().await?)
-    }
-
     pub fn stream(self) -> impl Stream<Item = Result<Bytes>> + Send {
         self.response.bytes_stream().map(|r| r.map_err(Error::from))
     }

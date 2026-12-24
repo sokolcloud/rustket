@@ -478,7 +478,7 @@ fn assert_too_large(e: &Error) {
 async fn json_bodies_past_64_mib_are_too_large() {
     let (port, stats) = serve_stream(|_| long_body(65 << 20, None)).await;
     let c = client(port);
-    let e = tokio::time::timeout(Duration::from_secs(60), c.emoji_custom_list(None))
+    let e = tokio::time::timeout(Duration::from_secs(60), c.roles_list())
         .await
         .unwrap()
         .unwrap_err();
@@ -492,7 +492,7 @@ async fn json_bodies_past_64_mib_are_too_large() {
     })
     .await;
     let c = client(port);
-    let e = tokio::time::timeout(Duration::from_secs(20), c.emoji_custom_list(None))
+    let e = tokio::time::timeout(Duration::from_secs(20), c.roles_list())
         .await
         .expect("a body declared past the cap was read")
         .unwrap_err();

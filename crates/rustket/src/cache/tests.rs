@@ -27,11 +27,13 @@ fn transient_send_failures_are_tried_again() {
     assert_eq!(retry_delay_ms(1, &blip), 15_000);
     assert_eq!(retry_delay_ms(2, &blip), 30_000);
     assert_eq!(retry_delay_ms(30, &blip), 300_000);
-    let limited = rocketchat::Error::RateLimited {
-        retry_after: Some(Duration::from_secs(600)),
-        message: None,
-    };
-    assert_eq!(retry_delay_ms(1, &limited), 600_000);
+    for (asked, waits) in [(60, 60_000), (600, 600_000), (36_000, 600_000)] {
+        let limited = rocketchat::Error::RateLimited {
+            retry_after: Some(Duration::from_secs(asked)),
+            message: None,
+        };
+        assert_eq!(retry_delay_ms(1, &limited), waits);
+    }
 }
 
 type Log = Arc<Mutex<Vec<(String, String)>>>;

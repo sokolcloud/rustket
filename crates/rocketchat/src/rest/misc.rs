@@ -1,20 +1,15 @@
 //! Settings, permissions, roles, emoji, statuses, slash commands.
 
-use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::record::{JSON_BODY_MAX, LISTED_MAX, ListSlot};
+use super::record::{LISTED_MAX, ListSlot, NestedSlot};
 use super::{Query, RestClient, field};
 use crate::RcDate;
 use crate::error::{Error, Result};
 use crate::models::{
-    CustomEmoji, CustomUserStatus, Paginated, Permission, Role, Setting, SlashCommand, UpdatedSince,
+    CustomEmoji, CustomUserStatus, Paginated, Permission, Removed, Role, Setting, SlashCommand,
+    UpdatedSince,
 };
-
-#[derive(Deserialize)]
-struct EmojiEnvelope {
-    emojis: UpdatedSince<CustomEmoji>,
-}
 
 /// Whether the pages of `settings.public` would fail as well: the server is
 /// out of reach or not trusted.
@@ -36,7 +31,7 @@ impl RestClient {
             "settings",
             offset,
             count,
-            self.list_cap(),
+            self.list_caps(),
         );
         Ok(page.await?.0)
     }
@@ -47,7 +42,9 @@ impl RestClient {
     /// the method or refuses it, a proxy before it blocks the request in
     /// whatever way, no answer comes within a sixth of the API timeout
     /// (10 s by default), or it is past the client's bounds. A setting past
-    /// [`super::LISTED_WEIGHT_MAX`] is left out.
+    /// [`super::LISTED_WEIGHT_MAX`] is left out. A list with more settings
+    /// than the client takes is an error, not a part of it: what is missing
+    /// would read as its default.
     pub async fn settings_public_all(&self) -> Result<Vec<Setting>> {
         let bound = self.config().api_timeout / 6;
         let method = tokio::time::timeout(bound, self.settings_public_method()).await;
@@ -57,7 +54,11 @@ impl RestClient {
             Err(e) if pages_fail_too(&e) => return Err(e),
             Err(e) => tracing::debug!(error = %e, "public-settings/get failed; reading the pages"),
         }
-        self.pages("settings.public", "settings").await
+        let list = self.pages("settings.public", "settings").await?;
+        if list.cut {
+            return Err(Error::BodyTooLarge);
+        }
+        Ok(list.items)
     }
 
     /// The answer of `public-settings/get` without a date: a list of every
@@ -69,7 +70,7 @@ impl RestClient {
                 "public-settings/get",
                 json!([]),
                 false,
-                JSON_BODY_MAX,
+                self.whole_body_max(),
                 self.list_cap(),
                 list,
             )
@@ -92,23 +93,36 @@ impl RestClient {
         field(v, "settings")
     }
 
-    /// Custom emoji (delta when `updated_since` is set).
+    /// Custom emoji (delta when `updated_since` is set): as many as the
+    /// client's bound of a list has room for.
     pub async fn emoji_custom_list(
         &self,
         updated_since: Option<RcDate>,
     ) -> Result<UpdatedSince<CustomEmoji>> {
-        let e: EmojiEnvelope = self
-            .get(
-                "emoji-custom.list",
-                &Query::new().opt("updatedSince", updated_since.map(|d| d.to_iso())),
+        let q = Query::new().opt("updatedSince", updated_since.map(|d| d.to_iso()));
+        let caps = self.list_caps();
+        let lists = (
+            ListSlot::<CustomEmoji>::new("update", caps.element).or_cut(),
+            ListSlot::<Removed>::new("remove", caps.element).or_cut(),
+        );
+        let p = self
+            .records_within(
+                self.get_request("emoji-custom.list", &q),
+                (NestedSlot::new("emojis", lists),),
+                caps,
             )
             .await?;
-        Ok(e.emojis)
+        let (update, remove) = p.slots.0.into_inner()?;
+        Ok(UpdatedSince::from_counted(
+            update.or_empty(),
+            remove.or_empty(),
+        ))
     }
 
     /// All custom user statuses ([`Self::pages`]).
     pub async fn custom_user_status_list(&self) -> Result<Vec<CustomUserStatus>> {
-        self.pages("custom-user-status.list", "statuses").await
+        let list = self.pages("custom-user-status.list", "statuses").await?;
+        Ok(list.items)
     }
 
     /// Permissions (delta when `updated_since` is set).
@@ -130,7 +144,7 @@ impl RestClient {
 
     /// All slash commands ([`Self::pages`]).
     pub async fn commands_list(&self) -> Result<Vec<SlashCommand>> {
-        self.pages("commands.list", "commands").await
+        Ok(self.pages("commands.list", "commands").await?.items)
     }
 
     /// Runs a slash command (`command` without the leading `/`). What the
@@ -156,8 +170,11 @@ impl RestClient {
         if let Some(t) = trigger_id {
             body["triggerId"] = Value::String(t.into());
         }
-        self.records(self.post_request("commands.run", &body), ())
-            .await
-            .map(drop)
+        match self.success(self.post_request("commands.run", &body)).await {
+            // Only after a 2xx: the command has run, an error would say it
+            // has not.
+            Err(Error::BodyTooLarge) => Ok(()),
+            r => r,
+        }
     }
 }

@@ -110,9 +110,13 @@ impl ServerI18n {
     }
 }
 
+/// `Custom_Translations` as a JSON value; more is ignored.
+const CUSTOM_TRANSLATIONS_WEIGHT_MAX: u64 = 32 << 20;
+
 /// Entries of `Custom_Translations` for `lang`.
 pub fn parse_custom_translations(setting_value: &str, lang: &str) -> HashMap<String, String> {
-    let Ok(Value::Object(all)) = serde_json::from_str::<Value>(setting_value) else {
+    let all = rocketchat::rest::text_within(setting_value, CUSTOM_TRANSLATIONS_WEIGHT_MAX);
+    let Ok(Some(Value::Object(all))) = all else {
         return HashMap::new();
     };
     match all.get(lang) {

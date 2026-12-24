@@ -2722,8 +2722,8 @@ const GAP_GROUPS: &[GapGroup] = &[
               livechat/appearance, with no length limit",
         size: "every public setting (public-settings/get), or a page of them (settings.public, the \
                fallback), up to 64 MiB (JSON_BODY_MAX), each setting within 4 MiB \
-               (LISTED_WEIGHT_MAX) of weight; every setting for the administrators' \
-               editor (private-settings/get) up to 64 MiB (JSON_BODY_MAX); \
+               (LISTED_WEIGHT_MAX) of weight (16 MiB of a method's answer on the phones); every \
+               setting for the administrators' editor (private-settings/get) the same way; \
                one changed setting on the public-settings or private-settings stream in a DDP \
                frame of up to 16 MiB (SessionOptions::max_message_size) of text, built into at \
                most 512 MiB (ELEMENT_HARD_CAP) of weight and kept only within 4 MiB \
@@ -3727,6 +3727,28 @@ const RECORDS_NOT_A_GATE: &[(&str, &str)] = &[
         "the derive, by pages: each within LISTED_WEIGHT_MAX; set by the server and its apps",
     ),
     (
+        "CustomEmoji",
+        "the derive: each within LISTED_WEIGHT_MAX, the table within one list's kept bytes; \
+         managed by administrators",
+    ),
+    (
+        "AppSetting",
+        "the derive: each within LISTED_WEIGHT_MAX; declared by an app, set by administrators",
+    ),
+    (
+        "AppInfo",
+        "the derive: each app within APP_WEIGHT_MAX, its translations left out",
+    ),
+    (
+        "AppLanguages",
+        "built by hand (from_value): texts and keys bounded per app, all apps within one bound",
+    ),
+    (
+        "SettingDef",
+        "the derive: each within LISTED_WEIGHT_MAX, charged with the filters parsed from its \
+         strings; SettingDef is a GAP type",
+    ),
+    (
         "ServiceRecovery",
         "built by hand from the element (ServiceRecovery::from_value): ids refused over MAX_ID, \
          customFields past RECOVERY_FIELDS_MAX marked over",
@@ -4382,6 +4404,10 @@ const WEIGH_NEW_SITES: &[(&str, &str)] = &[
         "the result of a method read as one Value",
     ),
     ("ListSeed::visit_seq", "each element of a record list"),
+    (
+        "ListSeed::visit_map",
+        "each value of an object read as a record list",
+    ),
     ("OneSlot::read", "a single record under an envelope key"),
     ("RootSlot::read_root", "the body as one record"),
     ("Scalars::read", "an envelope scalar"),
@@ -4470,6 +4496,7 @@ const VISIT_MAPS: &[(&str, MapRead)] = &[
     ("Build", MapRead::ValueOf),
     ("Apart", MapRead::Delegates),
     ("ElementSeed", MapRead::ValueOf),
+    // Or its values one by one, as a list's elements (`or_values`).
     ("ListSeed", MapRead::Skips),
     ("Envelope", MapRead::Envelope),
     ("TextVisitor", MapRead::Skips),

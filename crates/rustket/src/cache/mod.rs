@@ -87,6 +87,9 @@ const DELETED_LOOKBACK_MS: i64 = 15 * 60 * 1000;
 /// watching.
 const MAX_SEND_TRIES: u32 = 5;
 
+/// Longest wait an answer's `Retry-After` is given: a proxy may ask for hours.
+pub(crate) const MAX_RETRY_AFTER: Duration = Duration::from_secs(600);
+
 /// First wait of a queued message that failed in passing.
 const RETRY_FIRST_MS: i64 = 15_000;
 /// Longest wait for the next try once the connection was made anew.
@@ -96,14 +99,15 @@ const RETRY_RECONNECTED_MS: i64 = 3_000;
 const MAX_SENDING: usize = 4;
 
 /// Wait before the next try of a queued message after `tries` transient
-/// failures: 15 s doubling, at most 5 min (at least what a rate limit asks).
+/// failures: 15 s doubling, at most 5 min (at least what a rate limit asks,
+/// up to [`MAX_RETRY_AFTER`]).
 pub(crate) fn retry_delay_ms(tries: u32, e: &rocketchat::Error) -> i64 {
     let backoff = (RETRY_FIRST_MS << tries.saturating_sub(1).min(5)).min(300_000);
     match e {
         rocketchat::Error::RateLimited {
             retry_after: Some(d),
             ..
-        } => backoff.max(i64::try_from(d.as_millis()).unwrap_or(i64::MAX)),
+        } => backoff.max(i64::try_from((*d).min(MAX_RETRY_AFTER).as_millis()).unwrap_or(i64::MAX)),
         _ => backoff,
     }
 }

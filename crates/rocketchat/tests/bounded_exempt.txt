@@ -70,7 +70,7 @@ crates/rocketchat/src/models/admin/settings.rs: LookupOption  ADMIN  options of 
 crates/rocketchat/src/models/admin/settings.rs: SamlMetadata  ADMIN  saml.parseMetadata of metadata an administrator pasted
 crates/rocketchat/src/models/admin/settings.rs: SelectOption  ADMIN  values of a select setting (private-settings/get)
 crates/rocketchat/src/models/admin/settings.rs: SettingChange  ADMIN  an item of a bulk settings save the administrator sends
-crates/rocketchat/src/models/admin/settings.rs: SettingDef  GAP  private-settings/get: every setting, also the public Livechat_* texts (Livechat_title, Livechat_offline_message, …) that livechat managers and monitors write through livechat/appearance (view-livechat-manager) with no length limit; read whole for the administrators' settings editor
+crates/rocketchat/src/models/admin/settings.rs: SettingDef  GAP  private-settings/get: every setting, also the public Livechat_* texts (Livechat_title, Livechat_offline_message, …) that livechat managers and monitors write through livechat/appearance (view-livechat-manager) with no length limit; each within 4 MiB (LISTED_WEIGHT_MAX) for the administrators' settings editor
 crates/rocketchat/src/models/admin/settings.rs: SettingPatch  GAP  a partial setting of a private-settings-changed event, also a Livechat_* text livechat managers and monitors write through livechat/appearance; its own parse (from_stream_args) has no caller yet: administrators' sessions read that event whole as a Setting (see Setting), and the desktop's settings editor builds a SettingPatch from it by hand
 crates/rocketchat/src/models/admin/settings.rs: SettingType  ADMIN  the type name of a setting (hand Deserialize, unknown names kept)
 crates/rocketchat/src/models/admin/stats.rs: CloudRegistrationStatus  SERVER  cloud.registrationStatus of the workspace
@@ -147,11 +147,8 @@ crates/rocketchat/src/rest/admin/settings.rs: SingleSetting  GAP  settings/:_id:
 crates/rocketchat/src/rest/admin/sounds.rs: Created  SERVER  the id envelope of an uploaded custom sound
 crates/rocketchat/src/rest/admin/sounds.rs: IdOnly  SERVER  the id the server gives a custom sound
 crates/rocketchat/src/rest/admin/users.rs: DeleteResult  ADMIN  users.delete answer to an administrator: the rooms removed with the user
-crates/rocketchat/src/rest/apps.rs: OrderedSettings  APP  an app's settings in declaration order (hand Deserialize)
-crates/rocketchat/src/rest/apps.rs: SettingsBody  APP  envelope of GET /api/apps/:id/settings
 crates/rocketchat/src/rest/auth.rs: LoginResult  SELF  `data` of the user's own login; its `me` is gated (USER)
 crates/rocketchat/src/rest/e2e.rs: MyKeys  SELF  e2e.fetchMyKeys: the user's own key pair
-crates/rocketchat/src/rest/misc.rs: EmojiEnvelope  ADMIN  emoji-custom.list envelope: custom emoji managed by administrators
 crates/rocketchat/src/rest/mod.rs: Credentials  SELF  the user's own id and auth token
 crates/rocketchat/src/server_url.rs: ServerUrl  LOCAL  the server address the user entered, kept in Rustket's config (hand Deserialize, checked)
 crates/rocketchat/src/session/events.rs: BulkDelete  BUILT  built by the event decoder after its entries are checked (design §3.4: 10,000 exact entries); the derive is not read
@@ -258,7 +255,8 @@ crates/rocketchat/src/rest/admin/settings.rs: RestClient::setting_execute  ADMIN
 crates/rocketchat/src/rest/admin/users.rs: RestClient::admin_user_delete  SERVER  users.delete: the ids of the rooms removed with the user; the one caller drops them
 crates/rocketchat/src/rest/auth.rs: LoginRequest::body  SELF  a login request body built from what the user entered; no server data
 crates/rocketchat/src/rest/auth.rs: LoginRequest::body_with_code  SELF  LoginRequest::body with the user's two-factor code; no server data
-crates/rocketchat/src/rest/mod.rs: RestClient::method_call_raw  TRANSPORT  the generic method reader: its callers outside rest/ are [whole-body] sites (guard 3b); inside rest/ method_call and method_call_anon (which guard 3a counts as whole-body readers), dm_set_blocked (rest/rooms.rs, the answer dropped: [rest-drop]), private_settings (rest/admin/settings.rs, the settings as SettingDef: the "Settings" gap) and setting_action_method (rest/admin/settings.rs, an ActionResult)
+crates/rocketchat/src/rest/mod.rs: RestClient::method_call_raw  TRANSPORT  the generic method reader: its callers outside rest/ are [whole-body] sites (guard 3b); inside rest/ method_call and method_call_anon (which guard 3a counts as whole-body readers), dm_set_blocked (rest/rooms.rs, the answer dropped: [rest-drop]) and setting_action_method (rest/admin/settings.rs, an ActionResult)
+crates/rocketchat/src/rest/record.rs: text_within  ADMIN  a string of an answer parsed within its caller's weight: a setting's enableQuery / displayQuery (SettingQuery) and Custom_Translations (rustket-core server_i18n), set by the server and by administrators
 crates/rocketchat/src/rest/rooms.rs: im_block_user_body  SELF  a request body built from the caller's room id and flag; no server data
 crates/rocketchat/src/rest/rooms.rs: block_user_method  SELF  a method's name and params built from the caller's ids; no server data
 crates/rocketchat/src/rest/teams.rs: TeamRef::body  SELF  a request body built from the caller's team reference; no server data
@@ -295,7 +293,7 @@ crates/rocketchat/src/rest/users.rs: RestClient::users_set_avatar  1  SERVER  us
 [whole-body]
 crates/rocketchat/src/e2e/payload.rs: list  1  WALKED  attachments and files of the plaintext value the PLAINTEXT gate has already walked (DecryptedMessage::from_walked)
 crates/rocketchat/src/models/admin/integrations.rs: channels  1  ADMIN  the channel list of an integration administrators configure
-crates/rocketchat/src/models/admin/settings.rs: parse_private_settings  1  GAP  private-settings/get: every setting with its value, read whole (method_call_raw, to JSON_BODY_MAX) for the administrators' settings editor; the Livechat_* texts among them are set by livechat managers and monitors through livechat/appearance (the "Settings" gap)
+crates/rocketchat/src/models/admin/settings.rs: parse_private_settings  1  GAP  private-settings/get: the serde path of the settings (tests); RestClient::private_settings reads them one at a time; the Livechat_* texts among them are set by livechat managers and monitors through livechat/appearance (the "Settings" gap)
 crates/rocketchat/src/models/misc.rs: History::from  1  TRANSPORT  the serde path of History (tests, a cached copy): every element goes through Message's gate (lenient::counted); the REST reads use record::history_from
 crates/rocketchat/src/models/misc.rs: SyncMessages::from  2  TRANSPORT  the serde path of SyncMessages: every element goes through Message's gate; the REST reads use record::sync_from
 crates/rocketchat/src/models/mod.rs: UpdatedSince::from  2  TRANSPORT  the serde path of UpdatedSince: every element goes through its type's Deserialize (the gate where it has a profile); the REST reads use the record helpers

@@ -34,6 +34,15 @@ use serde_json::{Value, json};
 
 const BODY_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// The whole file of a download.
+async fn file_of(d: rocketchat::rest::Download) -> rocketchat::Result<Vec<u8>> {
+    futures::TryStreamExt::try_fold(d.stream(), Vec::new(), |mut all, chunk| async move {
+        all.extend_from_slice(&chunk);
+        Ok(all)
+    })
+    .await
+}
+
 fn server() -> Option<ServerUrl> {
     match std::env::var("RUSTKET_TEST_SERVER") {
         Ok(s) if !s.is_empty() => Some(ServerUrl::parse(&s).expect("RUSTKET_TEST_SERVER")),
@@ -284,7 +293,7 @@ async fn download_plaintext(rest: &RestClient, r: DecryptResult) -> Vec<u8> {
     assert_eq!(d.message.file.as_ref().unwrap().name, "notes.txt");
     let att = &d.message.attachments.as_ref().unwrap()[0];
     let url = att.title_link.clone().unwrap();
-    let cipher = rest.download(&url).await.unwrap().bytes().await.unwrap();
+    let cipher = file_of(rest.download(&url).await.unwrap()).await.unwrap();
     decrypt_download(att, &cipher).unwrap()
 }
 

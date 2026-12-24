@@ -15,6 +15,15 @@ use rocketchat::rest::{CreateRoom, UploadRequest, UserLookup};
 use rocketchat::{Credentials, Error, RcDate, RestClient, ServerUrl, TlsConfig, TwoFactorMethod};
 use serde_json::{Value, json};
 
+/// The whole file of a download.
+async fn file_of(d: rocketchat::rest::Download) -> rocketchat::Result<Vec<u8>> {
+    futures::TryStreamExt::try_fold(d.stream(), Vec::new(), |mut all, chunk| async move {
+        all.extend_from_slice(&chunk);
+        Ok(all)
+    })
+    .await
+}
+
 fn server() -> Option<ServerUrl> {
     match std::env::var("RUSTKET_TEST_SERVER") {
         Ok(s) if !s.is_empty() => Some(ServerUrl::parse(&s).expect("RUSTKET_TEST_SERVER")),
@@ -930,12 +939,12 @@ async fn upload_and_download() {
 
     let d = a.download(&link).await.unwrap();
     assert_eq!(d.content_type.as_deref(), Some("image/png"));
-    assert_eq!(&d.bytes().await.unwrap()[..], PNG);
+    assert_eq!(&file_of(d).await.unwrap()[..], PNG);
     let d = a
         .download(&s.absolute(att.image_url.as_deref().unwrap()))
         .await
         .unwrap();
-    assert_eq!(&d.bytes().await.unwrap()[..], PNG);
+    assert_eq!(&file_of(d).await.unwrap()[..], PNG);
 
     let anon = client(&s);
     let e = anon.download(&link).await.unwrap_err();
@@ -973,7 +982,7 @@ async fn large_upload_reports_monotonic_progress() {
     assert!(seen.iter().all(|&(_, t)| t == data.len() as u64));
     assert_eq!(seen.last().unwrap().0, data.len() as u64);
     let link = msg.attachments.unwrap()[0].title_link.clone().unwrap();
-    let back = a.download(&link).await.unwrap().bytes().await.unwrap();
+    let back = file_of(a.download(&link).await.unwrap()).await.unwrap();
     assert_eq!(back.len(), data.len());
     assert!(back[..] == data[..]);
     a.rooms_delete(&room.id).await.unwrap();
@@ -998,7 +1007,7 @@ async fn upload_non_ascii_filename() {
     assert_eq!(m.file.as_ref().unwrap().name, fname);
     let link = m.attachments.unwrap()[0].title_link.clone().unwrap();
     assert_eq!(
-        &a.download(&link).await.unwrap().bytes().await.unwrap()[..],
+        &file_of(a.download(&link).await.unwrap()).await.unwrap()[..],
         b"hello"
     );
     a.rooms_delete(&room.id).await.unwrap();

@@ -110,9 +110,12 @@ impl<'de> Deserialize<'de> for SettingType {
     }
 }
 
+/// Weight of a setting's query (the heaviest of 8.9.1 has two filters).
+const QUERY_WEIGHT_MAX: u64 = 4 << 20;
+
 /// `enableQuery` / `displayQuery`: one Mongo filter or a list of filters. On 8.9 it
 /// is a JSON string; the JSON value itself is accepted too. An unparsable string
-/// decodes as `None` (logged at debug level).
+/// or one past [`QUERY_WEIGHT_MAX`] decodes as `None` (logged at debug level).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SettingQuery {
     /// Every filter must match at least one setting document.
@@ -122,8 +125,12 @@ pub struct SettingQuery {
 impl SettingQuery {
     pub fn from_value(v: Value) -> Option<Self> {
         let v = match v {
-            Value::String(s) => match serde_json::from_str::<Value>(&s) {
-                Ok(v) => v,
+            Value::String(s) => match crate::rest::text_within(&s, QUERY_WEIGHT_MAX) {
+                Ok(Some(v)) => v,
+                Ok(None) => {
+                    tracing::debug!("a setting query past its bound");
+                    return None;
+                }
                 Err(e) => {
                     tracing::debug!(error = %crate::SafeJsonError(&e), "invalid setting query");
                     return None;

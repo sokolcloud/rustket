@@ -49,11 +49,11 @@ pub fn provider_error(e: &Error) -> Option<&str> {
 impl RestClient {
     /// `video-conference.providers`.
     pub async fn videoconf_providers(&self) -> Result<Vec<VideoConfProvider>> {
-        let v: Value = self
+        let mut v: Value = self
             .get("video-conference.providers", &Query::new())
             .await?;
         Ok(crate::models::lenient::vec_from_value(
-            v.get("data").cloned().unwrap_or_default(),
+            v.get_mut("data").map(Value::take).unwrap_or_default(),
         ))
     }
 
@@ -164,14 +164,14 @@ impl RestClient {
         usernames: &[&str],
         ring: bool,
     ) -> Result<Vec<String>> {
-        let v: Value = self
+        let mut v: Value = self
             .post(
                 "video-conference.add-participants",
                 &json!({ "callId": call_id, "users": usernames, "ring": ring }),
             )
             .await?;
         Ok(crate::models::lenient::vec_from_value(
-            v.get("added").cloned().unwrap_or_default(),
+            v.get_mut("added").map(Value::take).unwrap_or_default(),
         ))
     }
 

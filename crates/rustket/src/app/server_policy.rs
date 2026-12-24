@@ -358,7 +358,7 @@ impl App {
     /// A managed server whose entry is still named by its host takes the
     /// server's site name once it answers (section 9.1).
     pub(super) fn adopt_site_name(&mut self, sid: &ServerId, site_name: &str) -> Task<Message> {
-        let name = site_name.trim();
+        let name = rustket_core::config::server_name(site_name);
         if name.is_empty() {
             return Task::none();
         }
@@ -371,8 +371,8 @@ impl App {
         if !servers::takes_site_name(&self.policy, &s.url, &entry.display_name) || name == s.name {
             return Task::none();
         }
-        entry.display_name = name.to_owned();
-        s.name = name.to_owned();
+        entry.display_name.clone_from(&name);
+        s.name = name;
         self.save_config()
     }
 

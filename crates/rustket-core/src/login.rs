@@ -370,7 +370,7 @@ fn service_start(
             else {
                 return Err(StartError::Unavailable);
             };
-            let bl = cas_login(server, &cas_url);
+            let bl = cas_login(server, cas_url.trim());
             let token = bl.credential_token.clone().unwrap_or_default();
             Ok(ServiceStart {
                 kind: PendingKind::Cas {
@@ -510,7 +510,8 @@ mod tests {
         let server = ServerUrl::parse("https://chat.example.com").unwrap();
         let svc = |json: &str| -> LoginServiceConfig { serde_json::from_str(json).unwrap() };
         let legacy = LoginMeta {
-            cas_login_url: Some("https://cas.example.com/login".into()),
+            // As typed into the setting.
+            cas_login_url: Some(" https://cas.example.com/login ".into()),
             gitlab_url: Some("https://git.example.com".into()),
             ..Default::default()
         };

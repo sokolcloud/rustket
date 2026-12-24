@@ -24,6 +24,15 @@ use serde_json::{Value, json};
 
 // --- RFC 6238 TOTP (SHA-1), enough for the tests -------------------------------
 
+/// The whole file of a download.
+async fn file_of(d: rocketchat::rest::Download) -> rocketchat::Result<Vec<u8>> {
+    futures::TryStreamExt::try_fold(d.stream(), Vec::new(), |mut all, chunk| async move {
+        all.extend_from_slice(&chunk);
+        Ok(all)
+    })
+    .await
+}
+
 fn sha1(data: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
     let mut msg = data.to_vec();
@@ -433,7 +442,7 @@ async fn profile_preferences_and_avatar() {
         let after = c.download(&format!("/avatar/{username}")).await.unwrap();
         let ct = after.content_type.clone().unwrap_or_default();
         assert!(ct.starts_with("image/") && !ct.contains("svg"), "{ct}");
-        let bytes = after.bytes().await.unwrap();
+        let bytes = file_of(after).await.unwrap();
         assert!(image::load_from_memory(&bytes).is_ok());
         c.users_reset_avatar(&uid).await.unwrap();
     })

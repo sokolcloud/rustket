@@ -7,7 +7,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::codec::{b64url_decode, b64url_encode};
 use super::rsa_backend::{Backend, PrivateParts, RsaBackend};
-use super::{E2eError, RSA_BLOCK_LEN, Result};
+use super::{E2eError, MAX_KEY_TEXT, RSA_BLOCK_LEN, Result};
 
 const JWK_ALG: &str = "RSA-OAEP-256";
 /// Longest plaintext RSA-OAEP-SHA256 can wrap with a 2048-bit key.
@@ -128,6 +128,9 @@ impl PartialEq for UserPublicKey {
 impl UserPublicKey {
     /// Parses `users.e2e.public_key` (cheap).
     pub fn from_jwk_str(s: &str) -> Result<Self> {
+        if s.len() > MAX_KEY_TEXT {
+            return Err(E2eError::Format("public key too long"));
+        }
         let jwk: PublicJwk = serde_json::from_str(s)?;
         check_import(
             &jwk.kty,
@@ -298,6 +301,15 @@ pub(crate) mod tests {
             UserPublicKey::from_jwk_str(f["public_key"].as_str().unwrap()).unwrap(),
             UserPrivateKey::from_jwk_str(f["private_key"].as_str().unwrap()).unwrap(),
         )
+    }
+
+    #[test]
+    fn a_long_public_key_is_refused_unread() {
+        let long = format!(r#"{{"more":"{}"}}"#, "x".repeat(MAX_KEY_TEXT));
+        assert_eq!(
+            UserPublicKey::from_jwk_str(&long),
+            Err(E2eError::Format("public key too long"))
+        );
     }
 
     #[test]

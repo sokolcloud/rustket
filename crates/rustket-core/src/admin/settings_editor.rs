@@ -860,7 +860,7 @@ pub fn validate_value(def: &SettingDef, value: &Value) -> Result<(), SettingErro
             };
             if def.code.as_deref() == Some("application/json")
                 && !s.trim().is_empty()
-                && serde_json::from_str::<Value>(s).is_err()
+                && serde_json::from_str::<serde::de::IgnoredAny>(s).is_err()
             {
                 return Err(SettingError::InvalidJson);
             }

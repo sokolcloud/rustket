@@ -26,6 +26,15 @@ use support::rooms::shown;
 
 const SEEDED: [&str; 3] = ["general", "dev-public", "dev-private"];
 
+/// The whole file of a download.
+async fn file_of(d: rocketchat::rest::Download) -> rocketchat::Result<Vec<u8>> {
+    futures::TryStreamExt::try_fold(d.stream(), Vec::new(), |mut all, chunk| async move {
+        all.extend_from_slice(&chunk);
+        Ok(all)
+    })
+    .await
+}
+
 /// Proves that the facade's password login, session start and initial load
 /// work with the real server's REST and DDP answers, and that its room list
 /// is built from real subscriptions.
@@ -4868,7 +4877,7 @@ fn live_e2e_reads_an_encrypted_message() {
     assert_eq!(attachment.title.as_deref(), Some(answer_name.as_str()));
     let link = attachment.title_link.clone().unwrap();
     let cipher = block("download", async {
-        sender.download(&link).await?.bytes().await
+        file_of(sender.download(&link).await?).await
     })
     .unwrap();
     assert_ne!(&cipher[..], &answer[..], "the file is plain on the server");

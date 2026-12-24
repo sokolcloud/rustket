@@ -15,6 +15,15 @@ use rocketchat::rest::{HistoryCursor, UploadSource};
 use rocketchat::{Credentials, Error, RestClient, ServerUrl, TlsConfig};
 use serde_json::{Value, json};
 
+/// The whole file of a download.
+async fn file_of(d: rocketchat::rest::Download) -> rocketchat::Result<Vec<u8>> {
+    futures::TryStreamExt::try_fold(d.stream(), Vec::new(), |mut all, chunk| async move {
+        all.extend_from_slice(&chunk);
+        Ok(all)
+    })
+    .await
+}
+
 fn client_with(base: &str, config: RestConfig) -> RestClient {
     let tls = TlsConfig::new().build().unwrap();
     let c = RestClient::with_config(ServerUrl::parse(base).unwrap(), &tls, config).unwrap();
@@ -119,7 +128,7 @@ async fn download_redirect_to_foreign_storage_drops_credentials() {
     let c = client(&format!("http://127.0.0.1:{pa}"));
     let d = c.download("/file-upload/abc/x.png").await.unwrap();
     assert_eq!(d.content_type.as_deref(), Some("image/png"));
-    assert_eq!(&d.bytes().await.unwrap()[..], b"ok");
+    assert_eq!(&file_of(d).await.unwrap()[..], b"ok");
     assert!(joined(&log_a).contains("x-auth-token: secret-auth-token"));
     // `/avatar/` only reads the credentials from cookies.
     assert!(
@@ -148,7 +157,7 @@ async fn foreign_download_never_gets_credentials() {
         .download(&format!("http://localhost:{pb}/preview.png"))
         .await
         .unwrap();
-    assert_eq!(&d.bytes().await.unwrap()[..], b"img");
+    assert_eq!(&file_of(d).await.unwrap()[..], b"img");
     assert!(!joined(&log_b).contains("x-auth-token"));
 }
 
@@ -461,7 +470,7 @@ async fn transfers_are_not_bound_by_api_timeout() {
         .unwrap();
     assert_eq!(up.id, "F");
     let d = c.download("/file-upload/F/x").await.unwrap();
-    assert_eq!(&d.bytes().await.unwrap()[..], b"ok");
+    assert_eq!(&file_of(d).await.unwrap()[..], b"ok");
 }
 
 #[tokio::test]
@@ -1609,7 +1618,7 @@ async fn renewed_clients_open_new_connections() {
     };
     let load = async |c: &RestClient, path: &str| -> u64 {
         let d = c.download(path).await.unwrap();
-        let v: Value = serde_json::from_slice(&d.bytes().await.unwrap()).unwrap();
+        let v: Value = serde_json::from_slice(&file_of(d).await.unwrap()).unwrap();
         v["conn"].as_u64().unwrap()
     };
     let api = get(&c, "one").await;

@@ -110,12 +110,14 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   The method's name counts only in the body; in the path its slash goes as a colon, as the web
   client sends it (`ddpOverREST.ts`): a plain slash is not found, and reverse proxies refuse or
   decode a `%2F`. The route has no REST rate limit, only the DDP limiter's per token and method.
-  `settings_public_all` asks this, for at most 10 s (a sixth of the API timeout) and 64 MiB, and
-  then the pages whenever it brought no list: the method unknown or refused, a proxy's block page
+  `settings_public_all` asks this, for at most 10 s (a sixth of the API timeout) and 64 MiB (16 MiB
+  in the phone apps), and then the pages whenever it brought no list: the method unknown or refused, a proxy's block page
   with whatever status, no answer, an answer too large. Only a server out of reach or not trusted
   is an error at once.
 - A setting that weighs more than 4 MiB is left out of the list and ignored as a change (a
-  1 MB custom script passes); the others stay.
+  1 MB custom script passes); the others stay. More settings than the client takes (10,000, or
+  their bytes or weight) are an error and the client keeps those it had: a missing one would read
+  as its default.
 - Filtering by ids: `settings.public?_id=Site_Name,CAS_login_url` (comma separated).
 - Entries: `{_id, value, enterprise, invalidValue?, modules?}`. `type` is not included.
 
@@ -376,19 +378,36 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     `/me` fails the initial load), and kept past 64 MiB of body when its weight fits (streamed
     past 8 MiB, no whole-body limit). A login answer is read in place to 8 MiB (`authToken` and
     `userId` whole, `me` as an element; `Error::BodyTooLarge` past it); a real one is about 2 KB.
-  - Every other JSON body is read to 64 MiB and, read as one value, weighed while it is built
-    (128 MiB, 64 MiB in the phone apps; parsed on a blocking thread past 8 MiB). A `method.call`
+  - Every other JSON body is read to 64 MiB, 16 MiB in the phone apps (a long string is held up
+    to three times: body, scratch buffer, value), and, read as one value, weighed while it is
+    built with everything in it (128 MiB, 64 MiB in the phone apps; parsed on a blocking thread
+    past 8 MiB). An answer of which only the success counts is skipped unbuilt, to 64 MiB. A
+    `method.call`
     body that holds messages is read to 256 MiB, 64 MiB in the phone apps; its DDP frame is
     parsed once. An app's answer to an interaction is read to 4 MiB, as on the stream. What is
     asked before the sign-in (`/api/info`, `settings.oauth`, settings by id) is read to 1 MiB
     and weighs at most 4 MiB. Past any of these, or when the decoded length is known to be
     larger, `Error::BodyTooLarge`.
-  - Lists fetched whole by pages (`settings.public`, `custom-user-status.list`,
-    `commands.list`): pages of 100, at most 100 of them, one weight (128 MiB, 64 MiB in the
-    phone apps) and one time limit (five API timeouts) for all together, elements to 4 MiB. A
-    page longer than asked for is refused. Past a bound the list is what came before, with a
-    warn line; a first page past one, and the time limit, are errors.
-    Neither error carries anything the server sent. A 2xx `method.call` frame that is not a JSON
+  - Lists that are not members' records are read one element at a time, streamed past 8 MiB, so
+    their bytes are not held. What a list may take (phone apps in brackets), all pages together:
+
+    | List | Bytes | One element | Kept | Elements | Past it |
+    | --- | --- | --- | --- | --- | --- |
+    | `public-settings/get`, `private-settings/get` (methods, held whole) | 64 MiB (16) | 4 MiB | 128 MiB (64) | 10,000 public, any private | error |
+    | `settings.public` by pages | 64 MiB | 4 MiB | 128 MiB (64) | 10,000 | error |
+    | `custom-user-status.list`, `commands.list` by pages | 64 MiB | 4 MiB | 128 MiB (64) | 10,000 | what came before |
+    | `emoji-custom.list` | 64 MiB | 4 MiB | 128 MiB (64) | any | the first that fit; past the bytes an error |
+    | `apps/languages` (desktop) | 64 MiB | 32 MiB, 8 MiB of texts | 64 MiB | any | the first apps that fit; past the bytes an error |
+    | `apps/installed` (desktop) | 64 MiB | 32 MiB | 128 MiB | any | error |
+    | `apps/{id}/settings` (desktop) | 64 MiB | 4 MiB | 128 MiB | any | error |
+
+    Kept is what the elements weigh; an emoji or an app's translations cost their strings only
+    (50,000 emoji of two aliases have 10 MB and pass on a phone), a private setting also the
+    filters parsed from its `enableQuery`. An element past its bound is left out. A server may
+    give shorter pages than the 100 asked for (`API_Upper_Count_Limit`); a longer one is refused.
+    The pages also have one time limit (five API timeouts), whose end is an error, as is a first
+    page past a bound. A list that was cut writes a warn line.
+    No such error carries anything the server sent. A 2xx `method.call` frame that is not a JSON
     object is an invalid-JSON error without content. An error answer keeps `error`,
     `errorType`, `message` and `reason` to 512 characters and `details` only under 64 KiB.
   - A list writes a warn line for each of its first five skipped elements, then one line with

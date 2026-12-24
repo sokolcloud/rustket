@@ -373,10 +373,11 @@ pub type LanguageMap = BTreeMap<String, BTreeMap<String, String>>;
 const MAX_TEXT_KEY: usize = 256;
 /// What an entry costs beside its key and text.
 const TEXT_ENTRY_COST: usize = 96;
+/// What a language costs beside its name and entries: the first node of its
+/// map (11 pairs of strings).
+const LANGUAGE_COST: usize = 640;
 /// Texts of one app: keys, texts and entries.
 const APP_TEXTS_MAX: usize = 8 << 20;
-/// Texts of all apps together.
-const ALL_APPS_TEXTS_MAX: usize = 64 << 20;
 
 fn flatten_into(
     prefix: &str,
@@ -422,14 +423,10 @@ fn flatten_into(
 /// to [`MAX_TEXT_KEY`] bytes, [`APP_TEXTS_MAX`] of texts; past them entries
 /// are left out.
 pub fn language_map(v: &Value) -> LanguageMap {
-    let mut left = APP_TEXTS_MAX;
-    language_map_within(v, &mut left)
+    language_map_within(v, APP_TEXTS_MAX)
 }
 
-/// [`language_map`] that also draws on `total`, shared by all apps.
-fn language_map_within(v: &Value, total: &mut usize) -> LanguageMap {
-    let allowed = APP_TEXTS_MAX.min(*total);
-    let mut left = allowed;
+fn language_map_within(v: &Value, mut left: usize) -> LanguageMap {
     let mut out = LanguageMap::new();
     if let Value::Object(langs) = v {
         for (lang, keys) in langs {
@@ -437,7 +434,7 @@ fn language_map_within(v: &Value, total: &mut usize) -> LanguageMap {
                 continue;
             }
             let mut m = BTreeMap::new();
-            left = left.saturating_sub(lang.len() + TEXT_ENTRY_COST);
+            left = left.saturating_sub(lang.len() + LANGUAGE_COST);
             if left == 0 {
                 break;
             }
@@ -448,7 +445,6 @@ fn language_map_within(v: &Value, total: &mut usize) -> LanguageMap {
     if left == 0 {
         tracing::warn!("an app's translations past their bound: cut");
     }
-    *total -= allowed - left;
     out
 }
 
@@ -467,19 +463,15 @@ impl AppLanguages {
         })
     }
 
-    /// Every app of an `apps` array; their texts share one bound.
-    pub(crate) fn of_apps(apps: &[Value]) -> Vec<Self> {
-        let mut left = ALL_APPS_TEXTS_MAX;
-        let one = |v: &Value| {
-            let app_id = v.get("id")?.as_str()?.to_owned();
-            let languages = v.get("languages");
-            let languages = languages.map(|l| language_map_within(l, &mut left));
-            Some(Self {
-                app_id,
-                languages: languages.unwrap_or_default(),
-            })
+    /// What [`language_map`] counts for the texts kept.
+    pub(crate) fn texts_cost(&self) -> usize {
+        let of = |m: &BTreeMap<String, String>| -> usize {
+            let one = |(k, t): (&String, &String)| k.len() + t.len() + TEXT_ENTRY_COST;
+            m.iter().map(one).sum()
         };
-        apps.iter().filter_map(one).collect()
+        let lang = |(l, m)| String::len(l) + LANGUAGE_COST + of(m);
+        // The map of languages has a node of its own.
+        self.app_id.len() + LANGUAGE_COST + self.languages.iter().map(lang).sum::<usize>()
     }
 }
 
@@ -658,7 +650,7 @@ mod tests {
 
     /// Texts are counted in bytes: per app, and for all apps together.
     #[test]
-    fn app_texts_are_bounded_together() {
+    fn app_texts_are_bounded() {
         let bytes = |m: &LanguageMap| -> usize {
             let all = m.values().flatten();
             all.map(|(k, t)| k.len() + t.len()).sum()
@@ -670,17 +662,10 @@ mod tests {
         let one = bytes(&language_map(&v));
         assert!((6 << 20..APP_TEXTS_MAX).contains(&one), "{one}");
 
-        let apps = vec![json!({"id": "a", "languages": v}); 12];
-        let all = AppLanguages::of_apps(&apps);
-        assert_eq!(all.len(), 12);
-        let total: usize = all.iter().map(|a| bytes(&a.languages)).sum();
-        assert!((56 << 20..ALL_APPS_TEXTS_MAX).contains(&total), "{total}");
-
         // Small entries count by what they cost, not by their text.
-        let mut left = 10_000;
         let small: serde_json::Map<String, Value> =
             (0..1_000).map(|i| (i.to_string(), json!(""))).collect();
-        let m = language_map_within(&json!({"en": small}), &mut left);
+        let m = language_map_within(&json!({"en": small}), 10_000);
         assert!((50..105).contains(&m["en"].len()), "{}", m["en"].len());
     }
 }

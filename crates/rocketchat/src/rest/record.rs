@@ -54,21 +54,23 @@ use crate::bound::{self, GateError, raw_key_weight, raw_node_weight};
 use crate::error::{Error, MethodError, Result};
 use crate::models::admin::{
     AdminRoom, AdminUser, ModerationReport, ReportUser, ReportedMessage, ReportedMessagesRow,
-    UserInRole, UserReportsRow,
+    SettingDef, UserInRole, UserReportsRow,
 };
 use crate::models::lenient::{Counted, DropLog, LoggedId, raw_time};
 use crate::models::{
-    Contact, ContactChannel, CustomUserStatus, DirectoryEntry, History, Inquiry, JoinableCall,
-    LivechatAgent, Message, Paginated, ReadReceipt, Removed, Room, RoomParent, RoomRole,
-    RoomSummary, Setting, SlashCommand, Subscription, SyncMessages, Team, TeamAutocompleteItem,
-    TeamListItem, TeamMember, TeamRoomOfUser, UpdatedSince, User, UserSummary, UserTeam,
-    VideoConference,
+    AppInfo, AppLanguages, AppSetting, Contact, ContactChannel, CustomEmoji, CustomUserStatus,
+    DirectoryEntry, History, Inquiry, JoinableCall, LivechatAgent, Message, Paginated, ReadReceipt,
+    Removed, Room, RoomParent, RoomRole, RoomSummary, Setting, SlashCommand, Subscription,
+    SyncMessages, Team, TeamAutocompleteItem, TeamListItem, TeamMember, TeamRoomOfUser,
+    UpdatedSince, User, UserSummary, UserTeam, VideoConference,
 };
 
 /// A record response of at most this many bytes is parsed from the collected
 /// bytes; past it the parse moves to a blocking thread.
 pub(crate) const PARSE_IN_PLACE_MAX: usize = 8 << 20;
-/// Every other JSON body: past this, [`Error::BodyTooLarge`].
+/// Every other JSON body, and all pages of a list together: past this,
+/// [`Error::BodyTooLarge`]. A body held whole is read to
+/// [`RestClient::whole_body_max`], less on the phones.
 pub(crate) const JSON_BODY_MAX: usize = 64 << 20;
 /// Weight of one answer read as a `Value`, and of all pages of a list
 /// together ([`RestClient::value_cap`], less on the phones): past this,
@@ -79,10 +81,8 @@ pub(crate) const VALUE_WEIGHT_MAX: usize = 128 << 20;
 pub(crate) const LISTED_WEIGHT_MAX: usize = 4 << 20;
 /// Elements asked for per page (server cap: `API_Upper_Count_Limit`, 100).
 pub(crate) const PAGE: usize = 100;
-/// Pages of one list ([`RestClient::pages`]).
-pub(crate) const PAGES_MAX: usize = 100;
 /// Elements of one list, by pages or in one answer.
-pub(crate) const LISTED_MAX: usize = PAGE * PAGES_MAX;
+pub(crate) const LISTED_MAX: usize = 10_000;
 /// The time limit of a whole list, in API timeouts.
 const PAGES_TIMEOUTS: u32 = 5;
 /// `method.call` bodies (one stored message is at most about 117 MB
@@ -127,10 +127,30 @@ pub(crate) const SIGN_IN_CAPS: Caps = Caps {
     weight: 4 << 20,
 };
 
-/// A body as a `Value` within `cap` of weight: `None` past it. The JSON
-/// errors are those of `serde_json::from_slice` ([`value_within`]).
+/// A JSON text out of an answer as a `Value` of at most `cap` of weight:
+/// `None` past it.
+pub fn text_within(text: &str, cap: u64) -> serde_json::Result<Option<Value>> {
+    body_within(text.as_bytes(), cap)
+}
+
+/// What one answer read by its [`Slots`] may take.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ListCaps {
+    /// Bytes of the (decoded) body, streamed ones and skipped ones included.
+    pub(crate) body: usize,
+    /// What its lists keep ([`Kept`]).
+    pub(crate) kept: usize,
+    /// The largest cap of its slots' elements: a streamed string is not
+    /// held past it ([`Guard`]).
+    pub(crate) element: usize,
+}
+
+/// A body as a `Value` within `cap` of weight: `None` past it. Everything in
+/// it counts, nothing is weighed apart. The JSON errors are those of
+/// `serde_json::from_slice`.
 pub(crate) fn body_within(body: &[u8], cap: u64) -> serde_json::Result<Option<Value>> {
     let mut weigh = Weigh::new(cap);
+    weigh.whole = true;
     let mut de = serde_json::Deserializer::from_slice(body);
     let v = Build(&mut weigh).deserialize(&mut de)?;
     de.end()?;
@@ -532,7 +552,79 @@ typed_records!(
     Setting,
     CustomUserStatus,
     SlashCommand,
+    AppSetting,
 );
+
+/// What a string on the heap costs beside its bytes.
+const STRING_COST: usize = 48;
+
+/// Charged what its model holds: a table of tens of thousands is mostly
+/// small strings, whose JSON values weigh ten times as much.
+impl Record for CustomEmoji {
+    fn from_element(v: Value) -> Element<Self> {
+        match typed::<Self>(v) {
+            Element::Kept(e, _) => {
+                let etag = e.etag.as_deref().unwrap_or_default();
+                let own = [&e.id, &e.name, &e.extension]
+                    .into_iter()
+                    .chain(&e.aliases)
+                    .map(|s| s.len() + STRING_COST)
+                    .sum::<usize>()
+                    + etag.len()
+                    + STRING_COST;
+                Element::Kept(e, Some(Cost::whole(own as u64)))
+            }
+            other => other,
+        }
+    }
+}
+
+/// Its texts are bounded while they are taken out of the value, and charged
+/// as they are kept.
+impl Record for AppLanguages {
+    fn from_element(v: Value) -> Element<Self> {
+        match Self::from_value(&v) {
+            Some(a) => {
+                let own = a.texts_cost() as u64;
+                Element::Kept(a, Some(Cost::whole(own)))
+            }
+            None => Element::Invalid(de::Error::custom("an app without an id")),
+        }
+    }
+}
+
+/// Charged also the filters it parsed out of its strings.
+impl Record for SettingDef {
+    fn from_element(v: Value) -> Element<Self> {
+        let own = bound::held_weight(&v);
+        match typed::<Self>(v) {
+            Element::Kept(d, _) => {
+                let own = [&d.enable_query, &d.display_query]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|q| &q.filters)
+                    .fold(own, |a, f| a.saturating_add(bound::held_weight(f)));
+                Element::Kept(d, Some(Cost::whole(own)))
+            }
+            other => other,
+        }
+    }
+}
+
+/// Without its translations, which are most of an app and which nobody reads
+/// from here ([`RestClient::apps_languages`] and `app_languages` have them).
+impl Record for AppInfo {
+    fn from_element(mut v: Value) -> Element<Self> {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("languages");
+        }
+        let own = bound::held_weight(&v);
+        match typed(v) {
+            Element::Kept(a, _) => Element::Kept(a, Some(Cost::whole(own))),
+            other => other,
+        }
+    }
+}
 
 fn log_refused<T>() {
     let ty = std::any::type_name::<T>();
@@ -554,8 +646,8 @@ struct Weigh {
     /// ([`Apart`]): the element's cap / [`RESERVE_DIVISOR`], taken where the
     /// element's weigher is made and the same in every weigher nested in it.
     reserve: u64,
-    /// The value being read is an `md`: kept or dropped as a whole, nothing
-    /// in it is weighed apart.
+    /// The value being read is kept or dropped as a whole (an `md`, a body or
+    /// a result read as one value): nothing in it is weighed apart.
     whole: bool,
 }
 
@@ -671,6 +763,16 @@ impl Kept {
         }
         self.over |= self.used > self.cap;
         !self.over
+    }
+
+    /// Whether an element of cost `cost` can still be kept.
+    fn has_room<T>(&self, cost: &Cost) -> bool {
+        let size = 2 * std::mem::size_of::<T>() as u64;
+        let parts = cost
+            .parts
+            .iter()
+            .fold(cost.own, |a, c| a.saturating_add(*c));
+        self.used.saturating_add(size).saturating_add(parts) <= self.cap
     }
 
     /// Drops `part` of the records of `items`, the heaviest first, until
@@ -1326,6 +1428,8 @@ macro_rules! accept_other_values {
 struct ListSeed<'a, T> {
     cap: u64,
     most: usize,
+    values: bool,
+    cut: Option<&'a mut bool>,
     out: &'a mut Counted<T>,
     kept: &'a mut Kept,
 }
@@ -1347,40 +1451,80 @@ impl<'de, T: Record> Visitor<'de> for ListSeed<'_, T> {
 
     accept_other_values!();
 
-    fn visit_map<A: MapAccess<'de>>(self, map: A) -> std::result::Result<(), A::Error> {
-        skip_map(map)
+    fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> std::result::Result<(), A::Error> {
+        if !self.values {
+            return skip_map(map);
+        }
+        let mut log = DropLog::default();
+        while map.next_key::<IgnoredAny>()?.is_some() {
+            let (mut st, mut times) = (Weigh::new(self.cap), Times::default());
+            let v = map.next_value_seed(ElementSeed {
+                st: &mut st,
+                times: &mut times,
+            })?;
+            self.take(&mut log, v, &st, times)?;
+        }
+        self.end(&log);
+        Ok(())
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<(), A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> std::result::Result<(), A::Error> {
         let mut log = DropLog::default();
         loop {
-            let mut st = Weigh::new(self.cap);
-            let mut times = Times::default();
+            let (mut st, mut times) = (Weigh::new(self.cap), Times::default());
             let seed = ElementSeed {
                 st: &mut st,
                 times: &mut times,
             };
             let Some(v) = seq.next_element_seed(seed)? else {
-                log.finish::<T>(self.out.refused, self.out.dropped);
+                self.end(&log);
                 return Ok(());
             };
-            if self.out.raw_len >= self.most {
-                self.kept.over = true;
-                tracing::warn!(
-                    ty = std::any::type_name::<T>(),
-                    most = self.most,
-                    "a list longer than asked for"
-                );
-                return Err(de::Error::custom(KEPT_OVER_TEXT));
-            }
-            if !take_element(self.out, &mut log, v, &st, times, self.kept) {
-                tracing::warn!(
-                    ty = std::any::type_name::<T>(),
-                    kept = self.out.items.len(),
-                    "answer past its bound of kept bytes"
-                );
-                return Err(de::Error::custom(KEPT_OVER_TEXT));
-            }
+            self.take(&mut log, v, &st, times)?;
+        }
+    }
+}
+
+impl<T: Record> ListSeed<'_, T> {
+    /// Takes one element read; an error once the list is past its bounds,
+    /// unless it is one that is cut there.
+    fn take<E: de::Error>(
+        &mut self,
+        log: &mut DropLog,
+        v: Value,
+        st: &Weigh,
+        times: Times,
+    ) -> std::result::Result<(), E> {
+        if self.out.raw_len >= self.most {
+            self.kept.over = true;
+            tracing::warn!(
+                ty = std::any::type_name::<T>(),
+                most = self.most,
+                "a list longer than asked for"
+            );
+            return Err(de::Error::custom(KEPT_OVER_TEXT));
+        }
+        let cut = self.cut.as_deref_mut();
+        if !take_element(self.out, log, v, st, times, self.kept, cut) {
+            tracing::warn!(
+                ty = std::any::type_name::<T>(),
+                kept = self.out.items.len(),
+                "answer past its bound of kept bytes"
+            );
+            return Err(de::Error::custom(KEPT_OVER_TEXT));
+        }
+        Ok(())
+    }
+
+    fn end(&self, log: &DropLog) {
+        log.finish::<T>(self.out.refused, self.out.dropped);
+        if self.cut.as_deref() == Some(&true) {
+            tracing::warn!(
+                ty = std::any::type_name::<T>(),
+                kept = self.out.items.len(),
+                of = self.out.raw_len,
+                "a list past its bounds: cut"
+            );
         }
     }
 }
@@ -1388,8 +1532,9 @@ impl<'de, T: Record> Visitor<'de> for ListSeed<'_, T> {
 /// Counts one element read into `out` and keeps its model if it has one,
 /// charged to `kept` (its cost by the gate, else the weight read); a refused
 /// or invalid element costs nothing. `false` when the answer passed its
-/// bound ([`Kept::keep`]). A refusal by the gate is logged
-/// by the gate (debug, lengths only).
+/// bound ([`Kept::keep`]). With `cut` it never does: the first element there
+/// is no room for and every later one are refused, and `cut` says so. A
+/// refusal by the gate is logged by the gate (debug, lengths only).
 fn take_element<T: Record>(
     out: &mut Counted<T>,
     log: &mut DropLog,
@@ -1397,9 +1542,14 @@ fn take_element<T: Record>(
     st: &Weigh,
     times: Times,
     kept: &mut Kept,
+    cut: Option<&mut bool>,
 ) -> bool {
     out.raw_len += 1;
     out.note_times(times.ts, times.updated);
+    if cut.as_deref() == Some(&true) {
+        out.refused += 1;
+        return true;
+    }
     if st.over {
         out.refused += 1;
         if log.take_line() {
@@ -1410,7 +1560,15 @@ fn take_element<T: Record>(
     let id = LoggedId::of(&v);
     match T::from_element(v) {
         Element::Kept(t, w) => {
-            if !kept.keep(&mut out.items, t, w.unwrap_or(Cost::whole(st.used))) {
+            let cost = w.unwrap_or(Cost::whole(st.used));
+            if let Some(cut) = cut
+                && !kept.has_room::<T>(&cost)
+            {
+                *cut = true;
+                out.refused += 1;
+                return true;
+            }
+            if !kept.keep(&mut out.items, t, cost) {
                 return false;
             }
         }
@@ -1711,6 +1869,11 @@ pub(crate) struct ListSlot<T> {
     cap: u64,
     /// More elements than this are [`Error::BodyTooLarge`].
     most: usize,
+    /// The values of an object are elements too.
+    values: bool,
+    /// The list ends where its bound of kept bytes does, instead of failing
+    /// the answer; whether it did.
+    cut: Option<bool>,
     pub(crate) found: Option<Counted<T>>,
 }
 
@@ -1720,7 +1883,26 @@ impl<T: Record> ListSlot<T> {
             key,
             cap: cap_of(cap),
             most: usize::MAX,
+            values: false,
+            cut: None,
             found: None,
+        }
+    }
+
+    /// The list, or as much of it as its bound of kept bytes has room for:
+    /// what comes after is counted as refused, and logged.
+    pub(crate) fn or_cut(self) -> Self {
+        Self {
+            cut: Some(false),
+            ..self
+        }
+    }
+
+    /// The list of an object's values too, in the order they are written.
+    pub(crate) fn or_values(self) -> Self {
+        Self {
+            values: true,
+            ..self
         }
     }
 
@@ -1755,9 +1937,14 @@ impl<T: Record> Slot for ListSlot<T> {
         kept: &mut Kept,
     ) -> std::result::Result<(), D::Error> {
         let mut c = Counted::default();
+        if let Some(cut) = &mut self.cut {
+            *cut = false;
+        }
         ListSeed {
             cap: self.cap,
             most: self.most,
+            values: self.values,
+            cut: self.cut.as_mut(),
             out: &mut c,
             kept,
         }
@@ -1887,6 +2074,7 @@ impl Slot for ValueSlot {
         _kept: &mut Kept,
     ) -> std::result::Result<(), D::Error> {
         let mut st = Weigh::new(self.cap);
+        st.whole = true;
         let v = Build(&mut st).deserialize(d)?;
         self.over = st.over;
         self.found = (!st.over).then_some(v);
@@ -2502,12 +2690,21 @@ pub(crate) fn not_an_object() -> Error {
 
 // ===== parsing =====
 
+/// A list fetched by [`RestClient::pages`].
+pub(crate) struct Listed<T> {
+    pub(crate) items: Vec<T>,
+    /// The server has more than these.
+    pub(crate) cut: bool,
+}
+
 /// The slots of a parsed record response and its envelope's scalars.
 pub(crate) struct Parsed<S> {
     pub(crate) slots: S,
     pub(crate) scalars: Scalars,
     /// What the lists were charged ([`Kept`]).
     pub(crate) kept: u64,
+    /// Bytes of the body.
+    pub(crate) read: usize,
 }
 
 /// Why a record parse failed.
@@ -2539,6 +2736,7 @@ fn parse_with<'de, S: Slots, R: serde_json::de::Read<'de>>(
             slots,
             scalars,
             kept: kept.used,
+            read: 0,
         }),
         Err(_) if kept.over => Err(ParseError::TooLarge),
         Err(e) => Err(ParseError::Json(e)),
@@ -2575,13 +2773,14 @@ fn finish_in_place<S: Slots>(
     } else {
         body
     };
-    let parsed = parse_slice(text, slots, kept_cap).map_err(|e| match e {
+    let mut parsed = parse_slice(text, slots, kept_cap).map_err(|e| match e {
         ParseError::TooLarge => Error::BodyTooLarge,
         ParseError::Json(e) => invalid_json(&e, body.len(), looks_like_html(body)),
     })?;
     if parsed.scalars.failed() {
         return Err(Error::from_response(status, reset, body));
     }
+    parsed.read = body.len();
     Ok(parsed)
 }
 
@@ -2829,10 +3028,15 @@ impl Read for ChunkReader {
 }
 
 /// Feeds the response's chunks to the parse until the body ends, the parse
-/// takes no more (it ended) or reading fails. Returning drops the response
-/// and the channel.
-async fn pump(mut resp: reqwest::Response, tx: mpsc::Sender<Bytes>) -> reqwest::Result<()> {
-    while let Some(chunk) = resp.chunk().await? {
+/// takes no more (it ended), reading fails or more than `left` bytes came.
+/// Returning drops the response and the channel.
+async fn pump(
+    mut resp: reqwest::Response,
+    tx: mpsc::Sender<Bytes>,
+    mut left: usize,
+) -> std::result::Result<(), ReadError> {
+    while let Some(chunk) = resp.chunk().await.map_err(ReadError::Http)? {
+        left = left.checked_sub(chunk.len()).ok_or(ReadError::TooLarge)?;
         if tx.send(chunk).await.is_err() {
             break;
         }
@@ -2844,36 +3048,33 @@ async fn pump(mut resp: reqwest::Response, tx: mpsc::Sender<Bytes>) -> reqwest::
 /// `head` and the rest of `resp`. Dropping this future drops the response
 /// and the channel, so the parse ends at its next read; when the parse ends
 /// first, the response is dropped on return. `deadline` is the call's own
-/// time limit, which also bounds a parse slower than the network. `cap` is
-/// the slots' element cap: the [`Guard`] cuts no string a cap would keep
-/// ([`guard_max`]).
-/// `kept_cap` is the answer's bound of kept bytes.
-#[allow(clippy::too_many_arguments)]
+/// time limit, which also bounds a parse slower than the network. The
+/// [`Guard`] cuts no string that `caps.element` would keep ([`guard_max`]).
 async fn streamed<S: Slots>(
     resp: reqwest::Response,
     head: Vec<u8>,
     slots: S,
     status: u16,
     reset: Option<i64>,
-    cap: usize,
-    kept_cap: usize,
+    caps: ListCaps,
     deadline: tokio::time::Instant,
 ) -> Result<Parsed<S>> {
     let html = looks_like_html(&head);
+    let left = caps.body.saturating_sub(head.len());
     let (tx, rx) = mpsc::channel(STREAM_CHUNKS);
     let mut reader = ChunkReader {
         cur: Bytes::from(head),
         rx,
         read: 0,
-        guard: Guard::new(guard_max(cap)),
+        guard: Guard::new(guard_max(caps.element)),
     };
     let mut parse = tokio::task::spawn_blocking(move || {
         let _running = Running::enter();
         let buffered = io::BufReader::with_capacity(STREAM_BUFFER, &mut reader);
-        let parsed = parse_reader(buffered, slots, kept_cap);
+        let parsed = parse_reader(buffered, slots, caps.kept);
         (parsed, reader.read)
     });
-    let pump = pump(resp, tx);
+    let pump = pump(resp, tx, left);
     tokio::pin!(pump);
     let mut pumping = true;
     let mut body_error = None;
@@ -2900,7 +3101,7 @@ async fn streamed<S: Slots>(
     if let Some(e) = body_error {
         return Err(e.into());
     }
-    let parsed = parsed.map_err(|e| match e {
+    let mut parsed = parsed.map_err(|e| match e {
         ParseError::TooLarge => Error::BodyTooLarge,
         ParseError::Json(e) if e.is_io() => {
             // Only the guard fails a read.
@@ -2918,6 +3119,7 @@ async fn streamed<S: Slots>(
             &parsed.scalars.error_body(),
         ));
     }
+    parsed.read = read;
     Ok(parsed)
 }
 
@@ -2958,13 +3160,30 @@ impl RestClient {
             .min(self.config().answer_kept_cap)
     }
 
+    /// The longest body held whole while it is parsed: a string in it is held
+    /// up to three times (body, scratch buffer, value), so on the phones a
+    /// quarter of their element cap.
+    pub(crate) fn whole_body_max(&self) -> usize {
+        JSON_BODY_MAX.min((self.element_cap() / 4).max(PARSE_IN_PLACE_MAX))
+    }
+
+    /// The caps of a list fetched whole (or of all its pages together) whose
+    /// elements weigh at most [`Self::listed_cap`].
+    pub(crate) fn list_caps(&self) -> ListCaps {
+        ListCaps {
+            body: JSON_BODY_MAX,
+            kept: self.list_cap(),
+            element: self.listed_cap(),
+        }
+    }
+
     /// The weight of one element of a list of small ones.
     pub(crate) fn listed_cap(&self) -> usize {
         self.element_cap().min(LISTED_WEIGHT_MAX)
     }
 
-    /// One page of the list under `key` with what it was charged; one of
-    /// more than `count` elements, or that keeps more than `kept_cap`, is
+    /// One page of the list under `key` with what it leaves of `caps`; one of
+    /// more than `count` elements, or past `caps`, is
     /// [`Error::BodyTooLarge`].
     pub(crate) async fn page<T: Record>(
         &self,
@@ -2972,52 +3191,74 @@ impl RestClient {
         key: &'static str,
         offset: usize,
         count: usize,
-        kept_cap: usize,
-    ) -> Result<(Paginated<T>, usize)> {
+        caps: ListCaps,
+    ) -> Result<(Paginated<T>, ListCaps)> {
         let q = Query::new().push("offset", offset).push("count", count);
-        let slots = (ListSlot::<T>::new(key, self.listed_cap()).most(count),);
+        let slots = (ListSlot::<T>::new(key, caps.element).most(count),);
         let p = self
-            .records_within(self.get_request(path, &q), slots, kept_cap)
+            .records_within(self.get_request(path, &q), slots, caps)
             .await?;
+        let left = ListCaps {
+            body: caps.body.saturating_sub(p.read),
+            kept: caps
+                .kept
+                .saturating_sub(usize::try_from(p.kept).unwrap_or(usize::MAX)),
+            ..caps
+        };
         let num = |k: &str| p.scalars.u64(k).unwrap_or(0);
         let (count, offset, total) = (num("count"), num("offset"), num("total"));
         let list = p.slots.0.required()?;
-        let kept = usize::try_from(p.kept).unwrap_or(usize::MAX);
-        Ok((Paginated::from_counted(list, count, offset, total), kept))
+        Ok((Paginated::from_counted(list, count, offset, total), left))
     }
 
-    /// The whole list under `key` of a paginated endpoint: at most
-    /// [`PAGES_MAX`] pages of [`PAGE`], [`Self::list_cap`] for all of them
-    /// together. Past that, or at a page longer than asked for, the list is
-    /// what came before (logged); nothing before it is the error. The time
-    /// limit is for the whole list, and passing it an error: a slow answer
-    /// may come the next time, a list cut there would pass for a whole one.
-    pub(crate) async fn pages<T: Record>(&self, path: &str, key: &'static str) -> Result<Vec<T>> {
+    /// The list under `key` of a paginated endpoint, [`PAGE`] elements asked
+    /// for at a time (a server may give fewer): to [`LISTED_MAX`] elements,
+    /// [`Self::list_caps`] for all pages together. Past that, or at a page
+    /// longer than asked for, the list is what came before (logged,
+    /// [`Listed::cut`]); nothing before it is the error. The time limit is for
+    /// the whole list, and passing it an error: a slow answer may come the
+    /// next time, a list cut there would pass for a whole one.
+    pub(crate) async fn pages<T: Record>(
+        &self,
+        path: &str,
+        key: &'static str,
+    ) -> Result<Listed<T>> {
         let limit = self.config().api_timeout.min(FAR_FUTURE) * PAGES_TIMEOUTS;
         tokio::time::timeout(limit, self.pages_untimed(path, key))
             .await
             .unwrap_or(Err(Error::Timeout("a list of the server")))
     }
 
-    async fn pages_untimed<T: Record>(&self, path: &str, key: &'static str) -> Result<Vec<T>> {
-        let mut all = Vec::new();
+    async fn pages_untimed<T: Record>(&self, path: &str, key: &'static str) -> Result<Listed<T>> {
+        let mut items = Vec::new();
         let mut offset = 0;
-        let mut left = self.list_cap();
-        for _ in 0..PAGES_MAX {
-            let (page, kept) = match self.page::<T>(path, key, offset, PAGE, left).await {
+        let mut caps = self.list_caps();
+        while offset < LISTED_MAX {
+            let (page, left) = match self.page::<T>(path, key, offset, PAGE, caps).await {
                 Ok(p) => p,
-                Err(Error::BodyTooLarge) if !all.is_empty() => break,
+                Err(Error::BodyTooLarge) if offset > 0 => break,
                 Err(e) => return Err(e),
             };
-            left = left.saturating_sub(kept);
+            caps = left;
             offset += page.raw_len;
-            all.extend(page.items);
+            items.extend(page.items);
             if page.raw_len == 0 || offset as u64 >= page.total {
-                return Ok(all);
+                return Ok(Listed { items, cut: false });
             }
         }
-        tracing::warn!(key, kept = all.len(), "a list past its bounds: cut");
-        Ok(all)
+        tracing::warn!(key, kept = items.len(), "a list past its bounds: cut");
+        Ok(Listed { items, cut: true })
+    }
+
+    /// Sends `rb` of which only the success counts: what else the answer
+    /// holds is skipped unbuilt.
+    pub(crate) async fn success(&self, rb: RequestBuilder) -> Result<()> {
+        let caps = ListCaps {
+            body: JSON_BODY_MAX,
+            kept: 0,
+            element: 0,
+        };
+        self.records_within(rb, (), caps).await.map(drop)
     }
 
     /// Sends `rb` and reads its record response into `slots`. Errors as
@@ -3030,16 +3271,21 @@ impl RestClient {
         rb: RequestBuilder,
         slots: S,
     ) -> Result<Parsed<S>> {
-        self.records_within(rb, slots, self.config().answer_kept_cap)
-            .await
+        let caps = ListCaps {
+            body: usize::MAX,
+            kept: self.config().answer_kept_cap,
+            element: self.element_cap(),
+        };
+        self.records_within(rb, slots, caps).await
     }
 
-    /// [`Self::records`] whose lists keep at most `kept_cap` bytes.
-    async fn records_within<S: Slots>(
+    /// [`Self::records`] within `caps`: [`Error::BodyTooLarge`] also past
+    /// `caps.body`.
+    pub(crate) async fn records_within<S: Slots>(
         &self,
         rb: RequestBuilder,
         slots: S,
-        kept_cap: usize,
+        caps: ListCaps,
     ) -> Result<Parsed<S>> {
         let deadline = tokio::time::Instant::now() + self.config().api_timeout.min(FAR_FUTURE);
         let (mut resp, status, reset) = self.respond(rb).await?;
@@ -3047,11 +3293,13 @@ impl RestClient {
         while head.len() <= PARSE_IN_PLACE_MAX {
             match resp.chunk().await? {
                 Some(chunk) => head.extend_from_slice(&chunk),
-                None => return finish_in_place(&head, slots, status, reset, kept_cap),
+                None => return finish_in_place(&head, slots, status, reset, caps.kept),
+            }
+            if head.len() > caps.body {
+                return Err(Error::BodyTooLarge);
             }
         }
-        let cap = self.element_cap();
-        streamed(resp, head, slots, status, reset, cap, kept_cap, deadline).await
+        streamed(resp, head, slots, status, reset, caps, deadline).await
     }
 
     /// Sends `rb` and reads its body, of at most [`PARSE_IN_PLACE_MAX`]
