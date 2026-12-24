@@ -34,7 +34,7 @@ public final class Messages {
         return .seconds(10)
     }
 
-    func post(_ text: LocalizedText) {
+    public func post(_ text: LocalizedText) {
         waiting.append(ShownMessage(id: nextId, text: text))
         nextId += 1
         if waiting.count > Self.most { waiting.removeFirst() }

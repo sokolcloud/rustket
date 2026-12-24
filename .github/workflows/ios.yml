@@ -158,7 +158,7 @@ jobs:
     # Apple silicon runner: the library has arm64 slices only.
     # The Xcode is pinned like in release.yml and app-store.yml (docs/app-store.md: Xcode pin).
     runs-on: macos-26
-    # Two Macs: all walks on one would take two hours, and their limits together more than the 360
+    # Three Macs: all walks on one would take three hours, and their limits together more than the 360
     # minutes that GitHub gives a job. Each builds the app, and the library when the cache has none.
     # `minutes`: above the sum of the part's step limits.
     strategy:
@@ -173,6 +173,10 @@ jobs:
             passes: ' 8 9 10 11 '
             pictures: ios-pictures-2
             minutes: 290
+          - part: a room
+            passes: ' 12 13 14 15 16 '
+            pictures: ios-pictures-3
+            minutes: 330
     # The steps that can hang have a limit of their own: one that does leaves the job time for the
     # others and for the pictures. A usual run takes less than half of it.
     timeout-minutes: ${{ matrix.minutes }}
@@ -442,6 +446,41 @@ jobs:
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
           exec mobile/ios/walks.sh pass 11
+      - name: Walk 12 (a room, its pages, live; light, English)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 12 ') }}
+        timeout-minutes: 45
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 12
+      - name: Walk 13 (a room, its messages; dark, Russian)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 13 ') }}
+        timeout-minutes: 40
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 13
+      - name: Walk 14 (a room; light, Thai, largest text)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 14 ') }}
+        timeout-minutes: 40
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 14
+      - name: Walk 15 (a room, taps, a lost server; light, English)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 15 ') }}
+        timeout-minutes: 55
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 15
+      - name: Walk 16 (messages; light, Thai, largest text)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 16 ') }}
+        timeout-minutes: 55
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 16
       # What the pinned Xcode and its simulator do, for whoever has another one at hand: nothing
       # here fails the job.
       - name: Facts about this Xcode

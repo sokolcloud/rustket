@@ -20,9 +20,9 @@ final class RoomsGalleryWalk: XCTestCase {
         try walk.expectSceneRooms(try await walk.shootWholeList("list"))
         // Its name is long, and it has a kind of its own.
         try await walk.tapRow("room.demo-thread-panel")
-        try await walk.need(walk.element("place.title"), "place.title")
-        XCTAssertEqual(walk.element("place.text").label, try walk.words("mobile.room.not_yet"))
-        try await walk.shoot("place", from: walk.element("place.title"), to: walk.element("place.text"))
+        try await walk.need(walk.element("room.title"), "room.title")
+        try await walk.need(walk.element("timeline"), "timeline")
+        try await walk.shoot("room")
         try await walk.goBack()
         try await walk.openAccount()
         try await walk.needOnline()

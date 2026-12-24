@@ -101,7 +101,7 @@ public enum RowRules {
         }
     }
 
-    private static func kind(_ kind: RoomKind) -> KindIcon {
+    public static func kind(_ kind: RoomKind) -> KindIcon {
         switch kind {
         case .channel: return .channel
         case .private: return .privateGroup

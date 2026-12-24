@@ -1,0 +1,430 @@
+import Observation
+import RustketCore
+
+public enum RoomPhase: Equatable, Sendable, Unprinted {
+    case opening
+    case open
+    /// It could not be opened, with the sentence that says why; `retry()` tries again.
+    case failed(LocalizedText)
+    /// Ended for good, not by the person: the room is gone or nobody is signed in any more.
+    case closed(LocalizedText)
+}
+
+/// What the place of the messages shows.
+public enum RoomContent: Equatable, Sendable {
+    /// Neither a page nor a saved message is there yet.
+    case loading
+    /// The server says that there is no message.
+    case empty
+    case lines
+}
+
+/// An open room with what brings its timelines, on the way from one model to another.
+struct OpenedRoom: Unprinted {
+    let calls: any RoomCalls
+    let feed: RoomFeed
+}
+
+/// One room that is open: its timeline, ready to be drawn. It opens the room when it is made and lets go of it in
+/// `close()`; what it showed last stays, for a page that is sliding away. In the background it stays open.
+@MainActor
+@Observable
+public final class RoomModel {
+    public let rid: String
+    public private(set) var phase: RoomPhase
+    // All of one timeline, set together once its rows are made.
+    /// Nil until the first timeline: the row of the room list knows the name before.
+    public private(set) var header: RoomHeader?
+    public private(set) var view = TimelineView.empty
+    public private(set) var content = RoomContent.loading
+    public private(set) var top = TopState.more
+    /// Grows with each failure of the opening or of a page: the same sentence twice is two of them.
+    public private(set) var failures = 0
+    /// The sentence of the last of them. Not to be read off the page: the answer to "Retry" can be ahead of the
+    /// timeline that ends the ring.
+    @ObservationIgnored public private(set) var lastFailure: LocalizedText?
+    /// "Load older messages" stands at the top: the last page showed nothing.
+    public private(set) var offersOlder = false
+    public private(set) var typing: LocalizedText?
+    /// The messages were saved on this device: the server has not answered yet.
+    public private(set) var savedRows = false
+
+    /// A message is encrypted and could be read with the person's password or the room's key, and nothing above
+    /// the messages says so.
+    public private(set) var hasLocked = false
+
+    /// How the list stood when it went off the screen, for `view.epoch`; nil: at its end.
+    @ObservationIgnored public private(set) var place: TimelineHold?
+
+    @ObservationIgnored private let tracker: CallTracker
+    @ObservationIgnored private let onGone: @MainActor () -> Void
+    @ObservationIgnored private let log: @Sendable (String) -> Void
+    /// Nil once closed: the core of an account ends only with its last reference.
+    @ObservationIgnored private var account: (any AccountCalls)?
+    @ObservationIgnored private var calls: (any RoomCalls)?
+    @ObservationIgnored private var feed: RoomFeed?
+    /// Another one after each opening and each end: the answer to an older one counts no more.
+    @ObservationIgnored private var number = 0
+
+    @ObservationIgnored private var setting: TimelineSetting?
+    @ObservationIgnored private let builder = RowBuilder()
+    /// The newest one that is drawn or to be drawn.
+    @ObservationIgnored private var newest: TimelineSnapshot?
+    /// Another timeline has begun after `newest`: nothing is asked for until it has something to show.
+    @ObservationIgnored private(set) var isHeld = false
+    /// `newest` has not been given to the builder with this setting yet.
+    @ObservationIgnored private var isWaiting = false
+    @ObservationIgnored private var isBuilding = false
+    @ObservationIgnored private var divider: String?
+
+    // Of the timeline on screen.
+    @ObservationIgnored private var built = TimelineLines.empty
+    @ObservationIgnored private var drawn: PagePlace?
+    @ObservationIgnored private var tops = 0
+    @ObservationIgnored private var openSpoilers: Set<String> = []
+    @ObservationIgnored private var shownAnyway: Set<String> = []
+
+    @ObservationIgnored private var trigger = PagingTrigger()
+    @ObservationIgnored private var stalled: PagePlace.Oldest?
+    @ObservationIgnored private var isAsking = false
+    /// The timeline that had the last failure of a page asked for here. The answer may be ahead of those before it:
+    /// they would say "loading" and the same failure once more.
+    @ObservationIgnored private var failed: PageAnswer?
+    /// The number of the lines whose top was reached while a page was asked for.
+    @ObservationIgnored private var waitingTop: Int?
+
+    /// `onGone`: the room is not there any more; called once, after `phase` says so.
+    init(
+        rid: String, account: any AccountCalls, tracker: CallTracker, onGone: @escaping @MainActor () -> Void,
+        log: @escaping @Sendable (String) -> Void
+    ) {
+        self.rid = rid
+        self.account = account
+        self.tracker = tracker
+        self.onGone = onGone
+        self.log = log
+        phase = .opening
+        open()
+    }
+
+    /// Goes on with a room that is open already: nothing that came for it meanwhile is lost.
+    init(
+        _ opened: OpenedRoom, account: any AccountCalls, tracker: CallTracker,
+        onGone: @escaping @MainActor () -> Void, log: @escaping @Sendable (String) -> Void
+    ) {
+        rid = opened.calls.rid()
+        self.account = account
+        self.tracker = tracker
+        self.onGone = onGone
+        self.log = log
+        phase = .open
+        calls = opened.calls
+        feed = opened.feed
+        listen(to: opened.feed)
+    }
+
+    /// Nothing is drawn before the first one. To be given again whenever the language, the zone, the form of
+    /// times or the day changes.
+    public func draw(in setting: TimelineSetting) {
+        self.setting = setting
+        isWaiting = newest != nil
+        build()
+    }
+
+    /// After a failed opening.
+    public func retry() {
+        guard case .failed = phase else { return }
+        open()
+    }
+
+    /// The top line is on screen in the lines of `number`, a number of `view`. To be told after each layout:
+    /// whether a page is asked for is decided here.
+    public func topReached(_ number: Int) {
+        // The list is about to take newer lines and tells it again then.
+        guard number == view.number, let drawn, calls != nil, !isHeld else { return }
+        if isAsking {
+            waitingTop = number
+            return
+        }
+        if trigger.asks(drawn) { loadOlder() }
+    }
+
+    /// "Retry" under a page that failed, and "Load older messages".
+    public func loadOlder() {
+        guard let calls, let before = newest.map(PagePlace.init), !isAsking, !isHeld else { return }
+        isAsking = true
+        // The timeline that says so may never be drawn, since a newer one is there before it.
+        if top.isFailed {
+            drawTop(.loading)
+            draw()
+        }
+        let number = number
+        Task { [weak self, tracker] in
+            let (after, error) = await Self.older(calls, tracker)
+            self?.loaded(before, after, error, number)
+        }
+    }
+
+    /// The spoilers of a message, by a tap.
+    public func openSpoilers(of id: String) {
+        guard openSpoilers.insert(id).inserted else { return }
+        draw(tapped: TimelineLines.id(ofMessage: id))
+    }
+
+    /// The message of an ignored or blocked author, by a tap.
+    public func showAnyway(_ id: String) {
+        guard shownAnyway.insert(id).inserted else { return }
+        draw(tapped: TimelineLines.id(ofMessage: id))
+    }
+
+    /// How the list stands, before it goes off the screen. That of another timeline is forgotten.
+    public func keep(_ place: TimelineHold?, epoch: UInt64) {
+        if epoch == view.epoch { self.place = place }
+    }
+
+    func close() {
+        calls?.detach()
+        end()
+    }
+
+    /// Gives the open room away instead of closing it, and is closed itself. Nil: it is not open.
+    func handOver() -> OpenedRoom? {
+        guard let calls, let feed else { return nil }
+        feed.pause()
+        self.feed = nil
+        end()
+        return OpenedRoom(calls: calls, feed: feed)
+    }
+
+    private func end() {
+        number += 1
+        calls = nil
+        account = nil
+        feed?.close()
+        feed = nil
+        newest = nil
+        isHeld = false
+        isWaiting = false
+    }
+
+    // Opening
+
+    private func open() {
+        guard let account else { return }
+        number += 1
+        phase = .opening
+        let feed = RoomFeed()
+        self.feed = feed
+        Task { [weak self, tracker, rid, number] in
+            do {
+                let room = try await tracker.run { try await account.openRoom(rid, observer: feed.relay) }
+                guard let self, self.number == number else { return room.detach() }
+                calls = room
+                phase = .open
+                listen(to: feed)
+            } catch {
+                self?.failed(error, number)
+            }
+        }
+    }
+
+    private func failed(_ error: any Error, _ number: Int) {
+        guard number == self.number else { return }
+        log("room not opened: \(ErrorName.of(error))")
+        feed?.close()
+        feed = nil
+        switch (error as? FfiError)?.info().kind {
+        case .unknownRoom: closed(.gone)
+        case .notSignedIn: closed(.signedOut)
+        default:
+            let sentence = L10n.mobile_room_open_failed(error: Sentences.inRoom(error))
+            phase = .failed(sentence)
+            count(sentence)
+        }
+    }
+
+    private func listen(to feed: RoomFeed) {
+        feed.listen(onTimeline: { [weak self] in self?.take($0) }, onClosed: { [weak self] in self?.closed($0) })
+    }
+
+    /// The core has ended the room, or never had it.
+    private func closed(_ reason: RoomClosedReason) {
+        close()
+        if reason == .signedOut {
+            phase = .closed(L10n.mobile_room_closed_signed_out)
+            return
+        }
+        phase = .closed(L10n.mobile_room_closed_gone)
+        onGone()
+    }
+
+    // The timeline
+
+    private func take(_ snapshot: TimelineSnapshot) {
+        isHeld = newest.map { ResetRules.keeps($0, over: snapshot) } ?? false
+        if isHeld { return hold() }
+        // Also of one that is never drawn, since a newer one is there before it.
+        divider = DividerRules.drawn(
+            snapshot.unreadDividerId, before: divider, sameEpoch: snapshot.epoch == newest?.epoch)
+        newest = snapshot
+        isWaiting = true
+        build()
+    }
+
+    /// The old lines stay, but of the old timeline nobody types and no page can be asked for.
+    private func hold() {
+        if typing != nil { typing = nil }
+        drawTop(.loading)
+        draw()
+    }
+
+    /// One at a time; of those that come meanwhile only the newest.
+    private func build() {
+        guard isWaiting, !isBuilding, let newest, let setting else { return }
+        isWaiting = false
+        isBuilding = true
+        Task { [weak self, builder, divider, number] in
+            let lines = await builder.build(newest, divider: divider, in: setting)
+            self?.finished(lines, of: newest, number)
+        }
+    }
+
+    private func finished(_ lines: TimelineLines, of snapshot: TimelineSnapshot, _ number: Int) {
+        isBuilding = false
+        guard number == self.number else { return }
+        if snapshot.epoch != view.epoch {
+            openSpoilers = []
+            shownAnyway = []
+            place = nil
+        }
+        built = lines
+        let page = PagePlace(snapshot)
+        drawn = page
+        if header != snapshot.header { header = snapshot.header }
+        let typing = isHeld ? nil : snapshot.typing
+        if self.typing != typing { self.typing = typing }
+        if savedRows != snapshot.savedRows { savedRows = snapshot.savedRows }
+        let hasLocked = lines.hasLocked && snapshot.header.encryption.body == nil
+        if self.hasLocked != hasLocked { self.hasLocked = hasLocked }
+        let content = Self.content(snapshot)
+        if self.content != content { self.content = content }
+        drawTop(top(of: snapshot))
+        draw(epoch: snapshot.epoch)
+        build()
+    }
+
+    private static func content(_ snapshot: TimelineSnapshot) -> RoomContent {
+        if snapshot.firstPageLoaded {
+            return snapshot.rows.isEmpty && TopState.of(snapshot) == .start ? .empty : .lines
+        }
+        // Live messages alone are not the room.
+        return snapshot.loadingBefore && !snapshot.savedRows ? .loading : .lines
+    }
+
+    /// The conversation begins only where the server's page says so.
+    fileprivate nonisolated static func top(_ snapshot: TimelineSnapshot) -> TopState {
+        let top = TopState.of(snapshot)
+        return top == .start && !snapshot.firstPageLoaded ? .more : top
+    }
+
+    private func top(of snapshot: TimelineSnapshot) -> TopState {
+        if isHeld { return .loading }
+        let top = Self.top(snapshot)
+        // While a page is asked for a failure is the last one's, or is said with the answer.
+        if isAsking { return top.isFailed ? .loading : top }
+        return failed?.isAhead(of: snapshot) == true ? self.top : top
+    }
+
+    private func drawTop(_ state: TopState) {
+        let offers = !isHeld && drawn.map { LoadMoreRules.offers($0, stalled: stalled) } ?? false
+        guard state != top || offers != offersOlder else { return }
+        tops += 1
+        if case .failed(let sentence) = state, !top.isFailed { count(sentence) }
+        if top != state { top = state }
+        if offersOlder != offers { offersOlder = offers }
+    }
+
+    private func count(_ failure: LocalizedText) {
+        lastFailure = failure
+        failures += 1
+    }
+
+    /// Without an epoch: the same timeline looks different.
+    private func draw(epoch: UInt64? = nil, tapped: String? = nil) {
+        guard drawn != nil else { return }
+        let epoch = epoch ?? view.epoch
+        var lines = built.lines
+        if let old = lines.first {
+            lines[0] = TimelineLine(
+                id: old.id, revision: UInt64(tops), look: old.look, atMs: old.atMs, isMessage: false)
+        }
+        if !openSpoilers.isEmpty || !shownAnyway.isEmpty {
+            let spoilers = Set(openSpoilers.map(TimelineLines.id(ofMessage:)))
+            let anyway = Set(shownAnyway.map(TimelineLines.id(ofMessage:)))
+            lines = lines.map { $0.opened(spoilers: spoilers.contains($0.id), anyway: anyway.contains($0.id)) }
+        }
+        guard view.number == 0 || epoch != view.epoch || lines != view.lines else { return }
+        view = TimelineView(
+            epoch: epoch, number: view.number + 1, lines: lines, items: built.items, top: (top, offersOlder),
+            tapped: tapped)
+    }
+
+    // Older messages
+
+    /// What counts is how the timeline stands afterwards, whatever the call says: it answers false also while
+    /// another page is loading. Read off the main actor, since it copies every row.
+    private static func older(_ calls: any RoomCalls, _ tracker: CallTracker) async -> (PageAnswer?, (any Error)?) {
+        let answer = try? await tracker.run { () -> (PageAnswer, (any Error)?) in
+            do {
+                _ = try await calls.loadOlder()
+                return (PageAnswer(calls.snapshot()), nil)
+            } catch {
+                return (PageAnswer(calls.snapshot()), error)
+            }
+        }
+        return (answer?.0, answer?.1)
+    }
+
+    private func loaded(_ before: PagePlace, _ after: PageAnswer?, _ error: (any Error)?, _ number: Int) {
+        guard number == self.number else { return }
+        isAsking = false
+        // The top line says it.
+        if let error { log("older messages not loaded: \(ErrorName.of(error))") }
+        stalled = after.flatMap { LoadMoreRules.stalled(before: before, after: $0.place) }
+        if let after, after.top.isFailed, after.place.oldest.epoch == view.epoch, !isHeld {
+            failed = after
+            drawTop(after.top)
+        } else {
+            // A timeline on its way says it itself.
+            drawTop(isBuilding || isWaiting ? top : newest.map(top(of:)) ?? top)
+        }
+        draw()
+        // Of lines that are gone it says nothing: the list tells it again.
+        if let waitingTop {
+            self.waitingTop = nil
+            topReached(waitingTop)
+        }
+    }
+}
+
+/// The timeline as it stood when a page was answered.
+private struct PageAnswer: Unprinted {
+    let place: PagePlace
+    let top: TopState
+    private let version: UInt64
+
+    init(_ snapshot: TimelineSnapshot) {
+        place = PagePlace(snapshot)
+        top = RoomModel.top(snapshot)
+        version = snapshot.version
+    }
+
+    func isAhead(of snapshot: TimelineSnapshot) -> Bool {
+        place.oldest.epoch == snapshot.epoch && version > snapshot.version
+    }
+}
+
+extension RoomModel: CustomReflectable {
+    /// `dump` would print the messages.
+    public nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
+}

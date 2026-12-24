@@ -284,6 +284,26 @@ final class PlacesTests: XCTestCase {
         // Something of each model is under way: a wait, a hold, a page, a link, a search, a picture.
         try await waitUntil("the strip waits") { !clock.waits.isEmpty }
         app.open(room)
+        try await waitUntil("a room") { app.room("general")?.phase == .open }
+        let page = Gate()
+        let open = FakeLife.Weak(object: core.fake("d")?.opened.first)
+        open.object?.onOlder {
+            await page.pass()
+            return true
+        }
+        app.room("general")?.draw(in: Records.setting())
+        try await waitUntil("its lines") { app.room("general").map { $0.view.number > 0 } ?? false }
+        app.room("general")?.loadOlder()
+        try await waitUntil("a page under way") { open.object?.calls == ["older"] }
+        let model = FakeLife.Weak(object: app.room("general"))
+        app.setPath([], for: "d")
+        try await waitUntil("the room's model is freed") { model.object == nil }
+        XCTAssertEqual(open.object?.calls, ["older", "detach"])
+        // The next one is awaited until after the removal.
+        let opening = Gate()
+        core.fake("d")?.onOpen { _ in await opening.pass() }
+        app.open(room)
+        try await waitUntil("a room under way") { core.fake("d")?.asked.count == 2 }
         app.setPath([], for: "d")
         core.fake("d")?.set(rooms(21, loaded: false))
         try core.fake("d")?.publish()
@@ -304,10 +324,14 @@ final class PlacesTests: XCTestCase {
         try await waitUntil("a picture under way") { core.fake("d")?.assets.count == 1 }
         XCTAssertNotNil(calls.object)
         try await remove("d")
-        // The call holds them until it returns.
+        // The calls hold them until they return.
         picture.open()
         try await waitUntil("the model is freed") { account.object == nil }
+        page.open()
+        XCTAssertNotNil(calls.object)
+        opening.open()
         try await waitUntil("the calls are freed") { calls.object == nil }
+        try await waitUntil("the room is freed") { open.object == nil }
         XCTAssertEqual(clock.waits, [])
     }
 

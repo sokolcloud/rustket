@@ -24,6 +24,12 @@ struct RoomFormats: Equatable {
 
     func time(_ date: Date) -> String { date.formatted(style(time: .shortened)) }
 
+    /// Between the messages of two days.
+    func day(_ date: Date) -> String { date.formatted(style(date: .long)) }
+
+    /// For the rows of messages.
+    var rows: RowFormats { RowFormats(locale: locale, calendar: calendar, zone: zone) }
+
     /// How the row of a room says when it was last active.
     func row(_ date: Date, now: Date) -> LocalizedText {
         RoomTime(
@@ -47,10 +53,22 @@ struct RoomFormats: Equatable {
     }
 }
 
-/// The clock and the zone of the rows' times, and of nothing else.
+/// The clock, the zone and the region of the rows' times, and of nothing else.
 enum RowClock {
+    #if DEBUG
+        /// What the phone is set to in a test.
+        struct Phone {
+            var now: Date
+            var zone = TimeZone.gmt
+            var region = Locale(identifier: "en_GB")
+        }
+
+        nonisolated(unsafe) static var phone: Phone?
+    #endif
+
     static var now: Date {
         #if DEBUG
+            if let phone { return phone.now }
             if let now = LaunchOptions.current.now { return now }
         #endif
         return .now
@@ -58,7 +76,16 @@ enum RowClock {
 
     static var zone: TimeZone {
         #if DEBUG
+            if let phone { return phone.zone }
             if LaunchOptions.current.now != nil { return .gmt }
+        #endif
+        return .current
+    }
+
+    /// The phone's region, with 12 or 24 hours.
+    static var region: Locale {
+        #if DEBUG
+            if let phone { return phone.region }
         #endif
         return .current
     }

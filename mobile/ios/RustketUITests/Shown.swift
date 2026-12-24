@@ -19,6 +19,8 @@ struct Shown {
 
         /// For a message: the identifier, else the words, else what there is.
         var name: String {
+            // The identifier of a link in a text is its address.
+            if type == .link { return "a link" }
             if id.isEmpty, label.isEmpty { return "\"\" (type \(type.rawValue), \(frame))" }
             return id.isEmpty ? "\"\(label)\"" : id
         }
@@ -32,14 +34,19 @@ struct Shown {
     private(set) var search: [Part] = []
     /// Of the display's sheet: "Close" in its bar, and the system's handle above it.
     private(set) var sheet: [Part] = []
+    /// Links in the text of a message, as high as its lines. The message is one element, and each of them an action
+    /// of it.
+    private(set) var textLinks: [Part] = []
     /// An alert is open: the system draws it and holds the rest back.
     private(set) var hasAlert = false
     /// The list of the rooms shows.
     private(set) var hasRooms = false
+    /// The messages of a room show.
+    private(set) var hasTimeline = false
     private var keyboard: [Part] = []
 
     init(_ snapshot: any XCUIElementSnapshot) {
-        add(snapshot, inKeyboard: false, inMenu: false, inSearch: false)
+        add(snapshot, inKeyboard: false, inMenu: false, inSearch: false, inRow: false)
         takeCloseOfSearch()
         guard let close = controls.first(where: { $0.id == "display.close" }) else { return }
         func isOfBar(_ part: Part) -> Bool {
@@ -68,28 +75,35 @@ struct Shown {
         part.type == .keyboard || part.type == .key || keyboard.contains(part)
     }
 
-    private mutating func add(_ element: any XCUIElementSnapshot, inKeyboard: Bool, inMenu: Bool, inSearch: Bool) {
+    private mutating func add(
+        _ element: any XCUIElementSnapshot, inKeyboard: Bool, inMenu: Bool, inSearch: Bool, inRow: Bool
+    ) {
         let part = Part(element)
         // Beside the keyboard its window holds "Next keyboard" and "Dictate".
         let inKeyboard =
             inKeyboard || part.type == .keyboard || part.id == "inputView"
             || (part.type == .window && Self.holds(.keyboard, element) && !Self.holds(.textField, element))
-        // The app's own collection views hold the rooms and the display's choices, an open menu is one of the
-        // system's.
-        let isRooms = part.type == .collectionView && part.id == "rooms.list"
-        if isRooms { hasRooms = true }
-        let inMenu = inMenu || part.type == .collectionView && !isRooms && !Self.holdsChoices(element)
+        // The app's own collection views hold the rooms, a room's messages and the display's choices, an open menu
+        // is one of the system's.
+        let isOurs = part.type == .collectionView && ["rooms.list", "timeline"].contains(part.id)
+        if isOurs, part.id == "timeline" { hasTimeline = true } else if isOurs { hasRooms = true }
+        let inMenu = inMenu || part.type == .collectionView && !isOurs && !Self.holdsChoices(element)
         // A field of ours has an identifier, and so has every button of ours.
         let inSearch = inSearch || part.type == .searchField && part.id.isEmpty
+        let inRow = inRow || hasTimeline && part.id.hasPrefix("row.")
         if part.type == .alert { hasAlert = true }
         if inKeyboard {
             keyboard.append(part)
+        } else if inRow, part.type == .link {
+            textLinks.append(part)
         } else if inSearch, part.id.isEmpty, [.button, .searchField].contains(part.type) {
             search.append(part)
         } else if [.button, .link, .textField, .secureTextField, .searchField].contains(part.type) {
             if inMenu { menu.append(part) } else { controls.append(part) }
         }
-        for child in element.children { add(child, inKeyboard: inKeyboard, inMenu: inMenu, inSearch: inSearch) }
+        for child in element.children {
+            add(child, inKeyboard: inKeyboard, inMenu: inMenu, inSearch: inSearch, inRow: inRow)
+        }
     }
 
     /// The system drops the identifiers in a menu.

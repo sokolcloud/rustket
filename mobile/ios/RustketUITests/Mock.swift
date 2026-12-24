@@ -22,8 +22,8 @@ struct Mock {
     }
 
     /// Whose answers `answer` sets, and how they come from then on. `ok` also lets go what is held.
-    enum Asked: String { case options, login, rooms, avatars }
-    enum How: String { case ok, hold, cut }
+    enum Asked: String { case options, login, rooms, avatars, history }
+    enum How: String { case ok, hold, cut, error }
 
     /// The site name of the scene `demo` and of those of the sign-in, and the name of their user.
     static let demoName = "Rustket Demo"
@@ -38,6 +38,14 @@ struct Mock {
         Service(name: "cas", label: "Library"), Service(name: "gitlab", label: "Gitlab"),
         Service(name: "departments", label: "Sign-in of the Northern Research and Development Departments"),
         Service(name: "unfinished", label: "Unfinished login"),
+    ]
+    /// The messages of `demo-blocks` in the scene `reading`, oldest first, by the ends of their ids.
+    static let blocks = [
+        "text", "headings", "lists", "tasks", "code", "quote", "spoiler", "links", "mentions", "emoji", "rule",
+        "time", "table", "image", "audio", "video", "file", "file-removed", "encrypted", "call", "reply",
+        "reply-here", "card", "preview", "many", "reactions", "reactions-many", "thread", "in-thread",
+        "in-thread-far", "edited", "alias", "system", "removed", "long", "line", "rtl", "tall", "spoiler-link",
+        "ignored",
     ]
     /// What the page of `keycloak` gives as its reason after "Refuse".
     static let refusal = "access_denied"
@@ -67,7 +75,18 @@ struct Mock {
         case notFound = "not-found"
     }
 
-    private struct Asking: Decodable { let path: String }
+    /// A REST request.
+    struct Asking: Decodable {
+        let path: String
+        let query: String?
+    }
+
+    private struct Reads: Decodable {
+        struct Read: Decodable { let rid: String }
+        let reads: [Read]
+    }
+
+    private struct Sent: Decodable { let id: String }
 
     /// The control server's address.
     let control: String
@@ -88,7 +107,16 @@ struct Mock {
 
     /// The paths of the REST requests that `server` got.
     func requests(_ server: Server) async throws -> [String] {
-        try JSONDecoder().decode([Asking].self, from: try await ask("GET", "requests?id=\(server.id)")).map(\.path)
+        try await asked(server).map(\.path)
+    }
+
+    func asked(_ server: Server) async throws -> [Asking] {
+        try JSONDecoder().decode([Asking].self, from: try await ask("GET", "requests?id=\(server.id)"))
+    }
+
+    /// The rooms that the server marked as read because the app asked for it.
+    func reads(_ server: Server) async throws -> [String] {
+        try JSONDecoder().decode(Reads.self, from: try await ask("GET", "reads?id=\(server.id)")).reads.map(\.rid)
     }
 
     func sockets(_ server: Server) async throws -> Sockets {
@@ -103,12 +131,30 @@ struct Mock {
         _ = try await ask("POST", "refuse?id=\(server.id)&on=\(on)")
     }
 
-    /// `at`: the time the message shows. Pictures need a fixed one, or the row shows another in each run.
+    /// `at`: the time the message shows. Pictures need a fixed one, or the row shows another in each run. A scene
+    /// with a history has a clock of its own and takes none. Gives the message's id.
+    @discardableResult
     func message(
-        _ server: Server, in rid: String, from user: String, _ text: String, at: String, mention: Mention? = nil
-    ) async throws {
-        try await rooms(
+        _ server: Server, in rid: String, from user: String, _ text: String, at: String? = nil,
+        mention: Mention? = nil
+    ) async throws -> String {
+        let answer = try await rooms(
             server, "message", ["rid": rid, "from": user, "text": text, "at": at, "mention": mention?.rawValue])
+        return try JSONDecoder().decode(Sent.self, from: answer).id
+    }
+
+    /// The author gives the message another text.
+    func edit(_ server: Server, _ id: String, in rid: String, _ text: String) async throws {
+        try await rooms(server, "edit", ["rid": rid, "id": id, "text": text])
+    }
+
+    func delete(_ server: Server, _ id: String, in rid: String) async throws {
+        try await rooms(server, "delete", ["rid": rid, "id": id])
+    }
+
+    /// The app forgets it by itself after 15 seconds.
+    func typing(_ server: Server, in rid: String, _ user: String, _ on: Bool) async throws {
+        try await rooms(server, "typing", ["rid": rid, "from": user, "on": on ? "1" : "0"])
     }
 
     /// Read on another device.
@@ -126,8 +172,10 @@ struct Mock {
         _ = try await ask("POST", "avatar?id=\(server.id)\(Self.query(["user": user, "how": look.rawValue]))")
     }
 
-    private func rooms(_ server: Server, _ change: String, _ values: [String: String?]) async throws {
-        _ = try await ask("POST", "rooms?id=\(server.id)&do=\(change)\(Self.query(values))")
+    /// An `id` of `values` comes after the server's.
+    @discardableResult
+    private func rooms(_ server: Server, _ change: String, _ values: [String: String?]) async throws -> Data {
+        try await ask("POST", "rooms?id=\(server.id)&do=\(change)\(Self.query(values))")
     }
 
     /// Each value escaped whole.

@@ -54,14 +54,15 @@ class RoomFlowTestCase: FlowTestCase {
         try await mock.waitForSockets("none live") { $0.live == 0 }
     }
 
-    /// Whatever marks a room as read or fetches its messages.
+    /// No room was marked as read, whatever was opened.
     func nothingWasRead(line: UInt = #line) async throws {
-        let words = ["read", "history", "messages", "sync", "openRoom", "chat."]
         let paths = Set(try await mock.requests().map(\.path))
         XCTAssertTrue(paths.contains("/api/v1/rooms.get"), line: line)
         for path in paths where !path.hasPrefix("/avatar/") {
-            XCTAssertFalse(words.contains { path.localizedCaseInsensitiveContains($0) }, path, line: line)
+            XCTAssertFalse(path.localizedCaseInsensitiveContains("read"), path, line: line)
         }
+        let reads = try await mock.reads()
+        XCTAssertEqual(reads.count, 0, line: line)
     }
 
     /// Neither the log nor a printed model has anything of the rooms of `lists` and of the newest list, or one
@@ -76,6 +77,7 @@ class RoomFlowTestCase: FlowTestCase {
             + app.accounts.flatMap { [$0, $0.rooms, $0.strip, $0.said, $0.login] as [Any] }
             + [rooms.shown, rooms.shown.items, app.places, rooms.place("demo-design"), account.said.key(account.state)]
             + [phone.pictures as Any, app.roomRequest as Any, rooms.outcome as Any]
+            + app.places.map { if case .room(let rid) = $0 { app.room(rid) as Any } else { $0 as Any } }
         for model in models {
             printed += "\(model)" + String(reflecting: model)
             dump(model, to: &printed)

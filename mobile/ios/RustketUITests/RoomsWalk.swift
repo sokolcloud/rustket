@@ -33,10 +33,11 @@ final class RoomsWalk: XCTestCase {
 
         let before = try walk.rooms.lines
         walk.element("room.demo-design").tap()
-        try await walk.need(walk.element("place.title"), "place.title")
-        XCTAssertEqual(walk.element("place.title").label, "design")
-        XCTAssertEqual(walk.element("place.title").value as? String, try walk.words("create_room.kind_channel"))
-        XCTAssertEqual(walk.element("place.text").label, try walk.words("mobile.room.not_yet"))
+        try await walk.need(walk.element("room.title"), "room.title")
+        XCTAssertEqual(walk.element("room.title").label, "design")
+        XCTAssertEqual(walk.element("room.title").value as? String, try walk.words("create_room.kind_channel"))
+        try await walk.need(walk.element("room.bottom"), "room.bottom")
+        try await walk.need(walk.element("timeline"), "timeline")
         try await walk.shoot("list-room")
         try await walk.goBack()
         XCTAssertEqual(try walk.rooms.lines, before, "the list after a room's page")
@@ -45,7 +46,7 @@ final class RoomsWalk: XCTestCase {
         try await walk.shoot("list-account")
         try await walk.goBack()
         XCTAssertEqual(try walk.rooms.lines, before, "the list after \"My account\"")
-        try await walk.expectNothingRead(server)
+        try await walk.expectNothingRead(server, opened: true)
     }
 
     /// In the middle of 300 channels rooms go to the top from below and from above, and nothing on screen

@@ -116,4 +116,24 @@ final class FacadeAccount: AccountCalls {
     func setRoomFilter(_ filter: String) { account.setRoomFilter(filter: filter) }
 
     func fetchAsset(_ url: String) async throws -> Asset { try await account.fetchAsset(url: url) }
+
+    func openRoom(_ rid: String, observer: any RoomObserver) async throws -> any RoomCalls {
+        FacadeRoom(try await account.openRoom(rid: rid, observer: observer))
+    }
+}
+
+final class FacadeRoom: RoomCalls {
+    private let room: Room
+
+    init(_ room: Room) {
+        self.room = room
+    }
+
+    func rid() -> String { room.rid() }
+
+    func snapshot() -> TimelineSnapshot { room.snapshot() }
+
+    func loadOlder() async throws -> Bool { try await room.loadOlder() }
+
+    func detach() { room.detach() }
 }

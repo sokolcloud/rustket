@@ -23,6 +23,8 @@
         /// `RUSTKET_UI_BACKGROUND`: the end of the work on the way to the background is told by a Darwin
         /// notification.
         let tellsBackground: Bool
+        /// `RUSTKET_UI_FRAMES`: a file that gets what a room's list shows in every frame, by `FrameFile`.
+        let frames: URL?
 
         init(_ environment: [String: String]) {
             let name = environment["RUSTKET_UI_STATE"].map { $0.filter { $0.isLetter || $0.isNumber || $0 == "-" } }
@@ -39,6 +41,7 @@
             now = environment["RUSTKET_UI_NOW"].flatMap { try? Date($0, strategy: .iso8601) }
             inMemory = environment["RUSTKET_UI_MEMORY"] == "1"
             tellsBackground = environment["RUSTKET_UI_BACKGROUND"] == "1"
+            frames = environment["RUSTKET_UI_FRAMES"].map { URL(fileURLWithPath: $0) }
         }
 
         @MainActor

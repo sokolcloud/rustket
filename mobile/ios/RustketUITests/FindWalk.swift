@@ -122,7 +122,7 @@ final class FindWalk: XCTestCase {
         try await walk.expectSearch("le", lines, after: "the background")
         try await walk.cancelSearch()
         try walk.expectTop("section.favorites")
-        try await walk.expectNothingRead(server)
+        try await walk.expectNothingRead(server, opened: true)
     }
 
     /// Before the first load there is nothing to search: neither "nothing found" nor "no conversations".
@@ -280,7 +280,7 @@ final class FindWalk: XCTestCase {
         try await walk.needPlace("design")
         try await walk.goBack()
         try walk.expectTop("section.favorites")
-        try await walk.expectNothingRead(server)
+        try await walk.expectNothingRead(server, opened: true)
     }
 
     /// A room that is not in the list: the search is left, and a message says so above the field.
@@ -297,7 +297,7 @@ final class FindWalk: XCTestCase {
         try await walk.shoot("unknown-01-message", audited: true)
         try await walk.needNoSearch()
         try walk.expectTop("section.favorites")
-        XCTAssertFalse(walk.element("place.title").exists, "a page of a room that is not there")
+        XCTAssertFalse(walk.element("room.title").exists, "a page of a room that is not there")
         try await walk.needMessageToGo()
         try await walk.expectNothingRead(server)
     }
@@ -326,7 +326,7 @@ final class FindWalk: XCTestCase {
         try await walk.needRoomsTitle()
         try walk.expectTop("section.favorites")
         try await walk.shoot("other-01-rooms", audited: true)
-        try await walk.expectNothingRead(first)
+        try await walk.expectNothingRead(first, opened: true)
         try await walk.expectNothingRead(second)
     }
 

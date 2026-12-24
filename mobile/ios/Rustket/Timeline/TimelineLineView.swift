@@ -1,0 +1,192 @@
+import RustketCore
+import RustketKit
+import SwiftUI
+
+/// What a tap in the timeline does.
+@MainActor
+final class TimelineActs {
+    var loadOlder: () -> Void = {}
+    /// Shows the message of an ignored or blocked author, by its id.
+    var show: (String) -> Void = { _ in }
+    /// Shows the spoilers of a message, by its id.
+    var uncover: (String) -> Void = { _ in }
+    var open: (URL) -> Void = { _ in }
+}
+
+/// What the lines of a timeline are drawn with. Another one draws them all anew.
+struct TimelineDrawing: Equatable, Unprinted {
+    let texts: Texts
+    let formats: RoomFormats
+    var avatars: AvatarSource?
+    let acts: TimelineActs
+
+    static func == (one: Self, other: Self) -> Bool {
+        one.texts.language == other.texts.language && one.formats == other.formats && one.avatars == other.avatars
+            && one.acts === other.acts
+    }
+}
+
+/// One line of a room's timeline. A cell shows one after another.
+struct TimelineLineView: View, Unprinted {
+    let line: TimelineLine
+    let item: TimelineItem
+    let drawing: TimelineDrawing
+
+    var body: some View {
+        kind.whole()
+    }
+
+    @ViewBuilder private var kind: some View {
+        switch item {
+        case .top(let state, let offersOlder):
+            TopLine(state: state, offersOlder: offersOlder, load: drawing.acts.loadOlder)
+        case .day(let label):
+            DayLine(text: label.text(long: drawing.formats.day))
+                // "d:2026-12-21", with more behind it when the day comes back.
+                .accessibilityIdentifier("day.\(line.id.dropFirst(2).prefix(10))")
+        case .divider:
+            DividerLine()
+        case .message(let row):
+            RowView(
+                row: row,
+                face: row.face(
+                    startsGroup: line.startsGroup, showsAnyway: line.showsAnyway, showsSpoilers: line.opensSpoilers),
+                startsGroup: line.startsGroup, acts: drawing.acts)
+        }
+    }
+}
+
+/// Above the oldest message. As high as a button at least, so that the ring appears where nothing stood.
+private struct TopLine: View {
+    let state: TopState
+    let offersOlder: Bool
+    let load: @MainActor () -> Void
+
+    @Environment(\.texts) private var texts
+    /// Its height stays while "Retry" loads: nothing moves then.
+    @State private var failed: LocalizedText?
+
+    var body: some View {
+        VStack {
+            switch state {
+            case .loading:
+                if let failed {
+                    FailedTop(sentence: failed, load: load)
+                        .hidden()
+                        .overlay { loading }
+                        .comesAtOnce()
+                } else {
+                    loading.comesAtOnce()
+                }
+            case .failed(let sentence):
+                FailedTop(sentence: sentence, load: load).comesAtOnce()
+            case .more:
+                if offersOlder {
+                    TimelineButton(text: L10n.mobile_room_load_older, act: load)
+                        .accessibilityIdentifier("timeline.older")
+                        .comesAtOnce()
+                }
+            case .start:
+                Text(verbatim: texts.resolve(L10n.room_timeline_start_of_conversation))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(Color(.secondaryText))
+                    .comesAtOnce()
+            }
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, minHeight: 60)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("timeline.top")
+        .onChange(of: state, initial: true) {
+            switch state {
+            case .failed(let sentence): failed = sentence
+            case .loading: break
+            case .more, .start: failed = nil
+            }
+        }
+    }
+
+    private var loading: some View { BusyLine(sentence: L10n.room_timeline_loading_older) }
+}
+
+private struct FailedTop: View {
+    let sentence: LocalizedText
+    let load: @MainActor () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ErrorLine(sentence: sentence)
+            TimelineButton(text: L10n.room_timeline_retry, act: load)
+                .accessibilityIdentifier("timeline.retry")
+        }
+    }
+}
+
+/// A button among the lines, as large as a finger.
+struct TimelineButton: View {
+    let text: LocalizedText
+    let act: @MainActor () -> Void
+
+    @Environment(\.texts) private var texts
+
+    var body: some View {
+        Button(action: act) {
+            Text(verbatim: texts.resolve(text))
+                .fontWeight(.semibold)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.borderless)
+    }
+}
+
+private struct DayLine: View {
+    let text: LocalizedText
+
+    @Environment(\.texts) private var texts
+
+    var body: some View {
+        Text(verbatim: texts.resolve(text))
+            .font(.footnote.weight(.medium))
+            .multilineTextAlignment(.center)
+            .foregroundStyle(Color(.secondaryText))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 14))
+            .padding(.horizontal, 24)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Above the first message that was unread.
+private struct DividerLine: View {
+    @Environment(\.texts) private var texts
+
+    var body: some View {
+        HStack(spacing: 8) {
+            rule
+            Text(verbatim: texts.resolve(L10n.room_timeline_unread))
+                .font(.footnote.weight(.medium))
+                .multilineTextAlignment(.center)
+                .whole()
+                .foregroundStyle(Color(.errorText))
+                .layoutPriority(1)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("divider")
+            rule
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var rule: some View {
+        Rectangle()
+            .fill(Color(.errorText))
+            .frame(minWidth: 12, maxWidth: .infinity, minHeight: 1, maxHeight: 1)
+    }
+}

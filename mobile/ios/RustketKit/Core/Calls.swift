@@ -52,6 +52,20 @@ protocol AccountCalls: AnyObject, Sendable {
     func setRoomFilter(_ filter: String)
     /// A picture of this server; at most 8 MiB, up to 120 s.
     func fetchAsset(_ url: String) async throws -> Asset
+    /// The first timeline is given to `observer` before this returns; the first page follows by itself. The
+    /// room is there until `detach()`, also one that nobody waits for any more.
+    func openRoom(_ rid: String, observer: any RoomObserver) async throws -> any RoomCalls
+}
+
+/// An open room, to be read. Nothing here can mark it as read.
+protocol RoomCalls: AnyObject, Sendable {
+    func rid() -> String
+    /// As last published; copies every row.
+    func snapshot() -> TimelineSnapshot
+    /// False at the start and while a page is loading. True also when all that came is hidden.
+    func loadOlder() async throws -> Bool
+    /// No callback begins afterwards.
+    func detach()
 }
 
 protocol CoreCalls: LifeCalls, TermsCalls, AddServerCalls {

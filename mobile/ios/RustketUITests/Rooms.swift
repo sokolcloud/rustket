@@ -53,7 +53,7 @@ extension Walk {
         try await need(back, "way back")
         back.tap()
         try await need("no way back to the rooms") {
-            element("rooms.title").exists && !element("home.user").exists && !element("place.title").exists
+            element("rooms.title").exists && !element("home.user").exists && !element("room.title").exists
         }
     }
 
@@ -364,13 +364,19 @@ extension Walk {
         app.terminate()
     }
 
-    /// Whatever marks a room as read or fetches its messages.
+    /// Whatever marks a room as read, or fetches messages unless a room was `opened`: then the server has given
+    /// its messages and has marked nothing.
     func expectNothingRead(
-        _ server: Mock.Server, file: StaticString = #filePath, line: UInt = #line
+        _ server: Mock.Server, opened: Bool = false, file: StaticString = #filePath, line: UInt = #line
     ) async throws {
-        let marks = ["read", "history", "messages", "sync", "openroom", "chat."]
         let paths = Set(try await mock.requests(server))
         XCTAssertTrue(paths.contains("/api/v1/rooms.get"), "the server was not asked", file: file, line: line)
+        if opened {
+            XCTAssertTrue(paths.contains("/api/v1/rooms.history"), "no room was opened", file: file, line: line)
+        }
+        let reads = try await mock.reads(server)
+        XCTAssertTrue(reads.isEmpty, "marked as read: \(reads.joined(separator: ", "))", file: file, line: line)
+        let marks = opened ? [".read", "unread"] : ["read", "history", "messages", "sync", "openroom", "chat."]
         // An avatar's address has the name of its room.
         for path in paths where !path.hasPrefix("/avatar/") && marks.contains(where: path.lowercased().contains) {
             XCTFail("the app asked for \(path)", file: file, line: line)

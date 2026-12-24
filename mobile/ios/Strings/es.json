@@ -639,7 +639,7 @@
     "mobile.room.no_app_for_link": "Ninguna aplicación puede abrir este enlace.",
     "mobile.room.not_sent_count": "Mensajes no enviados: %{count}",
     "mobile.room.not_yet": "Esta versión de prueba todavía no puede mostrar mensajes. Nada se marca como leído.",
-    "mobile.room.only_reading": "Esta versión de prueba todavía no puede unirse a salas, abrir hilos, enviar archivos ni hacer llamadas.",
+    "mobile.room.only_reading": "Esta versión de prueba solo muestra mensajes. Escribir, unirse a salas, los hilos, los archivos y las llamadas llegarán más adelante.",
     "mobile.room.open_failed": "No se pudo abrir la sala: %{error}",
     "mobile.room.quick_reaction": "Reaccionar con %{emoji}",
     "mobile.room.quick_reaction_given": "Quitar tu reacción %{emoji}",

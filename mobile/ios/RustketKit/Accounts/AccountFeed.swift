@@ -108,3 +108,13 @@ final class AccountFeed {
         onNotice(notice)
     }
 }
+
+// `dump` would print the rooms and notices that a stream still holds.
+
+extension AccountRelay: CustomReflectable {
+    var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+extension AccountFeed: CustomReflectable {
+    nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
+}

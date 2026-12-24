@@ -26,10 +26,11 @@ private enum ViewSourceRules {
 
     /// The file with the button whose words are grey while it is disabled.
     static let parts = "Rustket/Screens/Parts.swift"
-    /// The texts that do not grow to the largest size, from the top of each file: the bar's title and buttons,
+    /// The texts that do not grow to the largest size, from the top of each file: the bars' titles and buttons,
     /// and a room's marks.
     static let heldSizes = [
         "Rustket/Screens/RoomListScreen.swift": ["...DynamicTypeSize.xxLarge", "...DynamicTypeSize.accessibility1"],
+        "Rustket/Screens/RoomScreen.swift": ["...DynamicTypeSize.xxLarge"],
         "Rustket/Screens/WorkspaceMenu.swift": ["...DynamicTypeSize.accessibility1"],
         "Rustket/Screens/RoomLine.swift": ["...DynamicTypeSize.accessibility3"],
     ]
@@ -99,6 +100,12 @@ private enum ViewSourceRules {
         where SwiftText.argument(in: code, of: limit).contains(#/(?:^|\W)1(?!\w|\.\.)|\.\.<2(?!\w)/#) {
             report(limit, "a limit of one line")
         }
+        forbid(#/\b(?:numberOfLines|maximumNumberOfLines)\s*=\s*1\b/#, "a limit of one line")
+        forbid(#/\badjustsFontSizeToFitWidth\s*=\s*true\b/#, "a text that shrinks")
+        // Unlike a text style's it keeps its size.
+        forbid(#/\bUIFont\(\s*(?:name|descriptor)\s*:/#, "a fixed font size")
+        // The page of a room says so when the system has no app for a link; this says nothing.
+        forbid(#/\bUIApplication\s*\.\s*shared\s*\.\s*open\b/#, "a link that leads out beside openURL")
         let greys =
             #/\.(?:(?:secondary|tertiary|quaternary)(?:Label)?|(?:light|dark|system)?[gG]ray\d?|placeholderText)\b/#
         for grey in places(greys) {
@@ -264,6 +271,17 @@ private enum ViewSourceRules {
         for call in places(words) where SwiftText.firstArgumentHoldsLiteral(in: code, of: call) {
             report(call, "a literal shown to a person")
         }
+        let unnamed =
+            #/\b(?:UIAccessibilityCustomAction|NSAttributedString|NSMutableAttributedString|UIAction|UIMenu|UIAlertController|UIAlertAction)\(|\.\s*setTitle\(/#
+        for call in places(unnamed)
+        where SwiftText.firstArgumentHoldsLiteral(in: code, of: call) {
+            report(call, "a literal shown to a person")
+        }
+        for value in places(
+            #/\.\s*(?:text|secondaryText|title|subtitle|placeholder|accessibility(?:Label|Value|Hint))\s*=(?!=)/#)
+        where SwiftText.assignedHoldsLiteral(in: code, at: value) {
+            report(value, "a literal shown to a person")
+        }
         return found
     }
 }
@@ -347,6 +365,27 @@ private enum SwiftText {
             if ")]}".contains(character) { depth -= 1 }
             if depth == 0 || depth == 1 && character == "," { return false }
             if depth == 1, character == "\"" { return true }
+        }
+        return false
+    }
+
+    /// A literal in what is assigned at `start`, not within brackets in there. A line that ends with an operator,
+    /// or the next one that begins with one, goes on.
+    static func assignedHoldsLiteral(in code: String, at start: String.Index) -> Bool {
+        guard let equals = code[start...].firstIndex(of: "=") else { return false }
+        var (depth, last) = (0, Character("="))
+        for index in code[equals...].indices.dropFirst() {
+            let character = code[index]
+            if "([{".contains(character) { depth += 1 }
+            if ")]}".contains(character) { depth -= 1 }
+            if depth < 0 || depth == 0 && character == ";" { return false }
+            if depth == 0, character == "\"" { return true }
+            if depth == 0, character.isNewline, !"=?:+".contains(last) {
+                guard let next = code[index...].first(where: { !$0.isWhitespace }), "?:+".contains(next) else {
+                    return false
+                }
+            }
+            if !character.isWhitespace { last = character }
         }
         return false
     }
@@ -541,6 +580,53 @@ final class ViewSourcesTests: XCTestCase {
         XCTAssertEqual(lines("var lines: Int? = 2\nvar others = 1"), [])
         XCTAssertEqual(
             lines("let lines: Int?\nRoomName(lines: isLarge ? 3 : 2, side: 1).lineLimit(lines).padding(1)"), [])
+    }
+
+    func testNoLabelOfUIKitIsHeldToOneLineOrOneSize() {
+        XCTAssertEqual(lines("let a = UILabel()\na.numberOfLines = 1"), ["Rustket/A.swift:2: a limit of one line"])
+        XCTAssertEqual(lines("a.numberOfLines=1").count, 1)
+        XCTAssertEqual(lines("a.maximumNumberOfLines = 1"), ["Rustket/A.swift:1: a limit of one line"])
+        XCTAssertEqual(lines("a.maximumNumberOfLines = 0\na.adjustsFontSizeToFitWidth = false"), [])
+        XCTAssertEqual(lines("a.adjustsFontSizeToFitWidth = true"), ["Rustket/A.swift:1: a text that shrinks"])
+        XCTAssertEqual(
+            lines("a.font = UIFont(descriptor: b, size: 17)"), ["Rustket/A.swift:1: a fixed font size"])
+        XCTAssertEqual(lines("a.numberOfLines = 0\na.numberOfLines = 10\nif a.numberOfLines == 1 {}"), [])
+        XCTAssertEqual(
+            lines("a.font = UIFont(name: name, size: 17)"), ["Rustket/A.swift:1: a fixed font size"])
+        XCTAssertEqual(lines("a.font = UIFont(\n    name: name, size: 17)").count, 1)
+        XCTAssertEqual(lines("a.font = .preferredFont(forTextStyle: .body)"), [])
+    }
+
+    func testNoLiteralIsShownByUIKit() {
+        for source in [
+            "a.text = \"Hello\"", "a.text = isLate ? \"Hello\" : nil", "a.text =\n    \"Hello\"",
+            "a.text = name\n    + \"!\"", "a?.text = \"\\(count) new\"", "a.accessibilityLabel = \"Hello\"",
+            "UIAccessibilityCustomAction(name: \"Open\") { _ in true }",
+            "UIAccessibilityCustomAction(\n    name: \"Open\", actionHandler: open)",
+            "a.setTitle(\"Open\", for: .normal)", "a.secondaryText = \"Hello\"",
+            "a.attributedText = NSAttributedString(string: \"Hello\")", "UIAction(title: \"Open\") { _ in open() }",
+            "UIMenu(\n    title: \"Open\", children: b)",
+            "UIAlertController(title: \"Hello\", message: b, preferredStyle: .alert)",
+        ] {
+            XCTAssertEqual(lines(source), ["Rustket/A.swift:1: a literal shown to a person"], source)
+        }
+        for source in [
+            "a.text = texts.resolve(L10n.app_close)\nlet id = \"a\"", "a.text = names[\"a\"]", "a.text == \"Hello\"",
+            "UIAccessibilityCustomAction(name: texts.resolve(sentence)) { _ in log(\"open\") }",
+            "a.accessibilityIdentifier = \"timeline\"", "a.setTitle(texts.resolve(b), for: .normal)",
+            "UIAction(title: texts.resolve(b), identifier: c) { _ in log(\"open\") }",
+            "NSAttributedString(string: sentence, attributes: [.link: \"a\"])", "a.secondaryText = b",
+            "if b { a.text = nil }; let c = \"a\"",
+        ] {
+            XCTAssertEqual(lines(source), [], source)
+        }
+    }
+
+    func testALinkLeadsOutOneWayOnly() {
+        for source in ["UIApplication.shared.open(url)", "UIApplication\n    .shared.open(url, options: [:])"] {
+            XCTAssertEqual(lines(source), ["Rustket/A.swift:1: a link that leads out beside openURL"], source)
+        }
+        XCTAssertEqual(lines("openURL(url) { _ in }\nUIApplication.shared.connectedScenes"), [])
     }
 
     func testGreyWordsHaveTheAppsGrey() {

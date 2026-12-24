@@ -157,6 +157,13 @@ targets:
     platform: iOS
     sources:
       - path: RustketTests
+      # The made messages of the Kit's tests, for the rows on screen.
+      - path: RustketKitTests/Timeline/RowRecords.swift
+      - path: RustketKitTests/Support/Resolved.swift
+      # A whole core without a server, for a room's screen.
+      - path: RustketKitTests/Support
+        includes: [FakeAccount.swift, FakeCore.swift, FakeLife.swift, FakeLog.swift, FakeRoom.swift,
+          FakeServers.swift, Gate.swift, ManualClock.swift, Records.swift, RoomRecords.swift]
     dependencies:
       - target: Rustket
       - target: RustketCore

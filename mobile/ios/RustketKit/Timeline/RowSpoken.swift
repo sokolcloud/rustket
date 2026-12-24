@@ -1,0 +1,167 @@
+import Foundation
+import RustketCore
+
+/// Something VoiceOver offers on a row.
+public struct RowAction: Equatable, Sendable, Unprinted {
+    public enum Kind: Equatable, Sendable, Unprinted {
+        case open(URL)
+        /// Shows a collapsed row.
+        case show
+        /// Shows the row's spoilers.
+        case uncover
+    }
+
+    public let name: String
+    public let kind: Kind
+}
+
+/// What VoiceOver hears of a row, which is one element. Its label takes the links away as elements of their
+/// own, so the actions are the only way to them.
+public struct RowSpoken: Equatable, Sendable, Unprinted {
+    public let label: String
+    public let actions: [RowAction]
+
+    /// The most links that become actions.
+    static let maxLinks = 50
+    private static let maxName = 100
+
+    /// Made of what is drawn and of nothing else, so it cannot tell what is covered. `lead` comes first:
+    /// who and when, which a row within a group does not show.
+    init(lead: String, _ parts: [RowPart], texts: Texts) {
+        var words = Words(texts: texts)
+        words.add(lead)
+        for part in parts { words.add(part) }
+        label = words.lines.joined(separator: "\n")
+        actions = words.actions
+    }
+
+    private struct Words {
+        let texts: Texts
+        private(set) var lines: [String] = []
+        private var links: [RowAction] = []
+        private var shows: String?
+        private var isCovered = false
+
+        init(texts: Texts) { self.texts = texts }
+
+        var actions: [RowAction] {
+            links + (shows.map { [RowAction(name: $0, kind: .show)] } ?? [])
+                + (isCovered ? [RowAction(name: spoiler, kind: .uncover)] : [])
+        }
+
+        private var spoiler: String { texts.resolve(L10n.mobile_room_spoiler) }
+
+        mutating func add(_ line: String?) {
+            if let line = line.flatMap(SpokenRules.said) { lines.append(line) }
+        }
+
+        private mutating func add(_ parts: [String?]) { add(RowRules.joined(parts.compactMap { $0 })) }
+
+        mutating func add(_ part: RowPart) {
+            switch part {
+            // Said by the lead.
+            case .header, .marks: break
+            case .inThread(let text), .system(let text), .call(let text), .note(let text), .warning(let text): add(text)
+            case .collapsed(let line):
+                add(line.text)
+                shows = line.show
+            case .text(let text): add(text.blocks)
+            case .placeholder(let placeholder): add(placeholder.text)
+            case .attachments(let nodes): for node in nodes { add(node) }
+            case .reactions(let reactions): add(reactions.chips.map(reaction) + [reactions.more])
+            case .thread(let line): add([line.replies, line.lastReply, line.unread?.words])
+            case .failed(let line): add([line.text, line.reason])
+            }
+        }
+
+        private func reaction(_ chip: ReactionChip) -> String {
+            texts.resolve(
+                chip.isMine
+                    ? L10n.mobile_room_reaction_mine(count: chip.count, emoji: chip.emoji)
+                    : L10n.mobile_room_reaction(count: chip.count, emoji: chip.emoji))
+        }
+
+        private mutating func add(_ node: AttachmentNode) {
+            switch node.look {
+            case .file(let file)?:
+                add([file.lock, file.kind, file.title, file.size])
+                add(file.caption)
+            case .quote(let quote)?:
+                let title = quote.author.map { L10n.room_composer_quoting(user: $0) } ?? L10n.room_composer_format_quote
+                add([texts.resolve(title), quote.time])
+                add(quote.text)
+            case .card(let card)?:
+                // The address is long: only the action says it.
+                add([card.title, card.source])
+                if let link = card.link { add(link: link, card.title ?? "", place: card.address) }
+                add(card.text)
+            case .removed(let text)?: add(text)
+            case nil: break
+            }
+            for child in node.children { add(child) }
+        }
+
+        private mutating func add(_ blocks: [RichBlock]) {
+            var depth = 0
+            for block in blocks {
+                var line = ""
+                for run in block.runs {
+                    if run.role == .covered { isCovered = true }
+                    line += run.role == .covered ? " \(spoiler) " : run.text
+                }
+                addLinks(block.runs)
+                let quote = block.quoteDepth > depth ? texts.resolve(L10n.room_composer_format_quote) : nil
+                depth = block.quoteDepth
+                switch block.kind {
+                case .code(let language): add([quote, language, line])
+                // A bullet says nothing, a number does.
+                case .item(let marker, _) where marker != RichRules.bullet: add([quote, "\(marker) \(line)"])
+                case .task(_, let words): add([quote, words, line])
+                case .paragraph, .heading, .item, .bigEmoji, .rule: add([quote, line])
+                }
+            }
+        }
+
+        private mutating func addLinks(_ runs: [RichRun]) {
+            var index = runs.startIndex
+            while index < runs.endIndex, links.count < maxLinks {
+                let start = index
+                index += 1
+                guard let link = runs[start].link else { continue }
+                // The styled parts of one link.
+                while index < runs.endIndex, runs[index].link == link { index += 1 }
+                add(
+                    link: link, runs[start..<index].map(\.text).joined(),
+                    place: index < runs.endIndex ? place(in: runs[index], of: link) : nil)
+            }
+        }
+
+        /// Behind a label that looks like another address the facade writes the true host in brackets.
+        private func place(in run: RichRun, of link: URL) -> String? {
+            guard run.link == nil, run.text.hasPrefix(" ("), let end = run.text.firstIndex(of: ")") else { return nil }
+            let place = String(run.text[..<end].dropFirst(2))
+            // Else they are the sender's words, however much they look like it.
+            return LinkRules.isPlace(place, of: link) ? place : nil
+        }
+
+        private mutating func add(link: URL, _ words: String, place: String?) {
+            guard links.count < maxLinks else { return }
+            let address = LinkRules.words(link)
+            // Without words of its own, and with a place that is too long to be said.
+            guard var name = SpokenRules.said(words) ?? address else { return }
+            let short = name.prefix(maxName)
+            if short.endIndex != name.endIndex, name != address {
+                if link.absoluteString.hasPrefix(name) {
+                    // The address as its own words keeps its place.
+                    guard let address else { return }
+                    name = address
+                } else {
+                    name = short + RichRules.ellipsis
+                }
+            }
+            if let place { name += " (\(place))" }
+            let action = RowAction(name: name, kind: .open(link))
+            if !links.contains(action) { links.append(action) }
+        }
+    }
+}

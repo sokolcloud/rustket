@@ -34,13 +34,17 @@ final class Walk {
     var hasSheet = false
     /// The screen with the keyboard that the open sheet has put away.
     var behindSheet: Shown?
+    /// The app draws its animations.
+    var isAnimated = false
+    /// What an open room's list shows in every frame; nil: the app is not asked to tell it.
+    var frames: FrameLog?
     /// Every picture of rooms waits for these.
     var avatars: ServerAvatars?
 
     private let test: XCTestCase
-    private let language: String
+    let language: String
     private let strings: Strings
-    private let folder: URL
+    let folder: URL
 
     private static let locales = ["en": "en_US", "ru": "ru_RU", "th": "th_TH"]
     private static let scripts: [String: ClosedRange<Unicode.Scalar>] = [
@@ -119,7 +123,7 @@ final class Walk {
     var locale: Locale { Locale(identifier: Self.locales[language] ?? "") }
 
     /// The method of the walk, for a file's name.
-    private var method: String {
+    var method: String {
         test.name.split(whereSeparator: { " []-".contains($0) }).last.map(String.init) ?? "walk"
     }
 
@@ -131,7 +135,9 @@ final class Walk {
     /// `adding`: "Add a workspace" is open over the workspace that is there.
     func launch(state: String, adding: Bool = false) {
         app.launchArguments = ["-AppleLanguages", "(\(language))", "-AppleLocale", Self.locales[language] ?? ""]
-        app.launchEnvironment = ["RUSTKET_UI_STATE": state, "RUSTKET_UI_STILL": "1"]
+        app.launchEnvironment = ["RUSTKET_UI_STATE": state]
+        if !isAnimated { app.launchEnvironment["RUSTKET_UI_STILL"] = "1" }
+        if let frames { app.launchEnvironment["RUSTKET_UI_FRAMES"] = frames.next() }
         if adding { app.launchEnvironment["RUSTKET_UI_ADD"] = "1" }
         if let now { app.launchEnvironment["RUSTKET_UI_NOW"] = now }
         if inMemory { app.launchEnvironment["RUSTKET_UI_MEMORY"] = "1" }
@@ -216,6 +222,8 @@ final class Walk {
         if !hasSheet, search.exists { bottom = min(bottom, search.frame.minY - 10) }
         let message = element("message.text")
         if message.exists { bottom = min(bottom, message.frame.minY) }
+        // In a room, less the bar: what lies over its list at both ends.
+        if let room = frames?.last?.free { (top, bottom) = (max(top, room.lowerBound), min(bottom, room.upperBound)) }
         return CGRect(x: window.minX, y: top, width: window.width, height: bottom - top)
     }
 
@@ -247,75 +255,6 @@ final class Walk {
     }
 
     private static func text(_ element: XCUIElement) -> String { element.exists ? "\(element.frame)" : "missing" }
-
-    // Scrolling
-
-    /// Wholly to be seen; of what is higher than the screen, its beginning. A button also takes a tap.
-    func isShown(_ element: XCUIElement) -> Bool {
-        guard element.exists else { return false }
-        let frame = element.frame
-        // The bar does not scroll.
-        if let bar, bar.contains(CGPoint(x: frame.midX, y: frame.midY)) {
-            return element.elementType != .button || element.isHittable
-        }
-        // Nor does the strip over the rooms.
-        if let strip = stripOverRooms, strip.contains(CGPoint(x: frame.midX, y: frame.midY)) {
-            return element.elementType != .button || element.isHittable
-        }
-        let free = free
-        let whole = frame.minY >= free.minY && frame.maxY <= free.maxY
-        let begins = frame.height > free.height * 0.7 && frame.minY >= free.minY && frame.minY < free.midY
-        guard whole || begins else { return false }
-        return element.elementType != .button || !element.isEnabled || element.isHittable
-    }
-
-    /// Scrolls in steps until the element is shown; false at the end of the scroll, which two steps
-    /// in a row do not move, and after 60 steps.
-    @discardableResult
-    func reach(_ element: XCUIElement) -> Bool {
-        var (last, still) = (CGRect.null, 0)
-        for _ in 0..<60 {
-            guard element.exists else { return false }
-            if isShown(element) { return true }
-            let free = free
-            let frame = element.frame
-            still = frame == last ? still + 1 : 0
-            if still == 2 { return false }
-            last = frame
-            let step = free.height * 0.7
-            let below = frame.midY > free.midY
-            let rest = below ? frame.maxY - free.maxY : free.minY - frame.minY
-            // Shorter ones are taps; the margin clears the bars of the system.
-            let distance = min(max(rest + 40, 60), step)
-            drag(by: below ? -distance : distance, in: free)
-        }
-        return isShown(element)
-    }
-
-    /// Without momentum: the finger rests before it is lifted.
-    func drag(by distance: CGFloat, in free: CGRect) {
-        let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
-        let x = free.width / 2
-        let start = free.midY - distance / 2
-        origin.withOffset(CGVector(dx: x, dy: start)).press(
-            forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: x, dy: start + distance)),
-            withVelocity: .default, thenHoldForDuration: 0.2)
-    }
-
-    /// Scrolls to the button and taps it.
-    func tap(_ id: String, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let button = button(id)
-        try await need(button, id)
-        if leftPassword { try await refuseSaving() }
-        var isReached = reach(button)
-        // The question of the system may have come over it meanwhile.
-        for _ in 0..<5 where !isReached && leftPassword {
-            try await refuseSaving(within: 2)
-            isReached = reach(button)
-        }
-        XCTAssertTrue(isReached, "\(id) cannot be reached by scrolling", file: file, line: line)
-        button.tap()
-    }
 
     // The form
 
@@ -519,7 +458,8 @@ final class Walk {
         let shown = Shown(try app.snapshot())
         try checkSizes(name, shown, file: file, line: line)
         if hasSheet { expectWholeChoices(name, file: file, line: line) }
-        if shown.hasRooms || hasStrip { try checkRooms(name, file: file, line: line) }
+        if shown.hasRooms || hasStrip && !element("room.title").exists { try checkRooms(name, file: file, line: line) }
+        if shown.hasTimeline { try checkTimeline(name, file: file, line: line) }
         if shown.hasRooms { try checkBadges(name, picture: picture, file: file, line: line) }
         // The ground dims what lies under a sheet.
         if shown.menu.isEmpty, !shown.hasAlert, !hasSheet,
@@ -528,11 +468,6 @@ final class Walk {
             try checkAccount(name, account.frame, picture: picture, file: file, line: line)
         }
         return shown
-    }
-
-    /// The audit without a picture, for a state that does not last: `shoot` it `audited`, then once more.
-    func auditAlone(_ name: String, file: StaticString = #filePath, line: UInt = #line) throws {
-        try audit(name, Shown(try app.snapshot()), file: file, line: line)
     }
 
     /// Those of `ids` that the app shows, in the order of its tree.
@@ -607,206 +542,5 @@ final class Walk {
         let path = folder.appendingPathComponent("audit.txt")
         let old = (try? Data(contentsOf: path)) ?? Data()
         try (old + Data("\(line)\n".utf8)).write(to: path)
-    }
-
-    // Checks on every picture
-
-    /// Buttons, links and fields are at least 44 points wide and high, by their own frame also where they
-    /// are partly scrolled out. The lines of a menu are only noted: 42 points on iOS 27.
-    private func checkSizes(_ name: String, _ shown: Shown, file: StaticString, line: UInt) throws {
-        let window = window
-        func isSmall(_ part: Shown.Part) -> Bool {
-            part.frame.intersects(window) && (part.frame.width < 43.5 || part.frame.height < 43.5)
-        }
-        for item in shown.menu where isSmall(item) {
-            try note(name, "size", "\(item.frame.width) x \(item.frame.height)", "\(item.name) (the system's menu)")
-        }
-        for item in shown.search where isSmall(item) {
-            try note(name, "size", "\(item.frame.width) x \(item.frame.height)", "\(item.name) (the system's search)")
-        }
-        for item in shown.sheet where isSmall(item) {
-            // `FindWalk` taps the edges of "Close".
-            try note(name, "size", "\(item.frame.width) x \(item.frame.height)", "\(item.name) (the sheet's bar)")
-        }
-        for control in shown.controls where isSmall(control) {
-            let size = control.frame.size
-            XCTFail("\(name): \(control.name) is only \(size.width) x \(size.height)", file: file, line: line)
-        }
-    }
-
-    /// Whether a text of the standard size has several lines at the largest one, which is about three
-    /// times as large, and a word that may be divided between them. No single line is higher than a
-    /// large title, 41 points.
-    private static func hyphenates(_ text: Shown.Part) -> Bool {
-        (text.frame.height > 41.5 || text.frame.width > 120)
-            && text.label.split(whereSeparator: { !$0.isLetter }).contains { $0.count >= 8 }
-    }
-
-    private func audit(_ name: String, _ shown: Shown, file: StaticString, line: UInt) throws {
-        let failing: XCUIAccessibilityAuditType = [
-            .textClipped, .hitRegion, .sufficientElementDescription, .dynamicType,
-        ]
-        var issues: [(type: XCUIAccessibilityAuditType, words: String, more: String, place: Shown.Part?)] = []
-        var kinds = XCUIAccessibilityAuditType.all
-        for attempt in 1...3 {
-            issues = []
-            do {
-                try app.performAccessibilityAudit(for: kinds) { issue in
-                    var place: Shown.Part?
-                    if let element = issue.element, element.exists { place = Shown.Part(element) }
-                    // Often the only trace of what the audit gives no element for.
-                    let more = place == nil ? " (\(issue.detailedDescription))" : ""
-                    issues.append((issue.auditType, issue.compactDescription, more, place))
-                    return true
-                }
-                break
-            } catch {
-                // "Audit failed to complete in time": on iOS 27 the contrast sometimes does not end, in some runs
-                // and not in others. That kind is only noted anyway; the others must run.
-                if attempt < 3, (error as NSError).code == -56 {
-                    kinds.remove(.contrast)
-                    try note(name, "contrast", "not checked: the audit did not end")
-                    continue
-                }
-                XCTFail("\(name): the audit did not run: \(error)", file: file, line: line)
-                break
-            }
-        }
-        let typing = keyboard == nil ? nil : typedInto
-        func isTyping(_ part: Shown.Part) -> Bool {
-            [.textField, .secureTextField].contains(part.type) && !part.id.isEmpty && part.id == typing
-        }
-        let doubtsTyping = issues.contains { $0.type == .dynamicType && $0.place.map(isTyping) == true }
-        for issue in issues {
-            let type = Self.name(of: issue.type)
-            let place = issue.place?.name ?? "no element"
-            if issue.type.isDisjoint(with: failing) {
-                try note(name, type, issue.words, place)
-            } else if issue.type == .textClipped,
-                [.textField, .searchField].contains(issue.place?.type)
-            {
-                // It says so of every field of the system: one line, which scrolls to the cursor.
-                try note(name, type, issue.words, "\(place) (a field of one line)")
-            } else if issue.type == .textClipped, language == "ru", let place = issue.place, place.type == .staticText,
-                Self.hyphenates(place)
-            {
-                // It counts the lines at larger sizes without the hyphens the system sets in Russian, and
-                // misses the ones they save. The other passes hold the same views to it.
-                try note(name, type, issue.words, "\(place.name) (hyphenated)")
-            } else if issue.type == .sufficientElementDescription, let part = issue.place,
-                part.label.hasPrefix("http://"),
-                ["workspace.name", "BackButton"].contains(part.id) || shown.menu.contains(part)
-            {
-                // Two workspaces of one name are told apart by their addresses, in the title, on the way back to
-                // it and in the menu.
-                try note(name, type, issue.words, "\(place) (a workspace called by its address)")
-            } else if issue.type == .textClipped, let part = issue.place, RoomsShown.isRoom(part.id) {
-                // A long name or preview ends after its lines: what a list of rooms means.
-                try note(name, type, issue.words, "\(place) (cut after its lines)")
-            } else if [.textClipped, .dynamicType].contains(issue.type), issue.place == nil, shown.hasRooms {
-                // Likely, not proven: the audit changes the text size, the list gives its cells to other lines
-                // meanwhile, and the element that it noted is gone. A hosted test stands in for it: at each text
-                // size every line looks as one made anew at that size, and its cell is as high as it wants.
-                try note(name, type, issue.words, "\(place) \(Self.ofTheList)")
-            } else if issue.type == .textClipped, hasSheet {
-                // Whole in the pictures. `expectWholeChoices` holds the rows to the height of their words.
-                try note(name, type, issue.words, "\(place) (the display's sheet, whole in the picture)")
-            } else if issue.type == .textClipped, language == "th", let part = issue.place, isWholeInThai(part) {
-                // Whole in the pictures. Likely the audit breaks Thai lines elsewhere than the system does.
-                try note(name, type, issue.words, "\(place) (Thai, whole in the picture)")
-            } else if issue.type == .dynamicType, let part = issue.place, Self.keepsItsSize(part) {
-                try note(name, type, issue.words, "\(place) (the bar and the avatar do not grow)")
-            } else if issue.type == .dynamicType, hasSheet, !pass.hasPrefix("10"), let part = issue.place,
-                part.id.isEmpty, part.type == .staticText
-            {
-                // A header of the form: it grows, and at the largest text, where pass 10 looks, no issue is left.
-                try note(name, type, issue.words, "\(place) (the display's sheet at half height)")
-            } else if issue.type == .dynamicType, shown.hasAlert {
-                // Its words grow, but not at every size.
-                try note(name, type, issue.words, "\(place) (the system's alert)")
-            } else if issue.type == .dynamicType, Self.isBefore27, issue.place.map(isTyping) ?? doubtsTyping {
-                // Of a field with the keyboard and text in it, which does grow: 68 points high at the standard size,
-                // 171.7 at the largest. iOS 26 leaves the dots and the keyboard of a password out of a picture; why
-                // it says so of the code too is not known. `expectGrown` holds the heights.
-                try note(name, type, issue.words, "\(place) (the field with the keyboard, before iOS 27)")
-            } else if let part = issue.place, shown.search.contains(part) {
-                try note(name, type, issue.words, "\(place) (the system's search)")
-            } else if let part = issue.place, shown.isKeyboard(part) {
-                try note(name, type, issue.words, "\(place) (keyboard)")
-            } else if issue.type == .sufficientElementDescription, let part = issue.place,
-                behindSheet?.isKeyboard(part) == true
-            {
-                // The field behind the sheet keeps the cursor, and the audit at times sees its keyboard.
-                try note(name, type, issue.words, "\(place) (keyboard, behind the sheet)")
-            } else {
-                XCTFail("\(name): \(type): \(issue.words): \(place)\(issue.more)", file: file, line: line)
-            }
-        }
-        if issues.contains(where: { $0.place == nil }) { try checkCeilings(name, file: file, line: line) }
-    }
-
-    private static let ofTheList = "(a cell of the list, no element)"
-
-    /// How many of them one pass may have. The counts differ from run to run: the greatest one seen and a fifth
-    /// more, but at least nine, since one picture brings three to nine at once. The same numbers stand in the
-    /// README.
-    private static let ceilings = [
-        "8": (textClipped: 107, dynamicType: 15),
-        "9": (textClipped: 87, dynamicType: 31),
-        "10": (textClipped: 100, dynamicType: 17),
-        "11": (textClipped: 104, dynamicType: 9),
-    ]
-
-    /// Over all tests of the pass so far: `audit.txt` outlives each of them, and `walks.sh` empties the folder.
-    /// Only the picture that goes beyond fails, not each one after it.
-    private func checkCeilings(_ name: String, file: StaticString, line: UInt) throws {
-        let notes = (try? String(contentsOf: folder.appendingPathComponent("audit.txt"), encoding: .utf8)) ?? ""
-        let lines = notes.split(whereSeparator: \.isNewline).filter { $0.hasSuffix(Self.ofTheList) }
-        let ceiling = Self.ceilings[String(pass.prefix(while: \.isNumber))] ?? (0, 0)
-        for (kind, most) in [("textClipped", ceiling.textClipped), ("dynamicType", ceiling.dynamicType)] {
-            let all = lines.filter { $0.contains(" | \(kind) | ") }
-            guard all.filter({ !$0.hasPrefix("\(name) | ") }).count <= most else { continue }
-            XCTAssertLessThanOrEqual(
-                all.count, most,
-                "\(name): more of \(kind) without an element than this pass may have", file: file, line: line)
-        }
-    }
-
-    /// The two lines whose pictures were looked at. The audit names the text inside, which has no identifier.
-    private func isWholeInThai(_ part: Shown.Part) -> Bool {
-        ["rooms.loading", "rooms.secrets"].contains { id in
-            part.id == id || part.id.isEmpty && !part.label.isEmpty && words(under: id).contains(part.label)
-        }
-    }
-
-    /// Of the element `id` and what is in it.
-    private func words(under id: String) -> [String] {
-        func all(_ element: any XCUIElementSnapshot) -> [String] { [element.label] + element.children.flatMap(all) }
-        let element = element(id)
-        guard element.exists, let snapshot = try? element.snapshot() else { return [] }
-        return all(snapshot)
-    }
-
-    /// The bar has one height at every text size, and its buttons show themselves large under a long press.
-    /// The letter of an avatar fills a picture of a fixed size.
-    private static func keepsItsSize(_ part: Shown.Part) -> Bool {
-        ["rooms.title", "workspaces.menu", "rooms.display", "rooms.account", "display.close"].contains(part.id)
-            || part.id.isEmpty && part.type == .staticText && part.label.count == 1
-                && part.label.allSatisfy(\.isLetter)
-    }
-
-    static var isBefore27: Bool {
-        if #available(iOS 27, *) { return false }
-        return true
-    }
-
-    private static func name(of type: XCUIAccessibilityAuditType) -> String {
-        let names: [(XCUIAccessibilityAuditType, String)] = [
-            (.contrast, "contrast"), (.elementDetection, "elementDetection"), (.hitRegion, "hitRegion"),
-            (.sufficientElementDescription, "sufficientElementDescription"), (.dynamicType, "dynamicType"),
-            (.textClipped, "textClipped"), (.trait, "trait"),
-        ]
-        let known = names.filter { type.contains($0.0) }.map(\.1)
-        return known.isEmpty ? "type \(type.rawValue)" : known.joined(separator: "+")
     }
 }

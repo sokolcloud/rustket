@@ -12,12 +12,14 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
     private var thrown: [any Error] = []
     private var refusal: (any Error)?
     private var seenLists: [RoomListSnapshot] = []
+    private var seenTimelines: [TimelineSnapshot] = []
+    private var openGate: Gate?
 
     init(_ real: any CoreCalls) {
         self.real = real
     }
 
-    /// "beginSuspended", "start", "suspend", "resume", in order.
+    /// "beginSuspended", "start", "suspend", "resume", and of the rooms "open", "older", "detach", in order.
     var calls: [String] { lock.withLock { recorded } }
 
     func count(_ call: String) -> Int { calls.filter { $0 == call }.count }
@@ -27,6 +29,12 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
 
     /// Every list that an account's observer got, in order: the stream after it keeps only the newest.
     var lists: [RoomListSnapshot] { lock.withLock { seenLists } }
+
+    /// Every timeline that an observer of a room got, in order.
+    var timelines: [TimelineSnapshot] { lock.withLock { seenTimelines } }
+
+    /// A room that is opened from now on is there only once the gate is open.
+    func holdRooms(at gate: Gate) { lock.withLock { openGate = gate } }
 
     /// Until it is nil `acceptTerms` throws this and saves nothing.
     func refuseTerms(with error: (any Error)?) { lock.withLock { refusal = error } }
@@ -94,7 +102,11 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
 
     private func recording(_ account: any AccountCalls) -> any AccountCalls {
         RecordingAccount(
-            account, keep: { self.keep($0) }, see: { list in self.lock.withLock { self.seenLists.append(list) } })
+            account, keep: { self.keep($0) }, see: { list in self.lock.withLock { self.seenLists.append(list) } },
+            rooms: RecordingRooms(
+                record: { self.record($0) },
+                see: { timeline in self.lock.withLock { self.seenTimelines.append(timeline) } },
+                passes: { await self.lock.withLock { self.openGate }?.pass() }))
     }
 
     private func record(_ call: String) { lock.withLock { recorded.append(call) } }
@@ -114,6 +126,57 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
 extension RecordingCore: CustomReflectable {
     /// The app's models are dumped by a test, and this with them.
     var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+/// What becomes of the calls of open rooms.
+private struct RecordingRooms: Sendable {
+    let record: @Sendable (String) -> Void
+    let see: @Sendable (TimelineSnapshot) -> Void
+    /// Runs before an opened room is given to the app.
+    let passes: @Sendable () async -> Void
+}
+
+private final class RecordingRoomObserver: RoomObserver {
+    private let real: any RoomObserver
+    private let see: @Sendable (TimelineSnapshot) -> Void
+
+    init(_ real: any RoomObserver, see: @escaping @Sendable (TimelineSnapshot) -> Void) {
+        self.real = real
+        self.see = see
+    }
+
+    func onTimeline(timeline: TimelineSnapshot) throws {
+        see(timeline)
+        try real.onTimeline(timeline: timeline)
+    }
+
+    func onClosed(reason: RoomClosedReason) throws { try real.onClosed(reason: reason) }
+
+    func onUploads(uploads: [UploadRow]) throws { try real.onUploads(uploads: uploads) }
+}
+
+private final class RecordingRoom: RoomCalls {
+    private let real: any RoomCalls
+    private let record: @Sendable (String) -> Void
+
+    init(_ real: any RoomCalls, record: @escaping @Sendable (String) -> Void) {
+        self.real = real
+        self.record = record
+    }
+
+    func rid() -> String { real.rid() }
+
+    func snapshot() -> TimelineSnapshot { real.snapshot() }
+
+    func loadOlder() async throws -> Bool {
+        record("older")
+        return try await real.loadOlder()
+    }
+
+    func detach() {
+        record("detach")
+        real.detach()
+    }
 }
 
 /// Gives each list to `see` before the app's observer gets it.
@@ -141,14 +204,16 @@ private final class RecordingAccount: AccountCalls {
     private let real: any AccountCalls
     private let keep: @Sendable (any Error) -> Void
     private let see: @Sendable (RoomListSnapshot) -> Void
+    private let rooms: RecordingRooms
 
     init(
         _ real: any AccountCalls, keep: @escaping @Sendable (any Error) -> Void,
-        see: @escaping @Sendable (RoomListSnapshot) -> Void
+        see: @escaping @Sendable (RoomListSnapshot) -> Void, rooms: RecordingRooms
     ) {
         self.real = real
         self.keep = keep
         self.see = see
+        self.rooms = rooms
     }
 
     func serverId() -> String { real.serverId() }
@@ -194,6 +259,13 @@ private final class RecordingAccount: AccountCalls {
     func setRoomFilter(_ filter: String) { real.setRoomFilter(filter) }
 
     func fetchAsset(_ url: String) async throws -> Asset { try await real.fetchAsset(url) }
+
+    func openRoom(_ rid: String, observer: any RoomObserver) async throws -> any RoomCalls {
+        let room = try await real.openRoom(rid, observer: RecordingRoomObserver(observer, see: rooms.see))
+        await rooms.passes()
+        rooms.record("open")
+        return RecordingRoom(room, record: rooms.record)
+    }
 
     private func keepingErrors<T>(_ call: () async throws -> T) async throws -> T {
         do {

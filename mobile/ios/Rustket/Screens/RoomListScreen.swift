@@ -37,6 +37,7 @@ struct RoomListScreen: View {
             }
             .navigationTitle(Text(verbatim: app.label(account)))
             .navigationBarTitleDisplayMode(.inline)
+            .barWithGround()
             .toolbar { bar }
             .modifier(RoomSearch(rooms: account.rooms, isCovered: { isCovered }))
             .sheet(isPresented: $isDisplayOpen) { DisplaySheet(prefs: app.roomPrefs) }
@@ -184,13 +185,17 @@ struct RoomListScreen: View {
 }
 
 /// Reads the lines by itself: a countdown does not draw the rooms again.
-private struct StripOverRooms: View {
+struct StripOverRooms: View {
     let account: AccountModel
+    /// It stands over a room whose messages are saved ones.
+    var savedRows = false
 
     @Environment(\.texts) private var texts
 
     var body: some View {
-        ConnectionStrip(lines: account.stripLines(in: texts.language)) { account.retryConnection(in: texts) }
+        ConnectionStrip(lines: account.stripLines(in: texts.language, savedRows: savedRows)) {
+            account.retryConnection(in: texts)
+        }
     }
 }
 

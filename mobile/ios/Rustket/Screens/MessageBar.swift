@@ -87,6 +87,7 @@ struct MessageBar: ViewModifier {
                             .onDisappear { lowerBars.message = 0 }
                             .padding(.bottom, max(0, area.frame(in: .global).maxY - top))
                             .frame(maxHeight: .infinity, alignment: .bottom)
+                            .accessibilitySortPriority(-1)
                     }
                 }
             }

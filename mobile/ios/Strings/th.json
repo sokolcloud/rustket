@@ -639,7 +639,7 @@
     "mobile.room.no_app_for_link": "ไม่มีแอปที่เปิดลิงก์นี้ได้",
     "mobile.room.not_sent_count": "ข้อความที่ส่งไม่สำเร็จ: %{count}",
     "mobile.room.not_yet": "เวอร์ชันทดสอบนี้ยังแสดงข้อความไม่ได้ และจะไม่ทำเครื่องหมายว่าอ่านแล้ว",
-    "mobile.room.only_reading": "เวอร์ชันทดสอบนี้ยังเข้าร่วมห้อง เปิดเธรด ส่งไฟล์ หรือโทรไม่ได้",
+    "mobile.room.only_reading": "เวอร์ชันทดสอบนี้แสดงได้เฉพาะข้อความเท่านั้น ส่วนการเขียนข้อความ การเข้าร่วมห้อง เธรด ไฟล์ และการโทรจะมาภายหลัง",
     "mobile.room.open_failed": "เปิดห้องไม่สำเร็จ: %{error}",
     "mobile.room.quick_reaction": "แสดงความรู้สึกด้วย %{emoji}",
     "mobile.room.quick_reaction_given": "นำความรู้สึก %{emoji} ของคุณออก",

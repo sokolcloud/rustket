@@ -31,6 +31,13 @@ final class MockServer: Sendable {
 
     private struct Added: Decodable { let rid: String }
 
+    private struct Sent: Decodable { let id: String }
+
+    private struct Reads: Decodable {
+        struct Read: Decodable { let rid: String }
+        let reads: [Read]
+    }
+
     let url: String
     /// What a web page of the server would open the app with after a sign-in there. Never printed.
     let link: String
@@ -90,9 +97,9 @@ final class MockServer: Sendable {
     /// As `revoke`, and the live sessions are told that the server ended them: only once the app is online.
     func forceLogout() async throws { let _: Nothing = try await ask("POST", "force-logout") }
 
-    enum Asked: String { case options, login, code, mail, me, rooms, avatars }
+    enum Asked: String { case options, login, code, mail, me, rooms, avatars, history, read, sync }
     enum Answer: String {
-        case ok, hold, cut
+        case ok, hold, cut, error
         case notFound = "not-found"
     }
 
@@ -103,9 +110,30 @@ final class MockServer: Sendable {
 
     enum Mention: String { case me, all }
 
-    /// A message of `user` in a room, as the server tells of it. The signed-in user's own reads the room.
-    func message(in rid: String, from user: String, _ text: String, mention: Mention? = nil) async throws {
-        try await rooms("message", ["rid": rid, "from": user, "text": text, "mention": mention?.rawValue])
+    /// A message of `user` in a room, as the server tells of it; its id. The signed-in user's own reads the room.
+    @discardableResult
+    func message(in rid: String, from user: String, _ text: String, mention: Mention? = nil) async throws -> String {
+        let values = ["do": "message", "rid": rid, "from": user, "text": text, "mention": mention?.rawValue]
+        let sent: Sent = try await ask("POST", "rooms", Self.query(values))
+        return sent.id
+    }
+
+    func edit(_ message: String, in rid: String, _ text: String) async throws {
+        try await rooms("edit", ["rid": rid, "id": message, "text": text])
+    }
+
+    func delete(_ message: String, in rid: String) async throws {
+        try await rooms("delete", ["rid": rid, "id": message])
+    }
+
+    func typing(_ user: String, in rid: String, _ on: Bool) async throws {
+        try await rooms("typing", ["rid": rid, "from": user, "on": on ? "1" : "0"])
+    }
+
+    /// The rooms that the app has marked as read, in order.
+    func reads() async throws -> [String] {
+        let list: Reads = try await ask("GET", "reads")
+        return list.reads.map(\.rid)
     }
 
     /// Read on another device.
@@ -123,6 +151,7 @@ final class MockServer: Sendable {
         return added.rid
     }
 
+    /// An `id` among the values is a message's: `ask` puts the server's before it, as the mock wants it.
     private func rooms(_ change: String, _ values: [String: String?]) async throws {
         let query = Self.query(values.merging(["do": change]) { value, _ in value })
         let _: Nothing = try await ask("POST", "rooms", query)

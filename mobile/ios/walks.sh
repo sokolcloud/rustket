@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Builds the app with its tests, runs the unit tests, and walks through the app in a simulator:
-# eleven passes, each with its own look, text size and language, that leave pictures, accessibility
+# sixteen passes, each with its own look, text size and language, that leave pictures, accessibility
 # trees and audit.txt.
 #
-# usage: mobile/ios/walks.sh [build|tests|pass <1..11>|all]
+# usage: mobile/ios/walks.sh [build|tests|pass <1..16>|all]
 #   build     xcodegen, then the app and all its tests (needs build-rust.sh to have run)
 #   tests     the Kit's tests and the hosted ones
 #   pass <n>  1 to 3 up to a workspace, 4 to 6 its sign-in, 7 the sign-in in the browser and links,
-#             8 to 10 its rooms, 11 finding one of them;
-#             1, 4, 7, 8 and 11: light, English; 2, 5 and 9: dark, Russian; 3, 6 and 10: light, Thai, the
-#             largest text
+#             8 to 10 its rooms, 11 finding one of them, 12 to 16 a room and its messages;
+#             1, 4, 7, 8, 11, 12 and 15: light, English; 2, 5, 9 and 13: dark, Russian; 3, 6, 10, 14 and 16:
+#             light, Thai, the largest text
 #   all       (default) build, tests and every pass, also after one of them failed
 #
 # env: RUSTKET_SHOTS (the pictures' folder, default build/shots; the pass's own folder in it is
@@ -42,8 +42,8 @@ pass)
     number="${1:-}"
     [ $# -eq 0 ] || shift
     case "$number" in
-    [1-9] | 10 | 11) ;;
-    *) die "pass needs a number from 1 to 11" ;;
+    [1-9] | 1[0-6]) ;;
+    *) die "pass needs a number from 1 to 16" ;;
     esac
     ;;
 *) die "unknown command $command (build, tests, pass or all)" ;;
@@ -331,7 +331,7 @@ has_look() {
 }
 
 pass() {
-    local name look size walk language folder old_appearance
+    local name look size walk one language folder old_appearance only=()
     case "$1" in
     1) name=1-light-en look=light size=large walk=FirstStartWalk language=en ;;
     2) name=2-dark-ru look=dark size=large walk=GalleryWalk language=ru ;;
@@ -350,6 +350,20 @@ pass() {
         walk=RoomsGalleryWalk language=th
         ;;
     11) name=11-find-light-en look=light size=large walk=FindWalk language=en ;;
+    12) name=12-room-light-en look=light size=large walk=RoomWalk language=en ;;
+    13)
+        name=13-room-dark-ru look=dark size=large
+        walk="RoomGalleryWalk RoomBlocksWalk" language=ru
+        ;;
+    14)
+        name=14-room-largest-th look=light size=accessibility-extra-extra-extra-large
+        walk=RoomGalleryWalk language=th
+        ;;
+    15) name=15-room-taps-light-en look=light size=large walk=RoomTapsWalk language=en ;;
+    16)
+        name=16-blocks-largest-th look=light size=accessibility-extra-extra-extra-large
+        walk=RoomBlocksWalk language=th
+        ;;
     esac
     folder="$shots/$name"
     if [ -L "$folder" ] || { [ -e "$folder" ] && [ ! -d "$folder" ]; }; then
@@ -378,7 +392,8 @@ pass() {
         has_look "$look" "$size"; then
         extra=("TEST_RUNNER_RUSTKET_SHOTS=$shots" "TEST_RUNNER_RUSTKET_PASS=$name"
             "TEST_RUNNER_RUSTKET_LANGUAGE=$language")
-        run_tests "$name" "-only-testing:RustketUITests/$walk" || code=1
+        for one in $walk; do only+=("-only-testing:RustketUITests/$one"); done
+        run_tests "$name" "${only[@]}" || code=1
         # Pictures and checks of another look are worth nothing.
         has_look "$look" "$size" || code=1
         echo "    pictures: $folder"
@@ -410,7 +425,7 @@ all)
     prepare
     failures=
     unit_tests || failures="tests"
-    for number in 1 2 3 4 5 6 7 8 9 10 11; do
+    for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
         pass "$number" || failures="${failures:+$failures, }pass $number"
     done
     [ -z "$failures" ] || die "failed: $failures"

@@ -122,6 +122,12 @@ public final class AccountModel: Identifiable {
         return try await tracker.run { try await calls.fetchAsset(address) }
     }
 
+    /// Opens a room of this workspace. Whoever asks closes the model; `onGone`: the room is not there any more.
+    func room(_ rid: String, onGone: @escaping @MainActor () -> Void) -> RoomModel? {
+        guard let calls else { return nil }
+        return RoomModel(rid: rid, account: calls, tracker: tracker, onGone: onGone, log: log)
+    }
+
     /// The app came to the front or went to the background.
     func scene(inFront: Bool) {
         if !inFront { rooms.letGo() }

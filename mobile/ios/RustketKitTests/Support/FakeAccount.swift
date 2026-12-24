@@ -52,6 +52,9 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     private var filterAnswer: (@Sendable (_ filter: String) -> Void)?
     private var askedAssets: [String] = []
     private var assetAnswer: (@Sendable (_ url: String) async throws -> Asset)?
+    private var openedRooms: [FakeRoom] = []
+    private var askedRooms: [String] = []
+    private var openAnswer: (@Sendable (_ rid: String) async throws -> Void)?
 
     init(_ id: String = "a", state: AccountSnapshot? = nil) {
         self.id = id
@@ -76,6 +79,9 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     var filters: [String] { lock.withLock { givenFilters } }
     /// The addresses of the pictures asked for, in order.
     var assets: [String] { lock.withLock { askedAssets } }
+    /// The rooms asked for, in order, and those that were opened.
+    var asked: [String] { lock.withLock { askedRooms } }
+    var opened: [FakeRoom] { lock.withLock { openedRooms } }
     var observer: (any AccountObserver)? { lock.withLock { currentObserver } }
 
     // What the test sets. An answer that is not set succeeds and changes the phase.
@@ -141,6 +147,11 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     /// Without an answer a picture is a PNG of no bytes.
     func onAsset(_ answer: @escaping @Sendable (_ url: String) async throws -> Asset) {
         lock.withLock { assetAnswer = answer }
+    }
+
+    /// Runs before the room is there; when it throws, there is none. Without one a room opens at once.
+    func onOpen(_ answer: @escaping @Sendable (_ rid: String) async throws -> Void) {
+        lock.withLock { openAnswer = answer }
     }
 
     /// The next revision of the state, signed out, with this on the sign-in screen.
@@ -280,6 +291,18 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
             return assetAnswer
         }
         return try await answer?(url) ?? Records.asset()
+    }
+
+    func openRoom(_ rid: String, observer: any RoomObserver) async throws -> any RoomCalls {
+        let answer = lock.withLock {
+            askedRooms.append(rid)
+            return openAnswer
+        }
+        try await answer?(rid)
+        let room = FakeRoom(rid, observer: observer)
+        try room.publish(room.snapshot())
+        lock.withLock { openedRooms.append(room) }
+        return room
     }
 
     private func read<T>(_ value: () -> T) -> T {

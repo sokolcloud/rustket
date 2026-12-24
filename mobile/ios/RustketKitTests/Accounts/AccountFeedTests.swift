@@ -48,6 +48,24 @@ final class AccountFeedTests: XCTestCase {
         XCTAssertEqual(notices, [Records.notice(1)])
     }
 
+    /// What a stream still holds, since nobody could take it yet.
+    func testNothingOfAnAccountIsPrinted() async throws {
+        let account = FakeAccount()
+        let feed = feed(account)
+        defer { feed.close() }
+        let secret = "Word-4kX"
+        account.set(Records.state(2, user: secret))
+        account.set(Records.list(3, Records.section("x", Records.row(secret))))
+        try account.publish()
+        let relay = try XCTUnwrap(account.observer)
+        var printed = ""
+        for value in [feed, relay] as [Any] {
+            printed += "\(value)" + String(reflecting: value)
+            dump(value, to: &printed)
+        }
+        XCTAssertFalse(printed.contains(secret))
+    }
+
     func testAnOlderStateIsDroppedAndAnEqualOneTaken() async throws {
         let account = FakeAccount()
         let feed = feed(account)

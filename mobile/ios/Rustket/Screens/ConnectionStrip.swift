@@ -62,9 +62,9 @@ struct ConnectionStrip: View, Unprinted {
 }
 
 extension AccountModel {
-    func stripLines(in language: TextLanguage) -> [StatusLine] {
+    func stripLines(in language: TextLanguage, savedRows: Bool = false) -> [StatusLine] {
         let formats = RoomFormats(language)
-        return strip.lines { formats.saved($0, now: .now) }
+        return strip.lines(savedRows: savedRows) { formats.saved($0, now: .now) }
     }
 
     /// "Retry now" was tapped.

@@ -250,7 +250,7 @@ final class RoomCollectionTests: XCTestCase {
             printed += "\(view) \(String(reflecting: view))"
         }
         XCTAssertFalse(printed.contains("Room 0") || printed.contains("r:0"))
-        let page: Any.Type = RoomPlaceScreen.self
+        let page: Any.Type = RoomScreen.self
         XCTAssertTrue(page is any Unprinted.Type)
     }
 }

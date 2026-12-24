@@ -1,0 +1,442 @@
+import Foundation
+import RustketCore
+
+/// The texts, dates and numbers of the rows: the app's language with the phone's region, calendar, zone and
+/// 12 or 24 hours.
+public struct RowFormats: Equatable, Sendable, Unprinted {
+    let zone: TimeZone
+    private let locale: Locale
+    private let timeStyle: Date.FormatStyle
+    private let stampStyle: Date.FormatStyle
+
+    public init(locale: Locale, calendar: Calendar, zone: TimeZone) {
+        self.zone = zone
+        self.locale = locale
+        timeStyle = Date.FormatStyle(
+            date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: zone)
+        stampStyle = Date.FormatStyle(
+            date: .abbreviated, time: .shortened, locale: locale, calendar: calendar, timeZone: zone)
+    }
+
+    /// The time of day; nil for a moment no calendar is meant for, which a message can name.
+    func time(_ ms: Int64) -> String? { Self.date(ms)?.formatted(timeStyle) }
+
+    /// With its date.
+    func stamp(_ ms: Int64) -> String? { Self.date(ms)?.formatted(stampStyle) }
+
+    func number(_ value: Double, decimals: Int) -> String {
+        value.formatted(
+            .number.locale(locale).precision(.fractionLength(decimals)).grouping(.never)
+                .rounded(rule: .toNearestOrEven))
+    }
+
+    /// In the years 1 to 9999.
+    static func date(_ ms: Int64) -> Date? {
+        guard (-62_135_596_800_000...253_402_300_799_999).contains(ms) else { return nil }
+        return Date(timeIntervalSince1970: Double(ms) / 1000)
+    }
+}
+
+/// What the rows of one room depend on beside themselves. Another one builds all rows anew.
+public struct RowContext: Equatable, Sendable, Unprinted {
+    let texts: Texts
+    let formats: RowFormats
+    /// The reader's user name: a mention of it stands out.
+    let me: String?
+    /// The body above the rows says already why nothing can be read.
+    let isExplained: Bool
+    /// Whether the reader can write here now: it says why a message was not sent.
+    let send: SendAvailability
+    /// The start of the day it is.
+    private let today: Date
+
+    /// `now` counts by its day alone.
+    public init(_ header: RoomHeader, formats: RowFormats, texts: Texts, me: String?, now: Date) {
+        self.texts = texts
+        self.formats = formats
+        self.me = me
+        isExplained = header.encryption.body != nil
+        send = header.send
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = formats.zone
+        today = calendar.startOfDay(for: now)
+    }
+
+    public static func == (one: RowContext, other: RowContext) -> Bool {
+        one.texts.language == other.texts.language && one.formats == other.formats && one.me == other.me
+            && one.isExplained == other.isExplained && one.send == other.send && one.today == other.today
+    }
+
+    /// The time of day today, else with the date.
+    func recent(_ ms: Int64) -> String? {
+        guard let date = RowFormats.date(ms) else { return nil }
+        return Days(formats.zone).between(date, today) == 0 ? formats.time(ms) : formats.stamp(ms)
+    }
+}
+
+public struct RowAuthor: Equatable, Sendable, Unprinted {
+    /// Empty when the server named nobody.
+    public let name: String
+    public let avatarUrl: String?
+    /// Until the picture is there: as in the room list, `AvatarRules`.
+    public let letter: String?
+    public let ground: UInt32
+}
+
+/// A small mark beside the time.
+public struct MessageMark: Equatable, Sendable, Unprinted {
+    public enum Kind: Hashable, CaseIterable, Sendable {
+        /// A key.
+        case encrypted
+        /// Its `words` are drawn.
+        case edited
+        /// A clock.
+        case sending
+    }
+
+    public let kind: Kind
+    public let words: String
+}
+
+public struct RowHeader: Equatable, Sendable, Unprinted {
+    public let author: RowAuthor
+    public let time: String
+    public let marks: [MessageMark]
+}
+
+public struct CollapsedLine: Equatable, Sendable, Unprinted {
+    public let text: String
+    /// The button's.
+    public let show: String
+}
+
+public struct RowText: Equatable, Sendable, Unprinted {
+    public internal(set) var blocks: [RichBlock]
+    /// At the end of the text of a row without a header, or every row of an encrypted room had a line more.
+    public let mark: MessageMark?
+}
+
+/// A sentence in place of a message, in italics.
+public struct RowPlaceholder: Equatable, Sendable, Unprinted {
+    public enum Symbol: Hashable, CaseIterable, Sendable { case lock, warning }
+
+    public let text: String
+    /// Nil for a removed message.
+    public let symbol: Symbol?
+}
+
+public struct ReactionChip: Equatable, Sendable, Unprinted {
+    /// `:code:` for one of the server's own.
+    public let emoji: String
+    public let count: String
+    /// The reader is among them: marked by a border.
+    public let isMine: Bool
+}
+
+public struct RowReactions: Equatable, Sendable, Unprinted {
+    public let chips: [ReactionChip]
+    /// "+3": those that are not listed.
+    public let more: String?
+}
+
+public struct ThreadDot: Equatable, Sendable, Unprinted {
+    /// Its colours: `BadgePalette`.
+    public let tone: BadgeTone
+    public let words: String
+}
+
+public struct ThreadLine: Equatable, Sendable, Unprinted {
+    public let replies: String
+    public let lastReply: String?
+    public let unread: ThreadDot?
+}
+
+public struct FailedLine: Equatable, Sendable, Unprinted {
+    public let text: String
+    public let reason: String
+}
+
+/// What a row is made of, each drawn below the one before it.
+public enum RowPart: Equatable, Sendable, Unprinted {
+    /// "Replied in a thread: …", quiet.
+    case inThread(String)
+    case header(RowHeader)
+    /// In place of everything of the message.
+    case collapsed(CollapsedLine)
+    /// Centred and quiet.
+    case system(String)
+    /// The card of a video call, under its system line.
+    case call(String)
+    case text(RowText)
+    case placeholder(RowPlaceholder)
+    /// Quiet, in italics: something of the message is not shown.
+    case note(String)
+    /// In the colour of an error.
+    case warning(String)
+    /// Of a row without a header.
+    case marks([MessageMark])
+    case attachments([AttachmentNode])
+    case reactions(RowReactions)
+    case thread(ThreadLine)
+    case failed(FailedLine)
+}
+
+/// What is on screen of a row, and what VoiceOver hears of it.
+public struct RowFace: Equatable, Sendable, Unprinted {
+    /// From top to bottom.
+    public let parts: [RowPart]
+    public let spoken: RowSpoken
+}
+
+/// Everything a row shows and says, ready to be drawn; no facade type in it.
+public struct RowValue: Equatable, Sendable, Identifiable, Unprinted {
+    public let id: String
+    public let revision: UInt64
+    public let atMs: Int64
+    /// The reader wrote it.
+    public let isMine: Bool
+    /// It is on its way: the avatar is dimmed, not the text.
+    public let isPending: Bool
+    /// Encrypted, and readable once the reader's password or the room's key is there.
+    public let isLocked: Bool
+
+    private let collapsed: Look?
+    private let covered: Look
+    /// Nil: it has no spoiler.
+    private let uncovered: Look?
+
+    public init(_ row: MessageRow, in context: RowContext) {
+        id = row.id
+        revision = row.revision
+        atMs = row.tsMs
+        isMine = row.author.isMe
+        isPending = row.delivery == .sending
+        if case .encrypted(let reason) = row.body { isLocked = Self.isLocked(reason) } else { isLocked = false }
+
+        let builder = RowBuilding(row, context)
+        collapsed = CollapseRules.collapsed(row).map { builder.collapsed($0) }
+        let content = builder.content()
+        covered = builder.look(content.covered)
+        uncovered = content.hasSpoiler ? builder.look(content) : nil
+    }
+
+    /// What to draw now. `startsGroup`: the line's; `showsAnyway`: the reader showed the collapsed row;
+    /// `showsSpoilers`: and its spoilers. Nothing is built here, and what is not shown is not in it.
+    public func face(startsGroup: Bool, showsAnyway: Bool = false, showsSpoilers: Bool = false) -> RowFace {
+        var look = covered
+        if let collapsed, !showsAnyway {
+            look = collapsed
+        } else if let uncovered, showsSpoilers {
+            look = uncovered
+        }
+        return startsGroup ? look.first : look.following
+    }
+
+    static func isLocked(_ reason: EncryptedReason) -> Bool { reason == .locked || reason == .waiting }
+
+    fileprivate struct Look: Equatable, Sendable, Unprinted {
+        /// With its author.
+        let first: RowFace
+        /// Within a group.
+        let following: RowFace
+    }
+}
+
+/// The parts of a row that come from the message.
+private struct RowContent {
+    var inThread: String?
+    /// Nil: `instead` stands there.
+    var blocks: [RichBlock]?
+    /// The parts of a body that is no text.
+    var instead: [RowPart] = []
+    var notes: [RowPart] = []
+    var attachments: [AttachmentNode] = []
+    /// Below the attachments.
+    var tail: [RowPart] = []
+    /// Of cards that are covered with the spoilers.
+    var coveredLinks: Set<URL> = []
+
+    var hasSpoiler: Bool { RichRules.hasSpoiler(blocks ?? []) || AttachmentRules.hasSpoiler(attachments) }
+
+    var covered: RowContent {
+        guard hasSpoiler else { return self }
+        var covered = self
+        covered.blocks = blocks.map(RichRules.covered)
+        covered.attachments = AttachmentRules.covered(attachments, without: coveredLinks)
+        return covered
+    }
+}
+
+private struct RowBuilding {
+    let row: MessageRow
+    let context: RowContext
+    let isSystem: Bool
+    let header: RowHeader
+
+    init(_ row: MessageRow, _ context: RowContext) {
+        self.row = row
+        self.context = context
+        if case .system = row.body { isSystem = true } else { isSystem = false }
+        let name = SpokenRules.said(row.author.name) ?? row.author.username.flatMap(SpokenRules.said) ?? ""
+        header = RowHeader(
+            author: RowAuthor(
+                name: name, avatarUrl: row.author.avatarUrl, letter: AvatarRules.letter(name),
+                ground: AvatarRules.ground(name)),
+            time: context.formats.time(row.tsMs) ?? "", marks: Self.marks(row, context.texts))
+    }
+
+    private static func marks(_ row: MessageRow, _ texts: Texts) -> [MessageMark] {
+        let marks: [(MessageMark.Kind, Bool, LocalizedText)] = [
+            (.encrypted, row.encrypted != nil, L10n.e2e_encrypted_message),
+            (.edited, row.edited, L10n.room_render_edited),
+            (.sending, row.delivery == .sending, L10n.mobile_room_sending),
+        ]
+        return marks.filter(\.1).map { MessageMark(kind: $0.0, words: texts.resolve($0.2)) }
+    }
+
+    func collapsed(_ why: Collapsed) -> RowValue.Look {
+        let parts = CollapseRules.parts(why, failed: failed, texts: context.texts)
+        // The marks are of the message.
+        let quiet = RowHeader(author: header.author, time: header.time, marks: [])
+        let spoken = RowSpoken(lead: RowRules.joined([quiet.author.name, quiet.time]), parts, texts: context.texts)
+        return RowValue.Look(
+            first: RowFace(parts: [.header(quiet)] + parts, spoken: spoken),
+            following: RowFace(parts: parts, spoken: spoken))
+    }
+
+    func look(_ content: RowContent) -> RowValue.Look {
+        if isSystem {
+            // Its time is only heard.
+            let spoken = RowSpoken(lead: "", content.instead + [.note(header.time)], texts: context.texts)
+            let face = RowFace(parts: content.instead, spoken: spoken)
+            return RowValue.Look(first: face, following: face)
+        }
+        let first = parts(content, header: header)
+        let lead = RowRules.joined([header.author.name, header.time] + header.marks.map(\.words))
+        let spoken = RowSpoken(lead: lead, first, texts: context.texts)
+        return RowValue.Look(
+            first: RowFace(parts: first, spoken: spoken),
+            following: RowFace(parts: parts(content, header: nil), spoken: spoken))
+    }
+
+    /// Without a `header` its marks stand below the text, the key at the text's end.
+    private func parts(_ content: RowContent, header: RowHeader?) -> [RowPart] {
+        var parts: [RowPart] = []
+        var marks = header == nil ? self.header.marks : []
+        if let text = content.inThread { parts.append(.inThread(text)) }
+        if let header { parts.append(.header(header)) }
+        if let blocks = content.blocks, RichRules.hasContent(blocks) {
+            let key = marks.first { $0.kind == .encrypted }
+            marks.removeAll { $0.kind == .encrypted }
+            parts.append(.text(RowText(blocks: blocks, mark: key)))
+        }
+        parts += content.instead + content.notes
+        if !marks.isEmpty { parts.append(.marks(marks)) }
+        if !content.attachments.isEmpty { parts.append(.attachments(content.attachments)) }
+        return parts + content.tail
+    }
+
+    /// With its spoilers shown.
+    func content() -> RowContent {
+        let texts = context.texts
+        var content = RowContent()
+        var isCut = false
+        switch row.body {
+        case .rich(let text, let textCut):
+            var budget = TextBudget.body
+            content.blocks = RichRules.blocks(text, in: context, budget: &budget)
+            isCut = textCut || budget.isCut
+        case .system(let text):
+            content.instead = [.system(texts.resolve(text))]
+            if row.call != nil { content.instead.append(.call(texts.resolve(L10n.videoconf_call))) }
+            return content
+        case .encrypted(let reason):
+            content.instead = [
+                .placeholder(
+                    RowPlaceholder(
+                        text: texts.resolve(Self.text(reason, isExplained: context.isExplained)),
+                        symbol: RowValue.isLocked(reason) ? .lock : .warning))
+            ]
+        case .removed:
+            content.instead = [
+                .placeholder(RowPlaceholder(text: texts.resolve(L10n.room_render_sys_rm), symbol: nil))
+            ]
+        }
+        content.inThread = row.inThread.map {
+            texts.resolve($0.isEmpty ? L10n.room_timeline_in_thread : L10n.room_timeline_in_thread_of(text: $0))
+        }
+        let cutNote = RowPart.note(texts.resolve(L10n.room_render_text_cut))
+        if isCut { content.notes.append(cutNote) }
+        if row.encrypted == .decryptedPlaintextEdited {
+            content.notes.append(.warning(texts.resolve(L10n.e2e_msg_plaintext_edit)))
+        }
+        var budget = TextBudget.attachments
+        content.attachments = AttachmentRules.tree(row.attachments, in: context, budget: &budget)
+        // Once is enough.
+        if budget.isCut || budget.hasGap, !isCut { content.tail.append(cutNote) }
+        content.tail += tail
+        if content.hasSpoiler { content.coveredLinks = AttachmentRules.linksBehindSpoilers(row) }
+        return content
+    }
+
+    private var tail: [RowPart] {
+        let texts = context.texts
+        var parts: [RowPart] = []
+        if row.moreAttachments > 0 {
+            parts.append(.note(texts.resolve(L10n.room_render_attachments_hidden(count: Int64(row.moreAttachments)))))
+        }
+        if row.partHidden { parts.append(.note(texts.resolve(L10n.room_render_part_hidden))) }
+        if !row.reactions.isEmpty || row.moreReactions > 0 {
+            parts.append(
+                .reactions(
+                    RowReactions(
+                        chips: row.reactions.map {
+                            ReactionChip(emoji: $0.emoji, count: String($0.count), isMine: $0.mine)
+                        },
+                        more: row.moreReactions == 0
+                            ? nil : texts.resolve(L10n.mobile_room_more_reactions(count: String(row.moreReactions))))))
+        }
+        if let thread = row.thread { parts.append(.thread(line(thread))) }
+        if let failed { parts.append(.failed(failed)) }
+        return parts
+    }
+
+    private func line(_ thread: ThreadSummary) -> ThreadLine {
+        let texts = context.texts
+        return ThreadLine(
+            replies: texts.resolve(L10n.room_timeline_replies(count: Int64(clamping: thread.replies))),
+            lastReply: thread.lastReplyMs.flatMap(context.recent).map {
+                texts.resolve(L10n.room_timeline_last_reply(time: $0))
+            },
+            unread: thread.unread.map {
+                ThreadDot(tone: RowRules.tone($0.variant), words: texts.resolve(Self.text($0)))
+            })
+    }
+
+    private static func text(_ mark: ThreadMark) -> LocalizedText {
+        switch mark.variant {
+        case .mention where mark.filled: return L10n.room_timeline_rc_thread_dot_mention
+        case .groupMention where mark.filled: return L10n.room_timeline_rc_thread_dot_all
+        default: return L10n.room_timeline_rc_thread_dot_unread
+        }
+    }
+
+    private var failed: FailedLine? {
+        guard case .failed(let error) = row.delivery else { return nil }
+        return FailedLine(
+            text: context.texts.resolve(L10n.room_timeline_not_sent),
+            reason: context.texts.resolve(Sentences.notSent(error, send: context.send)))
+    }
+
+    private static func text(_ reason: EncryptedReason, isExplained: Bool) -> LocalizedText {
+        switch reason {
+        case .locked: return isExplained ? L10n.e2e_encrypted_message : L10n.e2e_msg_locked
+        case .waiting: return isExplained ? L10n.e2e_encrypted_message : L10n.e2e_msg_waiting
+        case .noKey: return L10n.e2e_msg_no_key
+        case .keyError: return L10n.e2e_msg_key_error
+        case .unsupported: return L10n.e2e_msg_unsupported
+        // No sentence says "too large".
+        case .tooLarge: return L10n.e2e_encrypted_message
+        }
+    }
+}

@@ -106,4 +106,15 @@ final class SentencesTests: XCTestCase {
             XCTAssertNotNil(ErrorName.of(error).range(of: "^[a-zA-Z]{3,}$", options: .regularExpression))
         }
     }
+
+    /// The server's reason is English there.
+    func testAServersReasonIsNotShownInARoom() {
+        XCTAssertEqual(Sentences.inRoom(FfiError.Server(reason: "r")), L10n.mobile_error_server_generic)
+        XCTAssertEqual(Sentences.inRoom(FfiError.Tls(reason: "r")), L10n.mobile_error_tls)
+        // The general ones speak of the sign-in.
+        XCTAssertEqual(Sentences.inRoom(FfiError.NotConnected), L10n.mobile_invite_not_connected)
+        XCTAssertEqual(Sentences.inRoom(FfiError.Unauthorized(rejection: .other)), L10n.mobile_refusal_other)
+        XCTAssertEqual(Sentences.inRoom(FfiError.Timeout), Sentences.text(FfiError.Timeout))
+        XCTAssertEqual(Sentences.inRoom(CancellationError()), L10n.mobile_error_internal)
+    }
 }

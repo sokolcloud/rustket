@@ -272,7 +272,7 @@ extension Decoder {
     }
 
     /// Nil: an object stands there.
-    fileprivate func word<Word: Decodable>(_ type: Word.Type) throws -> Word? {
+    func word<Word: Decodable>(_ type: Word.Type) throws -> Word? {
         if (try? container(keyedBy: AnyMember.self)) != nil { return nil }
         return try singleValueContainer().decode(type)
     }

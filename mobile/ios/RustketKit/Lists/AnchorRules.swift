@@ -46,9 +46,17 @@ public struct ScrollRoom: Equatable, Sendable {
 
     fileprivate var top: CGFloat { -topInset }
 
+    /// The offset at which the content's end is seen.
+    var bottom: CGFloat { max(top, content + bottomInset - list) }
+
     /// Content shorter than the list stands at the top. Pulled past its end the list may stay past it.
     fileprivate func clamp(_ offset: CGFloat, pull: CGFloat = 0) -> CGFloat {
         max(top, pull > 0 ? offset : min(offset, content + bottomInset - list))
+    }
+
+    /// The same, but a list that was pulled past an end, whichever, may stay past it.
+    func clamp(_ offset: CGFloat, bothPulls pull: CGFloat) -> CGFloat {
+        pull < 0 ? min(offset, bottom) : clamp(offset, pull: pull)
     }
 }
 

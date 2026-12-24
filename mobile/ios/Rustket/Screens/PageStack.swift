@@ -4,7 +4,7 @@ import SwiftUI
 /// A stack whose pages are those of `path`. While something else moves, such as a search field that opens, UIKit
 /// of iOS 26 can refuse other pages ("the navigation stack will not be updated"), and SwiftUI does not ask again:
 /// the page of a tapped room would not come. So it is asked again here.
-struct PageStack<Place: Hashable, Root: View>: View {
+struct PageStack<Place: Hashable & Sendable, Root: View>: View {
     @Binding var path: [Place]
     @ViewBuilder let root: Root
 
@@ -26,7 +26,7 @@ struct PageStack<Place: Hashable, Root: View>: View {
 /// Whether UIKit shows the pages that SwiftUI was told of.
 @MainActor
 @Observable
-private final class Pages<Place: Hashable> {
+private final class Pages<Place: Hashable & Sendable> {
     /// For the moment in which SwiftUI goes back to them, so that the new ones are news once more.
     private(set) var old: [Place]?
 

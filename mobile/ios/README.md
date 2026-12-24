@@ -4,8 +4,8 @@ SwiftUI app over the shared Rust core. The Rust facade (`crates/rustket-ffi`, Un
 built as a static library, wrapped in an XCFramework and called through generated Swift
 bindings. So far the app has the terms of use, "Add a workspace", the sign-in with a password and a
 second factor or in the browser, several workspaces side by side, and the list of a workspace's rooms,
-live and saved, with a search, avatars and links to a room. A room's page says that messages cannot be
-shown yet; nothing is marked as read.
+live and saved, with a search, avatars and links to a room. A room shows its messages; nothing is marked
+as read and nothing can be written yet.
 
 ## Prerequisites
 
@@ -160,7 +160,7 @@ Rules:
 
 ### The rooms
 
-`HomeStack` is a `NavigationStack` over `AppModel.places`; the list, a room's page (`RoomPlaceScreen`) and
+`HomeStack` is a `NavigationStack` over `AppModel.places`; the list, a room's page (`RoomScreen`) and
 "My account" (`AccountScreen`) are its screens. "My account" is behind one's own avatar in the bar and holds
 who is signed in, the connection, "Log out" and "Remove workspace". The stack is a `PageStack`: iOS 26 can refuse
 a page while the search field opens ("the navigation stack will not be updated" in its log), and SwiftUI does not
@@ -206,9 +206,9 @@ it.
   further frames and colour profiles of unknown size. What is not understood there is not decoded, and our
   letter stays; so it does for a HEIC, whose parts can contradict each other in too many ways. The bounds stand in
   `docs/mobile.md` (Rule tables, `avatar-pictures.json`). Photos of 48 megapixels
-  are far within. Measured on a Mac and in the simulator: 170 MB and a second at most. `Pictures` decodes one file at a time
-  in the whole app, on a queue of its own; a download keeps its place among its server's four until its picture is
-  made, so that no files pile up.
+  are far within. Measured on a Mac and in the simulator: 170 MB and a second at most, but for a WebP without
+  loss, whose tables can take about 300 MB. `Pictures` decodes one file at a time in the whole app, on a queue of
+  its own; a download keeps its place among its server's four until its picture is made, so that no files pile up.
 - What a row looks and sounds like is decided by `RowRules`. A number is that of the unread messages,
   never of the mentions; a folded section shows what the facade says, never a sum of ours.
 - **The search** is the system's field (`Screens/RoomSearch.swift`); where it stands is the system's choice, on
@@ -269,8 +269,6 @@ it.
 - Known: the search field was measured on iOS 26.5 and 27 only. Before iOS 26 it is expected in the navigation
   bar, and 17.0 cannot keep the bar over an open search.
 - Known: another workspace's list starts at its top, also on the way back.
-- Known: a room that is taken from somebody while its page lies over a search keeps the page until they go back.
-  The core's list has only the matches then, and a room that got another name is missing from it just the same.
 - Known: that the list keeps its place was measured on iOS 27.3 only. The walks look at it on iOS 26 in CI;
   17 and 18 are open.
 - Known: a row higher than the screen (the largest text on a turned phone) is held by its lower edge, which
@@ -287,6 +285,107 @@ it.
 - Known: after a connection that lived only a moment the old presence can stand for up to 2 seconds, until the
   strip is back.
 - Known, not heard yet: what VoiceOver does while its cursor rests on the line that counts the seconds.
+
+### A room's messages
+
+The list and its rows are in `Timeline/`; the Kit decides what a row holds (`RowValue`, `RowFace`), which lines
+there are and what stays in place, the views only draw.
+
+- **A `UICollectionView` with a layout of its own** (`TimelineController`, `TimelineLayout`), oldest line first. A
+  line is measured when its cell comes on screen; until then `HeightTable` takes it for 120 points high. The
+  estimate is rather too high: as many cells are made at once as would fit by it, and each can hold a long
+  message. While a room opens an unknown line counts as high as the screen: they are made one after the other, only
+  as many as are seen (`cellsDrawn` counts them; the tests hold counts, not times).
+- **What a person reads stays where it is**: a page above, a new message, a line that grows, a bar that comes,
+  another width, language or text size. `TimelineAnchor` in the Kit names the line and its edge, and the
+  controller keeps it there, in the same layout. At the end the end is kept; a line that somebody taps keeps its
+  own top. At large text there may be no message between the bars: then the next one below stays, though nobody sees
+  it, and below the newest message the last line. A line of which nothing was measured before is held by nothing: a
+  jump to one takes several layouts.
+- The controller alone sets the list's insets (`cover(top:bottom:)`): what lies over the list is told to it.
+- The list says when its top line is on screen, once per layout and with the number of the lines that are laid
+  out (`topShown`). It does not say which messages were on screen, and nothing marks any as read.
+- **A text is never cut on screen.** A stack gives its parts a height, and a text that gets too little ends in
+  "…" without a word: every text beside something else is `whole()`. `RowPicturesTests` finds the empty line that
+  one without it leaves. Only a name of a person, a file or a card that is longer than any real one is
+  shortened by its letters (`String.name`); VoiceOver has it whole.
+- **What a member of a server can send** is bounded by the Kit's budget (12 000 characters of a text, 8 000 of the
+  attachments, with the addresses of their cards). An address is shown with the whole of its place, whose end says
+  where it leads: a card whose place is longer than 512 characters, or whose address the budget has no room for, has
+  no link, and the row's note says that something is missing. VoiceOver offers no link whose name would be such a
+  place. In the views: all the bars of a quote are one shape; a text of more than 60 blocks cannot be selected, since
+  selection doubles its work; a row clips.
+- Every link goes out through one place, the `openURL` of `RowView`.
+- A covered spoiler is a bar as long as at most twenty letters; the row is 44 points high at least while one is covered.
+- To VoiceOver a row is one element: `RowSpoken` is its label, its links (the first 50), "show" and the spoilers are
+  its actions. After one that changes the row the cursor stays and the new label is read (`Say.changed`). Days, and
+  the line above the first unread message, are headings.
+- At accessibility sizes the avatar stands beside the name alone, and the text has the row's whole width.
+- `TimelineView` is also a view of SwiftUI: a file that imports both writes `RustketKit.TimelineView`.
+- Known: in the largest text the longest message that the budget lets through is up to 80 000 points high, and
+  drawing it can take 0.15 s at once.
+- Two rows of a group stand apart by twice a space that grows with the text: the marks above and below the letters
+  of Thai or Arabic are drawn into it, and a row clips behind it.
+- **A block of text with a link cannot be selected**: SwiftUI's selection takes every tap for itself, and the link
+  would lead nowhere. Nor can a text of a row while a spoiler of it is covered: there a tap anywhere on the row shows
+  it, but for a tap on a link.
+- Known: to copy words that stand beside a link in the same block there is no way yet.
+- Known: a long press on a link opens it when the finger is lifted.
+
+**The page around the list** (`Screens/RoomScreen.swift`, `RoomParts.swift`, `RoomTimeline.swift`):
+
+- The page keeps its `RoomModel`: the app forgets a room as soon as its page begins to slide away. It never closes
+  one. Another model, and another room in the same place of the stack, is another page (`.id`).
+- `RoomArea` says what stands in the place of the messages: the list, or a ring, "No messages yet", why an
+  encrypted room cannot be read, why the room was not opened (with "Retry") or is closed. Messages that come
+  for an encrypted room all the same stand below a short form of why.
+- The list reaches behind the bars. What lies over it is told to it in points without the screen's edges: the strip
+  and the note on encryption above; the typing line, the line at the end and a short message below.
+- `LayoutRules.roomColumn` divides the height. The strip, the note and the typing line are shown only while the
+  list keeps 44 points times the text's scale; with less than that there is no list at all.
+- The typing line has its height also when nobody types, one line, or two at accessibility sizes on an upright
+  phone: no row moves for it. It is not announced.
+- The line at the end says why nothing can be written, that encrypted messages cannot be unlocked yet when one
+  is there, and what this version does. At accessibility sizes it is the list's last line, without what this version
+  does and with the note on encryption, which nobody would see above the oldest message.
+- VoiceOver reads the strip, the note, the messages, who is typing, the line at the end and a short message, in this
+  order (`accessibilitySortPriority`): on screen the others lie over the list.
+- Over saved messages the strip says so while the workspace is not online, as Android does; without a time, since the
+  room does not know it.
+- A room that is gone keeps its messages until its page has slid away. The short message says it.
+- VoiceOver hears once why the room was not opened or a page did not come, while the app is in front, and again when
+  it fails again: the page goes by `RoomModel.failures`, not by the cell of the top line.
+- Known: "Retry" goes away while it loads, and where the cursor of VoiceOver goes then is left to the system.
+- Nothing that the list keeps may hold the page: the page's state keeps the list's acts, and with them every message
+  of the room (`RoomTimeline.open`).
+- The rows are made anew when the language, the zone, the form of times, the reader or the day changes.
+- Known: on a turned phone at the largest text a room where one cannot write can open on nothing but the reason.
+- Before iOS 26 the bars of the rooms and of a room always have their ground (`barWithGround`). Not seen: there is no
+  such simulator here.
+- Known: on a turned phone at the largest text the strip has no room and is not shown.
+- Known: at the largest text the note on encryption, as the list's last line, fills the screen: a locked room opens
+  on the end of it, with its messages above.
+
+What the walks find on the pages by its identifier:
+
+| Identifier | Where |
+|---|---|
+| `rooms.title`, `rooms.display`, `rooms.account`, `workspaces.menu` | the bar of the rooms |
+| `room.<rid>`, `section.<id>`, `rooms.secrets` | the lines of the rooms |
+| `rooms.searching`, `rooms.loading`, `rooms.empty`, `rooms.none` | in place of the rooms |
+| `strip.<number>`, `strip.retry` | the strip, over the rooms and over a room |
+| `room.title` | a room's name in the bar; its value: the kind, the marks, the presence |
+| `room.opening` | the ring before the first messages |
+| `timeline.state` | the sentence in place of the messages, or the note on encryption above them |
+| `timeline.retry` | "Retry": of a page of older messages, or of a room that was not opened |
+| `timeline` | the list |
+| `timeline.top`, `timeline.older` | its first line, and "Load older messages" in it |
+| `day.<yyyy-MM-dd>`, `divider`, `row.<message id>` | its other lines |
+| `room.typing` | who is typing; not there while nobody is |
+| `room.bottom` | the line at the end, below the list or its last line |
+
+`room.title`, `room.opening`, `room.typing` and `room.bottom` begin like the row of a room: a walk that looks for
+rows by `room.` does so on the page of the rooms.
 
 ## Build
 
@@ -336,7 +435,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..11> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..16> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
@@ -345,6 +444,11 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   workspace without servers, and an account of a REST stub that runs inside the test), `HostFoldersTests`,
   the list of the rooms (`RoomCollectionTests`: changes; `RoomScrollTests`: touches, scrolls, a pulled list;
   `RoomPlaceTests`: its place, looked at in every frame; `RoomTextSizeTests` and `RoomLineTests`: its lines),
+  a room's messages (`TimelineTests`: what stays in place, looked at in every frame; `RowViewTests`: rows made to
+  do harm, in time and within themselves; `RowLooksTests`: contrast, actions; `RowPicturesTests`: no text is cut,
+  and with `TEST_RUNNER_RUSTKET_ROW_PICTURES=<folder>` a picture of every kind of row; `RoomScreenTests`: the page
+  around them over a core without a server; `RoomScreenPicturesTests`: its states, only with that folder;
+  `LayoutRulesTests`: its heights),
   its dates (`RoomFormatsTests`), the touches (`TouchWatchTests`), and `CleanFirstStartTests` on the system's
   keychain. The last one deletes every secret of the app and is compiled for the simulator only.
 - As the host of tests the app makes no core (`RUSTKET_UI_NO_CORE`, set in the scheme's test action):
@@ -372,6 +476,11 @@ last is `stuck-<test>`.
 | `9-rooms-dark-ru` | dark, Russian: every state of the rooms, the strip in its forms, the keychain's sentence, 300 rooms, avatars, the search and the display's sheet |
 | `10-rooms-largest-th` | light, Thai, the largest text: the same, and landscape |
 | `11-find-light-en` | light, English: the search with a match, without one, cleared and cancelled; that a page, the sheet and the background leave it as it was; a search before the first load; every choice of the display, seen in the list; avatars and their change; links to rooms, over a search, the sheet, the menu and a question, of another workspace, and to a room that is not there |
+| `12-room-light-en` | light, English: a room and back; the pages above under a finger, at rest and under flings, also with the app's animations and one that is empty; messages that come, change and go while the list is read; a short room; the background and a turn |
+| `13-room-dark-ru` | dark, Russian: every kind of message, what stands in place of messages, the encrypted room, the rings, a page that failed, typing, the strip |
+| `14-room-largest-th` | light, Thai, the largest text: the same without the kinds of messages, and landscape |
+| `15-room-taps-light-en` | light, English: a room without its server, "Retry" of a page and of the first one, a start without a server, a room that goes, "Show message", spoilers, links, a link beside a spoiler |
+| `16-blocks-largest-th` | light, Thai, the largest text: every kind of message |
 
 The tree is checked, and of the pixels only the numbers of rooms and folded sections and the letter of one's
 own avatar, which has 4.5:1 on its ground as drawn: "I agree" can be reached by scrolling, a field and its
@@ -387,7 +496,22 @@ In the passes of the rooms also: every row and header is one element with the wo
 least 60 and 44 points high, none over another and the first not under the bar or the strip; the strip's
 lines lie within the window, none over another; the title is in the pass's language; when rooms come from
 below or above, the first row wholly seen has moved by 1 point at most; and no request of passes 8 and 11
-marks anything as read or fetches messages.
+marks anything as read, or fetches messages where no room was opened.
+
+In the passes of a room also: the messages stand in their order without a gap, each is one element with words, no
+line is wider than the window or over another, and nothing that lies over the list lies over something else or out
+of the window. The tree does not have VoiceOver's order, so no walk checks that. No request of these passes marks
+anything as read. "Nothing moved" is said of every frame that the app drew: a Debug build writes where its lines
+stood (`RUSTKET_UI_FRAMES`), and in each frame every line is where it was by 1 point (`expectStill`). First the walk
+sees that something came. While the list moves its lines go together, as far as the finger, and after it as UIKit
+lets a list run out (`ListMotion`): from any point of a fling the place where it will come to rest is the same, by
+1 point, whatever hangs on the way, and each frame in time goes as far as the one before it lets it. A list that could
+meet its upper end before a page was there was perhaps turned round there by UIKit: what it goes after that is judged
+by itself, and `audit.txt` counts these flings. A fling may be 2 frames ahead of the clock in the end, or 4 behind it.
+It cannot tell a shift forward by a frame's way or less in the last frames, which looks like a frame that was skipped,
+nor a shift back where a list met its end. The frames of each start are `frames/<test>-<n>.jsonl` beside the pictures:
+ids and numbers, no words. Lines `frames` in `audit.txt` have what was measured. The audit changes the text size and
+may move the list by that: a walk measures after it, not over it.
 
 A picture with avatars waits until the server was asked for each one that is seen and its colour and letter are
 the server's (`needAvatars`, which knows the names of the mock's scene `rooms`). Pass 11 finds lines by their
@@ -408,10 +532,13 @@ rooms that end after their lines, the search field with its two buttons, which t
 and 38 points (the system's sizes; only the field, what is in it and the button right beside it, and only
 without an identifier of ours), "Close" of the display's sheet and the system's handle above it, 35 and 23
 points high in the tree (pass 11 taps "Close" at both edges of those 35 points; since iOS 27 it takes a tap 20
-points from its middle too, and before that a tap there is only noted), and what does not grow with the text:
-the title and the buttons of the rooms' bar, "Close" and the letter of an avatar. Before iOS 27 the audit also
-says that a field with the keyboard and a text in it ignores the text size, which it does not: the walks measure
-the field instead. Three more have a likely cause, not a proven one:
+points from its middle too, and before that a tap there is only noted), links in the text of a message, which
+are as high as its lines (each is an action of the message as well), and what does not grow with the text: the
+title and the buttons of the rooms' bar, "Close", the title of a room in its bar and the letter of an avatar.
+The bar draws that title once more without an identifier: known by its place and its words, so that a text cut
+off in the list still fails. Before iOS 27 the audit also says that a field with the keyboard and a text in it
+ignores the text size, which it does not: the walks measure the field instead. Three more have a likely cause,
+not a proven one:
 
 - Clipped text and text that ignores the text size, both without an element, in a picture with lines of the
   list: the audit changes the text size, the list gives its cells to other lines meanwhile, and the element
@@ -422,10 +549,15 @@ the field instead. Three more have a likely cause, not a proven one:
 
   | Pass | Clipped text | Text size |
   |---|---|---|
-  | 8 | 107 | 15 |
+  | 8 | 108 | 15 |
   | 9 | 87 | 31 |
   | 10 | 100 | 17 |
   | 11 | 104 | 9 |
+  | 12 | 41 | 9 |
+  | 13 | 39 | 9 |
+  | 14 | 9 | 9 |
+  | 15 | 29 | 9 |
+  | 16 | 9 | 9 |
 
 - Clipped text of exactly two lines, in Thai only: "Loading rooms" and the keychain's sentence. They are whole
   in the pictures; the audit seems to break Thai lines elsewhere than the system does.
@@ -442,8 +574,8 @@ walk answers "Not Now".
 
 Never reached by a walk: saving the acceptance and its failure, the start and a failed start, a
 server being added, a refused "Add", a workspace being restored, removed, waiting for the keychain or
-failed, a removal that fails, the warning that comes only after "Remove". The Kit's tests prove their
-logic.
+failed, a removal that fails, the warning that comes only after "Remove", "Load older messages" (the core follows
+200 empty pages by itself first), another page over a room. The Kit's tests prove their logic.
 
 The system's question before the window and the page in it are not ours: one picture each, no audit. A
 tree file made while the page is open has no words, only kinds, places and lengths: an address with a
@@ -469,6 +601,9 @@ Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOp
 - `RUSTKET_UI_BACKGROUND=1`: once everything is saved on the way to the background, the app posts the Darwin
   notification `io.github.sokolcloud.rustket.ui.background-done`. Under a test iOS never suspends the app: a
   walk that ends it in the background waits for this.
+- `RUSTKET_UI_FRAMES=<file>`: writes a line of JSON for each frame in which the list of a room looks different, and
+  for every thirtieth: its number and time, how the list moves and where the finger is, the part that nothing lies
+  over, and the id, top and bottom of each line. In the simulator the file is one of the Mac's.
 - `RUSTKET_UI_MEMORY=1`: the rooms and "My account" say that the keychain cannot be used; nothing else
   changes.
 
@@ -559,6 +694,13 @@ the rules below that can be read there.
   page of a hotel's network.
 - The keychain's sentence stands above the rooms, whatever the list shows.
 - A long press on a room does nothing yet.
+- The strip stands over a room at every lost connection, as over the rooms. Android shows it there only with the line
+  about saved messages.
+- A line of code that is too long is wrapped. Android scrolls it sideways.
+- Which message goes on with the one above it is the facade's word (`followsPrevious`), with the time that the server
+  sets. Android counts five minutes itself.
+- The words of a message can be selected where they stand, block by block, but not in a block with a link. In list
+  items, quotes and an opened spoiler the simulator showed no menu for it; why is not known.
 - A link to a room that is not in the list says so. Android asks the server and shows the room before one joins.
 - A link to a message opens its room, not yet the message.
 - An avatar that is a HEIC, an AVIF or a BMP stays a letter.

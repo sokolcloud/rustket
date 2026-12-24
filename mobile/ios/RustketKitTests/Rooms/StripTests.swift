@@ -177,6 +177,24 @@ final class StripTests: XCTestCase {
         XCTAssertEqual(keys(strip, 2020), ["cache.updating_from"])
     }
 
+    /// Over a room, also when the list of rooms was live before.
+    func testSavedMessagesHaveTheirWordWhileNothingIsLive() {
+        var strip = inFront()
+        func keys(_ ms: Int64) -> [String] {
+            strip.lines(now: at(ms), savedRows: true, time: { _ in "" }).map(\.text.key)
+        }
+        strip.show(state(.offline), at: at(0), now: at(0))
+        XCTAssertEqual(keys(0), ["connection.offline", "mobile.cache.saved"])
+        strip.show(state(.connecting), at: at(10), now: at(10))
+        XCTAssertEqual(keys(10), ["cache.updating"])
+        // The account's own line knows since when.
+        strip.show(state(.offline, saved: SavedData(atMs: 5)), at: at(20), now: at(20))
+        XCTAssertEqual(keys(20), ["connection.offline", "mobile.cache.saved_from"])
+        // The messages are on their way.
+        strip.show(state(.online, sync: .retrying(attempt: 1, retryInMs: 500, error: why)), at: at(30), now: at(30))
+        XCTAssertFalse(keys(30).contains { $0.contains("cache") })
+    }
+
     func testTheEndOfASessionTakesItAwayAlsoWhileHeld() {
         var strip = inFront()
         strip.show(attempt(2), at: at(0), now: at(0))

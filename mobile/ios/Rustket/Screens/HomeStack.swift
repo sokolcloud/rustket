@@ -18,7 +18,7 @@ struct HomeStack: View {
             RoomListScreen(app: app, account: account, onTitle: $onTitle)
                 .navigationDestination(for: HomePlace.self) { place in
                     switch place {
-                    case .room(let rid): RoomPlaceScreen(account: account, rid: rid)
+                    case .room(let rid): RoomScreen(app: app, account: account, rid: rid).id(rid)
                     case .account: AccountScreen(title: title, app: app, account: account)
                     }
                 }

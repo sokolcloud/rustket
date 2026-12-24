@@ -10,6 +10,58 @@ public enum Sentences {
 
     public static func text(_ info: ErrorInfo) -> LocalizedText { info.text() }
 
+    /// Of what is done in a room. What the core gives as a reason there is English and says nothing to a person,
+    /// and the general sentences of a refusal and of no connection speak of the sign-in.
+    static func inRoom(_ info: ErrorInfo) -> LocalizedText {
+        switch info.kind {
+        case .server: return L10n.mobile_error_server_generic
+        case .tls: return L10n.mobile_error_tls
+        case .unauthorized: return L10n.mobile_refusal_other
+        case .notConnected: return L10n.mobile_invite_not_connected
+        default: return text(info)
+        }
+    }
+
+    /// Why a message was not sent. `send`: the header's now, which can know it better.
+    static func notSent(_ info: ErrorInfo, send: SendAvailability) -> LocalizedText {
+        switch info.kind {
+        case .messageTooLong(let max): return L10n.room_composer_too_long(count: Int64(max))
+        case .encryptionRequired:
+            guard case .encryptionRequired = send else { return L10n.e2e_composer_unavailable }
+            return blocked(send) ?? L10n.e2e_composer_unavailable
+        case .refused(.roomNotWritable): return blocked(send) ?? inRoom(info)
+        case .unknownRoom: return L10n.mobile_room_closed_gone
+        // Not of a message; their sentences speak of an address or the sign-in.
+        case .notSignedIn, .noLoginInProgress, .twoFactorInvalid, .invalidUrl: return L10n.mobile_error_internal
+        default: return inRoom(info)
+        }
+    }
+
+    /// Why nobody can write in a room; nil: the reader can.
+    private static func blocked(_ send: SendAvailability) -> LocalizedText? {
+        switch send {
+        case .allowed: return nil
+        case .encryptionRequired(let block):
+            switch block {
+            case .settingsUnknown: return L10n.e2e_composer_settings_unknown
+            case .roomUnknown: return L10n.e2e_composer_room_unknown
+            case .locked: return L10n.e2e_composer_locked
+            case .waitingKeys: return L10n.e2e_composer_waiting
+            case .unavailable: return L10n.e2e_composer_unavailable
+            }
+        case .notJoined: return L10n.room_composer_block_not_subscribed
+        case .archived: return L10n.room_composer_block_archived
+        case .muted: return L10n.room_composer_block_muted
+        case .readOnly: return L10n.room_composer_block_read_only
+        case .youBlocked: return L10n.room_composer_block_you_blocked
+        case .blockedByPartner: return L10n.room_composer_block_blocked
+        }
+    }
+
+    static func inRoom(_ error: any Error) -> LocalizedText {
+        (error as? FfiError).map { inRoom($0.info()) } ?? text(error)
+    }
+
     /// False for an error the person caused themselves, such as a call a newer one replaced.
     public static func worthTelling(_ error: any Error) -> Bool {
         (error as? FfiError)?.info().worthTelling() ?? true

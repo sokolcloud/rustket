@@ -35,9 +35,10 @@ public final class StripModel {
     }
 
     /// What stands in the strip now; empty while it is not shown. `time` says when the saved data was written.
-    public func lines(time: (Date) -> String) -> [StatusLine] {
+    /// `savedRows`: it stands over a room whose messages are saved ones.
+    public func lines(savedRows: Bool = false, time: (Date) -> String) -> [StatusLine] {
         _ = version
-        return strip.lines(now: now) { time(Date(timeIntervalSince1970: Double($0) / 1000)) }
+        return strip.lines(now: now, savedRows: savedRows) { time(Date(timeIntervalSince1970: Double($0) / 1000)) }
     }
 
     /// `at`: when the state came.

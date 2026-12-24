@@ -639,7 +639,7 @@
     "mobile.room.no_app_for_link": "No app can open this link.",
     "mobile.room.not_sent_count": "Messages not sent: %{count}",
     "mobile.room.not_yet": "This test version cannot show messages yet. Nothing is marked as read.",
-    "mobile.room.only_reading": "This test version cannot join rooms, open threads, send files or call yet.",
+    "mobile.room.only_reading": "This test version only shows messages. Writing, joining, threads, files and calls come later.",
     "mobile.room.open_failed": "Couldn't open the room: %{error}",
     "mobile.room.quick_reaction": "React with %{emoji}",
     "mobile.room.quick_reaction_given": "Remove your reaction %{emoji}",

@@ -73,10 +73,13 @@ struct Strip: Unprinted {
         return times.min()
     }
 
-    func lines(now: Time, time: (Int64) -> String) -> [StatusLine] {
+    /// `savedRows`: the messages of the room below are saved ones; nobody knows since when.
+    func lines(now: Time, savedRows: Bool = false, time: (Int64) -> String) -> [StatusLine] {
         guard let drawn else { return [] }
+        let isLive = drawn.state.phase != .suspended && drawn.state.connection == .online
         return ListRules.strip(
-            drawn.state, elapsedMs: drawn.at.duration(to: now).wholeMilliseconds, saved: Self.saved(drawn, time: time))
+            drawn.state, elapsedMs: drawn.at.duration(to: now).wholeMilliseconds,
+            saved: Self.saved(drawn, time: time) ?? (savedRows && !isLive ? SavedLine(time: nil) : nil))
     }
 
     private static func saved(_ drawn: Drawn, time: (Int64) -> String = { _ in "" }) -> SavedLine? {

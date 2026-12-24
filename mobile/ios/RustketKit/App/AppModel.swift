@@ -17,12 +17,17 @@ public final class AppModel {
     public private(set) var warning: LinkWarning?
     /// In the core's order; empty before the start.
     public private(set) var accounts: [AccountModel] = []
-    public private(set) var navigator = Navigator() {
+    public internal(set) var navigator = Navigator() {
         didSet {
-            guard let old = oldValue.path, old != navigator.path else { return }
-            account(old.server)?.rooms.open(nil)
+            guard oldValue.path != navigator.path else { return }
+            if let old = oldValue.path { account(old.server)?.rooms.open(nil) }
+            openRooms.follow(navigator.path) { rid in
+                guard !closed, let id = navigator.path?.server else { return nil }
+                return account(id)?.room(rid) { [weak self] in self?.leaveGoneRoom(rid, of: id) }
+            }
         }
     }
+    let openRooms = OpenRooms()
     /// The room a link names, until it is found, not found or given up. Never shown, never logged.
     @ObservationIgnored private(set) var roomRequest: RoomRequest? {
         didSet { endCalm() }
@@ -42,18 +47,18 @@ public final class AppModel {
     @ObservationIgnored private var core: (any CoreCalls)?
     @ObservationIgnored private let tracker: CallTracker
     @ObservationIgnored private let network: NetworkLink
-    @ObservationIgnored private let pictures: (any AccountPictures)?
+    @ObservationIgnored let pictures: (any AccountPictures)?
     @ObservationIgnored private let clock: ModelClock
     @ObservationIgnored private let log: @Sendable (String) -> Void
     @ObservationIgnored private var scenes = SceneTracker()
     @ObservationIgnored private var lastSettings: AppSettings
     @ObservationIgnored private var warnings = 0
     /// To be shown once the sign-in on screen lets go of the person.
-    @ObservationIgnored private(set) var waiting: Waiting?
+    @ObservationIgnored var waiting: Waiting?
     /// The end of `close()`, set by the first one.
     @ObservationIgnored private var closing: Task<Void, Never>?
 
-    private var closed: Bool { closing != nil }
+    var closed: Bool { closing != nil }
 
     struct Waiting {
         let id: String
@@ -162,87 +167,6 @@ public final class AppModel {
         return lastSettings
     }
 
-    /// Shows an account that exists and leaves "add server".
-    public func select(_ id: String) {
-        guard !closed, !terms.state.pending, accounts.contains(where: { $0.id == id }) else { return }
-        if navigator.addServer { addServer.clear() }
-        waiting = nil
-        dropRequest { $0 != id }
-        for account in accounts where account.id != id { account.rooms.closeSearch() }
-        navigator = Navigator(selected: id)
-        leave.screenChanged()
-    }
-
-    public func openAddServer() {
-        guard !closed, !terms.state.pending, !navigator.addServer else { return }
-        addServer.clear()
-        waiting = nil
-        dropRequest()
-        navigator = Navigator(selected: navigator.selected, addServer: true)
-        leave.screenChanged()
-    }
-
-    /// What is open over the shown workspace's rooms.
-    public var places: [HomePlace] { ScreenRules.places(navigator, shown: selectedAccount?.id) }
-
-    /// Whether the workspace's rooms are on top with nothing over them: a tap that comes late does nothing.
-    public func showsRooms(of id: String) -> Bool {
-        !closed && screen == .home(id: id) && places.isEmpty && !browser.isUp && leave.ask == nil && warning == nil
-    }
-
-    /// From the rooms of the shown workspace, while they are in front; a room only when it is in the list.
-    public func open(_ place: HomePlace) {
-        guard case .home(let id) = screen, showsRooms(of: id), let rooms = account(id)?.rooms else { return }
-        var row: RoomRow?
-        if case .room(let rid) = place {
-            row = rooms.row(rid)
-            guard row != nil else { return }
-        }
-        dropRequest()
-        show(place, row, of: id)
-    }
-
-    private func show(_ place: HomePlace, _ row: RoomRow?, of id: String) {
-        guard let rooms = account(id)?.rooms else { return }
-        navigator.path = HomePath(server: id, places: [place])
-        rooms.open(row)
-        rooms.letGo()
-    }
-
-    /// What the back swipe leaves of the places. Anything else that a stack writes is out of date.
-    public func setPath(_ places: [HomePlace], for server: String) {
-        guard !closed, let path = navigator.path, path.server == server, path.places != places,
-            path.places.starts(with: places)
-        else { return }
-        navigator.path = places.isEmpty ? nil : HomePath(server: server, places: places)
-    }
-
-    /// Whoever was signed in no longer is, or the workspace is gone.
-    private func left(_ id: String) {
-        if navigator.path?.server == id { navigator.path = nil }
-        dropRequest { $0 == id }
-        pictures?.drop(id)
-    }
-
-    /// The person left the open room elsewhere, or it was deleted.
-    private func closeGoneRoom(of id: String) {
-        guard let path = navigator.path, path.server == id, case .room(let rid)? = path.places.last,
-            account(id)?.rooms.place(rid) == .gone
-        else { return }
-        navigator.path = nil
-    }
-
-    /// False when there is nothing to close.
-    @discardableResult
-    public func back() -> Bool {
-        guard !closed, let next = ScreenRules.back(navigator, from: screen) else { return false }
-        navigator = next
-        waiting = nil
-        addServer.clear()
-        leave.screenChanged()
-        return true
-    }
-
     /// The move has its place in the order when this returns. For a move to the background: a task
     /// that ends when the core is suspended, or cannot be now.
     @discardableResult
@@ -320,6 +244,7 @@ public final class AppModel {
         roomPrefs.close()
         pictures?.close()
         roomRequest = nil
+        openRooms.close()
         for account in accounts {
             account.close()
         }
@@ -348,7 +273,7 @@ public final class AppModel {
         leave.screenChanged()
     }
 
-    private func account(_ id: String) -> AccountModel? { accounts.first { $0.id == id } }
+    func account(_ id: String) -> AccountModel? { accounts.first { $0.id == id } }
 
     /// Whether a screen of this workspace shows that can be left so: it is not being removed, and for a
     /// sign-out not signed out already. Never under the browser window.
@@ -635,7 +560,7 @@ public final class AppModel {
     }
 
     /// The person went elsewhere: the link does not take over the screen when the list comes.
-    private func dropRequest(_ isOf: (String) -> Bool = { _ in true }) {
+    func dropRequest(_ isOf: (String) -> Bool = { _ in true }) {
         if let request = roomRequest, isOf(request.server) { roomRequest = nil }
     }
 
@@ -657,4 +582,9 @@ public final class AppModel {
         // The person's own tap on the screen in front of them: it does not wait for another one's link.
         if navigator.addServer, !browser.isBusy, leave.ask == nil { select(id) } else { bring(id) }
     }
+}
+
+extension AppModel: CustomReflectable {
+    /// `dump` would print the ids of servers.
+    public nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
 }

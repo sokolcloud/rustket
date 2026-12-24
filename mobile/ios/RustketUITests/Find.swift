@@ -219,7 +219,7 @@ extension Walk {
     /// The page of the room named `name`.
     func needPlace(_ name: String) async throws {
         try await need("no page of the room") {
-            element("place.title").exists && element("place.title").label == name
+            element("room.title").exists && element("room.title").label == name
         }
     }
 }

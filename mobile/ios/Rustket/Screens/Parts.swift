@@ -260,7 +260,7 @@ struct SymbolLine: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: symbol)
                 .accessibilityHidden(true)
-            Text(verbatim: text)
+            Text(verbatim: text).whole()
         }
         .foregroundStyle(color)
     }
@@ -286,7 +286,7 @@ struct BusyLine: View {
         HStack(spacing: 12) {
             ProgressView()
                 .accessibilityHidden(true)
-            Text(verbatim: texts.resolve(sentence))
+            Text(verbatim: texts.resolve(sentence)).whole()
         }
     }
 }
@@ -314,5 +314,21 @@ struct FieldRow<Field: View>: View {
         .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 20))
         .contentShape(.rect)
         .onTapGesture(perform: focus)
+    }
+}
+
+extension View {
+    /// Before iOS 26 the bar looks at a list only when it knows it: the lists here lie deeper than it looks, and
+    /// their lines would pass under a bar without a ground. From iOS 26 on every list has the bar's own edge.
+    func barWithGround() -> some View { modifier(BarWithGround()) }
+}
+
+private struct BarWithGround: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content
+        } else {
+            content.toolbarBackground(.visible, for: .navigationBar)
+        }
     }
 }
