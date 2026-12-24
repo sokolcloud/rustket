@@ -48,6 +48,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -261,8 +262,8 @@ fun MessageLine(
     encryptedExplained: Boolean = false,
     /** The user showed this row, collapsed by the facade (an ignored or blocked author). */
     shown: Boolean = false,
-    /** A tap on the collapsed line: the row is shown (kept with the timeline's memory). */
-    onShow: () -> Unit = {},
+    /** A tap on the collapsed line: the row of this id is shown (kept with the timeline's memory). */
+    onShow: (String) -> Unit = {},
     /** What a video call's card needs from the screen; null: no card is drawn. */
     calls: CallContext? = null,
     /** Goes on to the composer's field; false: it did not take the focus. */
@@ -336,7 +337,7 @@ fun MessageLine(
     val toRow = { if (input.inputMode == InputMode.Keyboard && openMenu != null && collapsed == null) rowFocus.requestFocus() }
     var showing by remember(row.id) { mutableStateOf(false) }
     val show = {
-        onShow()
+        onShow(row.id)
         showing = true
     }
     // What the spoiler hid is said, and the keyboard goes on from the button, which is gone, to the row.
@@ -1229,8 +1230,10 @@ private fun Failed(session: RoomSession, row: MessageRow, toRow: () -> Unit, toF
     val sending = str(R.string.mobile_room_sending)
     val discarded = str(R.string.mobile_room_discarded)
     val retrying by session.retrying.collectAsStateWithLifecycle()
-    val timeline by session.timeline.collectAsStateWithLifecycle()
-    val lines = RowTexts.failed(row.delivery, timeline?.header?.send)
+    // Of the whole timeline only this: it changes whenever somebody types.
+    val timeline = session.timeline.collectAsStateWithLifecycle()
+    val send by remember(timeline) { derivedStateOf { timeline.value?.header?.send } }
+    val lines = RowTexts.failed(row.delivery, send)
     val error = MaterialTheme.colorScheme.error
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {

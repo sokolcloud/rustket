@@ -3,6 +3,11 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// What the compiler may compare by content, so that an unchanged row is not composed again.
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
+}
+
 // The Rust workspace is the source of truth for the app version and for the version of the
 // rustls-platform-verifier AAR (it must match the crate rustls-platform-verifier-android).
 val repoRoot = rootProject.layout.projectDirectory.dir("../..")

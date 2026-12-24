@@ -164,7 +164,9 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   sign-out's error, a refused link ending the pending browser login, a queued browser URL of an
   ended login, the reading rule, the server's version), `RoomListTest` (each field of a row to what
   is drawn, folded sections, a list and its filter, the first load, the strip and its saved line,
-  links to rooms, the room screen, the settings), `RoomTimeTest`, `PictureLoaderTest`, the picture process's
+  links to rooms, the room screen, the settings), `RoomTimeTest`, `PictureLoaderTest`,
+  `RowStabilityTest` (a message row that did not change is not composed again: the types its functions
+  take, against `compose-stability.conf` and the compiled classes), the picture process's
   tests (`decoder/`: `DecoderPolicyTest` for order, blame and rests, `WireTest` for what is taken from it,
   `DecoderLinkTest` with a process that dies, hangs or lies as told, `DecoderGuardTest` over the sources), `LetterAvatarTest`, `SearchTest`,
   `RoomListCoreTest` (search, sign-out, rooms, drafts, the room's session and links over the stub),
@@ -2211,13 +2213,16 @@ helpers are in `ui/Common.kt`:
   main thread (`app/RoomList`: `RoomListView`, `RowRules`, `SectionRules`), held still while a
   finger is on the list (`ListHold`); the search sends `set_room_filter` after a pause
   (`FilterSender`) and shows only a list computed for its own filter (`ListRules`), with every
-  section open; folded sections per account and user for the life of the process; the room-list
+  section open; before the first load, with no saved rooms, it shows the progress bar and not that
+  nothing matches (`ListRules.knowsRooms`); folded sections per account and user for the life of the process; the room-list
   settings in a bottom sheet (`set_room_list_prefs`). Avatars and message pictures come through
   `Account.fetch_asset` only (one `PictureLoader` in `app/Pictures.kt`:
   per-account memory cache bounded in bytes (an eighth of the heap, at most 64 MiB), one download
   per image, cancelled when nothing waits, dropped at sign-out; an avatar's failure is paused, a
-  message picture's is tried again only on a tap or when the account reconnects; the cache is
-  emptied when the app's screens are hidden, `onTrimMemory`). The answer's
+  message picture's is tried again only on a tap or when the account reconnects; while the app's
+  screens are hidden only avatars stay, at most 8 MiB for all accounts, so that a list has its faces at
+  once afterwards and no message picture, an encrypted room's least of all, waits in the cache; what is on
+  the screen its view holds; the cache is emptied when the system asks for memory, `onTrimMemory`). The answer's
   `content_type` decides the decoder (`PictureRoutes`): SVG is never decoded, an unknown type only by
   the raster decoder; Android decodes PNG, JPEG, GIF, WebP, HEIF, AVIF and BMP, sampled down to the size
   drawn. Anything else (a raw photo, an icon) is the file it is, an avatar its letter, and no decoder sees it.

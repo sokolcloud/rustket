@@ -267,6 +267,29 @@ class RoomListTest {
     }
 
     @Test
+    fun aSearchDuringTheVeryFirstLoadWaitsForTheRooms() {
+        // The lists of one sign-in in their order, each with whether a room could be found by then.
+        var knows = false
+        fun next(list: RoomListSnapshot): ListContent {
+            knows = ListRules.knowsRooms(list, knows)
+            return ListRules.content(RoomListView.of(list, emptySet(), knows = knows), list.filter)
+        }
+        assertEquals(ListContent.Loading, next(snapshot(1u, "", loaded = false)))
+        assertEquals(ListContent.Searching, next(snapshot(2u, "zz", loaded = false)))
+        // The rooms came: now nothing matches.
+        assertEquals(ListContent.NothingFound, next(snapshot(3u, "zz")))
+        // Signed out and in again: another first load.
+        assertEquals(ListContent.Loading, next(snapshot(4u, "", loaded = false)))
+        assertEquals(ListContent.Searching, next(snapshot(5u, "zz", loaded = false)))
+        // Saved rooms can be searched before the load, by a list of them or by one of the matches.
+        next(snapshot(6u, "", section("channels", row("a")), loaded = false))
+        assertEquals(ListContent.NothingFound, next(snapshot(7u, "zz", loaded = false)))
+        next(snapshot(8u, "", loaded = false))
+        next(snapshot(9u, "a", section("channels", row("a")), loaded = false))
+        assertEquals(ListContent.NothingFound, next(snapshot(10u, "az", loaded = false)))
+    }
+
+    @Test
     fun anEmptyListIsNoRoomsOnlyOnceTheFirstLoadHasFinished() {
         // The facade's `loaded`: the list was computed after the account's first load.
         val loading = RoomListView.of(snapshot(2u, "", loaded = false), emptySet())

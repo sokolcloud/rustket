@@ -229,6 +229,8 @@ data class RoomListView(
      * (`RoomListSnapshot.loaded`): an empty list is "no rooms" only then.
      */
     val loaded: Boolean = false,
+    /** Whether a search can find nothing in it ([ListRules.knowsRooms]). */
+    val knows: Boolean = true,
 ) {
     /** The row of room [rid] in this list, folded sections included. */
     fun row(rid: String): RoomRow? = rows[rid]
@@ -257,9 +259,9 @@ data class RoomListView(
          * The lines of [snapshot]: without a filter the sections in [folded] are folded; a
          * filtered list (a search) folds only the sections in [searchFolded], which a search
          * starts empty, so that a match is never hidden behind a header folded before (the
-         * desktop's `search_collapsed`).
+         * desktop's `search_collapsed`). [knows]: [ListRules.knowsRooms] of it.
          */
-        fun of(snapshot: RoomListSnapshot, folded: Set<String>, searchFolded: Set<String> = emptySet()): RoomListView {
+        fun of(snapshot: RoomListSnapshot, folded: Set<String>, searchFolded: Set<String> = emptySet(), knows: Boolean = true): RoomListView {
             val foldedHere = if (searchFolds(snapshot.filter)) searchFolded else folded
             val items = ArrayList<RoomItem>()
             val seen = HashSet<String>()
@@ -282,7 +284,7 @@ data class RoomListView(
                     items += RoomItem.Room(section.id, row, RowRules.look(row), key)
                 }
             }
-            return RoomListView(snapshot.revision, snapshot.filter, items, count, snapshot.sections, snapshot.loaded)
+            return RoomListView(snapshot.revision, snapshot.filter, items, count, snapshot.sections, snapshot.loaded, knows)
         }
     }
 }
@@ -332,16 +334,26 @@ object ListRules {
      * [view] is the latest list; [wanted] the filter the screen asks for ("" without a search;
      * compared trimmed, as the core filters). An empty list is "no rooms" only once the
      * account's first load was applied ([RoomListView.loaded]). A list computed for another
-     * filter is never shown as the result of this one.
+     * filter is never shown as the result of this one. A search before any room has come
+     * ([RoomListView.knows]) still waits.
      */
     fun content(view: RoomListView, wanted: String): ListContent = when {
         view.filter.trim() != wanted.trim() -> ListContent.Searching
         view.revision == 0uL -> if (wanted.isBlank()) ListContent.Loading else ListContent.Searching
         view.roomCount > 0 -> ListContent.Rooms(view)
-        wanted.isNotBlank() -> ListContent.NothingFound
+        wanted.isNotBlank() -> if (view.knows) ListContent.NothingFound else ListContent.Searching
         view.loaded -> ListContent.NoRooms
         else -> ListContent.Loading
     }
+
+    /**
+     * Whether the account's rooms are there by [list], so that a search of them can find nothing: its
+     * first load was applied, or a list held a room (saved ones are there before the load).
+     * [before]: the answer for the list before it, which a filtered list without a room leaves as it
+     * is; an unfiltered one without rooms or load begins anew (a sign-in).
+     */
+    fun knowsRooms(list: RoomListSnapshot, before: Boolean): Boolean =
+        list.loaded || list.sections.any { it.rooms.isNotEmpty() } || before && list.filter.isNotBlank()
 
     /** How long a state that usually passes in a moment must last before the strip shows it. */
     const val QUIET_STRIP_MS = 2_000L

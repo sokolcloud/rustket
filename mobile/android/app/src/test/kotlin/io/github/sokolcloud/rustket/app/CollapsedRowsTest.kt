@@ -102,7 +102,7 @@ class CollapsedRowsTest {
         val branch = line.substringAfter("if (collapsed != null) {").substringBefore("return@Column")
         assertTrue(branch.contains("CollapsedLine(collapsed, show, openMenu, menuLabel, Modifier.readerStop(here))"))
         // The tap shows the row and only then says it.
-        assertTrue(line.contains("val show = {\n        onShow()\n"))
+        assertTrue(line.contains("val show = {\n        onShow(row.id)\n"))
         // Inside the branch: nothing of the message.
         for (banned in listOf("Body(", "Attachments(", "Reactions(", "ThreadLine(", "RichBlocks(", "Image", "Picture", "Note(", "model.")) {
             assertFalse("$banned in the collapsed branch", branch.contains(banned))
@@ -134,6 +134,6 @@ class CollapsedRowsTest {
             (listOf(java.io.File(screenRel), java.io.File("app/$screenRel")).firstOrNull { it.isFile } ?: error("$screenRel not found")).readText(),
         )
         assertTrue(screen.contains("shown = item.row.id in shownRows,"))
-        assertTrue(screen.contains("onShow = { memory.show(item.row.id) },"))
+        assertTrue(screen.contains("onShow = memory::show,"))
     }
 }

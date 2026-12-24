@@ -87,6 +87,9 @@ enum class PictureKind {
  * its downloads (sign-out, removal); [invalidate] forgets the avatars an `AvatarChanged` notice
  * names. Nothing here logs a URL or a name.
  *
+ * While the app's screens are hidden ([hidden] to [shown]) only avatars are kept, up to
+ * [HIDDEN_BYTES] of all accounts together: a list that is drawn anew then has its faces from the start.
+ *
  * The [maxParallel] places are for downloads, and for what needs no decoder (a letter, a file that
  * is no picture). A picture for the decoder leaves its place and waits outside with its bytes, at
  * most [QUEUED] of them (those of [SMALL] bytes not counted) with [QUEUED_BYTES], [HEAVY_HELD] of those [heavy] to decode; the bytes of a
@@ -136,6 +139,7 @@ class PictureLoader<T : Any>(
     private val lock = Any()
     private val cache = LinkedHashMap<Key, T>(64, 0.75f, true)
     private var cachedBytes = 0L
+    private var isHidden = false
     private val failures = HashMap<Key, Failure>()
     private val flights = HashMap<Key, Flight<T>>()
     private val epochs = HashMap<String, Long>()
@@ -278,10 +282,12 @@ class PictureLoader<T : Any>(
         if (!current(key, epoch, self)) return@synchronized
         failures.remove(key)
         tapped -= key
+        if (isHidden && key.kind != PictureKind.AVATAR) return@synchronized
         cache.put(key, image)?.let { cachedBytes -= sizeOf(it) }
         cachedBytes += sizeOf(image)
+        val most = if (isHidden) minOf(maxBytes, HIDDEN_BYTES) else maxBytes
         val it = cache.entries.iterator()
-        while (cachedBytes > maxBytes && it.hasNext()) {
+        while (cachedBytes > most && it.hasNext()) {
             val eldest = it.next()
             if (eldest.key == key) continue
             cachedBytes -= sizeOf(eldest.value)
@@ -336,19 +342,32 @@ class PictureLoader<T : Any>(
     }
 
     /**
-     * Keeps at most [bytes] of decoded pictures, the least recently used go first (the system
-     * asks for memory, the app went to the background). Views keep what they show; one that
-     * comes on screen again loads it again.
+     * Keeps at most [bytes] of decoded pictures, the least recently used go first (0 when the system
+     * asks for memory). Views keep what they show; one that comes on screen again loads it again.
      */
-    fun trimTo(bytes: Long) {
-        synchronized(lock) {
-            val it = cache.entries.iterator()
-            while (cachedBytes > bytes && it.hasNext()) {
-                cachedBytes -= sizeOf(it.next().value)
-                it.remove()
-            }
+    fun trimTo(bytes: Long) = synchronized(lock) { trim(bytes) }
+
+    private fun trim(bytes: Long) {
+        val it = cache.entries.iterator()
+        while (cachedBytes > bytes && it.hasNext()) {
+            cachedBytes -= sizeOf(it.next().value)
+            it.remove()
         }
     }
+
+    /**
+     * The app's screens are hidden: every message's picture goes, those of encrypted rooms among
+     * them, and avatars stay up to [HIDDEN_BYTES]. What a download still brings is held to the same
+     * until [shown].
+     */
+    fun hidden() = synchronized(lock) {
+        isHidden = true
+        dropWhere { it.kind != PictureKind.AVATAR }
+        trim(HIDDEN_BYTES)
+    }
+
+    /** The app's screens are back. */
+    fun shown() = synchronized(lock) { isHidden = false }
 
     /** Forgets everything of account [serverId] and cancels its downloads. */
     fun dropAccount(serverId: String) {
@@ -374,8 +393,8 @@ class PictureLoader<T : Any>(
         changesFlow.update { it + 1 }
     }
 
-    /** Removes matching entries; returns the downloads to cancel (outside the lock). */
-    private fun removeWhere(match: (Key) -> Boolean): List<Deferred<T?>> {
+    /** Removes the matching images. */
+    private fun dropWhere(match: (Key) -> Boolean) {
         val it = cache.entries.iterator()
         while (it.hasNext()) {
             val e = it.next()
@@ -384,6 +403,11 @@ class PictureLoader<T : Any>(
                 it.remove()
             }
         }
+    }
+
+    /** Removes matching entries; returns the downloads to cancel (outside the lock). */
+    private fun removeWhere(match: (Key) -> Boolean): List<Deferred<T?>> {
+        dropWhere(match)
         failures.keys.removeAll { match(it) }
         tapped.removeAll { match(it) }
         val gone = flights.filterKeys(match)
@@ -392,6 +416,9 @@ class PictureLoader<T : Any>(
     }
 
     companion object {
+        /** The avatars kept while the app's screens are hidden: some 150 of an ordinary phone's lists, letters hardly count. */
+        const val HIDDEN_BYTES = 8L shl 20
+
         /** The pictures whose bytes are kept while they are decoded or wait for it, and how many bytes. */
         const val QUEUED = 12
 

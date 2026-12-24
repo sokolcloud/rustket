@@ -140,12 +140,14 @@ class RustketApp : Application() {
     }
 
     /**
-     * The app's screens are no longer visible (or the system asks for more): the decoded
-     * pictures go; a room that comes back loads what it shows again.
+     * The system asks for memory: every decoded picture goes. Hidden screens alone keep the faces
+     * ([trackForeground]), and so do the milder levels of an app in use, which before Android 14 may
+     * come again and again while somebody scrolls.
      */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && ::pictures.isInitialized) pictures.trimTo(0)
+        if (level < TRIM_RUNNING_CRITICAL || level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return
+        if (::pictures.isInitialized) pictures.trimTo(0)
     }
 
     /**
@@ -158,11 +160,13 @@ class RustketApp : Application() {
             onBackground = {
                 core.audio?.stop()
                 pictureDecoder.hidden()
+                pictures.hidden()
                 core.appHidden()
                 core.toBackground()
             },
             onForeground = {
                 pictureDecoder.shown()
+                pictures.shown()
                 core.appShown()
                 core.toForeground()
             },
@@ -237,5 +241,8 @@ class RustketApp : Application() {
 
         /** The app's copies of picked files being sent (`<cacheDir>/rustket/outgoing`, res/xml/file_paths.xml). */
         const val OUTGOING_DIR = "outgoing"
+
+        /** `ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL`, whose name is deprecated: Android 14 and later never send it. */
+        const val TRIM_RUNNING_CRITICAL = 15
     }
 }

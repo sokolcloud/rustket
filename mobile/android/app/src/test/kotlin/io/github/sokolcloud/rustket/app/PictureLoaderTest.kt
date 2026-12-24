@@ -805,4 +805,79 @@ class PictureLoaderTest {
         l.load(key("/b"))
         assertEquals(4, l.downloads)
     }
+
+    /** Of the sizes real ones have: an avatar 52 KB, a message's picture 1 MB. */
+    private fun sized() = PictureLoader(
+        scope = scope,
+        fetch = { serverId, url ->
+            gates[url]?.await()
+            Fetched("$serverId|$url".toByteArray(), null)
+        },
+        decode = { f, k -> Image(if (k.kind == PictureKind.AVATAR) 52_000 else 1_000_000, k.sizePx, String(f.bytes)) },
+        sizeOf = { it.bytes },
+        classify = PictureErrors::classify,
+        maxBytes = 64L shl 20,
+        clock = clock::get,
+    )
+
+    @Test
+    fun hiddenScreensKeepTheFacesAndNoMessagePicture() = runBlocking<Unit> {
+        val l = sized()
+        for (i in 1..10) l.load(key("/avatar/u$i"))
+        // Later than the faces, and more than what is kept: they push no face out.
+        for (i in 1..9) l.load(image("/file-upload/$i.png"))
+        l.load(image("rustket-e2e:/file-upload/sealed.png"))
+        l.hidden()
+        for (i in 1..10) assertTrue("face $i", l.cached(key("/avatar/u$i")) != null)
+        for (i in 1..9) assertNull(l.cached(image("/file-upload/$i.png")))
+        assertNull("of an encrypted room", l.cached(image("rustket-e2e:/file-upload/sealed.png")))
+        assertEquals(520_000L, l.bytes)
+        // Back on the screen: a face needs no download, a picture is kept again.
+        l.shown()
+        val before = l.downloads
+        l.load(key("/avatar/u1")).image()
+        assertEquals(before, l.downloads)
+        l.load(image("/file-upload/1.png")).image()
+        assertTrue(l.cached(image("/file-upload/1.png")) != null)
+        // The system asks for memory.
+        l.trimTo(0)
+        assertEquals(0L, l.bytes)
+        assertNull(l.cached(key("/avatar/u1")))
+    }
+
+    @Test
+    fun theFacesOfAllAccountsShareOneBound() = runBlocking<Unit> {
+        val l = sized()
+        for (s in 1..10) for (i in 1..40) l.load(key("/avatar/u$i", server = "s$s"))
+        assertTrue(l.bytes > PictureLoader.HIDDEN_BYTES)
+        l.hidden()
+        assertTrue("${l.bytes}", l.bytes in PictureLoader.HIDDEN_BYTES - 52_000..PictureLoader.HIDDEN_BYTES)
+        // Those seen last stay.
+        assertTrue(l.cached(key("/avatar/u40", server = "s10")) != null)
+        assertNull(l.cached(key("/avatar/u1", server = "s1")))
+        // One that comes while they are hidden takes the place of another.
+        l.load(key("/avatar/late", server = "s1")).image()
+        assertTrue("${l.bytes}", l.bytes <= PictureLoader.HIDDEN_BYTES)
+        assertTrue(l.cached(key("/avatar/late", server = "s1")) != null)
+        // A sign-out leaves nothing of its account, hidden or not.
+        l.dropAccount("s10")
+        for (i in 1..40) assertNull(l.cached(key("/avatar/u$i", server = "s10")))
+        for (s in 1..9) l.dropAccount("s$s")
+        assertEquals(0L, l.bytes)
+    }
+
+    @Test
+    fun aPictureThatComesWhileTheScreensAreHiddenIsNotKept() = runBlocking<Unit> {
+        val l = sized()
+        val gate = CompletableDeferred<Unit>()
+        gates["/file-upload/slow.png"] = gate
+        val waiting = async(Dispatchers.Default, CoroutineStart.UNDISPATCHED) { l.load(image("/file-upload/slow.png")) }
+        waitUntil("the download started") { l.downloads == 1 }
+        l.hidden()
+        gate.complete(Unit)
+        // Whoever waits still gets it.
+        waiting.await().image()
+        assertNull(l.cached(image("/file-upload/slow.png")))
+        assertEquals(0L, l.bytes)
+    }
 }

@@ -2933,12 +2933,14 @@ class AppCore(
         }
         entry.jobs += scope.launch {
             // Off the main thread; a slow screen gets the newest list, not every one.
+            var knows = false
             combine(entry.flows.roomList, entry.foldedFlow, entry.searchFoldedFlow) { list, folded, searchFolded ->
                 Triple(list, folded, searchFolded)
             }
                 .conflate()
                 .collect { (list, folded, searchFolded) ->
-                    val view = RoomListView.of(list, folded, searchFolded)
+                    knows = ListRules.knowsRooms(list, knows)
+                    val view = RoomListView.of(list, folded, searchFolded, knows)
                     entry.viewFlow.value = view
                     // The open room's latest row, for when the list no longer holds it (archived).
                     navFlow.value.room?.takeIf { it.serverId == entry.serverId }?.let { room ->

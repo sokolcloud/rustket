@@ -778,13 +778,16 @@ private fun Messages(
                     }
                 },
         ) {
-            itemsIndexed(view.items, key = { _, item -> item.key }, contentType = { _, item -> item.javaClass.simpleName }) { index, item ->
+            itemsIndexed(view.items, key = { _, item -> item.key }, contentType = { _, item -> item.javaClass }) { index, item ->
                 // The list is laid out from the bottom, and a screen reader's tree would have the newest row first:
                 // TalkBack then skips rows after one with several stops inside. The rows do not overlap, so this
                 // draws nothing differently.
                 val here = if (item is TimelineItem.Message && item.row.id == landing) Modifier.focusRequester(landed) else Modifier
-                Box(Modifier.zIndex(TimelineRules.rowOrder(index)).onFocusChanged { stand.at(item.key, it.isFocused) }.then(here)) {
+                val key = item.key
+                Box(Modifier.zIndex(TimelineRules.rowOrder(index)).onFocusChanged { stand.at(key, it.isFocused) }.then(here)) {
                     when (item) {
+                        // No lambda here may capture the item: it is a new one in each snapshot, and the row would
+                        // be composed again for it (RowStabilityTest).
                         is TimelineItem.Message -> MessageLine(
                             core,
                             serverId,
@@ -799,7 +802,7 @@ private fun Messages(
                             onUnlock = onUnlock,
                             encryptedExplained = explained,
                             shown = item.row.id in shownRows,
-                            onShow = { memory.show(item.row.id) },
+                            onShow = memory::show,
                             calls = calls,
                             toField = composerFocus::goOn,
                             called = item.row.id == called,

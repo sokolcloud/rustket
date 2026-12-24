@@ -86,7 +86,9 @@ class RoomListCoreTest {
         core.typeSearch(id, " gen")
         assertEquals(SearchState(" gen"), entry.search.value)
         entry.view.await("the list of the search") { it.filter == "gen" }
-        assertEquals(ListContent.NothingFound, ListRules.content(entry.view.value, entry.search.value!!.filter))
+        // The stub never sends the rooms: nobody knows yet that nothing matches.
+        assertFalse(entry.view.value.loaded)
+        assertEquals(ListContent.Searching, ListRules.content(entry.view.value, entry.search.value!!.filter))
         core.closeSearch(id)
         assertNull(entry.search.value)
         entry.view.await("the list without a filter") { it.filter == "" }
