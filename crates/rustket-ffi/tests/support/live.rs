@@ -93,11 +93,15 @@ fn rt() -> &'static tokio::runtime::Runtime {
 /// `Drop`, where a panic during unwinding aborts the process and hides the
 /// test's own failure.
 pub fn quietly<F: std::future::Future>(fut: F) -> Option<F::Output> {
+    quietly_within(Duration::from_secs(10), fut)
+}
+
+fn quietly_within<F: std::future::Future>(limit: Duration, fut: F) -> Option<F::Output> {
     if tokio::runtime::Handle::try_current().is_ok() {
         return None;
     }
     try_rt()?
-        .block_on(async { tokio::time::timeout(Duration::from_secs(10), fut).await })
+        .block_on(async { tokio::time::timeout(limit, fut).await })
         .ok()
 }
 
@@ -212,7 +216,7 @@ pub fn wait_timeline(
 }
 
 /// Polls `cond` until it holds (at most [`LIVE_WAIT`]).
-pub fn poll_until(what: &str, cond: impl Fn() -> bool) {
+pub fn poll_until(what: &str, mut cond: impl FnMut() -> bool) {
     let deadline = Instant::now() + LIVE_WAIT;
     while !cond() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -785,12 +789,16 @@ impl UserGuard {
     pub fn delete(&mut self) -> bool {
         let c = self.admin.0.clone();
         let id = self.id.clone();
-        let deleted = quietly(async move { c.admin_user_delete(&id, true).await });
+        let deleted = quietly_within(
+            LIVE_WAIT,
+            async move { c.admin_user_delete(&id, true).await },
+        );
         self.deleted = matches!(deleted, Some(Ok(_)));
         let c = self.admin.0.clone();
         let id = self.id.clone();
-        let gone =
-            quietly(async move { c.users_info(rocketchat::rest::UserLookup::Id(&id)).await });
+        let gone = quietly_within(LIVE_WAIT, async move {
+            c.users_info(rocketchat::rest::UserLookup::Id(&id)).await
+        });
         self.deleted && matches!(gone, Some(Err(_)))
     }
 

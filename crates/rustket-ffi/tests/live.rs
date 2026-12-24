@@ -16,8 +16,9 @@ mod support;
 use std::time::Duration;
 
 use rustket_ffi::{
-    AccountNotice, AccountPhase, AuthRejection, BrowserCompletion, Delivery, FfiError, LinkOutcome,
-    LoginOutcome, LoginServiceKind, TwoFactorMethod, UserRef,
+    AccountNotice, AccountPhase, AccountSnapshot, AuthRejection, BrowserCompletion, Delivery,
+    FfiError, LinkOutcome, LoginOutcome, LoginServiceKind, PresenceStatus, TwoFactorMethod,
+    UserRef,
 };
 use support::account::{Seen, online};
 use support::live::*;
@@ -359,7 +360,9 @@ fn live_suspend_post_resume_delta() {
 /// `disconnect` for 15 s and meanwhile holds a push for 120 s while the
 /// user's connections say online (`statusConnection`), but not while they
 /// say away. The resumed session is online again by itself. A throwaway
-/// user, so that no other device of the user keeps the status online.
+/// user, so that no other device of the user keeps the status online. The
+/// app waits only 0.7 s for the answer, so a suspension a slow server did
+/// not answer is repeated.
 #[test]
 fn live_suspend_says_away() {
     let Some(server) = server() else { return };
@@ -380,23 +383,34 @@ fn live_suspend_says_away() {
         login(&account, &user.username, &password),
         Ok(LoginOutcome::SignedIn)
     );
-    wait_state(&rec, "online", online);
-    poll_until("online on the server", || {
-        connection().as_deref() == Some("online")
-    });
-
-    let rk = device.rk.clone();
-    call("suspend", async move { rk.suspend().await }).unwrap();
-    // Without the away the server says online here for 15 s.
-    poll_until("away on the server", || {
-        connection().as_deref() == Some("away")
-    });
-
-    device.rk.resume();
-    wait_state(&rec, "online again", online);
-    poll_until("online on the server again", || {
-        connection().as_deref() == Some("online")
-    });
+    // Said only by a session that knows itself online.
+    let own_online = |s: &AccountSnapshot| {
+        online(s)
+            && s.me
+                .as_ref()
+                .is_some_and(|me| me.status == PresenceStatus::Online)
+    };
+    let mut away = false;
+    for round in 0.. {
+        wait_state(&rec, "online", own_online);
+        poll_until("online on the server", || {
+            connection().as_deref() == Some("online")
+        });
+        if away {
+            break;
+        }
+        assert!(round < 5, "never away on the server");
+        let rk = device.rk.clone();
+        call("suspend", async move { rk.suspend().await }).unwrap();
+        // Without the away the server says online here for 15 s, then
+        // offline.
+        poll_until("away or offline on the server", || {
+            let now = connection();
+            away = now.as_deref() == Some("away");
+            away || now.as_deref() == Some("offline")
+        });
+        device.rk.resume();
+    }
     assert_eq!(logout(&account), Ok(()));
 }
 
