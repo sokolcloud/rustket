@@ -17,6 +17,7 @@ use crate::models::{
     Subscription, User, UserRef, UserStatus, lenient,
 };
 use crate::uikit::ServerInteraction;
+use crate::uikit::interaction::UI_INTERACTION_LIMIT;
 use crate::{RcDate, bound};
 
 /// Stream (publication) names.
@@ -642,8 +643,6 @@ const APPS_ARGS_LIMIT: usize = 1 << 20;
 /// JSON bytes of `userData`, `banners`, `calendar` and `webdav` payloads
 /// (`Null` past it: their content is not read).
 const EVENT_VALUE_LIMIT: usize = 64 << 10;
-/// JSON bytes of an app's `uiInteraction` (ignored past it).
-const UI_INTERACTION_LIMIT: usize = 4 << 20;
 /// JSON bytes of a bulk deletion's `replaceFileAttachmentsWith`.
 const REPLACE_FILE_LIMIT: usize = 16 << 10;
 /// Entries of `users` or `ids` of a bulk deletion past which it resets the room.
@@ -1199,6 +1198,16 @@ fn change<T: DeserializeOwned>(args: &[Value]) -> Option<(ChangeKind, T)> {
     Some((kind, parse(args.get(1)?)?))
 }
 
+/// A changed setting; one a list of settings would leave out for its weight
+/// is ignored (what was known stays until the next list).
+fn setting_change(args: &[Value]) -> Option<(ChangeKind, Setting)> {
+    if args.get(1).map_or(0, bound::value_weight) > crate::rest::LISTED_WEIGHT_MAX as u64 {
+        tracing::debug!("a changed setting over its bound");
+        return None;
+    }
+    change(args)
+}
+
 fn decode_notify_user(kind: &str, args: &[Value]) -> Decoded {
     let first = args.first();
     Ok(Some(match (kind, first) {
@@ -1574,7 +1583,7 @@ fn decode_notify_logged_admin(event: &str, args: &[Value]) -> Option<SessionEven
             }
         }
         "private-settings-changed" => {
-            let (kind, setting) = change::<Setting>(args)?;
+            let (kind, setting) = setting_change(args)?;
             SessionEvent::SettingChanged {
                 kind,
                 setting: Box::new(setting),
@@ -1591,7 +1600,7 @@ fn decode_notify_logged_admin(event: &str, args: &[Value]) -> Option<SessionEven
 fn decode_notify_all(event: &str, args: &[Value]) -> Option<SessionEvent> {
     Some(match event {
         "public-settings-changed" => {
-            let (kind, setting) = change::<Setting>(args)?;
+            let (kind, setting) = setting_change(args)?;
             SessionEvent::SettingChanged {
                 kind,
                 setting: Box::new(setting),

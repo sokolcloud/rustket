@@ -17,6 +17,11 @@ use crate::models::admin::{
 };
 use crate::rest::{Query, RestClient};
 
+/// A translation file of the server (the largest of 8.9.1 has 752 KB and
+/// weighs 2.7 MB).
+const TRANSLATIONS_BODY_MAX: usize = 8 << 20;
+const TRANSLATIONS_WEIGHT_MAX: u64 = 32 << 20;
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct LookupData {
@@ -214,8 +219,7 @@ impl RestClient {
             let body = crate::rest::error_body(resp).await?;
             return Err(Error::from_response(status, None, &body));
         }
-        let body =
-            crate::rest::record::read_capped(resp, crate::rest::record::JSON_BODY_MAX).await?;
+        let body = crate::rest::record::read_capped(resp, TRANSLATIONS_BODY_MAX).await?;
         server_translations_from_bytes(&body)
     }
 }
@@ -223,12 +227,17 @@ impl RestClient {
 /// Parses a server translation file (flat `{key: text}`); non-string values are
 /// skipped.
 pub fn server_translations_from_bytes(body: &[u8]) -> Result<HashMap<String, String>> {
-    let v: serde_json::Map<String, Value> = serde_json::from_slice(body).map_err(|e| {
+    let unavailable = |e| {
         Error::Protocol(format!(
             "translations unavailable: {}",
             crate::SafeJsonError(&e)
         ))
-    })?;
+    };
+    let v = match crate::rest::body_within(body, TRANSLATIONS_WEIGHT_MAX).map_err(unavailable)? {
+        None => return Err(Error::BodyTooLarge),
+        Some(Value::Object(v)) => v,
+        Some(_) => return Err(crate::rest::record::not_an_object()),
+    };
     Ok(v.into_iter()
         .filter_map(|(k, v)| match v {
             Value::String(s) => Some((k, s)),

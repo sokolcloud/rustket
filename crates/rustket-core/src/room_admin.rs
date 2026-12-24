@@ -582,8 +582,7 @@ pub async fn invite_users(
         }
     );
     for u in usernames {
-        let _: Value = rest
-            .post(&path, &json!({ "roomId": rid, "username": u }))
+        rest.post_ok(&path, &json!({ "roomId": rid, "username": u }))
             .await?;
     }
     Ok(())

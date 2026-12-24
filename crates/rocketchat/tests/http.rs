@@ -1518,8 +1518,8 @@ async fn a_silent_settings_method_falls_back_to_the_pages() {
     assert_eq!(log.lock().unwrap().len(), 2);
 }
 
-/// A server that fails both ways is an error, and one out of reach or an
-/// answer past the client's bounds is one without the pages.
+/// A server that fails both ways is an error; so is a list past the
+/// client's bounds both ways.
 #[tokio::test]
 async fn failed_settings_are_an_error() {
     let (pa, log) = serve(|_| Some(http_response("502 Bad Gateway", &[], "bad"))).await;
@@ -1528,7 +1528,14 @@ async fn failed_settings_are_an_error() {
     assert!(matches!(e, Error::Status { status: 502, .. }), "{e:?}");
     assert_eq!(log.lock().unwrap().len(), 2);
 
-    let (pa, log) = serve(|_| Some(settings_frame(200))).await;
+    let (pa, log) = serve(|req| {
+        Some(if req.starts_with("POST ") {
+            settings_frame(200)
+        } else {
+            settings_page(req, 200)
+        })
+    })
+    .await;
     let config = RestConfig {
         answer_kept_cap: 10_000,
         ..RestConfig::default()
@@ -1536,7 +1543,7 @@ async fn failed_settings_are_an_error() {
     let c = client_with(&format!("http://127.0.0.1:{pa}"), config);
     let e = c.settings_public_all().await.unwrap_err();
     assert!(matches!(e, Error::BodyTooLarge), "{e:?}");
-    assert_eq!(log.lock().unwrap().len(), 1);
+    assert_eq!(log.lock().unwrap().len(), 2);
 }
 
 /// Serves every connection for as long as the client uses it: each answer is

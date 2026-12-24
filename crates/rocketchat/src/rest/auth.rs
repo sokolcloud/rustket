@@ -6,7 +6,9 @@ use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::record::{Found, NestedSlot, OneSlot, TextSlot, not_an_object, root_record};
+use super::record::{
+    Found, NestedSlot, OneSlot, SIGN_IN_CAPS, TextSlot, not_an_object, root_record,
+};
 use super::{Credentials, Query, RestClient, field};
 use crate::auth::{TwoFactorCode, password_digest};
 use crate::error::{Error, Result};
@@ -142,7 +144,7 @@ impl RestClient {
     /// `GET /api/info`.
     pub async fn info(&self) -> Result<ServerInfo> {
         let url = self.server().api_root("info");
-        self.send(self.request(reqwest::Method::GET, &url, None))
+        self.send_within(self.request(reqwest::Method::GET, &url, None), SIGN_IN_CAPS)
             .await
     }
 
@@ -154,7 +156,9 @@ impl RestClient {
 
     /// `GET /api/v1/service.configurations` (public; same entries as `settings.oauth`).
     pub async fn service_configurations(&self) -> Result<Vec<LoginServiceConfig>> {
-        let v: Value = self.get("service.configurations", &Query::new()).await?;
+        let v: Value = self
+            .get_by_status("service.configurations", &Query::new())
+            .await?;
         field(v, "configurations")
     }
 

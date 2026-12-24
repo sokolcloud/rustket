@@ -434,6 +434,12 @@ impl ServerInteraction {
     }
 }
 
+/// Bytes of an app's interaction, on the `uiInteraction` stream (JSON
+/// size; ignored past it) and as the answer to a request.
+pub(crate) const UI_INTERACTION_LIMIT: usize = 4 << 20;
+/// Weight of such an answer: blocks weigh about 14 times their text.
+const UI_INTERACTION_WEIGHT: u64 = 64 << 20;
+
 /// Answer of `POST /api/apps/ui.interaction/{appId}` (HTTP 2xx).
 #[derive(Debug, Clone, PartialEq)]
 pub enum InteractionResponse {
@@ -445,18 +451,22 @@ pub enum InteractionResponse {
 }
 
 impl InteractionResponse {
-    /// Decodes a 2xx body.
+    /// Decodes a 2xx body of at most [`UI_INTERACTION_LIMIT`]
+    /// ([`crate::Error::BodyTooLarge`] past it).
     pub fn from_body(body: &[u8]) -> crate::Result<Self> {
         if body.iter().all(u8::is_ascii_whitespace) {
             return Ok(Self::Empty);
         }
-        let v: Value = serde_json::from_slice(body).map_err(|e| {
+        if body.len() > UI_INTERACTION_LIMIT {
+            return Err(crate::Error::BodyTooLarge);
+        }
+        let v = crate::rest::body_within(body, UI_INTERACTION_WEIGHT).map_err(|e| {
             crate::Error::Protocol(format!(
                 "invalid ui.interaction response ({})",
                 crate::SafeJsonError(&e)
             ))
         })?;
-        Ok(Self::from_value(v))
+        v.map(Self::from_value).ok_or(crate::Error::BodyTooLarge)
     }
 
     pub fn from_value(v: Value) -> Self {

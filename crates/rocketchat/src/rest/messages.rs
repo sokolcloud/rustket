@@ -104,6 +104,7 @@ impl RestClient {
                 params,
                 false,
                 record::METHOD_BODY_MAX,
+                self.config().answer_kept_cap,
                 result,
             )
             .await?;
@@ -360,6 +361,7 @@ impl RestClient {
                 json!([text, context, payload]),
                 false,
                 record::METHOD_BODY_MAX,
+                self.config().answer_kept_cap,
                 result,
             )
             .await?;

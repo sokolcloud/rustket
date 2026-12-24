@@ -1215,6 +1215,7 @@ const READERS: &[(&str, usize)] = &[
     ("delete", 2),
     ("delete_with", 3),
     ("send", 1),
+    ("send_within", 2),
     ("method_call", 2),
     ("method_call_anon", 2),
     ("method_call_raw", 3),
@@ -2639,7 +2640,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
 /// The number of `GAP` lines in `bounded_exempt.txt`, all sections. Each
 /// belongs to one known gap of [`GAP_GROUPS`], which says who can fill it,
 /// how large and where it reaches.
-const KNOWN_GAPS: usize = 31;
+const KNOWN_GAPS: usize = 25;
 
 /// One known gap: what members (or apps) can fill and the client reads
 /// whole, in words for a reader outside the project.
@@ -2660,20 +2661,6 @@ struct GapGroup {
 /// The known gaps, each once. Every `GAP` line of `bounded_exempt.txt` is in
 /// exactly one group ([`every_gap_is_in_one_group`]).
 const GAP_GROUPS: &[GapGroup] = &[
-    GapGroup {
-        name: "Answers read whole only to be dropped",
-        who: "any member: a room's last message (in the answer to an invite) and a message's \
-              sender (in the answer to deleting it); room owners and moderators: a room's name, \
-              topic and announcement (in the answer to an invite and to room actions)",
-        size: "one answer at a time, up to 64 MiB (JSON_BODY_MAX), parsed and dropped at once: \
-               nothing is kept",
-        reach: "every action that goes through post_ok: on the desktop deleting, starring, \
-                reacting to and reporting messages, following and reading threads, hiding, \
-                leaving and favouriting rooms, livechat actions (closing, forwarding a chat); in \
-                the mobile facade reacting, deleting a message, following and reading a thread; \
-                and inviting users from the desktop's room panel and a team's member list",
-        lines: &["RestClient::post_ok", "invite_users"],
-    },
     GapGroup {
         name: "Canned responses",
         who: "livechat agents, who save canned responses (text, shortcut, tags)",
@@ -2734,11 +2721,13 @@ const GAP_GROUPS: &[GapGroup] = &[
               offline message, conversation-finished text) they set through \
               livechat/appearance, with no length limit",
         size: "every public setting (public-settings/get), or a page of them (settings.public, the \
-               fallback), up to 64 MiB (JSON_BODY_MAX); every setting for the administrators' \
-               editor (private-settings/get) up to 256 MiB (METHOD_BODY_MAX); \
+               fallback), up to 64 MiB (JSON_BODY_MAX), each setting within 4 MiB \
+               (LISTED_WEIGHT_MAX) of weight; every setting for the administrators' \
+               editor (private-settings/get) up to 64 MiB (JSON_BODY_MAX); \
                one changed setting on the public-settings or private-settings stream in a DDP \
                frame of up to 16 MiB (SessionOptions::max_message_size) of text, built into at \
-               most 512 MiB (ELEMENT_HARD_CAP) of weight",
+               most 512 MiB (ELEMENT_HARD_CAP) of weight and kept only within 4 MiB \
+               (LISTED_WEIGHT_MAX)",
         reach: "every client (desktop and the mobile core) reads every public setting at every \
                 sync and keeps it, and applies the public-settings stream; the sessions of users \
                 who may view privileged settings (administrators) also read every changed setting \
@@ -2766,25 +2755,6 @@ const GAP_GROUPS: &[GapGroup] = &[
             "RestClient::engagement_dashboard",
             "RestClient::sessions_list_all",
             "RestClient::sessions_info_admin",
-        ],
-    },
-    GapGroup {
-        name: "App answers",
-        who: "an installed app answering a member's click or submit (a button of an app's \
-              message, an app's action button, a view the member submits): what the app \
-              answers can be members' input",
-        size: "a view answered over REST (ui_interaction) up to 64 MiB (JSON_BODY_MAX), though \
-               the same view on the uiInteraction stream is refused past 4 MiB \
-               (UI_INTERACTION_LIMIT) of JSON; uikit::Limits caps only counts, every string is \
-               kept whole",
-        reach: "the desktop's UIKit controller opens a view as a modal, a contextual bar beside a \
-                room or a banner and keeps the whole view (its raw value too) while it is open; \
-                the mobile facade has no caller",
-        lines: &[
-            "TextObject",
-            "TextI18n",
-            "RestClient::ui_interaction",
-            "RestClient::ui_interaction_with_timeout",
         ],
     },
 ];
@@ -3665,6 +3635,8 @@ const RECORD_HELPERS: &[&str] = &[
     "get_one",
     "post_one",
     "items",
+    "page",
+    "pages",
     "updated_since",
     "root_record",
 ];
@@ -3676,7 +3648,7 @@ const RAW_HELPERS: &[&str] = &["root"];
 /// is on the record path only when a record slot ([`RECORD_SLOTS`]) is
 /// among its arguments, built there or bound to a local first; a
 /// `ValueSlot`, a `TextSlot` or a `RootSlot` alone reads its value whole.
-const SLOT_HELPERS: &[&str] = &["records", "in_place", "method_call_into"];
+const SLOT_HELPERS: &[&str] = &["records", "records_within", "in_place", "method_call_into"];
 
 /// The record slots of `rest/record.rs` (types and constructors): each reads
 /// its records through their `Record` (the gate where they have one, see
@@ -3743,8 +3715,16 @@ const RECORDS_NOT_A_GATE: &[(&str, &str)] = &[
     ),
     (
         "Setting",
-        "the derive: settings_public_all reads public-settings/get one setting at a time, each \
-         within the element cap and all within the answer's kept bytes; Setting is a GAP type",
+        "the derive: public-settings/get and settings.public are read one setting at a time, each \
+         within LISTED_WEIGHT_MAX and all within one list's kept bytes; Setting is a GAP type",
+    ),
+    (
+        "CustomUserStatus",
+        "the derive, by pages: each within LISTED_WEIGHT_MAX; set by administrators",
+    ),
+    (
+        "SlashCommand",
+        "the derive, by pages: each within LISTED_WEIGHT_MAX; set by the server and its apps",
     ),
     (
         "ServiceRecovery",
@@ -4012,6 +3992,7 @@ enum Generic {
 /// it does.
 const GENERIC_REST_FNS: &[(&str, Generic)] = &[
     ("RestClient::send", Generic::Reader),
+    ("RestClient::send_within", Generic::Reader),
     ("RestClient::get", Generic::Reader),
     ("RestClient::post", Generic::Reader),
     ("RestClient::post_with", Generic::Reader),
@@ -4025,6 +4006,10 @@ const GENERIC_REST_FNS: &[(&str, Generic)] = &[
     ("RestClient::apps_get", Generic::Reader),
     ("RestClient::apps_send", Generic::Reader),
     ("RestClient::records", Generic::RecordHelper),
+    ("RestClient::records_within", Generic::RecordHelper),
+    ("RestClient::page", Generic::RecordHelper),
+    ("RestClient::pages", Generic::RecordHelper),
+    ("RestClient::pages_untimed", Generic::RecordHelper),
     ("RestClient::in_place", Generic::RecordHelper),
     ("RestClient::method_call_into", Generic::RecordHelper),
     ("RestClient::list", Generic::RecordHelper),
@@ -4036,6 +4021,7 @@ const GENERIC_REST_FNS: &[(&str, Generic)] = &[
     ("RestClient::updated_since", Generic::RecordHelper),
     ("root_record", Generic::RecordHelper),
     ("paged_records", Generic::RecordHelper),
+    ("off_worker", Generic::Given),
     ("parse_with", Generic::SlotParser),
     ("parse_slice", Generic::SlotParser),
     ("parse_reader", Generic::SlotParser),
@@ -4390,6 +4376,11 @@ fn ddp_config_sets_the_frame_reader() {
 /// (`Weigh::new`), with what they weigh.
 const WEIGH_NEW_SITES: &[(&str, &str)] = &[
     ("value_within", "one whole JSON text: a DDP frame"),
+    ("body_within", "a whole JSON body read as one Value"),
+    (
+        "ValueSlot::read",
+        "the result of a method read as one Value",
+    ),
     ("ListSeed::visit_seq", "each element of a record list"),
     ("OneSlot::read", "a single record under an envelope key"),
     ("RootSlot::read_root", "the body as one record"),
@@ -4482,6 +4473,7 @@ const VISIT_MAPS: &[(&str, MapRead)] = &[
     ("ListSeed", MapRead::Skips),
     ("Envelope", MapRead::Envelope),
     ("TextVisitor", MapRead::Skips),
+    ("ErrorVisitor", MapRead::Envelope),
     ("NestedVisitor", MapRead::Envelope),
     ("RootSeed", MapRead::ValueOf),
     ("HistoryVisitor", MapRead::Envelope),

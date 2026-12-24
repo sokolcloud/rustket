@@ -112,8 +112,10 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   decode a `%2F`. The route has no REST rate limit, only the DDP limiter's per token and method.
   `settings_public_all` asks this, for at most 10 s (a sixth of the API timeout) and 64 MiB, and
   then the pages whenever it brought no list: the method unknown or refused, a proxy's block page
-  with whatever status, no answer. Only a server out of reach or not trusted, or an answer too
-  large, is an error at once.
+  with whatever status, no answer, an answer too large. Only a server out of reach or not trusted
+  is an error at once.
+- A setting that weighs more than 4 MiB is left out of the list and ignored as a change (a
+  1 MB custom script passes); the others stay.
 - Filtering by ids: `settings.public?_id=Site_Name,CAS_login_url` (comma separated).
 - Entries: `{_id, value, enterprise, invalidValue?, modules?}`. `type` is not included.
 
@@ -374,10 +376,18 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     `/me` fails the initial load), and kept past 64 MiB of body when its weight fits (streamed
     past 8 MiB, no whole-body limit). A login answer is read in place to 8 MiB (`authToken` and
     `userId` whole, `me` as an element; `Error::BodyTooLarge` past it); a real one is about 2 KB.
-  - Every other JSON body is read to 64 MiB, a `method.call` body to 256 MiB
-    (`public-settings/get` to 64 MiB; its DDP frame is parsed once, on a blocking thread past
-    8 MiB); past it, or when the decoded length is known
-    to be larger, `Error::BodyTooLarge`.
+  - Every other JSON body is read to 64 MiB and, read as one value, weighed while it is built
+    (128 MiB, 64 MiB in the phone apps; parsed on a blocking thread past 8 MiB). A `method.call`
+    body that holds messages is read to 256 MiB, 64 MiB in the phone apps; its DDP frame is
+    parsed once. An app's answer to an interaction is read to 4 MiB, as on the stream. What is
+    asked before the sign-in (`/api/info`, `settings.oauth`, settings by id) is read to 1 MiB
+    and weighs at most 4 MiB. Past any of these, or when the decoded length is known to be
+    larger, `Error::BodyTooLarge`.
+  - Lists fetched whole by pages (`settings.public`, `custom-user-status.list`,
+    `commands.list`): pages of 100, at most 100 of them, one weight (128 MiB, 64 MiB in the
+    phone apps) and one time limit (five API timeouts) for all together, elements to 4 MiB. A
+    page longer than asked for is refused. Past a bound the list is what came before, with a
+    warn line; a first page past one, and the time limit, are errors.
     Neither error carries anything the server sent. A 2xx `method.call` frame that is not a JSON
     object is an invalid-JSON error without content. An error answer keeps `error`,
     `errorType`, `message` and `reason` to 512 characters and `details` only under 64 KiB.

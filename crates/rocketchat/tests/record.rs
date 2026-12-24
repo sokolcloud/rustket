@@ -478,7 +478,7 @@ fn assert_too_large(e: &Error) {
 async fn json_bodies_past_64_mib_are_too_large() {
     let (port, stats) = serve_stream(|_| long_body(65 << 20, None)).await;
     let c = client(port);
-    let e = tokio::time::timeout(Duration::from_secs(60), c.info())
+    let e = tokio::time::timeout(Duration::from_secs(60), c.emoji_custom_list(None))
         .await
         .unwrap()
         .unwrap_err();
@@ -492,41 +492,37 @@ async fn json_bodies_past_64_mib_are_too_large() {
     })
     .await;
     let c = client(port);
-    let e = tokio::time::timeout(Duration::from_secs(20), c.info())
+    let e = tokio::time::timeout(Duration::from_secs(20), c.emoji_custom_list(None))
         .await
         .expect("a body declared past the cap was read")
         .unwrap_err();
     assert_too_large(&e);
 }
 
-/// A `method.call` body past 256 MiB is too large, with no body bytes in the
-/// error. This test holds 256 MiB at its peak.
+/// A `method.call` body read as one value past 64 MiB is too large, with no
+/// body bytes in the error; so is one that holds messages past 256 MiB, and
+/// past 64 MiB on the phones. This test holds 256 MiB at its peak.
 #[tokio::test]
-async fn method_call_bodies_past_256_mib_are_too_large() {
-    let (port, _) = serve_stream(|_| long_body(257 << 20, None)).await;
+async fn method_call_bodies_have_a_bound() {
+    let (port, _) = serve_stream(|_| long_body(65 << 20, None)).await;
     let c = client(port);
-    let e = c
-        .method_call_raw("loadHistory", json!([]), false)
-        .await
-        .unwrap_err();
+    let e = c.method_call_raw("m", json!([]), false).await.unwrap_err();
     assert_too_large(&e);
-}
+    let phone = RestConfig {
+        element_weight_cap: rocketchat::bound::PHONE_ELEMENT_CAP,
+        answer_kept_cap: rocketchat::bound::PHONE_ANSWER_KEPT_CAP,
+        ..RestConfig::default()
+    };
+    let e = client_with(port, phone)
+        .provider_search("x", None, 10)
+        .await;
+    assert_too_large(&e.unwrap_err());
+    let e = c.provider_search("x", None, 10).await.unwrap_err();
+    assert!(!matches!(e, Error::BodyTooLarge), "{e:?}");
 
-/// Every public setting in one answer has the bound of one page.
-#[tokio::test]
-async fn public_settings_past_64_mib_are_too_large() {
-    let (port, _) = serve_stream(|req| {
-        if req.starts_with("POST ") {
-            long_body(65 << 20, None)
-        } else {
-            let page = r#"{"settings":[],"count":0,"offset":0,"total":0,"success":true}"#;
-            let page = std::iter::once(page.as_bytes().to_vec());
-            ("200 OK".into(), Vec::new(), Box::new(page))
-        }
-    })
-    .await;
-    let e = client(port).settings_public_all().await.unwrap_err();
-    assert_too_large(&e);
+    let (port, _) = serve_stream(|_| long_body(257 << 20, None)).await;
+    let e = client(port).provider_search("x", None, 10).await;
+    assert_too_large(&e.unwrap_err());
 }
 
 /// When the streamed parse fails part way, the call ends with the error and

@@ -443,7 +443,13 @@ impl Error {
     /// `{"status":"error","message":..}` and `{"status":"error","error":..,"message":..}`.
     /// `ratelimit_reset_ms` is the `x-ratelimit-reset` header (epoch milliseconds).
     pub fn from_response(status: u16, ratelimit_reset_ms: Option<i64>, body: &[u8]) -> Self {
-        let parsed: Option<ErrorBody> = serde_json::from_slice(body).ok();
+        // A long body is an answer read whole that says it failed: only its
+        // error fields are built.
+        let parsed: Option<ErrorBody> = if body.len() > crate::rest::ERROR_BODY_MAX {
+            crate::rest::error_fields(body).and_then(|b| serde_json::from_slice(&b).ok())
+        } else {
+            serde_json::from_slice(body).ok()
+        };
         let retry_after = || {
             ratelimit_reset_ms.map(|reset| {
                 let now = chrono::Utc::now().timestamp_millis();
@@ -451,9 +457,9 @@ impl Error {
             })
         };
         let Some(b) = parsed else {
-            let text = String::from_utf8_lossy(body)
+            let text = String::from_utf8_lossy(&body[..body.len().min(4 * ERROR_TEXT_MAX)])
                 .chars()
-                .take(512)
+                .take(ERROR_TEXT_MAX)
                 .collect::<String>();
             return match status {
                 401 => Error::Unauthorized {

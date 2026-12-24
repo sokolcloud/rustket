@@ -3,16 +3,13 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::record::{JSON_BODY_MAX, ListSlot};
-use super::{Query, RestClient, field, paginated};
+use super::record::{JSON_BODY_MAX, LISTED_MAX, ListSlot};
+use super::{Query, RestClient, field};
 use crate::RcDate;
 use crate::error::{Error, Result};
 use crate::models::{
     CustomEmoji, CustomUserStatus, Paginated, Permission, Role, Setting, SlashCommand, UpdatedSince,
 };
-
-/// Page size used when fetching complete lists (server cap: `API_Upper_Count_Limit`, 100).
-const PAGE: u64 = 100;
 
 #[derive(Deserialize)]
 struct EmojiEnvelope {
@@ -20,11 +17,11 @@ struct EmojiEnvelope {
 }
 
 /// Whether the pages of `settings.public` would fail as well: the server is
-/// out of reach or not trusted, or its settings are past the client's bounds.
+/// out of reach or not trusted.
 fn pages_fail_too(e: &Error) -> bool {
     match e {
         Error::Http(e) => e.is_connect(),
-        Error::Certificate { .. } | Error::Tls(_) | Error::BodyTooLarge => true,
+        Error::Certificate { .. } | Error::Tls(_) => true,
         _ => false,
     }
 }
@@ -32,21 +29,25 @@ fn pages_fail_too(e: &Error) -> bool {
 impl RestClient {
     /// One page of `settings.public` (works without login).
     pub async fn settings_public(&self, offset: u64, count: u64) -> Result<Paginated<Setting>> {
-        let v: Value = self
-            .get(
-                "settings.public",
-                &Query::new().push("offset", offset).push("count", count),
-            )
-            .await?;
-        paginated(v, "settings")
+        let number = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+        let (offset, count) = (number(offset), number(count).min(LISTED_MAX));
+        let page = self.page(
+            "settings.public",
+            "settings",
+            offset,
+            count,
+            self.list_cap(),
+        );
+        Ok(page.await?.0)
     }
 
     /// All public settings: one `public-settings/get` over `method.call`
     /// (no cap of 100, not counted by the REST limiter), or the pages of
     /// `settings.public` when that brings no list: the server does not know
     /// the method or refuses it, a proxy before it blocks the request in
-    /// whatever way, or no answer comes within a sixth of the API timeout
-    /// (10 s by default).
+    /// whatever way, no answer comes within a sixth of the API timeout
+    /// (10 s by default), or it is past the client's bounds. A setting past
+    /// [`super::LISTED_WEIGHT_MAX`] is left out.
     pub async fn settings_public_all(&self) -> Result<Vec<Setting>> {
         let bound = self.config().api_timeout / 6;
         let method = tokio::time::timeout(bound, self.settings_public_method()).await;
@@ -56,33 +57,25 @@ impl RestClient {
             Err(e) if pages_fail_too(&e) => return Err(e),
             Err(e) => tracing::debug!(error = %e, "public-settings/get failed; reading the pages"),
         }
-        self.settings_public_pages().await
+        self.pages("settings.public", "settings").await
     }
 
     /// The answer of `public-settings/get` without a date: a list of every
     /// public setting; `None` when it is not one, or is empty.
     async fn settings_public_method(&self) -> Result<Option<Vec<Setting>>> {
-        let list = ListSlot::<Setting>::new("result", self.element_cap());
+        let list = ListSlot::<Setting>::new("result", self.listed_cap()).most(LISTED_MAX);
         let list = self
-            .method_call_into("public-settings/get", json!([]), false, JSON_BODY_MAX, list)
+            .method_call_into(
+                "public-settings/get",
+                json!([]),
+                false,
+                JSON_BODY_MAX,
+                self.list_cap(),
+                list,
+            )
             .await?
             .or_empty();
         Ok((!list.items.is_empty()).then_some(list.items))
-    }
-
-    /// All public settings, page by page (100 each).
-    async fn settings_public_pages(&self) -> Result<Vec<Setting>> {
-        let mut all = Vec::new();
-        let mut offset = 0usize;
-        loop {
-            let page = self.settings_public(offset as u64, PAGE).await?;
-            let n = page.raw_len;
-            offset += n;
-            all.extend(page.items);
-            if n == 0 || offset as u64 >= page.total {
-                return Ok(all);
-            }
-        }
     }
 
     /// Selected public settings: `settings.public?_id=a,b,c`.
@@ -93,7 +86,7 @@ impl RestClient {
         let v: Value = self
             .get_by_status(
                 "settings.public",
-                &Query::new().push("_id", ids.join(",")).push("count", PAGE),
+                &Query::new().push("_id", ids.join(",")).push("count", 100),
             )
             .await?;
         field(v, "settings")
@@ -113,24 +106,9 @@ impl RestClient {
         Ok(e.emojis)
     }
 
+    /// All custom user statuses ([`Self::pages`]).
     pub async fn custom_user_status_list(&self) -> Result<Vec<CustomUserStatus>> {
-        let mut all = Vec::new();
-        let mut offset = 0usize;
-        loop {
-            let v: Value = self
-                .get(
-                    "custom-user-status.list",
-                    &Query::new().push("offset", offset).push("count", PAGE),
-                )
-                .await?;
-            let page: Paginated<CustomUserStatus> = paginated(v, "statuses")?;
-            let n = page.raw_len;
-            offset += n;
-            all.extend(page.items);
-            if n == 0 || offset as u64 >= page.total {
-                return Ok(all);
-            }
-        }
+        self.pages("custom-user-status.list", "statuses").await
     }
 
     /// Permissions (delta when `updated_since` is set).
@@ -150,25 +128,9 @@ impl RestClient {
         field(v, "roles")
     }
 
-    /// All slash commands.
+    /// All slash commands ([`Self::pages`]).
     pub async fn commands_list(&self) -> Result<Vec<SlashCommand>> {
-        let mut all = Vec::new();
-        let mut offset = 0usize;
-        loop {
-            let v: Value = self
-                .get(
-                    "commands.list",
-                    &Query::new().push("offset", offset).push("count", PAGE),
-                )
-                .await?;
-            let page: Paginated<SlashCommand> = paginated(v, "commands")?;
-            let n = page.raw_len;
-            offset += n;
-            all.extend(page.items);
-            if n == 0 || offset as u64 >= page.total {
-                return Ok(all);
-            }
-        }
+        self.pages("commands.list", "commands").await
     }
 
     /// Runs a slash command (`command` without the leading `/`). What the

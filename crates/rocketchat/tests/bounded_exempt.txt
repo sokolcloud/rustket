@@ -131,7 +131,7 @@ crates/rocketchat/src/models/settings.rs: LoginServiceConfig  ADMIN  settings.oa
 crates/rocketchat/src/models/settings.rs: MinimumClientVersions  SERVER  GET info: client versions the server asks for
 crates/rocketchat/src/models/settings.rs: ServerBuildInfo  SERVER  GET info: the server's build
 crates/rocketchat/src/models/settings.rs: ServerInfo  SERVER  GET info: the server's version and URLs
-crates/rocketchat/src/models/settings.rs: Setting  GAP  public-settings/get, settings.public (its fallback) and public-settings-changed: every public setting, also the Livechat_* texts (Livechat_title, Livechat_offline_message, Livechat_conversation_finished_text) livechat managers and monitors write through livechat/appearance with no length limit; read whole by every client at every sync and kept; private-settings-changed (sent only to users who may view privileged settings): read whole too, applied only by the desktop's settings editor while it is open
+crates/rocketchat/src/models/settings.rs: Setting  GAP  public-settings/get, settings.public (its fallback) and public-settings-changed: every public setting, also the Livechat_* texts (Livechat_title, Livechat_offline_message, Livechat_conversation_finished_text) livechat managers and monitors write through livechat/appearance with no length limit; read by every client at every sync and kept, one past LISTED_WEIGHT_MAX (4 MiB) left out; private-settings-changed (sent only to users who may view privileged settings): bounded the same, applied only by the desktop's settings editor while it is open
 crates/rocketchat/src/models/team.rs: RoomInfoExtended  TRANSPORT  envelope of rooms.info; its room, team and parent are gated (ROOM, TEAM, ROOM_PARENT)
 crates/rocketchat/src/models/team.rs: TeamListItem  TRANSPORT  entry of teams.list: a gated TEAM plus counts, refused by team_entry past MAX_ID
 crates/rocketchat/src/models/team.rs: TeamRoomOfUser  TRANSPORT  entry of teams.listRoomsOfUser: a gated ROOM plus a flag
@@ -169,8 +169,8 @@ crates/rocketchat/src/session/events.rs: RawPayload  TRANSPORT  borrowed view of
 crates/rocketchat/src/session/events.rs: RawUserRef  TRANSPORT  borrowed view of a notification's sender in the DDP frame
 crates/rocketchat/src/session/events.rs: SoundData  ADMIN  custom-sounds event envelope: sounds managed by administrators
 crates/rocketchat/src/session/events.rs: UserStatusData  ADMIN  updateCustomUserStatus event: statuses managed by administrators
-crates/rocketchat/src/uikit/text.rs: TextI18n  GAP  MESSAGE.blocks (VALUE 256 KiB) bounds it in a message; in an app's view it is bounded on the uiInteraction stream by UI_INTERACTION_LIMIT (4 MiB of JSON), over REST (ui_interaction) only by JSON_BODY_MAX (64 MiB): uikit::Limits caps counts, every string is kept whole; an i18n text object of a block (app views: set by apps, the "App answers" gap)
-crates/rocketchat/src/uikit/text.rs: TextObject  GAP  MESSAGE.blocks (VALUE 256 KiB) bounds it in a message; in an app's view it is bounded on the uiInteraction stream by UI_INTERACTION_LIMIT (4 MiB of JSON), over REST (ui_interaction) only by JSON_BODY_MAX (64 MiB): uikit::Limits caps counts, every string is kept whole; a text object of a block (app views: set by apps, the "App answers" gap)
+crates/rocketchat/src/uikit/text.rs: TextI18n  RULE  MESSAGE.blocks (VALUE 256 KiB) bounds it in a message; in an app's view UI_INTERACTION_LIMIT (4 MiB of JSON) does, on the uiInteraction stream and over REST (ui_interaction); an i18n text object of a block
+crates/rocketchat/src/uikit/text.rs: TextObject  RULE  MESSAGE.blocks (VALUE 256 KiB) bounds it in a message; in an app's view UI_INTERACTION_LIMIT (4 MiB of JSON) does, on the uiInteraction stream and over REST (ui_interaction); a text object of a block
 crates/rustket-core/src/cache/db.rs: Rid  LOCAL  the rid of a row of Rustket's cache
 crates/rustket-core/src/cache/mod.rs: CachedFollowed  LOCAL  Rustket's cache: a room's followed threads (bounded on read-back, 9e)
 crates/rustket-core/src/cache/mod.rs: CachedLaterScan  LOCAL  Rustket's cache: a room's last Later scan
@@ -239,8 +239,8 @@ crates/rocketchat/src/rest/admin/oauth_apps.rs: RestClient::oauth_apps_list  ADM
 crates/rocketchat/src/rest/admin/oauth_apps.rs: RestClient::oauth_app_get  ADMIN  oauth-apps.get: as oauth_apps_list
 crates/rocketchat/src/rest/admin/oauth_apps.rs: RestClient::oauth_app_create  ADMIN  oauth-apps.create: the administrator's new app, as oauth_apps_list
 crates/rocketchat/src/rest/admin/oauth_apps.rs: RestClient::oauth_app_update  ADMIN  oauth-apps.update: the administrator's app, as oauth_apps_list
-crates/rocketchat/src/rest/apps.rs: RestClient::ui_interaction  GAP  apps/ui.interaction: an installed app's answer to a member's click or submit (a view whose texts the app sets, which can be members' input), read whole to JSON_BODY_MAX (64 MiB), though the same view on the uiInteraction stream is refused past UI_INTERACTION_LIMIT (4 MiB); uikit::Limits caps only counts (blocks, elements, options), every string is kept whole and RawView keeps the raw value
-crates/rocketchat/src/rest/apps.rs: RestClient::ui_interaction_with_timeout  GAP  as ui_interaction (the same read with a caller's time limit)
+crates/rocketchat/src/rest/apps.rs: RestClient::ui_interaction  APP  apps/ui.interaction: an installed app's answer to a member's click or submit, read to UI_INTERACTION_LIMIT (4 MiB of JSON), as the same view on the uiInteraction stream
+crates/rocketchat/src/rest/apps.rs: RestClient::ui_interaction_with_timeout  APP  as ui_interaction (the same read with a caller's time limit)
 crates/rocketchat/src/rest/livechat.rs: RestClient::livechat_transfer_history  GAP  livechat/transfer.history: TransferData of every forward of the room (the forwarding staff's free-text comment, no maxLength; the agents' names and usernames; the previous department whole), read whole into Paginated through lenient::counted; no caller yet
 crates/rocketchat/src/rest/livechat.rs: RestClient::livechat_department_autocomplete  GAP  livechat/department.autocomplete: DepartmentRef names set by livechat managers and monitors, read whole; no caller yet
 crates/rocketchat/src/rest/livechat.rs: RestClient::canned_responses_all  GAP  canned-responses.get: CannedResponse (see [types]) read whole, with its createdBy UserRef
@@ -288,7 +288,6 @@ crates/rocketchat/src/rest/livechat.rs: RestClient::livechat_room_join  1  SERVE
 crates/rocketchat/src/rest/livechat.rs: RestClient::livechat_clear_room_priority  1  SERVER  DELETE livechat/room/:rid/priority: answers success only
 crates/rocketchat/src/rest/livechat.rs: RestClient::livechat_cancel_email_transcript  1  SERVER  DELETE livechat/transcript/:rid: answers success only
 crates/rocketchat/src/rest/livechat.rs: RestClient::delete_canned_response  1  SERVER  DELETE canned-responses/:_id: answers success only
-crates/rocketchat/src/rest/mod.rs: RestClient::post_ok  1  GAP  every action's answer (its many callers: chat.delete, room and member actions, livechat actions, …) is parsed whole into a Value (to JSON_BODY_MAX) only to see `success`, then dropped; answers hold what members set (chat.delete answers the sender's username and name, room actions a room record); a check of `success` that does not build the value would close it for every caller
 crates/rocketchat/src/rest/push.rs: RestClient::push_token_remove  1  SERVER  DELETE push.token of the caller's own device token: answers success only (a 404 when it held none)
 crates/rocketchat/src/rest/rooms.rs: RestClient::dm_set_blocked  1  SERVER  the blockUser / unblockUser method over method.call (servers before im.blockUser; the newer path is post_ok): the method answers true
 crates/rocketchat/src/rest/users.rs: RestClient::users_set_avatar  1  SERVER  users.setAvatar: answers success only
@@ -296,13 +295,12 @@ crates/rocketchat/src/rest/users.rs: RestClient::users_set_avatar  1  SERVER  us
 [whole-body]
 crates/rocketchat/src/e2e/payload.rs: list  1  WALKED  attachments and files of the plaintext value the PLAINTEXT gate has already walked (DecryptedMessage::from_walked)
 crates/rocketchat/src/models/admin/integrations.rs: channels  1  ADMIN  the channel list of an integration administrators configure
-crates/rocketchat/src/models/admin/settings.rs: parse_private_settings  1  GAP  private-settings/get: every setting with its value, read whole (method_call_raw, to METHOD_BODY_MAX) for the administrators' settings editor; the Livechat_* texts among them are set by livechat managers and monitors through livechat/appearance (the "Settings" gap)
+crates/rocketchat/src/models/admin/settings.rs: parse_private_settings  1  GAP  private-settings/get: every setting with its value, read whole (method_call_raw, to JSON_BODY_MAX) for the administrators' settings editor; the Livechat_* texts among them are set by livechat managers and monitors through livechat/appearance (the "Settings" gap)
 crates/rocketchat/src/models/misc.rs: History::from  1  TRANSPORT  the serde path of History (tests, a cached copy): every element goes through Message's gate (lenient::counted); the REST reads use record::history_from
 crates/rocketchat/src/models/misc.rs: SyncMessages::from  2  TRANSPORT  the serde path of SyncMessages: every element goes through Message's gate; the REST reads use record::sync_from
 crates/rocketchat/src/models/mod.rs: UpdatedSince::from  2  TRANSPORT  the serde path of UpdatedSince: every element goes through its type's Deserialize (the gate where it has a profile); the REST reads use the record helpers
 crates/rustket-core/src/create_room.rs: create  1  SELF  teams.create: reads only team.roomId of the team the user just created
 crates/rustket-core/src/room_admin.rs: run_call  1  SERVER  the answer of a room action is discarded (`let _: Value`)
-crates/rustket-core/src/room_admin.rs: invite_users  1  GAP  channels.invite / groups.invite answer a whole room record (member-set name, topic, announcement and its last message) read whole into a Value, then dropped
 crates/rustket-core/src/room_admin.rs: find_or_create_invite  1  SERVER  findOrCreateInvite: the invite's id, URL, counts and dates the server makes
 crates/rustket/src/omnichannel/glue.rs: AgentSignOut::revoke  1  SERVER  the DDP method logout (Session::call): it answers nothing; only whether it failed is kept
 crates/rustket/src/screens/account/api.rs: totp_enable  2  SELF  users.enableTotp / 2fa:enable: the user's own TOTP secret and URL

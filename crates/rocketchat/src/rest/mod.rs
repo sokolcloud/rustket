@@ -43,7 +43,8 @@ pub use livechat::{
 };
 pub use messages::{HistoryCursor, HistoryOptions};
 pub use push::{PushInfo, PushTokenKind, PushTokenRemoved};
-pub(crate) use record::value_within;
+use record::Caps;
+pub(crate) use record::{LISTED_WEIGHT_MAX, body_within, error_fields, value_within};
 #[doc(hidden)]
 pub use record::{built_depth, streamed_parses};
 pub use rooms::{
@@ -451,7 +452,20 @@ impl RestClient {
 
     /// Sends a request and unwraps the Rocket.Chat envelope into `T`.
     pub async fn send<T: DeserializeOwned>(&self, rb: RequestBuilder) -> Result<T> {
-        let value = self.send_value(rb).await?;
+        let weight = self.value_cap();
+        let body = record::JSON_BODY_MAX;
+        self.send_within(rb, Caps { body, weight }).await
+    }
+
+    /// [`Self::send`] for an answer of at most `caps`
+    /// ([`Error::BodyTooLarge`] past them).
+    pub(crate) async fn send_within<T: DeserializeOwned>(
+        &self,
+        rb: RequestBuilder,
+        caps: Caps,
+    ) -> Result<T> {
+        let (resp, status, reset) = self.respond(rb).await?;
+        let value = Self::json_value(resp, status, reset, caps).await?;
         Ok(serde_json::from_value(value)?)
     }
 
@@ -487,24 +501,21 @@ impl RestClient {
         Ok((resp, status, reset))
     }
 
-    /// A JSON answer as one `Value`, its body read to
-    /// [`record::JSON_BODY_MAX`] ([`Error::BodyTooLarge`] past it). Answers
-    /// that hold records go through `record` instead.
-    async fn send_value(&self, rb: RequestBuilder) -> Result<Value> {
-        let (resp, status, reset) = self.respond(rb).await?;
-        Self::json_value(resp, status, reset).await
-    }
-
-    /// The body of a 2xx answer, for [`Self::send_value`].
-    async fn json_value(resp: reqwest::Response, status: u16, reset: Option<i64>) -> Result<Value> {
-        let body = record::read_capped(resp, record::JSON_BODY_MAX).await?;
+    /// The body of a 2xx answer as one `Value` within `caps`
+    /// ([`Error::BodyTooLarge`] past them). Answers that hold records go
+    /// through `record` instead.
+    async fn json_value(
+        resp: reqwest::Response,
+        status: u16,
+        reset: Option<i64>,
+        caps: Caps,
+    ) -> Result<Value> {
+        let body = record::read_capped(resp, caps.body).await?;
         if body.iter().all(u8::is_ascii_whitespace) {
             return Ok(Value::Object(Default::default()));
         }
         // Not the body: it may hold messages, and error texts reach logs.
-        let value: Value = serde_json::from_slice(&body).map_err(|e| {
-            record::invalid_json(&e, body.len(), body.trim_ascii_start().starts_with(b"<"))
-        })?;
+        let (value, body) = record::weighed(body, caps.weight).await?;
         let failed = value.get("success").and_then(Value::as_bool) == Some(false)
             || value.get("status").and_then(Value::as_str) == Some("error");
         if failed {
@@ -519,7 +530,8 @@ impl RestClient {
         self.send(self.request(Method::GET, &url, None)).await
     }
 
-    /// [`Self::get`] for a public endpoint whose caller tells the server's
+    /// [`Self::get`] for a public endpoint asked before the sign-in
+    /// ([`record::SIGN_IN_CAPS`]) whose caller tells the server's
     /// refusal from the network's failure: a non-2xx answer whose body breaks
     /// off or stalls is still the error of its status. Elsewhere that is a
     /// network error, as the lost body may hold the code that matters
@@ -535,7 +547,7 @@ impl RestClient {
             tracing::debug!(status, "REST error response");
             return Err(status_error(resp, status, reset).await);
         }
-        let value = Self::json_value(resp, status, reset).await?;
+        let value = Self::json_value(resp, status, reset, record::SIGN_IN_CAPS).await?;
         Ok(serde_json::from_value(value)?)
     }
 
@@ -600,31 +612,34 @@ impl RestClient {
             .await
     }
 
-    /// `POST` whose response is only `{success: true}`.
+    /// `POST` of which only the success counts: what else the answer holds
+    /// is skipped unbuilt.
     pub async fn post_ok<B: Serialize + ?Sized>(&self, path: &str, body: &B) -> Result<()> {
-        let _: Value = self.post(path, body).await?;
-        Ok(())
+        self.records(self.post_request(path, body), ())
+            .await
+            .map(drop)
     }
 
     /// Calls a Meteor method over REST (`POST /api/v1/method.call/{name}`), the same
     /// as a DDP `method` frame. Use `anonymous` for `method.callAnon`. The body
-    /// is read to 256 MiB ([`Error::BodyTooLarge`] past it).
+    /// is read to 64 MiB and the result within the weight of any answer
+    /// ([`Error::BodyTooLarge`] past them).
     pub async fn method_call_raw(
         &self,
         name: &str,
         params: Value,
         anonymous: bool,
     ) -> Result<Value> {
-        let result = self
-            .method_call_into(
-                name,
-                params,
-                anonymous,
-                record::METHOD_BODY_MAX,
-                record::ValueSlot::new("result"),
-            )
-            .await?;
-        Ok(result.found.unwrap_or(Value::Null))
+        self.method_call_into(
+            name,
+            params,
+            anonymous,
+            record::JSON_BODY_MAX,
+            0,
+            record::ValueSlot::new("result", self.value_cap()),
+        )
+        .await?
+        .into_value()
     }
 
     /// Typed [`Self::method_call_raw`] (authenticated).
@@ -682,7 +697,10 @@ pub(crate) fn redirect_error(resp: &reqwest::Response) -> Error {
     let cross_origin = resolved
         .as_ref()
         .is_none_or(|u| !same_origin(u, resp.url()));
-    let location = resolved.map_or_else(|| raw.to_owned(), |u| u.to_string());
+    let mut location = resolved.map_or_else(|| raw.to_owned(), |u| u.to_string());
+    if let Some(at) = crate::bound::text::text_cut(&location, crate::bound::MAX_URL) {
+        crate::bound::text::cut_owned(&mut location, at, None);
+    }
     if cross_origin {
         tracing::warn!(%location, "refusing cross-origin redirect");
     }

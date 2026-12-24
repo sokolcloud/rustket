@@ -15,6 +15,7 @@ use crate::models::{
     AppStatus, AppStatusInfo, AppsCount, Banner, LanguageMap, language_map, lenient,
 };
 use crate::server_url::encode_segment;
+use crate::uikit::interaction::UI_INTERACTION_LIMIT;
 use crate::uikit::{InteractionResponse, UserInteraction};
 
 /// Client-side time limit of one UIKit interaction (`ActionManager` uses 5 s).
@@ -215,7 +216,7 @@ impl RestClient {
             );
             return Err(Error::from_response(status, reset, &body));
         }
-        let body = super::record::read_capped(resp, super::record::JSON_BODY_MAX)
+        let body = super::record::read_capped(resp, UI_INTERACTION_LIMIT)
             .await
             .map_err(|e| match e {
                 super::record::ReadError::Http(e) => map_timeout(e),
@@ -327,10 +328,11 @@ impl RestClient {
             return Err(Error::from_response(status, reset, &body));
         }
         let body = super::record::read_capped(resp, super::record::JSON_BODY_MAX).await?;
-        let failed = serde_json::from_slice::<Value>(&body).is_ok_and(|v| {
-            v.get("success").and_then(Value::as_bool) == Some(false)
-                || v.get("status").and_then(Value::as_str) == Some("error")
-        });
+        // Weighed as a whole; then its settings are read one at a time.
+        let (v, body) = super::record::weighed(body, self.value_cap()).await?;
+        let failed = v.get("success").and_then(Value::as_bool) == Some(false)
+            || v.get("status").and_then(Value::as_str) == Some("error");
+        drop(v);
         if failed {
             return Err(Error::from_response(status, reset, &body));
         }
