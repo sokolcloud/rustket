@@ -347,8 +347,8 @@ impl Room {
     /// When the snapshot that is laid out has another `viewing` than the one
     /// before, forget what was reported and report the rows on screen of this
     /// layout. That is the only occasion to report rows again: a handle shown,
-    /// a suspension, a reconnect, a new first unread message, the first page in
-    /// place of saved rows all bring a snapshot with a new number (a first
+    /// a suspension, a reconnect, missed messages filled in, a new first unread
+    /// message, the first page in place of saved rows all bring a snapshot with a new number (a first
     /// unread already seen stays seen while it is the first unread and the
     /// server has not marked it read).
     ///

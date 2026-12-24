@@ -656,6 +656,9 @@ struct ReadState {
     viewing: u64,
     /// The timeline the current viewing belongs to ([`timeline_mark`]).
     timeline: Option<TimelineMark>,
+    /// The subscription's last seen time (ms) when the first unread was last
+    /// followed ([`Self::marked_unread`]).
+    ls: Option<i64>,
     /// What was in the room when `mark_read` was called: rule B waits for
     /// nothing of it until `ls` changes.
     dismissed: Option<reading::Dismissed>,
@@ -679,6 +682,34 @@ impl ReadState {
     /// `ls` reaches it, and what was there when `mark_read` was called.
     fn covered(&self, ls: Option<i64>) -> Option<i64> {
         self.ls_due.max(self.dismissed.and_then(|d| d.upto(ls)))
+    }
+
+    /// Follows the subscription's last seen time to `ls` (ms); `counted`: it
+    /// has a number of unread messages. Whether that is a "mark unread" made
+    /// elsewhere: `ls` went back, or it changed and still lies below what a
+    /// mark sent from here covered, whose own change came in the same batch
+    /// or was lost. A "mark unread" always leaves a number, so without one
+    /// the latter is a read (another device's, or an earlier mark of this
+    /// one) that the server took before the mark: nothing is due but the
+    /// mark's change. With one it can be such a read and a counted message;
+    /// that costs a new viewing and no mark (`marked_upto` stays).
+    ///
+    /// What the marks sent from here covered is unread again then, also for
+    /// one in flight that fails.
+    fn marked_unread(&mut self, ls: i64, counted: bool) -> bool {
+        let before = self.ls.replace(ls);
+        let back = before.is_some_and(|b| ls < b);
+        let below = before != Some(ls) && self.ls_due.is_some_and(|due| ls < due);
+        if !(back || below && counted) {
+            return false;
+        }
+        self.ls_due = None;
+        self.due_state = None;
+        if let Some((_, _, due, state)) = &mut self.undo {
+            *due = None;
+            *state = None;
+        }
+        true
     }
 }
 
@@ -1195,32 +1226,33 @@ struct RoomBefore {
     rid: String,
     /// `Timeline::epoch`: it changes when the sync replaces the timeline.
     epoch: Option<(u64, u64)>,
-    /// The messages of the sync that were no row the timeline showed (not
+    /// The messages applied that were no row the timeline showed (not
     /// loaded, or not shown then; pending rows are held).
     new: Vec<String>,
     /// The sync brought the room's messages (a room sync of a resync).
     covered: bool,
     /// The room's sync failed: what it missed is not in the timeline.
     failed: bool,
+    /// The room's open threads.
+    threads: Vec<threads::ThreadBefore>,
 }
 
-/// What the timeline of open room `rid` holds before `syncs` (messages of
-/// that room) are applied.
+/// What the timeline of open room `rid` and its open threads hold before
+/// `messages` of that room are applied.
 fn room_before<'a>(
     actor: &Actor,
     rid: String,
-    syncs: impl IntoIterator<Item = &'a RoomSync>,
+    messages: impl IntoIterator<Item = &'a Message> + Clone,
 ) -> RoomBefore {
+    let threads = threads::before(actor, &rid, messages.clone());
     let t = actor.ws.timeline(&rid);
     let held = |id: &str| {
         t.and_then(|t| t.get(id)).is_some_and(|i| {
             i.is_pending() || reading::shown_position(&actor.ws, &rid, id).is_some()
         })
     };
-    let new = syncs
+    let new = messages
         .into_iter()
-        .filter(|rs| rs.rid == rid)
-        .flat_map(|rs| &rs.updated)
         // A longer id is never shown.
         .filter(|m| m.id.len() <= MAX_ID_LEN && !held(&m.id))
         .map(|m| m.id.clone())
@@ -1231,6 +1263,7 @@ fn room_before<'a>(
         new,
         covered: false,
         failed: false,
+        threads,
     }
 }
 
@@ -1246,7 +1279,12 @@ pub(super) fn before_sync(
     let rooms = open_rids(actor)
         .into_iter()
         .map(|rid| {
-            let mut b = room_before(actor, rid, syncs.iter().filter_map(|r| r.as_ref().ok()));
+            let messages = syncs
+                .iter()
+                .filter_map(|r| r.as_ref().ok())
+                .filter(|rs| rs.rid == rid)
+                .flat_map(|rs| &rs.updated);
+            let mut b = room_before(actor, rid.clone(), messages);
             let mut results = synced.iter().zip(syncs).filter(|(r, _)| **r == b.rid);
             b.covered = results.clone().next().is_some();
             b.failed = results.any(|(_, result)| result.is_err());
@@ -1268,13 +1306,10 @@ pub(super) fn before_sync(
 /// - A room whose timeline the sync replaced (or that loads it again)
 ///   starts a new viewing: what was reported belonged to the old one, and
 ///   the page loaded again may bring what was missing.
-/// - A room where it filled in a row at or below the newest report starts
-///   its range over (`reading::Seen::filled`): those reports were made
-///   while that message was missing, as after a reconnect before its resync
-///   ended. One that becomes the first unread makes a new number of the
-///   viewing also when nothing was reported ([`follow_first`]). A sync that only changed or deleted
-///   rows the timeline held keeps the range (a first unread it moves was
-///   held, so the reports passed over it or not, as for any deletion).
+/// - A room where it filled in a row starts a new viewing, reported rows or
+///   none ([`room_filled`]). A sync that only changed or deleted rows the
+///   timeline held keeps the range (a first unread it moves was held, so the
+///   reports passed over it or not, as for any deletion).
 pub(super) fn sync_filled(actor: &mut Actor, before: SyncBefore) {
     let SyncBefore { rooms, started } = before;
     if actor
@@ -1303,28 +1338,34 @@ pub(super) fn sync_filled(actor: &mut Actor, before: SyncBefore) {
     }
 }
 
-/// The range of open room `b.rid` after messages were applied to its
-/// timeline (see [`sync_filled`]).
+/// Open room `b.rid` after messages were applied to its timeline: rows filled
+/// in (a sync, the answer to a question, a page) start a new viewing, also
+/// when the first unread is an older one and stays. The host's reports of a
+/// layout without them may be on their way still, and a report made before
+/// together with a later one would cover them. A first unread that the
+/// reports covered before they came stays seen. Replies filled into an open
+/// thread are its own business ([`threads::filled`]).
 fn room_filled(actor: &mut Actor, b: &RoomBefore) {
+    for t in &b.threads {
+        threads::filled(actor, &b.rid, t);
+    }
     if follow_timeline(actor, &b.rid) {
         return;
     }
     let filled = b
         .new
         .iter()
-        .filter_map(|id| reading::shown_position(&actor.ws, &b.rid, id))
-        .min();
-    let Some(at) = filled else {
+        .any(|id| reading::shown_position(&actor.ws, &b.rid, id).is_some());
+    if !filled {
         return;
-    };
-    let inside = actor
-        .rooms
-        .rooms
-        .get_mut(&b.rid)
-        .is_some_and(|r| r.read.seen.filled(&at));
-    if inside {
-        next_viewing(actor, &b.rid);
     }
+    // One of the new rows that became the first unread ends the ranges here.
+    follow_first(actor, &b.rid);
+    let now = first_unread(actor, &b.rid);
+    if let Some(room) = actor.rooms.rooms.get_mut(&b.rid) {
+        room.read.seen.note(&now);
+    }
+    new_viewing(actor, &b.rid);
 }
 
 /// The session goes (the app is suspended): every open room drops its
@@ -1849,6 +1890,18 @@ fn page_done(
     };
     let shown_before = dto::shown_count(&actor.ws, rid);
     let first = actor.ws.timeline(rid).is_some_and(|t| !t.pagination.loaded);
+    // A page asks for the oldest row's millisecond again: a message of it may
+    // take its place below that row.
+    let oldest = actor
+        .ws
+        .timeline(rid)
+        .and_then(|t| t.iter().find(|i| !i.is_pending()))
+        .map(|i| dto::ts_ms(&i.message));
+    let same_ms = result
+        .iter()
+        .flatten()
+        .filter(|m| oldest.is_some_and(|o| dto::ts_ms(m) >= o));
+    let before = room_before(actor, rid.to_owned(), same_ms);
     // A page of an earlier timeline (reset, closed, reopened) is dropped.
     if !actor
         .ws
@@ -1857,6 +1910,7 @@ fn page_done(
         release_older(actor, rid);
         return;
     }
+    room_filled(actor, &before);
     let shown_after = dto::shown_count(&actor.ws, rid);
     let epoch_now = actor.ws.timeline(rid).map(|t| t.epoch());
     let newest = newest_from_others(&actor.ws, rid);
@@ -2608,7 +2662,21 @@ fn follow_timeline(actor: &mut Actor, rid: &str) -> bool {
 /// would bracket it. One that took its place among the rows shown (a message
 /// sent late, a row unhidden) starts the ranges over first. A page of older
 /// messages does neither: every layout without its rows holds newer ones only.
+///
+/// A "mark unread" made elsewhere ([`ReadState::marked_unread`]) starts a new
+/// viewing, and no first unread stays noted as seen: the user wants to be
+/// reminded of what was on screen or passed over before. An older change that
+/// comes after a newer one is dropped by the workspace.
 fn follow_first(actor: &mut Actor, rid: &str) {
+    let ls = last_seen(actor, rid);
+    let counted = actor.ws.subscription(rid).is_some_and(|s| s.unread > 0);
+    if let Some(ls) = ls
+        && let Some(room) = actor.rooms.rooms.get_mut(rid)
+        && room.read.marked_unread(ls, counted)
+    {
+        room.read.seen.unseen();
+        return new_viewing(actor, rid);
+    }
     let now = first_unread(actor, rid);
     let Some(room) = actor.rooms.rooms.get_mut(rid) else {
         return;
@@ -2872,7 +2940,7 @@ fn answered(actor: &mut Actor, rid: &str, question: u64, result: rocketchat::Res
         messages = rs.updated.len(),
         "the unread state was checked"
     );
-    let b = room_before(actor, rid.to_owned(), [&rs]);
+    let b = room_before(actor, rid.to_owned(), &rs.updated);
     deleted(actor, rid, &rs.deleted);
     actor.ws.apply_room_sync(rs);
     if actor.ws.timeline(rid).map(|t| t.epoch()) != b.epoch {
@@ -3025,6 +3093,8 @@ fn explicit_read(actor: &mut Actor, handle: u64, threads: bool, reply: Reply<()>
 }
 
 fn marked_read(actor: &mut Actor, rid: &str, read: u64, result: rocketchat::Result<()>) {
+    // A "mark unread" elsewhere may have come earlier in this batch.
+    follow_first(actor, rid);
     let result = result.map_err(|e| {
         let error = FfiError::of_action(&e);
         let kind = ErrorInfo::from(&error).kind;
@@ -3113,6 +3183,8 @@ fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
     if !shown {
         return;
     }
+    // As in `message_shown`: a change may have come earlier in this batch.
+    follow_first(actor, &rid);
     if !was {
         // Shown again: a new viewing (rule B; reports of hidden handles
         // never count).
@@ -3342,8 +3414,8 @@ fn mark_on_open(actor: &Actor) -> bool {
 /// is in flight, or done and the subscription still in the unread state it
 /// was sent at, is no wait: the mark's subscription change explains the
 /// state, and nothing is asked ([`unexplained`]). Once that state changed
-/// otherwise (a "mark unread" elsewhere whose `ls` is older than what the
-/// mark covered) the room shows that it waits, so a host offers its mark.
+/// without a new `ls` (a count that rose before its message came) the room
+/// shows that it waits, so a host offers its mark.
 fn reading_of(actor: &Actor, rid: &str, room: &OpenRoom) -> (dto::RoomReading, Option<String>) {
     let row = judge(actor, rid, room);
     let unread = !matches!(row, reading::Row::NoSubscription | reading::Row::NotUnread);
@@ -4239,6 +4311,300 @@ mod tests {
         let now = viewing(&actor);
         message_shown(&mut actor, 1, "m2", now);
         assert_ne!(seen(&actor), before, "a report after the page was ignored");
+    }
+
+    /// An older page that also brings a message of the oldest row's millisecond
+    /// puts it between that row and the next one: a new viewing. A page of
+    /// older rows alone keeps the number and what was reported. Seen to catch:
+    /// `page_done` without `room_filled`.
+    #[test]
+    fn a_page_that_fills_in_below_the_oldest_row_starts_a_viewing() {
+        use crate::account::actor::tests::app;
+        use crate::account::cache::tests::{live_actor, message};
+
+        let (_rk, app, _listener) = app();
+        let mut actor = live_actor(&app, "page-same-ms");
+        let shared = RoomShared::new(actor.shared.notify_handle(), Arc::new(Quiet));
+        let _rt = runtime::runtime().unwrap().enter();
+        assert_eq!(open(&mut actor, "r1".into(), 1, shared), Ok(()));
+        let at = |id: &str, ms: i64| {
+            let mut m = message(id);
+            m.ts = RcDate::from_millis(ms);
+            m.updated_at = m.ts;
+            m
+        };
+        let page = |actor: &mut Actor, messages: Vec<Message>| {
+            let (cursor, ticket) = actor.ws.begin_load_older_ticket("r1").unwrap();
+            page_done(actor, "r1", ticket, cursor, Ok(messages));
+        };
+        page(&mut actor, vec![at("b", 5_000), at("d", 6_000)]);
+        set_visible(&mut actor, 1, true);
+        let state = |a: &Actor| {
+            let read = &a.rooms.rooms["r1"].read;
+            (read.viewing, format!("{:?}", read.seen))
+        };
+        let viewing = state(&actor).0;
+        message_shown(&mut actor, 1, "b", viewing);
+        message_shown(&mut actor, 1, "d", viewing);
+        let reported = state(&actor);
+
+        page(&mut actor, vec![at("z", 4_000)]);
+        assert_eq!(state(&actor), reported, "older rows ended the viewing");
+
+        page(&mut actor, vec![at("x", 3_000), at("zz", 4_000)]);
+        let (now, seen) = state(&actor);
+        assert!(now > viewing, "a row between two others kept the number");
+        assert_ne!(seen, reported.1, "the range covers a row filled in");
+    }
+
+    /// Room `r1` of [`ReadRoom`] as a test looks at it after a batch.
+    #[derive(Debug, PartialEq)]
+    struct Looks {
+        reading: dto::RoomReading,
+        first: Option<String>,
+        marks: u64,
+        new_viewing: bool,
+    }
+
+    /// Room `r1` on screen under rule B: `ls` 2500, the messages `m1` to
+    /// `m4` of someone else at 1000 to 4000, all reported, and the mark they
+    /// brought in flight. Its change (`ls` 4500) did not come yet.
+    struct ReadRoom {
+        actor: Actor,
+        viewing: u64,
+        /// Marks sent, and the number of the last one.
+        marks: u64,
+        read: Option<u64>,
+        updated: i64,
+        _listener: std::net::TcpListener,
+        _rk: Arc<Rustket>,
+    }
+
+    impl ReadRoom {
+        fn new(name: &str) -> Self {
+            use crate::account::actor::tests::app;
+            use crate::account::cache::tests::live_actor;
+
+            let (rk, app, listener) = app();
+            let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+            // Its requests go unanswered: the test answers the marks.
+            let tls = rocketchat::TlsConfig::new().build().unwrap();
+            let mut actor = live_actor(&app, name);
+            let shared = RoomShared::new(actor.shared.notify_handle(), Arc::new(Quiet));
+            assert_eq!(open(&mut actor, "r1".into(), 1, shared), Ok(()));
+            let mut r = Self {
+                actor,
+                viewing: 0,
+                marks: 0,
+                read: None,
+                updated: 10_000,
+                _listener: listener,
+                _rk: rk,
+            };
+            r.change(2_500, 0, true);
+            let page = (1..=4).map(|i| Self::message(&format!("m{i}"), i * 1_000));
+            let (cursor, ticket) = r.actor.ws.begin_load_older_ticket("r1").unwrap();
+            page_done(&mut r.actor, "r1", ticket, cursor, Ok(page.collect()));
+            r.actor.rest = Some(RestClient::new(ServerUrl::parse(&url).unwrap(), &tls).unwrap());
+            r.actor.ws.apply_connection(ConnectionState::Connected);
+            set_visible(&mut r.actor, 1, true);
+            r.batch();
+            r.report(&["m1", "m2", "m3", "m4"]);
+            assert_eq!(r.batch().marks, 1);
+            assert_eq!(r.actor.rooms.rooms["r1"].read.ls_due, Some(4_000));
+            r
+        }
+
+        fn message(id: &str, ms: i64) -> Message {
+            let mut m = crate::account::cache::tests::message(id);
+            m.u.id = "u2".into();
+            m.ts = RcDate::from_millis(ms);
+            m.updated_at = m.ts;
+            m
+        }
+
+        /// A change of the subscription, applied in the batch that runs.
+        fn change(&mut self, ls: i64, unread: i64, alert: bool) {
+            self.updated += 1;
+            let mut sub = self.actor.ws.subscription("r1").unwrap().clone();
+            sub.ls = RcDate::from_millis(ls);
+            sub.unread = unread.try_into().unwrap();
+            sub.alert = alert;
+            sub.updated_at = RcDate::from_millis(self.updated);
+            let change = rustket_core::workspace::Change::Updated;
+            self.actor.ws.apply_subscription(change, sub);
+        }
+
+        fn report(&mut self, ids: &[&str]) {
+            for id in ids {
+                message_shown(&mut self.actor, 1, id, self.viewing);
+            }
+        }
+
+        fn answer(&mut self, ok: bool) {
+            let result = if ok {
+                Ok(())
+            } else {
+                Err(rocketchat::Error::Timeout("the test"))
+            };
+            marked_read(&mut self.actor, "r1", self.read.unwrap(), result);
+        }
+
+        /// The batch ends and is published.
+        fn batch(&mut self) -> Looks {
+            self.actor.after_batch();
+            let room = &self.actor.rooms.rooms["r1"];
+            let read = room.read.in_flight;
+            if read.is_some() && read != self.read {
+                self.read = read;
+                self.marks += 1;
+            }
+            let before = std::mem::replace(&mut self.viewing, room.read.viewing);
+            let (reading, first) = reading_of(&self.actor, "r1", room);
+            Looks {
+                reading,
+                first,
+                marks: self.marks,
+                new_viewing: self.viewing > before,
+            }
+        }
+    }
+
+    fn waits_for(id: &str, marks: u64, new_viewing: bool) -> Looks {
+        Looks {
+            reading: dto::RoomReading::FirstUnread,
+            first: Some(id.into()),
+            marks,
+            new_viewing,
+        }
+    }
+
+    fn settled(marks: u64) -> Looks {
+        Looks {
+            reading: dto::RoomReading::NotWaiting,
+            first: None,
+            marks,
+            new_viewing: false,
+        }
+    }
+
+    /// The change of a mark sent from here comes in one batch with the
+    /// "mark unread" made elsewhere after it, or never: the room waits for
+    /// the row it was marked from, also when a message comes, whether the
+    /// mark was answered before, after or failed. Seen to catch:
+    /// `follow_first` comparing with the last seen time it followed alone
+    /// (the server asked, a mark with the message), and without
+    /// `Seen::unseen`.
+    #[test]
+    fn a_mark_unread_that_hides_the_own_marks_change_waits_for_its_row() {
+        let _rt = runtime::runtime().unwrap().enter();
+        // From above the last seen time known here, also from the first
+        // unread noted as seen, and from below it.
+        for (ls, first) in [(3_999, "m4"), (2_999, "m3"), (1_999, "m2")] {
+            for merged in [true, false] {
+                for answered in ["before", "after", "failed"] {
+                    let case = format!("from {first}, merged {merged}, answered {answered}");
+                    let mut r = ReadRoom::new("unread-over-own");
+                    if answered == "before" {
+                        r.answer(true);
+                        r.batch();
+                    }
+                    if merged {
+                        r.change(4_500, 0, false);
+                    }
+                    r.change(ls, 1, true);
+                    assert_eq!(r.batch(), waits_for(first, 1, true), "{case}");
+                    if answered != "before" {
+                        r.answer(answered == "after");
+                        assert_eq!(r.batch(), waits_for(first, 1, false), "{case}");
+                    }
+                    r.actor.ws.apply_message(ReadRoom::message("m5", 5_000));
+                    r.change(ls, 2, true);
+                    assert_eq!(r.batch(), waits_for(first, 1, false), "{case}");
+                    r.report(&["m5"]);
+                    assert_eq!(r.batch(), waits_for(first, 1, false), "{case}");
+                    r.report(&[first]);
+                    assert_eq!(r.batch().marks, 2, "{case}");
+                }
+            }
+        }
+    }
+
+    /// As above while a second mark is in flight that then fails: what the
+    /// first one covered does not come back. Seen to catch: `undo` keeping
+    /// the `ls_due` of the earlier mark.
+    #[test]
+    fn a_failed_mark_does_not_bring_back_what_an_earlier_one_covered() {
+        let _rt = runtime::runtime().unwrap().enter();
+        let mut r = ReadRoom::new("unread-over-two");
+        r.answer(true);
+        r.batch();
+        r.actor.ws.apply_message(ReadRoom::message("m5", 5_000));
+        r.batch();
+        r.report(&["m5"]);
+        assert_eq!(r.batch().marks, 2);
+        r.change(2_999, 1, true);
+        assert_eq!(r.batch(), waits_for("m3", 2, true));
+        r.answer(false);
+        assert_eq!(r.batch(), waits_for("m3", 2, false));
+        r.report(&["m4", "m5"]);
+        assert_eq!(r.batch(), waits_for("m3", 2, false));
+        r.report(&["m3"]);
+        assert_eq!(r.batch().marks, 3);
+    }
+
+    /// Another device's read that the server took before the own mark lies
+    /// below it: no wait and no second mark, whether its change says read,
+    /// unread by an alert, or unread by a count, and the own mark's change
+    /// settles the room. Seen to catch: every last seen time below the own
+    /// mark taken for a "mark unread" (a second mark with an alert).
+    #[test]
+    fn a_read_elsewhere_below_the_own_mark_brings_no_second_mark() {
+        let _rt = runtime::runtime().unwrap().enter();
+        for (unread, alert) in [(0, false), (0, true), (1, true)] {
+            for answered in [true, false] {
+                let case = format!("unread {unread}, alert {alert}, answered {answered}");
+                let mut r = ReadRoom::new("read-below-own");
+                if answered {
+                    r.answer(true);
+                    r.batch();
+                }
+                r.change(3_500, unread, alert);
+                let looks = r.batch();
+                assert_eq!(looks.marks, 1, "{case}");
+                if unread == 0 {
+                    assert!(!looks.new_viewing, "{case}");
+                }
+                // The rows on screen, as a host reports them.
+                r.report(&["m2", "m3", "m4"]);
+                assert_eq!(r.batch().marks, 1, "{case}");
+                if !answered {
+                    r.answer(true);
+                    assert_eq!(r.batch().marks, 1, "{case}");
+                }
+                r.change(4_500, 0, false);
+                assert_eq!(r.batch(), settled(1), "{case}");
+                let read = &r.actor.rooms.rooms["r1"].read;
+                assert_eq!(read.ls_due, None, "{case}");
+            }
+        }
+    }
+
+    /// A change that leaves the last seen time alone (a count, a favourite)
+    /// says nothing about the mark sent from here: what it covered stays.
+    #[test]
+    fn a_change_without_a_new_last_seen_time_keeps_what_the_own_mark_covered() {
+        let _rt = runtime::runtime().unwrap().enter();
+        let mut r = ReadRoom::new("same-ls");
+        r.answer(true);
+        r.batch();
+        r.change(2_500, 3, true);
+        let looks = r.batch();
+        assert_eq!((looks.marks, looks.new_viewing), (1, false));
+        let read = &r.actor.rooms.rooms["r1"].read;
+        assert_eq!(read.ls_due, Some(4_000));
+        r.change(4_500, 0, false);
+        assert_eq!(r.batch(), settled(1));
     }
 
     /// The published rows of a room exist once: its handles' slots and

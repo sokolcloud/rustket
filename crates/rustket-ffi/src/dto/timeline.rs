@@ -108,10 +108,13 @@ pub struct TimelineSnapshot {
     /// `Room.message_shown`: pass the one of the snapshot whose rows are laid
     /// out. When the snapshot that is laid out has another number than the
     /// one before, forget what was reported and report the rows on screen of
-    /// this layout; nothing else asks for a report again. It grows whenever
+    /// this layout; nothing else asks for a report again. A host that begins
+    /// viewings itself after a movement that passed rows keeps what it needs
+    /// to judge that (the rows it reported since it last did): the facade may
+    /// keep the range over a new number. It grows whenever
     /// what was reported before counts no more: a handle shown, a suspension,
-    /// a reconnect, the first page or a new `epoch`, and whenever another
-    /// message becomes the first unread (missed ones filled in, a new one);
+    /// a reconnect, missed messages filled in, the first page or a new `epoch`,
+    /// and whenever another message becomes the first unread;
     /// that alone publishes a snapshot. No two viewings of a handle share a
     /// number, and none has 0.
     #[uniffi(default)]

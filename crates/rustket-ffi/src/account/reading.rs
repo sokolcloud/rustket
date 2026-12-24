@@ -40,16 +40,22 @@
 //!   `rooms::on_reconnect` for a new connection, but not for the session a
 //!   resume started: the suspension restarted it), and a room opened again
 //!   (a new `OpenRoom`);
-//! - a sync that filled in a message at or below the newest report, or
-//!   replaced the room's timeline (`rooms::sync_filled`, [`Seen::filled`]):
-//!   rows reported after a reconnect, before its resync ended, may bracket
-//!   messages that were missing then. A row the timeline held but did not
-//!   show and that the sync makes shown counts as filled in (only when the
-//!   same sync changes which rows are hidden: an edit cannot move a row).
-//!   The end of a sync that brought nothing at or below the newest report
-//!   keeps the range;
+//! - a sync, the answer to a question of row (e) or a page that filled in a
+//!   message, wherever it stands and whatever was reported, or a sync that
+//!   replaced the room's timeline (`rooms::sync_filled`,
+//!   `rooms::room_filled`): the rows on both sides of it may be reported from
+//!   a layout without it, or one before it and one after. A row the timeline
+//!   held but did not show and that the sync makes shown counts as filled in
+//!   (only when the same sync changes which rows are hidden: an edit cannot
+//!   move a row). The end of a sync that brought no row keeps the range, and
+//!   so does a page of older rows (one fills in only what shares the
+//!   millisecond of the oldest row held);
 //! - the first page of history, also in place of saved rows
-//!   (`rooms::follow_timeline`).
+//!   (`rooms::follow_timeline`);
+//! - a last seen time that went back, or changed and stays below what a mark
+//!   sent from here covered, a "mark unread" made elsewhere
+//!   (`rooms::follow_first`): only what is on screen from then on counts, and
+//!   no first unread stays noted as seen.
 //!
 //! A report may arrive late: the host laid its rows out before the restart
 //! and hands them in after it, with messages filled in between them by then.
@@ -70,18 +76,20 @@
 //! report again.
 //!
 //! A first unread the range covered is noted as seen when it is (at the
-//! report, and when a read mark goes out: [`Seen::note`]) and stays seen
+//! report, when a read mark goes out, and before rows filled in end the
+//! range: [`Seen::note`]) and stays seen
 //! across such a restart as long as it is the first unread, as the
 //! desktop's `seen_first_unread` does: a mark that failed (offline), also
 //! one in flight across the restart, is retried at the next change, the
 //! reconnect or the next show, as under rule A. Unlike the desktop's, it is
 //! forgotten once the server's `ls` reaches it ([`Seen::read_upto`]): a
 //! "mark unread" made elsewhere from that message waits for its row again.
-//! That needs the server's `ls` at or past what was marked to reach the
-//! facade: when the subscription change of the mark is lost (a suspension
-//! or a reconnect right after it) and the next `ls` seen is already an
-//! earlier one from a "mark unread", nothing is forgotten (nor
-//! `ReadState.ls_due`) and such a room can be marked without that row.
+//! When the mark's own subscription change comes in one batch with the "mark
+//! unread", or is lost (a suspension or a reconnect right after the mark), the
+//! new `ls` below what the mark covered shows it
+//! (`rooms::ReadState::marked_unread`). Only a "mark unread" with the very `ls`
+//! known before such a mark is not seen: the room is then marked with the next
+//! message, without that row.
 //!
 //! The rule, for a visible room whose subscription says unread (`unread`,
 //! or `alert` without unread threads), not [`Dismissed`] by an explicit mark
@@ -145,7 +153,7 @@
 //! one only if the reports passed over it: the first unread loaded by
 //! `load_older` (it is older than every row reported while it was not), a
 //! newer one within the range because the first went (deleted, hidden) or
-//! `ls` moved to it, and the same one measured from another time (the
+//! `ls` moved forward to it, and the same one measured from another time (the
 //! server's `ls` after a mark sent from here).
 //!
 //! The desktop's rule lives in its room view (`crates/rustket/src/room/mod.rs`,
@@ -154,10 +162,10 @@
 //! implemented again here against the workspace and `rustket_core`'s
 //! timeline. Where it differs:
 //! - After a mark sent from here, the first unread is measured from what
-//!   that mark covered until the server's new `ls` reaches it
-//!   (`ReadState.ls_due`), so a message that came meanwhile still waits for
-//!   its report (the desktop counts it once its row is on screen at the
-//!   bottom); from `ls` alone afterwards, so a "mark unread" elsewhere
+//!   that mark covered until the server's new `ls` reaches it or a "mark
+//!   unread" elsewhere ends that (`ReadState.ls_due`), so a message that came
+//!   meanwhile still waits for its report (the desktop counts it once its row
+//!   is on screen at the bottom); from `ls` alone afterwards, so a "mark unread" elsewhere
 //!   waits for the divider's row.
 //! - The desktop marks only while its view is at the bottom; the facade has
 //!   no viewport and marks once the first unread is covered.
@@ -289,6 +297,11 @@ impl Seen {
         self.ranges.clear();
     }
 
+    /// The room was marked unread elsewhere: no first unread stays seen.
+    pub(super) fn unseen(&mut self) {
+        self.earlier = None;
+    }
+
     /// `handle` is shown again, or gone: what it reported counts no more.
     pub(super) fn forget(&mut self, handle: u64) {
         self.ranges.remove(&handle);
@@ -323,11 +336,9 @@ impl Seen {
 
     /// A message the timeline did not show before took its place at position
     /// `at`: a range collected without it starts over when `at` is at or
-    /// below its newest report. Returns whether one did.
-    pub(super) fn filled(&mut self, at: &Position) -> bool {
-        let before = self.ranges.len();
+    /// below its newest report.
+    pub(super) fn filled(&mut self, at: &Position) {
         self.ranges.retain(|_, (_, hi)| at > hi);
-        self.ranges.len() < before
     }
 
     /// The first unread `now` is not the one it last followed.

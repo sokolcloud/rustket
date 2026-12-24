@@ -27,8 +27,8 @@
 //! state came ("explained") only decides when the question goes: at once,
 //! or after a grace period (3 s) otherwise; never sooner than a grace
 //! period after the previous question's answer. A reply of someone else
-//! that a question's answer fills in at or below the newest report ("a
-//! fill-in") holds the mark until it is reported. Rows of the table
+//! that a question's answer or a sync fills in at or below the newest report
+//! ("a fill-in") holds the mark until it is reported. Rows of the table
 //! ([`Row`]):
 //! - (a) the room catches up (a reconnect or a resume whose sync has not
 //!   been applied): waits;
@@ -191,9 +191,10 @@ struct ThreadRead {
     /// current viewing.
     seen: Option<Position>,
     /// Fill-ins: replies of someone else, shown and sent, that a question's
-    /// answer brought at or below `seen` while the thread did not hold
-    /// them. Each holds the mark until a visible handle reports it; it goes
-    /// when it is no longer such a row, and with the viewing or the state.
+    /// answer or a sync brought at or below `seen` while the thread did not
+    /// hold them, the oldest ones when there are more than fit. Each holds
+    /// the mark until a visible handle reports it; it goes when it is no
+    /// longer such a row, and with the viewing or the state.
     /// At most [`QUESTION_SIZE`] ids, each at most `MAX_ID_LEN` bytes.
     fills: BTreeSet<String>,
     /// The question in flight: its number (`RoomsState::next_question`),
@@ -1773,6 +1774,77 @@ fn ask(actor: &mut Actor, rid: &str, tmid: &str, f: &Facts) {
     });
 }
 
+/// An open thread before messages of its room are applied ([`filled`]).
+pub(super) struct ThreadBefore {
+    tmid: String,
+    /// Its newest reply ([`newest`]).
+    n: Option<Position>,
+    /// It showed a reply being sent.
+    pending: bool,
+    /// The replies of someone else among the messages that it did not hold.
+    new: Vec<String>,
+}
+
+/// [`ThreadBefore`] of every open thread of `rid`, before `messages` of that
+/// room are applied.
+pub(super) fn before<'a>(
+    actor: &Actor,
+    rid: &str,
+    messages: impl IntoIterator<Item = &'a Message> + Clone,
+) -> Vec<ThreadBefore> {
+    tmids(actor, rid)
+        .iter()
+        .map(|tmid| thread_before(actor, rid, tmid, messages.clone()))
+        .collect()
+}
+
+fn thread_before<'a>(
+    actor: &Actor,
+    rid: &str,
+    tmid: &str,
+    messages: impl IntoIterator<Item = &'a Message>,
+) -> ThreadBefore {
+    let t = actor.ws.thread(tmid);
+    let me = actor.ws.user_id();
+    let new = messages
+        .into_iter()
+        .filter(|m| m.rid == rid && m.tmid.as_deref() == Some(tmid) && m.id.len() <= MAX_ID_LEN)
+        .filter(|m| me != Some(m.u.id.as_str()) && t.is_none_or(|t| t.get(&m.id).is_none()))
+        .map(|m| m.id.clone())
+        .collect();
+    ThreadBefore {
+        tmid: tmid.to_owned(),
+        n: newest(&actor.ws, rid, tmid).0,
+        pending: t.is_some_and(|t| t.pending().next().is_some()),
+        new,
+    }
+}
+
+/// The messages of `b` were applied: the replies that took their place at or
+/// below the thread's newest make a new number of the viewing, and those at or
+/// below its newest report are fill-ins.
+pub(super) fn filled(actor: &mut Actor, rid: &str, b: &ThreadBefore) {
+    let mut new: Vec<(Position, &String)> = b
+        .new
+        .iter()
+        .filter_map(|id| Some((shown_position(&actor.ws, rid, &b.tmid, id)?, id)))
+        .collect();
+    new.sort_unstable();
+    if (new.iter()).any(|(at, _)| b.pending || b.n.as_ref().is_some_and(|n| at <= n)) {
+        // A report still to come of rows laid out without it says nothing of
+        // it: the host reports the new layout.
+        next_viewing(actor, rid, &b.tmid);
+    }
+    let Some(t) = thread_mut(actor, rid, &b.tmid) else {
+        return;
+    };
+    let read = &mut t.read;
+    let room = (QUESTION_SIZE as usize).saturating_sub(read.fills.len());
+    let below = |at: &Position| read.seen.as_ref().is_some_and(|s| at <= s);
+    let fills = new.iter().filter(|(at, _)| below(at)).take(room);
+    read.fills.extend(fills.map(|(_, id)| (*id).clone()));
+}
+
 /// The server answered question `question` of thread `tmid`, taken only by
 /// the open thread that asked it. Its replies are applied as the stream's
 /// are; the state counts as asked. A reply of someone else it brought that
@@ -1799,51 +1871,17 @@ pub(super) fn asked(
     match result {
         Ok(page) => {
             t.read.answered_read(stamp, tlm);
-            let seen = t.read.seen.clone();
             let replies = page.items.len();
-            let me = actor.ws.user_id().map(str::to_owned);
-            let pending = actor
-                .ws
-                .thread(tmid)
-                .is_some_and(|t| t.pending().next().is_some());
-            let mut brought = Vec::new();
+            let before = thread_before(actor, rid, tmid, &page.items);
             for m in page.items {
                 // Only the replies of this thread: a server answering
                 // anything else is not taken at its word.
                 if m.rid == rid && m.tmid.as_deref() == Some(tmid) && m.id.len() <= MAX_ID_LEN {
-                    let new = actor.ws.thread(tmid).is_none_or(|t| t.get(&m.id).is_none());
-                    if new && me.as_deref() != Some(m.u.id.as_str()) {
-                        brought.push(m.id.clone());
-                    }
                     actor.ws.apply_message(m);
                 }
             }
-            let mut fills = Vec::new();
-            let mut between = false;
-            for id in brought {
-                let Some(at) = shown_position(&actor.ws, rid, tmid, &id) else {
-                    continue;
-                };
-                between |= pending || n.as_ref().is_some_and(|n| at <= *n);
-                if seen.as_ref().is_some_and(|s| at <= *s) {
-                    fills.push(id);
-                }
-            }
-            if between {
-                // A report still to come of rows laid out without it says
-                // nothing of it: the host reports the new layout.
-                next_viewing(actor, rid, tmid);
-            }
-            let Some(t) = thread_mut(actor, rid, tmid) else {
-                return;
-            };
-            for id in fills {
-                if t.read.fills.len() >= QUESTION_SIZE as usize {
-                    break;
-                }
-                t.read.fills.insert(id);
-            }
-            let filled = t.read.fills.len();
+            filled(actor, rid, &before);
+            let filled = thread_mut(actor, rid, tmid).map_or(0, |t| t.read.fills.len());
             tracing::debug!(server = %actor.sid, rid, tmid, replies, filled, "thread question answered");
         }
         Err(e) => {

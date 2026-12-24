@@ -838,11 +838,12 @@ fn a_room_unread_by_its_threads_names_no_first_unread() {
 }
 
 /// A mark sent from here succeeded, and before its subscription change came
-/// the unread state changed otherwise (a "mark unread" elsewhere from an
-/// older message, with its change of the mark lost): the room shows that it
-/// waits (`AskingServer`, so a host offers its mark), and it still marks
-/// nothing by itself. Seen to catch: every room with a mark's `ls` due shown
-/// as `NotWaiting`.
+/// the unread state changed otherwise. A count that rose without a new last
+/// seen time: the room shows that it waits (`AskingServer`, so a host offers
+/// its mark). A "mark unread" elsewhere from an older message, the mark's
+/// change lost: it waits for that row. It marks nothing by itself. Seen to
+/// catch: every room with a mark's `ls` due shown as `NotWaiting`, and the
+/// mark's `ls` due kept after a "mark unread".
 #[test]
 fn a_changed_state_after_a_mark_shows_the_wait() {
     if proxied() {
@@ -861,12 +862,22 @@ fn a_changed_state_after_a_mark_shows_the_wait() {
     // Its change did not come: the room waits for it, which is no wait.
     obs.wait_timeline("the mark's change due", reading_is(RoomReading::NotWaiting));
     let mut sub = sub_event(MAIN);
-    sub["unread"] = json!(20);
+    sub["unread"] = json!(41);
+    sub["alert"] = json!(true);
+    sub["ls"] = json!({"$date": T0 + 79_500});
+    sub["_updatedAt"] = json!({"$date": T0 + 600_000});
+    stream_sub(&s.mock, sub);
+    obs.wait_timeline("the wait shown", reading_is(RoomReading::AskingServer));
+    let mut sub = sub_event(MAIN);
+    sub["unread"] = json!(1);
     sub["alert"] = json!(true);
     sub["ls"] = json!({"$date": T0 + 99_500});
     sub["_updatedAt"] = json!({"$date": T0 + 700_000});
     stream_sub(&s.mock, sub);
-    obs.wait_timeline("the wait shown", reading_is(RoomReading::AskingServer));
+    obs.wait_timeline("waiting for m100", |t| {
+        t.reading == RoomReading::FirstUnread
+            && t.first_unread_id.as_deref() == Some(mid(MAIN, 100).as_str())
+    });
     std::thread::sleep(WINDOW);
     assert_eq!(
         s.mock

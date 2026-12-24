@@ -7,7 +7,11 @@
 //! and reports the rows on screen. It lays snapshots out late and one after
 //! the other, and at times it reports the rows of an old layout again. A list at
 //! its end follows new rows without a jump, however many came (as Android's
-//! does); only the user's jump hides and shows the room.
+//! does); only the user's jump hides and shows the room. Two handles show the
+//! room, each with a list of its own, and what they tell the actor waits in its
+//! queue at times while messages, a sync or a page come. Messages are deleted
+//! and the room is read or marked unread elsewhere, at times right after a mark
+//! from here, whose own change then comes in the same batch or never.
 //!
 //! No automatic mark may go out while the oldest message from someone else
 //! the server holds as unread was never on screen (in a room never read:
@@ -28,7 +32,9 @@ const RID: &str = "r1";
 const SCREEN: usize = 3;
 const PAGE: usize = 8;
 /// Walks, 80 steps each (a few seconds in all).
-const SEEDS: u64 = 10;
+const SEEDS: u64 = 15;
+/// A walk that a kept range or a kept `ls_due` fails after a "mark unread".
+const UNREAD_ELSEWHERE: u64 = 46;
 
 struct Quiet;
 
@@ -56,9 +62,43 @@ impl Rng {
     }
 }
 
+/// One handle of the room and the list drawn from it.
+struct Host {
+    handle: u64,
+    shared: Arc<RoomShared>,
+    /// Published and not laid out yet, oldest first.
+    queue: VecDeque<Arc<TimelineSnapshot>>,
+    laid: Option<Arc<TimelineSnapshot>>,
+    reported: HashSet<(String, bool)>,
+    /// The id of the bottom row on screen; `None`: the list's end.
+    anchor: Option<String>,
+    visible: bool,
+}
+
+impl Host {
+    fn new(actor: &mut Actor, handle: u64) -> Self {
+        let shared = RoomShared::new(actor.shared.notify_handle(), Arc::new(Quiet));
+        assert_eq!(open(actor, RID.into(), handle, shared.clone()), Ok(()));
+        Self {
+            handle,
+            shared,
+            queue: VecDeque::new(),
+            laid: None,
+            reported: HashSet::new(),
+            anchor: None,
+            visible: false,
+        }
+    }
+}
+
+/// What a host told the actor.
+enum Told {
+    Shown(u64, String, u64),
+    Visible(u64, bool),
+}
+
 struct Walk {
     actor: Actor,
-    shared: Arc<RoomShared>,
     rng: Rng,
     seed: u64,
     /// The steps so far, for a failure's text.
@@ -68,6 +108,14 @@ struct Walk {
     history: Vec<Message>,
     /// 0: never read, the subscription has none.
     ls: i64,
+    /// Marked unread elsewhere and not read since: one unread is counted.
+    counted: bool,
+    /// The last seen time at the end of the last batch.
+    heard: i64,
+    /// Up to where the marks from here reached whose change was not heard yet.
+    covered: Option<i64>,
+    /// No more "mark unread" after a mark.
+    finishing: bool,
     // The connection.
     up: bool,
     /// The sync running since a reconnect.
@@ -76,16 +124,25 @@ struct Walk {
     late: Vec<Message>,
     /// An own message on its way: its id.
     own: Option<String>,
-    // The host.
-    /// Published and not laid out yet, oldest first.
-    queue: VecDeque<Arc<TimelineSnapshot>>,
-    laid: Option<Arc<TimelineSnapshot>>,
-    reported: HashSet<(String, bool)>,
-    /// The id of the bottom row on screen; `None`: the list's end.
-    anchor: Option<String>,
-    visible: bool,
+    /// Messages sent so far.
+    count: usize,
+    /// Deleted while the connection was down.
+    deleted: Vec<String>,
+    // The hosts: the one that acts and the other one.
+    host: Host,
+    other: Host,
+    /// Told and not handled yet, in order; kept while `held`.
+    told: VecDeque<Told>,
+    held: bool,
     /// Rows that were on screen.
     seen: HashSet<String>,
+    /// Rows a sync filled in.
+    filled: HashSet<String>,
+    /// The first unread moved by a read mark elsewhere or a deletion since the
+    /// last mark: rows that came live while a list at its end followed them
+    /// may count as passed over then (`docs/mobile.md`, open items), rows that
+    /// a sync filled in may not.
+    moved: bool,
     /// Up to where the user asked for a mark, without and with the messages
     /// only announced then, and `ls` then.
     asked: Option<([i64; 2], i64)>,
@@ -95,29 +152,35 @@ impl Walk {
     fn new(app: &Arc<crate::AppShared>, rest: &RestClient, seed: u64) -> Self {
         let mut actor = live_actor(app, &format!("walk-{seed}"));
         let base = RcDate::now().timestamp_millis() - 1_000_000;
-        let shared = RoomShared::new(actor.shared.notify_handle(), Arc::new(Quiet));
-        assert_eq!(open(&mut actor, RID.into(), 1, shared.clone()), Ok(()));
+        let host = Host::new(&mut actor, 1);
+        let other = Host::new(&mut actor, 2);
         actor.rest = Some(rest.clone());
         actor.ws.apply_connection(ConnectionState::Connected);
         let mut w = Self {
             actor,
-            shared,
             rng: Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
             seed,
             steps: Vec::new(),
             clock: base,
             history: Vec::new(),
             ls: 0,
+            counted: false,
+            heard: 0,
+            covered: None,
+            finishing: false,
             up: true,
             syncing: None,
             late: Vec::new(),
             own: None,
-            queue: VecDeque::new(),
-            laid: None,
-            reported: HashSet::new(),
-            anchor: None,
-            visible: false,
+            count: 0,
+            deleted: Vec::new(),
+            host,
+            other,
+            told: VecDeque::new(),
+            held: false,
             seen: HashSet::new(),
+            filled: HashSet::new(),
+            moved: false,
             asked: None,
         };
         for _ in 0..20 {
@@ -142,7 +205,8 @@ impl Walk {
         // Some messages share a millisecond with the one before.
         self.clock += if self.rng.below(4) == 0 { 0 } else { 1_000 };
         // Not in the order of their ids.
-        let id = format!("{}-{:03}", self.rng.below(10), self.history.len());
+        let id = format!("{}-{:03}", self.rng.below(10), self.count);
+        self.count += 1;
         let mut m = message(&id);
         m.u.id = user.into();
         m.ts = RcDate::from_millis(self.clock);
@@ -170,6 +234,13 @@ impl Walk {
             .history
             .iter()
             .any(|m| m.u.id != "u1" && ts(m) > self.ls);
+        // Marked unread elsewhere: only what is on screen from now on counts.
+        // The very last seen time heard before tells nothing.
+        let below = self.counted && self.heard != self.ls && self.covered > Some(self.ls);
+        if self.heard > self.ls || below {
+            self.seen.clear();
+            self.moved = false;
+        }
         self.clock += 1;
         let sub = Subscription {
             id: "s1".into(),
@@ -178,6 +249,7 @@ impl Walk {
             t: RoomType::Channel,
             open: true,
             alert,
+            unread: u64::from(alert && self.counted),
             ls: RcDate::from_millis(self.ls).filter(|_| self.ls > 0),
             updated_at: RcDate::from_millis(self.clock),
             ..Default::default()
@@ -185,20 +257,31 @@ impl Walk {
         self.actor.ws.apply_subscription(Change::Updated, sub);
     }
 
+    /// The last seen time the actor has; 0: none.
+    fn known_ls(&self) -> i64 {
+        let ls = self.actor.ws.subscription(RID).and_then(|s| s.ls);
+        ls.map_or(0, |d| d.timestamp_millis())
+    }
+
     /// The end of a batch, then the answer of a mark it sent.
     fn settle(&mut self) {
-        self.actor.after_batch();
-        self.published();
+        self.batch();
         while let Some(read) = self.in_flight() {
             self.judge();
             let ok = self.up && self.rng.below(3) > 0;
             self.answer_mark(read, ok);
-            self.actor.after_batch();
-            self.published();
+            self.batch();
             if !ok {
                 break;
             }
         }
+    }
+
+    fn batch(&mut self) {
+        self.actor.after_batch();
+        self.heard = self.known_ls();
+        self.covered = self.covered.filter(|c| self.heard < *c);
+        self.published();
     }
 
     fn in_flight(&self) -> Option<u64> {
@@ -210,9 +293,9 @@ impl Walk {
     }
 
     /// A mark went out: the first unread message was on screen, or the room
-    /// was never read and its first page is loaded.
+    /// was never read, as far as is known here, and its first page is loaded.
     fn judge(&self) {
-        if self.ls == 0 && self.loaded() {
+        if self.known_ls() == 0 && self.loaded() {
             return;
         }
         // Until an announced message comes, nothing tells it from the ones
@@ -221,7 +304,7 @@ impl Walk {
         assert!(
             unread
                 .iter()
-                .any(|m| m.is_none_or(|m| self.seen.contains(&m.id))),
+                .any(|m| m.is_none_or(|m| self.may_count(&m.id))),
             "seed {}: marked while {:?} was never on screen, after {:?}",
             self.seed,
             unread[1].map(|m| &m.id),
@@ -229,11 +312,28 @@ impl Walk {
         );
     }
 
+    fn may_count(&self, id: &str) -> bool {
+        self.seen.contains(id) || self.moved && !self.filled.contains(id)
+    }
+
     fn answer_mark(&mut self, read: u64, ok: bool) {
         let result = if ok {
             self.clock += 1;
             self.ls = self.clock;
-            self.subscription();
+            self.counted = false;
+            self.moved = false;
+            self.covered = self.covered.max(newest_from_others(&self.actor.ws, RID));
+            match self.rng.below(8) {
+                // Marked unread elsewhere at once: both changes in one batch.
+                0 if !self.finishing => {
+                    self.subscription();
+                    self.unread_elsewhere();
+                }
+                // The mark's own change is lost.
+                1 if !self.finishing => self.unread_elsewhere(),
+                2 if !self.finishing => {}
+                _ => self.subscription(),
+            }
             Ok(())
         } else {
             Err(rocketchat::Error::Timeout("the walk"))
@@ -290,6 +390,45 @@ impl Walk {
         start_catch_up(&mut self.actor);
     }
 
+    /// The app is suspended: its session ends.
+    fn suspend(&mut self) {
+        self.up = false;
+        self.syncing = None;
+        self.late.clear();
+        drop_watches(&mut self.actor);
+    }
+
+    /// Read up to some message elsewhere, or marked unread from it.
+    fn read_elsewhere(&mut self) {
+        let at = self.rng.below(self.history.len());
+        let ls = ts(&self.history[at]);
+        self.counted = ls < self.ls;
+        self.ls = ls;
+        self.moved = true;
+        if self.up {
+            self.subscription();
+        }
+    }
+
+    /// Marked unread elsewhere right after a mark from here.
+    fn unread_elsewhere(&mut self) {
+        self.read_elsewhere();
+        self.steps.push("(marked unread after the mark)");
+    }
+
+    /// One of the newest messages is deleted.
+    fn delete(&mut self) {
+        let back = 1 + self.rng.below(12.min(self.history.len() - 1));
+        let gone = self.history.remove(self.history.len() - back);
+        self.late.retain(|m| m.id != gone.id);
+        self.moved = true;
+        if self.up {
+            self.actor.ws.apply_message_deleted(RID, &gone.id);
+        } else {
+            self.deleted.push(gone.id);
+        }
+    }
+
     fn reconnect(&mut self) {
         if self.up {
             return;
@@ -311,10 +450,11 @@ impl Walk {
         let missed =
             |m: &&Message| ts(m) >= oldest && timeline.get(&m.id).is_none_or(|i| i.is_pending());
         let updated: Vec<Message> = self.history.iter().filter(missed).cloned().collect();
+        self.filled.extend(updated.iter().map(|m| m.id.clone()));
         let rs = RoomSync {
             rid: RID.into(),
             updated,
-            deleted: Vec::new(),
+            deleted: std::mem::take(&mut self.deleted),
             dropped: 0,
             refused: 0,
             raw_newest_updated: None,
@@ -359,18 +499,51 @@ impl Walk {
         }
     }
 
-    // --- the host ---------------------------------------------------------
+    // --- the hosts --------------------------------------------------------
+
+    /// The other host acts from now on.
+    fn swap(&mut self) {
+        std::mem::swap(&mut self.host, &mut self.other);
+    }
+
+    fn tell(&mut self, told: Told) {
+        self.told.push_back(told);
+        if !self.held {
+            self.hear(usize::MAX);
+        }
+    }
+
+    /// The actor handles the next `n` things it was told.
+    fn hear(&mut self, n: usize) {
+        for _ in 0..n {
+            match self.told.pop_front() {
+                Some(Told::Shown(handle, id, viewing)) => {
+                    message_shown(&mut self.actor, handle, &id, viewing);
+                }
+                Some(Told::Visible(handle, visible)) => {
+                    set_visible(&mut self.actor, handle, visible);
+                }
+                None => return,
+            }
+        }
+    }
+
+    /// Everything told is handled, and at once from now on.
+    fn release(&mut self) {
+        self.held = false;
+        self.hear(usize::MAX);
+    }
 
     /// The index of the bottom row on screen.
     fn bottom(&self) -> usize {
-        let rows = self.laid.as_ref().map_or(&[][..], |t| &t.rows);
+        let rows = self.host.laid.as_ref().map_or(&[][..], |t| &t.rows);
         let end = rows.len().saturating_sub(1);
         let at = |id: &String| rows.iter().position(|r| r.id == *id);
-        self.anchor.as_ref().and_then(at).unwrap_or(end)
+        self.host.anchor.as_ref().and_then(at).unwrap_or(end)
     }
 
     fn on_screen(&self) -> Vec<(String, bool)> {
-        let Some(t) = self.laid.as_ref().filter(|t| !t.rows.is_empty()) else {
+        let Some(t) = self.host.laid.as_ref().filter(|t| !t.rows.is_empty()) else {
             return Vec::new();
         };
         let bottom = self.bottom();
@@ -382,98 +555,116 @@ impl Walk {
 
     /// Reports the rows on screen that were not reported.
     fn report(&mut self) {
-        let Some(viewing) = self.laid.as_ref().map(|t| t.viewing) else {
+        let Some(viewing) = self.host.laid.as_ref().map(|t| t.viewing) else {
             return;
         };
-        if !self.visible {
+        if !self.host.visible {
             return;
         }
         let rows = self.on_screen();
-        self.reported.retain(|r| rows.contains(r));
+        self.host.reported.retain(|r| rows.contains(r));
         for row in rows {
             self.seen.insert(row.0.clone());
-            if self.reported.insert(row.clone()) {
-                message_shown(&mut self.actor, 1, &row.0, viewing);
+            if self.host.reported.insert(row.clone()) {
+                self.tell(Told::Shown(self.host.handle, row.0, viewing));
             }
         }
     }
 
-    /// Takes the room's snapshot when it is another one.
+    /// Each host takes its handle's snapshot when it is another one.
     fn published(&mut self) {
-        let next = self.shared.timeline.get().unwrap();
-        let last = self.queue.back().or(self.laid.as_ref());
+        self.take_published();
+        self.swap();
+        self.take_published();
+        self.swap();
+    }
+
+    fn take_published(&mut self) {
+        let next = self.host.shared.timeline.get().unwrap();
+        let last = self.host.queue.back().or(self.host.laid.as_ref());
         if last.is_none_or(|last| !Arc::ptr_eq(last, &next)) {
-            self.queue.push_back(next);
+            self.host.queue.push_back(next);
         }
     }
 
     /// Lays out the newest snapshot. A list at its end follows it.
     fn lay_out(&mut self) {
         self.published();
-        self.lay_out_next(self.queue.len());
+        self.lay_out_next(self.host.queue.len());
     }
 
     /// Lays out the `n`th snapshot not laid out yet.
     fn lay_out_next(&mut self, n: usize) {
-        if let Some(next) = self.queue.drain(..n).next_back() {
-            if self.laid.as_ref().map(|t| t.viewing) != Some(next.viewing) {
-                self.reported.clear();
+        let next = self.host.queue.drain(..n).next_back();
+        if let Some(next) = next {
+            if self.host.laid.as_ref().map(|t| t.viewing) != Some(next.viewing) {
+                self.host.reported.clear();
             }
-            self.laid = Some(next);
+            self.host.laid = Some(next);
+            // The row the list stood at is gone: it goes to its end, a jump.
+            let rows = &self.host.laid.as_ref().unwrap().rows;
+            let gone = |id: &String| !rows.iter().any(|r| r.id == *id);
+            if self.host.anchor.as_ref().is_some_and(gone) {
+                return self.jump_to(None);
+            }
         }
         self.report();
     }
 
     /// Lays out one of the snapshots not laid out yet: the host is behind.
     fn lay_out_some(&mut self) {
-        if !self.queue.is_empty() {
-            let n = 1 + self.rng.below(self.queue.len());
+        if !self.host.queue.is_empty() {
+            let n = 1 + self.rng.below(self.host.queue.len());
             self.lay_out_next(n);
         }
     }
 
     fn jump_to(&mut self, anchor: Option<String>) {
-        self.anchor = anchor;
-        if self.visible {
-            set_visible(&mut self.actor, 1, false);
-            set_visible(&mut self.actor, 1, true);
+        self.host.anchor = anchor;
+        if self.host.visible {
+            self.tell(Told::Visible(self.host.handle, false));
+            self.tell(Told::Visible(self.host.handle, true));
         }
-        self.reported.clear();
+        self.host.reported.clear();
         self.report();
     }
 
     fn jump(&mut self) {
-        let n = self.laid.as_ref().map_or(0, |t| t.rows.len());
+        let n = self.host.laid.as_ref().map_or(0, |t| t.rows.len());
         if n > 0 {
             let at = self.rng.below(n);
-            let id = self.laid.as_ref().map(|t| t.rows[at].id.clone());
+            let id = self.host.laid.as_ref().map(|t| t.rows[at].id.clone());
             self.jump_to(id.filter(|_| at + 1 < n));
         }
     }
 
     fn scroll(&mut self, up: bool) {
-        let rows = self.laid.as_ref().map_or(0, |t| t.rows.len());
+        let rows = self.host.laid.as_ref().map_or(0, |t| t.rows.len());
         let at = self.bottom();
         let at = if up { at.saturating_sub(1) } else { at + 1 };
-        self.anchor = (at + 1 < rows).then(|| self.laid.as_ref().unwrap().rows[at].id.clone());
+        self.host.anchor =
+            (at + 1 < rows).then(|| self.host.laid.as_ref().unwrap().rows[at].id.clone());
         self.report();
     }
 
     fn show(&mut self, visible: bool) {
-        if self.visible != visible {
-            self.visible = visible;
-            self.reported.clear();
-            set_visible(&mut self.actor, 1, visible);
+        if self.host.visible != visible {
+            self.host.visible = visible;
+            self.host.reported.clear();
+            self.tell(Told::Visible(self.host.handle, visible));
             self.report();
         }
     }
 
     fn ask(&mut self) {
+        self.release();
         let (tx, _rx) = oneshot::channel();
         explicit_read(&mut self.actor, 1, false, tx);
         let newest = newest_from_others(&self.actor.ws, RID).unwrap_or(0);
         let announced = self.late.iter().map(ts).max().unwrap_or(0);
-        self.asked = Some(([newest, newest.max(announced)], self.ls));
+        // It holds for the last seen time known here, not one the server has
+        // from elsewhere meanwhile.
+        self.asked = Some(([newest, newest.max(announced)], self.known_ls()));
         // The user's own mark: not judged.
         if let Some(read) = self.in_flight() {
             let ok = self.up && self.rng.below(3) == 0;
@@ -507,12 +698,21 @@ impl Walk {
             self.lay_out();
             self.settle();
         }
+        // The last reports are on their way while the sync is applied.
+        self.held |= self.rng.below(2) == 0;
+        if self.held {
+            self.live();
+            self.settle();
+            self.lay_out_some();
+        }
         self.synced();
+        self.settle();
+        self.release();
         self.settle();
         if late {
             self.lay_out_some();
         } else if self.rng.below(2) == 0 {
-            self.reported.clear();
+            self.host.reported.clear();
             self.report();
         }
         self.settle();
@@ -535,7 +735,10 @@ impl Walk {
     }
 
     fn step(&mut self) {
-        let name = match self.rng.below(26) {
+        if self.rng.below(4) == 0 {
+            self.swap();
+        }
+        let name = match self.rng.below(36) {
             0..=3 => {
                 self.live();
                 "message"
@@ -566,7 +769,7 @@ impl Walk {
             }
             13 => {
                 // A host that takes the account's state for a new viewing.
-                self.reported.clear();
+                self.host.reported.clear();
                 self.report();
                 "old layout reported"
             }
@@ -602,6 +805,31 @@ impl Walk {
                 self.burst();
                 "burst"
             }
+            26 | 27 => {
+                self.held = true;
+                "reports wait"
+            }
+            28 => {
+                let n = self.rng.below(self.told.len() + 1);
+                self.hear(n);
+                "some reports handled"
+            }
+            29 | 30 => {
+                self.release();
+                "reports handled"
+            }
+            31 | 32 => {
+                self.read_elsewhere();
+                "read elsewhere"
+            }
+            33 | 34 => {
+                self.delete();
+                "deleted"
+            }
+            35 => {
+                self.suspend();
+                "suspended"
+            }
             22 => {
                 self.show(false);
                 "hidden"
@@ -618,6 +846,14 @@ impl Walk {
     /// Everything arrives, the user scrolls from the oldest loaded row to
     /// the newest, and marks go through: nothing may stay unread.
     fn finish(&mut self) {
+        self.release();
+        self.finishing = true;
+        // A room marked unread elsewhere is marked with the next message.
+        let m = self.next_message("u2");
+        self.history.push(m);
+        self.swap();
+        self.show(false);
+        self.swap();
         self.cut();
         self.settle();
         self.reconnect();
@@ -634,7 +870,7 @@ impl Walk {
         self.settle();
         self.lay_out();
         self.settle();
-        let first = self.laid.as_ref().unwrap().rows[0].id.clone();
+        let first = self.host.laid.as_ref().unwrap().rows[0].id.clone();
         self.jump_to(Some(first));
         self.settle();
         for _ in 0..self.history.len() + 2 {
@@ -675,7 +911,10 @@ fn ts(m: &Message) -> i64 {
 /// Seen to catch, each by itself: `message_shown` without the check of
 /// `viewing`, `follow_first` without its new number, the dismissal of
 /// `mark_read` covering what came later, and a new number that is not
-/// published (rooms unread at the end).
+/// published (rooms unread at the end); and `room_filled` starting no new
+/// viewing unless a reported range had to go; and a "mark unread" keeping the
+/// range or what a mark from here covered, or seen only by a last seen time
+/// that went back ([`UNREAD_ELSEWHERE`]).
 #[test]
 fn no_wrong_mark_and_no_room_left_unread() {
     let (_rk, app, listener) = app();
@@ -684,7 +923,7 @@ fn no_wrong_mark_and_no_room_left_unread() {
     // Its requests go unanswered: the walk answers the marks itself.
     let tls = rocketchat::TlsConfig::new().build().unwrap();
     let rest = RestClient::new(ServerUrl::parse(&url).unwrap(), &tls).unwrap();
-    for seed in 1..=SEEDS {
+    for seed in (1..=SEEDS).chain([UNREAD_ELSEWHERE]) {
         let mut w = Walk::new(&app, &rest, seed);
         for _ in 0..80 {
             w.step();

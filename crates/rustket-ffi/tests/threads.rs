@@ -2882,6 +2882,56 @@ fn suspension_drops_the_fill_ins() {
     });
 }
 
+/// A thread on screen reconnects; twenty replies were missed. While the
+/// resync runs a live reply arrives and is reported, then the resync fills the
+/// twenty in below it: the thread gets another `viewing` and is marked once
+/// each of them was on screen, not by the newest reply reported again. Seen to
+/// catch: the replies of a room sync not taken for fill-ins (a mark at once,
+/// the number unchanged).
+#[test]
+fn replies_a_resync_fills_in_below_the_report_hold_the_mark() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-sync-gap");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    shown(&th, "p1-r001");
+    let missed: Vec<String> = (0..20).map(|i| format!("p1-m{i:02}")).collect();
+    for (i, id) in (0i64..).zip(&missed) {
+        stored_reply(&s, "p1", id, T0 + 250_000 + i * 1_000);
+    }
+    let sync = Gate::new();
+    *s.rooms.sync_gate.lock().unwrap() = Some(sync.clone());
+    let syncs = s.mock.requests_to("GET", "/api/v1/chat.syncMessages").len();
+    s.mock.kill();
+    wait_until("the resync", || {
+        s.mock.requests_to("GET", "/api/v1/chat.syncMessages").len() > syncs
+    });
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    bob_reply(&s, "p1", "p1-live", T0 + 300_000);
+    obs.wait_timeline("the live reply", |t| {
+        row(t, "p1-live").is_some() && listed(t, "p1")
+    });
+    let old = current(&th).viewing;
+    shown(&th, "p1-live");
+    no_more_marks(&s, &th, 0);
+    sync.open();
+    let t = obs.wait_timeline("the missed replies", |t| {
+        missed.iter().all(|id| row(t, id).is_some())
+    });
+    advance(&s, &th, GRACE * 2);
+    no_more_marks(&s, &th, 0);
+    assert!(t.viewing > old, "the replies came under the old number");
+    shown(&th, "p1-live");
+    for id in missed.iter().rev().take(19) {
+        shown(&th, id);
+    }
+    no_more_marks(&s, &th, 0);
+    shown(&th, &missed[0]);
+    wait_until("the mark", || reads(&s).len() == 1);
+}
+
 /// A first page that lands below a live reply already reported fills in
 /// nothing: it starts the thread's rows, which are laid out as the thread
 /// loads, so the report of N marks (as when the page lands first).
