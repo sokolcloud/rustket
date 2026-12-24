@@ -24,7 +24,7 @@ use rustket_core::room_list::{self as core_list, Avatar};
 
 use super::account::PresenceStatus;
 use super::attachment::{clean_mime, own_asset, own_asset_marked};
-use super::people::{BlockAction, MemberActions, block_offered, member_actions};
+use super::people::{BlockAction, Blocking, MemberActions, block_offered, member_actions};
 use super::rich::MAX_URL_LEN;
 use super::room_list::{AVATAR_PX, RoomKind, avatar_url, cut_id};
 use super::settings::{ArchiveAction, archive_action};
@@ -631,6 +631,9 @@ pub struct UserCard {
     /// "Report user" is offered (`Account.report_user` with `user_id`):
     /// anyone but the user, by the desktop's rule.
     pub can_report: bool,
+    /// Block or unblock this person from any card (`Account.block_person`),
+    /// where `block` is the direct room's own offer.
+    pub blocking: Blocking,
 }
 
 impl fmt::Debug for UserCard {
@@ -650,6 +653,7 @@ impl fmt::Debug for UserCard {
             .field("member", &self.member)
             .field("block", &self.block)
             .field("can_report", &self.can_report)
+            .field("blocking", &self.blocking)
             .field("is_me", &self.is_me)
             .field("direct_rid", &self.direct_rid)
             .field("can_message", &self.can_message)
@@ -725,6 +729,7 @@ pub(crate) fn card(
         member,
         block,
         can_report: rustket_core::moderation::can_report(ws, &user.id),
+        blocking: Blocking::of(ws, rid, &user.id, username),
         bio: user
             .bio
             .as_deref()

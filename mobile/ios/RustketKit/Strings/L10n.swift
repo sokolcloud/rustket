@@ -1084,6 +1084,41 @@ public enum L10n {
         LocalizedText(key: "mobile.audio.time", args: [TextArg(name: "length", value: length.textValue), TextArg(name: "position", value: position.textValue)])
     }
 
+    /// Block %{user}? You will no longer be able to write to each other directly.
+    public static func mobile_block_confirm(user: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.block.confirm", args: [TextArg(name: "user", value: user.textValue)])
+    }
+
+    /// Block %{user}? They can no longer write to you directly, nor you to them, and their messages in this room are collapsed for you.
+    public static func mobile_block_confirm_here(user: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.block.confirm_here", args: [TextArg(name: "user", value: user.textValue)])
+    }
+
+    /// %{user} is blocked, and their messages in this room are collapsed.
+    public static func mobile_block_done_here(user: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.block.done_here", args: [TextArg(name: "user", value: user.textValue)])
+    }
+
+    /// %{user} is blocked. Their messages in this room could not be collapsed.
+    public static func mobile_block_done_not_here(user: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.block.done_not_here", args: [TextArg(name: "user", value: user.textValue)])
+    }
+
+    /// The messages of %{user} in this room are collapsed now, but blocking did not finish. %{why}
+    public static func mobile_block_half(user: some TextArgument, why: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.block.half", args: [TextArg(name: "user", value: user.textValue), TextArg(name: "why", value: why.textValue)])
+    }
+
+    /// The messages of %{user} in this room are collapsed now. No answer came about the block: their profile shows whether they are blocked.
+    public static func mobile_block_half_unknown(user: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.block.half_unknown", args: [TextArg(name: "user", value: user.textValue)])
+    }
+
+    /// No answer came. The profile of %{user} shows whether they are blocked.
+    public static func mobile_block_unknown(user: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.block.unknown", args: [TextArg(name: "user", value: user.textValue)])
+    }
+
     /// Showing saved data
     public static let mobile_cache_saved = LocalizedText(key: "mobile.cache.saved", args: [])
 

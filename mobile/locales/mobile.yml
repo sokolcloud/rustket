@@ -1911,6 +1911,50 @@ mobile.admin.not_connected:
   es: "Sin conexión con el servidor: no se cambió nada."
   th: "ไม่ได้เชื่อมต่อกับเซิร์ฟเวอร์ ไม่มีการเปลี่ยนแปลงใด ๆ"
   zh: "未连接到服务器：未做任何更改。"
+# Blocking a person from their card in a room. The server blocks in the direct
+# message of the two; their messages in the room are collapsed by ignoring them there.
+mobile.block.confirm:
+  en: "Block %{user}? You will no longer be able to write to each other directly."
+  ru: "Заблокировать %{user}? Вы больше не сможете писать друг другу напрямую."
+  es: "¿Bloquear a %{user}? Ninguno de los dos podrá escribir al otro por mensaje directo."
+  th: "บล็อก %{user} ใช่ไหม คุณทั้งสองจะส่งข้อความส่วนตัวถึงกันไม่ได้อีก"
+  zh: "屏蔽 %{user}？你们将无法再互发私信。"
+mobile.block.confirm_here:
+  en: "Block %{user}? They can no longer write to you directly, nor you to them, and their messages in this room are collapsed for you."
+  ru: "Заблокировать %{user}? Вы больше не сможете писать друг другу напрямую, а сообщения этого пользователя в этой комнате будут для вас свёрнуты."
+  es: "¿Bloquear a %{user}? Ninguno de los dos podrá escribir al otro por mensaje directo, y sus mensajes en esta sala se te mostrarán contraídos."
+  th: "บล็อก %{user} ใช่ไหม คุณทั้งสองจะส่งข้อความส่วนตัวถึงกันไม่ได้อีก และข้อความของผู้ใช้นี้ในห้องนี้จะถูกยุบไว้สำหรับคุณ"
+  zh: "屏蔽 %{user}？你们将无法再互发私信，对方在此聊天室中的消息将对你折叠显示。"
+mobile.block.done_here:
+  en: "%{user} is blocked, and their messages in this room are collapsed."
+  ru: "Пользователь %{user} заблокирован, а его сообщения в этой комнате свёрнуты."
+  es: "Has bloqueado a %{user}, y sus mensajes en esta sala se muestran contraídos."
+  th: "บล็อก %{user} แล้ว และข้อความของผู้ใช้นี้ในห้องนี้ถูกยุบไว้"
+  zh: "已屏蔽 %{user}，对方在此聊天室中的消息已折叠。"
+mobile.block.done_not_here:
+  en: "%{user} is blocked. Their messages in this room could not be collapsed."
+  ru: "Пользователь %{user} заблокирован. Свернуть его сообщения в этой комнате не удалось."
+  es: "Has bloqueado a %{user}. No se pudieron contraer sus mensajes en esta sala."
+  th: "บล็อก %{user} แล้ว แต่ยุบข้อความของผู้ใช้นี้ในห้องนี้ไม่ได้"
+  zh: "已屏蔽 %{user}。无法折叠对方在此聊天室中的消息。"
+mobile.block.half:
+  en: "The messages of %{user} in this room are collapsed now, but blocking did not finish. %{why}"
+  ru: "Сообщения пользователя %{user} в этой комнате теперь свёрнуты, но блокировка не завершена. %{why}"
+  es: "Los mensajes de %{user} en esta sala ya se muestran contraídos, pero el bloqueo no se completó. %{why}"
+  th: "ข้อความของ %{user} ในห้องนี้ถูกยุบไว้แล้ว แต่การบล็อกยังไม่เสร็จสมบูรณ์ %{why}"
+  zh: "%{user} 在此聊天室中的消息已折叠，但屏蔽未完成。%{why}"
+mobile.block.half_unknown:
+  en: "The messages of %{user} in this room are collapsed now. No answer came about the block: their profile shows whether they are blocked."
+  ru: "Сообщения пользователя %{user} в этой комнате теперь свёрнуты. Ответ о блокировке не получен: заблокирован ли пользователь, видно в его профиле."
+  es: "Los mensajes de %{user} en esta sala ya se muestran contraídos. No llegó respuesta sobre el bloqueo: su perfil muestra si el usuario está bloqueado."
+  th: "ข้อความของ %{user} ในห้องนี้ถูกยุบไว้แล้ว แต่ไม่ได้รับคำตอบเรื่องการบล็อก ดูได้ในโปรไฟล์ของผู้ใช้ว่าถูกบล็อกหรือไม่"
+  zh: "%{user} 在此聊天室中的消息已折叠。未收到有关屏蔽的回复：对方的资料会显示其是否已被屏蔽。"
+mobile.block.unknown:
+  en: "No answer came. The profile of %{user} shows whether they are blocked."
+  ru: "Ответ не получен. Заблокирован ли пользователь %{user}, видно в его профиле."
+  es: "No llegó respuesta. El perfil de %{user} muestra si el usuario está bloqueado."
+  th: "ไม่ได้รับคำตอบ ดูได้ในโปรไฟล์ของ %{user} ว่าถูกบล็อกหรือไม่"
+  zh: "未收到回复。%{user} 的资料会显示其是否已被屏蔽。"
 mobile.member.may_have_happened:
   en: "This may have been done. Check the member's state."
   ru: "Возможно, действие выполнено. Проверьте состояние участника."
@@ -2696,12 +2740,13 @@ mobile.terms.point_moderation:
   es: "Cada espacio de trabajo lo gestionan sus administradores. Las denuncias que envías desde Rustket (Denunciar, Denunciar usuario) llegan a los moderadores del espacio de trabajo, que pueden eliminar contenido y suspender o eliminar cuentas."
   th: "แต่ละเวิร์กสเปซดูแลโดยผู้ดูแลของเวิร์กสเปซนั้น รายงานที่คุณส่งจาก Rustket (รายงาน, รายงานผู้ใช้) จะส่งถึงผู้ดูแลของเวิร์กสเปซ ซึ่งสามารถลบเนื้อหาและระงับหรือลบบัญชีได้"
   zh: "每个工作区由其管理员运营。你在 Rustket 中发送的举报（举报、举报用户）会送达工作区的版主，他们可以删除内容并暂停或删除账号。"
+# The iPhone has its own wording, mobile.ios.terms.point_tools in ios.yml: change both.
 mobile.terms.point_tools:
-  en: "You can block users in direct messages and ignore them in rooms."
-  ru: "Вы можете блокировать пользователей в личных сообщениях и игнорировать их в комнатах."
-  es: "Puedes bloquear usuarios en los mensajes directos e ignorarlos en las salas."
-  th: "คุณสามารถบล็อกผู้ใช้ในข้อความส่วนตัว และเพิกเฉยผู้ใช้ในห้อง"
-  zh: "你可以在私信中屏蔽用户，并在房间中忽略用户。"
+  en: "You can block users from their profile and ignore them in rooms."
+  ru: "Вы можете блокировать пользователей в их профиле и игнорировать их в комнатах."
+  es: "Puedes bloquear usuarios desde su perfil e ignorarlos en las salas."
+  th: "คุณสามารถบล็อกผู้ใช้ได้จากโปรไฟล์ของผู้ใช้ และเพิกเฉยผู้ใช้ในห้อง"
+  zh: "你可以从用户的资料中屏蔽用户，并在房间中忽略用户。"
 # The iPhone has its own wording, mobile.ios.terms.point_privacy in ios.yml: change both.
 mobile.terms.point_privacy:
   en: "The developer of Rustket does not run your chat servers, and the app sends none of your messages to the developer. Your messages go to the servers you add; notifications reach this device through Google's Firebase Cloud Messaging."

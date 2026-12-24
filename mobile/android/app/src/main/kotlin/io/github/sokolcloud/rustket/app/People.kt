@@ -1,6 +1,8 @@
 package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.ffi.Author
+import io.github.sokolcloud.rustket.ffi.BlockAction
+import io.github.sokolcloud.rustket.ffi.BlockOutcome
 import io.github.sokolcloud.rustket.ffi.DirectoryRow
 import io.github.sokolcloud.rustket.ffi.DirectoryRowKind
 import io.github.sokolcloud.rustket.ffi.ErrorKind
@@ -205,6 +207,12 @@ data class CardState(
  * ([MemberRules.outcome]); once the card is closed, a failure or an outcome not known is said by
  * [post] (the room's screen) and success says nothing more. Done or not known, the room's members
  * list is read again ([membersChanged], also once the card is closed). Never repeated by the app.
+ *
+ * Blocking: where the card's room is the direct message with the person (`UserCard.block`) it is a
+ * member's action of that room; on any other card, also one opened from no room (the directory, a
+ * search), it is the account's ([blockPerson]: `Account.block_person`, offered by
+ * `UserCard.blocking`), which also ignores them in the card's room. Where a call failed and the
+ * card read again shows the change all the same, it says so instead ([MemberOutcome.shown]).
  */
 class UserCardModel(
     val serverId: String,
@@ -220,6 +228,8 @@ class UserCardModel(
     private val membersChanged: () -> Unit = {},
     /** Whether the card offers the member's actions of `member`; false: only blocking (a direct message's details). */
     private val members: Boolean = true,
+    /** Blocks (true) or unblocks the person of this id and user name (and the card's room, if any); null: only in their direct message. */
+    private val blockPerson: (suspend (String, String, Boolean) -> BlockOutcome)? = null,
 ) : PanelModel {
     private val lock = Any()
     private var asks = 0L
@@ -245,16 +255,27 @@ class UserCardModel(
     fun takesATap(s: CardState = stateFlow.value): Boolean = s.busy == null && !s.loading
 
     /**
-     * The member actions the card offers now: what `member` offers, then Block or Unblock where
-     * `block` offers it (the partner of the direct room it was opened from); none once they left
-     * the room or without a room's handle.
+     * The member actions the card offers now: what `member` offers (none once they left the
+     * room, nor without a room's handle), then Block or Unblock where `block` (the direct room it
+     * was opened from, on its handle) or, on any other card, `blocking` offers it.
      */
     fun actions(s: CardState = stateFlow.value): List<MemberAction> {
-        if (act == null || s.actionsGone) return emptyList()
         val card = s.card ?: return emptyList()
-        val member = if (members) MemberRules.offered(card.member) else emptyList()
-        return member + listOfNotNull(MemberRules.blockOffered(card.block))
+        val member = if (act != null && members && !s.actionsGone) MemberRules.offered(card.member) else emptyList()
+        val block = when {
+            fromARoom(card) -> card.blocking.action
+            act == null || s.actionsGone -> BlockAction.NOT_OFFERED
+            else -> card.block
+        }
+        return member + listOfNotNull(MemberRules.blockOffered(block))
     }
+
+    /** Whether Block and Unblock on [card] are the account's ([blockPerson]), not the direct room's own. */
+    private fun fromARoom(card: UserCard): Boolean = blockPerson != null && card.block == BlockAction.NOT_OFFERED
+
+    /** The question before [action] on [user] of [card] in the room named [room]; null for one that does not ask. */
+    fun question(action: MemberAction, card: UserCard, user: String, room: String): LocalizedText? =
+        if (action == MemberAction.BLOCK && fromARoom(card)) MemberRules.blockQuestion(user, card.blocking.ignores) else MemberRules.question(action, user, room)
 
     /** Whether the card offers "Report user" (`can_report`): with or without a room. */
     fun canReport(s: CardState = stateFlow.value): Boolean = s.card?.canReport == true
@@ -265,7 +286,6 @@ class UserCardModel(
      * the one before the action), after the card closed, or when the card does not offer it.
      */
     fun run(action: MemberAction) {
-        val call = act ?: return
         val card = synchronized(lock) {
             val s = stateFlow.value
             val c = s.card
@@ -274,9 +294,11 @@ class UserCardModel(
             c
         }
         val name = card.name.ifEmpty { card.username }
+        val block = blockPerson.takeIf { fromARoom(card) && (action == MemberAction.BLOCK || action == MemberAction.UNBLOCK) }
         actionScope.launch {
+            var blocked: BlockOutcome? = null
             val error = try {
-                call(action, card.userId, card.username)
+                if (block != null) blocked = block(card.userId, card.username, action == MemberAction.BLOCK) else act!!(action, card.userId, card.username)
                 null
             } catch (e: CancellationException) {
                 throw e
@@ -285,19 +307,22 @@ class UserCardModel(
             }
             // Only the kinds: never who.
             if (error != null) log("member action $action failed: ${error.javaClass.simpleName}")
-            val outcome = MemberRules.outcome(action, name, error)
+            blocked?.failed?.let { log("member action $action ended halfway: ${it.kind.javaClass.simpleName}") }
+            val outcome = if (block != null) MemberRules.blockOutcome(action, name, blocked, error) else MemberRules.outcome(action, name, error)
             if (outcome.membersChanged) membersChanged()
             val shown = synchronized(lock) {
                 if (closed) return@synchronized false
                 stateFlow.update {
                     it.copy(busy = null, said = CardLine(outcome.line, outcome.failed), actionsGone = it.actionsGone || outcome.actionsGone)
                 }
-                if (outcome.readAgain) ask()
+                if (outcome.readAgain) ask(outcome.shown?.let { Shown(action, it) })
                 true
             }
-            if (!shown && outcome.failed) post(outcome.line)
+            if (!shown && (outcome.failed || outcome.tell)) post(outcome.line)
         }
     }
+
+    private fun opposite(action: MemberAction) = if (action == MemberAction.BLOCK) MemberAction.UNBLOCK else MemberAction.BLOCK
 
     override fun close() = synchronized(lock) {
         closed = true
@@ -305,8 +330,11 @@ class UserCardModel(
         scope.cancel()
     }
 
-    /** Under [lock]. */
-    private fun ask() {
+    /** What the card says instead of the failure of [action] once it no longer offers [action] but its opposite. */
+    private class Shown(val action: MemberAction, val line: LocalizedText)
+
+    /** Under [lock]. [after]: the block or unblock this read follows, whose call failed. */
+    private fun ask(after: Shown? = null) {
         val mine = ++asks
         job?.cancel()
         stateFlow.update { it.copy(loading = true, failure = null) }
@@ -321,7 +349,12 @@ class UserCardModel(
             synchronized(lock) {
                 if (mine != asks) return@launch
                 answer.fold(
-                    onSuccess = { c -> stateFlow.update { it.copy(card = c, loading = false, failure = null, canRetry = true) } },
+                    onSuccess = { c ->
+                        stateFlow.update {
+                            val next = it.copy(card = c, loading = false, failure = null, canRetry = true)
+                            if (after != null && opposite(after.action) in actions(next)) next.copy(said = CardLine(after.line, error = false)) else next
+                        }
+                    },
                     onFailure = { e ->
                         // Only the class: never who.
                         log("user card failed: ${e.javaClass.simpleName}")

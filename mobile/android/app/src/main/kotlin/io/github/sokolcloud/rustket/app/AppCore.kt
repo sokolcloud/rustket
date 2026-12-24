@@ -8,6 +8,7 @@ import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.AccountSnapshot
 import io.github.sokolcloud.rustket.ffi.AppLanguage
 import io.github.sokolcloud.rustket.ffi.AppSettings
+import io.github.sokolcloud.rustket.ffi.BlockOutcome
 import io.github.sokolcloud.rustket.ffi.ClockMode
 import io.github.sokolcloud.rustket.ffi.Connection
 import io.github.sokolcloud.rustket.ffi.FfiException
@@ -326,6 +327,9 @@ class AppCore(
     private val keyCalls: (Account) -> KeyCalls = KeyCalls::of,
     /** `Account.report_user` (tests answer it). */
     private val reportUser: suspend (Account, String, String) -> Unit = { account, userId, description -> account.reportUser(userId, description) },
+    /** `Account.block_person` (tests answer it): the user id, the user name, the card's room if any, block or unblock. */
+    private val blockPerson: suspend (Account, String, String, String?, Boolean) -> BlockOutcome =
+        { account, userId, username, rid, on -> account.blockPerson(userId, username, rid, on) },
     /** The facade's bound of a report's description (`report_max_chars`), read when first needed. */
     private val reportMax: () -> Int = { io.github.sokolcloud.rustket.ffi.reportMaxChars().toInt() },
     /** The facade's video-call calls of an account (tests answer them). */
@@ -1616,9 +1620,11 @@ class AppCore(
             // the tap, run to its end in the app's scope (closing the card does not stop it).
             act = room?.let { r -> { action, userId, username -> (liveHandle(r) ?: throw FfiException.UnknownRoom()).memberAction(userId, username, action) } },
             actionScope = scope,
-            post = { t -> room?.let { postFor(it, t) } },
+            post = { t -> if (room != null) postFor(room, t) else if (signedIn(serverId)) post(t) },
             // Done or not known: the room's members list, if it is open, is read again (as after "Add users").
             membersChanged = { room?.let { r -> (panelFlow.value[PanelKey(r, PanelKind.MEMBERS)] as? Pager<*>)?.refresh() } },
+            // The account's own steps: they need no handle of a room, nor a room.
+            blockPerson = { userId, username, on -> blockPerson(entry.account, userId, username, rid, on) },
         )
         cardFlow.getAndUpdate { model }?.close()
     }

@@ -6,6 +6,9 @@ import io.github.sokolcloud.rustket.await
 import io.github.sokolcloud.rustket.ffi.Account
 import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.BlockAction
+import io.github.sokolcloud.rustket.ffi.BlockIgnore
+import io.github.sokolcloud.rustket.ffi.BlockOutcome
+import io.github.sokolcloud.rustket.ffi.Blocking
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.IgnoreAction
 import io.github.sokolcloud.rustket.ffi.MemberAction
@@ -37,7 +40,8 @@ import org.junit.Test
  * thread's, a room's row on the room's), `UnknownRoom` for a room no longer open, a user's on the
  * account; the card's "Report user"; the sheet closed (its text dropped) by a change of the
  * navigation, a sign-out and the account's removal; the direct message details' partner card
- * offering only blocking, run on that room's handle.
+ * offering only blocking, run on that room's handle; a block from another room's card, run by the
+ * account.
  */
 class ReportsCoreTest {
     private val stubs = CopyOnWriteArrayList<RestStub>()
@@ -45,6 +49,8 @@ class ReportsCoreTest {
     private val rooms = ConcurrentHashMap<String, FakeRoom>()
     /** Every `report_user`: "<user id>|<description>". */
     private val userReports = CopyOnWriteArrayList<String>()
+    /** Every `block_person`: "<user id>|<user name>|<room>|<block>". */
+    private val blocks = CopyOnWriteArrayList<String>()
     @Volatile private var cardAnswer: suspend (UserRef, String?) -> UserCard = { _, _ -> userCard() }
     private lateinit var core: AppCore
 
@@ -96,6 +102,10 @@ class ReportsCoreTest {
             messageSearchPauseMs = 20,
             startCalls = calls,
             reportUser = { _, userId, description -> userReports += "$userId|$description" },
+            blockPerson = { _, userId, username, rid, on ->
+                blocks += "$userId|$username|$rid|$on"
+                BlockOutcome(BlockIgnore.IGNORED, null)
+            },
             reportMax = { 2000 },
         )
         core.launch()
@@ -265,5 +275,31 @@ class ReportsCoreTest {
         assertEquals(listOf("member:BLOCK|u-bob|bob", "member answered:BLOCK"), room("D").calls.filter { it.startsWith("member") })
         card.state.await("said") { it.said != null }
         assertEquals(CardLine(text("moderation.done_blocked", "user" to "Bob"), error = false), card.state.value.said)
+    }
+
+    @Test
+    fun aBlockFromARoomsCardIsTheAccountsCallWithThatRoom() = runBlocking<Unit> {
+        val id = signedIn()
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        onScreen(id, "A")
+        cardAnswer = { _, _ -> userCard(userId = "u-bob", username = "bob", blocking = Blocking(BlockAction.BLOCK, ignores = true)) }
+        core.openCard(id, UserRef.Id("u-bob"), "A")
+        val card = core.card.await("the card") { it != null }!!
+        card.state.await("shown") { it.card != null }
+        assertEquals(listOf(MemberAction.BLOCK), card.actions())
+        card.run(MemberAction.BLOCK)
+        card.state.await("said") { it.said != null }
+        assertEquals(CardLine(text("mobile.block.done_here", "user" to "Bob"), error = false), card.state.value.said)
+        assertEquals(listOf("u-bob|bob|A|true"), blocks.toList())
+        assertTrue(room("A").calls.none { it.startsWith("member") })
+        // Without a room (the directory, the search): blocking alone, with no room to collapse in.
+        cardAnswer = { _, _ -> userCard(userId = "u-bob", username = "bob", blocking = Blocking(BlockAction.BLOCK, ignores = false)) }
+        core.openCard(id, UserRef.Id("u-bob"), null)
+        val directory = core.card.await("the other card") { it != null && it !== card }!!
+        directory.state.await("shown") { it.card != null }
+        assertEquals(listOf(MemberAction.BLOCK), directory.actions())
+        directory.run(MemberAction.BLOCK)
+        waitUntil("blocked") { blocks.size == 2 }
+        assertEquals("u-bob|bob|null|true", blocks.last())
     }
 }

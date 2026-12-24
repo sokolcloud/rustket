@@ -8,6 +8,13 @@ mobile.ios.terms.point_privacy:
   es: "El desarrollador de Rustket no gestiona tus servidores de chat, y la aplicación no envía ninguno de tus mensajes al desarrollador. Tus mensajes van a los servidores que añadas; las notificaciones llegan a este dispositivo a través del servicio de notificaciones push de Apple."
   th: "ผู้พัฒนา Rustket ไม่ได้ดูแลเซิร์ฟเวอร์แชตของคุณ และแอปไม่ได้ส่งข้อความใดๆ ของคุณไปยังผู้พัฒนา ข้อความของคุณจะส่งไปยังเซิร์ฟเวอร์ที่คุณเพิ่ม ส่วนการแจ้งเตือนจะมาถึงอุปกรณ์นี้ผ่านบริการการแจ้งเตือนแบบพุชของ Apple"
   zh: "Rustket 的开发者不运营你的聊天服务器，应用也不会把你的任何消息发送给开发者。你的消息会发送到你添加的服务器；通知通过 Apple 的推送通知服务送达此设备。"
+# No blocking from a room on the iPhone yet.
+mobile.ios.terms.point_tools:
+  en: "You can block users in direct messages and ignore them in rooms."
+  ru: "Вы можете блокировать пользователей в личных сообщениях и игнорировать их в комнатах."
+  es: "Puedes bloquear usuarios en los mensajes directos e ignorarlos en las salas."
+  th: "คุณสามารถบล็อกผู้ใช้ในข้อความส่วนตัว และเพิกเฉยผู้ใช้ในห้อง"
+  zh: "你可以在私信中屏蔽用户，并在房间中忽略用户。"
 # The sign-in window lies over the app; closing it brings the panel with these.
 mobile.ios.login.pending_link:
   en: "The sign-in window is closed. Open it again to go on."

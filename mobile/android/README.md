@@ -297,8 +297,9 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   card closed by any change of the navigation and by another card, its call cancelled; a direct
   room's partner on its details, "Message" showing that room, the card ended with the details; a
   directory person's card without a room and Back to the directory), `MemberActionsTest` (each
-  action `member` offers shown and no other, Block or Unblock after them where `block` offers it
-  (blocking only on a direct message's details), "Report user" where `can_report`, the
+  action `member` offers shown and no other, Block or Unblock after them where `block` or, from
+  another room, `blocking` offers it (blocking only on a direct message's details), a block from a
+  room sent once with its question and each end's sentence, also halfway, "Report user" where `can_report`, the
   confirmations before mute, remove and block only (in a `DialogText`), a block said and the card
   read again offering Unblock, one
   action at a time, the card read again after each outcome, each outcome's sentence, a call not
@@ -950,7 +951,11 @@ the error colour), "Ignore" or "Unignore", then "Block" (in the error colour) or
 `UserCard.block` offers it (the partner of the one-to-one direct room the card was opened from,
 once the room's record lists its members; a block the card would not offer is refused `NotAllowed`;
 `Room.member_action` with `Block`/`Unblock` on that room's handle; a direct message's details show
-the partner's card with this row only). Muting and removing ask first, naming the person and the
+the partner's card with this row only). On any other card, also one of the directory or a
+search, which has no other action, `UserCard.blocking`
+decides and `Account.block_person` carries it out: it also ignores the person in that room, and
+makes the direct message when there is none (docs/mobile.md, Blocking a person from a card opened
+in any room). Muting and removing ask first, naming the person and the
 room; blocking asks with the desktop's question naming the person, unblocking does not (as the
 desktop); the question's text scrolls (`DialogText`). One action at a time on a card: its row shows a busy mark (read out as busy), the others are
 read out as disabled, and no row takes a tap until the card has been read again after it (a second tap
@@ -1030,6 +1035,16 @@ hidden from you."), "Unblock" does not; the outcome is the card's line ("Bob is 
 unblocked", or a refusal's), and the card read again offers the other one. The room's composer
 says the blocked line it already has (`RoomHeader.send` `YouBlocked`), and the partner's messages
 are collapsed (Showing a message).
+
+From another room (`MemberRules.blockQuestion`, `blockOutcome`) the question says what it does
+there: you can no longer write to each other directly, and their messages in this room are
+collapsed (the latter only where the block ignores them too). So does the line after it: "Bob is
+blocked, and their messages in this room are collapsed.", that they could not be collapsed (Bob
+left the room), or that they are collapsed and the blocking did not finish, with the reason; when no
+answer came, that the card shows whether Bob is blocked. The card read again then offers "Block" for
+the rest, or, where it shows the change after all, says that it is done. With the card closed the
+room's screen says a failure, an unknown end and that the messages could not be collapsed.
+"Unblock" leaves the ignoring to "Stop ignoring".
 
 ## Video calls
 

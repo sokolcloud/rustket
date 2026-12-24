@@ -3678,6 +3678,92 @@ fn live_report_and_block() {
     assert!(user.delete(), "the throwaway user deleted");
 }
 
+/// Blocking a throwaway user (`blk-…`) from a group of alice's: she has no
+/// direct room with them, so it is made, and hidden from her list; she
+/// ignores them in the group and has them blocked in the room of the two, as
+/// her subscriptions read back say. The unblock leaves the ignoring and the
+/// room hidden, and a second block finds the room.
+/// The group, the direct room and the user are deleted afterwards.
+#[test]
+fn live_block_from_a_room() {
+    use rustket_ffi::{BlockAction, BlockIgnore, BlockOutcome};
+    let Some(server) = server() else { return };
+    let username = unique("blk").to_lowercase();
+    let mut user = UserGuard::create(&server, &username, &format!("{username}pass"));
+    let admin = Rest::login(&server, "admin");
+    let alice_rest = Rest::login(&server, "alice");
+    let room = alice_rest.group("blk", &[&username]);
+    let device = Device::new(&server, "live-block-person");
+    let (alice, _rec) = device.signed_in("alice");
+    let (handle, obs) = open(&alice, &room.rid);
+    wait_timeline(&obs, "the group", |t| t.first_page_loaded);
+    let card = || {
+        let (a, uid, rid) = (alice.clone(), user.id.clone(), room.rid.clone());
+        call("user_card", async move {
+            a.user_card(UserRef::Id { user_id: uid }, Some(rid)).await
+        })
+        .unwrap()
+    };
+    let act = |on: bool| {
+        let (a, uid, name) = (alice.clone(), user.id.clone(), username.clone());
+        let rid = room.rid.clone();
+        call("block_person", async move {
+            a.block_person(uid, name, Some(rid), on).await
+        })
+    };
+    let done = |ignore: BlockIgnore| {
+        Ok(BlockOutcome {
+            ignore,
+            failed: None,
+        })
+    };
+    let sub = |rid: &str| {
+        let (c, rid) = (alice_rest.0.clone(), rid.to_owned());
+        block("subscriptions.getOne", async move {
+            c.subscriptions_get_one(&rid).await
+        })
+        .unwrap()
+    };
+    let before = card();
+    assert_eq!(before.direct_rid, None);
+    assert_eq!(before.blocking.action, BlockAction::Block);
+    assert!(before.blocking.ignores);
+
+    let blocked = act(true);
+    let after = card();
+    // Whatever the call answered: a room it made is deleted.
+    let dm = after
+        .direct_rid
+        .clone()
+        .unwrap_or_else(|| panic!("no direct room was made: {blocked:?}"));
+    let dm_room = admin.guard(dm.clone(), format!("dm with {username}"));
+    assert_eq!(blocked, done(BlockIgnore::Ignored));
+    assert_eq!(after.blocking.action, BlockAction::Unblock);
+    assert_eq!(sub(&dm).blocker, Some(true));
+    // The empty room is hidden, and an unblock does not bring it back.
+    assert!(!sub(&dm).open, "the new room is hidden");
+    let ignored = |s: &rocketchat::models::Subscription| {
+        s.ignored.as_ref().is_some_and(|l| l.contains(&user.id))
+    };
+    assert!(ignored(&sub(&room.rid)));
+
+    assert_eq!(act(false), done(BlockIgnore::NotAsked));
+    assert_eq!(card().blocking.action, BlockAction::Block);
+    assert_ne!(sub(&dm).blocker, Some(true));
+    assert!(!sub(&dm).open, "still hidden");
+    assert!(ignored(&sub(&room.rid)), "still ignored in the group");
+    assert_eq!(act(true), done(BlockIgnore::NotAsked));
+    assert_eq!(card().direct_rid.as_deref(), Some(dm.as_str()));
+    assert_eq!(act(false), done(BlockIgnore::NotAsked));
+    assert_ne!(sub(&dm).blocker, Some(true));
+
+    handle.detach();
+    assert_eq!(logout(&alice), Ok(()));
+    drop(dm_room);
+    drop(room);
+    assert!(user.delete(), "the throwaway user deleted");
+}
+
 /// Video calls on a server without a call app (the dev server; that stays
 /// so): the header offers one, the options and a start are refused by the
 /// provider's code, and no message about it comes to the room (a hint only:

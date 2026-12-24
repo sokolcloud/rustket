@@ -45,6 +45,7 @@ use std::time::Duration;
 
 use rocketchat::RestClient;
 use rustket_core::Change;
+use rustket_core::moderation::direct_with;
 use rustket_core::room_details::{RoomAction, room_action_allowed};
 use tokio::task::AbortHandle;
 
@@ -82,8 +83,8 @@ pub(crate) enum Job {
     Archive { archived: bool, reply: Reply<()> },
     /// `Room.set_encrypted` (its rules: `e2e::keys`).
     Encrypted { on: bool, reply: Reply<()> },
-    /// `Room.member_action` with `Block` (`on`) or `Unblock`: the partner
-    /// of the direct room.
+    /// `Room.member_action` with `Block` (`on`) or `Unblock`, or a step of
+    /// `Account.block_person`: the partner of the direct room.
     Block {
         user_id: String,
         username: String,
@@ -242,8 +243,9 @@ pub(in crate::account) struct Actions {
 
 /// A call waiting for its turn.
 struct Asked {
-    /// The handle it was made on: checked again at its turn.
-    handle: u64,
+    /// The handle it was made on: checked again at its turn. `None` for a
+    /// step of `Account.block_person` (`person_block`), which names the room.
+    handle: Option<u64>,
     job: Job,
 }
 
@@ -423,12 +425,18 @@ fn settle(actor: &mut Actor, rid: &str) {
 /// The checks of a room run's call asked now, its rule first: `None` when
 /// the state shows it already or there is nothing to send (nothing asked),
 /// else the client to ask with and what to run.
-fn step(actor: &Actor, handle: u64, call: Call) -> Result<Option<(RestClient, Act)>, FfiError> {
+fn step(
+    actor: &Actor,
+    handle: Option<u64>,
+    rid: &str,
+    call: Call,
+) -> Result<Option<(RestClient, Act)>, FfiError> {
     if !actor.is_signed_in() {
         return Err(FfiError::NotSignedIn);
     }
-    let (rid, _) = handle_of(actor, handle)?;
-    let rid = rid.as_str();
+    if let Some(handle) = handle {
+        handle_of(actor, handle)?;
+    }
     // Gone in the batch that is still running: its handles end at its end.
     if actor.ws.room(rid).is_none() {
         return Err(FfiError::UnknownRoom);
@@ -477,7 +485,15 @@ fn step(actor: &Actor, handle: u64, call: Call) -> Result<Option<(RestClient, Ac
             username,
             on,
         } => {
-            if crate::dto::people::block_offered(&actor.ws, rid, &user_id, &username).is_none() {
+            // A handle's room by the card's rule; the account's own call by
+            // the ids of the room's two members.
+            let offered = match handle {
+                Some(_) => {
+                    crate::dto::people::block_offered(&actor.ws, rid, &user_id, &username).is_some()
+                }
+                None => direct_with(&actor.ws, &user_id).as_deref() == Some(rid),
+            };
+            if !offered {
                 return Err(not_allowed());
             }
             Act::Block { user_id, on }
@@ -521,6 +537,16 @@ pub(super) fn start(actor: &mut Actor, handle: u64, job: Job) {
     if !actor.is_signed_in() {
         return refuse(actor, job, FfiError::NotSignedIn);
     }
+    enqueue(actor, rid, Some(handle), job);
+}
+
+/// Runs `job` (an ignore, a block or a hiding) in the queue of room `rid` without a
+/// handle: a step of `Account.block_person` (`person_block`).
+pub(super) fn start_in(actor: &mut Actor, rid: String, job: Job) {
+    enqueue(actor, rid, None, job);
+}
+
+fn enqueue(actor: &mut Actor, rid: String, handle: Option<u64>, job: Job) {
     if let Some(run) = actor.rooms.actions.runs.get_mut(&rid) {
         // The same action joins the run only when nothing waits behind it:
         // the calls keep their order (on, off, on ends on).
@@ -555,15 +581,19 @@ fn refuse(actor: &mut Actor, job: Job, e: FfiError) {
 fn begin(actor: &mut Actor, rid: String, mut queue: VecDeque<Asked>) {
     while let Some(a) = queue.pop_front() {
         match a.job.split() {
-            Ok((call, reply)) => match step(actor, a.handle, call) {
+            Ok((call, reply)) => match step(actor, a.handle, &rid, call) {
                 Ok(Some((rest, action))) => return run(actor, rest, rid, action, reply, queue),
                 Ok(None) => answer(actor, reply, Ok(())),
                 Err(e) => answer(actor, reply, Err(e)),
             },
             Err(job) => {
+                let Some(handle) = a.handle else {
+                    people::refuse(actor, job, FfiError::UnknownRoom);
+                    continue;
+                };
                 actor.rooms.actions.next += 1;
                 let seq = actor.rooms.actions.next;
-                if let Some(running) = people::begin(actor, seq, a.handle, &rid, job) {
+                if let Some(running) = people::begin(actor, seq, handle, &rid, job) {
                     actor.rooms.actions.runs.insert(
                         rid,
                         Run {
@@ -1223,7 +1253,7 @@ mod tests {
             .unwrap()
             .queued
             .push_back(Asked {
-                handle: 7,
+                handle: Some(7),
                 job: Job::Room {
                     action: RoomAction::Hide,
                     reply,

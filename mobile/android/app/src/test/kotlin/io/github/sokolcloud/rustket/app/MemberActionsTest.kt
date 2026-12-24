@@ -2,6 +2,11 @@ package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.await
 import io.github.sokolcloud.rustket.ffi.BlockAction
+import io.github.sokolcloud.rustket.ffi.BlockIgnore
+import io.github.sokolcloud.rustket.ffi.BlockOutcome
+import io.github.sokolcloud.rustket.ffi.Blocking
+import io.github.sokolcloud.rustket.ffi.ErrorInfo
+import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.IgnoreAction
 import io.github.sokolcloud.rustket.ffi.LocalizedText
@@ -68,6 +73,9 @@ class MemberActionsTest {
 
     private fun everything() = memberActions(RoleAction.SET, RoleAction.REMOVE, RoleAction.SET, MuteAction.MUTE, true, IgnoreAction.IGNORE)
 
+    /** How `Account.block_person` answers a card opened from a room; null: the card has no such call. */
+    @Volatile private var blockAnswer: (() -> BlockOutcome)? = null
+
     private fun card(withRoom: Boolean = true, members: Boolean = true): UserCardModel = UserCardModel(
         "srv",
         UserRef.Id("u-bob"),
@@ -93,6 +101,13 @@ class MemberActionsTest {
         post = { posted += it },
         membersChanged = { membersRead.incrementAndGet() },
         members = members,
+        blockPerson = blockAnswer?.let {
+            { userId, username, on ->
+                acts += "person $on|$userId|$username"
+                gate?.await()
+                blockAnswer!!()
+            }
+        },
     )
 
     private suspend fun shown(m: UserCardModel) = m.state.await("shown") { it.card != null && !it.loading }
@@ -229,6 +244,182 @@ class MemberActionsTest {
     }
 
     @Test
+    fun aCardOfAnyRoomOffersBlockByTheDirectMessageOfTheTwo() = runBlocking<Unit> {
+        blockAnswer = { BlockOutcome(BlockIgnore.IGNORED, null) }
+        cardAnswer = { userCard(member = memberActions(ignore = IgnoreAction.IGNORE), blocking = Blocking(BlockAction.BLOCK, ignores = true)) }
+        val m = card()
+        val s = shown(m)
+        assertEquals(listOf(MemberAction.IGNORE, MemberAction.BLOCK), m.actions(s))
+        // The question says what becomes of the messages in the room, where blocking changes that.
+        assertEquals(text("mobile.block.confirm_here", "user" to "Bob"), m.question(MemberAction.BLOCK, s.card!!, "Bob", "general"))
+        assertEquals(text("room_panel.confirm_mute", "user" to "Bob", "room" to "general"), m.question(MemberAction.MUTE, s.card!!, "Bob", "general"))
+        assertNull(m.question(MemberAction.UNBLOCK, s.card!!, "Bob", "general"))
+        val ignored = userCard(blocking = Blocking(BlockAction.BLOCK, ignores = false))
+        assertEquals(text("mobile.block.confirm", "user" to "Bob"), m.question(MemberAction.BLOCK, ignored, "Bob", "general"))
+        // In the direct message itself: its own action and question.
+        cardAnswer = { userCard(block = BlockAction.BLOCK, blocking = Blocking(BlockAction.BLOCK, ignores = false)) }
+        val direct = card()
+        val d = shown(direct)
+        assertEquals(listOf(MemberAction.BLOCK), direct.actions(d))
+        assertEquals(text("moderation.confirm_block", "user" to "Bob"), direct.question(MemberAction.BLOCK, d.card!!, "Bob", "Bob"))
+        direct.run(MemberAction.BLOCK)
+        direct.state.await("blocked") { it.said != null }
+        assertEquals(listOf("BLOCK|u-bob|bob"), acts.toList())
+        // Not offered (oneself, no direct message to be had): the other actions stay.
+        cardAnswer = { userCard(member = memberActions(ignore = IgnoreAction.IGNORE), canReport = true) }
+        val none = card()
+        assertEquals(listOf(MemberAction.IGNORE), none.actions(shown(none)))
+        assertTrue(none.canReport())
+        // Without a room's handle: blocking alone, the words saying nothing of a room.
+        cardAnswer = { userCard(member = memberActions(ignore = IgnoreAction.IGNORE), blocking = Blocking(BlockAction.BLOCK, ignores = false)) }
+        blockAnswer = { BlockOutcome(BlockIgnore.NOT_ASKED, null) }
+        val noRoom = card(withRoom = false)
+        val n = shown(noRoom)
+        assertEquals(listOf(MemberAction.BLOCK), noRoom.actions(n))
+        assertEquals(text("mobile.block.confirm", "user" to "Bob"), noRoom.question(MemberAction.BLOCK, n.card!!, "Bob", "this room"))
+        noRoom.run(MemberAction.IGNORE)
+        noRoom.run(MemberAction.BLOCK)
+        assertEquals(text("moderation.done_blocked", "user" to "Bob"), noRoom.state.await("blocked") { it.said != null }.said!!.text)
+        assertEquals(listOf("BLOCK|u-bob|bob", "person true|u-bob|bob"), acts.toList())
+        // Without the account's call (a direct message's details) `blocking` offers nothing.
+        blockAnswer = null
+        cardAnswer = { userCard(blocking = Blocking(BlockAction.UNBLOCK, ignores = false)) }
+        val details = card()
+        assertTrue(details.actions(shown(details)).isEmpty())
+    }
+
+    @Test
+    fun aBlockFromARoomIsSentOnceAndSaysWhatItDid() = runBlocking<Unit> {
+        blockAnswer = { BlockOutcome(BlockIgnore.IGNORED, null) }
+        cardAnswer = { userCard(member = memberActions(ignore = IgnoreAction.IGNORE), blocking = Blocking(BlockAction.BLOCK, ignores = true)) }
+        val m = card()
+        shown(m)
+        cardAnswer = { userCard(member = memberActions(ignore = IgnoreAction.UNIGNORE), blocking = Blocking(BlockAction.UNBLOCK, ignores = false)) }
+        gate = CompletableDeferred()
+        m.run(MemberAction.BLOCK)
+        m.run(MemberAction.BLOCK)
+        assertEquals(MemberAction.BLOCK, m.state.value.busy)
+        gate!!.complete(Unit)
+        val after = m.readAgain("blocked")
+        assertEquals(CardLine(text("mobile.block.done_here", "user" to "Bob"), error = false), after.said)
+        assertEquals(listOf(MemberAction.UNIGNORE, MemberAction.UNBLOCK), m.actions(after))
+        blockAnswer = { BlockOutcome(BlockIgnore.NOT_ASKED, null) }
+        m.run(MemberAction.UNBLOCK)
+        m.state.await("unblocked") { it.said?.text == text("moderation.done_unblocked", "user" to "Bob") }
+        assertEquals(listOf("person true|u-bob|bob", "person false|u-bob|bob"), acts.toList())
+    }
+
+    @Test
+    fun aBlockThatEndedHalfwaySaysSoAndTheCardOffersTheRest() = runBlocking<Unit> {
+        blockAnswer = { BlockOutcome(BlockIgnore.IGNORED, ErrorInfo(ErrorKind.Refused(Refusal.NOT_ALLOWED), null)) }
+        cardAnswer = { userCard(member = memberActions(ignore = IgnoreAction.IGNORE), blocking = Blocking(BlockAction.BLOCK, ignores = true)) }
+        val m = card()
+        shown(m)
+        cardAnswer = { userCard(member = memberActions(ignore = IgnoreAction.UNIGNORE), blocking = Blocking(BlockAction.BLOCK, ignores = false)) }
+        m.run(MemberAction.BLOCK)
+        val after = m.readAgain("halfway")
+        assertEquals(CardLine(text("mobile.block.half", "user" to "Bob", "why" to text("admin.not_allowed")), error = true), after.said)
+        assertEquals(listOf(MemberAction.UNIGNORE, MemberAction.BLOCK), m.actions(after))
+        // The card closed meanwhile: the room's screen says it.
+        gate = CompletableDeferred()
+        m.run(MemberAction.BLOCK)
+        waitUntil("sent") { acts.size == 2 }
+        m.close()
+        gate!!.complete(Unit)
+        waitUntil("posted") { posted.size == 1 }
+        assertEquals(text("mobile.block.half", "user" to "Bob", "why" to text("admin.not_allowed")), posted.single())
+    }
+
+    @Test
+    fun aLostAnswerIsNotKnownUntilTheCardReadAgainShowsTheChange() = runBlocking<Unit> {
+        val block = userCard(blocking = Blocking(BlockAction.BLOCK, ignores = true))
+        val unblock = userCard(blocking = Blocking(BlockAction.UNBLOCK, ignores = false))
+        val half = BlockOutcome(BlockIgnore.IGNORED, ErrorInfo(ErrorKind.Timeout, null))
+        val halfUnknown = text("mobile.block.half_unknown", "user" to "Bob")
+        val unknown = text("mobile.block.unknown", "user" to "Bob")
+        val hereDone = text("mobile.block.done_here", "user" to "Bob")
+        val cases = listOf(
+            // The card before, the call's end, the card after it, what is said.
+            LostCase(block, { half }, unblock, CardLine(hereDone, error = false)),
+            LostCase(block, { half }, block, CardLine(halfUnknown, error = true)),
+            LostCase(block, { throw FfiException.Network("x") }, unblock, CardLine(text("moderation.done_blocked", "user" to "Bob"), error = false)),
+            LostCase(block, { throw FfiException.Network("x") }, block, CardLine(unknown, error = true)),
+            LostCase(unblock, { throw FfiException.Timeout() }, block, CardLine(text("moderation.done_unblocked", "user" to "Bob"), error = false)),
+            LostCase(unblock, { throw FfiException.Timeout() }, unblock, CardLine(unknown, error = true)),
+        )
+        for ((i, c) in cases.withIndex()) {
+            cardAnswer = { c.before }
+            blockAnswer = c.end
+            loads.clear()
+            val m = card()
+            shown(m)
+            cardAnswer = { c.after }
+            m.run(m.actions().single())
+            assertEquals("case $i", c.said, m.readAgain("case $i").said)
+        }
+        // The card closed: the unknown end is said, never as a failure.
+        cardAnswer = { block }
+        blockAnswer = { half }
+        gate = CompletableDeferred()
+        val m = card()
+        shown(m)
+        m.run(MemberAction.BLOCK)
+        m.close()
+        gate!!.complete(Unit)
+        waitUntil("posted") { posted.size == 1 }
+        assertEquals(halfUnknown, posted.single())
+    }
+
+    private class LostCase(val before: UserCard, val end: () -> BlockOutcome, val after: UserCard, val said: CardLine)
+
+    @Test
+    fun aBlockThatCouldNotCollapseIsSaidWithTheCardClosedToo() = runBlocking<Unit> {
+        cardAnswer = { userCard(blocking = Blocking(BlockAction.BLOCK, ignores = true)) }
+        for ((ignore, said) in listOf(
+            BlockIgnore.IGNORED to emptyList(),
+            BlockIgnore.REFUSED to listOf(text("mobile.block.done_not_here", "user" to "Bob")),
+        )) {
+            blockAnswer = { BlockOutcome(ignore, null) }
+            gate = CompletableDeferred()
+            val m = card()
+            shown(m)
+            m.run(MemberAction.BLOCK)
+            m.close()
+            gate!!.complete(Unit)
+            if (said.isEmpty()) Thread.sleep(50) else waitUntil("posted") { posted.isNotEmpty() }
+            assertEquals("$ignore", said, posted.toList())
+        }
+    }
+
+    @Test
+    fun everyEndOfABlockFromARoomHasItsSentence() {
+        fun end(o: BlockOutcome?, e: Throwable? = null) = MemberRules.blockOutcome(MemberAction.BLOCK, "Bob", o, e)
+        val ends = listOf(
+            end(BlockOutcome(BlockIgnore.IGNORED, null)) to "mobile.block.done_here",
+            end(BlockOutcome(BlockIgnore.REFUSED, null)) to "mobile.block.done_not_here",
+            end(BlockOutcome(BlockIgnore.NOT_ASKED, null)) to "moderation.done_blocked",
+            end(BlockOutcome(BlockIgnore.IGNORED, ErrorInfo(ErrorKind.NotConnected, null))) to "mobile.block.half",
+            end(null, FfiException.Refused(Refusal.NOT_ALLOWED)) to "admin.not_allowed",
+            end(null, FfiException.Refused(Refusal.UNKNOWN_USER)) to "mobile.refusal.unknown_user",
+            end(null, FfiException.NotConnected()) to "mobile.admin.not_connected",
+            end(BlockOutcome(BlockIgnore.IGNORED, ErrorInfo(ErrorKind.Network, null))) to "mobile.block.half_unknown",
+            end(null, FfiException.Network("x")) to "mobile.block.unknown",
+            end(null, FfiException.Timeout()) to "mobile.block.unknown",
+            end(null, FfiException.RateLimited(null)) to "mobile.member.may_have_happened",
+            // The direct message went meanwhile, not the card's room: its actions stay.
+            end(null, FfiException.UnknownRoom()) to "mobile.member.may_have_happened",
+        )
+        for ((o, key) in ends) {
+            assertEquals(key, o.line.key)
+            assertResolvable(o.line)
+            assertFalse(key, o.actionsGone)
+            assertEquals(key, key != "mobile.admin.not_connected", o.readAgain)
+        }
+        assertResolvable(MemberRules.blockQuestion("Bob", ignores = true))
+        assertResolvable(MemberRules.blockQuestion("Bob", ignores = false))
+    }
+
+    @Test
     fun reportUserIsOfferedWhereTheCardSaysWithOrWithoutARoom() = runBlocking<Unit> {
         cardAnswer = { userCard(canReport = true) }
         val m = card(withRoom = false)
@@ -246,7 +437,7 @@ class MemberActionsTest {
         val file = listOf(java.io.File(rel), java.io.File("app/$rel")).firstOrNull { it.isFile } ?: error("$rel not found")
         val code = SourceGuard.stripComments(file.readText())
         val rows = code.substringAfter("internal fun MemberActionRows(").substringBefore("\n}\n")
-        assertTrue(rows.contains("val question = MemberRules.question(a, user, roomName ?: tr(MemberRules.thisRoom(a))) ?: return"))
+        assertTrue(rows.contains("val question = model.question(a, card, user, roomName ?: tr(MemberRules.thisRoom(a))) ?: return"))
         assertTrue(rows.contains("text = { DialogText { Text(tr(question)) } },"))
         assertTrue(rows.contains("if (MemberRules.confirms(a)) asking = a else model.run(a)"))
     }

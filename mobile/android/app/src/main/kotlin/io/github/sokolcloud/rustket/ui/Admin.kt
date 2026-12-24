@@ -113,7 +113,7 @@ internal fun CardSaid(line: CardLine) {
  * user" where the card offers it ([UserCardModel.canReport]: the report sheet, the card closing):
  * while one runs its row shows a busy mark and no row takes a tap, also while the card is read
  * again after it (they are read out as disabled but keep the focus, which a disabled row loses). Muting, removing and blocking ask first, naming the person (and the room for
- * the first two), in a dialog whose text scrolls.
+ * the first two; blocking from a room says what becomes of their messages there), in a dialog whose text scrolls.
  */
 @Composable
 internal fun MemberActionRows(core: AppCore, model: UserCardModel, card: UserCard) {
@@ -162,7 +162,7 @@ internal fun MemberActionRows(core: AppCore, model: UserCardModel, card: UserCar
     asking?.let { a ->
         val user = card.name.ifEmpty { card.username }
         val roomName = room?.name?.takeIf { it.isNotEmpty() }
-        val question = MemberRules.question(a, user, roomName ?: tr(MemberRules.thisRoom(a))) ?: return
+        val question = model.question(a, card, user, roomName ?: tr(MemberRules.thisRoom(a))) ?: return
         AlertDialog(
             onDismissRequest = { asking = null },
             text = { DialogText { Text(tr(question)) } },

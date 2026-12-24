@@ -342,6 +342,13 @@
     <string name="mobile_audio_position">ตำแหน่งการเล่น</string>
     <string name="mobile_audio_stop_loading">หยุดโหลด</string>
     <string name="mobile_audio_time">%2$s จาก %1$s</string>
+    <string name="mobile_block_confirm">บล็อก %1$s ใช่ไหม คุณทั้งสองจะส่งข้อความส่วนตัวถึงกันไม่ได้อีก</string>
+    <string name="mobile_block_confirm_here">บล็อก %1$s ใช่ไหม คุณทั้งสองจะส่งข้อความส่วนตัวถึงกันไม่ได้อีก และข้อความของผู้ใช้นี้ในห้องนี้จะถูกยุบไว้สำหรับคุณ</string>
+    <string name="mobile_block_done_here">บล็อก %1$s แล้ว และข้อความของผู้ใช้นี้ในห้องนี้ถูกยุบไว้</string>
+    <string name="mobile_block_done_not_here">บล็อก %1$s แล้ว แต่ยุบข้อความของผู้ใช้นี้ในห้องนี้ไม่ได้</string>
+    <string name="mobile_block_half">ข้อความของ %1$s ในห้องนี้ถูกยุบไว้แล้ว แต่การบล็อกยังไม่เสร็จสมบูรณ์ %2$s</string>
+    <string name="mobile_block_half_unknown">ข้อความของ %1$s ในห้องนี้ถูกยุบไว้แล้ว แต่ไม่ได้รับคำตอบเรื่องการบล็อก ดูได้ในโปรไฟล์ของผู้ใช้ว่าถูกบล็อกหรือไม่</string>
+    <string name="mobile_block_unknown">ไม่ได้รับคำตอบ ดูได้ในโปรไฟล์ของ %1$s ว่าถูกบล็อกหรือไม่</string>
     <string name="mobile_cache_saved">กำลังแสดงข้อมูลที่บันทึกไว้</string>
     <string name="mobile_cache_saved_from">กำลังแสดงข้อมูลที่บันทึกไว้เมื่อ %1$s</string>
     <string name="mobile_call_expired">ไม่ได้เปิดการโทรทันเวลา แตะ \"เข้าร่วม\" บนการ์ดการโทรเพื่อเปิด</string>
@@ -752,7 +759,7 @@
     <string name="mobile_sync_idle">เป็นข้อมูลล่าสุดแล้ว</string>
     <string name="mobile_terms_point_moderation">แต่ละเวิร์กสเปซดูแลโดยผู้ดูแลของเวิร์กสเปซนั้น รายงานที่คุณส่งจาก Rustket (รายงาน, รายงานผู้ใช้) จะส่งถึงผู้ดูแลของเวิร์กสเปซ ซึ่งสามารถลบเนื้อหาและระงับหรือลบบัญชีได้</string>
     <string name="mobile_terms_point_privacy">ผู้พัฒนา Rustket ไม่ได้ดูแลเซิร์ฟเวอร์แชตของคุณ และแอปไม่ได้ส่งข้อความใดๆ ของคุณไปยังผู้พัฒนา ข้อความของคุณจะส่งไปยังเซิร์ฟเวอร์ที่คุณเพิ่ม ส่วนการแจ้งเตือนจะมาถึงอุปกรณ์นี้ผ่าน Firebase Cloud Messaging ของ Google</string>
-    <string name="mobile_terms_point_tools">คุณสามารถบล็อกผู้ใช้ในข้อความส่วนตัว และเพิกเฉยผู้ใช้ในห้อง</string>
+    <string name="mobile_terms_point_tools">คุณสามารถบล็อกผู้ใช้ได้จากโปรไฟล์ของผู้ใช้ และเพิกเฉยผู้ใช้ในห้อง</string>
     <string name="mobile_terms_save_failed">ไม่สามารถบันทึกการยอมรับของคุณบนอุปกรณ์นี้ได้ ลองอีกครั้ง</string>
     <string name="mobile_text">%1$s</string>
     <string name="mobile_thread_closed_gone">เธรดนี้ไม่มีอยู่แล้ว</string>

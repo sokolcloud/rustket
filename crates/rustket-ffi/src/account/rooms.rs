@@ -43,6 +43,7 @@ mod details;
 mod links;
 mod lists;
 mod people;
+mod person_block;
 pub(crate) mod reports;
 mod reveal;
 mod room_actions;
@@ -302,6 +303,8 @@ pub(crate) enum RoomCmd {
         handle: u64,
         reply: Reply<()>,
     },
+    /// `Account.block_person` (`person_block`).
+    BlockPerson(person_block::Ask),
     /// `Account.report_user` (`reports`). No `Debug`: the description is
     /// the user's.
     ReportUser {
@@ -366,6 +369,8 @@ pub(crate) enum RoomDone {
     Command(commands::CommandDone),
     /// The request of a report ended (`reports`).
     Report(reports::ReportDone),
+    /// A step of `Account.block_person` ended (`person_block`).
+    BlockPerson(person_block::StepDone),
     /// Row (e)'s grace period of an open room ended ([`Grace`]).
     GraceOver {
         epoch: u64,
@@ -519,6 +524,8 @@ pub(super) struct RoomsState {
     commands: commands::Commands,
     /// The reports running (`reports`).
     reports: reports::Reports,
+    /// The `Account.block_person` calls running (`person_block`).
+    blocks: person_block::Blocks,
 }
 
 /// What a handle number names.
@@ -853,6 +860,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             }
         }
         RoomCmd::Act { handle, cmd } => super::actions::handle(actor, handle, cmd),
+        RoomCmd::BlockPerson(ask) => person_block::start(actor, ask),
         RoomCmd::ReportUser {
             user_id,
             description,
@@ -1003,6 +1011,7 @@ pub(super) fn done(actor: &mut Actor, done: RoomDone) {
         RoomDone::Suggest(done) => suggest::done(actor, *done),
         RoomDone::Command(done) => commands::done(actor, done),
         RoomDone::Report(done) => reports::done(actor, done),
+        RoomDone::BlockPerson(done) => person_block::done(actor, done),
         RoomDone::Resolved {
             epoch,
             handle,
@@ -1369,6 +1378,7 @@ pub(super) fn workspace_replaced(actor: &mut Actor) {
     actor.rooms.unsure.clear();
     uploads::clear(actor);
     targets::workspace_replaced(actor);
+    person_block::workspace_replaced(actor);
     room_actions::workspace_replaced(actor);
     suggest::workspace_replaced(actor);
     commands::workspace_replaced(actor);

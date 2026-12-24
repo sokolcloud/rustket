@@ -409,7 +409,7 @@ fn read_error(e: &rocketchat::Error) -> FfiError {
 
 /// The error of a `users.info` request: the server's "User not found." is
 /// `Refused { UnknownUser }`.
-fn card_error(e: &rocketchat::Error) -> FfiError {
+pub(super) fn card_error(e: &rocketchat::Error) -> FfiError {
     match e {
         rocketchat::Error::Api {
             status: 400 | 404,

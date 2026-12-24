@@ -91,8 +91,8 @@ pub use dto::own::{
     StatusOptions,
 };
 pub use dto::people::{
-    BlockAction, IgnoreAction, InviteFailure, InviteLink, InviteOutcome, InviteStop, MAX_INVITES,
-    MemberAction, MemberActions, MuteAction, RoleAction,
+    BlockAction, BlockIgnore, BlockOutcome, Blocking, IgnoreAction, InviteFailure, InviteLink,
+    InviteOutcome, InviteStop, MAX_INVITES, MemberAction, MemberActions, MuteAction, RoleAction,
 };
 pub use dto::push::{PushNote, PushNoteKind, PushState, PushStatus, PushTokenKind};
 pub use dto::rich::{BlockKind, EmojiRef, MentionKind, MentionRef, RichText, TextBlock, TextSpan};

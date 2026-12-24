@@ -342,6 +342,13 @@
     <string name="mobile_audio_position">Posición de reproducción</string>
     <string name="mobile_audio_stop_loading">Detener la carga</string>
     <string name="mobile_audio_time">%2$s de %1$s</string>
+    <string name="mobile_block_confirm">¿Bloquear a %1$s? Ninguno de los dos podrá escribir al otro por mensaje directo.</string>
+    <string name="mobile_block_confirm_here">¿Bloquear a %1$s? Ninguno de los dos podrá escribir al otro por mensaje directo, y sus mensajes en esta sala se te mostrarán contraídos.</string>
+    <string name="mobile_block_done_here">Has bloqueado a %1$s, y sus mensajes en esta sala se muestran contraídos.</string>
+    <string name="mobile_block_done_not_here">Has bloqueado a %1$s. No se pudieron contraer sus mensajes en esta sala.</string>
+    <string name="mobile_block_half">Los mensajes de %1$s en esta sala ya se muestran contraídos, pero el bloqueo no se completó. %2$s</string>
+    <string name="mobile_block_half_unknown">Los mensajes de %1$s en esta sala ya se muestran contraídos. No llegó respuesta sobre el bloqueo: su perfil muestra si el usuario está bloqueado.</string>
+    <string name="mobile_block_unknown">No llegó respuesta. El perfil de %1$s muestra si el usuario está bloqueado.</string>
     <string name="mobile_cache_saved">Se muestran datos guardados</string>
     <string name="mobile_cache_saved_from">Se muestran datos guardados (%1$s)</string>
     <string name="mobile_call_expired">La llamada no se abrió a tiempo. Para abrirla, toca «Unirse» en su tarjeta.</string>
@@ -778,7 +785,7 @@
     <string name="mobile_sync_idle">Actualizado</string>
     <string name="mobile_terms_point_moderation">Cada espacio de trabajo lo gestionan sus administradores. Las denuncias que envías desde Rustket (Denunciar, Denunciar usuario) llegan a los moderadores del espacio de trabajo, que pueden eliminar contenido y suspender o eliminar cuentas.</string>
     <string name="mobile_terms_point_privacy">El desarrollador de Rustket no gestiona tus servidores de chat, y la aplicación no envía ninguno de tus mensajes al desarrollador. Tus mensajes van a los servidores que añadas; las notificaciones llegan a este dispositivo a través de Firebase Cloud Messaging de Google.</string>
-    <string name="mobile_terms_point_tools">Puedes bloquear usuarios en los mensajes directos e ignorarlos en las salas.</string>
+    <string name="mobile_terms_point_tools">Puedes bloquear usuarios desde su perfil e ignorarlos en las salas.</string>
     <string name="mobile_terms_save_failed">No se pudo guardar tu aceptación en este dispositivo. Inténtalo de nuevo.</string>
     <string name="mobile_text">%1$s</string>
     <string name="mobile_thread_closed_gone">Este hilo ya no existe.</string>

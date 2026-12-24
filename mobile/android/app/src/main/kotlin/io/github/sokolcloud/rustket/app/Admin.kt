@@ -1,6 +1,8 @@
 package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.ffi.BlockAction
+import io.github.sokolcloud.rustket.ffi.BlockIgnore
+import io.github.sokolcloud.rustket.ffi.BlockOutcome
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
@@ -30,7 +32,9 @@ import kotlinx.coroutines.launch
  * done (said by the room's screen when the card is gone), [readAgain] the card is read again (it
  * shows what the room holds now), [actionsGone] the member's actions leave the card (they are no
  * longer in the room, or the room is gone), [membersChanged] the room's members list is read
- * again (done, or not known).
+ * again (done, or not known), [shown] what the card says instead once it is read again and shows
+ * a failed block or unblock as done, [tell] the room's screen says [line] too when the card is gone
+ * although nothing failed.
  */
 data class MemberOutcome(
     val line: LocalizedText,
@@ -38,6 +42,8 @@ data class MemberOutcome(
     val readAgain: Boolean,
     val actionsGone: Boolean = false,
     val membersChanged: Boolean = false,
+    val shown: LocalizedText? = null,
+    val tell: Boolean = false,
 )
 
 /** A member's actions on their card (`UserCard.member`, `Room.member_action`): docs/mobile.md, "Managing a room's people". */
@@ -81,6 +87,46 @@ object MemberRules {
         BlockAction.BLOCK -> MemberAction.BLOCK
         BlockAction.UNBLOCK -> MemberAction.UNBLOCK
         BlockAction.NOT_OFFERED -> null
+    }
+
+    /**
+     * The question before blocking [user] from their card in a room (`Account.block_person`): what
+     * it does to direct messages and, where it also ignores them there ([ignores]:
+     * `Blocking.ignores`), to their messages in the room.
+     */
+    fun blockQuestion(user: String, ignores: Boolean): LocalizedText =
+        if (ignores) text("mobile.block.confirm_here", "user" to user) else text("mobile.block.confirm", "user" to user)
+
+    /** No answer came: whether the server did it is not known. */
+    private fun unanswered(kind: ErrorKind): Boolean = kind == ErrorKind.Network || kind == ErrorKind.Timeout
+
+    /**
+     * What a block (or unblock: [action]) of [user] from their card in a room ended with: [done]
+     * the call's outcome, or its [error]. The card is read again after every end that may have
+     * changed something: it then offers what is left to do. The room stays theirs and the user's
+     * whatever became of the direct message.
+     */
+    fun blockOutcome(action: MemberAction, user: String, done: BlockOutcome?, error: Throwable?): MemberOutcome {
+        val half = done?.failed
+        return when {
+            half != null && unanswered(half.kind) ->
+                MemberOutcome(text("mobile.block.half_unknown", "user" to user), failed = true, readAgain = true, shown = text("mobile.block.done_here", "user" to user))
+            half != null ->
+                MemberOutcome(text("mobile.block.half", "user" to user, "why" to ErrorText.room(half)), failed = true, readAgain = true, shown = text("mobile.block.done_here", "user" to user))
+            done != null -> {
+                val line = when (done.ignore) {
+                    BlockIgnore.IGNORED -> text("mobile.block.done_here", "user" to user)
+                    BlockIgnore.REFUSED -> text("mobile.block.done_not_here", "user" to user)
+                    BlockIgnore.NOT_ASKED -> done(action, user)
+                }
+                MemberOutcome(line, failed = false, readAgain = true, tell = done.ignore == BlockIgnore.REFUSED)
+            }
+            error is FfiException && unanswered(ErrorText.info(error).kind) ->
+                MemberOutcome(text("mobile.block.unknown", "user" to user), failed = true, readAgain = true, shown = done(action, user))
+            // The direct message is gone, not the room of the card.
+            error is FfiException.UnknownRoom -> MemberOutcome(text("mobile.member.may_have_happened"), failed = true, readAgain = true)
+            else -> outcome(action, user, error ?: IllegalStateException("no outcome")).copy(actionsGone = false, membersChanged = false)
+        }
     }
 
     /** Whether [action] asks first, as the desktop: muting and removing a member, blocking (not unblocking). */

@@ -2,11 +2,13 @@
 //! for them: which message is collapsed for its author (ignored in the
 //! room, the blocked partner of a direct room), what a user's card offers
 //! (block, report) and the rule a report's description follows. The
-//! desktop's rules, shared with the mobile facade.
+//! desktop's rules, shared with the mobile facade; blocking a person from
+//! any room ([`person_block`]) is the facade's only.
 
-use rocketchat::models::Message;
+use rocketchat::models::{Message, RoomType};
 
 use crate::permissions;
+use crate::room_admin::{UserAction, available_actions};
 use crate::workspace::Workspace;
 
 /// Why a message is collapsed for its author.
@@ -60,6 +62,70 @@ pub fn block_offer(
         .then(|| permissions::blocked_by_me(ws, rid))
 }
 
+/// Blocking a person wherever they are met. The server blocks only inside a
+/// one-to-one direct room (`im.blockUser`), so it is that room's state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PersonBlock {
+    /// The user's direct room with them, and whether they are blocked in it.
+    Direct { rid: String, blocked: bool },
+    /// No such room is known and the user may create one: block them in the
+    /// room `im.create` answers.
+    Create,
+}
+
+/// The user's one-to-one direct room with the person `uid`: one the user is
+/// subscribed to whose `uids` are exactly the two (`is_direct_of`). A name
+/// never decides: a renamed user keeps their room, and a direct room of
+/// several people is nobody's.
+pub fn direct_with(ws: &Workspace, uid: &str) -> Option<String> {
+    let me = ws.user_id()?;
+    ws.rooms()
+        .values()
+        .filter(|e| {
+            e.sub.is_some()
+                && e.room_type() == RoomType::Direct
+                && e.room
+                    .as_ref()
+                    .and_then(|r| r.uids.as_deref())
+                    .is_some_and(|uids| is_direct_of(uids, me, uid))
+        })
+        .map(|e| e.rid())
+        .min()
+        .map(str::to_owned)
+}
+
+/// Whether a direct room whose members are `uids` is the one of `me` and
+/// the other person `uid` alone.
+pub fn is_direct_of(uids: &[String], me: &str, uid: &str) -> bool {
+    me != uid && matches!(uids, [a, b] if (a == me && b == uid) || (a == uid && b == me))
+}
+
+/// Whether Block or Unblock is offered for the person `uid` (`username`),
+/// and in which room it acts. `None` for the user themselves (by the id or
+/// by the name), signed out, for a person without an id or a name, and
+/// where no direct room is known and the user may not create one.
+pub fn person_block(ws: &Workspace, uid: &str, username: &str) -> Option<PersonBlock> {
+    let me = ws.user_id()?;
+    let own_name = ws
+        .username()
+        .is_some_and(|n| n.to_lowercase() == username.to_lowercase());
+    if uid.is_empty() || username.is_empty() || uid == me || own_name {
+        return None;
+    }
+    if let Some(rid) = direct_with(ws, uid) {
+        let blocked = permissions::blocked_by_me(ws, &rid);
+        return Some(PersonBlock::Direct { rid, blocked });
+    }
+    permissions::can_create_dm(ws).then_some(PersonBlock::Create)
+}
+
+/// Whether blocking the person `uid` (`username`) from room `rid` also
+/// ignores them there: where Ignore is offered (a channel or a private
+/// group the user is in) and they are not ignored yet.
+pub fn block_ignores(ws: &Workspace, rid: &str, uid: &str, username: &str) -> bool {
+    available_actions(ws, rid, uid, username, None).contains(&UserAction::Ignore(true))
+}
+
 /// Whether "Report user" is offered for `uid`: anyone but oneself, when
 /// signed in.
 pub fn can_report(ws: &Workspace, uid: &str) -> bool {
@@ -88,7 +154,7 @@ pub fn report_fits(description: &str) -> bool {
 mod tests {
     use super::*;
     use crate::workspace::Change;
-    use rocketchat::models::{Room, RoomType, Subscription, UserRef};
+    use rocketchat::models::{Permission, Room, RoomType, Subscription, UserRef};
 
     fn user(id: &str) -> UserRef {
         UserRef {
@@ -249,6 +315,128 @@ mod tests {
         assert!(can_report(&ws, "u-bob"));
         assert!(!can_report(&ws, "me"));
         assert!(!can_report(&Workspace::new(), "u-bob"), "signed out");
+    }
+
+    /// A direct room `rid` of the user `me` whose record lists `uids`.
+    fn direct(ws: &mut Workspace, rid: &str, name: &str, uids: &[&str]) {
+        ws.apply_subscription(Change::Inserted, sub(rid, RoomType::Direct, name));
+        ws.apply_room(
+            Change::Inserted,
+            Room {
+                id: rid.into(),
+                t: RoomType::Direct,
+                uids: Some(uids.iter().map(|u| (*u).to_owned()).collect()),
+                ..Default::default()
+            },
+        );
+    }
+
+    /// Who may create direct rooms.
+    fn set_create_d(ws: &mut Workspace, roles: &[&str]) {
+        let p = Permission {
+            id: "create-d".into(),
+            roles: roles.iter().map(|r| (*r).to_owned()).collect(),
+            ..Default::default()
+        };
+        ws.apply_permission(Change::Updated, p);
+    }
+
+    fn allow_direct(ws: &mut Workspace) {
+        ws.apply_me(
+            serde_json::from_value(serde_json::json!({
+                "_id": "me", "username": "me", "roles": ["user"]
+            }))
+            .unwrap(),
+        );
+        set_create_d(ws, &["user"]);
+    }
+
+    fn known(rid: &str, blocked: bool) -> Option<PersonBlock> {
+        Some(PersonBlock::Direct {
+            rid: rid.into(),
+            blocked,
+        })
+    }
+
+    #[test]
+    fn a_person_is_blocked_in_the_direct_room_of_the_two() {
+        let mut ws = base();
+        // "d" is named bob but its record is not known: no room of theirs yet.
+        assert_eq!(person_block(&ws, "u-bob", "bob"), None, "no permission");
+        allow_direct(&mut ws);
+        assert_eq!(person_block(&ws, "u-bob", "bob"), Some(PersonBlock::Create));
+        // Rooms of several people, with oneself, of two others, of a partner
+        // who left: never "the" room, whatever their names and ids are.
+        direct(&mut ws, "a-three", "bob", &["me", "u-bob", "u-carol"]);
+        direct(&mut ws, "a-self", "me", &["me"]);
+        direct(&mut ws, "a-left", "bob", &["me"]);
+        direct(&mut ws, "a-twice", "bob", &["u-bob", "u-bob"]);
+        direct(&mut ws, "a-others", "bob", &["u-bob", "u-carol"]);
+        // A user named as bob's id.
+        direct(&mut ws, "a-named", "u-bob", &["me", "u-dave"]);
+        assert_eq!(person_block(&ws, "u-bob", "bob"), Some(PersonBlock::Create));
+        // The room of the two, by the ids: under an old name too.
+        direct(&mut ws, "z", "robert-before", &["u-bob", "me"]);
+        assert_eq!(person_block(&ws, "u-bob", "bob"), known("z", false));
+        assert_eq!(person_block(&ws, "u-dave", "dave"), known("a-named", false));
+        set_sub(&mut ws, "z", |s| s.blocker = Some(true));
+        assert_eq!(person_block(&ws, "u-bob", "bob"), known("z", true));
+        // Known: no permission is needed.
+        set_create_d(&mut ws, &[]);
+        assert_eq!(person_block(&ws, "u-bob", "bob"), known("z", true));
+        assert_eq!(person_block(&ws, "u-carol", "carol"), None);
+        // The user left it: not theirs any more.
+        let gone = ws.subscription("z").unwrap().clone();
+        ws.apply_subscription(Change::Removed, gone);
+        assert_eq!(person_block(&ws, "u-bob", "bob"), None);
+    }
+
+    #[test]
+    fn a_direct_room_without_a_subscription_is_not_the_users() {
+        let mut ws = base();
+        allow_direct(&mut ws);
+        let uids = Some(vec!["me".to_owned(), "u-carol".to_owned()]);
+        ws.apply_room(
+            Change::Inserted,
+            Room {
+                id: "dc".into(),
+                t: RoomType::Direct,
+                uids,
+                ..Default::default()
+            },
+        );
+        assert!(ws.room("dc").is_some_and(|e| e.sub.is_none()));
+        assert_eq!(direct_with(&ws, "u-carol"), None);
+        assert_eq!(
+            person_block(&ws, "u-carol", "carol"),
+            Some(PersonBlock::Create)
+        );
+        ws.apply_subscription(Change::Inserted, sub("dc", RoomType::Direct, "carol"));
+        assert_eq!(person_block(&ws, "u-carol", "carol"), known("dc", false));
+    }
+
+    #[test]
+    fn nobody_blocks_themselves_or_nobody() {
+        let mut ws = base();
+        allow_direct(&mut ws);
+        direct(&mut ws, "self", "me", &["me", "me"]);
+        assert_eq!(person_block(&ws, "me", "me"), None);
+        assert_eq!(person_block(&ws, "me", "someone"), None, "by the id");
+        assert_eq!(person_block(&ws, "u-x", "ME"), None, "by the name");
+        assert_eq!(person_block(&ws, "", "ghost"), None);
+        assert_eq!(person_block(&ws, "u-x", ""), None);
+        assert_eq!(person_block(&Workspace::new(), "u-x", "x"), None);
+    }
+
+    #[test]
+    fn blocking_ignores_where_ignore_is_offered() {
+        let mut ws = base();
+        assert!(block_ignores(&ws, "r", "u-bob", "bob"));
+        assert!(!block_ignores(&ws, "d", "u-bob", "bob"), "a direct room");
+        assert!(!block_ignores(&ws, "nowhere", "u-bob", "bob"));
+        assert!(!block_ignores(&ws, "r", "me", "me"));
+        set_sub(&mut ws, "r", |s| s.ignored = Some(vec!["u-bob".into()]));
+        assert!(!block_ignores(&ws, "r", "u-bob", "bob"), "already");
     }
 
     #[test]

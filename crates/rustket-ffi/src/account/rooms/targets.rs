@@ -283,7 +283,7 @@ pub(super) fn forget(actor: &mut Actor, handle: u64) {
     actor.rooms.targets.opening.remove(&handle);
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_ID_LEN
 }
 
@@ -310,7 +310,10 @@ fn abilities(actor: &Actor) -> Result<Abilities, FfiError> {
 
 /// The user's subscription to `rid`: `None` only when the server answers
 /// none (not joined); every other failure is the error.
-async fn member_sub(rest: &RestClient, rid: &str) -> rocketchat::Result<Option<Subscription>> {
+pub(super) async fn member_sub(
+    rest: &RestClient,
+    rid: &str,
+) -> rocketchat::Result<Option<Subscription>> {
     match rest.subscriptions_get_one(rid).await {
         Ok(s) => Ok(Some(s)),
         Err(rocketchat::Error::Json(e)) if e.to_string() == NULL_SUBSCRIPTION => Ok(None),

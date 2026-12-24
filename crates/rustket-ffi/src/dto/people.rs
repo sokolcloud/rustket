@@ -75,6 +75,60 @@ impl BlockAction {
     }
 }
 
+/// Blocking the person of a card wherever it was opened
+/// (`UserCard.blocking`, `Account.block_person`), by the core's
+/// `person_block`: the state of the user's one-to-one direct room with
+/// them, which is the only place the server blocks in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct Blocking {
+    /// `Unblock` when they are blocked in that room; `Block` when they are
+    /// not, or no such room is known and the user may create one;
+    /// `NotOffered` for the user themselves and where neither holds.
+    pub action: BlockAction,
+    /// `Block` also ignores them in the room the card names (`rid`): Ignore
+    /// is offered there and they are not ignored yet.
+    pub ignores: bool,
+}
+
+impl Blocking {
+    pub(crate) fn of(ws: &Workspace, rid: Option<&str>, uid: &str, username: &str) -> Self {
+        use rustket_core::moderation::{PersonBlock, block_ignores, person_block};
+        let action = BlockAction::of(person_block(ws, uid, username).map(|b| match b {
+            PersonBlock::Direct { blocked, .. } => blocked,
+            PersonBlock::Create => false,
+        }));
+        Self {
+            action,
+            ignores: action == BlockAction::Block
+                && rid.is_some_and(|rid| block_ignores(ws, rid, uid, username)),
+        }
+    }
+}
+
+/// What `Account.block_person` did about the person's messages in the room
+/// it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum BlockIgnore {
+    /// Nothing: no room was named, Ignore is not offered there, they were
+    /// ignored already, or the call was an unblock.
+    NotAsked,
+    /// They are ignored there now: their messages are collapsed.
+    Ignored,
+    /// The server refused it (they are no longer in the room, say): their
+    /// messages stay as they are. The blocking went on.
+    Refused,
+}
+
+/// What `Account.block_person` did.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BlockOutcome {
+    pub ignore: BlockIgnore,
+    /// `None`: the person is blocked (or unblocked). Else they are ignored in
+    /// the room (`ignore` is `Ignored`) and the blocking after it ended with
+    /// this error, which reads as an error of the call does.
+    pub failed: Option<ErrorInfo>,
+}
+
 /// What the user may do to a member of a room now (`UserCard.member`), by
 /// the desktop's rule: the role actions with the permission (`set-owner`,
 /// `set-moderator`, `set-leader`) once the member's room roles are known;

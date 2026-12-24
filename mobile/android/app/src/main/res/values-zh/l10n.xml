@@ -342,6 +342,13 @@
     <string name="mobile_audio_position">播放位置</string>
     <string name="mobile_audio_stop_loading">停止加载</string>
     <string name="mobile_audio_time">%2$s / %1$s</string>
+    <string name="mobile_block_confirm">屏蔽 %1$s？你们将无法再互发私信。</string>
+    <string name="mobile_block_confirm_here">屏蔽 %1$s？你们将无法再互发私信，对方在此聊天室中的消息将对你折叠显示。</string>
+    <string name="mobile_block_done_here">已屏蔽 %1$s，对方在此聊天室中的消息已折叠。</string>
+    <string name="mobile_block_done_not_here">已屏蔽 %1$s。无法折叠对方在此聊天室中的消息。</string>
+    <string name="mobile_block_half">%1$s 在此聊天室中的消息已折叠，但屏蔽未完成。%2$s</string>
+    <string name="mobile_block_half_unknown">%1$s 在此聊天室中的消息已折叠。未收到有关屏蔽的回复：对方的资料会显示其是否已被屏蔽。</string>
+    <string name="mobile_block_unknown">未收到回复。%1$s 的资料会显示其是否已被屏蔽。</string>
     <string name="mobile_cache_saved">显示已保存的数据</string>
     <string name="mobile_cache_saved_from">显示 %1$s 保存的数据</string>
     <string name="mobile_call_expired">通话未能及时打开。请点按通话卡片上的“加入”打开。</string>
@@ -752,7 +759,7 @@
     <string name="mobile_sync_idle">已是最新</string>
     <string name="mobile_terms_point_moderation">每个工作区由其管理员运营。你在 Rustket 中发送的举报（举报、举报用户）会送达工作区的版主，他们可以删除内容并暂停或删除账号。</string>
     <string name="mobile_terms_point_privacy">Rustket 的开发者不运营你的聊天服务器，应用也不会把你的任何消息发送给开发者。你的消息会发送到你添加的服务器；通知通过 Google 的 Firebase Cloud Messaging 送达此设备。</string>
-    <string name="mobile_terms_point_tools">你可以在私信中屏蔽用户，并在房间中忽略用户。</string>
+    <string name="mobile_terms_point_tools">你可以从用户的资料中屏蔽用户，并在房间中忽略用户。</string>
     <string name="mobile_terms_save_failed">无法在此设备上保存你的同意。请重试。</string>
     <string name="mobile_text">%1$s</string>
     <string name="mobile_thread_closed_gone">此讨论串已不存在。</string>

@@ -3,6 +3,7 @@ package io.github.sokolcloud.rustket.app
 import io.github.sokolcloud.rustket.await
 import io.github.sokolcloud.rustket.ffi.Author
 import io.github.sokolcloud.rustket.ffi.BlockAction
+import io.github.sokolcloud.rustket.ffi.Blocking
 import io.github.sokolcloud.rustket.ffi.DirectoryRowKind
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.MemberActions
@@ -51,9 +52,10 @@ fun userCard(
     member: MemberActions? = null,
     block: BlockAction = BlockAction.NOT_OFFERED,
     canReport: Boolean = !isMe,
+    blocking: Blocking = Blocking(BlockAction.NOT_OFFERED, ignores = false),
 ) = UserCard(
     userId, username, name, "https://chat.example.com/avatar/$username", PresenceStatus.AWAY, statusText, roles, roomRoles, bio,
-    utcOffsetMin, member, isMe, directRid, canMessage, block, canReport,
+    utcOffsetMin, member, isMe, directRid, canMessage, block, canReport, blocking,
 )
 
 /**

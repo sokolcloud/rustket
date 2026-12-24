@@ -342,6 +342,13 @@
     <string name="mobile_audio_position">Позиция воспроизведения</string>
     <string name="mobile_audio_stop_loading">Остановить загрузку</string>
     <string name="mobile_audio_time">%2$s из %1$s</string>
+    <string name="mobile_block_confirm">Заблокировать %1$s? Вы больше не сможете писать друг другу напрямую.</string>
+    <string name="mobile_block_confirm_here">Заблокировать %1$s? Вы больше не сможете писать друг другу напрямую, а сообщения этого пользователя в этой комнате будут для вас свёрнуты.</string>
+    <string name="mobile_block_done_here">Пользователь %1$s заблокирован, а его сообщения в этой комнате свёрнуты.</string>
+    <string name="mobile_block_done_not_here">Пользователь %1$s заблокирован. Свернуть его сообщения в этой комнате не удалось.</string>
+    <string name="mobile_block_half">Сообщения пользователя %1$s в этой комнате теперь свёрнуты, но блокировка не завершена. %2$s</string>
+    <string name="mobile_block_half_unknown">Сообщения пользователя %1$s в этой комнате теперь свёрнуты. Ответ о блокировке не получен: заблокирован ли пользователь, видно в его профиле.</string>
+    <string name="mobile_block_unknown">Ответ не получен. Заблокирован ли пользователь %1$s, видно в его профиле.</string>
     <string name="mobile_cache_saved">Показаны сохранённые данные</string>
     <string name="mobile_cache_saved_from">Показаны данные от %1$s</string>
     <string name="mobile_call_expired">Звонок не был открыт вовремя. Чтобы открыть его, нажмите «Присоединиться» на карточке звонка.</string>
@@ -791,7 +798,7 @@
     <string name="mobile_sync_idle">Данные актуальны</string>
     <string name="mobile_terms_point_moderation">Каждым рабочим пространством управляют его администраторы. Жалобы из Rustket («Пожаловаться», «Пожаловаться на пользователя») получают модераторы рабочего пространства: они могут удалять контент и блокировать или удалять учётные записи.</string>
     <string name="mobile_terms_point_privacy">Разработчик Rustket не управляет вашими серверами чата, и приложение не отправляет разработчику ваши сообщения. Ваши сообщения отправляются на добавленные вами серверы; уведомления приходят на это устройство через Firebase Cloud Messaging от Google.</string>
-    <string name="mobile_terms_point_tools">Вы можете блокировать пользователей в личных сообщениях и игнорировать их в комнатах.</string>
+    <string name="mobile_terms_point_tools">Вы можете блокировать пользователей в их профиле и игнорировать их в комнатах.</string>
     <string name="mobile_terms_save_failed">Не удалось сохранить ваше согласие на этом устройстве. Попробуйте ещё раз.</string>
     <string name="mobile_text">%1$s</string>
     <string name="mobile_thread_closed_gone">Этого треда больше нет.</string>

@@ -342,6 +342,13 @@
     <string name="mobile_audio_position">Playback position</string>
     <string name="mobile_audio_stop_loading">Stop loading</string>
     <string name="mobile_audio_time">%2$s of %1$s</string>
+    <string name="mobile_block_confirm">Block %1$s? You will no longer be able to write to each other directly.</string>
+    <string name="mobile_block_confirm_here">Block %1$s? They can no longer write to you directly, nor you to them, and their messages in this room are collapsed for you.</string>
+    <string name="mobile_block_done_here">%1$s is blocked, and their messages in this room are collapsed.</string>
+    <string name="mobile_block_done_not_here">%1$s is blocked. Their messages in this room could not be collapsed.</string>
+    <string name="mobile_block_half">The messages of %1$s in this room are collapsed now, but blocking did not finish. %2$s</string>
+    <string name="mobile_block_half_unknown">The messages of %1$s in this room are collapsed now. No answer came about the block: their profile shows whether they are blocked.</string>
+    <string name="mobile_block_unknown">No answer came. The profile of %1$s shows whether they are blocked.</string>
     <string name="mobile_cache_saved">Showing saved data</string>
     <string name="mobile_cache_saved_from">Showing data saved at %1$s</string>
     <string name="mobile_call_expired">The call was not opened in time. To open it, tap “Join” on its card.</string>
@@ -765,7 +772,7 @@
     <string name="mobile_sync_idle">Up to date</string>
     <string name="mobile_terms_point_moderation">Each workspace is run by its administrators. Reports you send from Rustket (Report, Report user) go to the workspace\'s moderators, who can remove content and suspend or remove accounts.</string>
     <string name="mobile_terms_point_privacy">The developer of Rustket does not run your chat servers, and the app sends none of your messages to the developer. Your messages go to the servers you add; notifications reach this device through Google\'s Firebase Cloud Messaging.</string>
-    <string name="mobile_terms_point_tools">You can block users in direct messages and ignore them in rooms.</string>
+    <string name="mobile_terms_point_tools">You can block users from their profile and ignore them in rooms.</string>
     <string name="mobile_terms_save_failed">Your agreement could not be saved on this device. Try again.</string>
     <string name="mobile_text">%1$s</string>
     <string name="mobile_thread_closed_gone">This thread no longer exists.</string>
