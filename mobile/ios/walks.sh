@@ -336,10 +336,12 @@ take_look() {
 }
 
 # Whether the last run of the pass $1 ended before any test began, because the system did not start the program
-# that holds the tests. The app is not started then either, so this tells nothing about it.
+# that holds the tests, or that program waited in vain for the simulator's accessibility. The app is not started
+# then either, so this tells nothing about it.
 runner_did_not_start() {
     local log="$build/walks-$1.log"
-    ! grep -q "^Test Case '" "$log" && grep -q 'Failed to install or launch the test runner' "$log"
+    ! grep -q "^Test Case '" "$log" &&
+        grep -qE 'Failed to install or launch the test runner|The test runner failed to initialize for UI testing' "$log"
 }
 
 pass() {
