@@ -985,8 +985,29 @@ Rustket deviations (hardening):
 - Ignore the server's `e2e` field; decide by `t == 'e2e'` and content presence.
 - Parse markdown from the decrypted `msg` client-side; ignore any server `md` on e2e messages (§4).
   Likewise ignore server `blocks` and `urls`, and keep server `attachments` only when the payload
-  has none and only `removed-file` placeholders of them (a content-less message, §11.13, keeps its
-  attachment); anything dropped marks the message as also carrying unencrypted content.
+  has none and only `removed-file` placeholders of them, made anew with their type and `fileId` (a
+  content-less message, §11.13, keeps its attachment, but no card that names an author). `file` and
+  `files` are the payload's or none. Anything dropped marks the message as also carrying unencrypted
+  content.
+- `mentions` and `channels` are the server's plaintext: who is mentioned is kept, the names shown are
+  replaced by those of the account's own lists (presence, direct chats, rooms), else by the name of
+  the user's newest loaded message (after a start presence holds only the partners of direct chats).
+  Without one the mention is shown as typed. Checked in every pass: a `Users:NameChanged` reaches a
+  mention only as the name that the person's own rows then show, never as a text for that one mention,
+  and the label of a team stays the typed one. A list of more than 50 entries is cut once, right after
+  decryption, to the account's own entry, `@all` and `@here`, and those whose name stands in the text
+  (at most 50 in all), so a later pass reads no more; while a message is not decrypted its lists stay
+  whole, without the server's names, and none is looked up.
+- Quotes are never taken from the payload: an attachment that names an author or a `message_link` is
+  dropped (a file loses those fields), and the quote is built from the message itself, whose id must
+  be the asked one. A quoted message that was not encrypted marks the row as also carrying
+  unencrypted content; a deleted one (`rm`) gives a quote without text and no mark. A quote keeps at
+  most 16 KiB of the text and says when it was cut (`cut_attachments`). Only links of our own server
+  count (the account's address, or `Site_Url` when it is a full `http(s)` address: `deeplink::ours`)
+  with the path of a room and one `msg` in the form of a message id, at most 5 a message.
+  Rooms with an old key fetch quotes too.
+- Of a pin message's quote the server gives only the author, the time and the placeholders of deleted
+  files; the text and the names of files are the decrypted payload's.
 - Treat decrypted attachment URLs (`title_link`, `image_url`, …) as server-relative paths only;
   refuse absolute URLs to other origins (the plaintext is controlled by any room member).
 

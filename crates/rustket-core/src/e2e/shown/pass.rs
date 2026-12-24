@@ -11,8 +11,12 @@
 //! message in the timeline, the room's last message and the panels can hold
 //! different versions), so an edit is decrypted again.
 //! Server-side plaintext stored next to the envelope (`blocks`, `urls`,
-//! attachments the payload does not have) is never shown as part of the
-//! decrypted message; the message gets the plaintext note instead (§4).
+//! attachments and files the payload does not have) is never shown as part
+//! of the decrypted message; the message gets the plaintext note instead
+//! (§4). The names of its mentions come from what the account knows
+//! ([`names`]). A quote is built here from the quoted message, never taken
+//! from the payload; one of a message that was not encrypted brings the
+//! same note.
 //! Messages that could not be decrypted yet are tried again when keys change
 //! ([`Shown::keys_changed`]).
 
@@ -21,21 +25,30 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rocketchat::ServerUrl;
+use rocketchat::bound::text::{cut_copy, text_cut};
+use rocketchat::e2e::DecryptedMessage;
 use rocketchat::models::{Message, MessageAttachment};
 use serde_json::Value;
 
 use super::{
     DECRYPTED, DECRYPTED_PLAINTEXT, KEY_ERROR, LOCKED, NO_KEY, UNSUPPORTED, WAITING,
-    has_marker_prefix, marker_and_tag, merge_payload_marks, stored_by,
+    envelope_marks, has_marker_prefix, marker_and_tag, merge_payload_marks, stored_by,
 };
 use crate::Workspace;
+use crate::deeplink::Addresses;
 use crate::e2e::{DecryptFailure, DecryptResult, E2eManager};
+
+mod names;
+
+use names::Names;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Seen {
     updated: Option<i64>,
     marker: &'static str,
-    /// The server message carried plaintext next to `content` (§11.14).
+    /// The server message carried plaintext next to `content` (§11.14), or
+    /// a quote of the copy processed last is of a message that was not
+    /// encrypted. A decrypted copy's own marker says it for that copy.
     plain: bool,
     /// The epoch when it was processed (non-final results are retried
     /// after a change).
@@ -62,6 +75,12 @@ const MAX_SEEN: usize = 50_000;
 /// Most quotes resolved per message (the web's default
 /// `Message_QuoteChainLimit` is 2 levels; a message rarely quotes more).
 const MAX_QUOTES: usize = 5;
+
+/// Most bytes of a quoted message's text kept in a quote. A message of the
+/// server's default `Message_MaxAllowedSize` (5,000) fits in any script; the
+/// quote of a longer one is cut and says so (`cut_attachments`), so that
+/// short messages that quote long ones stay short.
+const MAX_QUOTE_TEXT: usize = 16 * 1024;
 
 /// Tags of [`Shown`] instances (distinct within the process).
 static NEXT_TAG: AtomicU64 = AtomicU64::new(1);
@@ -134,10 +153,16 @@ pub trait Quotes {
 pub struct Env<'a> {
     pub mgr: Option<E2eManager>,
     pub server: &'a ServerUrl,
-    /// `Site_Url` (permalinks of quotes), else the server URL.
+    /// `Site_Url` as the server gives it (permalinks of quotes); empty
+    /// while it is not known.
     pub site_url: String,
     pub quotes: &'a dyn Quotes,
     pub hooks: Hooks<'a>,
+    /// The signed-in user's name.
+    username: Option<String>,
+    /// Where the names of mentions are looked up for each message; `None`:
+    /// the caller does it once for all of them ([`Shown::name_mentions`]).
+    names: Option<&'a Workspace>,
 }
 
 impl<'a> Env<'a> {
@@ -146,9 +171,11 @@ impl<'a> Env<'a> {
         Self {
             mgr: ws.e2e().cloned(),
             server,
-            site_url: site_url(ws, server),
+            site_url: site_url(ws),
             quotes,
             hooks: Hooks::default(),
+            username: ws.username().map(str::to_owned),
+            names: Some(ws),
         }
     }
 
@@ -158,13 +185,8 @@ impl<'a> Env<'a> {
     }
 }
 
-fn site_url(ws: &Workspace, server: &ServerUrl) -> String {
-    ws.settings()
-        .str("Site_Url")
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(server.as_str())
-        .trim_end_matches('/')
-        .to_owned()
+fn site_url(ws: &Workspace) -> String {
+    ws.settings().str("Site_Url").unwrap_or_default().to_owned()
 }
 
 /// Quotes looked up in the workspace only.
@@ -246,6 +268,51 @@ enum Visit<'r> {
     Rooms(&'r [String]),
 }
 
+impl Visit<'_> {
+    /// Calls `f` for every message visited; returns whether any changed.
+    fn each(self, ws: &mut Workspace, f: &mut dyn FnMut(&mut Message) -> bool) -> bool {
+        let mut changed = false;
+        match self {
+            Self::All => {
+                for rid in ws.rooms_with_timelines() {
+                    changed |= ws.rewrite_messages(&rid, f);
+                }
+                changed |= ws.rewrite_last_messages(f);
+            }
+            Self::Rooms(rooms) => {
+                for rid in rooms {
+                    changed |= ws.rewrite_messages(rid, f);
+                }
+            }
+        }
+        changed
+    }
+}
+
+/// A quote built for a message.
+#[derive(Clone)]
+struct Quote {
+    shown: MessageAttachment,
+    /// Its text is only a beginning ([`MAX_QUOTE_TEXT`]).
+    cut: bool,
+}
+
+/// The first [`MAX_QUOTE_TEXT`] bytes of `text`, and whether more followed.
+fn quote_text(text: String) -> (String, bool) {
+    match text_cut(&text, MAX_QUOTE_TEXT) {
+        Some(at) => (cut_copy(&text, at, Some('…')), true),
+        None => (text, false),
+    }
+}
+
+/// What [`Shown::add_quotes`] did.
+struct Added {
+    /// Every quote was resolved.
+    all: bool,
+    /// A quoted message was not encrypted.
+    plain: bool,
+}
+
 fn updated_ms(m: &Message) -> Option<i64> {
     m.updated_at
         .as_ref()
@@ -282,31 +349,148 @@ fn drop_server_extras(m: &mut Message) -> bool {
     blocks || urls
 }
 
-/// Message ids quoted by permalinks to this server in `text` (`?msg=<id>`).
+/// The placeholder of a deleted file: of the server's attachment `a` only
+/// what it is and which file it stands for.
+fn placeholder(a: &MessageAttachment) -> MessageAttachment {
+    MessageAttachment {
+        kind: a.kind.clone(),
+        file_id: a.file_id.clone(),
+        ..Default::default()
+    }
+}
+
+/// Whether the server's copy `m` shows more than its decrypted payload `p`:
+/// attachments where `p` has none, or a file where `p` has none at all. The
+/// server's own record of an encrypted upload is no such thing.
+fn has_server_plaintext(m: &Message, p: &DecryptedMessage) -> bool {
+    let list = m.attachments.as_deref().unwrap_or_default();
+    if m.content.is_some() && p.attachments.is_some() {
+        return false;
+    }
+    let named = m.file.is_some() || m.files.as_ref().is_some_and(|f| !f.is_empty());
+    let removed = list.iter().any(is_removed_file);
+    list.iter().any(|a| !is_removed_file(a))
+        || (named && !removed && p.file.is_none() && p.files.is_none())
+}
+
+/// The places `cut` of a payload's attachments, after some were left out.
+fn moved(cut: &[u32], kept: &[(usize, MessageAttachment)]) -> Vec<u32> {
+    (0u32..)
+        .zip(kept)
+        .filter(|(_, (was, _))| u32::try_from(*was).is_ok_and(|was| cut.contains(&was)))
+        .map(|(now, _)| now)
+        .collect()
+}
+
+/// The server's quote of a pinned encrypted message without what the server
+/// says of its content.
+fn pinned_quote(a: MessageAttachment, env: &Env<'_>) -> MessageAttachment {
+    let removed: Vec<_> = a
+        .attachments
+        .iter()
+        .flatten()
+        .filter(|n| is_removed_file(n))
+        .map(placeholder)
+        .collect();
+    let link = a
+        .message_link
+        .filter(|l| crate::deeplink::ours(env.server, Some(&env.site_url), l));
+    MessageAttachment {
+        author_name: a.author_name,
+        author_icon: a.author_icon,
+        ts: a.ts,
+        message_link: link,
+        content: a.content,
+        attachments: (!removed.is_empty()).then_some(removed),
+        ..Default::default()
+    }
+}
+
+/// The names of the files of a pinned message's payload `p` that are not
+/// among the `removed` ones. Names only: a file opens from its own message.
+fn pinned_files(p: &DecryptedMessage, removed: &[MessageAttachment]) -> Vec<MessageAttachment> {
+    let main = p.file.as_ref().map(|f| f.id.as_str());
+    p.attachments
+        .iter()
+        .flatten()
+        .filter(|a| a.kind.as_deref() == Some("file"))
+        .filter(|a| {
+            let id = a.file_id.as_deref().or(main);
+            !removed
+                .iter()
+                .any(|r| r.file_id.is_none() || r.file_id.as_deref() == id)
+        })
+        .map(|a| MessageAttachment {
+            kind: a.kind.clone(),
+            file_id: a.file_id.clone(),
+            title: a.title.clone(),
+            description: a.description.clone(),
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// Whether `a` stands for a file.
+fn is_file(a: &MessageAttachment) -> bool {
+    matches!(a.kind.as_deref(), Some("file" | "removed-file"))
+        || [&a.title_link, &a.image_url, &a.audio_url, &a.video_url]
+            .into_iter()
+            .any(Option::is_some)
+}
+
+/// Makes `a`, an attachment of a decrypted payload, one that names nobody;
+/// `false` when nothing is left of it. A member writes a payload freely, so
+/// a card that names an author is dropped (a quote's is built from the
+/// quoted message), and a file keeps only what is the file's.
+fn without_authors(a: &mut MessageAttachment) -> bool {
+    let named = [
+        &a.message_link,
+        &a.author_name,
+        &a.author_icon,
+        &a.author_link,
+    ]
+    .into_iter()
+    .any(Option::is_some);
+    if named && !is_file(a) {
+        return false;
+    }
+    a.message_link = None;
+    a.author_name = None;
+    a.author_icon = None;
+    a.author_link = None;
+    if let Some(nested) = &mut a.attachments {
+        nested.retain_mut(without_authors);
+    }
+    true
+}
+
+/// The attachments of a decrypted payload (or of a message without an
+/// envelope) that are shown, each with its place in the list.
+fn shown_attachments(list: &[MessageAttachment]) -> Vec<(usize, MessageAttachment)> {
+    list.iter()
+        .cloned()
+        .enumerate()
+        .filter_map(|(i, mut a)| without_authors(&mut a).then_some((i, a)))
+        .collect()
+}
+
+/// `(address, message id)` of the messages quoted in `text`: links to a
+/// message of a room on our own server ([`crate::deeplink::ours`]) that name
+/// exactly one id. The first [`MAX_QUOTES`] of them; the text is not read
+/// further.
 pub fn quoted_ids(text: &str, site_url: &str, server: &ServerUrl) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let bases = [
-        site_url.trim_end_matches('/'),
-        server.as_str().trim_end_matches('/'),
-    ];
+    let mut out: Vec<(String, String)> = Vec::new();
+    let ours = Addresses::new(server, Some(site_url));
     for word in
         text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '<' | '>'))
     {
-        if !bases.iter().any(|b| !b.is_empty() && word.starts_with(b)) {
-            continue;
-        }
-        let Some((_, query)) = word.split_once('?') else {
-            continue;
-        };
-        let ids: Vec<&str> = query
-            .split('&')
-            .filter_map(|kv| kv.strip_prefix("msg="))
-            .filter(|v| !v.is_empty())
-            .collect();
-        if let [id] = ids.as_slice()
-            && !out.iter().any(|(_, i): &(String, String)| i == id)
+        if let Some(id) = ours.room_message(word)
+            && !out.iter().any(|(_, i)| *i == id)
         {
-            out.push((word.to_owned(), (*id).to_owned()));
+            out.push((word.to_owned(), id));
+            if out.len() == MAX_QUOTES {
+                break;
+            }
         }
     }
     out
@@ -412,16 +596,30 @@ impl Shown {
         Some(marker)
     }
 
-    /// The record of this version of `m` whose own marker `m` carries.
+    /// The record of this version of `m`, with the own marker `m` carries. A
+    /// decrypted copy shares the record of every decrypted copy: whether it
+    /// has the note depends on the quotes at hand when it was processed.
     fn prior_record(&self, m: &Message, updated: Option<i64>) -> Option<Seen> {
         let marker = self.own_marker(m)?;
+        let decrypted = is_decrypted_marker(marker);
         let mut table = self.seen_lock();
         let s = table
             .get_mut(&(m.rid.clone(), m.id.clone()))?
             .iter_mut()
-            .find(|s| s.updated == updated && s.marker == marker)?;
+            .find(|s| {
+                s.updated == updated
+                    && (s.marker == marker || (decrypted && is_decrypted_marker(s.marker)))
+            })?;
         s.used = self.next_use();
-        Some(*s)
+        Some(Seen {
+            marker,
+            plain: if decrypted {
+                marker == DECRYPTED_PLAINTEXT
+            } else {
+                s.plain
+            },
+            ..*s
+        })
     }
 
     /// Whether `m` is shown decrypted (verified, [`Self::verified_marker`]):
@@ -506,8 +704,14 @@ impl Shown {
     /// Processes one message; returns whether it changed.
     pub fn process(&self, m: &mut Message, env: &Env<'_>) -> bool {
         match m.t.as_deref() {
-            Some("e2e") => self.process_e2e(m, env, true),
-            Some("message_pinned_e2e") => self.process_pinned(m, env),
+            Some("e2e") => {
+                let changed = self.process_e2e(m, env, true);
+                self.process_mentions(m, env, changed) || changed
+            }
+            Some("message_pinned_e2e") => {
+                let changed = self.process_pinned(m, env);
+                self.process_mentions(m, env, changed) || changed
+            }
             _ => {
                 // A marker on anything else came from the server.
                 if has_marker_prefix(m) {
@@ -517,6 +721,58 @@ impl Shown {
                 false
             }
         }
+    }
+
+    /// Whether this instance wrote into `m` that it is decrypted (a processed
+    /// copy; no look at the record).
+    fn holds_decrypted(&self, m: &Message) -> bool {
+        self.own_marker(m).is_some_and(is_decrypted_marker)
+    }
+
+    /// The mentions of a processed message. Only a decrypted one shows any:
+    /// another keeps its lists whole until its text is known, without the
+    /// server's names, and they are read only when it was processed anew
+    /// (`fresh`).
+    fn process_mentions(&self, m: &mut Message, env: &Env<'_>, fresh: bool) -> bool {
+        if m.mentions.is_none() && m.channels.is_none() {
+            return false;
+        }
+        if !self.holds_decrypted(m) {
+            return fresh && Names::default().apply(m);
+        }
+        let uid = env.mgr.as_ref().map(E2eManager::user_id);
+        let cut = names::shorten(m, uid, env.username.as_deref());
+        let Some(ws) = env.names else {
+            return cut;
+        };
+        let mut names = Names::default();
+        names.want(m);
+        names.find(ws);
+        names.apply(m) || cut
+    }
+
+    /// The names the decrypted messages of `visit` mention.
+    fn wanted_names(&self, ws: &mut Workspace, visit: Visit<'_>) -> Names {
+        let mut names = Names::default();
+        visit.each(ws, &mut |m| {
+            if self.holds_decrypted(m) {
+                names.want(m);
+            }
+            false
+        });
+        names
+    }
+
+    /// Gives the mentions of the decrypted messages of `visit` the names `ws`
+    /// knows; returns whether any changed. Done in every pass: a name may be
+    /// known only later, and a `Users:NameChanged` writes into the entries.
+    fn name_mentions(&self, ws: &mut Workspace, visit: Visit<'_>) -> bool {
+        let mut names = self.wanted_names(ws, visit);
+        if !names.any_entries() {
+            return false;
+        }
+        names.find(ws);
+        visit.each(ws, &mut |m| self.holds_decrypted(m) && names.apply(m))
     }
 
     fn process_e2e(&self, m: &mut Message, env: &Env<'_>, with_quotes: bool) -> bool {
@@ -579,39 +835,53 @@ impl Shown {
         let marker = match result {
             DecryptResult::Decrypted(d) => {
                 let p = &d.message;
+                let was_cut = m.bounded.cut_attachments.clone();
                 merge_payload_marks(m, p);
                 m.msg = p.text().to_owned();
                 let md = crate::markdown::parse(&m.msg);
                 m.md = (!md.is_empty()).then_some(md);
-                if let Some(atts) = &p.attachments {
-                    let mut atts = atts.clone();
-                    if let Some(mark) = env.hooks.mark_attachment {
-                        for (i, a) in atts.iter_mut().enumerate() {
-                            mark(a, env.server, &m.rid, &m.id, i);
+                plain |= server_attachments && has_server_plaintext(m, p);
+                let mut built = Vec::new();
+                if m.content.is_some() {
+                    // Of the server's own only the placeholders stay, and
+                    // the quotes an earlier pass built here.
+                    let own = m.attachments.take().unwrap_or_default();
+                    let mut shown = Vec::new();
+                    if let Some(atts) = &p.attachments {
+                        let kept = shown_attachments(atts);
+                        m.bounded.cut_attachments = moved(&m.bounded.cut_attachments, &kept);
+                        shown.extend(kept.into_iter().map(|(_, a)| a));
+                        if let Some(mark) = env.hooks.mark_attachment {
+                            for (i, a) in shown.iter_mut().enumerate() {
+                                mark(a, env.server, &m.rid, &m.id, i);
+                            }
                         }
-                    }
-                    m.attachments = Some(atts);
-                } else if server_attachments && let Some(server) = m.attachments.take() {
-                    // Attachments only the server has: plaintext anyone with
-                    // database access could add. With an envelope only the
-                    // `removed-file` placeholders stay; without one (§11.13) the
-                    // server's attachment is all there is, shown with the note.
-                    let unencrypted = server.iter().any(|a| !is_removed_file(a));
-                    if m.content.is_some() {
-                        let kept: Vec<_> = server.into_iter().filter(is_removed_file).collect();
-                        m.attachments = (!kept.is_empty()).then_some(kept);
                     } else {
-                        m.attachments = Some(server);
+                        shown.extend(own.iter().filter(|a| is_removed_file(a)).map(placeholder));
                     }
-                    plain |= unencrypted;
+                    if !server_attachments {
+                        let own = (0u32..).zip(own).filter(|(_, a)| a.is_quote());
+                        built.extend(own.map(|(i, shown)| Quote {
+                            shown,
+                            cut: was_cut.contains(&i),
+                        }));
+                    }
+                    m.attachments = (!shown.is_empty()).then_some(shown);
+                    m.files = p.files.clone();
+                    m.file = p.file.clone();
+                } else if let Some(own) = m.attachments.take() {
+                    // Without an envelope (§11.13) the server's attachment is
+                    // all there is, shown with the note; it names nobody.
+                    let kept = shown_attachments(&own);
+                    m.bounded.cut_attachments = moved(&m.bounded.cut_attachments, &kept);
+                    let kept: Vec<_> = kept.into_iter().map(|(_, a)| a).collect();
+                    m.attachments = (!kept.is_empty()).then_some(kept);
                 }
-                if let Some(f) = &p.files {
-                    m.files = Some(f.clone());
-                }
-                if let Some(f) = &p.file {
-                    m.file = Some(f.clone());
-                }
-                done = !with_quotes || self.add_quotes(m, env);
+                done = !with_quotes || {
+                    let quotes = self.add_quotes(m, env, built);
+                    plain |= quotes.plain;
+                    quotes.all
+                };
                 if d.plaintext_edit || plain {
                     DECRYPTED_PLAINTEXT
                 } else {
@@ -665,14 +935,40 @@ impl Shown {
             Some(mgr) => mgr.decrypt_pinned(&raw_view(m)),
             None => DecryptResult::Pending,
         };
-        let (text, marker, done) = match result {
-            DecryptResult::Decrypted(d) => (Some(d.message.text().to_owned()), DECRYPTED, true),
-            _ => (env.hooks.pinned_text.map(|f| f()), LOCKED, false),
+        // The pin message has no text of its own, and of the server's quote
+        // only who wrote the pinned message and when, and the placeholders of
+        // its deleted files, are shown.
+        drop_server_extras(m);
+        m.msg.clear();
+        m.md = None;
+        m.file = None;
+        m.files = None;
+        m.bounded = envelope_marks(&m.bounded);
+        let first = m.attachments.take().and_then(|a| a.into_iter().next());
+        let mut quote = first.map(|a| pinned_quote(a, env));
+        let (marker, done) = match result {
+            DecryptResult::Decrypted(d) => {
+                let p = &d.message;
+                if let Some(q) = &mut quote {
+                    q.text = Some(p.text().to_owned());
+                    let files = pinned_files(p, q.attachments.as_deref().unwrap_or_default());
+                    if !files.is_empty() {
+                        q.attachments.get_or_insert_default().extend(files);
+                    }
+                    if p.bounded.text_cut.is_some() {
+                        m.bounded.cut_attachments = vec![0];
+                    }
+                }
+                (DECRYPTED, true)
+            }
+            _ => {
+                if let Some(q) = &mut quote {
+                    q.text = env.hooks.pinned_text.map(|f| f());
+                }
+                (LOCKED, false)
+            }
         };
-        if let Some(a) = m.attachments.as_mut().and_then(|a| a.first_mut()) {
-            a.text = text;
-            a.md = None;
-        }
+        m.attachments = quote.map(|q| vec![q]);
         self.set_marker(m, marker);
         self.record(
             m,
@@ -689,57 +985,90 @@ impl Shown {
     }
 
     /// Appends quote attachments for the permalinks in `m.msg` (the server
-    /// cannot build them for encrypted text, §7.7). Returns whether every
-    /// quote was resolved.
-    fn add_quotes(&self, m: &mut Message, env: &Env<'_>) -> bool {
-        let links = quoted_ids(&m.msg, &env.site_url, env.server);
-        if links.is_empty() {
-            return true;
-        }
-        let mut all = true;
-        for (url, id) in links.into_iter().take(MAX_QUOTES) {
-            let present = m
-                .attachments
-                .iter()
-                .flatten()
-                .any(|a| a.message_link.as_deref() == Some(url.as_str()));
-            if present || id == m.id {
+    /// cannot build them for encrypted text, §7.7), each built from the
+    /// message its address names. `built`: the quotes an earlier pass built
+    /// for `m`; one is kept while its message is not at hand.
+    fn add_quotes(&self, m: &mut Message, env: &Env<'_>, built: Vec<Quote>) -> Added {
+        let mut added = Added {
+            all: true,
+            plain: false,
+        };
+        for (url, id) in quoted_ids(&m.msg, &env.site_url, env.server) {
+            if id == m.id {
                 continue;
             }
-            let Some(mut q) = env.quotes.get(&id) else {
-                env.quotes.want(&id, &m.rid);
-                all = false;
-                continue;
-            };
-            if q.t.as_deref() == Some("e2e") && !self.is_decrypted(&q) {
-                self.process_e2e(&mut q, env, false);
-                if !self.is_decrypted(&q) {
-                    all = false;
-                    continue;
+            let found = env.quotes.get(&id);
+            let known = found.is_some();
+            // An answer with another id is another message.
+            let quote = found
+                .filter(|q| q.id == id)
+                .and_then(|q| self.quote_of(q, &url, env));
+            let quote = match quote {
+                Some((quote, plain)) => {
+                    added.plain |= plain;
+                    quote
                 }
-            }
-            let username = q.u.username.clone().unwrap_or_default();
-            let quote = MessageAttachment {
-                text: Some(q.msg.clone()),
-                message_link: Some(url),
-                author_name: Some(
-                    q.u.username
-                        .clone()
-                        .or_else(|| q.u.name.clone())
-                        .unwrap_or_default(),
-                ),
-                author_icon: (!username.is_empty()).then(|| format!("/avatar/{username}")),
-                ts: q.ts,
-                ..Default::default()
+                None => {
+                    let old = built
+                        .iter()
+                        .find(|q| q.shown.message_link.as_deref() == Some(url.as_str()));
+                    let Some(old) = old else {
+                        if !known {
+                            env.quotes.want(&id, &m.rid);
+                        }
+                        added.all = false;
+                        continue;
+                    };
+                    old.clone()
+                }
             };
-            m.attachments.get_or_insert_with(Vec::new).push(quote);
+            let list = m.attachments.get_or_insert_default();
+            if quote.cut
+                && let Ok(i) = u32::try_from(list.len())
+            {
+                // Behind every other mark: the list stays sorted.
+                m.bounded.cut_attachments.push(i);
+            }
+            list.push(quote.shown);
         }
-        all
+        added
+    }
+
+    /// The quote of `q` at the address `url`, and whether it shows what was
+    /// not encrypted; `None` while `q` cannot be decrypted. A deleted message
+    /// (`rm`: the server keeps it without its text, encrypted or not) gives a
+    /// quote without a text and says nothing of encryption.
+    fn quote_of(&self, mut q: Message, url: &str, env: &Env<'_>) -> Option<(Quote, bool)> {
+        let encrypted = q.t.as_deref() == Some("e2e");
+        let removed = q.t.as_deref() == Some("rm");
+        if encrypted && !self.is_decrypted(&q) {
+            self.process_e2e(&mut q, env, false);
+            if !self.is_decrypted(&q) {
+                return None;
+            }
+        }
+        let username = q.u.username.clone().unwrap_or_default();
+        let (text, cut) = if removed {
+            (None, false)
+        } else {
+            let (text, cut) = quote_text(q.msg);
+            (Some(text), cut)
+        };
+        let shown = MessageAttachment {
+            text,
+            message_link: Some(url.to_owned()),
+            author_icon: (!username.is_empty()).then(|| format!("/avatar/{username}")),
+            author_name: Some(q.u.username.or(q.u.name).unwrap_or_default()),
+            ts: q.ts,
+            ..Default::default()
+        };
+        Some((Quote { shown, cut }, !encrypted && !removed))
     }
 
     /// Processes every message of the open timelines and the last messages
     /// of every room of `ws` (all of them on each call; the record makes a
-    /// message already processed in this epoch cost one lookup). Quotes come
+    /// message already processed in this epoch cost one lookup, and the names
+    /// of its mentions, `names::MAX_LISTED` at most, one each). Quotes come
     /// from the open timelines and `cache`; returns whether anything changed
     /// and the quoted ids found nowhere (to fetch).
     pub fn process_workspace(
@@ -784,6 +1113,19 @@ impl Shown {
         hooks: Hooks<'_>,
         visit: Visit<'_>,
     ) -> (bool, Vec<WantedQuote>) {
+        let (changed, wants) = self.decrypt(ws, server, cache, hooks, visit);
+        (self.name_mentions(ws, visit) || changed, wants)
+    }
+
+    /// A pass without the names of the mentions.
+    fn decrypt(
+        &self,
+        ws: &mut Workspace,
+        server: &ServerUrl,
+        cache: &HashMap<String, Message>,
+        hooks: Hooks<'_>,
+        visit: Visit<'_>,
+    ) -> (bool, Vec<WantedQuote>) {
         let run = |ws: &mut Workspace, map: &HashMap<String, Message>| {
             let quotes = MapQuotes {
                 map,
@@ -793,24 +1135,13 @@ impl Shown {
             let env = Env {
                 mgr: ws.e2e().cloned(),
                 server,
-                site_url: site_url(ws, server),
+                site_url: site_url(ws),
                 quotes: &quotes,
                 hooks,
+                username: ws.username().map(str::to_owned),
+                names: None,
             };
-            let mut changed = false;
-            match visit {
-                Visit::All => {
-                    for rid in ws.rooms_with_timelines() {
-                        changed |= ws.rewrite_messages(&rid, &mut |m| self.process(m, &env));
-                    }
-                    changed |= ws.rewrite_last_messages(&mut |m| self.process(m, &env));
-                }
-                Visit::Rooms(rooms) => {
-                    for rid in rooms {
-                        changed |= ws.rewrite_messages(rid, &mut |m| self.process(m, &env));
-                    }
-                }
-            }
+            let changed = visit.each(ws, &mut |m| self.process(m, &env));
             drop(env);
             (changed, quotes.into_wanted())
         };
@@ -843,9 +1174,22 @@ impl Shown {
         hooks: Hooks<'_>,
     ) {
         let quotes = WorkspaceQuotes(ws);
-        let env = Env::new(ws, server, &quotes).with_hooks(hooks);
-        for m in list {
+        let env = Env {
+            names: None,
+            ..Env::new(ws, server, &quotes).with_hooks(hooks)
+        };
+        let mut names = Names::default();
+        for m in list.iter_mut() {
             self.process(m, &env);
+            if self.holds_decrypted(m) {
+                names.want(m);
+            }
+        }
+        names.find(ws);
+        for m in list {
+            if self.holds_decrypted(m) {
+                names.apply(m);
+            }
         }
     }
 }

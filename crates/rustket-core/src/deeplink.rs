@@ -355,6 +355,94 @@ pub fn permalink_bases(url: &ServerUrl, ws: &Workspace) -> Vec<String> {
     bases
 }
 
+/// The longest address looked at by [`ours`], in bytes: a longer one is
+/// taken for foreign and not parsed.
+pub const MAX_LINK_LEN: usize = 8 * 1024;
+
+/// The addresses that are the account's own server: the one it signs in
+/// with and the server's `Site_Url`, on which the server builds its links.
+pub(crate) struct Addresses<'a> {
+    server: &'a ServerUrl,
+    site: Option<ServerUrl>,
+}
+
+impl<'a> Addresses<'a> {
+    /// `site_url` counts only when it is a full `http(s)` address.
+    pub(crate) fn new(server: &'a ServerUrl, site_url: Option<&str>) -> Self {
+        let site = site_url.map(str::trim).filter(|s| {
+            ["http://", "https://"].iter().any(|scheme| {
+                s.get(..scheme.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+            })
+        });
+        Self {
+            server,
+            site: site.and_then(|s| ServerUrl::parse(s).ok()),
+        }
+    }
+
+    /// The addresses `url` belongs to ([`ServerUrl::owns`]): both when one
+    /// lies below the other.
+    fn owners(&self, url: &str) -> impl Iterator<Item = &ServerUrl> {
+        std::iter::once(self.server)
+            .chain(&self.site)
+            .filter(move |s| url.len() <= MAX_LINK_LEN && s.owns(url))
+    }
+
+    fn owns(&self, url: &str) -> bool {
+        self.owners(url).next().is_some()
+    }
+
+    /// The id of the message `link` names when it is ours and the web's
+    /// address of a message in a room: the path of a room and exactly one
+    /// `msg`, which is a message id.
+    pub(crate) fn room_message(&self, link: &str) -> Option<String> {
+        if !link.contains('?') {
+            return None;
+        }
+        let mut owners = self.owners(link).peekable();
+        owners.peek()?;
+        let u = url::Url::parse(link).ok()?;
+        let in_room = |s: &ServerUrl| {
+            let path = u.path().strip_prefix(s.path_prefix());
+            path.and_then(room_name_from_path)
+                .is_some_and(|(kind, _)| matches!(kind, "channel" | "group" | "direct" | "live"))
+        };
+        if !owners.any(in_room) {
+            return None;
+        }
+        let mut ids = u.query_pairs().filter(|(k, _)| k == "msg");
+        let id = ids.next()?.1;
+        (ids.next().is_none() && is_message_id(&id)).then(|| id.into_owned())
+    }
+}
+
+/// Whether the address `url` is the account's own server's: below the
+/// address it signs in with, or below the server's `Site_Url` when that is a
+/// full `http(s)` address (`None` or anything else: only the former counts).
+/// The one test of this; an address is never compared by its first letters.
+pub fn ours(server: &ServerUrl, site_url: Option<&str>, url: &str) -> bool {
+    Addresses::new(server, site_url).owns(url)
+}
+
+/// The id of the message `link` names, when the link is ours ([`ours`]): the
+/// `msg` parameter, made of the characters Rocket.Chat ids use.
+pub fn quoted_id(server: &ServerUrl, site_url: Option<&str>, link: &str) -> Option<String> {
+    if !ours(server, site_url, link) {
+        return None;
+    }
+    let u = url::Url::parse(link).ok()?;
+    let id = u.query_pairs().find(|(k, _)| k == "msg")?.1.into_owned();
+    is_message_id(&id).then_some(id)
+}
+
+fn is_message_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+}
+
 /// The room of a link's room segment (percent-decoded): a room id, or a
 /// room name / display name.
 pub fn find_room(ws: &Workspace, name: &str) -> Option<String> {
@@ -621,6 +709,78 @@ mod tests {
             permalink_path("https://chat.example.com/sub/admin/x?msg=1", &bases),
             None
         );
+    }
+
+    /// "Ours" is the address the account signs in with and the server's
+    /// `Site_Url` read as a full web address, both by origin and path.
+    #[test]
+    fn ours_knows_both_addresses() {
+        const SERVER: &str = "https://chat.example.com/sub";
+        const SITE: &str = "https://talk.example.org";
+        let table = [
+            // The account's own address, with and without a `Site_Url`.
+            (None, "https://chat.example.com/sub/group/x?msg=a", true),
+            (None, "https://CHAT.example.com:443/sub", true),
+            (Some(SITE), "https://chat.example.com/sub/group/x", true),
+            // The server's other address counts once it is known.
+            (Some(SITE), "https://talk.example.org/group/x?msg=a", true),
+            (
+                Some(" https://talk.example.org/ "),
+                "https://talk.example.org/x",
+                true,
+            ),
+            (
+                Some("HTTPS://talk.example.org"),
+                "https://talk.example.org/x",
+                true,
+            ),
+            (None, "https://talk.example.org/group/x?msg=a", false),
+            // A `Site_Url` that is no full web address counts for nothing.
+            (Some(""), "https://talk.example.org/x", false),
+            (Some("?"), "?msg=a", false),
+            (Some("h"), "https://talk.example.org/x", false),
+            (Some("https://"), "https://talk.example.org/x", false),
+            (
+                Some("talk.example.org"),
+                "https://talk.example.org/x",
+                false,
+            ),
+            (
+                Some("ftp://talk.example.org"),
+                "ftp://talk.example.org/x",
+                false,
+            ),
+            // Addresses that only begin or look alike.
+            (
+                Some(SITE),
+                "https://talk.example.org.other.example/x?msg=a",
+                false,
+            ),
+            (
+                Some(SITE),
+                "https://talk.example.org@other.example/x?msg=a",
+                false,
+            ),
+            (Some(SITE), "https://talk.example.organic/x", false),
+            (
+                Some(SITE),
+                "https://other.example/https://talk.example.org/x",
+                false,
+            ),
+            (Some(SITE), "http://talk.example.org/x", false),
+            (Some(SITE), "https://talk.example.org:8443/x", false),
+            (Some(SITE), "//talk.example.org/x", false),
+            (Some(SITE), "/group/x?msg=a", false),
+            (None, "https://chat.example.com/subway/x", false),
+            (None, "https://chat.example.com/sub/../other/x", false),
+            (None, "https://chat.example.com/group/x", false),
+        ];
+        let server = ServerUrl::parse(SERVER).unwrap();
+        for (site, url, expected) in table {
+            assert_eq!(ours(&server, site, url), expected, "{site:?} {url}");
+        }
+        let long = format!("https://chat.example.com/sub/{}", "x".repeat(MAX_LINK_LEN));
+        assert!(!ours(&server, None, &long), "not parsed");
     }
 
     /// Review #24: one pending login accepts exactly one Token link.

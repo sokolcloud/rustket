@@ -861,7 +861,8 @@ the notice.
   such a row has no attachments), `Removed`. `MessageRow.encrypted`
   (`EncryptedMark`) is set on a row decrypted on this device:
   `Decrypted`, or `DecryptedPlaintextEdited` (the server's copy also
-  carries plain text, an edit made by a client that does not encrypt);
+  carries plain text, an edit made by a client that does not encrypt, or
+  the row quotes a message that was not encrypted);
   `None` on every other row. `MessageRow.collapsed` (`Collapsed`) is set
   on a row whose author the user ignores in this room (`IgnoredAuthor`,
   the subscription's `ignored` list) or is the partner the user blocked in
@@ -3913,6 +3914,10 @@ What a host reads:
   decrypted message is bounded as a plain one (Sizes of a row); its
   encrypted files are `Image` and `File` attachments with
   `Attachment.encrypted` set and opaque addresses (Encrypted files below).
+  A mention in it shows the name this account knows from its own lists or
+  from the loaded messages of that person, else the typed one; its quotes
+  are built from the quoted messages (at most 16 KiB of each, then "…"),
+  never from what the sender put into the message (`docs/e2e.md` §7.7).
 - `RoomHeader.encryption` (`RoomEncryption { encrypted, key, body, sending,
   can_toggle, can_reset_key, files_encrypted }`; `can_toggle` and
   `can_reset_key`: Changing the keys, below; `files_encrypted`: Encrypted

@@ -8,6 +8,7 @@ use std::cell::Cell;
 
 use rocketchat::ServerUrl;
 use rocketchat::models::{Message, MessageAttachment, MessageUrl};
+use rustket_core::deeplink::quoted_id;
 use rustket_core::e2e::files;
 use rustket_core::files::clean_file_name;
 use rustket_core::link_preview::preview_data;
@@ -775,29 +776,6 @@ fn link_preview(u: &MessageUrl) -> Option<AttachmentContent> {
             .map(|t| label(t, MAX_LABEL))
             .filter(|t| !t.is_empty()),
     })
-}
-
-/// The id of the message a quote's `link` names, when the link is a
-/// permalink of this server (its address or its `Site_Url`): the `msg`
-/// parameter, made of the characters Rocket.Chat ids use.
-pub(crate) fn quoted_id(server: &ServerUrl, site: Option<&str>, link: &str) -> Option<String> {
-    if link.len() > MAX_URL_LEN {
-        return None;
-    }
-    let ours = server.owns(link)
-        || site
-            .and_then(|s| ServerUrl::parse(s.trim()).ok())
-            .is_some_and(|s| s.owns(link));
-    if !ours {
-        return None;
-    }
-    let u = url::Url::parse(link).ok()?;
-    let id = u.query_pairs().find(|(k, _)| k == "msg")?.1.into_owned();
-    let valid = (1..=64).contains(&id.len())
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    valid.then_some(id)
 }
 
 /// A name of a file: on one line, without bidi or other invisible
