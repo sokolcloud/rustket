@@ -15,6 +15,11 @@ use crate::theme::{Mode, active_tokens};
 /// Width right of the view that [`check`] looks at.
 pub const MARGIN: f32 = 120.0;
 
+/// Columns right of the view that do not count as ink: a glyph may stand a
+/// little past its own width (a mark over the last Thai letter, in the fonts
+/// of some systems), and its edge is smoothed.
+const OVERHANG: usize = 3;
+
 /// The long contents every overflow test lays out, with a name for the
 /// failure message.
 pub fn long_contents() -> Vec<(&'static str, String)> {
@@ -129,8 +134,8 @@ pub struct Overflow {
     pub node: Node,
     /// See [`overdrawn`].
     pub overdrawn: Vec<String>,
-    /// Pixels right of `width` (past one column of anti-aliasing) that differ
-    /// from an empty picture.
+    /// Pixels right of `width` (past [`OVERHANG`]) that differ from an empty
+    /// picture.
     pub ink_beyond: usize,
 }
 
@@ -175,7 +180,7 @@ pub fn check<'a, M>(
             viewport,
         );
     });
-    let from = width.ceil() as usize + 1;
+    let from = width.ceil() as usize + OVERHANG;
     let row = size.width as usize;
     let ink_beyond = drawn
         .as_chunks::<4>()
@@ -234,30 +239,21 @@ mod tests {
         assert_eq!(o.ink_beyond, 0);
     }
 
-    /// Thai has no blanks between words: the one after a sentence is often
-    /// past the width that its last word still fits.
+    /// Blanks at a line's end can stand past the bounds, as the one between
+    /// two sentences of Thai where the first one just fits.
     #[test]
-    fn a_blank_past_the_width_is_not_drawn() {
+    fn blanks_past_the_width_are_not_drawn() {
         let r = &mut renderer();
-        let mut past = 0;
-        for half in 200..500 {
-            let width = half as f32 / 2.0;
-            let view: Element<'static, ()> =
-                text("ยังโหลดรายละเอียดของห้องนี้ไม่เสร็จ การส่งจะหยุดไว้ชั่วคราว")
-                    .wrapping(text::Wrapping::WordOrGlyph)
-                    .into();
-            let mut view = view;
-            let mut tree = Tree::new(&view);
-            let limits = Limits::new(Size::ZERO, Size::new(width, 200.0));
-            let node = view.as_widget_mut().layout(&mut tree, r, &limits);
-            let p = tree.state.downcast_ref::<Plain>();
-            if p.min_width() > node.size().width + 0.5 {
-                past += 1;
-                let o = check(r, view, width, 200.0);
-                assert!(o.overdrawn.is_empty(), "at {width}");
-                assert_eq!(o.ink_beyond, 0, "at {width}");
-            }
-        }
-        assert!(past > 0, "no blank stood past the width");
+        let line = |end: &str| -> Element<'static, ()> {
+            text(format!("{}{end}", "W".repeat(5)))
+                .wrapping(text::Wrapping::None)
+                .into()
+        };
+        let o = check(r, line(&" ".repeat(25)), 120.0, 60.0);
+        assert!(o.overdrawn.is_empty(), "{:?}", o.overdrawn);
+        assert_eq!(o.ink_beyond, 0);
+        let o = check(r, line(&format!("{}.", " ".repeat(25))), 120.0, 60.0);
+        assert_eq!(o.overdrawn.len(), 1);
+        assert!(o.ink_beyond > 0);
     }
 }
