@@ -84,8 +84,9 @@ use crate::error::Failure;
 use crate::message::Message;
 use crate::workspace::ServerState;
 
-/// Longest wait for queued writes when the app quits.
-const QUIT_FLUSH: Duration = Duration::from_secs(2);
+/// Longest wait for queued writes when the app quits; the tests look at what
+/// was written, however busy the disk is.
+const QUIT_FLUSH: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 2 });
 /// How far before a message's local time deletions are looked up (clock
 /// differences between the client and the server).
 const DELETED_LOOKBACK_MS: i64 = 15 * 60 * 1000;

@@ -3002,6 +3002,43 @@ fn a_scrub_that_was_held_up_is_done_later() {
     assert!(!left(tmp.path()));
 }
 
+/// The app ended between a scrubbing write and the emptying of the journal:
+/// the next start does it.
+#[test]
+fn a_scrub_the_end_cut_off_is_done_at_the_next_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(tmp.path(), "u1");
+    write_drafts(&mut db, &[draft("R1", None, "TYPEDWHILEPLAIN")]);
+    db.write(Batch {
+        scrub: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let reader = Connection::open(tmp.path().join(FILE_NAME)).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM drafts;")
+        .unwrap();
+    db.write(Batch {
+        drafts: Some(Vec::new()),
+        scrub: true,
+        ..Default::default()
+    })
+    .unwrap();
+    // The files as they stand then.
+    let later = tempfile::tempdir().unwrap();
+    for name in [FILE_NAME.to_owned(), format!("{FILE_NAME}-wal")] {
+        std::fs::copy(tmp.path().join(&name), later.path().join(&name)).unwrap();
+    }
+    let holds = |name: &str| {
+        let bytes = std::fs::read(later.path().join(name)).unwrap();
+        bytes.windows(15).any(|w| w == b"TYPEDWHILEPLAIN")
+    };
+    assert!(holds(FILE_NAME), "cut off");
+    let db = open(later.path(), "u1");
+    assert!(db.load_drafts().unwrap().is_empty());
+    assert_not_on_disk(later.path(), "TYPEDWHILEPLAIN", "the next start");
+}
+
 /// A stored key that is not text costs the drafts, not the messages.
 #[test]
 fn a_damaged_draft_row_does_not_stop_the_outbox() {

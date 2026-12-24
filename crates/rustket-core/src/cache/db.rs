@@ -379,6 +379,9 @@ impl CacheDb {
 
     fn try_open(dir: &Path, path: &Path, user_id: &str) -> Result<(Self, bool)> {
         private_file(path)?;
+        // The last run ended without folding its journal in: what it deleted
+        // may still stand in the database.
+        let left = std::fs::metadata(sidecar(path, "-wal")).is_ok_and(|m| m.len() > 0);
         let conn = Connection::open(path)?;
         conn.busy_timeout(BUSY_WAIT)?;
         let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
@@ -425,7 +428,7 @@ impl CacheDb {
         let others = db
             .conn
             .execute("DELETE FROM drafts WHERE uid <> ?1", [user_id])?;
-        if changed || others > 0 {
+        if left || changed || others > 0 {
             db.scrub();
         }
         if stored.as_deref() != Some(user_id) {
