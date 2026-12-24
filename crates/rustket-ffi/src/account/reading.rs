@@ -15,20 +15,27 @@
 //!
 //! The facade has no viewport, only the rows the host reports
 //! (`Room.message_shown`, one message at a time, in any order). [`Seen`]
-//! keeps the oldest and the newest position reported during the room's
+//! keeps the oldest and the newest position ([`Position`]: the time and the
+//! id, as the timeline orders its rows) each handle reported during the room's
 //! current viewing; the first unread counts as seen when it lies between
-//! them, inclusive (its own row reported, or rows on both sides of it, as a
-//! fast scroll reports them). A list that opens at the bottom and reports
+//! those of one handle, inclusive (its own row reported, or rows on both
+//! sides of it, as a fast scroll reports them). A list that opens at the bottom and reports
 //! its newest rows does not reach it. The range starts over whenever it
 //! could otherwise bracket a first unread it never showed:
 //! - no handle of the room is visible any more: it starts over when one
 //!   becomes visible again (`rooms::set_visible`; while none is, reports
-//!   are ignored and nothing is marked);
+//!   are ignored and nothing is marked); a handle shown while another one
+//!   shows the room starts its own range over only;
 //! - the first unread changed to a message newer than every report of the
 //!   range ([`Seen::follow`]): the room was marked read (here or elsewhere)
 //!   and something new arrived, the server moved `ls` past the reports, or
 //!   every earlier unread message went. Such a message came after the
 //!   reports or was never between them;
+//! - the first unread changed to a message that took its place among the rows
+//!   shown (`rooms::follow_first`): one the server sent late (it holds a
+//!   message with a link back until it has the preview), one older than an own
+//!   message confirmed before it, or a row unhidden: the reports on both sides
+//!   of it were made without it;
 //! - a suspension and a reconnect (`rooms::drop_watches`, and
 //!   `rooms::on_reconnect` for a new connection, but not for the session a
 //!   resume started: the suspension restarted it), and a room opened again
@@ -40,7 +47,27 @@
 //!   show and that the sync makes shown counts as filled in (only when the
 //!   same sync changes which rows are hidden: an edit cannot move a row).
 //!   The end of a sync that brought nothing at or below the newest report
-//!   keeps the range.
+//!   keeps the range;
+//! - the first page of history, also in place of saved rows
+//!   (`rooms::follow_timeline`).
+//!
+//! A report may arrive late: the host laid its rows out before the restart
+//! and hands them in after it, with messages filled in between them by then.
+//! So every viewing has a number (`ReadState::viewing`, in the snapshot as
+//! `TimelineSnapshot.viewing`), a report names the one its rows were laid out
+//! under, and one of another viewing counts nothing (`rooms::message_shown`).
+//! The number is new at each of the restarts above, and whenever another
+//! message becomes the first unread that the reports do not cover, reported
+//! rows or none (`rooms::follow_first`): a layout from before it came may still
+//! be reported, and its rows would be the lower end of a range that ends below
+//! the message. So every snapshot of the current number shows the first unread,
+//! and reports of one number on both sides of it mean that the view passed over
+//! it. The change is seen before the snapshot that brings the message is
+//! published, so the message's own report has the new number already. Only a
+//! first unread that an older page brought keeps the number: every layout
+//! without it holds newer rows alone. A new number is published by itself, and
+//! the host answers it with the rows on screen: it has no other occasion to
+//! report again.
 //!
 //! A first unread the range covered is noted as seen when it is (at the
 //! report, and when a read mark goes out: [`Seen::note`]) and stays seen
@@ -57,8 +84,10 @@
 //! `ReadState.ls_due`) and such a room can be marked without that row.
 //!
 //! The rule, for a visible room whose subscription says unread (`unread`,
-//! or `alert` without unread threads), no explicit mark asked for since its
-//! last seen time and a last seen time to measure from
+//! or `alert` without unread threads), not [`Dismissed`] by an explicit mark
+//! asked for since its last seen time (which covers what was there then: a
+//! message that came later is waited for from there on, and the mark that
+//! failed is not repeated over it) and a last seen time to measure from
 //! ([`awaiting_first_unread`], which answers with a [`Wait`]):
 //!
 //! | Row | The timeline and the session | Rule B |
@@ -104,19 +133,18 @@
 //! reopened one, another workspace drop it), a hidden room keeps it for
 //! when it is shown again.
 //!
-//! Rows that enter the timeline outside a sync keep the range (an import,
-//! `rooms::room_reset`; rows unhidden by a setting or the room's hidden
-//! system message types); such a row can become a first unread inside it
-//! only when the reported rows newer than `ls` are all the user's own or
-//! hidden (`docs/mobile.md`, open items).
+//! A row that takes its place among the reported ones without becoming the
+//! first unread then keeps the range (a late message, an import, rows
+//! unhidden): when every unread row before it goes or is read elsewhere, it
+//! can be the first unread inside it. So can a row that a list at its end
+//! skipped while it followed new ones (`docs/mobile.md`, open items).
 //!
 //! Any other change of the first unread keeps the range; it covers the new
 //! one only if the reports passed over it: the first unread loaded by
-//! `load_older` (it is older than every row reported while it was not), an
-//! older one that became shown, a newer one within the range because the
-//! first went (deleted, hidden) or `ls` moved to it, and the same one
-//! measured from another time (the server's `ls` after a mark sent from
-//! here).
+//! `load_older` (it is older than every row reported while it was not), a
+//! newer one within the range because the first went (deleted, hidden) or
+//! `ls` moved to it, and the same one measured from another time (the
+//! server's `ls` after a mark sent from here).
 //!
 //! The desktop's rule lives in its room view (`crates/rustket/src/room/mod.rs`,
 //! `RoomView::awaiting_first_unread`, and `room/timeline.rs`,
@@ -134,32 +162,40 @@
 //! - The desktop marks while its E2E cover or an expanded thread panel
 //!   hides the room; the facade has neither (as under rule A).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use rocketchat::models::Message;
 use rustket_core::Workspace;
+use rustket_core::reads::newest_from_others;
 
 use crate::dto::timeline::{shown_filter, ts_ms};
 use crate::{AppShared, Rustket};
 
+/// A row's place in its timeline, as the core orders rows: its time (ms),
+/// then its id.
+pub(super) type Position = (i64, String);
+
 /// Where the first unread message of an open room stands, by the timeline
 /// alone (whether the room is unread at all is [`awaiting_first_unread`]'s
 /// business).
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub(super) struct FirstUnread {
     /// Measured from `ls`, or from what a read mark sent from here covers
-    /// while the server's new `ls` is on its way; `false` without `ls` or
+    /// while the server's new `ls` is on its way, or from what was there
+    /// when `mark_read` was called ([`Dismissed`]); `false` without `ls` or
     /// without a timeline.
     measured: bool,
     /// The position of the oldest loaded shown message from someone else
     /// newer than that time: the row after the unread divider when the room
     /// was shown (rows the timeline does not show never count).
-    at: Option<i64>,
+    at: Option<Position>,
     /// Unread messages may be older than the loaded history.
     not_loaded: bool,
     /// The time the first unread is measured from (ms).
     from: i64,
-    /// The position of the newest loaded message from someone else newer
+    /// The time (ms) of the newest loaded message from someone else newer
     /// than that time, shown or not (a hidden system message, a `command`):
     /// a loaded row that explains the room's unread state (rows (c), (d)).
     explains: Option<i64>,
@@ -173,8 +209,8 @@ impl FirstUnread {
     }
 
     /// The position of the first unread row, when one is loaded and shown.
-    pub(super) fn at(&self) -> Option<i64> {
-        self.at
+    pub(super) fn at(&self) -> Option<&Position> {
+        self.at.as_ref()
     }
 
     /// Unread messages may be older than the loaded history (row (b)).
@@ -183,25 +219,14 @@ impl FirstUnread {
     }
 }
 
-/// The id of the first unread message of `rid` ([`first_unread`]'s row):
-/// the oldest loaded and shown message from someone else newer than the
-/// last seen time, or than what a mark sent from here covers (`marked`).
-/// `None` without a last seen time or such a row.
-pub(super) fn first_unread_id(ws: &Workspace, rid: &str, marked: Option<i64>) -> Option<String> {
-    let ls = ws
-        .subscription(rid)
-        .and_then(|s| s.ls)
-        .map(|d| d.timestamp_millis())?;
-    let from = marked.map_or(ls, |m| m.max(ls));
-    let me = ws.user_id().unwrap_or_default();
-    ws.timeline(rid)?
-        .first_unread_after(from, me, shown_filter(ws, rid))
-        .map(|i| i.message.id.clone())
+/// The place of `m` in its timeline.
+pub(super) fn position(m: &Message) -> Position {
+    (ts_ms(m), m.id.clone())
 }
 
 /// The first unread message of `rid` for its last seen time and `marked`
-/// (`ReadState.ls_due`: what a mark sent from here covers until the
-/// server's `ls` reaches it).
+/// (`ReadState::covered`: what a mark sent from here covers until the
+/// server's `ls` reaches it, or what was there when `mark_read` was called).
 pub(super) fn first_unread(ws: &Workspace, rid: &str, marked: Option<i64>) -> FirstUnread {
     let ls = ws
         .subscription(rid)
@@ -216,7 +241,7 @@ pub(super) fn first_unread(ws: &Workspace, rid: &str, marked: Option<i64>) -> Fi
         measured: true,
         at: t
             .first_unread_after(from, me, shown_filter(ws, rid))
-            .map(|i| ts_ms(&i.message)),
+            .map(|i| position(&i.message)),
         not_loaded: t.unloaded_after(from),
         from,
         explains: t
@@ -227,27 +252,26 @@ pub(super) fn first_unread(ws: &Workspace, rid: &str, marked: Option<i64>) -> Fi
 }
 
 /// What the visible handles of a room reported during its current viewing:
-/// the oldest and the newest position, and the first unread position they
-/// were last compared with (see the module doc for when it starts over).
+/// the oldest and the newest position of each, and the first unread position
+/// they were last compared with (see the module doc for when it starts over).
 #[derive(Clone, Default, Debug)]
 pub(super) struct Seen {
-    first: Option<i64>,
-    range: Option<(i64, i64)>,
-    /// The ids of the rows at the two ends of `range` (for the debug lines).
-    ends: Option<(String, String)>,
+    first: Option<Position>,
+    /// By handle: two views of the room do not bracket what neither showed.
+    ranges: BTreeMap<u64, (Position, Position)>,
     /// The first unread noted as seen ([`Seen::note`]): it stays seen,
     /// across new viewings too, while it is the first unread (its mark
     /// failed or is on its way), as the desktop's `seen_first_unread`, until
     /// the server's `ls` reaches it ([`Seen::read_upto`]).
-    earlier: Option<i64>,
+    earlier: Option<Position>,
 }
 
-/// The oldest and the newest position reported in a viewing, with their
-/// ids, and the first unread noted as seen (for the debug lines).
+/// The oldest and the newest position reported in a viewing (of the handle
+/// that covers the first unread, if one does) and the first unread noted as
+/// seen (for the debug lines).
 pub(super) struct Reported<'a> {
-    pub(super) range: Option<(i64, i64)>,
-    pub(super) ends: Option<&'a (String, String)>,
-    pub(super) earlier: Option<i64>,
+    pub(super) range: Option<&'a (Position, Position)>,
+    pub(super) earlier: Option<&'a Position>,
 }
 
 impl Seen {
@@ -255,29 +279,29 @@ impl Seen {
     /// stays seen).
     pub(super) fn restart(&mut self, now: FirstUnread) {
         self.first = now.at;
-        self.clear();
+        self.ranges.clear();
     }
 
-    fn clear(&mut self) {
-        self.range = None;
-        self.ends = None;
+    /// `handle` is shown again, or gone: what it reported counts no more.
+    pub(super) fn forget(&mut self, handle: u64) {
+        self.ranges.remove(&handle);
     }
 
     /// What the debug lines name of it ([`Reported`]).
-    pub(super) fn reported(&self) -> Reported<'_> {
+    pub(super) fn reported(&self, now: &FirstUnread) -> Reported<'_> {
+        let covering = now.at.as_ref().and_then(|at| self.around(at));
         Reported {
-            range: self.range,
-            ends: self.ends.as_ref(),
-            earlier: self.earlier,
+            range: covering.or_else(|| self.ranges.values().next()),
+            earlier: self.earlier.as_ref(),
         }
     }
 
     /// Notes the first unread `now` as seen when the range covers it (the
     /// desktop's `note_first_unread_seen`): at every report, and before a
     /// read mark raises what the first unread is measured from.
-    pub(super) fn note(&mut self, now: FirstUnread) {
+    pub(super) fn note(&mut self, now: &FirstUnread) {
         if self.covers(now) {
-            self.earlier = now.at;
+            self.earlier = now.at.clone();
         }
     }
 
@@ -285,57 +309,68 @@ impl Seen {
     /// seen: it is read, and a later "mark unread" from it waits for its row
     /// again.
     pub(super) fn read_upto(&mut self, ls: Option<i64>) {
-        if ls.is_some() && ls >= self.earlier {
+        if ls.is_some() && ls >= self.earlier.as_ref().map(|e| e.0) {
             self.earlier = None;
         }
     }
 
-    /// A sync filled in a message at position `at` (one the timeline did
-    /// not show before): the range was collected without it and starts
-    /// over when `at` is at or below its newest report.
-    pub(super) fn filled(&mut self, at: i64) {
-        if self.range.is_some_and(|(_, hi)| at <= hi) {
-            self.clear();
-        }
+    /// A message the timeline did not show before took its place at position
+    /// `at`: a range collected without it starts over when `at` is at or
+    /// below its newest report. Returns whether one did.
+    pub(super) fn filled(&mut self, at: &Position) -> bool {
+        let before = self.ranges.len();
+        self.ranges.retain(|_, (_, hi)| at > hi);
+        self.ranges.len() < before
     }
 
-    /// Follows the first unread `now`: the range starts over when it moved
-    /// to a message newer than every report (one that arrived after them).
-    pub(super) fn follow(&mut self, now: FirstUnread) {
-        if now.at != self.first
-            && now
-                .at
-                .is_some_and(|at| self.range.is_some_and(|(_, hi)| hi < at))
+    /// The first unread `now` is not the one it last followed.
+    pub(super) fn moved(&self, now: &FirstUnread) -> bool {
+        now.at != self.first
+    }
+
+    /// Follows the first unread `now`: a range starts over when it moved to
+    /// a message newer than every report of it (one that arrived after them).
+    pub(super) fn follow(&mut self, now: &FirstUnread) {
+        if self.moved(now)
+            && let Some(at) = &now.at
         {
-            self.clear();
+            self.ranges.retain(|_, (_, hi)| at <= hi);
         }
-        self.first = now.at;
+        self.first.clone_from(&now.at);
     }
 
-    /// A visible handle reported the row at position `at`.
-    pub(super) fn report(&mut self, now: FirstUnread, at: i64, id: &str) {
+    /// Visible `handle` reported the row at position `at`.
+    pub(super) fn report(&mut self, now: &FirstUnread, handle: u64, at: Position) {
         self.follow(now);
-        let (range, ends) = match (self.range, self.ends.take()) {
-            (Some((lo, hi)), Some((lo_id, hi_id))) => (
-                (lo.min(at), hi.max(at)),
-                (
-                    if at < lo { id.to_owned() } else { lo_id },
-                    if at > hi { id.to_owned() } else { hi_id },
-                ),
-            ),
-            _ => ((at, at), (id.to_owned(), id.to_owned())),
-        };
-        self.range = Some(range);
-        self.ends = Some(ends);
+        let (lo, hi) = self
+            .ranges
+            .entry(handle)
+            .or_insert_with(|| (at.clone(), at.clone()));
+        if at < *lo {
+            *lo = at;
+        } else if at > *hi {
+            *hi = at;
+        }
         self.note(now);
     }
 
-    /// Whether the first unread `now` lies within the range, or was noted
-    /// as seen.
-    fn covers(&self, now: FirstUnread) -> bool {
-        now.at.is_some_and(|at| {
-            self.earlier == Some(at) || self.range.is_some_and(|(lo, hi)| lo <= at && at <= hi)
-        })
+    /// The range of a handle that `at` lies in.
+    fn around(&self, at: &Position) -> Option<&(Position, Position)> {
+        self.ranges.values().find(|(lo, hi)| lo <= at && at <= hi)
+    }
+
+    /// Whether `at` lies between the oldest and the newest report of a
+    /// handle.
+    fn in_range(&self, at: &Position) -> bool {
+        self.around(at).is_some()
+    }
+
+    /// Whether the first unread `now` lies within a range, or was noted as
+    /// seen.
+    pub(super) fn covers(&self, now: &FirstUnread) -> bool {
+        now.at
+            .as_ref()
+            .is_some_and(|at| self.earlier.as_ref() == Some(at) || self.in_range(at))
     }
 }
 
@@ -360,6 +395,39 @@ pub(super) fn unread_state(ws: &Workspace, rid: &str) -> Option<UnreadState> {
         unread: s.unread,
         alert: s.alert,
     })
+}
+
+/// What was in a room when the user asked for its mark (`Room.mark_read`):
+/// rule B waits for nothing of it any more, whatever became of the mark
+/// (as the desktop's `Dismissed`, `room/mod.rs`), until `ls` changes. What came later
+/// waits as usual.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Dismissed {
+    /// The subscription's state then.
+    state: UnreadState,
+    /// The time (ms) of the newest loaded message from someone else then;
+    /// with none loaded, the room's last message.
+    upto: Option<i64>,
+}
+
+impl Dismissed {
+    /// What is in `rid` now; `None` without a subscription.
+    pub(super) fn now(ws: &Workspace, rid: &str) -> Option<Self> {
+        let state = unread_state(ws, rid)?;
+        let last = || {
+            let room = ws.room(rid)?.room.as_ref()?;
+            room.lm.map(|d| d.timestamp_millis())
+        };
+        Some(Self {
+            state,
+            upto: newest_from_others(ws, rid).or_else(last),
+        })
+    }
+
+    /// Up to where nothing is waited for, while `ls` is the one of then.
+    pub(super) fn upto(&self, ls: Option<i64>) -> Option<i64> {
+        self.upto.filter(|_| self.state.ls == ls)
+    }
 }
 
 /// What rule B waits for (the module doc's table).
@@ -390,8 +458,13 @@ pub(super) enum Row {
     NoSubscription,
     /// The subscription says read (or unread only by its threads).
     NotUnread,
-    /// `mark_read` was asked for at this last seen time.
+    /// `mark_read` was asked for at this last seen time and nothing says
+    /// that anything came since.
     Dismissed,
+    /// The same, but messages that came since may be missing (row (a), or
+    /// row (b) with no such row loaded): the automatic retry of the mark
+    /// waits, the user is shown no wait.
+    DismissedMissing(Wait),
     /// No last seen time or no timeline: nothing to wait for.
     Unmeasured,
     /// (a)
@@ -420,6 +493,7 @@ impl Row {
             Self::NotLoaded => Wait::NotLoaded,
             Self::FirstUnread => Wait::FirstUnread,
             Self::Unexplained => Wait::Unexplained,
+            Self::DismissedMissing(wait) => wait,
             Self::NoSubscription
             | Self::NotUnread
             | Self::Dismissed
@@ -437,6 +511,7 @@ impl Row {
             Self::NoSubscription => "no subscription",
             Self::NotUnread => "not unread",
             Self::Dismissed => "dismissed by mark_read",
+            Self::DismissedMissing(_) => "dismissed by mark_read, messages may be missing",
             Self::Unmeasured => "no last seen time or timeline",
             Self::CatchingUp => "(a) catching up",
             Self::NotLoaded => "(b) not loaded",
@@ -453,10 +528,13 @@ impl Row {
 /// Rule B's row (the desktop's `RoomView::awaiting_first_unread`), read
 /// from the module doc's table for room `rid`: unread (`unread`, or only
 /// `alert` where the server counts mentions only, without unread threads),
-/// no explicit mark asked for since its last seen time `ls`
-/// (`dismissed_ls`), a last seen time and a timeline (without them nothing
-/// waits: a room nobody of this account has read yet, such as a new group,
-/// is marked as under rule A, as on the desktop). Then, in this order: (a)
+/// a last seen time and a timeline (without them nothing waits: a room
+/// nobody of this account has read yet, such as a new group, is marked as
+/// under rule A, as on the desktop), not `dismissed` by an explicit mark
+/// with nothing newer since (`now` is measured from what that mark covered,
+/// `ReadState::covered`; an unread state that changed since says that
+/// something came, though its message is still on its way). Then, in this
+/// order: (a)
 /// `catching_up`; (b) unread messages older than the loaded history; (c)
 /// the first unread message `now`, until `seen` covers it; (d) only hidden
 /// unread rows: no wait; (e) no loaded row explains the state, until
@@ -465,9 +543,9 @@ impl Row {
 pub(super) fn judge(
     ws: &Workspace,
     rid: &str,
-    now: FirstUnread,
+    now: &FirstUnread,
     seen: &Seen,
-    dismissed_ls: Option<Option<i64>>,
+    dismissed: Option<&Dismissed>,
     catching_up: bool,
     answered: Option<UnreadState>,
 ) -> Row {
@@ -477,11 +555,18 @@ pub(super) fn judge(
     if sub.unread == 0 && (!sub.alert || sub.has_unread_threads()) {
         return Row::NotUnread;
     }
-    if dismissed_ls == Some(sub.ls.map(|d| d.timestamp_millis())) {
-        return Row::Dismissed;
-    }
     if !now.measured {
         return Row::Unmeasured;
+    }
+    let state = unread_state(ws, rid);
+    if now.explains.is_none() && dismissed.is_some_and(|d| state == Some(d.state)) {
+        return if catching_up {
+            Row::DismissedMissing(Wait::CatchingUp)
+        } else if now.not_loaded {
+            Row::DismissedMissing(Wait::NotLoaded)
+        } else {
+            Row::Dismissed
+        };
     }
     if catching_up {
         return Row::CatchingUp;
@@ -489,12 +574,12 @@ pub(super) fn judge(
     if now.not_loaded {
         return Row::NotLoaded;
     }
-    match now.at {
-        Some(at) if seen.range.is_some_and(|(lo, hi)| lo <= at && at <= hi) => Row::Covered,
+    match &now.at {
+        Some(at) if seen.in_range(at) => Row::Covered,
         Some(_) if seen.covers(now) => Row::NotedSeen,
         Some(_) => Row::FirstUnread,
         None if now.explains.is_some() => Row::Hidden,
-        None if answered.is_some() && answered == unread_state(ws, rid) => Row::Answered,
+        None if answered.is_some() && answered == state => Row::Answered,
         None => Row::Unexplained,
     }
 }
@@ -503,22 +588,22 @@ pub(super) fn judge(
 pub(super) fn awaiting_first_unread(
     ws: &Workspace,
     rid: &str,
-    now: FirstUnread,
+    now: &FirstUnread,
     seen: &Seen,
-    dismissed_ls: Option<Option<i64>>,
+    dismissed: Option<&Dismissed>,
     catching_up: bool,
     answered: Option<UnreadState>,
 ) -> Wait {
-    judge(ws, rid, now, seen, dismissed_ls, catching_up, answered).wait()
+    judge(ws, rid, now, seen, dismissed, catching_up, answered).wait()
 }
 
 /// The timeline position of message `id` of `rid` when it is a row the
 /// host can show: loaded, shown, not pending (a pending row's time is the
 /// device's clock). `None` for anything else, an id no longer in the
 /// timeline included.
-pub(super) fn shown_position(ws: &Workspace, rid: &str, id: &str) -> Option<i64> {
+pub(super) fn shown_position(ws: &Workspace, rid: &str, id: &str) -> Option<Position> {
     let item = ws.timeline(rid)?.get(id)?;
-    (!item.is_pending() && shown_filter(ws, rid)(&item.message)).then(|| ts_ms(&item.message))
+    (!item.is_pending() && shown_filter(ws, rid)(&item.message)).then(|| position(&item.message))
 }
 
 impl AppShared {

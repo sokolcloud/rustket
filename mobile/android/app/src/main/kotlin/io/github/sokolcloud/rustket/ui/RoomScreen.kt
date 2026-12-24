@@ -652,16 +652,19 @@ private fun Messages(
         }.collect { (lines, viewport, settled) ->
             val drawn = currentView
             session.pageIfNeeded(lines.any { it.key == TOP_KEY }, drawn.snapshot)
-            if (settled) session.layout(VisibleRows.of(lines, viewport.first, viewport.second) { it in drawn.pending }, drawn.epoch)
+            if (settled) {
+                session.layout(VisibleRows.of(lines, viewport.first, viewport.second) { it in drawn.pending }, drawn.epoch, drawn.viewing)
+            }
         }
     }
-    // Each time the room becomes visible: what is on screen once the list drew the latest view.
-    val viewing by session.viewing.collectAsStateWithLifecycle()
-    LaunchedEffect(session, listState, viewing) {
+    // Another `viewing` in the view drawn (or reports held back until now): what is on screen once
+    // the list drew it, also when no line moved.
+    val relayout by session.relayout.collectAsStateWithLifecycle()
+    LaunchedEffect(session, listState, view.viewing, relayout) {
         withFrameNanos {}
         withFrameNanos {}
         if (ReportGate.settled(listState.isScrollInProgress, touching)) {
-            session.layout(rowsNow(listState, currentView), currentView.epoch)
+            session.layout(rowsNow(listState, currentView), currentView.epoch, currentView.viewing)
         }
     }
 

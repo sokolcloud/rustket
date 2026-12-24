@@ -39,46 +39,45 @@ object VisibleRows {
  * appearance (again after it left the screen and came back), only while the room is visible.
  * A row reported while it was being sent is reported again once sent.
  *
- * Only layouts made while the room is visible count: becoming visible ([shown]) reports
- * nothing by itself (the rows of a layout from before, such as the one before the app went to
- * the background, may no longer be what is on screen), and the screen lays out again then. A
- * new timeline ([newEpoch]) forgets what was reported. An app-made jump ([pause], then
- * [restart] with the rows where it landed) starts a new viewing: the rows passed over were
- * never on screen, and the rows before the jump must not bracket them.
+ * A layout goes with the `viewing` of the snapshot it was drawn from, and so do its reports.
+ * When that number is another one than the layout's before, everything reported before is
+ * forgotten and the rows on screen are reported: the facade's one rule for all that makes
+ * earlier reports worthless (the room shown again, a reconnect, a new first unread message, the
+ * first page in place of saved rows, a new timeline). An app-made jump ([pause], then
+ * [restart]) starts a new viewing too: the session hides and shows the room, and the layout of
+ * the next snapshot reports where the jump landed.
  *
  * Only the list itself calls [layout], and only with rows that are settled on screen
- * ([ReportGate]). [layoutGone] when that list leaves the composition, so that its rows are
- * never reported for a list that replaced it (a rotation). Not thread-safe: the session calls
- * it under its lock.
+ * ([ReportGate]). [layoutGone] when that list leaves the composition, so that the one that
+ * replaces it (a rotation) reports its rows. Not thread-safe: the session calls it under its
+ * lock.
  */
-class ShownReporter(private val report: (String) -> Unit) {
+class ShownReporter(private val report: (id: String, viewing: ULong) -> Unit) {
     private var visible = false
     private var paused = false
+    private var viewing: ULong? = null
     private val reported = HashSet<OnScreen>()
 
-    /** The rows on screen now. */
-    fun layout(rows: List<OnScreen>) {
+    /** The rows on screen now, drawn from a snapshot of [viewing]. */
+    fun layout(rows: List<OnScreen>, viewing: ULong) {
         if (!visible || paused) return
+        if (viewing != this.viewing) {
+            this.viewing = viewing
+            reported.clear()
+        }
         reported.retainAll(rows.toSet())
         for (row in rows) {
-            if (reported.add(row)) report(row.id)
+            if (reported.add(row)) report(row.id, viewing)
         }
     }
 
-    /** The room became visible ([visible] true) or hidden: a new viewing. */
+    /** The room became visible ([visible] true) or hidden. */
     fun shown(visible: Boolean) {
-        if (this.visible == visible) return
         this.visible = visible
-        reported.clear()
     }
 
     /** The list that reported left the composition. */
     fun layoutGone() {
-        reported.clear()
-    }
-
-    /** The timeline was replaced: nothing reported before counts. */
-    fun newEpoch() {
         reported.clear()
     }
 
@@ -87,11 +86,10 @@ class ShownReporter(private val report: (String) -> Unit) {
         paused = true
     }
 
-    /** The jump ended with [rows] on screen (null: unknown, the next layout tells). */
-    fun restart(rows: List<OnScreen>?) {
+    /** The jump ended: the next layout is reported in full. */
+    fun restart() {
         paused = false
         reported.clear()
-        rows?.let(::layout)
     }
 }
 

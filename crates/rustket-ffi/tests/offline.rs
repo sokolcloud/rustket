@@ -23,6 +23,7 @@ use rustket_ffi::{
 use serde_json::{Value, json};
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, UID, WAIT, fixture};
+use support::rooms::shown;
 use support::{block_on_foreign, proxied};
 
 /// The room the second run's load no longer has.
@@ -521,7 +522,7 @@ fn saved_messages_never_reach_the_log() {
     });
     room.set_visible(true);
     for r in &saved.rows {
-        room.message_shown(r.id.clone());
+        shown(&room, r.id.clone());
     }
     gate.open();
     history.open();
@@ -877,7 +878,7 @@ fn room_reads(mock: &MockRc) -> usize {
 
 fn report_all(room: &Arc<rustket_ffi::room::Room>, t: &rustket_ffi::TimelineSnapshot) {
     for id in row_ids(t) {
-        room.message_shown(id);
+        shown(room, id);
     }
 }
 
@@ -1042,7 +1043,7 @@ fn saved_thread_rows_are_never_read() {
     assert!(!saved.first_page_loaded);
     th.set_visible(true);
     report_all(&th, &saved);
-    th.message_shown("p1".into());
+    shown(&th, "p1");
     no_mark(&th, 0, marks);
 
     gate.open();
@@ -1053,6 +1054,6 @@ fn saved_thread_rows_are_never_read() {
     let page = obs.wait_timeline("the thread after the resync", loaded);
     assert!(!page.saved_rows);
     report_all(&th, &page);
-    th.message_shown("p1".into());
+    shown(&th, "p1");
     wait_until("the thread mark", || marks() == 1);
 }

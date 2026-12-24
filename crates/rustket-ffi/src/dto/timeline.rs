@@ -101,10 +101,21 @@ pub struct TimelineSnapshot {
     /// page has not arrived (`first_page_loaded` is false while this is true;
     /// rows sent meanwhile are not saved rows). The facade ignores
     /// `message_shown` for this timeline and marks nothing read from its rows
-    /// meanwhile. When it turns false the page replaced them: report the rows
-    /// on screen again.
+    /// meanwhile; when it turns false, `viewing` has grown.
     #[uniffi(default)]
     pub saved_rows: bool,
+    /// The number of the viewing these rows belong to, for
+    /// `Room.message_shown`: pass the one of the snapshot whose rows are laid
+    /// out. When the snapshot that is laid out has another number than the
+    /// one before, forget what was reported and report the rows on screen of
+    /// this layout; nothing else asks for a report again. It grows whenever
+    /// what was reported before counts no more: a handle shown, a suspension,
+    /// a reconnect, the first page or a new `epoch`, and whenever another
+    /// message becomes the first unread (missed ones filled in, a new one);
+    /// that alone publishes a snapshot. No two viewings of a handle share a
+    /// number, and none has 0.
+    #[uniffi(default)]
+    pub viewing: u64,
 }
 
 /// What a room waits for before it is marked read by itself (rule B of the
@@ -661,6 +672,8 @@ pub(crate) struct TimelineInput<'a> {
     pub first_unread_id: Option<String>,
     /// The configured indicator scheme (`ui.indicator_scheme`).
     pub scheme: IndicatorScheme,
+    /// [`TimelineSnapshot::viewing`].
+    pub viewing: u64,
     /// The account's decryption of shown messages.
     pub shown: &'a Shown,
     /// What the account knows of the rows' calls.
@@ -792,6 +805,7 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>, kept: &mut Excerpts) -> Option
         first_unread_id: input.first_unread_id.clone(),
         thread: None,
         saved_rows: t.has_seeded(),
+        viewing: input.viewing,
     })
 }
 
@@ -810,6 +824,8 @@ pub(crate) struct ThreadInput<'a> {
     pub real_names: Option<bool>,
     pub now: Instant,
     pub scheme: IndicatorScheme,
+    /// [`TimelineSnapshot::viewing`].
+    pub viewing: u64,
     pub title: LocalizedText,
     pub also_send_default: Option<bool>,
     /// The account's decryption of shown messages.
@@ -903,6 +919,7 @@ pub(crate) fn thread_snapshot(input: &ThreadInput<'_>) -> Option<TimelineSnapsho
             also_send_default: input.also_send_default,
         }),
         saved_rows: t.has_seeded(),
+        viewing: input.viewing,
     })
 }
 
@@ -1812,6 +1829,7 @@ mod tests {
                     now: Instant::now(),
                     reading: RoomReading::NotWaiting,
                     first_unread_id: None,
+                    viewing: 0,
                     scheme: self.scheme,
                     shown: &self.shown,
                     calls: &self.calls,
@@ -3912,6 +3930,7 @@ mod tests {
             real_names: None,
             now: Instant::now(),
             scheme: IndicatorScheme::Rustket,
+            viewing: 0,
             title: thread_title(ws.thread("early").and_then(Timeline::parent), &shown),
             also_send_default: Some(false),
             shown: &shown,
@@ -4206,6 +4225,7 @@ mod tests {
             real_names: None,
             now: Instant::now(),
             scheme: IndicatorScheme::Rustket,
+            viewing: 0,
             title: thread_title(None, &shown),
             also_send_default: None,
             shown: &shown,
@@ -4250,6 +4270,7 @@ mod tests {
             real_names: None,
             now: Instant::now(),
             scheme: IndicatorScheme::Rustket,
+            viewing: 0,
             title,
             also_send_default: Some(false),
             shown: &shown,

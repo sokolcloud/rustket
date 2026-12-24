@@ -455,10 +455,10 @@ pub struct RoomView {
     /// shown: from then on the room is caught up and the automatic read
     /// mark follows the usual rules ([`Self::readable`]).
     seen_first_unread: Option<String>,
-    /// The subscription's last seen time (`ls`, ms) when an explicit "Mark
-    /// as read" was asked for: nothing waits for the first unread message
-    /// (and no unread bar shows) until `ls` changes.
-    dismissed_ls: Option<Option<i64>>,
+    /// What was in the room when an explicit "Mark as read" was asked for:
+    /// nothing waits for the first unread message (and no unread bar shows)
+    /// until `ls` changes or something newer comes.
+    dismissed: Option<Dismissed>,
     /// Timeline epoch at `open`: history loaded under it counts as seen by
     /// the open's read mark, a reload after a timeline reset does not.
     open_epoch: Option<(u64, u64)>,
@@ -489,6 +489,40 @@ pub fn page_waits_for_watch(has_session: bool, ws: &Workspace, rid: &str) -> boo
     has_session && !preview_blocked(ws, rid) && ws.settings().read_receipts_enabled()
 }
 
+/// A room's unread state when an explicit "Mark as read" was asked for.
+#[derive(Clone, Copy)]
+struct Dismissed {
+    /// The subscription's `ls` (ms), `unread` and `alert`.
+    state: (Option<i64>, u64, bool),
+    /// The time (ms) of the newest loaded message from someone else; with
+    /// none loaded, of the room's last message.
+    upto: Option<i64>,
+}
+
+impl Dismissed {
+    fn now(ws: &Workspace, rid: &str) -> Option<Self> {
+        let last = || {
+            let room = ws.room(rid)?.room.as_ref()?;
+            room.lm.map(|d| d.timestamp_millis())
+        };
+        Some(Self {
+            state: Self::state(ws, rid)?,
+            upto: newest_from_others(ws, rid).or_else(last),
+        })
+    }
+
+    fn state(ws: &Workspace, rid: &str) -> Option<(Option<i64>, u64, bool)> {
+        let sub = ws.subscription(rid)?;
+        let ls = sub.ls.map(|d| d.timestamp_millis());
+        Some((ls, sub.unread, sub.alert))
+    }
+
+    /// Nothing says that something came since.
+    fn holds(&self, ws: &Workspace, rid: &str) -> bool {
+        Self::state(ws, rid) == Some(self.state) && newest_from_others(ws, rid) <= self.upto
+    }
+}
+
 impl RoomView {
     /// Opens `rid`: workspace timeline, room watch, first history page, read
     /// mark. With read receipts on the first page waits for the watch (at
@@ -515,7 +549,7 @@ impl RoomView {
             mark_undo: None,
             mark_on_open: ctx.prefs.mark_read_on_open,
             seen_first_unread: None,
-            dismissed_ls: None,
+            dismissed: None,
             open_epoch: ctx.workspace.timeline(&rid).map(|t| t.epoch()),
             watching: false,
             watch_answered: None,
@@ -635,7 +669,7 @@ impl RoomView {
         if self.mark_on_open
             || (sub.unread == 0
                 && (!sub.alert || (sub.has_unread_threads() && !thread_alert_waits)))
-            || self.dismissed_ls == Some(sub.ls.map(|d| d.timestamp_millis()))
+            || self.dismissed.is_some_and(|d| d.holds(ws, &self.rid))
         {
             return false;
         }
@@ -961,13 +995,10 @@ impl RoomView {
 
     /// Asked for: nothing waits for the first unread message any more, the
     /// unread bar goes away (also when the mark fails; the automatic mark
-    /// then tries again).
+    /// then tries again, unless something newer came: it would reach over
+    /// messages nobody saw).
     fn dismiss_unread(&mut self, ws: &Workspace) {
-        self.dismissed_ls = Some(
-            ws.subscription(&self.rid)
-                .and_then(|s| s.ls)
-                .map(|d| d.timestamp_millis()),
-        );
+        self.dismissed = Dismissed::now(ws, &self.rid);
     }
 
     fn send_read(&mut self, ctx: &UpdateCtx<'_>, read_threads: bool) -> Task<Message> {
@@ -2046,6 +2077,49 @@ mod tests {
         ctx.workspace
             .apply_subscription(rustket_core::Change::Updated, sub);
         assert!(rv.awaiting_first_unread(ctx.workspace));
+    }
+
+    /// An explicit "Mark as read" that failed covers what was there when it
+    /// was asked for: messages that come later (streamed, or missed in a cut
+    /// and filled in above the view) wait for the first unread one as usual,
+    /// and the bar is back; the automatic retry does not reach over them.
+    /// Seen to catch: the dismissal kept until `ls` changes.
+    #[tokio::test]
+    async fn failed_mark_as_read_does_not_cover_later_messages() {
+        let mut ws = workspace();
+        unread_room(&mut ws, 0);
+        // An alert without a count, as a channel has it: a later message
+        // changes nothing of the subscription.
+        unread_sub(&mut ws, 0, Some(Vec::new()));
+        let sid = ServerId("s".into());
+        let url = ServerUrl::parse("http://chat.test").unwrap();
+        let images = Images::new(None);
+        let prefs = UiPrefs::default();
+        let mut ctx = UpdateCtx {
+            server_id: &sid,
+            server: &url,
+            rid: "R1",
+            workspace: &mut ws,
+            session: None,
+            images: &images,
+            prefs: &prefs,
+        };
+        let (mut rv, _) = RoomView::open(&mut ctx);
+        first_page(&mut rv, &mut ctx, unread_page());
+        let _ = rv.set_visible(true, &mut ctx);
+        assert!(rv.awaiting_first_unread(ctx.workspace));
+        let _ = rv.update(Message::MarkRoomRead, &mut ctx);
+        let _ = rv.update(
+            Message::MarkedRead(Err(Failure::from(no_session()))),
+            &mut ctx,
+        );
+        assert!(rv.readable(ctx.workspace), "nothing new: the retry may go");
+        ctx.workspace.apply_message(from_bob("later", 9_000_000));
+        let ch = ctx.workspace.take_changes();
+        let _ = rv.on_changes(&ch, &mut ctx);
+        assert!(!rv.marking_read, "marked over a message nobody saw");
+        assert!(rv.awaiting_first_unread(ctx.workspace));
+        assert!(rv.unread_bar_count(ctx.workspace).is_some());
     }
 
     /// Rocket.Chat's default `Unread_Count` for channels and groups counts

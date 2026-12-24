@@ -1128,7 +1128,7 @@ class CallsTest {
             val view = s.view.await("view") { it.messages == 2 }
             val item = view.items.filterIsInstance<TimelineItem.Message>().single { it.row.id == "call" }
             assertEquals(row.call, item.row.call)
-            s.layout(VisibleRows.of(listOf(LaidOut(item.key, 0, 100)), 0, 1000) { false }, view.epoch)
+            s.layout(VisibleRows.of(listOf(LaidOut(item.key, 0, 100)), 0, 1000) { false }, view.epoch, view.viewing)
             assertTrue("$thread", "shown:call" in fake.calls)
             s.close()
         }

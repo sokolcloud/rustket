@@ -46,14 +46,12 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -66,7 +64,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 interface RoomHandle {
     fun setVisible(visible: Boolean)
 
-    fun messageShown(id: String)
+    /** Row [id] was on screen, drawn from a snapshot of [viewing] (`Room.message_shown`). */
+    fun messageShown(id: String, viewing: ULong)
 
     suspend fun loadOlder(): Boolean
 
@@ -220,7 +219,7 @@ interface RoomHandle {
 class FfiRoomHandle(private val room: Room) : RoomHandle {
     override fun setVisible(visible: Boolean) = room.setVisible(visible)
 
-    override fun messageShown(id: String) = room.messageShown(id)
+    override fun messageShown(id: String, viewing: ULong) = room.messageShown(id, viewing)
 
     override suspend fun loadOlder(): Boolean = room.loadOlder()
 
@@ -359,39 +358,16 @@ sealed interface ScrollTarget {
 data class ScrollRequest(val target: ScrollTarget, val seq: Long)
 
 /**
- * The room's account as a room session watches it: connected (`Connection.Online`) and its
- * sync idle (`SyncStatus.Idle`).
- */
-data class AccountLink(val online: Boolean, val syncIdle: Boolean = true)
-
-/**
- * When the rows on screen are reported again for a new viewing of the facade's. The facade
- * starts it at a reconnect's resync, in the same turn as the sync it starts, and publishes a
- * thread's snapshot only when its content changed: so the rows are reported again as soon as
- * the sync is idle again while the account is online ([reportNow]); and, as before, at the next
- * snapshot after the account came back online ([reconnected]).
- */
-object ReconnectRules {
-    /** The account came back online after it was not. */
-    fun reconnected(before: AccountLink?, now: AccountLink): Boolean = before != null && now.online && !before.online
-
-    /** The sync came back to idle after it was not, while online: report the rows on screen now. */
-    fun reportNow(before: AccountLink?, now: AccountLink): Boolean =
-        before != null && now.online && now.syncIdle && !before.syncIdle
-}
-
-/**
  * One room on screen: its `Room` handle, held from [start] until [close] (one handle per
  * room screen, across rotations: the session lives in [AppCore], not in the composition), its
  * timeline as a [TimelineView], its visibility and what it reports as shown.
  *
  * Visibility: the room is visible (`set_visible(true)`) only while the screen says it is on
  * screen ([screen]: [RoomPresence]) and the handle is open; it goes hidden at once otherwise.
- * Each time it becomes visible [viewing] grows and the screen lays out again: only rows laid
- * out then are reported. Reports go only through a visible handle ([ShownReporter]); an
- * app-made jump ([beginJump], [endJump]) starts a new viewing, and after a reconnect the rows
- * on screen are reported again, as they are once the first page replaced saved rows (the facade
- * ignores reports while `saved_rows` is set). A thread's session reports as a room's (the parent included):
+ * Reports go only through a visible handle ([ShownReporter]), each with the `viewing` of the
+ * snapshot its row was drawn from; when the snapshot drawn has another one, the rows on screen
+ * are reported again, whatever the reason. An app-made jump ([beginJump], [endJump]) starts a
+ * new viewing. A thread's session reports as a room's (the parent included):
  * the facade marks the thread read by itself once its newest reply was reported; the app never
  * calls `mark_read` on a thread. [screen], [layout],
  * [layoutGone], [pageIfNeeded] and the jump calls come from the main thread; the facade's
@@ -422,11 +398,6 @@ class RoomSession(
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
     /** Set on a thread's session: [open] opens the thread, and leaving cancels an open still under way. */
     val thread: OpenThread? = null,
-    /**
-     * The room's account, connected and syncing, as it changes: after a reconnect the facade
-     * starts a new viewing, so the rows on screen are reported again ([ReconnectRules]).
-     */
-    private val online: Flow<AccountLink> = emptyFlow(),
     /** The account's staged copies of uploads: a copy goes once its row left this handle's list. */
     private val staged: StagedFiles = StagedFiles {},
     /** Stages a picked item within the server's limit (off the main thread; [Staging.stage]). */
@@ -459,7 +430,7 @@ class RoomSession(
     @Volatile private var topOnScreen = false
     private var drawnDivider: String? = null
     private var list: ListMemory? = null
-    private val reporter = ShownReporter { id -> handle?.messageShown(id) }
+    private val reporter = ShownReporter { id, viewing -> handle?.messageShown(id, viewing) }
     private val trigger = PagingTrigger()
     private val phaseFlow = MutableStateFlow<RoomPhase>(RoomPhase.Opening)
     private val viewFlow = MutableStateFlow(TimelineView.EMPTY)
@@ -477,7 +448,7 @@ class RoomSession(
     /** The core's draft as last set from here (or read); null until either. */
     private var draftCore: String? = null
     private val visibleFlow = MutableStateFlow(false)
-    private val viewingFlow = MutableStateFlow(0L)
+    private val relayoutFlow = MutableStateFlow(0L)
     private val highlightFlow = MutableStateFlow<String?>(null)
     private var jump: Job? = null
     private var highlightJob: Job? = null
@@ -507,10 +478,6 @@ class RoomSession(
     private var focusRequest: ScrollRequest? = null
     private var focusJob: Job? = null
     private var focusComposer = focus == ThreadFocus.Composer
-    /** A reconnect was seen: the rows on screen are reported again after the next snapshot. */
-    private var reconnected = false
-    /** The view on screen shows saved rows (`saved_rows`) of the timeline [epoch]. */
-    private var savedRows = false
 
     init {
         if (focusRow != null) reporter.pause()
@@ -617,11 +584,10 @@ class RoomSession(
     val visible: StateFlow<Boolean> = visibleFlow.asStateFlow()
 
     /**
-     * Grows each time the room becomes visible, and when the rows on screen are to be reported
-     * again (a reconnect, a reply's focus that ended without a jump): the screen reports what is
-     * on screen then.
+     * Grows when the rows on screen are to be reported although the snapshot drawn stays the
+     * same: the app held the reports back until now (a reply's focus that ended without a jump).
      */
-    val viewing: StateFlow<Long> = viewingFlow.asStateFlow()
+    val relayout: StateFlow<Long> = relayoutFlow.asStateFlow()
 
     /** The row a jump went to, marked for a moment (as the desktop marks it). */
     val highlight: StateFlow<String?> = highlightFlow.asStateFlow()
@@ -658,24 +624,17 @@ class RoomSession(
         }
         scope.launch {
             flows.timeline.filterNotNull().conflate().collect { snapshot ->
-                val (divider, replaced) = synchronized(lock) {
+                val divider = synchronized(lock) {
                     val same = epoch == snapshot.epoch
                     if (epoch != null && !same) {
-                        // A new timeline: nothing reported for the old one counts, nothing is
-                        // reported again until the new list is laid out.
-                        reporter.newEpoch()
+                        // A new timeline: nothing of it is on screen until its list is laid out.
                         onScreen = emptySet()
                     }
                     epoch = snapshot.epoch
-                    // The first page replaced the saved rows: the facade ignored what was
-                    // reported of them, so the rows on screen are reported again. A new
-                    // timeline forgets by itself.
-                    val replaced = same && savedRows && !snapshot.savedRows
-                    savedRows = snapshot.savedRows
                     drawnDivider = DividerRules.drawn(snapshot, drawnDivider, same)
                     // Judged on the view on screen, before the new one replaces it.
                     noteReading(snapshot.reading, barShown = viewFlow.value.bar(null, applied) != null)
-                    drawnDivider to replaced
+                    drawnDivider
                 }
                 val built = TimelineView.of(snapshot, zone(), divider = divider, model = model(snapshot))
                 // The bar's inputs as they are now, for the new view: what is on screen and
@@ -683,10 +642,6 @@ class RoomSession(
                 synchronized(lock) {
                     viewFlow.value = withBar(built, waitedLong)
                     if (thread != null) alsoSend.observe(snapshot.thread?.alsoSendDefault)
-                    if (reconnected || replaced) {
-                        reconnected = false
-                        reportAgain()
-                    }
                 }
             }
         }
@@ -707,28 +662,6 @@ class RoomSession(
                 judgedFlow.value += 1
             }
         }
-        scope.launch {
-            var before: AccountLink? = null
-            online.distinctUntilChanged().collect { now ->
-                synchronized(lock) {
-                    // Back online after it was not: the facade's viewing starts over.
-                    if (ReconnectRules.reconnected(before, now)) reconnected = true
-                    // Its sync is over: the new viewing has begun, and nothing may change in a thread.
-                    if (ReconnectRules.reportNow(before, now)) reportAgain()
-                }
-                before = now
-            }
-        }
-    }
-
-    /**
-     * Under [lock]: the rows on screen are reported again, as for a new viewing of the facade's
-     * (a reconnect), once the screen lays out the view now drawn ([viewing] grows).
-     */
-    private fun reportAgain() {
-        if (!applied || closed) return
-        reporter.layoutGone()
-        viewingFlow.value += 1
     }
 
     /**
@@ -889,7 +822,6 @@ class RoomSession(
         handle?.setVisible(target)
         reporter.shown(target)
         visibleFlow.value = target
-        if (target) viewingFlow.value += 1
     }
 
     /**
@@ -907,12 +839,16 @@ class RoomSession(
         applyVisible()
     }
 
-    /** The message rows settled on screen now, laid out from the view of [epoch]. Main thread. */
-    fun layout(rows: List<OnScreen>, epoch: ULong) = synchronized(lock) {
+    /**
+     * The message rows settled on screen now, laid out from the view of [epoch] and [viewing]
+     * (its snapshot's, never a newer one's: rows may be missing between those on screen).
+     * Main thread.
+     */
+    fun layout(rows: List<OnScreen>, epoch: ULong, viewing: ULong) = synchronized(lock) {
         // A list still drawn from the timeline before a new one is no report about the new one.
         if (closed || epoch != this.epoch) return@synchronized
         onScreen = rows.mapTo(HashSet()) { it.id }
-        reporter.layout(rows)
+        reporter.layout(rows, viewing)
         noteFirstBelow()
     }
 
@@ -947,8 +883,8 @@ class RoomSession(
 
     /**
      * The jump of [beginJump] ended with [rows] on screen (null when it did not end on a
-     * layout): a new viewing starts with them, for the facade too (hidden and shown again:
-     * the range of what was seen restarts, as when the room becomes visible again).
+     * layout): hidden and shown again, the facade starts a new viewing, and the layout of its
+     * snapshot reports them.
      */
     fun endJump(rows: List<OnScreen>?, epoch: ULong) = synchronized(lock) {
         if (closed) return@synchronized
@@ -960,7 +896,7 @@ class RoomSession(
         }
         val fresh = rows?.takeIf { epoch == this.epoch }
         onScreen = fresh?.mapTo(HashSet()) { it.id } ?: emptySet()
-        reporter.restart(fresh)
+        reporter.restart()
         noteFirstBelow()
     }
 
@@ -1565,9 +1501,9 @@ class RoomSession(
         focusJob?.cancel()
         focusJob = null
         if (!restart || closed) return
-        reporter.restart(null)
+        reporter.restart()
         // The screen lays out again and reports what is on screen.
-        if (applied) viewingFlow.value += 1
+        if (applied) relayoutFlow.value += 1
     }
 
     /** Whether a reply's focus still holds the reports back (for tests). */

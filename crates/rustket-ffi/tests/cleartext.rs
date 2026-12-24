@@ -930,12 +930,12 @@ fn switch_turned_off_stops_the_video_calls() {
         a.join_video_call("c1".into(), true, true).await
     });
     assert!(refused(&r), "{r:?}");
-    room.message_shown("m-call".into());
+    support::rooms::shown(&room, "m-call");
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert!(asked().is_empty(), "{:?}", asked());
 
     rk.set_allow_cleartext(true);
-    room.message_shown("m-call".into());
+    support::rooms::shown(&room, "m-call");
     mock.wait_request(|r| r.path.contains("video-conference."));
     let sent = asked();
     assert!(

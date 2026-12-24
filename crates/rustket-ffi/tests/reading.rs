@@ -18,7 +18,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use rustket_ffi::room::Room;
-use rustket_ffi::{FfiError, Rustket};
+use rustket_ffi::{FfiError, Rustket, TimelineSnapshot};
 use serde_json::{Value, json};
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, UID};
@@ -121,9 +121,9 @@ fn opened(s: &Setup, rid: &str) -> (Arc<Room>, Arc<RoomRec>) {
 }
 
 /// Reports messages `ids` of `MAIN`'s generated history, in that order.
-fn report(room: &Room, ids: impl IntoIterator<Item = usize>) {
+fn report(room: &Arc<Room>, ids: impl IntoIterator<Item = usize>) {
     for i in ids {
-        room.message_shown(mid(MAIN, i));
+        shown(room, mid(MAIN, i));
     }
 }
 
@@ -179,21 +179,21 @@ fn visible_room_waits_for_its_first_unread() {
         Some(mid(MAIN, 119).as_str())
     );
     // Reported while hidden: not counted.
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     room.set_visible(true);
     no_more_reads(&s.mock, &room, MAIN, 0);
     for older in [117, 118] {
-        room.message_shown(mid(MAIN, older));
+        shown(&room, mid(MAIN, older));
         no_more_reads(&s.mock, &room, MAIN, 0);
     }
     // Unknown ids change nothing.
-    room.message_shown("not-a-message".into());
-    room.message_shown(mid(QUIET, 2));
+    shown(&room, "not-a-message");
+    shown(&room, mid(QUIET, 2));
     no_more_reads(&s.mock, &room, MAIN, 0);
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
     // Reported again: nothing more.
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     no_more_reads(&s.mock, &room, MAIN, 1);
     let reads = s.mock.requests_to("POST", "/api/v1/subscriptions.read");
     assert_eq!(reads[0].json(), json!({"rid": MAIN}));
@@ -231,7 +231,7 @@ fn new_messages_are_marked_once_reported() {
     let s = setup_b("read-b-new");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
     read_upto(&s.mock, MAIN, T0 + 119_000, T0 + 500_000);
     s.rec.wait_list("MAIN read", |l| {
@@ -249,7 +249,7 @@ fn new_messages_are_marked_once_reported() {
             .any(|r| r.rid == MAIN && r.indicator.marked)
     });
     no_more_reads(&s.mock, &room, MAIN, 1);
-    room.message_shown("m-new".into());
+    shown(&room, "m-new");
     wait_reads(&s.mock, MAIN, 2);
 }
 
@@ -264,7 +264,7 @@ fn shown_again_waits_for_what_came_while_hidden() {
     let s = setup_b("read-b-hide");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
     read_upto(&s.mock, MAIN, T0 + 119_000, T0 + 500_000);
     room.set_visible(false);
@@ -281,7 +281,7 @@ fn shown_again_waits_for_what_came_while_hidden() {
         t.unread_divider_id.as_deref() == Some("m-away")
     });
     no_more_reads(&s.mock, &room, MAIN, 1);
-    room.message_shown("m-away".into());
+    shown(&room, "m-away");
     wait_reads(&s.mock, MAIN, 2);
 }
 
@@ -331,7 +331,7 @@ fn resume_waits_for_the_report() {
             .any(|r| r.rid == QUIET && r.indicator.marked)
     });
     no_more_reads(&s.mock, &room, QUIET, 0);
-    room.message_shown("m-away".into());
+    shown(&room, "m-away");
     wait_reads(&s.mock, QUIET, 1);
 }
 
@@ -363,7 +363,7 @@ fn rule_flipped_while_a_room_is_open() {
             .any(|r| r.rid == MAIN && r.indicator.marked)
     });
     no_more_reads(&s.mock, &room, MAIN, 1);
-    room.message_shown("m-flip".into());
+    shown(&room, "m-flip");
     wait_reads(&s.mock, MAIN, 2);
 }
 
@@ -494,9 +494,9 @@ fn range_from_before_the_first_unread_changed_does_not_count() {
             .flat_map(|s| &s.rooms)
             .any(|r| r.rid == MAIN && r.indicator.marked)
     });
-    room.message_shown("m-second".into());
+    shown(&room, "m-second");
     no_more_reads(&s.mock, &room, MAIN, 1);
-    room.message_shown("m-first".into());
+    shown(&room, "m-first");
     wait_reads(&s.mock, MAIN, 2);
 }
 
@@ -531,7 +531,7 @@ fn hidden_first_unread_row_does_not_keep_the_room_unread() {
     let (room, _obs) = opened(&s, JOINS);
     room.set_visible(true);
     for i in (60..110).rev() {
-        room.message_shown(mid(JOINS, i));
+        shown(&room, mid(JOINS, i));
     }
     no_more_reads(&s.mock, &room, JOINS, 0);
     assert_eq!(older(&room), Ok(true));
@@ -663,13 +663,13 @@ fn message_during_the_mark_waits_for_its_report() {
     room.set_visible(true);
     let gate = Gate::new();
     *s.rooms.read_gate.lock().unwrap() = Some(gate.clone());
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
     new_message(&s.mock, MAIN, "m-race", T0 + 600_000, T0 + 118_000);
     obs.wait_timeline("the new message", |t| row(t, "m-race").is_some());
     gate.open();
     no_more_reads(&s.mock, &room, MAIN, 1);
-    room.message_shown("m-race".into());
+    shown(&room, "m-race");
     wait_reads(&s.mock, MAIN, 2);
 }
 
@@ -692,28 +692,58 @@ fn visible_before_the_first_page_waits() {
     gate.open();
     obs.wait_timeline("the first page", first_page);
     no_more_reads(&s.mock, &room, MAIN, 0);
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
 }
 
-/// An explicit mark that fails: the room waits for nothing until `ls`
-/// changes (the desktop's `dismissed_ls`), so the next change (a new
-/// message) is marked automatically without a report. Seen to catch:
-/// `dismissed_ls` not recorded by `mark_read`, and not asked by the wait.
+/// An explicit mark that fails is not waited for again while nothing came
+/// since (as the desktop's `Dismissed`): the next occasion (a reconnect)
+/// marks the room without a report. Seen to catch: the dismissal not
+/// recorded by `mark_read`, and not asked by the wait.
 #[test]
-fn failed_explicit_mark_lets_the_automatic_one_mark() {
+fn failed_explicit_mark_is_tried_again() {
     if proxied() {
         return;
     }
     let s = setup_b("read-b-explicit-fail");
-    let (room, obs) = opened(&s, MAIN);
+    let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
     no_more_reads(&s.mock, &room, MAIN, 0);
     s.rooms.read_fail.store(1, Ordering::SeqCst);
     assert!(mark_read(&room, false).is_err());
     assert_eq!(reads_of(&s.mock, MAIN), 1);
-    new_message(&s.mock, MAIN, "m-after", T0 + 600_000, T0 + 118_000);
-    obs.wait_timeline("the new message", |t| row(t, "m-after").is_some());
+    // Without a suspension: every live session reconnects.
+    s.rk.resume();
+    wait_reads(&s.mock, MAIN, 2);
+}
+
+/// A failed explicit mark covers what was there when the user asked: of
+/// twelve messages that come afterwards the screen shows the last five, and
+/// the room waits for the first of them. m119, which the user asked to
+/// mark, is not waited for. Seen to catch: the dismissal without its
+/// newest message (two marks, twelve messages read without being seen),
+/// and the first unread counted from `ls` (no mark at the end).
+#[test]
+fn failed_explicit_mark_does_not_reach_later_messages() {
+    if proxied() {
+        return;
+    }
+    let s = setup_b("read-b-explicit-later");
+    let (room, obs) = opened(&s, MAIN);
+    room.set_visible(true);
+    no_more_reads(&s.mock, &room, MAIN, 0);
+    s.rooms.read_fail.store(1, Ordering::SeqCst);
+    assert!(mark_read(&room, false).is_err());
+    for i in 0..12 {
+        let id = format!("n{i:03}");
+        new_message(&s.mock, MAIN, &id, T0 + 600_000 + i * 1000, T0 + 118_000);
+        obs.wait_timeline("the new message", |t| row(t, &id).is_some());
+    }
+    for i in 7..12 {
+        shown(&room, format!("n{i:03}"));
+    }
+    no_more_reads(&s.mock, &room, MAIN, 1);
+    shown(&room, "n000");
     wait_reads(&s.mock, MAIN, 2);
 }
 
@@ -731,7 +761,7 @@ fn pending_row_is_not_a_report() {
     *s.rooms.send_gate.lock().unwrap() = Some(gate.clone());
     let id = send(&room, "on its way").unwrap();
     obs.wait_timeline("the pending row", |t| row(t, &id).is_some());
-    room.message_shown(id.clone());
+    shown(&room, id.clone());
     no_more_reads(&s.mock, &room, MAIN, 0);
     gate.open();
 }
@@ -751,11 +781,11 @@ fn older_report_keeps_the_first_unread_seen() {
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
     s.rooms.read_fail.store(1, Ordering::SeqCst);
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
     // The failed mark is settled (its undo applied) before what follows.
     wait_log(&logs, &sid, "subscriptions.read failed");
-    room.message_shown(mid(MAIN, 117));
+    shown(&room, mid(MAIN, 117));
     no_more_reads(&s.mock, &room, MAIN, 1);
     new_message(&s.mock, MAIN, "m-next", T0 + 600_000, T0 + 118_000);
     obs.wait_timeline("the new message", |t| row(t, "m-next").is_some());
@@ -777,7 +807,7 @@ fn failed_mark_is_retried_after_a_reconnect() {
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
     s.rooms.read_fail.store(1, Ordering::SeqCst);
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
     wait_log(&logs, &sid, "subscriptions.read failed");
     no_more_reads(&s.mock, &room, MAIN, 1);
@@ -799,7 +829,7 @@ fn failed_mark_is_retried_when_shown_again() {
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
     s.rooms.read_fail.store(1, Ordering::SeqCst);
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
     wait_log(&logs, &sid, "subscriptions.read failed");
     room.set_visible(false);
@@ -834,7 +864,7 @@ fn mark_in_flight_across_a_reconnect_is_retried() {
     let gate = Gate::new();
     *s.rooms.read_gate.lock().unwrap() = Some(gate.clone());
     s.rooms.read_fail.store(1, Ordering::SeqCst);
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
     let before = deltas(&s.mock);
     // Without a suspension: every live session reconnects.
@@ -865,7 +895,7 @@ fn mark_in_flight_across_a_suspension_is_retried_at_resume() {
     let gate = Gate::new();
     *s.rooms.read_gate.lock().unwrap() = Some(gate.clone());
     s.rooms.read_fail.store(1, Ordering::SeqCst);
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
     let r = s.rk.clone();
     call("suspend", async move { r.suspend().await }).unwrap();
@@ -949,15 +979,16 @@ fn marked_unread_elsewhere_waits_for_the_divider_row() {
     });
     no_more_reads(&s.mock, &room, MAIN, 1);
     report(&room, 108..120);
-    room.message_shown("m-new".into());
+    shown(&room, "m-new");
     no_more_reads(&s.mock, &room, MAIN, 1);
     report(&room, (90..108).rev());
     wait_reads(&s.mock, MAIN, 2);
 }
 
 /// A second handle shown while the first is visible continues the viewing:
-/// m119 and m090 through the first, m070 through the second, bracket m080.
-/// Seen to catch: a new viewing whenever any handle is shown.
+/// m119 and m090 before, m070 after, all through the first, bracket m080.
+/// What the two show does not: m080 was on neither screen. Seen to catch: a
+/// new viewing whenever any handle is shown, and one range for all handles.
 #[test]
 fn second_handle_shown_keeps_the_range() {
     if proxied() {
@@ -971,6 +1002,31 @@ fn second_handle_shown_keeps_the_range() {
     second.set_visible(true);
     no_more_reads(&s.mock, &second, MAIN, 0);
     report(&second, [70]);
+    no_more_reads(&s.mock, &second, MAIN, 0);
+    report(&first, [70]);
+    wait_reads(&s.mock, MAIN, 1);
+}
+
+/// A jump on one of two visible handles (hidden and shown, as the guide
+/// says): the rows it passed over were not on screen, though the room was
+/// visible all along. Seen to catch: `Seen::forget` left out where a handle is
+/// shown beside another.
+#[test]
+fn a_jump_beside_a_second_handle_counts_nothing_it_passed() {
+    if proxied() {
+        return;
+    }
+    let s = setup_forty("read-b-two-jump");
+    let (first, _obs) = opened_forty(&s);
+    let (second, _obs2) = opened(&s, MAIN);
+    second.set_visible(true);
+    report(&first, 70..75);
+    no_more_reads(&s.mock, &first, MAIN, 0);
+    first.set_visible(false);
+    first.set_visible(true);
+    report(&first, 110..120);
+    no_more_reads(&s.mock, &first, MAIN, 0);
+    report(&first, [80]);
     wait_reads(&s.mock, MAIN, 1);
 }
 
@@ -987,7 +1043,7 @@ fn message_left_unread_by_the_mark_waits_for_its_report() {
     room.set_visible(true);
     let gate = Gate::new();
     *s.rooms.read_gate.lock().unwrap() = Some(gate.clone());
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
     new_message(&s.mock, MAIN, "m-again", T0 + 600_000, T0 + 118_000);
     obs.wait_timeline("the new message", |t| row(t, "m-again").is_some());
@@ -1005,7 +1061,7 @@ fn message_left_unread_by_the_mark_waits_for_its_report() {
     });
     gate.open();
     no_more_reads(&s.mock, &room, MAIN, 1);
-    room.message_shown("m-again".into());
+    shown(&room, "m-again");
     wait_reads(&s.mock, MAIN, 2);
 }
 
@@ -1056,7 +1112,7 @@ fn alert_only_room_waits_for_its_first_unread() {
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
     no_more_reads(&s.mock, &room, MAIN, 0);
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
 }
 
@@ -1123,9 +1179,9 @@ fn unread_message_with_an_overlong_id_does_not_keep_the_room_unread() {
             wait_reads(&s.mock, OTHER, 1);
         } else {
             assert_eq!(rows, std::slice::from_ref(&id));
-            room.message_shown("i".repeat(4 << 20));
+            shown(&room, "i".repeat(4 << 20));
             no_more_reads(&s.mock, &room, OTHER, 0);
-            room.message_shown(id);
+            shown(&room, id);
             wait_reads(&s.mock, OTHER, 1);
         }
     }
@@ -1140,12 +1196,12 @@ fn only_a_visible_handles_report_counts() {
         return;
     }
     let s = setup_b("read-b-two-handles");
-    let (shown, _obs) = opened(&s, MAIN);
+    let (other, _obs) = opened(&s, MAIN);
     let (hidden, _obs2) = opened(&s, MAIN);
-    shown.set_visible(true);
-    hidden.message_shown(mid(MAIN, 119));
-    no_more_reads(&s.mock, &shown, MAIN, 0);
-    shown.message_shown(mid(MAIN, 119));
+    other.set_visible(true);
+    shown(&hidden, mid(MAIN, 119));
+    no_more_reads(&s.mock, &other, MAIN, 0);
+    shown(&other, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
 }
 
@@ -1193,7 +1249,7 @@ fn report_under_rule_a_marks_nothing() {
     wait_reads(&s.mock, MAIN, 1);
     // The failed mark is settled before the report.
     wait_log(&logs, &sid, "subscriptions.read failed");
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     no_more_reads(&s.mock, &room, MAIN, 1);
 }
 
@@ -1231,11 +1287,11 @@ fn mark_again_waits_for_a_message_not_reported() {
     room.set_visible(true);
     let gate = Gate::new();
     *s.rooms.read_gate.lock().unwrap() = Some(gate.clone());
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
     new_message(&s.mock, MAIN, "m-seen", T0 + 600_000, T0 + 118_000);
     obs.wait_timeline("the seen message", |t| row(t, "m-seen").is_some());
-    room.message_shown("m-seen".into());
+    shown(&room, "m-seen");
     new_message(&s.mock, MAIN, "m-unseen", T0 + 610_000, T0 + 118_000);
     obs.wait_timeline("the unseen message", |t| row(t, "m-unseen").is_some());
     let mut sub = sub_event(MAIN);
@@ -1252,7 +1308,7 @@ fn mark_again_waits_for_a_message_not_reported() {
     });
     gate.open();
     no_more_reads(&s.mock, &room, MAIN, 1);
-    room.message_shown("m-unseen".into());
+    shown(&room, "m-unseen");
     wait_reads(&s.mock, MAIN, 2);
 }
 
@@ -1304,7 +1360,7 @@ fn marked_unread_again_from_the_seen_first_unread_waits() {
     room.set_visible(true);
     no_more_reads(&s.mock, &room, MAIN, 1);
     report(&room, 108..120);
-    room.message_shown("m-new".into());
+    shown(&room, "m-new");
     no_more_reads(&s.mock, &room, MAIN, 1);
     report(&room, (80..108).rev());
     wait_reads(&s.mock, MAIN, 2);
@@ -1373,11 +1429,11 @@ fn failed_mark_after_ls_moved_waits_for_the_divider_row() {
     room.set_visible(true);
     let first = Gate::new();
     *s.rooms.read_gate.lock().unwrap() = Some(first.clone());
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
     new_message(&s.mock, MAIN, "m-race", T0 + 600_000, T0 + 118_000);
     obs.wait_timeline("the new message", |t| row(t, "m-race").is_some());
-    room.message_shown("m-race".into());
+    shown(&room, "m-race");
     no_more_reads(&s.mock, &room, MAIN, 1);
     let second = Gate::new();
     *s.rooms.read_gate.lock().unwrap() = Some(second.clone());
@@ -1427,11 +1483,11 @@ fn report_during_a_mark_stays_seen_across_a_suspension() {
     room.set_visible(true);
     let gate = Gate::new();
     *s.rooms.read_gate.lock().unwrap() = Some(gate.clone());
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
     new_message(&s.mock, MAIN, "m-race", T0 + 600_000, T0 + 118_000);
     obs.wait_timeline("the new message", |t| row(t, "m-race").is_some());
-    room.message_shown("m-race".into());
+    shown(&room, "m-race");
     no_more_reads(&s.mock, &room, MAIN, 1);
     let r = s.rk.clone();
     call("suspend", async move { r.suspend().await }).unwrap();
@@ -1544,15 +1600,408 @@ fn resync_that_fills_a_gap_inside_the_range_restarts_it() {
     push_message(&s.mock, live_message(MAIN, "m-live", T0 + 300_000, "live"));
     obs.wait_timeline("the live message", |t| row(t, "m-live").is_some());
     report(&room, 110..120);
-    room.message_shown("m-live".into());
+    shown(&room, "m-live");
     no_more_reads(&s.mock, &room, MAIN, 0);
     gate.open();
     obs.wait_timeline("the gap filled", |t| row(t, "g000").is_some());
     s.rec.wait_list("MAIN alert", main_marked);
     no_more_reads(&s.mock, &room, MAIN, 0);
     for i in (0..40).rev() {
-        room.message_shown(format!("g{i:03}"));
+        shown(&room, format!("g{i:03}"));
     }
+    wait_reads(&s.mock, MAIN, 1);
+}
+
+/// [`setup_read`]'s room reconnected with a resync that fills [`gap`] below
+/// m-live, which came before it: the viewing of the layout before the
+/// resync (it shows `last` rows of the history and m-live), and the
+/// snapshot with the gap. `reported`: that layout's rows were reported
+/// before the resync too.
+fn layout_before_a_gap(
+    s: &Setup,
+    room: &Arc<Room>,
+    obs: &RoomRec,
+    live: Value,
+    reported: bool,
+) -> (u64, TimelineSnapshot) {
+    let gate = alert_delta_held(&s.mock);
+    s.mock.route(
+        "GET",
+        "/api/v1/chat.syncMessages",
+        Reply::json(
+            200,
+            json!({"result": {"updated": gap(), "deleted": []}, "success": true}),
+        ),
+    );
+    let before = deltas(&s.mock);
+    // Without a suspension: every live session reconnects.
+    s.rk.resume();
+    wait_until("the resync after the reconnect", || {
+        deltas(&s.mock) > before
+    });
+    push_message(&s.mock, live);
+    obs.wait_timeline("the live message", |t| row(t, "m-live").is_some());
+    let old = current(room).viewing;
+    if reported {
+        report_as(room, old, last_rows());
+    }
+    no_more_reads(&s.mock, room, MAIN, 0);
+    gate.open();
+    let t = obs.wait_timeline("the gap filled, a new viewing", |t| {
+        row(t, "g000").is_some() && t.viewing > old
+    });
+    s.rec.wait_list("MAIN alert", main_marked);
+    (old, t)
+}
+
+/// The rows on screen before the gap: m115 to m119 and m-live.
+fn last_rows() -> impl Iterator<Item = String> {
+    (115..120).map(|i| mid(MAIN, i)).chain(["m-live".into()])
+}
+
+/// Reports rows as a host does that laid them out from a snapshot with
+/// `viewing`, whatever came since.
+fn report_as(room: &Room, viewing: u64, ids: impl IntoIterator<Item = String>) {
+    for id in ids {
+        room.message_shown(id, viewing);
+    }
+}
+
+/// The host still shows the layout of before the resync (m115 to m119 and
+/// m-live side by side) when it learns that the account caught up, and
+/// reports it: forty messages lie between those rows by now, none was on
+/// screen. Nothing is marked, whether that layout was reported before too
+/// or not; the reports of the new viewing count. Seen to catch:
+/// `message_shown` without the check of `viewing` (one mark in both cases),
+/// and the number not growing for rows filled in where nothing was reported
+/// (no new viewing in the second).
+#[test]
+fn a_layout_from_before_the_resync_marks_nothing() {
+    if proxied() {
+        return;
+    }
+    for (name, reported) in [("read-b-old-a", true), ("read-b-old-b", false)] {
+        let s = setup_read(name);
+        let (room, obs) = opened(&s, MAIN);
+        room.set_visible(true);
+        let live = live_message(MAIN, "m-live", T0 + 300_000, "live");
+        let (old, t) = layout_before_a_gap(&s, &room, &obs, live, reported);
+        report_as(&room, old, last_rows());
+        no_more_reads(&s.mock, &room, MAIN, 0);
+        // The new layout: at the end, then scrolled up over the gap.
+        report_as(&room, t.viewing, (35..40).map(|i| format!("g{i:03}")));
+        report_as(&room, t.viewing, ["m-live".into()]);
+        no_more_reads(&s.mock, &room, MAIN, 0);
+        report_as(&room, t.viewing, (0..35).rev().map(|i| format!("g{i:03}")));
+        wait_reads(&s.mock, MAIN, 1);
+    }
+}
+
+/// The same where m-live is the user's own message (sent from another
+/// device) in a room that was read: nothing is unread before the gap, so
+/// nothing but the number tells the old layout's reports from the new
+/// ones. Seen to catch: see above.
+#[test]
+fn a_layout_with_an_own_message_from_before_the_resync_marks_nothing() {
+    if proxied() {
+        return;
+    }
+    for (name, reported) in [("read-b-own-a", true), ("read-b-own-b", false)] {
+        let s = setup_read(name);
+        let (room, obs) = opened(&s, MAIN);
+        room.set_visible(true);
+        let mut live = live_message(MAIN, "m-live", T0 + 300_000, "own");
+        live["u"] = json!({"_id": UID, "username": "alice"});
+        let (old, t) = layout_before_a_gap(&s, &room, &obs, live, reported);
+        report_as(&room, old, last_rows());
+        no_more_reads(&s.mock, &room, MAIN, 0);
+        report_as(&room, t.viewing, ["g000".into()]);
+        wait_reads(&s.mock, MAIN, 1);
+    }
+}
+
+/// A list at its end in a room that was read, forty messages missed and
+/// nothing live before the resync. The rows on screen of the new viewing
+/// (m110 to m119) are reported after the resync was applied, then the list
+/// follows its end to g030 to g039. g000 was never on screen: nothing is
+/// marked, after a reconnect as after a resume. Seen to catch: the number not
+/// growing with the first unread (`rooms::follow_first` without
+/// `next_viewing`: one mark in both cases).
+#[test]
+fn the_first_reports_of_a_viewing_may_come_after_its_resync() {
+    if proxied() {
+        return;
+    }
+    for (name, suspended) in [("read-b-late-a", false), ("read-b-late-b", true)] {
+        let s = setup_read(name);
+        let (room, obs) = opened(&s, MAIN);
+        room.set_visible(true);
+        report(&room, 110..120);
+        no_more_reads(&s.mock, &room, MAIN, 0);
+        let gate = alert_delta_held(&s.mock);
+        s.mock.route(
+            "GET",
+            "/api/v1/chat.syncMessages",
+            Reply::json(
+                200,
+                json!({"result": {"updated": gap(), "deleted": []}, "success": true}),
+            ),
+        );
+        let old = current(&room).viewing;
+        let before = deltas(&s.mock);
+        if suspended {
+            room.set_visible(false);
+            let rk = s.rk.clone();
+            call("suspend", async move { rk.suspend().await }).unwrap();
+        }
+        // Without a suspension: every live session reconnects.
+        s.rk.resume();
+        room.set_visible(true);
+        wait_until("the resync", || deltas(&s.mock) > before);
+        let laid = current(&room);
+        assert!(laid.viewing > old);
+        assert!(row(&laid, "g000").is_none());
+        gate.open();
+        let t = obs.wait_timeline("the gap filled", |t| row(t, "g039").is_some());
+        assert!(
+            t.viewing > laid.viewing,
+            "the gap came under the old number"
+        );
+        s.rec.wait_list("MAIN alert", main_marked);
+        report_as(&room, laid.viewing, (110..120).map(|i| mid(MAIN, i)));
+        let end = || (30..40).map(|i| format!("g{i:03}"));
+        report_as(&room, current(&room).viewing, end());
+        no_more_reads(&s.mock, &room, MAIN, 0);
+        report_as(&room, current(&room).viewing, ["g000".into()]);
+        wait_reads(&s.mock, MAIN, 1);
+    }
+}
+
+/// The same without a resync: fifteen messages come live between a layout
+/// and its reports, whether some of its rows were reported before or none.
+/// Seen to catch: see above.
+#[test]
+fn a_live_burst_before_the_reports_of_a_layout_marks_nothing() {
+    if proxied() {
+        return;
+    }
+    for (name, reported) in [("read-b-burst-a", false), ("read-b-burst-b", true)] {
+        let s = setup_read(name);
+        let (room, obs) = opened(&s, MAIN);
+        room.set_visible(true);
+        let laid = current(&room);
+        if reported {
+            report_as(&room, laid.viewing, (115..120).map(|i| mid(MAIN, i)));
+        }
+        for i in 0..15 {
+            let at = T0 + 200_000 + i * 1000;
+            push_message(
+                &s.mock,
+                live_message(MAIN, &format!("b{i:03}"), at, "burst"),
+            );
+        }
+        stream_sub(&s.mock, alert_sub(T0 + 900_000));
+        obs.wait_timeline("the burst", |t| row(t, "b014").is_some());
+        s.rec.wait_list("MAIN alert", main_marked);
+        report_as(&room, laid.viewing, (110..120).map(|i| mid(MAIN, i)));
+        let t = current(&room);
+        report_as(&room, t.viewing, (5..15).map(|i| format!("b{i:03}")));
+        no_more_reads(&s.mock, &room, MAIN, 0);
+        report_as(&room, current(&room).viewing, ["b000".into()]);
+        wait_reads(&s.mock, MAIN, 1);
+    }
+}
+
+/// A message the server sent late takes its place above one that is on screen
+/// already (the server holds one with a link back until it has the preview).
+/// The rows on both sides of it were reported without it, or are reported
+/// from a layout without it: it waits for its own report. The later message
+/// is the user's own, so nothing marked the room meanwhile. Seen to catch: the
+/// range kept (`Seen::filled` left out of `rooms::follow_first`) in the first
+/// case, the number not growing in the second.
+#[test]
+fn a_message_sent_late_waits_for_its_own_report() {
+    if proxied() {
+        return;
+    }
+    for (name, reported) in [("read-b-sent-late-a", true), ("read-b-sent-late-b", false)] {
+        let s = setup_read(name);
+        let (room, obs) = opened(&s, MAIN);
+        room.set_visible(true);
+        let mut own = live_message(MAIN, "m-own", T0 + 300_000, "own");
+        own["u"] = json!({"_id": UID, "username": "alice"});
+        push_message(&s.mock, own);
+        let laid = obs.wait_timeline("the own message", |t| row(t, "m-own").is_some());
+        let rows = || [mid(MAIN, 118), mid(MAIN, 119), "m-own".into()];
+        if reported {
+            report_as(&room, laid.viewing, rows());
+        }
+        push_message(&s.mock, live_message(MAIN, "late", T0 + 200_000, "late"));
+        stream_sub(&s.mock, alert_sub(T0 + 900_000));
+        obs.wait_timeline("the late message", |t| row(t, "late").is_some());
+        s.rec.wait_list("MAIN alert", main_marked);
+        report_as(&room, laid.viewing, rows());
+        no_more_reads(&s.mock, &room, MAIN, 0);
+        report_as(&room, current(&room).viewing, ["late".into()]);
+        wait_reads(&s.mock, MAIN, 1);
+    }
+}
+
+/// An older page that brings the first unread keeps the number: its reports
+/// on their way still count, together with those made before the page. Seen to
+/// catch: a new number for every other first unread.
+#[test]
+fn a_page_with_the_first_unread_keeps_the_viewing() {
+    if proxied() {
+        return;
+    }
+    let s = setup_with("read-b-page-number", |m| {
+        let mut sub = subscription(MAIN);
+        sub["unread"] = json!(70);
+        sub["alert"] = json!(true);
+        sub["ls"] = json!(iso(T0 + 49_500));
+        m.route(
+            "GET",
+            "/api/v1/subscriptions.get",
+            Reply::json(
+                200,
+                json!({"update": subscriptions_with(sub), "remove": [], "success": true}),
+            ),
+        );
+    });
+    s.rk.set_mark_read_on_open(false);
+    s.rooms.answer_syncs(&s.mock);
+    let (room, obs) = opened(&s, MAIN);
+    room.set_visible(true);
+    let laid = current(&room);
+    let r = room.clone();
+    call("load_older", async move { r.load_older().await }).unwrap();
+    let t = obs.wait_timeline("the older page", |t| row(t, &mid(MAIN, 50)).is_some());
+    assert_eq!(t.viewing, laid.viewing);
+    report_as(&room, laid.viewing, [mid(MAIN, 75)]);
+    no_more_reads(&s.mock, &room, MAIN, 0);
+    report_as(&room, t.viewing, [mid(MAIN, 49)]);
+    wait_reads(&s.mock, MAIN, 1);
+}
+
+/// A viewing the facade never gave counts nothing: the placeholder's 0, a
+/// number ahead of the room's, another room's. Seen to catch: only older
+/// numbers refused.
+#[test]
+fn an_unknown_viewing_counts_nothing() {
+    if proxied() {
+        return;
+    }
+    let s = setup_b("read-b-unknown-viewing");
+    let (room, _obs) = opened(&s, MAIN);
+    let (other, _obs2) = opened(&s, QUIET);
+    room.set_visible(true);
+    other.set_visible(true);
+    let now = current(&room).viewing;
+    let elsewhere = current(&other).viewing;
+    assert_ne!(now, elsewhere, "two rooms share a number");
+    for viewing in [0, now - 1, now + 1, elsewhere, u64::MAX] {
+        report_as(&room, viewing, [mid(MAIN, 119)]);
+    }
+    no_more_reads(&s.mock, &room, MAIN, 0);
+    report_as(&room, now, [mid(MAIN, 119)]);
+    wait_reads(&s.mock, MAIN, 1);
+}
+
+/// A visible room, unread, some of its unread rows reported, reconnects.
+/// The host does what the snapshots tell it and nothing else: the resync
+/// that missed nothing still brings one with another `viewing`, and the
+/// rows on screen reported again mark the room; the ones reported before
+/// count no more. Seen to catch: the number not grown by a reconnect, and
+/// grown without a snapshot (`Key.viewing` left out: no snapshot comes).
+#[test]
+fn a_reconnect_that_missed_nothing_asks_for_the_rows_again() {
+    if proxied() {
+        return;
+    }
+    let s = setup_forty("read-b-reconnect-same");
+    let (room, obs) = opened_forty(&s);
+    let old = current(&room).viewing;
+    report(&room, [119]);
+    no_more_reads(&s.mock, &room, MAIN, 0);
+    // Without a suspension: every live session reconnects.
+    s.rk.resume();
+    let t = obs.wait_timeline("the new viewing", |t| t.viewing > old);
+    // The number alone brackets nothing with m119's report of before.
+    report_as(&room, t.viewing, [mid(MAIN, 70)]);
+    no_more_reads(&s.mock, &room, MAIN, 0);
+    report_as(&room, current(&room).viewing, [mid(MAIN, 80)]);
+    wait_reads(&s.mock, MAIN, 1);
+}
+
+/// One message was missed: on screen with the rows around it, the new
+/// viewing's reports mark the room; off the screen nothing does before its
+/// own report. Seen to catch: see above.
+#[test]
+fn a_reconnect_that_missed_one_message_waits_for_it() {
+    if proxied() {
+        return;
+    }
+    for (name, on_screen) in [("read-b-missed-a", true), ("read-b-missed-b", false)] {
+        let s = setup_read(name);
+        let (room, obs) = opened(&s, MAIN);
+        room.set_visible(true);
+        report(&room, 110..120);
+        no_more_reads(&s.mock, &room, MAIN, 0);
+        alert_delta_held(&s.mock).open();
+        let missed = message(MAIN, "missed", T0 + 200_000, (BOB, "bob"), "missed");
+        s.mock.route(
+            "GET",
+            "/api/v1/chat.syncMessages",
+            Reply::json(
+                200,
+                json!({"result": {"updated": [missed], "deleted": []}, "success": true}),
+            ),
+        );
+        let old = current(&room).viewing;
+        // Without a suspension: every live session reconnects.
+        s.rk.resume();
+        let t = obs.wait_timeline("the missed message", |t| {
+            row(t, "missed").is_some() && t.viewing > old
+        });
+        s.rec.wait_list("MAIN alert", main_marked);
+        report_as(&room, t.viewing, (110..120).map(|i| mid(MAIN, i)));
+        no_more_reads(&s.mock, &room, MAIN, 0);
+        if !on_screen {
+            // Hidden and shown: another viewing again.
+            room.set_visible(false);
+            room.set_visible(true);
+            let t = obs.wait_timeline("the next viewing", |n| n.viewing > t.viewing);
+            report_as(&room, t.viewing, [mid(MAIN, 119)]);
+            no_more_reads(&s.mock, &room, MAIN, 0);
+        }
+        report_as(&room, current(&room).viewing, ["missed".into()]);
+        wait_reads(&s.mock, MAIN, 1);
+    }
+}
+
+/// Two messages of one millisecond stand in the order of their ids: `t-b`
+/// on screen says nothing about `t-a` above it. Seen to catch: positions
+/// compared by their time alone.
+#[test]
+fn messages_of_one_millisecond_are_told_apart() {
+    if proxied() {
+        return;
+    }
+    let s = setup_read("read-b-same-ms");
+    let (room, obs) = opened(&s, MAIN);
+    room.set_visible(true);
+    for id in ["t-a", "t-b"] {
+        new_message(&s.mock, MAIN, id, T0 + 600_000, T0 + 119_500);
+    }
+    let t = obs.wait_timeline("both", |t| {
+        row(t, "t-a").is_some() && row(t, "t-b").is_some()
+    });
+    let at = |id: &str| t.rows.iter().position(|r| r.id == id).unwrap();
+    assert!(at("t-a") < at("t-b"));
+    shown(&room, "t-b");
+    no_more_reads(&s.mock, &room, MAIN, 0);
+    shown(&room, "t-a");
     wait_reads(&s.mock, MAIN, 1);
 }
 
@@ -1600,7 +2049,7 @@ fn resync_that_replaces_the_timeline_restarts_the_range() {
     push_message(&s.mock, live_message(MAIN, "m-live", T0 + 300_000, "live"));
     obs.wait_timeline("the live message", |t| row(t, "m-live").is_some());
     report(&room, 110..120);
-    room.message_shown("m-live".into());
+    shown(&room, "m-live");
     no_more_reads(&s.mock, &room, MAIN, 0);
     gate.open();
     obs.wait_timeline("the page loaded again", |t| {
@@ -1610,7 +2059,7 @@ fn resync_that_replaces_the_timeline_restarts_the_range() {
     no_more_reads(&s.mock, &room, MAIN, 0);
     report(&room, 115..120);
     for i in (0..40).rev() {
-        room.message_shown(format!("g{i:03}"));
+        shown(&room, format!("g{i:03}"));
     }
     wait_reads(&s.mock, MAIN, 1);
 }
@@ -1658,7 +2107,7 @@ fn failed_mark_survives_an_unrelated_subscription_change() {
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
     s.rooms.read_fail.store(1, Ordering::SeqCst);
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
     wait_log(&logs, &sid, "subscriptions.read failed");
     room.set_visible(false);
@@ -1690,11 +2139,11 @@ fn failed_second_mark_is_retried_before_the_first_ls() {
     room.set_visible(true);
     let first = Gate::new();
     *s.rooms.read_gate.lock().unwrap() = Some(first.clone());
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
     new_message(&s.mock, MAIN, "m-race", T0 + 600_000, T0 + 118_000);
     obs.wait_timeline("the new message", |t| row(t, "m-race").is_some());
-    room.message_shown("m-race".into());
+    shown(&room, "m-race");
     no_more_reads(&s.mock, &room, MAIN, 1);
     let second = Gate::new();
     *s.rooms.read_gate.lock().unwrap() = Some(second.clone());
@@ -1766,7 +2215,7 @@ fn subscription_change_before_its_message_waits_for_the_report() {
     no_more_reads(&s.mock, &room, MAIN, 0);
     push_message(&s.mock, live_message(MAIN, "m-new", T0 + 600_000, "new"));
     no_more_reads(&s.mock, &room, MAIN, 0);
-    room.message_shown("m-new".into());
+    shown(&room, "m-new");
     wait_reads(&s.mock, MAIN, 1);
 }
 
@@ -1793,7 +2242,7 @@ fn message_before_its_subscription_change_waits_for_the_report() {
     stream_sub(&s.mock, sub);
     s.rec.wait_list("MAIN alert", main_marked);
     no_more_reads(&s.mock, &room, MAIN, 0);
-    room.message_shown("m-new".into());
+    shown(&room, "m-new");
     wait_reads(&s.mock, MAIN, 1);
 }
 
@@ -1833,13 +2282,13 @@ fn live_message_during_the_catch_up_of_a_reconnect_waits() {
     new_message(&s.mock, MAIN, "m-live", T0 + 300_000, T0 + 119_500);
     obs.wait_timeline("the live message", |t| row(t, "m-live").is_some());
     report(&room, 110..120);
-    room.message_shown("m-live".into());
+    shown(&room, "m-live");
     no_more_reads(&s.mock, &room, MAIN, 0);
     gate.open();
     obs.wait_timeline("the gap filled", |t| row(t, "g000").is_some());
     no_more_reads(&s.mock, &room, MAIN, 0);
     for i in (0..40).rev() {
-        room.message_shown(format!("g{i:03}"));
+        shown(&room, format!("g{i:03}"));
     }
     wait_reads(&s.mock, MAIN, 1);
 }
@@ -1876,14 +2325,14 @@ fn live_message_during_the_catch_up_of_a_resume_waits() {
     wait_until("the resync of the new session", || deltas(&s.mock) > before);
     new_message(&s.mock, MAIN, "m-live", T0 + 300_000, T0 + 119_500);
     obs.wait_timeline("the live message", |t| row(t, "m-live").is_some());
-    room.message_shown("m-live".into());
+    shown(&room, "m-live");
     no_more_reads(&s.mock, &room, MAIN, 0);
     gate.open();
     obs.wait_timeline("the gap filled", |t| row(t, "g000").is_some());
     no_more_reads(&s.mock, &room, MAIN, 0);
     report(&room, [119]);
     for i in (0..40).rev() {
-        room.message_shown(format!("g{i:03}"));
+        shown(&room, format!("g{i:03}"));
     }
     wait_reads(&s.mock, MAIN, 1);
 }
@@ -1931,7 +2380,7 @@ fn failed_room_sync_reloads_and_waits() {
     report(&room, 110..120);
     no_more_reads(&s.mock, &room, MAIN, 0);
     for i in (0..40).rev() {
-        room.message_shown(format!("g{i:03}"));
+        shown(&room, format!("g{i:03}"));
     }
     wait_reads(&s.mock, MAIN, 1);
 }
@@ -2018,7 +2467,7 @@ fn fill_on_both_sides_of_the_newest_report_restarts_the_range() {
     push_message(&s.mock, live_message(MAIN, "m-live", T0 + 300_000, "live"));
     obs.wait_timeline("the live message", |t| row(t, "m-live").is_some());
     report(&room, 110..120);
-    room.message_shown("m-live".into());
+    shown(&room, "m-live");
     no_more_reads(&s.mock, &room, MAIN, 0);
     gate.open();
     obs.wait_timeline("the gap filled", |t| {
@@ -2026,10 +2475,10 @@ fn fill_on_both_sides_of_the_newest_report_restarts_the_range() {
     });
     s.rec.wait_list("MAIN alert", main_marked);
     no_more_reads(&s.mock, &room, MAIN, 0);
-    room.message_shown("h000".into());
+    shown(&room, "h000");
     no_more_reads(&s.mock, &room, MAIN, 0);
     for i in (0..40).rev() {
-        room.message_shown(format!("g{i:03}"));
+        shown(&room, format!("g{i:03}"));
     }
     wait_reads(&s.mock, MAIN, 1);
 }
@@ -2255,7 +2704,7 @@ fn mark_sent_from_here_asks_nothing() {
     room.set_visible(true);
     let gate = Gate::new();
     *s.rooms.read_gate.lock().unwrap() = Some(gate.clone());
-    room.message_shown(mid(MAIN, 119));
+    shown(&room, mid(MAIN, 119));
     wait_reads(&s.mock, MAIN, 1);
     no_more_reads(&s.mock, &room, MAIN, 1);
     gate.open();
@@ -2316,7 +2765,7 @@ fn import_during_the_reload_does_not_keep_the_room_waiting() {
     page.open();
     report(&room, 110..120);
     for i in (0..40).rev() {
-        room.message_shown(format!("g{i:03}"));
+        shown(&room, format!("g{i:03}"));
     }
     wait_reads(&s.mock, MAIN, 1);
 }
@@ -2347,7 +2796,7 @@ fn room_opened_during_a_catch_up_waits_for_the_sync() {
     new_message(&s.mock, MAIN, "m-live", T0 + 300_000, T0 + 119_500);
     obs.wait_timeline("the live message", |t| row(t, "m-live").is_some());
     report(&room, 110..120);
-    room.message_shown("m-live".into());
+    shown(&room, "m-live");
     no_more_reads(&s.mock, &room, MAIN, 0);
     gate.open();
     wait_reads(&s.mock, MAIN, 1);
@@ -2400,13 +2849,13 @@ fn first_page_in_flight_across_a_catch_up_is_loaded_again() {
     old.open();
     new_message(&s.mock, MAIN, "m-live", T0 + 300_000, T0 + 119_500);
     obs.wait_timeline("the live message", |t| row(t, "m-live").is_some());
-    room.message_shown("m-live".into());
+    shown(&room, "m-live");
     for i in (30..40).rev() {
-        room.message_shown(format!("g{i:03}"));
+        shown(&room, format!("g{i:03}"));
     }
     no_more_reads(&s.mock, &room, MAIN, 0);
     for i in (0..30).rev() {
-        room.message_shown(format!("g{i:03}"));
+        shown(&room, format!("g{i:03}"));
     }
     wait_reads(&s.mock, MAIN, 1);
 }
@@ -2475,7 +2924,7 @@ fn own_message_does_not_explain_an_alert() {
     s.rec.wait_list("MAIN alert", main_marked);
     obs.wait_timeline("the new message", |t| row(t, "m-new").is_some());
     no_more_reads(&s.mock, &room, MAIN, 0);
-    room.message_shown("m-new".into());
+    shown(&room, "m-new");
     wait_reads(&s.mock, MAIN, 1);
 }
 
@@ -2579,12 +3028,12 @@ fn catch_up_started_during_a_sync_outlives_it() {
     new_message(&s.mock, MAIN, "m-live", T0 + 300_000, T0 + 119_500);
     obs.wait_timeline("the live message", |t| row(t, "m-live").is_some());
     report(&room, 110..120);
-    room.message_shown("m-live".into());
+    shown(&room, "m-live");
     no_more_reads(&s.mock, &room, MAIN, 0);
     second.open();
     obs.wait_timeline("the gap filled", |t| row(t, "g000").is_some());
     for i in (0..40).rev() {
-        room.message_shown(format!("g{i:03}"));
+        shown(&room, format!("g{i:03}"));
     }
     wait_reads(&s.mock, MAIN, 1);
 }
@@ -2619,12 +3068,12 @@ fn load_older_during_a_catch_up_does_not_end_it() {
     obs.wait_timeline("the live message", |t| row(t, "m-live").is_some());
     assert!(older(&room).unwrap());
     report(&room, 110..120);
-    room.message_shown("m-live".into());
+    shown(&room, "m-live");
     no_more_reads(&s.mock, &room, MAIN, 0);
     gate.open();
     obs.wait_timeline("the gap filled", |t| row(t, "g000").is_some());
     for i in (0..40).rev() {
-        room.message_shown(format!("g{i:03}"));
+        shown(&room, format!("g{i:03}"));
     }
     wait_reads(&s.mock, MAIN, 1);
 }
@@ -2907,7 +3356,7 @@ fn answer_filling_below_the_newest_report_restarts_the_range() {
     });
     push_message(&s.mock, own);
     obs.wait_timeline("the own message", |t| row(t, "m-own").is_some());
-    room.message_shown("m-own".into());
+    shown(&room, "m-own");
     store(
         &s,
         MAIN,
@@ -2917,7 +3366,7 @@ fn answer_filling_below_the_newest_report_restarts_the_range() {
     stream_sub(&s.mock, alert_sub(T0 + 600_600));
     obs.wait_timeline("bob's message", |t| row(t, "m-bob").is_some());
     no_more_reads(&s.mock, &room, MAIN, 0);
-    room.message_shown("m-bob".into());
+    shown(&room, "m-bob");
     wait_reads(&s.mock, MAIN, 1);
 }
 
@@ -2969,7 +3418,7 @@ fn old_answer_after_a_reopen_is_dropped() {
     second.open();
     obs.wait_timeline("bob's message", |t| row(t, "m-bob").is_some());
     no_more_reads(&s.mock, &room, MAIN, 0);
-    room.message_shown("m-bob".into());
+    shown(&room, "m-bob");
     wait_reads(&s.mock, MAIN, 1);
 }
 
@@ -3066,7 +3515,7 @@ fn message_within_the_grace_period_asks_nothing() {
     advance(&s, &room, 2 * GRACE);
     no_more_reads(&s.mock, &room, MAIN, 0);
     assert_eq!(syncs_of(&s.mock, MAIN), 0, "asked after the message came");
-    room.message_shown("m-new".into());
+    shown(&room, "m-new");
     wait_reads(&s.mock, MAIN, 1);
     assert_eq!(syncs_of(&s.mock, MAIN), 0);
 }
@@ -3224,7 +3673,7 @@ fn busy_visible_room_asks_nothing() {
         push_message(&s.mock, live_message(MAIN, &id, ts, "busy"));
         obs.wait_timeline("the message", |t| row(t, &id).is_some());
         let n = reads_of(&s.mock, MAIN);
-        room.message_shown(id.clone());
+        shown(&room, id.clone());
         wait_until("the read mark", || reads_of(&s.mock, MAIN) > n);
         ls = ts + 5;
         read_upto(&s.mock, MAIN, ls, ts + 6);

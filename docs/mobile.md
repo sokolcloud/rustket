@@ -817,12 +817,12 @@ the notice.
   arrived meanwhile, a live message or the user's own send, do not make the
   room loaded), `saved_rows` (rows from the data saved on the device are
   shown because the first page has not arrived; Offline cache, below:
-  show them as they are, say they are saved, and report the rows on screen
-  again with `message_shown` when it turns false, since the facade ignores
-  reports while it is true; a report is judged by the timeline's state when
-  the facade handles it, so one sent while saved rows were on screen counts
-  if it is handled after the first page arrived, whose messages they then
-  are), `history_error`,
+  show them as they are and say they are saved; the facade ignores reports
+  of them, and the first page comes with another `viewing`),
+  `history_error`, `viewing` (the number of the timeline's current viewing,
+  which each `message_shown` hands back: when it differs from the snapshot
+  laid out before, forget what was reported and report the rows on screen;
+  Marking read, below),
   `unread_divider_id` (draw the divider above that row; it stays where the
   user began to read while the room stays visible), `typing`, and the
   reading state (Marking read, below): `reading` and `first_unread_id`.
@@ -1383,10 +1383,11 @@ the notice.
     covered, until the server's new last seen time arrives; a "mark
     unread" elsewhere moves it back to that message): the timeline's
     `first_unread_id` names it once it is loaded. The host reports each row
-    as it becomes visible with `message_shown(message_id)` through a visible
-    handle; the facade keeps the oldest and the newest row reported in the
-    current viewing, and the first unread counts as seen when it lies
-    between them, its own row included. So a list that opens at the bottom
+    as it becomes visible with `message_shown(message_id, viewing)` through a
+    visible handle, `viewing` being that of the snapshot the row was laid out
+    from; the facade keeps the oldest and the newest row each handle reported
+    in the current viewing, and the first unread counts as seen when it lies
+    between those of one handle, its own row included. So a list that opens at the bottom
     (Compose `reverseLayout`, a SwiftUI list scrolled to its end) and shows
     the newest rows leaves a room with more unread messages than one screen
     unread until the user scrolls up to the first one; a fast scroll that
@@ -1406,30 +1407,60 @@ the notice.
     handles never count), when the first unread moves to a message newer
     than every report (the room was read, here or elsewhere, and something
     new arrived, or the server moved the last seen time past the reports),
-    across a suspension and a reconnect (rows on screen then count again
-    only once reported again; those reported after a resume count with
-    later ones), when a sync fills in a message at or below the newest
-    report or replaces the timeline (rows reported after a reconnect,
-    before its resync ended, may bracket messages that were missing then),
-    and for a room opened again. The end of a sync that brings nothing at
-    or below the newest report keeps it, and so do a first unread loaded by
-    `load_older` and a newer one within the range because the first was
-    deleted or hidden. A first unread the range covered is noted
-    as seen (at the report, and when a read mark goes out) and stays seen
-    across such a restart while it is the first unread (as the desktop's
-    `seen_first_unread`), so a mark that failed offline, also one in flight
-    across the restart, is tried again at the next change, the reconnect or
-    the next show. Unlike the desktop, it is forgotten once the server's
-    last seen time reaches it: a "mark unread" made elsewhere from that
-    message waits for its row again. That needs the server's last seen
-    time after the mark to reach the facade: if the subscription change of
-    the mark is lost (a suspension or a reconnect right after it) and the
-    next one already carries a "mark unread", the room can be marked
-    without that row.
+    when a message that takes its place among the rows shown becomes the
+    first unread (one the server sent late, a row unhidden: the reports on
+    both sides of it were made without it), for a handle shown while
+    another one shows the room (its own reports only: a jump), across a
+    suspension and a reconnect, when a sync fills in a message at or below
+    the newest report or replaces the timeline (rows reported after a
+    reconnect, before its resync ended, may bracket messages that were
+    missing then), when the first page of history is in (also in place of
+    saved rows), and for a room opened again. The end of a sync that
+    brings nothing at or below the newest report keeps it, and so do a
+    first unread loaded by `load_older` and a newer one within the range
+    because the first was deleted or hidden. A first unread the range
+    covered is noted as seen (at the report, and when a read mark goes
+    out) and stays seen across such a restart while it is the first unread
+    (as the desktop's `seen_first_unread`), so a mark that failed offline,
+    also one in flight across the restart, is tried again at the next
+    change, the reconnect or the next show. Unlike the desktop, it is
+    forgotten once the server's last seen time reaches it: a "mark unread"
+    made elsewhere from that message waits for its row again. That needs
+    the server's last seen time after the mark to reach the facade: if the
+    subscription change of the mark is lost (a suspension or a reconnect
+    right after it) and the next one already carries a "mark unread", the
+    room can be marked without that row.
+
+    Each time what was reported stops counting, the snapshot's `viewing`
+    grows (a snapshot comes even when nothing else changed), and a report
+    counts only with the current number: one with an older number, or with
+    one the facade never gave, changes nothing. It also grows, although
+    nothing is dropped, whenever another message becomes the first unread
+    and the reports do not cover it: missed messages a resync brings, a
+    new message in a room that was read, one that arrives late above a row
+    already shown. An earlier report may still be on its way then, and its
+    row would be the lower end of a range that the next report from below
+    closes. So every snapshot of the current number shows the first
+    unread, and a report of rows laid out before it came counts nothing.
+    The snapshot that brings the message has the new number already, so
+    the message's own report counts; the price is that the rows on screen
+    are reported again with each message read along. An older page
+    (`load_older`) that brings the first unread does not grow it: layouts
+    without that page show newer rows only. The one rule for a host: when
+    the snapshot it lays out has another `viewing` than the one laid out
+    before, it forgets what it reported and reports the rows on screen of
+    this layout, each with this number. There is nothing else to watch:
+    not the account's `sync`, not the connection, not `saved_rows`, and no
+    report is due by itself after `set_visible(true)`, whose viewing comes
+    with the next snapshot. A second handle that becomes visible grows it
+    too (what it reported while hidden was ignored; what the other handle
+    reported still counts). Numbers of different viewings of a handle are
+    never the same; do not compare them otherwise.
 
     A visible room whose subscription says unread (a count, or the alert
-    without unread threads), with a last seen time and no `mark_read` since
-    it, follows this table (`account/reading.rs` holds the same):
+    without unread threads), with a last seen time and not dismissed by
+    `mark_read` (below), follows this table (`account/reading.rs` holds the
+    same):
 
     | | When | Rule B |
     |---|---|---|
@@ -1500,7 +1531,10 @@ the notice.
     reported in turn (the desktop marks it once its row is on screen while
     the view is at the bottom). A report only marks when it ends the wait:
     a mark that failed is tried again at the next change or reconnect, as
-    under rule A. Switching to rule A marks a visible room that waited;
+    under rule A, also over messages that came after it: a first unread that
+    was seen stands for all that follows it, as when they come before the mark
+    goes out. (A failed `mark_read` does not reach over them, below: nothing
+    was seen there.) Switching to rule A marks a visible room that waited;
     switching to rule B makes new messages wait.
 
     The timeline snapshot says what the room waits for, as this table sees
@@ -1511,7 +1545,8 @@ the notice.
     arrived, such as a "mark unread" elsewhere: nothing is asked then, the
     room waits for the next change or `mark_read`), or `NotWaiting` (read,
     or marked as soon as it is visible and a mark can go out; also under
-    rule A, after `mark_read` until the last seen time changes, while a mark
+    rule A, after `mark_read` until the last seen time changes or something
+    newer comes, while a mark
     sent from here is on its way and the unread state is the one it was sent
     at, for a room unread only by its threads and for a room without a last
     seen time). `first_unread_id` is the row the
@@ -1559,13 +1594,22 @@ the notice.
   (Compose: the list's visible items, e.g. from
   `LazyListState.layoutInfo`; iOS: the frames of the list's rows while it is
   settled or under a finger, never `onAppear`, which also runs for rows made
-  ahead of the screen), and again for the rows on screen right after
-  `set_visible(true)`.
-  `mark_read(include_threads)` marks now under either rule (under rule B
-  the room then waits for nothing until its last seen time changes, also
-  when the call fails: the bar goes, the room stays unread on the server
-  and is marked by itself, while visible, at the next change or reconnect,
-  as the desktop does); one request runs per room at a time, a call
+  ahead of the screen), and for all rows on screen when the layout's
+  `viewing` is another one. A pending row's report changes nothing: report
+  it again once it is sent. Two rows of one millisecond are told apart as
+  the timeline orders them, by their ids.
+  `mark_read(include_threads)` marks now under either rule. Under rule B
+  the room then waits for nothing of what was there when it was called,
+  until its last seen time changes, also when the call fails: the bar goes,
+  the room stays unread on the server and is marked by itself, while
+  visible, at the next change or reconnect. That covers only what was
+  there: once a message from someone else comes after the call (or the
+  unread state changes, or a resync that may bring one is outstanding), a
+  mark would reach over it, so the failed one is not repeated by itself
+  before the first such message was seen (`first_unread_id` names it, not
+  the older ones the user asked to mark). The desktop likewise ends the
+  dismissal when something newer comes; its bar then starts again at the
+  last seen time. One request runs per room at a time, a call
   meanwhile waits for the next one.
 - Avatar and custom-emoji URLs in snapshots are same-origin and
   carry no credentials. Load them with `Account.fetch_asset(url)`: this
@@ -1651,58 +1695,59 @@ the notice.
 - A thread is marked read by the facade (`chat.readThread`) once its
   newest reply was on screen. Report a thread's rows as a room's: show the
   handle with `set_visible(true)` while the thread's screen is on screen
-  (`false` when it leaves) and call `message_shown(id)` for each row laid
-  out on screen, the parent included. The facade marks the thread when the
-  room's subscription lists it as unread (its `tunread`, `tunreadUser` or
-  `tunreadGroup`; `header.unread_threads` shows the first 50 of
-  `tunread`), a handle of it is visible, its first page is loaded, the room
-  is not catching up (after a reconnect or a resume, until its sync is
-  applied), its newest reply the server sent (the parent when it has none)
-  was reported in this viewing, and every reply the server announced is
-  accounted for. Rocket.Chat lists a thread and moves the subscription's
-  `lr` and the parent's `tlm` before it sends the reply, and sends a reply
-  with links only after it fetched their previews (up to 10 s a link), so
-  a later reply can arrive first. So a reply the facade holds never stands
-  for one the server announced: after each reply announced to the user in
-  a thread that is on screen and unread, the facade reads the thread's
-  newest replies once before it marks (a question, one
+  (`false` when it leaves) and call `message_shown(id, viewing)` for each row
+  laid out on screen, the parent included, with the `viewing` of the
+  thread's snapshot (its own numbers, the same rule as a room's). The facade
+  marks the thread when the room's subscription lists it as unread (its
+  `tunread`, `tunreadUser` or `tunreadGroup`; `header.unread_threads` shows
+  the first 50 of `tunread`), a handle of it is visible, its first page is
+  loaded, the room is not catching up (after a reconnect or a resume, until
+  its sync is applied), its newest reply the server sent (the parent when it
+  has none) was reported in this viewing, and every reply the server
+  announced is accounted for. Rocket.Chat lists a thread and moves the
+  subscription's `lr` and the parent's `tlm` before it sends the reply, and
+  sends a reply with links only after it fetched their previews (up to 10 s
+  a link), so a later reply can arrive first. So a reply the facade holds
+  never stands for one the server announced: after each reply announced to
+  the user in a thread that is on screen and unread, the facade reads the
+  thread's newest replies once before it marks (a question, one
   `chat.getThreadMessages`): at once when a newer reply from someone else
   has arrived, after 3 s otherwise, and never sooner than 3 s after the
   previous question's answer, so at most one question per thread per 3 s
   (the thread's pages are not counted). Opening an unread thread costs
   nothing more: its first page is that read. A reply a question's answer
-  brings in below the newest row already reported (the one the preview
-  held back) must be laid out and reported too before the thread is marked
-  in this viewing; a new viewing no longer waits for it. Nothing else below
-  the newest report is waited for: not what the thread's first page or a
+  brings in below the newest row already reported (the one the preview held
+  back) must be laid out and reported too before the thread is marked in
+  this viewing; a new viewing no longer waits for it. Nothing else below the
+  newest report is waited for: not what the thread's first page or a
   reconnect's sync brings in there (when a live reply was reported while
   that page or sync was on its way), nor a reply that arrives live there
   (lay them out as they come). A viewing starts over when the thread is
   shown again (no handle of it was visible), at a reconnect, a suspension
-  and a reload of the thread: what was reported before counts no more, so
-  report the rows on screen again. After a reconnect do it when the
-  account's `sync` is `Idle` again (the viewing starts over when the
-  catch-up starts, and a thread whose content did not change publishes no
-  snapshot to wait for), besides after the next snapshot, as for a room.
-  Reports of a hidden handle, of a pending, failed or ephemeral row and of
-  an unknown id count nothing. Both reading rules (`mark_read_on_open`)
-  read threads this way: a thread opened at an older reply stays unread
-  until its newest reply is on screen (so while a host scrolls to a focused
-  reply it reports no row, Changes for hosts item 5). A visible thread
-  never makes its room visible and never marks the room's messages;
-  marking a room's last unread thread clears the room's alert on the server
-  (as on the desktop and the web). `mark_read(_)` on a thread handle marks
-  the thread now, without waiting for the rule (the flag is ignored): one
-  `chat.readThread` per thread at a time, the rule's and the calls' (a call
-  while one runs waits for it and sends its own afterwards), answered when
-  the server did. `mark_read` on a thread is `Ok` without a request when
-  the room has no subscription, and `NotConnected` while the account has no
-  connection. A failed automatic mark is tried again at a newer reply, when
-  the thread is shown again and at a reconnect or the end of a sync, never
-  at once. While a thread screen covers the room's screen, the room handle
-  is not on screen: call `set_visible(false)` on it (and `true` again when
-  the room's screen is back). A visible room handle keeps the room's
-  reading rule running, and its new messages are marked read.
+  and a reload of the thread: what was reported before counts no more, and
+  the thread's snapshot comes with another `viewing` (also when nothing else
+  in the thread changed): report the rows on screen again then. The number
+  also grows when a question's answer brings in a reply at or below the
+  thread's newest, without dropping what was reported. Reports of a hidden
+  handle, of a pending, failed or ephemeral row and of an unknown id count
+  nothing. Both reading rules (`mark_read_on_open`) read threads this way: a
+  thread opened at an older reply stays unread until its newest reply is on
+  screen (so while a host scrolls to a focused reply it reports no row,
+  Changes for hosts item 5). A visible thread never makes its room visible
+  and never marks the room's messages; marking a room's last unread thread
+  clears the room's alert on the server (as on the desktop and the web).
+  `mark_read(_)` on a thread handle marks the thread now, without waiting
+  for the rule (the flag is ignored): one `chat.readThread` per thread at a
+  time, the rule's and the calls' (a call while one runs waits for it and
+  sends its own afterwards), answered when the server did. `mark_read` on a
+  thread is `Ok` without a request when the room has no subscription, and
+  `NotConnected` while the account has no connection. A failed automatic
+  mark is tried again at a newer reply, when the thread is shown again and
+  at a reconnect or the end of a sync, never at once. While a thread screen
+  covers the room's screen, the room handle is not on screen: call
+  `set_visible(false)` on it (and `true` again when the room's screen is
+  back). A visible room handle keeps the room's reading rule running, and
+  its new messages are marked read.
 - Following: `Room.follow_thread(message_id, follow)` follows or unfollows
   the thread of `message_id` (a parent's id or a reply's, on a room or a
   thread handle; on a thread handle also the thread's own id while its
@@ -2076,12 +2121,11 @@ so that a cold start without a network shows the room list at once
   connected (the saved rows may still be on their way: `open_room` answers
   before they arrive): under rule A a visible room is marked only once the
   first page replaced the saved rows, also when the host made it visible
-  straight after `open_room`. When `saved_rows` turns false the rows on
-  screen were not reported: report them again; the normal rules apply from
-  then on. A report is judged by the timeline's state when the facade
-  handles it: one made while saved rows were on screen still counts when it
-  is handled after the first page arrived (the same messages are then the
-  page's).
+  straight after `open_room`. The first page
+  that replaces them comes with another `viewing`, so the rows on screen
+  are reported again and the normal rules apply from then on. A report of
+  the saved layout that is handled after the first page arrived carries the
+  old number and counts nothing.
 - When it is deleted: at `logout` (before the call returns; it waits up to
   10 s, beside the revoke), at a sign-out the server ended (a rejected
   token, a forced logout, an expiry: at once, nobody waits), at
@@ -4505,12 +4549,12 @@ to 12; the read rule of item 9, the follow call and the thread list, items
    fetched before the answer). When `room.tmid()` differs from the id
    passed, or a notification named a reply, focus that reply. Until its row
    is on screen, report no row with `message_shown` (Android:
-   `RoomSession.beginJump` before the first layout, `endJump` with the rows
-   where the list landed), so that the newest replies laid out first do not
-   mark the thread read (item 9). Wait for `first_page_loaded`, call `load_older`
-   while the row is not in `rows` and `has_more_before` is true, stop on an
-   error (`RateLimited` included) and show the thread at its newest reply,
-   as when the row is never found.
+   `RoomSession.beginJump` before the first layout, `endJump` once the list
+   landed), so that the newest replies laid out first do not
+   mark the thread read (item 9). Wait for `first_page_loaded`, call
+   `load_older` while the row is not in `rows` and `has_more_before` is
+   true, stop on an error (`RateLimited` included) and show the thread at
+   its newest reply, as when the row is never found.
 6. Opening refusals: `Refused { MessageGone }` ("This message no longer
    exists."), `Refused { ThreadsOff }` ("Threads are turned off on this
    server."), `Refused { NotAllowed }`, `Refused { NotSent }`,
@@ -5336,8 +5380,11 @@ the browser or in the provider's own app. The rules are the core's
   the call's newest 1,000 members, the most this client reads.
 - **When the server is asked.** Nothing is asked for a row until it is
   reported with `Room.message_shown` in a way that counts (a visible handle,
-  no saved rows). The same reports as for reading serve: a host reports every
-  row that comes on screen, and again when it comes back. An answer older
+  the current `viewing`, no saved rows). The same reports as for reading
+  serve: a host reports every row that comes on screen, and again when it
+  comes back. In a room that is read along each new message reports the rows
+  on screen again, so a card that has not ended is asked about at most every
+  15 seconds while messages come. An answer older
   than 15 seconds, from before a room was closed, or that came while the
   call's own room was closed, is asked for again at the next report; an ended
   call never.
@@ -5422,6 +5469,30 @@ the browser or in the provider's own app. The rules are the core's
 6. The desktop's texts for all of it are under `videoconf.*` in the locale
    files. "This call has ended or is no longer available." has no key yet.
 7. `push_note` answers `None` for a push that says a call stopped ringing.
+
+#### Changes for hosts in the viewing slice
+
+1. `TimelineSnapshot.viewing` (new, rooms and threads) and
+   `Room.message_shown(message_id, viewing)` (a new argument): a report
+   carries the number of the snapshot the row was laid out from, not of the
+   newest one received. Keep the number with the layout.
+2. When the snapshot laid out has another number than the one before, forget
+   what was reported and report the rows on screen of this layout. This
+   replaces the rules "right after `set_visible(true)`", "after the next
+   snapshot", "when `sync` is `Idle` again" and "when `saved_rows` turns
+   false": a host drops what it watched for them. A list whose rows did not
+   move lays nothing out by itself, so the new number is what asks for the
+   reports.
+   In a visible room that is read along the number is another one with each
+   new message: that is the usual case, not an error.
+3. A jump the host makes (to the newest row, to a quoted message) stays as
+   it was: report nothing while the list moves, then `set_visible(false)`
+   and `set_visible(true)`; the rows where it landed are reported with the
+   snapshot that follows. A list that stays at its end while new rows come
+   makes no jump, however many they are.
+4. After a failed `mark_read`, messages that come later wait for their
+   reports as usual, and `reading` and `first_unread_id` say so (Marking
+   read, above).
 
 #### Signing out and removing a server
 
@@ -6153,10 +6224,10 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `restore.rs` | Restoring at start, a token missing or unreadable (`WaitingForSecrets`), a rejected token, a login racing a token read, no login options asked for while suspended, two running fetches of the options with one losing its connection halfway |
 | `browser_login.rs` | OAuth, SAML, CAS and the web-app login, every `LinkOutcome`, confirmations (also as `LoginScreen.confirmation`), polls (also across a suspension), no link or token in snapshots or logs |
 | `rooms.rs` | Opening, live messages, paging, sending, retry and discard, `maybe_sent` (which ends of a send leave it open; a lost answer and then the stream's copy, a refused retry that finds the message, finds it deleted, finds none, gets an unclear answer or none within 10 s, a retry refused by a filter's page, a deletion heard by an event, a list of ids or a sync, a certain failure, other rows published during the retry, a discard in each state, a sign-out; in a thread), reading (rule A), groups (`follows_previous` after a page above and after a changed `Message_GroupingPeriod`, a new `revision` on the changed rows only), room ends, two handles on a room, assets, what a resync's room sync asks from (messages written while the session was down or the app suspended, with a live message or an own send before the resync; a quiet reconnect asks from the last live message); pages that show nothing asked by themselves at most 200 in a row (a history of thread replies only, after a `load_older` and after the first page), each call answered, and runs of 60 such pages passed as before the bound (a room whose newest 60 pages are hidden opens with rows; one `load_older` passes 60 hidden pages under ten rows) |
-| `reading.rs` | Rule B of reading: the wait for the first unread message (forty unread in a list that opens at the bottom, rows on both sides of it, unread older than the page until `load_older` brought it, a hidden or deleted first unread), reports (pending rows, hidden handles, older rows), when the range starts over (hiding, a changed first unread, a suspension, a reconnect, a resync that filled in messages within it or replaced the timeline, also on both sides of the newest report, a reconnect while a resume is caught up; not for a second handle, at the end of a resync that brought nothing into it, nor at the ready event after a resume), a mark in flight across a restart that fails, a failed mark tried again after an unrelated subscription change or before the earlier mark's last seen time came, a "mark unread" made elsewhere (also from a first unread seen before), new messages (also during a mark, and a subscription change that comes before its message, as Rocket.Chat sends it), the wait while the room catches up after a reconnect or a resume (also for a room opened meanwhile, a first page in flight across it, a catch-up started during a sync, a `load_older` page meanwhile, an import during the reload after a failed message sync), a failed message sync (the timeline loaded again), the question to the server about an unread state no loaded row explains (a message deleted before the room was opened, an unread count with nothing behind it, the user's own rename, the message the answer brings, a failed question asked again at the next sync and not before, a second unread state while a question runs, the room hidden meanwhile, none for a mark sent from here, the user's own messages explaining nothing, an unread count answered with nothing and marked later (its message deleted after the answer, answered while hidden, during a catch-up or with a replaced timeline), a failed question asked again when shown and for a later state, none while hidden, an answer filling in below the newest report, an old answer after a reopen, a favourite toggled meanwhile; the three-second wait before it, with the tests' clock: a message within it, its end, a second state, hiding the room, a favourite, a busy room the user reads along), a resume, an explicit mark, rooms without a last seen time or a shown unread message, an empty open room in the resync's room syncs, the rule switched while a room is open, rule A not waiting for a catch-up |
+| `reading.rs` | Rule B of reading: the wait for the first unread message (forty unread in a list that opens at the bottom, rows on both sides of it, unread older than the page until `load_older` brought it, a hidden or deleted first unread), reports (pending rows, hidden handles, older rows), when the range starts over (hiding, a changed first unread, a suspension, a reconnect, a resync that filled in messages within it or replaced the timeline, also on both sides of the newest report, a reconnect while a resume is caught up; not for a second handle, at the end of a resync that brought nothing into it, nor at the ready event after a resume), the snapshot's `viewing` (a layout from before a resync reported after it, also with the user's own message and in a read room, an unknown number, a reconnect that missed nothing or one message, the first reports of a viewing handled after its resync or after a live burst, a message sent late above a row on screen, an older page that keeps the number, a jump beside a second handle, two messages of one millisecond), a failed explicit mark (tried again by itself, not over messages that came later), a mark in flight across a restart that fails, a failed mark tried again after an unrelated subscription change or before the earlier mark's last seen time came, a "mark unread" made elsewhere (also from a first unread seen before), new messages (also during a mark, and a subscription change that comes before its message, as Rocket.Chat sends it), the wait while the room catches up after a reconnect or a resume (also for a room opened meanwhile, a first page in flight across it, a catch-up started during a sync, a `load_older` page meanwhile, an import during the reload after a failed message sync), a failed message sync (the timeline loaded again), the question to the server about an unread state no loaded row explains (a message deleted before the room was opened, an unread count with nothing behind it, the user's own rename, the message the answer brings, a failed question asked again at the next sync and not before, a second unread state while a question runs, the room hidden meanwhile, none for a mark sent from here, the user's own messages explaining nothing, an unread count answered with nothing and marked later (its message deleted after the answer, answered while hidden, during a catch-up or with a replaced timeline), a failed question asked again when shown and for a later state, none while hidden, an answer filling in below the newest report, an old answer after a reopen, a favourite toggled meanwhile; the three-second wait before it, with the tests' clock: a message within it, its end, a second state, hiding the room, a favourite, a busy room the user reads along), a resume, an explicit mark, rooms without a last seen time or a shown unread message, an empty open room in the resync's room syncs, the rule switched while a room is open, rule A not waiting for a catch-up |
 | `messages.rs` | What a row carries and how a message is sent: every attachment kind the dev server produced (`tests/fixtures/f1/`, over REST and over the room stream: images with and without a caption (its markdown parsed), a file, audio, video, quotes, a quote of a quote and of a picture, a link preview, a removed file; addresses absolute, of this server and without credentials, no inline preview), reaction keys and a custom emoji's picture, `can_react`, the ephemeral mark, `first_page_loaded` under an own send, slash commands never posted (also with quotes, before the room's rules), escaped slashes and closed code blocks, the limit on the final text, quote replies as the server gets them (one and two quotes, a channel and a direct message, with and without `Site_Url`, a `Site_Url` without a scheme ignored), quotes refused (an unknown id, another open room's message, a pending one, this room's system, removed, undecrypted and ephemeral rows), a failed quote reply retried with the same text, server refusals without text (send and history page, also in their log lines; the account stays signed in) |
 | `host_fields.rs` | What the first Android screens had to guess: the list's `loaded` (a held load, a server without rooms, a reconnect, a sign-out), folded marks under both schemes (a room that hides its unread state), `room_name` (a channel and a direct message shown by their full names), `AccountInfo.server_version` (probe, the first load, session, sign-out), the reading state and `first_unread_id` (each row, a mark, a new message, a state changed after a mark, a room unread by its threads, rule A also hidden), drafts, `AvatarChanged.discussions` (also by a subscription's `prid`), the debug lines of automatic marks, no address in a network or history error |
-| `threads.rs` | Threads (F4 part 1): opening by a parent, by a reply (the parent fetched after the answer) and by an unknown id (fetched before it), the refusals in their order (a 300-byte id or `tmid`, Rocket.Chat's bare 400, another room, `error-not-allowed`, a proxy's 403, a rate limit, a failed own message, an unknown room, threads off), the checks again after the fetch (threads turned off, the room removed, a sign-out), a cancelled open, the room kept open under a thread and after its last room handle, pages and their retry, parent fetch errors that keep the thread and the answers that end it, `load_older` retrying the parent, a live reply in the thread and the room row's summary, replies with and without `also_to_room` (and a quote of the parent), a failed reply retried from either handle and discarded, a deleted reply and a removed parent, L13b (an own parent kept when the delete's read-back fails), room ends and sign-outs ending threads, two handles on one thread, `mark_read` (one `chat.readThread` at a time), the read rule (each of rows (a) to (e), the state armed on a listing and re-armed on an `lr` move, accounted for only by a read sent after it: an ordinary reply costs one question and one mark, an unread thread opened costs only its first page (also with the parent's `tlm` ahead), a first page asked before the listing does not count, a reply with or before its listing and after a resume, a reply held back by the preview parser and overtaken by a later one, the own reply or live, the replies a question fills in below the report waiting for their report (each of two; not the user's own, one above the report, any with nothing reported; not settled by a hidden handle; dropped when deleted, when the thread is unlisted, at a suspension and at a new viewing), a first page below a live report not waited for, a `load_older` page no read, an answer before a re-arm, a pending reply's report, a parent's `tlm` ahead asked about once (also after the guard), the question: its spacing (a whole grace period, also after a failed one and after one its timer sent), at once when explained, one at a time, none while a mark is in flight, its grace period kept across re-arms, ended by its own timer, none while hidden or catching up, its answer kept to its thread, a failed one retried only at an occasion, the guard until the subscription changes, the retries of a failed mark, viewings that start over when shown again, at a reconnect and a suspension, reports of hidden handles, no room mark from a thread), the dev server's payloads (`tests/fixtures/f4/`), no reply text or name in logs (the rule's lines included) or errors; a page that added no reply (a server that repeats a page) asking nothing by itself, a page the core dropped (a loaded reply deleted while it was out, also the first page) asked again, and hidden replies asked at most 200 in a row, each call answered |
+| `threads.rs` | Threads (F4 part 1): opening by a parent, by a reply (the parent fetched after the answer) and by an unknown id (fetched before it), the refusals in their order (a 300-byte id or `tmid`, Rocket.Chat's bare 400, another room, `error-not-allowed`, a proxy's 403, a rate limit, a failed own message, an unknown room, threads off), the checks again after the fetch (threads turned off, the room removed, a sign-out), a cancelled open, the room kept open under a thread and after its last room handle, pages and their retry, parent fetch errors that keep the thread and the answers that end it, `load_older` retrying the parent, a live reply in the thread and the room row's summary, replies with and without `also_to_room` (and a quote of the parent), a failed reply retried from either handle and discarded, a deleted reply and a removed parent, L13b (an own parent kept when the delete's read-back fails), room ends and sign-outs ending threads, two handles on one thread, `mark_read` (one `chat.readThread` at a time), the read rule (each of rows (a) to (e), the state armed on a listing and re-armed on an `lr` move, accounted for only by a read sent after it: an ordinary reply costs one question and one mark, an unread thread opened costs only its first page (also with the parent's `tlm` ahead), a first page asked before the listing does not count, a reply with or before its listing and after a resume, a reply held back by the preview parser and overtaken by a later one, the own reply or live, the replies a question fills in below the report waiting for their report (each of two; not the user's own, one above the report, any with nothing reported; not settled by a hidden handle; dropped when deleted, when the thread is unlisted, at a suspension and at a new viewing), a first page below a live report not waited for, a `load_older` page no read, an answer before a re-arm, a pending reply's report, a parent's `tlm` ahead asked about once (also after the guard), the question: its spacing (a whole grace period, also after a failed one and after one its timer sent), at once when explained, one at a time, none while a mark is in flight, its grace period kept across re-arms, ended by its own timer, none while hidden or catching up, its answer kept to its thread, a failed one retried only at an occasion, the guard until the subscription changes, the retries of a failed mark, viewings that start over when shown again, at a reconnect and a suspension, the snapshot's `viewing` across a reconnect with and without a missed reply, reports of hidden handles, no room mark from a thread), the dev server's payloads (`tests/fixtures/f4/`), no reply text or name in logs (the rule's lines included) or errors; a page that added no reply (a server that repeats a page) asking nothing by itself, a page the core dropped (a loaded reply deleted while it was out, also the first page) asked again, and hidden replies asked at most 200 in a row, each call answered |
 | `thread_list.rs` | Following and the thread list (F4 part 2): `follow_thread` from a room, a thread and a list handle (one request, no read-back, the new state in every copy when it returns, also with the server's re-broadcast first; a reply's id; a removed parent, refused on a room or thread handle and followed from a list row whether the room holds its copy or not; an unlisted or over-long id, a rate limit; an open thread whose parent the room's page lacks shows the new state), a parent with its followers cut (`Unknown`: follow and unfollow), `Follow`/`Unfollow` in the message actions by state, the list's filters, search text, pages, end and its 500-row cap (a message of another room, a hidden type and a 300-byte id in an answer left out; a page that crosses 500 cut; a thread bumped between two pages listed once; a page that adds no row answered `true` with `has_more`; `load_more` with threads off refused before a request), rows kept live by parent changes, the subscription's marks and the real-names setting with no insertion, a listed thread opened with no request before the answer, the search text, a parent's text and its author's name never in a log line or an error (over 1,000 characters `InvalidArgument`), lists ended by detach, the room's end, a sign-out and a held page, the dev server's payloads (`tests/fixtures/f4b/`) |
 | `cleartext.rs` | `http://` refused except loopback unless allowed: the probe, configured and restored accounts, the switch turned off during a session (the client dropped by a suspension or a refused start, a sign-out's revoke; `Room.search`, `Room.locate`, the people's writes, the settings' writes and the video calls sending nothing), a download's redirect |
 | `lifecycle.rs` | Suspend, a sign-in's token stored before it returns (a store that hangs costs its bound only), resume with a delta, re-watching, the missed messages beside optional parts that hang, the room syncs behind the watches (and one refused before, and one that stays silent), a failed part asked again alone, late results, network changes; the away said before a suspension's close (online only, not for a chosen status, a session not ready, a reconnect, a sign-out or the end; none while the socket reconnects, also when the account has not seen it leave yet; an unanswered away within its bound; each account its own); `live.rs` `live_suspend_says_away` (a throwaway user's `statusConnection` turns `away` after `suspend`, `online` after `resume`) |
@@ -7640,10 +7711,11 @@ actor drives them as the desktop app does.
 A visible room means one on screen with the app in the foreground. A host
 that hides its rooms on the way out must show the one on screen again after
 `resume`: otherwise it stays hidden, is never marked read by itself and its
-unread divider does not move. A host that does not hide it lets the room count as
-seen while the app is in the background, up to the suspension (under rule
-A; under rule B only rows it reports count). Under rule B, report the rows
-on screen again after `set_visible(true)` (`Room.message_shown`).
+unread divider does not move. A host that does not hide it lets the room
+count as seen while the app is in the background, up to the suspension
+(under rule A; under rule B only rows it reports count). The room shown
+again comes with another `viewing`, which asks for the rows on screen
+(`Room.message_shown`).
 
 - **Suspend.** The app's flag is set first, then every account: its timers
   stop (sync retry, a deferred network action), the poll of a pending
@@ -7964,34 +8036,29 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   permalink of a room the account does not have goes to the browser, as on
   the desktop.
 
-- Threads (F4): the iOS app uses none of it yet. A thread list shows no thread
-  started after it was opened and keeps the order of its pages (Rocket.Chat
-  lists by the last reply); a new list shows them. The read rule has two windows no
-  client closes: a reply the server saves after a `chat.readThread` was
-  sent and before the server ran it is unlisted with the mark unseen (the
-  server keeps no position per thread; the desktop has the same window);
-  and in a room where a thread the user follows gets a reply more often
-  than one question's round trip, without end, a visible thread waits (each
-  `lr` move needs a question sent after it; the cost stays at one
-  question per thread per 3 s). Two more cases are left as they are. What
-  a thread's first page or a reconnect's sync brings in below a live reply
-  reported while it was on its way is not waited for: the thread is marked
-  before those rows were laid out (a room's range starts over in the
-  sync's case; a thread's does not). And a thread the subscription lists
+- Threads (F4): the iOS app uses none of it yet. A thread list shows no
+  thread started after it was opened and keeps the order of its pages
+  (Rocket.Chat lists by the last reply); a new list shows them. The read
+  rule has two windows no client closes: a reply the server saves after a
+  `chat.readThread` was sent and before the server ran it is unlisted with
+  the mark unseen (the server keeps no position per thread; the desktop has
+  the same window); and in a room where a thread the user follows gets a
+  reply more often than one question's round trip, without end, a visible
+  thread waits (each `lr` move needs a question sent after it; the cost
+  stays at one question per thread per 3 s). Two more cases are left as they
+  are. What a thread's first page or a reconnect's sync brings in below a
+  live reply reported while it was on its way is not waited for: the thread
+  is marked before those rows were laid out (a room's range starts over in
+  the sync's case; a thread's does not). And a thread the subscription lists
   only for a highlight word (the user does not follow it, so later replies
-  move no `lr`) learns of a reply by the parent's `tlm` alone: a later
-  reply that overtakes one held back by its preview closes that gap, and
-  the thread is marked at its report. A host learns that a reconnect
-  started a new viewing only from the account's `sync` (and the next
-  snapshot): the snapshots carry no mark of a viewing, so after a catch-up
-  so short that the host never saw `sync` leave `Idle`, a thread whose
-  content did not change is reported again only at its next snapshot, or
-  when it is shown again. The core keeps the newest 1,000 entries of
+  move no `lr`) learns of a reply by the parent's `tlm` alone: a later reply
+  that overtakes one held back by its preview closes that gap, and the
+  thread is marked at its report. The core keeps the newest 1,000 entries of
   each of the subscription's unread thread lists (`tunread`, `tunreadUser`,
   `tunreadGroup`): in a room with more unread threads than that, an older
   one shows no mark in a list or a row and is never marked by the rule
-  (reading it leaves it unread on the server and the web; `mark_read` on
-  its handle works); the desktop does the same. The live test with a link
+  (reading it leaves it unread on the server and the web; `mark_read` on its
+  handle works); the desktop does the same. The live test with a link
   (`live_thread_reply_with_a_link`) did not exercise the preview delay on
   the dev server (the reply reached the thread within 100 ms); the mock
   tests do.
@@ -8123,19 +8190,16 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
     Down stream like a restoration, so the monitor sends
     `Resync { StreamsRestored, complete: true }`, which reverses the
     contract `failed_watch_room_reports_nothing` pins on purpose.
-  - Rows that enter a timeline outside a sync keep the range: messages an
-    import brings (`messagesImported`, the timeline reloaded) and rows
-    unhidden by a setting or the room's hidden system message types. Such
-    a row can become a first unread inside the range, and count as seen,
-    only when every reported row newer than the last seen time is the
-    user's own or hidden. Rare; not handled. The same holds for a live
-    message that arrives before its subscription change with a time below
-    the newest report (the user's own reply was reported first, the
-    other's message broadcast late after its URL preview): it counts as
-    passed over and the room is marked without its row. With Rocket.Chat's
-    usual order (the subscription change first) the question of row (e)
-    brings it and the range starts over, so this needs the message first;
-    not handled.
+  - A row that takes its place among the reported ones outside a sync (a
+    message broadcast late after its URL preview, an import, a row unhidden)
+    starts the range over only when it becomes the first unread by that. With
+    an older unread row before it that was not seen, it keeps the range, and
+    counts as passed over once that older row is deleted or read elsewhere.
+    The same holds for rows that a list at its end skipped while it followed
+    new ones with an older unread row above: they count as passed over once
+    the first unread moves to one of them.
+    Rare; not handled. Nor is a late message with a time the last seen time
+    has already passed: it is no unread message for the facade.
   - A mark reads everything the server holds at that moment
     (`subscriptions.read` moves the last seen time to the server's now), so
     when the subscription change of a new message arrives before the
@@ -8158,11 +8222,12 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
     newest row reported in this viewing with their ids, the first unread
     noted as seen, `ls`, what a mark sent from here covers); an explicit
     mark ("explicit mark"), each change of a handle's visibility ("handle
-    visibility") and, at trace level, every reported row ("row reported")
-    have theirs. Ids and times only. A walk on the emulator (S12, its
-    report) saw only marks the table allows; a room read on the server by
-    the same user elsewhere (a message posted from another client marks
-    the room read there) changes `ls` with no such line.
+    visibility") and, at trace level, every reported row ("row reported";
+    without its id when it was laid out from another viewing) have theirs.
+    Ids and times only. A walk on the emulator (S12, its report) saw only
+    marks the table allows; a room read on the server by the same user
+    elsewhere (a message posted from another client marks the room read
+    there) changes `ls` with no such line.
   - Every automatic thread mark ("automatic thread mark") and every
     question of the thread rule ("thread question") logs a debug line
     (target `rustket_ffi::account::rooms::threads`) with the table's row,

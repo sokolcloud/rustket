@@ -495,11 +495,11 @@ fn the_timeline_says_what_the_room_waits_for() {
     let t = obs.wait_timeline("waiting for m080", reading_is(RoomReading::FirstUnread));
     assert_eq!(t.first_unread_id.as_deref(), Some(mid(MAIN, 80).as_str()));
     for i in 108..120 {
-        room.message_shown(mid(MAIN, i));
+        shown(&room, mid(MAIN, i));
     }
     let t = obs.wait_timeline("still waiting", |t| t.reading == RoomReading::FirstUnread);
     assert_eq!(t.first_unread_id.as_deref(), Some(mid(MAIN, 80).as_str()));
-    room.message_shown(mid(MAIN, 80));
+    shown(&room, mid(MAIN, 80));
     let t = obs.wait_timeline("not waiting", |t| {
         t.reading == RoomReading::NotWaiting && t.first_unread_id.is_none()
     });
@@ -731,9 +731,9 @@ fn automatic_marks_say_why() {
     let sid = s.account.server_id();
     let (room, _obs) = open_shown(&s, MAIN);
     // An id the facade does not know is the host's input: not logged.
-    room.message_shown("host-input-7f3a".into());
-    room.message_shown(mid(MAIN, 119));
-    room.message_shown(mid(MAIN, 80));
+    shown(&room, "host-input-7f3a");
+    shown(&room, mid(MAIN, 119));
+    shown(&room, mid(MAIN, 80));
     wait_log(&logs, &sid, "automatic mark");
     let lines = logs.flushed();
     let server = format!("server={sid}");
@@ -851,7 +851,7 @@ fn a_changed_state_after_a_mark_shows_the_wait() {
     let s = setup_forty("fields-mark-changed");
     let (room, obs) = open_shown(&s, MAIN);
     obs.wait_timeline("waiting for m080", reading_is(RoomReading::FirstUnread));
-    room.message_shown(mid(MAIN, 80));
+    shown(&room, mid(MAIN, 80));
     wait_until("the mark", || {
         s.mock
             .requests_to("POST", "/api/v1/subscriptions.read")

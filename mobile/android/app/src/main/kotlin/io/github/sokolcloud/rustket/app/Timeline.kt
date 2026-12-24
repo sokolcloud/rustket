@@ -126,6 +126,9 @@ data class TimelineView(
     val firstShown: Boolean = false,
     val waitedLong: Boolean = false,
 ) {
+    /** The [snapshot]'s viewing, which the reports of the rows drawn from it carry (`Room.message_shown`). */
+    val viewing: ULong get() = snapshot?.viewing ?: 0u
+
     /** The unread bar of this view while the room is [visible] ([UnreadBarRules.bar]). */
     fun bar(row: RoomRow?, visible: Boolean): UnreadBar? =
         UnreadBarRules.bar(row, snapshot, visible, firstBelow, firstShown, waitedLong)

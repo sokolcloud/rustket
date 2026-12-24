@@ -7,6 +7,7 @@ import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.Indicator
 import io.github.sokolcloud.rustket.ffi.RoomKind
 import io.github.sokolcloud.rustket.ffi.RoomReading
+import java.io.File
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -44,56 +45,76 @@ class RoomReadingTest {
     @Test
     fun eachRowIsReportedOncePerAppearanceAndOnlyWhileVisible() {
         val reports = mutableListOf<String>()
-        val r = ShownReporter { reports += it }
+        val r = ShownReporter { id, viewing -> reports += "$id@$viewing" }
         val a = OnScreen("a", false)
         val b = OnScreen("b", false)
         val c = OnScreen("c", false)
+        fun new(): List<String> = reports.toList().also { reports.clear() }
         // Hidden (the app in the background, another screen over the room): nothing.
-        r.layout(listOf(a, b))
-        assertEquals(emptyList<String>(), reports)
-        // Visible: nothing by itself (that layout may be stale); the next layout is reported.
+        r.layout(listOf(a, b), 1u)
+        assertEquals(emptyList<String>(), new())
+        // Visible: nothing by itself; the next layout is reported.
         r.shown(true)
-        assertEquals(emptyList<String>(), reports)
-        r.layout(listOf(a, b))
-        assertEquals(listOf("a", "b"), reports)
+        assertEquals(emptyList<String>(), new())
+        r.layout(listOf(a, b), 1u)
+        assertEquals(listOf("a@1", "b@1"), new())
         // The same layout again, or a row added: only the new one.
-        r.layout(listOf(a, b))
-        r.layout(listOf(a, b, c))
-        assertEquals(listOf("a", "b", "c"), reports)
+        r.layout(listOf(a, b), 1u)
+        r.layout(listOf(a, b, c), 1u)
+        assertEquals(listOf("c@1"), new())
         // a leaves the screen and comes back: reported again.
-        r.layout(listOf(b, c))
-        r.layout(listOf(a, b, c))
-        assertEquals(listOf("a", "b", "c", "a"), reports)
-        // Hidden again, then visible: the rows laid out then count again.
-        r.shown(false)
-        r.layout(listOf(b))
-        assertEquals(4, reports.size)
-        r.shown(true)
-        r.layout(listOf(b))
-        assertEquals(listOf("a", "b", "c", "a", "b"), reports)
+        r.layout(listOf(b, c), 1u)
+        r.layout(listOf(a, b, c), 1u)
+        assertEquals(listOf("a@1"), new())
         // A pending row is reported again once sent.
-        r.layout(listOf(b, OnScreen("p", true)))
-        r.layout(listOf(b, OnScreen("p", false)))
-        assertEquals(listOf("p", "p"), reports.drop(5))
-        // A new epoch: nothing reported again by itself, nothing reported before counts.
-        r.newEpoch()
-        assertEquals(7, reports.size)
-        r.layout(listOf(b))
-        assertEquals(listOf("b"), reports.drop(7))
+        r.layout(listOf(b, OnScreen("p", true)), 1u)
+        r.layout(listOf(b, OnScreen("p", false)), 1u)
+        assertEquals(listOf("p@1", "p@1"), new())
         // The list that reported left (a rotation): its rows are reported again by the next one.
         r.layoutGone()
-        r.layout(listOf(b))
-        assertEquals(listOf("b", "b"), reports.drop(7))
-        // A jump: nothing while it moves, then only where it landed, as a new viewing.
+        r.layout(listOf(b), 1u)
+        assertEquals(listOf("b@1"), new())
+    }
+
+    @Test
+    fun anotherViewingForgetsWhatWasReported() {
+        val reports = mutableListOf<String>()
+        val r = ShownReporter { id, viewing -> reports += "$id@$viewing" }
+        val a = OnScreen("a", false)
+        val b = OnScreen("b", false)
+        fun new(): List<String> = reports.toList().also { reports.clear() }
+        r.shown(true)
+        r.layout(listOf(a, b), 4u)
+        assertEquals(listOf("a@4", "b@4"), new())
+        // The same rows laid out from a snapshot of another viewing: all of them again, once.
+        r.layout(listOf(a, b), 7u)
+        r.layout(listOf(a, b), 7u)
+        assertEquals(listOf("a@7", "b@7"), new())
+        // Hidden and shown: nothing by itself; the facade's next viewing asks for the rows.
+        r.shown(false)
+        r.layout(listOf(a), 7u)
+        r.shown(true)
+        assertEquals(emptyList<String>(), new())
+        r.layout(listOf(b), 8u)
+        assertEquals(listOf("b@8"), new())
+        // A jump: nothing while it moves, also of a new viewing; then where it landed.
         r.pause()
-        r.layout(listOf(c))
-        assertEquals(9, reports.size)
-        r.restart(listOf(OnScreen("z", false)))
-        assertEquals(listOf("z"), reports.drop(9))
-        r.pause()
-        r.restart(null)
-        r.layout(listOf(c))
-        assertEquals(listOf("z", "c"), reports.drop(9))
+        r.layout(listOf(a), 9u)
+        assertEquals(emptyList<String>(), new())
+        r.restart()
+        assertEquals(emptyList<String>(), new())
+        r.layout(listOf(a), 9u)
+        assertEquals(listOf("a@9"), new())
+    }
+
+    /** The list asks for the reports of another viewing itself: no line moves for it. */
+    @Test
+    fun theListLaysOutAgainForAnotherViewing() {
+        val screen = File("src/main/kotlin/io/github/sokolcloud/rustket/ui/RoomScreen.kt").readText()
+        assertTrue(screen.contains("LaunchedEffect(session, listState, view.viewing, relayout) {"))
+        // Each layout names the viewing of the view it was drawn from.
+        assertEquals(2, Regex("""session\.layout\((.*)\b(drawn|currentView)\.epoch, \2\.viewing\)""").findAll(screen).count())
+        assertEquals(2, Regex("""session\.layout\(""").findAll(screen).count())
     }
 
     @Test

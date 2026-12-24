@@ -754,6 +754,19 @@ pub fn mark_read(room: &Arc<Room>, threads: bool) -> Result<(), FfiError> {
     call("mark_read", async move { r.mark_read(threads).await })
 }
 
+/// The timeline once every command sent through `room` before was taken and
+/// what it changed published (`draft` is answered after that).
+pub fn current(room: &Arc<Room>) -> TimelineSnapshot {
+    let r = room.clone();
+    let _ = call("draft", async move { r.draft().await });
+    room.snapshot()
+}
+
+/// Reports row `id` as a host does that has laid out the newest timeline.
+pub fn shown(room: &Arc<Room>, id: impl Into<String>) {
+    room.message_shown(id.into(), current(room).viewing);
+}
+
 pub fn row<'a>(t: &'a TimelineSnapshot, id: &str) -> Option<&'a MessageRow> {
     t.rows.iter().find(|r| r.id == id)
 }

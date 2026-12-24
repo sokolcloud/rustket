@@ -161,7 +161,6 @@ class ThreadsTest {
 
     private fun threadSession(
         focus: ThreadFocus = ThreadFocus.None,
-        online: kotlinx.coroutines.flow.Flow<AccountLink> = kotlinx.coroutines.flow.emptyFlow(),
         open: suspend (RoomObserver) -> RoomHandle = {
             handle.observer = it
             handle
@@ -177,7 +176,6 @@ class ThreadsTest {
         draftPauseMs = 10,
         focus = focus,
         thread = OpenThread("S", "R", "P"),
-        online = online,
     ).also { it.start { true } }
 
     @Test
@@ -258,26 +256,26 @@ class ThreadsTest {
         s.view.await("rows") { it.snapshot?.rows?.size == 2 }
         val rows = listOf(OnScreen("P", false), OnScreen("r1", false), OnScreen("r2", false))
         // Not on screen: nothing reported.
-        s.layout(rows, 1u)
+        s.layout(rows, 1u, 1u)
         assertTrue(handle.calls.none { it.startsWith("shown:") })
         // On screen: visible, every row laid out reported once, the parent included.
         s.screen(true)
         assertTrue("visible:true" in handle.calls)
-        s.layout(rows, 1u)
-        s.layout(rows, 1u)
+        s.layout(rows, 1u, 1u)
+        s.layout(rows, 1u, 1u)
         assertEquals(listOf(1, 1, 1), listOf(shown("P"), shown("r1"), shown("r2")))
         // Left and shown again: a new viewing, reported again.
         s.screen(false)
         assertEquals("visible:false", handle.calls.last())
         s.screen(true)
-        s.layout(rows, 1u)
+        s.layout(rows, 1u, 2u)
         assertEquals(2, shown("r2"))
         // A reload (a new epoch): the old list's layout counts nothing, the new one's again.
-        handle.publish(timeline(message("r1", 2), message("r2", 3), epoch = 2u, thread = info(), unreadThreads = listOf("P")))
+        handle.publish(timeline(message("r1", 2), message("r2", 3), epoch = 2u, thread = info(), unreadThreads = listOf("P"), viewing = 3u))
         s.view.await("reloaded") { it.epoch == 2uL }
-        s.layout(rows, 1u)
+        s.layout(rows, 1u, 2u)
         assertEquals(2, shown("r2"))
-        s.layout(rows, 2u)
+        s.layout(rows, 2u, 3u)
         assertEquals(3, shown("r2"))
         // The app never marks a thread by itself.
         assertTrue(handle.calls.none { it.startsWith("read:") })
@@ -289,15 +287,14 @@ class ThreadsTest {
         val s = threadSession()
         s.phase.await("open") { it == RoomPhase.Open }
         s.screen(true)
-        val before = s.viewing.value
         handle.publish(timeline(message("r1", 2), more = true, loading = true, thread = info(), saved = true))
         s.view.await("saved replies") { it.snapshot?.savedRows == true }
         val rows = listOf(OnScreen("P", false), OnScreen("r1", false))
-        s.layout(rows, 1u)
+        s.layout(rows, 1u, 1u)
         assertEquals(listOf(1, 1), listOf(shown("P"), shown("r1")))
-        handle.publish(timeline(message("r1", 2), thread = info()))
-        s.viewing.await("laid out again") { it == before + 1 }
-        s.layout(rows, 1u)
+        handle.publish(timeline(message("r1", 2), thread = info(), viewing = 2u))
+        s.view.await("the page") { it.viewing == 2uL }
+        s.layout(rows, 1u, 2u)
         assertEquals(listOf(2, 2), listOf(shown("P"), shown("r1")))
         assertTrue(handle.calls.none { it.startsWith("read:") })
         s.close()
@@ -305,73 +302,22 @@ class ThreadsTest {
 
     @Test
     fun theRowsOnScreenAreReportedAgainAfterAReconnect() = runBlocking<Unit> {
-        val online = kotlinx.coroutines.flow.MutableSharedFlow<AccountLink>(extraBufferCapacity = 8)
-        val s = threadSession(online = online)
+        val s = threadSession()
         s.phase.await("open") { it == RoomPhase.Open }
         handle.publish(timeline(message("r1", 2), thread = info()))
         s.view.await("rows") { it.snapshot?.rows?.size == 1 }
         s.screen(true)
         val rows = listOf(OnScreen("r1", false))
-        s.layout(rows, 1u)
+        s.layout(rows, 1u, 1u)
+        s.layout(rows, 1u, 1u)
         assertEquals(1, shown("r1"))
-        val before = s.viewing.value
-        online.subscriptionCount.await("watching the connection") { it > 0 }
-        // Connected, then not, then again (the sync idle throughout).
-        online.tryEmit(AccountLink(online = true))
-        online.tryEmit(AccountLink(online = false))
-        online.tryEmit(AccountLink(online = true))
-        // The reconnect's snapshots (the facade catches up): the screen lays out again.
-        waitUntil("a new viewing") {
-            handle.publish(timeline(message("r1", 2), message("r2", 3), thread = info()))
-            s.viewing.value > before
-        }
-        s.layout(rows + OnScreen("r2", false), 1u)
+        // Nothing in the thread changed: the facade's snapshot brings another viewing alone.
+        handle.publish(timeline(message("r1", 2), thread = info(), viewing = 6u))
+        s.view.await("the new viewing") { it.viewing == 6uL }
+        s.layout(rows, 1u, 6u)
         assertEquals(2, shown("r1"))
-        assertEquals(1, shown("r2"))
+        assertEquals(listOf<ULong>(1u, 6u), handle.viewings.toList())
         s.close()
-    }
-
-    @Test
-    fun theRowsOnScreenAreReportedAgainWhenTheReconnectsSyncEndsWithNoNewSnapshot() = runBlocking<Unit> {
-        val online = kotlinx.coroutines.flow.MutableSharedFlow<AccountLink>(extraBufferCapacity = 8)
-        val s = threadSession(online = online)
-        s.phase.await("open") { it == RoomPhase.Open }
-        handle.publish(timeline(message("r1", 2), thread = info()))
-        s.view.await("rows") { it.snapshot?.rows?.size == 1 }
-        s.screen(true)
-        val rows = listOf(OnScreen("r1", false))
-        s.layout(rows, 1u)
-        assertEquals(1, shown("r1"))
-        online.subscriptionCount.await("watching the connection") { it > 0 }
-        online.tryEmit(AccountLink(online = true))
-        online.tryEmit(AccountLink(online = false))
-        val before = s.viewing.value
-        // Back: the facade's resync starts its new viewing and its sync; nothing in the thread
-        // changed, so no timeline snapshot comes. Once the sync is idle the rows are reported again.
-        online.tryEmit(AccountLink(online = true, syncIdle = false))
-        online.tryEmit(AccountLink(online = true, syncIdle = true))
-        waitUntil("a new viewing") { s.viewing.value > before }
-        s.layout(rows, 1u)
-        assertEquals(2, shown("r1"))
-        s.close()
-    }
-
-    @Test
-    fun theRowsAreReportedAgainWhenTheSyncIsIdleWhileOnline() {
-        val offline = AccountLink(online = false, syncIdle = false)
-        val loading = AccountLink(online = true, syncIdle = false)
-        val idle = AccountLink(online = true)
-        assertTrue(ReconnectRules.reportNow(loading, idle))
-        // Offline (a sync that failed meanwhile ends while the link is down): not yet.
-        assertFalse(ReconnectRules.reportNow(offline, AccountLink(online = false)))
-        // Idle again at once with the link back (the sync's states were not seen apart).
-        assertTrue(ReconnectRules.reportNow(offline, idle))
-        assertFalse(ReconnectRules.reportNow(idle, idle))
-        assertFalse(ReconnectRules.reportNow(null, idle))
-        assertFalse(ReconnectRules.reportNow(idle, loading))
-        assertTrue(ReconnectRules.reconnected(AccountLink(online = false), loading))
-        assertFalse(ReconnectRules.reconnected(loading, idle))
-        assertFalse(ReconnectRules.reconnected(null, idle))
     }
 
     @Test
@@ -409,19 +355,20 @@ class ThreadsTest {
         handle.publish(timeline(message("r2", 2), message("r3", 3), more = true, thread = info()))
         s.view.await("first page") { it.snapshot?.rows?.size == 2 }
         // The newest replies are laid out first: not reported, also while the page is asked for.
-        s.layout(listOf(OnScreen("r2", false), OnScreen("r3", false)), 1u)
+        s.layout(listOf(OnScreen("r2", false), OnScreen("r3", false)), 1u, 1u)
         waitUntil("paging") { "older" in handle.calls }
-        s.layout(listOf(OnScreen("r2", false), OnScreen("r3", false)), 1u)
+        s.layout(listOf(OnScreen("r2", false), OnScreen("r3", false)), 1u, 1u)
         gate.countDown()
         val request = s.scroll.await("to the reply") { it != null }!!
         assertEquals(ScrollTarget.Row("r1", newViewing = true), request.target)
         assertEquals(1, handle.calls.count { it == "older" })
-        s.layout(listOf(OnScreen("r2", false), OnScreen("r3", false)), 1u)
+        s.layout(listOf(OnScreen("r2", false), OnScreen("r3", false)), 1u, 1u)
         assertTrue(handle.calls.none { it.startsWith("shown:") })
         assertTrue(s.focusing)
         // The screen's jump to it ends the focus with the rows where it landed.
         s.beginJump()
         s.endJump(listOf(OnScreen("P", false), OnScreen("r1", false)), 1u)
+        s.layout(listOf(OnScreen("P", false), OnScreen("r1", false)), 1u, 2u)
         s.scrolled(request)
         assertFalse(s.focusing)
         assertEquals(listOf(0, 1, 1), listOf(shown("r3"), shown("r1"), shown("P")))
@@ -433,15 +380,15 @@ class ThreadsTest {
         val s = threadSession(focus = ThreadFocus.Row("gone"))
         s.phase.await("open") { it == RoomPhase.Open }
         s.screen(true)
-        val viewing = s.viewing.value
+        val before = s.relayout.value
         handle.publish(timeline(message("r1", 2), more = false, thread = info()))
-        s.viewing.await("laid out again") { it > viewing }
+        s.relayout.await("laid out again") { it > before }
         assertFalse(s.focusing)
         assertNull("no jump", s.scroll.value)
         assertTrue("no page past the start", "older" !in handle.calls)
         // The focus ends by the timeline itself; the view the list is laid out from comes on its own.
         s.view.await("rows") { it.snapshot?.rows?.size == 1 }
-        s.layout(listOf(OnScreen("r1", false)), 1u)
+        s.layout(listOf(OnScreen("r1", false)), 1u, 1u)
         assertEquals(1, shown("r1"))
         s.close()
     }
@@ -457,7 +404,7 @@ class ThreadsTest {
         assertEquals(1, handle.calls.count { it == "older" })
         assertNull(s.scroll.value)
         s.view.await("rows") { it.snapshot?.rows?.size == 1 }
-        s.layout(listOf(OnScreen("r1", false)), 1u)
+        s.layout(listOf(OnScreen("r1", false)), 1u, 1u)
         assertEquals(1, shown("r1"))
         // A list that could not go to a reply it was asked for also ends the focus.
         val t = threadSession(focus = ThreadFocus.Row("r1"))
@@ -469,7 +416,7 @@ class ThreadsTest {
         t.scrolled(request, reached = false)
         assertFalse(t.focusing)
         t.view.await("rows") { it.snapshot?.rows?.size == 2 }
-        t.layout(listOf(OnScreen("r2", false)), 1u)
+        t.layout(listOf(OnScreen("r2", false)), 1u, 1u)
         assertEquals(1, shown("r2"))
         s.close()
         t.close()

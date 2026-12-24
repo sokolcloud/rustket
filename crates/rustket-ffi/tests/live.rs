@@ -21,6 +21,7 @@ use rustket_ffi::{
 };
 use support::account::{Seen, online};
 use support::live::*;
+use support::rooms::shown;
 
 const SEEDED: [&str; 3] = ["general", "dev-public", "dev-private"];
 
@@ -580,7 +581,7 @@ fn live_room_is_read_once_its_first_unread_was_shown() {
         row_of(&list, &room.rid).is_some_and(unread),
         "marked on show"
     );
-    r.message_shown(first);
+    shown(&r, first);
     wait_list(&rec, "the room read", |l| {
         row_of(l, &room.rid).is_some_and(|r| !unread(r))
     });
@@ -631,7 +632,7 @@ fn live_new_message_in_a_visible_room_waits_for_its_report() {
         row_of(l, &room.rid).is_some_and(|r| !unread(r))
     });
     r.set_visible(true);
-    r.message_shown(earlier);
+    shown(&r, earlier);
     let new = bob_rest.post(&room.rid, &unique("plain"));
     wait_timeline(&obs, "the new message", |t| {
         t.rows.iter().any(|m| m.id == new)
@@ -646,7 +647,7 @@ fn live_new_message_in_a_visible_room_waits_for_its_report() {
         row_of(&list, &room.rid).is_some_and(unread),
         "marked without a report"
     );
-    r.message_shown(new);
+    shown(&r, new);
     wait_list(&rec, "the room read after the report", |l| {
         row_of(l, &room.rid).is_some_and(|r| !unread(r))
     });
@@ -698,7 +699,7 @@ fn live_message_deleted_at_once_leaves_the_room_read() {
         row_of(l, &room.rid).is_some_and(|r| !unread(r))
     });
     r.set_visible(true);
-    r.message_shown(earlier);
+    shown(&r, earlier);
     let gone = block(
         "chat.sendMessage",
         bob_rest
@@ -2274,9 +2275,9 @@ fn live_thread_read_mark() {
     let t = wait_timeline(&obs, "the reply in the thread", |t| {
         t.first_page_loaded && t.rows.iter().any(|r| r.id == reply)
     });
-    th.message_shown(parent.clone());
+    shown(&th, parent.clone());
     for row in &t.rows {
-        th.message_shown(row.id.clone());
+        shown(&th, row.id.clone());
     }
     wait_timeline(&room_obs, "the thread read", |t| {
         t.header.threads_unread.is_none() && !t.header.unread_threads.contains(&parent)
@@ -2312,7 +2313,7 @@ fn live_thread_reply_with_a_link() {
     let (th, obs) = open_thread_live(&alice, &room.rid, &parent);
     th.set_visible(true);
     wait_timeline(&obs, "the thread's first page", |t| t.first_page_loaded);
-    th.message_shown(parent.clone());
+    shown(&th, parent.clone());
     let suffix = rocketchat::ids::random_id_len(10).to_lowercase();
     let started = std::time::Instant::now();
     let reply = post_reply(
@@ -2350,7 +2351,7 @@ fn live_thread_reply_with_a_link() {
         );
     }
     for row in &t.rows {
-        th.message_shown(row.id.clone());
+        shown(&th, row.id.clone());
     }
     wait_timeline(&room_obs, "the thread read", |t| {
         t.header.threads_unread.is_none()
@@ -3715,7 +3716,7 @@ fn live_video_call_without_provider() {
         "a message about the missing provider"
     );
     handle.set_visible(true);
-    handle.message_shown(id.clone());
+    support::rooms::shown(&handle, id.clone());
     wait_timeline(&obs, "the card without its call", |t| {
         card(t).is_some_and(|c| c.state == VideoCallState::Unavailable && !c.can_join)
     });

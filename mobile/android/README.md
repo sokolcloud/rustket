@@ -461,7 +461,7 @@ list) as it was; the room's handle is not visible meanwhile.
 
 The app has no read rule of its own for threads: the facade marks a thread read by itself. The
 thread screen reports its rows as a room screen does (`set_visible`, `message_shown` for every
-row laid out, the parent included, again after a reconnect, a resume and a reload), and a
+row laid out, the parent included, again when the snapshot's `viewing` is another one), and a
 thread opened at a reply reports nothing until older pages brought the reply and the list went
 to it (or it was not found: then from the newest replies on).
 
@@ -2140,7 +2140,9 @@ helpers are in `ui/Common.kt`:
   facade only while the screen is on top, the activity resumed, its window focused and no dialog
   over it (`RoomPresence`); the rows at least half on screen are reported once per appearance, only
   from layouts made while visible, not during a fling (`VisibleRows`, `ShownReporter`,
-  `ReportGate`); a jump to the bottom (the button, an own message sent while scrolled up) starts a
+  `ReportGate`), each with the `viewing` of the snapshot the list was drawn from; when the view
+  drawn has another one (shown again, a reconnect, a new first unread message, the first page in place of saved
+  rows), all rows on screen are reported again, and nothing else asks for that; a jump to the bottom (the button, an own message sent while scrolled up) starts a
   new viewing, so the rows it passed over are never counted as seen; reaching the top loads older
   messages once per reach (`PagingTrigger`); the unread bar (`UnreadBarRules`) shows under the
   facade's `OlderMessages`, and under `FirstUnread` while the row of `first_unread_id` is neither on
@@ -2295,8 +2297,8 @@ helpers are in `ui/Common.kt`:
   goes below the connection's line (the time it was saved: time of day today, else date and
   time; none when the facade gives none). While `saved_rows` is set the room shows the saved rows
   instead of the first page's spinner (`TimelineRules.loadingFirst`; the top line loads, then
-  fails with retry offline) and no unread bar; when it turns false in the same timeline the
-  session reports the rows on screen again (the facade ignored the reports meanwhile). Nothing
+  fails with retry offline) and no unread bar; the first page comes with another `viewing`, so the
+  rows on screen are reported again (the facade ignored the reports meanwhile). Nothing
   is sent, marked or retried because data is saved: every write stays a tap and fails as usual
   while the server cannot be reached.
 - The logic of the screens (which screen, which sentence for an error or a state, where a link

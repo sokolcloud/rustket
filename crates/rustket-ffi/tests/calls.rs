@@ -371,7 +371,7 @@ fn state(t: &TimelineSnapshot, id: &str) -> VideoCallState {
 }
 
 fn report(room: &Arc<Room>, id: &str) {
-    room.message_shown(msg_of(id));
+    shown(room, msg_of(id));
 }
 
 fn wait_card(obs: &RoomRec, id: &str, want: VideoCallState) -> VideoCallCard {
@@ -572,7 +572,7 @@ fn a_threads_parent_can_be_a_call() {
     });
     assert_eq!(t.header.video_call, None, "no call from a thread");
     thread.set_visible(true);
-    thread.message_shown("reply".into());
+    shown(&thread, "reply");
     std::thread::sleep(QUIET_WINDOW);
     assert_eq!(w.infos_sent(), 0);
     report(&thread, "c1");

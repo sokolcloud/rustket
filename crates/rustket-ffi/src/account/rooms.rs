@@ -52,6 +52,9 @@ mod suggest;
 mod targets;
 mod threads;
 mod uploads;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod walk;
 
 use crate::dto::letter_avatar::LetterAvatar;
 use crate::dto::text::{MAX_ID_LEN, cut_at};
@@ -220,10 +223,12 @@ pub(crate) enum RoomCmd {
     Transfer {
         reply: Reply<super::download::Grant>,
     },
-    /// `Room.message_shown`: message `id` was on screen.
+    /// `Room.message_shown`: message `id` was on screen, laid out from a
+    /// snapshot of `viewing`.
     Shown {
         handle: u64,
         id: String,
+        viewing: u64,
     },
     /// `Room.draft`.
     Draft {
@@ -466,6 +471,9 @@ pub(super) struct RoomsState {
     next_seq: u64,
     /// Numbers read requests (`ReadState::in_flight`).
     next_read: u64,
+    /// The newest number of a viewing given to a room or a thread
+    /// (`TimelineSnapshot.viewing`), so that no two of the account share one.
+    viewings: u64,
     /// The shared settings read for `prefs_rev`.
     prefs: Option<(u64, Prefs)>,
     /// The account's uploads, by room and thread (`uploads`).
@@ -543,6 +551,8 @@ struct Key {
     real_names: Option<bool>,
     reading: dto::RoomReading,
     first_unread_id: Option<String>,
+    /// `ReadState::viewing`: a new number is published by itself.
+    viewing: u64,
     /// The indicator scheme (rows' thread marks, the header's threads mark).
     scheme: IndicatorScheme,
     /// `OpenRoom::threads_rev`.
@@ -630,9 +640,14 @@ struct ReadState {
     /// current viewing (`Room.message_shown`): rule B's evidence
     /// (`reading`).
     seen: reading::Seen,
-    /// The subscription's `ls` when `mark_read` was called: rule B waits
-    /// for nothing until `ls` changes (the desktop's `dismissed_ls`).
-    dismissed_ls: Option<Option<i64>>,
+    /// The number of the current viewing (`TimelineSnapshot.viewing`): a
+    /// report made in another one counts nothing ([`message_shown`]).
+    viewing: u64,
+    /// The timeline the current viewing belongs to ([`timeline_mark`]).
+    timeline: Option<TimelineMark>,
+    /// What was in the room when `mark_read` was called: rule B waits for
+    /// nothing of it until `ls` changes.
+    dismissed: Option<reading::Dismissed>,
     /// A catch-up that can still bring rows into the timeline is
     /// outstanding since this start (`RoomsState::catch_up`): rule B waits
     /// (row (a)) until a sync that began after it was applied
@@ -641,6 +656,19 @@ struct ReadState {
     /// Rule B's question to the server about an unread state no loaded row
     /// explains (row (e), [`ask`]).
     question: Question,
+}
+
+/// A room's timeline as a viewing belongs to it: its epoch, whether it shows
+/// saved rows, whether its first page is in.
+type TimelineMark = ((u64, u64), bool, bool);
+
+impl ReadState {
+    /// Up to where nothing is unread for rule B besides the subscription's
+    /// last seen time `ls` (ms): what a mark sent from here covers until
+    /// `ls` reaches it, and what was there when `mark_read` was called.
+    fn covered(&self, ls: Option<i64>) -> Option<i64> {
+        self.ls_due.max(self.dismissed.and_then(|d| d.upto(ls)))
+    }
 }
 
 /// `ReadState::undo`.
@@ -796,9 +824,13 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             Some(HandleOf::Thread { .. }) => threads::explicit_read(actor, handle, reply),
             _ => explicit_read(actor, handle, threads, reply),
         },
-        RoomCmd::Shown { handle, id } => match actor.rooms.handles.get(&handle) {
-            Some(HandleOf::Thread { .. }) => threads::message_shown(actor, handle, &id),
-            _ => message_shown(actor, handle, &id),
+        RoomCmd::Shown {
+            handle,
+            id,
+            viewing,
+        } => match actor.rooms.handles.get(&handle) {
+            Some(HandleOf::Thread { .. }) => threads::message_shown(actor, handle, &id, viewing),
+            _ => message_shown(actor, handle, &id, viewing),
         },
         RoomCmd::Draft { handle, reply } => {
             let r = handle_of(actor, handle).map(|(rid, kind)| {
@@ -1083,6 +1115,8 @@ pub(super) fn on_reconnect(actor: &mut Actor, reconnected: bool) {
     for rid in open_rids(actor) {
         if reconnected {
             new_viewing(actor, &rid);
+        } else {
+            follow_first(actor, &rid);
         }
         ensure_watch(actor, &rid);
         let needs_history = !permissions::preview_blocked(&actor.ws, &rid)
@@ -1223,9 +1257,10 @@ pub(super) fn before_sync(
 /// - A room where it filled in a row at or below the newest report starts
 ///   its range over (`reading::Seen::filled`): those reports were made
 ///   while that message was missing, as after a reconnect before its resync
-///   ended. A sync that only changed or deleted rows the timeline held keeps
-///   the range (a first unread it moves was held, so the reports passed over
-///   it or not, as for any deletion).
+///   ended. One that becomes the first unread makes a new number of the
+///   viewing also when nothing was reported ([`follow_first`]). A sync that only changed or deleted
+///   rows the timeline held keeps the range (a first unread it moves was
+///   held, so the reports passed over it or not, as for any deletion).
 pub(super) fn sync_filled(actor: &mut Actor, before: SyncBefore) {
     let SyncBefore { rooms, started } = before;
     if actor
@@ -1257,8 +1292,7 @@ pub(super) fn sync_filled(actor: &mut Actor, before: SyncBefore) {
 /// The range of open room `b.rid` after messages were applied to its
 /// timeline (see [`sync_filled`]).
 fn room_filled(actor: &mut Actor, b: &RoomBefore) {
-    if actor.ws.timeline(&b.rid).map(|t| t.epoch()) != b.epoch {
-        new_viewing(actor, &b.rid);
+    if follow_timeline(actor, &b.rid) {
         return;
     }
     let filled = b
@@ -1266,8 +1300,16 @@ fn room_filled(actor: &mut Actor, b: &RoomBefore) {
         .iter()
         .filter_map(|id| reading::shown_position(&actor.ws, &b.rid, id))
         .min();
-    if let (Some(at), Some(room)) = (filled, actor.rooms.rooms.get_mut(&b.rid)) {
-        room.read.seen.filled(at);
+    let Some(at) = filled else {
+        return;
+    };
+    let inside = actor
+        .rooms
+        .rooms
+        .get_mut(&b.rid)
+        .is_some_and(|r| r.read.seen.filled(&at));
+    if inside {
+        next_viewing(actor, &b.rid);
     }
 }
 
@@ -1374,6 +1416,8 @@ pub(super) fn after_changes(actor: &mut Actor, changes: &Changes) {
     uploads::rooms_gone(actor);
     threads::openings_gone(actor);
     for rid in open_rids(actor) {
+        follow_timeline(actor, &rid);
+        follow_first(actor, &rid);
         room_changed(actor, &rid, changes);
         ask(actor, &rid);
         threads::changed(actor, &rid);
@@ -1473,6 +1517,7 @@ fn ensure_room(actor: &mut Actor, rid: &str, on_show: bool) {
         ..OpenRoom::default()
     };
     actor.rooms.rooms.insert(rid.to_owned(), room);
+    new_viewing(actor, rid);
     ensure_watch(actor, rid);
     // A channel the server does not let non-members read: no history.
     if !permissions::preview_blocked(&actor.ws, rid) {
@@ -1499,6 +1544,7 @@ fn close_handle(actor: &mut Actor, handle: u64) {
         HandleOf::Room(rid) => {
             if let Some(room) = actor.rooms.rooms.get_mut(&rid) {
                 room.handles.remove(&handle);
+                room.read.seen.forget(handle);
             }
             rid
         }
@@ -2464,13 +2510,93 @@ fn show_due(actor: &Actor, rid: &str) -> bool {
 /// Rule B's evidence of `rid` starts over (`reading::Seen::restart`): a new
 /// viewing.
 fn new_viewing(actor: &mut Actor, rid: &str) {
-    let marked = actor.rooms.rooms.get(rid).and_then(|r| r.read.ls_due);
-    let now = reading::first_unread(&actor.ws, rid, marked);
+    let now = first_unread(actor, rid);
+    let mark = timeline_mark(actor, rid);
     if let Some(room) = actor.rooms.rooms.get_mut(rid) {
         room.read.seen.restart(now);
+        room.read.timeline = mark;
         // An occasion to ask again (row (e)).
         room.read.question.failed = None;
     }
+    next_viewing(actor, rid);
+}
+
+/// A new number for the viewing of `rid`, published with the batch
+/// (`TimelineSnapshot.viewing`): reports of rows laid out before count
+/// nothing, and the host reports the rows on screen again.
+fn next_viewing(actor: &mut Actor, rid: &str) {
+    actor.rooms.viewings += 1;
+    let viewing = actor.rooms.viewings;
+    if let Some(room) = actor.rooms.rooms.get_mut(rid) {
+        room.read.viewing = viewing;
+    }
+}
+
+fn timeline_mark(actor: &Actor, rid: &str) -> Option<TimelineMark> {
+    let t = actor.ws.timeline(rid)?;
+    Some((t.epoch(), t.has_seeded(), t.pagination.loaded))
+}
+
+/// A new viewing of `rid` when its timeline is no longer the one its viewing
+/// belongs to: replaced, saved rows shown or replaced by the first page, or
+/// that page in (it may bring rows between those that arrived before it).
+/// Returns whether it is.
+fn follow_timeline(actor: &mut Actor, rid: &str) -> bool {
+    let mark = timeline_mark(actor, rid);
+    let Some(room) = actor.rooms.rooms.get(rid) else {
+        return false;
+    };
+    let other = room.read.timeline != mark;
+    if other {
+        new_viewing(actor, rid);
+    }
+    other
+}
+
+/// Follows the first unread of `rid`, before the snapshot that shows it is
+/// published and before any mark or report is judged by it. Another one that
+/// the reports do not cover makes a new number of the viewing: the host may
+/// still report rows of a layout without it, and the next report from below it
+/// would bracket it. One that took its place among the rows shown (a message
+/// sent late, a row unhidden) starts the ranges over first. A page of older
+/// messages does neither: every layout without its rows holds newer ones only.
+fn follow_first(actor: &mut Actor, rid: &str) {
+    let now = first_unread(actor, rid);
+    let Some(room) = actor.rooms.rooms.get_mut(rid) else {
+        return;
+    };
+    let seen = &mut room.read.seen;
+    let Some(at) = now.at().filter(|_| seen.moved(&now)) else {
+        return seen.follow(&now);
+    };
+    let rows = room.last.as_ref().map_or(&[][..], |t| &t.rows);
+    let paged = rows
+        .first()
+        .is_some_and(|r| (at.0, at.1.as_str()) < (r.ts_ms, r.id.as_str()));
+    if !paged && !rows.iter().any(|r| r.id == at.1) {
+        seen.filled(at);
+    }
+    seen.follow(&now);
+    if !paged && !seen.covers(&now) {
+        next_viewing(actor, rid);
+    }
+}
+
+/// The last seen time (ms) of `rid`'s subscription.
+fn last_seen(actor: &Actor, rid: &str) -> Option<i64> {
+    let ls = actor.ws.subscription(rid)?.ls?;
+    Some(ls.timestamp_millis())
+}
+
+/// [`ReadState::covered`] of open room `rid` now.
+fn covered(actor: &Actor, rid: &str) -> Option<i64> {
+    let room = actor.rooms.rooms.get(rid)?;
+    room.read.covered(last_seen(actor, rid))
+}
+
+/// The first unread message of open room `rid` as rule B sees it now.
+fn first_unread(actor: &Actor, rid: &str) -> reading::FirstUnread {
+    reading::first_unread(&actor.ws, rid, covered(actor, rid))
 }
 
 /// A handle of the room is visible, the user is a member, the workspace is
@@ -2505,9 +2631,9 @@ fn wait(actor: &Actor, rid: &str, room: &OpenRoom) -> reading::Wait {
     reading::awaiting_first_unread(
         &actor.ws,
         rid,
-        reading::first_unread(&actor.ws, rid, room.read.ls_due),
+        &first_unread(actor, rid),
         &room.read.seen,
-        room.read.dismissed_ls,
+        room.read.dismissed.as_ref(),
         room.read.catching_up.is_some(),
         room.read.question.answered,
     )
@@ -2518,9 +2644,9 @@ fn judge(actor: &Actor, rid: &str, room: &OpenRoom) -> reading::Row {
     reading::judge(
         &actor.ws,
         rid,
-        reading::first_unread(&actor.ws, rid, room.read.ls_due),
+        &first_unread(actor, rid),
         &room.read.seen,
-        room.read.dismissed_ls,
+        room.read.dismissed.as_ref(),
         room.read.catching_up.is_some(),
         room.read.question.answered,
     )
@@ -2726,8 +2852,7 @@ fn send_read(actor: &mut Actor, rid: &str, threads: bool, waiters: Vec<Reply<()>
         return;
     };
     let newest = newest_from_others(&actor.ws, rid);
-    let due = actor.rooms.rooms.get(rid).and_then(|r| r.read.ls_due);
-    let now = reading::first_unread(&actor.ws, rid, due);
+    let now = first_unread(actor, rid);
     let state = reading::unread_state(&actor.ws, rid);
     let Some(room) = actor.rooms.rooms.get_mut(rid) else {
         return;
@@ -2737,7 +2862,7 @@ fn send_read(actor: &mut Actor, rid: &str, threads: bool, waiters: Vec<Reply<()>
     let r = &mut room.read;
     // Seen before the mark moves the first unread (rule B): it stays seen
     // if the mark fails after a new viewing began.
-    r.seen.note(now);
+    r.seen.note(&now);
     r.in_flight = Some(read);
     r.waiters = waiters;
     r.undo = Some((r.marked_upto, r.on_show, r.ls_due, r.due_state));
@@ -2787,7 +2912,7 @@ fn log_auto_mark(actor: &Actor, rid: &str, cause: &'static str) {
         return;
     };
     let r = &room.read;
-    let now = reading::first_unread(&actor.ws, rid, r.ls_due);
+    let now = first_unread(actor, rid);
     let rule_a = mark_on_open(actor);
     // Rule A marks without the table: no row let it through.
     let row = if rule_a {
@@ -2795,30 +2920,21 @@ fn log_auto_mark(actor: &Actor, rid: &str, cause: &'static str) {
     } else {
         judge(actor, rid, room).label()
     };
-    let first = reading::first_unread_id(&actor.ws, rid, r.ls_due);
-    let reading::Reported {
-        range,
-        ends,
-        earlier,
-    } = r.seen.reported();
-    let ls = actor
-        .ws
-        .subscription(rid)
-        .and_then(|s| s.ls)
-        .map(|d| d.timestamp_millis());
+    let reading::Reported { range, earlier } = r.seen.reported(&now);
+    let ls = last_seen(actor, rid);
     tracing::debug!(
         server = %actor.sid,
         rid,
         cause,
         rule = if rule_a { "A" } else { "B" },
         row,
-        first_unread = ?first,
-        first_unread_at = ?now.at(),
-        oldest_reported = ?ends.map(|e| e.0.as_str()),
-        oldest_reported_at = ?range.map(|r| r.0),
-        newest_reported = ?ends.map(|e| e.1.as_str()),
-        newest_reported_at = ?range.map(|r| r.1),
-        noted_seen_at = ?earlier,
+        first_unread = ?now.at().map(|a| a.1.as_str()),
+        first_unread_at = ?now.at().map(|a| a.0),
+        oldest_reported = ?range.map(|r| r.0.1.as_str()),
+        oldest_reported_at = ?range.map(|r| r.0.0),
+        newest_reported = ?range.map(|r| r.1.1.as_str()),
+        newest_reported_at = ?range.map(|r| r.1.0),
+        noted_seen_at = ?earlier.map(|e| e.0),
         ls = ?ls,
         ls_due = ?r.ls_due,
         on_show = r.on_show,
@@ -2841,16 +2957,15 @@ fn explicit_read(actor: &mut Actor, handle: u64, threads: bool, reply: Reply<()>
     if actor.rest.is_none() {
         return answer(actor, reply, Err(FfiError::NotConnected));
     }
-    let ls = actor
-        .ws
-        .subscription(&rid)
-        .map(|s| s.ls.map(|d| d.timestamp_millis()));
+    let dismissed = reading::Dismissed::now(&actor.ws, &rid);
     let Some(room) = actor.rooms.rooms.get_mut(&rid) else {
         return answer(actor, reply, Err(FfiError::UnknownRoom));
     };
-    // Asked for: rule B waits for nothing until `ls` changes (also when
-    // the mark fails; the automatic one then tries again).
-    room.read.dismissed_ls = ls;
+    // Asked for: rule B waits for nothing of what is there now until `ls`
+    // changes (also when the mark fails; the automatic one then tries again,
+    // unless something came since: a mark reaches over it, so it waits for
+    // that to be seen).
+    room.read.dismissed = dismissed;
     tracing::debug!(server = %actor.sid, rid, handle, threads, "explicit mark");
     if room.read.in_flight.is_some() {
         let queued = room.read.queued.get_or_insert_with(|| (false, Vec::new()));
@@ -2955,6 +3070,14 @@ fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
         // never count).
         new_viewing(actor, &rid);
         actor.ws.refresh_unread_since(&rid);
+    } else {
+        // Another handle shows the room already: what that one reported stays.
+        // This one starts over (a jump hides and shows it), and its host has
+        // to report again.
+        if let Some(room) = actor.rooms.rooms.get_mut(&rid) {
+            room.read.seen.forget(handle);
+        }
+        next_viewing(actor, &rid);
     }
     let due = show_due(actor, &rid);
     if !due && let Some(room) = actor.rooms.rooms.get_mut(&rid) {
@@ -2975,13 +3098,23 @@ fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
 /// (`reading::Seen`); an unknown message changes nothing. Under rule B a
 /// room that waited for this is marked now, as `set_visible` marks it
 /// under rule A; rule A only records it. Ignored while the timeline shows
-/// saved rows ([`saved_rows`]): the host reports again once the first page
-/// replaced them. A report that counts asks for the row's call
-/// (`calls::shown`).
-fn message_shown(actor: &mut Actor, handle: u64, id: &str) {
+/// saved rows ([`saved_rows`]), and when `viewing` is not the number of the
+/// room's current viewing: the rows were laid out from an earlier timeline,
+/// which may lack messages between them. The host reports again once it laid
+/// out the snapshot of the current one. A report that counts asks for the
+/// row's call (`calls::shown`).
+fn message_shown(actor: &mut Actor, handle: u64, id: &str, viewing: u64) {
     let Some(HandleOf::Room(rid)) = actor.rooms.handles.get(&handle).cloned() else {
         return;
     };
+    // The timeline may have been replaced, or the first unread have come,
+    // earlier in this batch.
+    follow_timeline(actor, &rid);
+    follow_first(actor, &rid);
+    if actor.rooms.rooms.get(&rid).map(|r| r.read.viewing) != Some(viewing) {
+        tracing::trace!(server = %actor.sid, rid, handle, "row reported: another viewing");
+        return;
+    }
     if saved_rows(actor, &rid) {
         tracing::trace!(server = %actor.sid, rid, handle, "row reported: saved rows shown");
         return;
@@ -2996,23 +3129,23 @@ fn message_shown(actor: &mut Actor, handle: u64, id: &str) {
         tracing::trace!(server = %actor.sid, rid, handle, "row reported: not a shown row");
         return;
     };
-    let Some(marked) = actor
+    let visible = actor
         .rooms
         .rooms
         .get(&rid)
-        .filter(|r| r.handles.get(&handle).is_some_and(|h| h.visible))
-        .map(|r| r.read.ls_due)
-    else {
-        tracing::trace!(server = %actor.sid, rid, handle, id, at, "row reported: handle hidden");
+        .and_then(|r| r.handles.get(&handle))
+        .is_some_and(|h| h.visible);
+    if !visible {
+        tracing::trace!(server = %actor.sid, rid, handle, id, at = at.0, "row reported: handle hidden");
         return;
-    };
-    tracing::trace!(server = %actor.sid, rid, handle, id, at, "row reported");
-    let now = reading::first_unread(&actor.ws, &rid, marked);
+    }
+    tracing::trace!(server = %actor.sid, rid, handle, id, at = at.0, "row reported");
+    let now = first_unread(actor, &rid);
     // Only a report that ends the wait marks: a mark that failed is tried
     // again at the next change or reconnect, as under rule A.
     let waited = !readable(actor, &rid);
     if let Some(room) = actor.rooms.rooms.get_mut(&rid) {
-        room.read.seen.report(now, at, id);
+        room.read.seen.report(&now, handle, at);
     }
     if waited
         && !mark_on_open(actor)
@@ -3166,9 +3299,9 @@ fn mark_on_open(actor: &Actor) -> bool {
 fn reading_of(actor: &Actor, rid: &str, room: &OpenRoom) -> (dto::RoomReading, Option<String>) {
     let row = judge(actor, rid, room);
     let unread = !matches!(row, reading::Row::NoSubscription | reading::Row::NotUnread);
-    let loaded = !reading::first_unread(&actor.ws, rid, room.read.ls_due).not_loaded();
-    let first = (unread && loaded)
-        .then(|| reading::first_unread_id(&actor.ws, rid, room.read.ls_due))
+    let first = first_unread(actor, rid);
+    let first = (unread && !first.not_loaded())
+        .then(|| first.at().map(|a| a.1.clone()))
         .flatten();
     let marking = room.read.in_flight.is_some()
         || room.read.ls_due.is_some()
@@ -3177,6 +3310,8 @@ fn reading_of(actor: &Actor, rid: &str, room: &OpenRoom) -> (dto::RoomReading, O
         dto::RoomReading::NotWaiting
     } else {
         match row.wait() {
+            // The user asked for the mark: no bar for its retry.
+            _ if matches!(row, reading::Row::DismissedMissing(_)) => dto::RoomReading::NotWaiting,
             reading::Wait::No => dto::RoomReading::NotWaiting,
             reading::Wait::FirstUnread => dto::RoomReading::FirstUnread,
             reading::Wait::NotLoaded => dto::RoomReading::OlderMessages,
@@ -3262,6 +3397,7 @@ fn publish(actor: &mut Actor) {
                 .get(rid)
                 .map_or(dto::RoomReading::NotWaiting, |r| r.0),
             first_unread_id: readings.get(rid).and_then(|r| r.1.clone()),
+            viewing: room.read.viewing,
             scheme,
             threads_rev: room.threads_rev,
             e2e_rev,
@@ -3279,6 +3415,7 @@ fn publish(actor: &mut Actor) {
                     now,
                     reading: key.reading,
                     first_unread_id: key.first_unread_id.clone(),
+                    viewing: key.viewing,
                     scheme,
                     shown: &actor.e2e.shown,
                     calls: &actor.calls.cards,
@@ -4007,7 +4144,8 @@ mod tests {
     /// account that is not connected, so not the offline cache), a report of
     /// a shown row records nothing and the room is not readable; once the
     /// first page replaced them, it is and a report counts. Seen to catch:
-    /// either guard removed, or keyed on `from_cache()`.
+    /// either guard removed, or keyed on `from_cache()`; the viewing not
+    /// grown when the page came.
     #[test]
     fn reports_of_saved_rows_change_nothing() {
         use crate::account::actor::tests::{app, next_done};
@@ -4033,7 +4171,9 @@ mod tests {
         let _rt = runtime::runtime().unwrap().enter();
         set_visible(&mut actor, 1, true);
         let before = seen(&actor);
-        message_shown(&mut actor, 1, "m2");
+        let viewing = |a: &Actor| a.rooms.rooms["r1"].read.viewing;
+        let saved = viewing(&actor);
+        message_shown(&mut actor, 1, "m2", saved);
         assert_eq!(seen(&actor), before, "a saved row was recorded as seen");
         assert!(!readable(&actor, "r1"), "readable while saved rows show");
 
@@ -4044,7 +4184,12 @@ mod tests {
             .finish_load_older("r1", cursor, Ok(vec![message("m1"), message("m2")]));
         assert!(!saved_rows(&actor, "r1"));
         assert!(readable(&actor, "r1"));
-        message_shown(&mut actor, 1, "m2");
+        // Laid out from the saved rows, handled after the page: nothing.
+        message_shown(&mut actor, 1, "m2", saved);
+        assert_eq!(seen(&actor), before, "a report of the saved layout counted");
+        assert!(viewing(&actor) > saved);
+        let now = viewing(&actor);
+        message_shown(&mut actor, 1, "m2", now);
         assert_ne!(seen(&actor), before, "a report after the page was ignored");
     }
 

@@ -22,7 +22,6 @@ import io.github.sokolcloud.rustket.ffi.RoomRow
 import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.ffi.SearchHit
 import io.github.sokolcloud.rustket.ffi.ServerCandidate
-import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.ffi.ThemeMode
 import io.github.sokolcloud.rustket.ffi.TransferListener
 import io.github.sokolcloud.rustket.ffi.UserRef
@@ -49,9 +48,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
@@ -2019,7 +2016,6 @@ class AppCore(
             me = { entry(room.serverId)?.let { it.timedFlow.value.snapshot.me?.username ?: it.info.username } },
             onOpenThread = { id, tmid, focus -> openThread(room, id, focus, tmid) },
             clock = clock,
-            online = online(room.serverId),
             staged = staged(room.serverId),
             stage = ::stage,
             deleteCopy = ::deleteCopy,
@@ -2068,7 +2064,6 @@ class AppCore(
             me = { entry(room.serverId)?.let { it.timedFlow.value.snapshot.me?.username ?: it.info.username } },
             focus = focus,
             clock = clock,
-            online = online(room.serverId),
             staged = staged(room.serverId),
             stage = ::stage,
             deleteCopy = ::deleteCopy,
@@ -2149,12 +2144,6 @@ class AppCore(
         draft?.let(c::restore)
         c.restoreQuotes(quotes)
         edit?.let(c::restoreEdit)
-    }
-
-    /** Whether the account of [serverId] is connected and its sync idle, as it changes (once the account is there). */
-    private fun online(serverId: String): Flow<AccountLink> = flow {
-        val entry = accountsFlow.map { list -> list.firstOrNull { it.serverId == serverId } }.first { it != null } ?: return@flow
-        emitAll(entry.flows.state.map { AccountLink(it.connection is Connection.Online, it.sync is SyncStatus.Idle) })
     }
 
     private fun roomAccount(room: OpenRoom): Account = entry(room.serverId)?.account ?: throw FfiException.UnknownServer()

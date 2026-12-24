@@ -54,6 +54,7 @@ use rustket_core::e2e::shown::Shown;
 use rustket_core::timeline::{Timeline, TimelineItem};
 
 use crate::account::calls::cards::CallCards;
+use crate::account::reading::{Position, position};
 use crate::dto::text::LocalizedText;
 use crate::error::is_message_gone;
 
@@ -164,8 +165,12 @@ struct Mark {
     guard: Option<Option<i64>>,
     /// The last request failed while N was at this position: the rule
     /// sends no other until an occasion ([`occasion`]) or a newer N.
-    failed: Option<Option<i64>>,
+    failed: Option<Option<Position>>,
 }
+
+/// A thread's timeline as a viewing belongs to it: its epoch and whether it
+/// shows saved rows.
+type TimelineMark = ((u64, u64), bool);
 
 /// The read rule's state of one open thread (design F4 section 3.1).
 #[derive(Default)]
@@ -176,12 +181,15 @@ struct ThreadRead {
     state: Option<ThreadState>,
     /// The room's `lr` (ms) when the rule last read it.
     lr: Option<Option<i64>>,
-    /// The thread timeline's epoch the current viewing belongs to: a reset
-    /// or a reload starts the viewing over.
-    epoch: Option<(u64, u64)>,
-    /// The newest position (ms) reported through a visible handle in the
+    /// The timeline the current viewing belongs to: a reset, a reload and
+    /// the end of saved rows start the viewing over.
+    timeline: Option<TimelineMark>,
+    /// The number of the current viewing (`TimelineSnapshot.viewing`): a
+    /// report made in another one counts nothing.
+    viewing: u64,
+    /// The newest position reported through a visible handle in the
     /// current viewing.
-    seen: Option<i64>,
+    seen: Option<Position>,
     /// Fill-ins: replies of someone else, shown and sent, that a question's
     /// answer brought at or below `seen` while the thread did not hold
     /// them. Each holds the mark until a visible handle reports it; it goes
@@ -202,7 +210,7 @@ struct ThreadRead {
     answered: Option<Instant>,
     /// The last question failed while N was at this position: none until
     /// an occasion or a newer N.
-    question_failed: Option<Option<i64>>,
+    question_failed: Option<Option<Position>>,
     /// The grace period of a thread not accounted for.
     grace: Option<ThreadGrace>,
 }
@@ -278,6 +286,8 @@ struct ThreadKey {
     history_error: Option<ErrorInfo>,
     parent_error: Option<ErrorInfo>,
     sent_here: bool,
+    /// `ThreadRead::viewing`: a new number is published by itself.
+    viewing: u64,
     real_names: Option<bool>,
     scheme: IndicatorScheme,
     e2e_rev: u64,
@@ -765,12 +775,46 @@ pub(super) fn room_reset(actor: &mut Actor, rid: &str) {
 /// starts over and its grace period goes (the room catches up meanwhile,
 /// row (a)).
 pub(super) fn suspended(actor: &mut Actor) {
-    for room in actor.rooms.rooms.values_mut() {
-        for t in room.threads.values_mut() {
-            t.read.seen = None;
-            t.read.fills.clear();
-            t.read.grace = None;
+    for rid in open_rids(actor) {
+        for tmid in tmids(actor, &rid) {
+            new_viewing(actor, &rid, &tmid);
+            if let Some(t) = thread_mut(actor, &rid, &tmid) {
+                t.read.grace = None;
+            }
         }
+    }
+}
+
+/// The viewing of thread `tmid` starts over: what was reported before counts
+/// no more, and so do the fill-ins.
+fn new_viewing(actor: &mut Actor, rid: &str, tmid: &str) {
+    if let Some(t) = thread_mut(actor, rid, tmid) {
+        t.read.seen = None;
+        t.read.fills.clear();
+    }
+    next_viewing(actor, rid, tmid);
+}
+
+/// A new number for the viewing of thread `tmid` (as `rooms::next_viewing`).
+fn next_viewing(actor: &mut Actor, rid: &str, tmid: &str) {
+    actor.rooms.viewings += 1;
+    let viewing = actor.rooms.viewings;
+    if let Some(t) = thread_mut(actor, rid, tmid) {
+        t.read.viewing = viewing;
+    }
+}
+
+/// A new viewing of thread `tmid` when its timeline was reset or reloaded,
+/// or the first page replaced its saved rows.
+fn follow_timeline(actor: &mut Actor, rid: &str, tmid: &str) {
+    let mark = actor.ws.thread(tmid).filter(|t| t.rid() == rid);
+    let mark = mark.map(|t| (t.epoch(), t.has_seeded()));
+    let Some(t) = thread_mut(actor, rid, tmid) else {
+        return;
+    };
+    if t.read.timeline != mark {
+        t.read.timeline = mark;
+        new_viewing(actor, rid, tmid);
     }
 }
 
@@ -781,10 +825,9 @@ fn occasion(actor: &mut Actor, rid: &str, tmid: &str, viewing: bool) {
     if let Some(t) = thread_mut(actor, rid, tmid) {
         t.mark.failed = None;
         t.read.question_failed = None;
-        if viewing {
-            t.read.seen = None;
-            t.read.fills.clear();
-        }
+    }
+    if viewing {
+        new_viewing(actor, rid, tmid);
     }
 }
 
@@ -1202,9 +1245,10 @@ pub(super) fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
         return;
     };
     let was = t.visible();
-    if let Some(h) = t.handles.get_mut(&handle) {
-        h.visible = visible;
-    }
+    let handle_was = t
+        .handles
+        .get_mut(&handle)
+        .map(|h| std::mem::replace(&mut h.visible, visible));
     let shown = !was && t.visible();
     if was != t.visible() {
         tracing::debug!(server = %actor.sid, rid, tmid, handle, visible, "thread visibility");
@@ -1216,35 +1260,45 @@ pub(super) fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
         if !parent_held(actor, &tmid) {
             fetch_parent(actor, &rid, &tmid);
         }
+    } else if visible && handle_was == Some(false) {
+        // As `rooms::set_visible`: what this handle reported while it was
+        // hidden was ignored, so its host reports again.
+        next_viewing(actor, &rid, &tmid);
     }
 }
 
-/// The position (ms) of thread row `id` that a report counts: a sent reply
+/// The position of thread row `id` that a report counts: a sent reply
 /// the thread shows (not pending, not ephemeral), or the parent. `None` for
 /// anything else.
-fn shown_position(ws: &Workspace, rid: &str, tmid: &str, id: &str) -> Option<i64> {
+fn shown_position(ws: &Workspace, rid: &str, tmid: &str, id: &str) -> Option<Position> {
     let t = ws.thread(tmid).filter(|t| t.rid() == rid)?;
     let shown = dto::shown_filter(ws, rid);
     if let Some(i) = t.get(id) {
         return (!i.is_pending() && !ws.is_ephemeral(rid, id) && shown(&i.message))
-            .then(|| dto::ts_ms(&i.message));
+            .then(|| position(&i.message));
     }
-    t.parent()
-        .filter(|p| p.id == id && shown(p))
-        .map(dto::ts_ms)
+    t.parent().filter(|p| p.id == id && shown(p)).map(position)
 }
 
 /// `Room.message_shown` on a thread handle: row `id` of the thread was on
 /// screen. Counted for the read rule only while that handle is visible and
 /// for a row it counts ([`shown_position`]): it raises the newest report and
 /// settles a fill-in. It never reaches the room's reading state. Ignored
-/// while the thread shows saved rows (`TimelineSnapshot::saved_rows`): the
-/// host reports again once the first page replaced them. A report that
-/// counts asks for the row's call (`calls::shown`).
-pub(super) fn message_shown(actor: &mut Actor, handle: u64, id: &str) {
+/// while the thread shows saved rows (`TimelineSnapshot::saved_rows`), and
+/// when `viewing` is not the number of the thread's current viewing (as
+/// `rooms::message_shown`): the host reports again once it laid out the
+/// snapshot of the current one. A report that counts asks for the row's call
+/// (`calls::shown`).
+pub(super) fn message_shown(actor: &mut Actor, handle: u64, id: &str, viewing: u64) {
     let Some((rid, tmid)) = thread_of(actor, handle) else {
         return;
     };
+    // The timeline may have been replaced earlier in this batch.
+    follow_timeline(actor, &rid, &tmid);
+    if thread_mut(actor, &rid, &tmid).map(|t| t.read.viewing) != Some(viewing) {
+        tracing::trace!(server = %actor.sid, rid, tmid, handle, "thread row reported: another viewing");
+        return;
+    }
     if actor
         .ws
         .thread(&tmid)
@@ -1263,18 +1317,17 @@ pub(super) fn message_shown(actor: &mut Actor, handle: u64, id: &str) {
         tracing::trace!(server = %actor.sid, rid, tmid, handle, "thread row reported: not a row");
         return;
     };
-    let epoch = actor.ws.thread(&tmid).map(Timeline::epoch);
     let Some(t) = thread_mut(actor, &rid, &tmid) else {
         return;
     };
+    let ms = at.0;
     if !t.handles.get(&handle).is_some_and(|h| h.visible) {
-        tracing::trace!(server = %actor.sid, rid, tmid, handle, id, at, "thread row reported: handle hidden");
+        tracing::trace!(server = %actor.sid, rid, tmid, handle, id, at = ms, "thread row reported: handle hidden");
         return;
     }
-    new_epoch(&mut t.read, epoch);
-    t.read.seen = t.read.seen.max(Some(at));
+    t.read.seen = t.read.seen.take().max(Some(at));
     t.read.fills.remove(id);
-    tracing::trace!(server = %actor.sid, rid, tmid, handle, id, at, "thread row reported");
+    tracing::trace!(server = %actor.sid, rid, tmid, handle, id, at = ms, "thread row reported");
     crate::account::calls::shown(actor, &rid, Some(&tmid), id);
 }
 
@@ -1396,10 +1449,9 @@ struct Facts {
     /// The thread's first page is loaded; a page is loading.
     loaded: bool,
     loading: bool,
-    epoch: Option<(u64, u64)>,
-    /// N, and the newest sent reply from someone else ([`newest`]); read
-    /// only while the thread is listed.
-    n: Option<i64>,
+    /// N, and the time (ms) of the newest sent reply from someone else
+    /// ([`newest`]); read only while the thread is listed.
+    n: Option<Position>,
     others: Option<i64>,
     /// The parent's `tlm` (ms), when the parent is known.
     tlm: Option<i64>,
@@ -1430,8 +1482,8 @@ fn listed(s: &rocketchat::models::Subscription, tmid: &str) -> bool {
 /// N, the newest row of thread `tmid` the server sent (the newest reply the
 /// thread shows that is not pending, failed or ephemeral; with none, the
 /// parent when known and shown), and the newest such reply from someone
-/// other than the user. Positions in ms.
-fn newest(ws: &Workspace, rid: &str, tmid: &str) -> (Option<i64>, Option<i64>) {
+/// other than the user (its time in ms).
+fn newest(ws: &Workspace, rid: &str, tmid: &str) -> (Option<Position>, Option<i64>) {
     let Some(t) = ws.thread(tmid).filter(|t| t.rid() == rid) else {
         return (None, None);
     };
@@ -1443,8 +1495,8 @@ fn newest(ws: &Workspace, rid: &str, tmid: &str) -> (Option<i64>, Option<i64>) {
         .filter(|i| !i.is_pending() && !ws.is_ephemeral(rid, &i.message.id) && shown(&i.message));
     let first = sent.next();
     let n = first
-        .map(|i| dto::ts_ms(&i.message))
-        .or_else(|| t.parent().filter(|p| shown(p)).map(dto::ts_ms));
+        .map(|i| position(&i.message))
+        .or_else(|| t.parent().filter(|p| shown(p)).map(position));
     let others = first
         .into_iter()
         .chain(sent)
@@ -1476,7 +1528,6 @@ fn facts(actor: &Actor, rid: &str, tmid: &str) -> Facts {
         updated: sub.and_then(|s| s.updated_at).map(|d| d.timestamp_millis()),
         loaded: t.is_some_and(|t| t.pagination.loaded),
         loading: t.is_some_and(|t| t.pagination.loading_before),
-        epoch: t.map(Timeline::epoch),
         n,
         others,
         tlm: t
@@ -1493,26 +1544,18 @@ fn facts(actor: &Actor, rid: &str, tmid: &str) -> Facts {
     }
 }
 
-/// The thread's timeline was reset or reloaded: its viewing starts over.
-fn new_epoch(r: &mut ThreadRead, epoch: Option<(u64, u64)>) {
-    if r.epoch != epoch {
-        r.epoch = epoch;
-        r.seen = None;
-        r.fills.clear();
-    }
-}
-
 /// The read rule's state of thread `tmid` (design 3.1): armed when the
 /// thread is listed and has none, re-armed when the room's `lr` moved since
 /// the rule last read it, cleared when it is not listed. A state armed
 /// before the first page is loaded takes `held` when that page applied.
 fn read_state(actor: &mut Actor, rid: &str, tmid: &str, f: &Facts) {
+    follow_timeline(actor, rid, tmid);
+    let newest = f.n.as_ref().map_or(i64::MIN, |n| n.0);
     let since = actor.rooms.stamps + 1;
     let Some(t) = thread_mut(actor, rid, tmid) else {
         return;
     };
     let r = &mut t.read;
-    new_epoch(r, f.epoch);
     let moved = r.lr.is_some_and(|lr| lr != f.lr);
     r.lr = Some(f.lr);
     if !f.listed {
@@ -1524,7 +1567,7 @@ fn read_state(actor: &mut Actor, rid: &str, tmid: &str, f: &Facts) {
     if armed {
         r.state = Some(ThreadState {
             since,
-            held: f.loaded.then(|| f.n.unwrap_or(i64::MIN)),
+            held: f.loaded.then_some(newest),
             page_before: !f.loaded && f.loading,
         });
     }
@@ -1534,11 +1577,7 @@ fn read_state(actor: &mut Actor, rid: &str, tmid: &str, f: &Facts) {
     {
         // The first page applied: one asked after the state saw every reply
         // saved before its signal; one asked before it may lack it.
-        st.held = Some(if st.page_before {
-            f.n.unwrap_or(i64::MIN)
-        } else {
-            i64::MIN
-        });
+        st.held = Some(if st.page_before { newest } else { i64::MIN });
     }
     if armed {
         tracing::trace!(server = %actor.sid, rid, tmid, moved, "thread read state armed");
@@ -1572,10 +1611,10 @@ fn rule(actor: &mut Actor, rid: &str, tmid: &str) {
         t.mark.guard = None;
     }
     // A newer reply is an occasion to retry.
-    if t.mark.failed.is_some_and(|at| f.n > at) {
+    if t.mark.failed.as_ref().is_some_and(|at| f.n > *at) {
         t.mark.failed = None;
     }
-    if t.read.question_failed.is_some_and(|at| f.n > at) {
+    if t.read.question_failed.as_ref().is_some_and(|at| f.n > *at) {
         t.read.question_failed = None;
     }
     let ready = f.can && t.mark.in_flight.is_none() && t.mark.guard.is_none();
@@ -1594,10 +1633,12 @@ fn rule(actor: &mut Actor, rid: &str, tmid: &str) {
         Row::NotLoaded
     } else {
         let asked = t.read.asked.is_some_and(|(s, _)| s > st.since);
-        let gap = f.tlm.is_some_and(|tlm| f.n.is_none_or(|n| tlm > n))
+        let gap = f
+            .tlm
+            .is_some_and(|tlm| f.n.as_ref().is_none_or(|n| tlm > n.0))
             && t.read.asked.is_none_or(|(_, at)| at != f.tlm);
         if asked && !gap {
-            let reported = f.n.is_some_and(|n| t.read.seen.is_some_and(|s| s >= n));
+            let reported = f.n.is_some() && t.read.seen >= f.n;
             if reported && t.read.fills.is_empty() {
                 Row::Marks
             } else {
@@ -1758,9 +1799,13 @@ pub(super) fn asked(
     match result {
         Ok(page) => {
             t.read.answered_read(stamp, tlm);
-            let seen = t.read.seen;
+            let seen = t.read.seen.clone();
             let replies = page.items.len();
             let me = actor.ws.user_id().map(str::to_owned);
+            let pending = actor
+                .ws
+                .thread(tmid)
+                .is_some_and(|t| t.pending().next().is_some());
             let mut brought = Vec::new();
             for m in page.items {
                 // Only the replies of this thread: a server answering
@@ -1773,13 +1818,22 @@ pub(super) fn asked(
                     actor.ws.apply_message(m);
                 }
             }
-            let fills: Vec<String> = brought
-                .into_iter()
-                .filter(|id| {
-                    shown_position(&actor.ws, rid, tmid, id)
-                        .is_some_and(|at| seen.is_some_and(|s| at <= s))
-                })
-                .collect();
+            let mut fills = Vec::new();
+            let mut between = false;
+            for id in brought {
+                let Some(at) = shown_position(&actor.ws, rid, tmid, &id) else {
+                    continue;
+                };
+                between |= pending || n.as_ref().is_some_and(|n| at <= *n);
+                if seen.as_ref().is_some_and(|s| at <= *s) {
+                    fills.push(id);
+                }
+            }
+            if between {
+                // A report still to come of rows laid out without it says
+                // nothing of it: the host reports the new layout.
+                next_viewing(actor, rid, tmid);
+            }
             let Some(t) = thread_mut(actor, rid, tmid) else {
                 return;
             };
@@ -1820,7 +1874,8 @@ fn log_thread_mark(actor: &Actor, rid: &str, tmid: &str, row: Row, f: &Facts, qu
         Row::Marks => "d",
         Row::Unexplained => "e",
     };
-    let (seen, n, tlm, filled) = (t.read.seen, f.n, f.tlm, t.read.fills.len());
+    let ms = |p: &Option<Position>| p.as_ref().map(|p| p.0);
+    let (seen, n, tlm, filled) = (ms(&t.read.seen), ms(&f.n), f.tlm, t.read.fills.len());
     if question {
         tracing::debug!(server = %actor.sid, rid, tmid, row, held = ?held, newest = ?seen, n = ?n, tlm = ?tlm, filled, "thread question");
     } else {
@@ -1858,6 +1913,7 @@ pub(super) fn publish(
             history_error: t.history_error.clone(),
             parent_error: parent_error.clone(),
             sent_here: t.sent_here,
+            viewing: t.read.viewing,
             real_names: c.real_names,
             scheme: c.scheme,
             e2e_rev: c.e2e_rev,
@@ -1894,6 +1950,7 @@ pub(super) fn publish(
                 real_names: c.real_names,
                 now: c.now,
                 scheme: c.scheme,
+                viewing: t.read.viewing,
                 title,
                 also_send_default: also_send_default(ws, timeline, t.sent_here),
                 shown: c.shown,
@@ -2065,10 +2122,12 @@ mod tests {
         cache::done(&mut actor, seed);
         assert!(!actor.ws.from_cache());
         assert!(actor.ws.thread("p1").is_some_and(Timeline::has_seeded));
-        let seen = |a: &Actor| a.rooms.rooms["r1"].threads["p1"].read.seen;
+        let seen = |a: &Actor| a.rooms.rooms["r1"].threads["p1"].read.seen.clone();
+        let viewing = |a: &Actor| a.rooms.rooms["r1"].threads["p1"].read.viewing;
         let _rt = runtime::runtime().unwrap().enter();
         set_visible(&mut actor, 1, true);
-        message_shown(&mut actor, 1, "p1-r2");
+        let saved = viewing(&actor);
+        message_shown(&mut actor, 1, "p1-r2", saved);
         assert_eq!(seen(&actor), None, "a saved reply was recorded as seen");
 
         // The first page replaces them.
@@ -2086,7 +2145,11 @@ mod tests {
             }),
         );
         assert!(!actor.ws.thread("p1").is_some_and(Timeline::has_seeded));
-        message_shown(&mut actor, 1, "p1-r2");
-        assert_eq!(seen(&actor), Some(3_000));
+        // Laid out from the saved rows, handled after the page: nothing.
+        message_shown(&mut actor, 1, "p1-r2", saved);
+        assert_eq!(seen(&actor), None, "a report of the saved layout counted");
+        let now = viewing(&actor);
+        message_shown(&mut actor, 1, "p1-r2", now);
+        assert_eq!(seen(&actor), Some((3_000, "p1-r2".into())));
     }
 }

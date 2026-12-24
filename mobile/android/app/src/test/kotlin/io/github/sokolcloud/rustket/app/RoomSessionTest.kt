@@ -79,7 +79,11 @@ class FakeRoom : RoomHandle {
         calls += "visible:$visible"
     }
 
-    override fun messageShown(id: String) {
+    /** The viewing of each `shown:` call, in order. */
+    val viewings = CopyOnWriteArrayList<ULong>()
+
+    override fun messageShown(id: String, viewing: ULong) {
+        viewings += viewing
         calls += "shown:$id"
     }
 
@@ -529,37 +533,39 @@ class RoomSessionTest {
         val s = session(ready = { gate.await(); true })
         // On screen before the handle exists: nothing yet.
         s.screen(true)
-        s.layout(listOf(OnScreen("a", false)), 1u)
+        s.layout(listOf(OnScreen("a", false)), 1u, 1u)
         assertTrue(room.calls.isEmpty())
         gate.complete(Unit)
         s.phase.await("open") { it == RoomPhase.Open }
         room.publish(timeline(message("a", 1), message("b", 2), message("c", 3)))
         s.view.await("view") { it.messages == 3 }
-        // Opened: visible; a layout from before it is not reported, the screen lays out again.
+        // Opened: visible; a layout from before it is not reported.
         assertEquals(listOf("visible:true"), room.calls.toList())
-        assertEquals(1L, s.viewing.value)
-        s.layout(listOf(OnScreen("a", false)), 1u)
-        s.layout(listOf(OnScreen("a", false), OnScreen("b", false)), 1u)
+        s.layout(listOf(OnScreen("a", false)), 1u, 1u)
+        s.layout(listOf(OnScreen("a", false), OnScreen("b", false)), 1u, 1u)
         assertEquals(listOf("visible:true", "shown:a", "shown:b"), room.calls.toList())
         // Paused (background, screen off, another screen): hidden at once, nothing reported.
         s.screen(false)
-        s.layout(listOf(OnScreen("c", false)), 1u)
+        s.layout(listOf(OnScreen("c", false)), 1u, 1u)
         assertEquals(listOf("visible:true", "shown:a", "shown:b", "visible:false"), room.calls.toList())
         assertFalse(s.visible.value)
-        // Back: visible again; only what is laid out from now on counts (a new viewing).
+        // Back: visible again; the facade's snapshot of the new viewing brings the rows on screen
+        // again, also the ones reported before.
         s.screen(true)
         assertEquals(listOf("visible:true"), room.calls.drop(4))
-        assertEquals(2L, s.viewing.value)
-        s.layout(listOf(OnScreen("c", false)), 1u)
-        assertEquals(listOf("visible:true", "shown:c"), room.calls.drop(4))
+        room.publish(timeline(message("a", 1), message("b", 2), message("c", 3), viewing = 2u))
+        s.view.await("the new viewing") { it.viewing == 2uL }
+        s.layout(listOf(OnScreen("b", false), OnScreen("c", false)), 1u, 2u)
+        assertEquals(listOf("visible:true", "shown:b", "shown:c"), room.calls.drop(4))
+        assertEquals(listOf<ULong>(1u, 1u, 2u, 2u), room.viewings.toList())
         // A layout of a list drawn from another timeline is no report.
-        s.layout(listOf(OnScreen("x", false)), 7u)
+        s.layout(listOf(OnScreen("x", false)), 7u, 2u)
         assertFalse("shown:x" in room.calls)
         // Closed: detached once, nothing afterwards.
         s.close()
         s.close()
         s.screen(true)
-        s.layout(listOf(OnScreen("d", false)), 1u)
+        s.layout(listOf(OnScreen("d", false)), 1u, 1u)
         s.discard("m")
         assertEquals(1, room.calls.count { it == "detach" })
         assertEquals("detach", room.calls.last())
@@ -571,14 +577,21 @@ class RoomSessionTest {
         s.screen(true)
         room.publish(timeline(*(1..10).map { message("r$it", it.toLong()) }.toTypedArray()))
         s.view.await("view") { it.messages == 10 }
-        s.layout(listOf(OnScreen("r1", false), OnScreen("r2", false)), 1u)
+        s.layout(listOf(OnScreen("r1", false), OnScreen("r2", false)), 1u, 1u)
         room.calls.clear()
         // "To the latest": what the list lays out while it moves is no report; the rows passed
         // over (r3 to r8) must not lie between rows of one viewing.
         s.beginJump()
-        s.layout(listOf(OnScreen("r5", false)), 1u)
-        s.endJump(listOf(OnScreen("r9", false), OnScreen("r10", false)), 1u)
-        assertEquals(listOf("visible:false", "visible:true", "shown:r9", "shown:r10"), room.calls.toList())
+        s.layout(listOf(OnScreen("r5", false)), 1u, 1u)
+        val landed = listOf(OnScreen("r9", false), OnScreen("r10", false))
+        s.endJump(landed, 1u)
+        // The facade's viewing is a new one now: a report under the old number would be lost.
+        assertEquals(listOf("visible:false", "visible:true"), room.calls.toList())
+        room.publish(timeline(*(1..10).map { message("r$it", it.toLong()) }.toTypedArray(), viewing = 2u))
+        s.view.await("the new viewing") { it.viewing == 2uL }
+        s.layout(landed, 1u, 2u)
+        assertEquals(listOf("shown:r9", "shown:r10"), room.calls.drop(2))
+        assertEquals(listOf<ULong>(2u, 2u), room.viewings.takeLast(2))
         // Hidden meanwhile: no visibility call, nothing reported.
         s.screen(false)
         room.calls.clear()
@@ -919,19 +932,19 @@ class RoomSessionTest {
         s.screen(true)
         room.publish(timeline(message("a", 1), message("u", 2), divider = "u"))
         s.view.await("view") { it.messages == 2 }
-        s.layout(listOf(OnScreen("u", false)), 1u)
+        s.layout(listOf(OnScreen("u", false)), 1u, 1u)
         assertEquals(1, room.calls.count { it == "shown:u" })
         // A reset: the first view of the new timeline has no rows yet.
         room.publish(timeline(epoch = 2u, loading = true, divider = "u"))
         s.view.await("epoch 2") { it.epoch == 2uL }
         assertEquals(1, room.calls.count { it == "shown:u" })
         // The old list still on screen is no report about the new timeline.
-        s.layout(listOf(OnScreen("u", false)), 1u)
+        s.layout(listOf(OnScreen("u", false)), 1u, 1u)
         assertEquals(1, room.calls.count { it == "shown:u" })
         // The new list's rows are reported, also those that were on screen before.
-        room.publish(timeline(message("a", 1), message("u", 2), epoch = 2u, divider = "u"))
+        room.publish(timeline(message("a", 1), message("u", 2), epoch = 2u, divider = "u", viewing = 2u))
         s.view.await("rows") { it.messages == 2 && it.epoch == 2uL }
-        s.layout(listOf(OnScreen("u", false)), 2u)
+        s.layout(listOf(OnScreen("u", false)), 2u, 2u)
         assertEquals(2, room.calls.count { it == "shown:u" })
     }
 
@@ -939,48 +952,45 @@ class RoomSessionTest {
     fun savedRowsReplacedByThePageAreReportedAgain() = runBlocking<Unit> {
         val s = opened()
         s.screen(true)
-        s.viewing.await("visible") { it == 1L }
         // Saved rows while the first page loads: reported, and the facade ignores the report.
         room.publish(timeline(message("a", 1), message("u", 2), more = true, loading = true, saved = true))
         s.view.await("saved rows") { it.snapshot?.savedRows == true }
-        s.layout(listOf(OnScreen("u", false)), 1u)
+        s.layout(listOf(OnScreen("u", false)), 1u, 1u)
         assertEquals(1, room.calls.count { it == "shown:u" })
-        // The page replaces them in the same timeline: the rows on screen are laid out and
-        // reported again.
-        room.publish(timeline(message("a", 1), message("u", 2), more = true))
-        s.viewing.await("laid out again") { it == 2L }
-        s.layout(listOf(OnScreen("u", false)), 1u)
+        // The page replaces them in the same timeline, as another viewing.
+        room.publish(timeline(message("a", 1), message("u", 2), more = true, viewing = 2u))
+        s.view.await("the page") { it.viewing == 2uL }
+        s.layout(listOf(OnScreen("u", false)), 1u, 2u)
         assertEquals(2, room.calls.count { it == "shown:u" })
         // From then on, once per appearance as usual.
-        s.layout(listOf(OnScreen("u", false)), 1u)
+        s.layout(listOf(OnScreen("u", false)), 1u, 2u)
         assertEquals(2, room.calls.count { it == "shown:u" })
     }
 
+    /**
+     * A reconnect: the facade's account may be idle again, and its new timeline published, while
+     * the list on screen is still the one from before, which lacks the messages missed. Whatever
+     * that list reports carries its own viewing, never the newest snapshot's, so that the facade
+     * can drop it; the new list's rows are reported under the new number.
+     */
     @Test
-    fun aNewTimelineAfterSavedRowsReportsItsRowsOnce() = runBlocking<Unit> {
+    fun aLayoutOfTheOldTimelineIsReportedUnderItsOwnViewing() = runBlocking<Unit> {
         val s = opened()
         s.screen(true)
-        s.viewing.await("visible") { it == 1L }
-        room.publish(timeline(message("u", 2), more = true, loading = true, saved = true))
-        s.view.await("saved rows") { it.snapshot?.savedRows == true }
-        s.layout(listOf(OnScreen("u", false)), 1u)
-        assertEquals(1, room.calls.count { it == "shown:u" })
-        // A new timeline (a reset) whose page came: it forgets by itself, no second viewing.
-        room.publish(timeline(message("u", 2), epoch = 2u))
-        s.view.await("epoch 2") { it.epoch == 2uL }
-        // A later snapshot of it: the one before has been handled in full.
-        room.publish(timeline(message("u", 2), message("v", 3), epoch = 2u))
-        s.view.await("epoch 2, two rows") { it.messages == 2 }
-        assertEquals(1L, s.viewing.value)
-        s.layout(listOf(OnScreen("u", false)), 2u)
-        s.layout(listOf(OnScreen("u", false)), 2u)
-        assertEquals(2, room.calls.count { it == "shown:u" })
-        // Saved rows that stay saved in one timeline: nothing reported again.
-        room.publish(timeline(message("u", 2), epoch = 3u, loading = true, saved = true))
-        s.view.await("epoch 3") { it.epoch == 3uL }
-        room.publish(timeline(message("u", 2), epoch = 3u, error = ErrorInfo(ErrorKind.Network, null), loaded = false, saved = true))
-        s.view.await("epoch 3 failed") { it.snapshot?.historyError != null }
-        assertEquals(1L, s.viewing.value)
+        room.publish(timeline(message("a", 1), message("live", 9)))
+        s.view.await("view") { it.messages == 2 }
+        val old = s.view.value
+        s.layout(listOf(OnScreen("a", false)), old.epoch, old.viewing)
+        // The messages missed come in between; the list has not drawn them.
+        val missed = (2..8).map { message("m$it", it.toLong()) }.toTypedArray()
+        room.publish(timeline(message("a", 1), *missed, message("live", 9), viewing = 5u))
+        s.view.await("the new timeline") { it.viewing == 5uL }
+        s.layout(listOf(OnScreen("a", false), OnScreen("live", false)), old.epoch, old.viewing)
+        assertEquals(listOf<ULong>(1u, 1u), room.viewings.toList())
+        // Drawn: a, still on screen, is reported again with the rest.
+        s.layout(listOf(OnScreen("a", false), OnScreen("m2", false)), s.view.value.epoch, s.view.value.viewing)
+        assertEquals(listOf("shown:a", "shown:live", "shown:a", "shown:m2"), room.calls.filter { it.startsWith("shown:") })
+        assertEquals(listOf<ULong>(1u, 1u, 5u, 5u), room.viewings.toList())
     }
 
     @Test
@@ -989,13 +999,13 @@ class RoomSessionTest {
         s.screen(true)
         room.publish(timeline(message("a", 1), message("b", 2), message("u", 3), divider = "u", firstUnread = "u"))
         s.view.await("view") { it.messages == 3 }
-        s.layout(listOf(OnScreen("a", false)), 1u)
+        s.layout(listOf(OnScreen("a", false)), 1u, 1u)
         assertTrue(s.view.value.firstBelow)
-        s.layout(listOf(OnScreen("b", false), OnScreen("u", false)), 1u)
+        s.layout(listOf(OnScreen("b", false), OnScreen("u", false)), 1u, 1u)
         assertFalse(s.view.value.firstBelow)
         // After a mark and a new message the facade's first unread is the new row, while its
         // divider stays on the read one: "below" follows the first unread.
-        s.layout(listOf(OnScreen("u", false)), 1u)
+        s.layout(listOf(OnScreen("u", false)), 1u, 1u)
         room.publish(timeline(message("a", 1), message("b", 2), message("u", 3), message("n", 4), divider = "u", firstUnread = "n"))
         s.view.await("the new row below") { it.firstBelow }
         // Read (the facade names none): nothing below.
@@ -1009,9 +1019,9 @@ class RoomSessionTest {
         s.screen(true)
         room.publish(timeline(message("a", 1), message("u", 2), divider = "u", firstUnread = "u", reading = RoomReading.FIRST_UNREAD))
         s.view.await("view") { it.messages == 2 }
-        s.layout(listOf(OnScreen("a", false)), 1u)
+        s.layout(listOf(OnScreen("a", false)), 1u, 1u)
         assertFalse(s.view.value.firstShown)
-        s.layout(listOf(OnScreen("a", false), OnScreen("u", false)), 1u)
+        s.layout(listOf(OnScreen("a", false), OnScreen("u", false)), 1u, 1u)
         assertTrue(s.view.value.firstShown)
         // A short wait shows as lasting only after a moment; any other state ends it.
         assertFalse(s.view.value.waitedLong)
@@ -1032,7 +1042,7 @@ class RoomSessionTest {
         }
         // The first unread "u" is above the row on screen: the bar shows.
         show(RoomReading.FIRST_UNREAD, "u")
-        s.layout(listOf(OnScreen("a", false)), 1u)
+        s.layout(listOf(OnScreen("a", false)), 1u, 1u)
         assertNotNull(bar())
         // A connection drop and its catch-up: the bar on screen stays, in the first view drawn
         // in the new state too, also when the reason changes again.
@@ -1086,7 +1096,7 @@ class RoomSessionTest {
             }
             show(RoomReading.NOT_WAITING)
             // The first unread "u" above the row on screen.
-            s.layout(listOf(OnScreen("a", false)), 1u)
+            s.layout(listOf(OnScreen("a", false)), 1u, 1u)
             // A short wait with its bar on screen begins under a bar.
             if (UnreadBarRules.shortWait(p)) show(RoomReading.FIRST_UNREAD)
             show(p)

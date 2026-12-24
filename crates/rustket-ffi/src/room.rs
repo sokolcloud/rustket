@@ -273,6 +273,7 @@ impl Room {
             first_unread_id: None,
             thread: None,
             saved_rows: false,
+            viewing: 0,
         }
     }
 }
@@ -336,14 +337,23 @@ impl Room {
     /// handle's list. Report every row as it becomes visible, in any order
     /// (Compose: the list's visible items; iOS: the frames of the list's rows
     /// while it is settled or under a finger, never `onAppear`, which also
-    /// runs for rows made ahead of the screen), and again the rows on screen
-    /// right after `set_visible(true)`: reports made while the
-    /// handle is hidden are ignored, and those made before the room was last
-    /// hidden, before a suspension or a reconnect, or before a sync that filled
-    /// in messages among them count no more (a first unread they showed stays
-    /// seen while it is the first unread and the server has not marked it
-    /// read). Cheap and idempotent; an id no longer in the timeline, a pending
-    /// row or another room's id is ignored. It only matters under the rule
+    /// runs for rows made ahead of the screen).
+    ///
+    /// `viewing` is the one of the snapshot the row was laid out from
+    /// (`TimelineSnapshot.viewing`, not of the newest one received): a report
+    /// counts only while it is the timeline's current one, so that rows laid
+    /// out before messages were filled in between them cannot stand for those.
+    /// When the snapshot that is laid out has another `viewing` than the one
+    /// before, forget what was reported and report the rows on screen of this
+    /// layout. That is the only occasion to report rows again: a handle shown,
+    /// a suspension, a reconnect, a new first unread message, the first page in
+    /// place of saved rows all bring a snapshot with a new number (a first
+    /// unread already seen stays seen while it is the first unread and the
+    /// server has not marked it read).
+    ///
+    /// Cheap and idempotent; an id no longer in the timeline, another room's
+    /// id, a hidden handle's report and a pending row are ignored (report the
+    /// row again once it is sent). It only matters under the rule
     /// `Rustket.mark_read_on_open() == false`: an unread visible room is marked
     /// read once its first unread message (`TimelineSnapshot.first_unread_id`)
     /// lies between the oldest and the newest row reported since the room
@@ -378,15 +388,16 @@ impl Room {
     /// `first_unread_id`, or under `OlderMessages`, also "jump to first unread"
     /// (scroll to that row, paging back with `load_older` while the state is
     /// `OlderMessages`). While the timeline shows saved rows (its
-    /// `saved_rows`), reports are ignored: report the rows on screen again
-    /// when it turns false. The guide (Rooms, Marking read) has the whole rule.
+    /// `saved_rows`), reports are ignored. The guide (Rooms, Marking read) has
+    /// the whole rule.
     ///
     /// A row with a video call (`MessageRow.call`) is asked about through the
     /// same reports, in a room and in a thread.
-    pub fn message_shown(&self, message_id: String) {
+    pub fn message_shown(&self, message_id: String, viewing: u64) {
         self.post(RoomCmd::Shown {
             handle: self.handle,
             id: message_id,
+            viewing,
         });
     }
 
@@ -638,11 +649,12 @@ impl Room {
     /// rooms are marked automatically (see `set_visible` and
     /// `message_shown`); this call marks under either rule, and under the
     /// rule that waits for the first unread message the room waits for
-    /// nothing more until its last seen time changes: `reading` says
-    /// `NotWaiting` and the bar goes, also when the call fails (offline, for
-    /// one). The room then stays unread on the server and is marked by
-    /// itself at the next change of its subscription or the next reconnect
-    /// while it is visible.
+    /// nothing more of what is there now until its last seen time changes:
+    /// `reading` says `NotWaiting` and the bar goes, also when the call fails
+    /// (offline, for one). The room then stays unread on the server and is
+    /// marked by itself at the next change of its subscription or the next
+    /// reconnect while it is visible, unless a message from someone else came
+    /// after the call: that one waits to be seen as usual.
     pub async fn mark_read(&self, include_threads: bool) -> Result<(), FfiError> {
         let handle = self.handle;
         self.ask(|reply| RoomCmd::Read {
