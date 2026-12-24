@@ -158,7 +158,7 @@ class AppCoreTest {
         core.logout(entry.serverId)
         val messages = core.messages.await("a message") { it.isNotEmpty() }
         assertEquals("app.revoke_failed", messages.single().text.key)
-        assertTrue(entry.timed.value.snapshot.phase is AccountPhase.SignedOut)
+        entry.timed.await("signed out") { it.snapshot.phase is AccountPhase.SignedOut }
     }
 
     @Test

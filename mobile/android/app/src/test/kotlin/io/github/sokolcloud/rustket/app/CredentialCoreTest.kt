@@ -252,10 +252,11 @@ class CredentialCoreTest {
         val one = Stall()
         val two = Stall()
         first.credentials.deciding = one.hook
-        second.credentials.deciding = two.hook
         try {
             core.back(Screen.Profile(first.serverId))
             one.reached()
+            // Not before: a pass for the profile's opening, late on a busy machine, would be held here.
+            second.credentials.deciding = two.hook
             core.openProfile(first.serverId)
             one.release()
             two.reached()
