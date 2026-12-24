@@ -1446,6 +1446,24 @@ pub fn room_is_unread(e: &RoomEntry) -> bool {
     is_unread(e)
 }
 
+/// The subscription counts nothing unread: no alert, no unread message, no
+/// mention, no unread thread (nor one whose id was dropped over its bound),
+/// whatever the user hides or mutes there. Not for a room without a
+/// subscription.
+pub fn room_is_read(e: &RoomEntry) -> bool {
+    let none = |v: &Option<Vec<String>>| v.as_ref().is_none_or(Vec::is_empty);
+    e.sub.as_ref().is_some_and(|s| {
+        !s.alert
+            && s.unread == 0
+            && s.user_mentions == 0
+            && s.group_mentions == 0
+            && none(&s.tunread)
+            && none(&s.tunread_user)
+            && none(&s.tunread_group)
+            && !s.bounded.tunread_cut
+    })
+}
+
 /// The kind of a room (icon, omnichannel or not).
 pub fn room_kind(e: &RoomEntry) -> RoomKind {
     kind_of(e)

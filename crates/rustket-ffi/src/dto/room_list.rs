@@ -2,6 +2,7 @@
 //! computed by `rustket_core::room_list::compute` and converted here.
 
 use rocketchat::ServerUrl;
+use rustket_core::Workspace;
 use rustket_core::config::{SidebarSort, UiPrefs};
 use rustket_core::indicators::IndicatorScheme;
 use rustket_core::room_list::{
@@ -259,6 +260,14 @@ pub struct RoomRow {
     pub dm_status: Option<PresenceStatus>,
     pub last_activity_ms: Option<i64>,
     pub preview: Option<RoomPreview>,
+    /// The server counts nothing unread in the room: no alert, no unread
+    /// message, no mention, no unread thread. Also for a room that hides its
+    /// unread state or is muted, whose `indicator` may show nothing while
+    /// something is unread. No proof that a pushed message was seen (reading
+    /// the last unread thread elsewhere clears the alert of an unseen plain
+    /// message): never take a notification away because of it alone.
+    #[uniffi(default = false)]
+    pub read: bool,
 }
 
 /// What kind of room a row is (the host draws its icon).
@@ -491,7 +500,12 @@ fn encode_query(s: &str) -> String {
 }
 
 impl RoomRow {
-    fn of(item: &RoomListItem, server: &ServerUrl, scheme: IndicatorScheme) -> Self {
+    fn of(
+        item: &RoomListItem,
+        ws: &Workspace,
+        server: &ServerUrl,
+        scheme: IndicatorScheme,
+    ) -> Self {
         Self {
             rid: item.rid.clone(),
             kind: item.kind.into(),
@@ -508,12 +522,13 @@ impl RoomRow {
             dm_status: item.dm_status.map(Into::into),
             last_activity_ms: item.last_activity.map(|t| t.timestamp_millis()),
             preview: item.preview.as_ref().map(RoomPreview::of),
+            read: ws.room(&item.rid).is_some_and(core::room_is_read),
         }
     }
 }
 
 impl RoomSection {
-    fn of(s: &Section, server: &ServerUrl, scheme: IndicatorScheme) -> Self {
+    fn of(s: &Section, ws: &Workspace, server: &ServerUrl, scheme: IndicatorScheme) -> Self {
         let title = match (&s.title, s.id.i18n_key()) {
             (Some(t), _) => TextLabel::verbatim(t),
             (None, Some(key)) => TextLabel::key(key),
@@ -526,7 +541,7 @@ impl RoomSection {
             rooms: s
                 .items
                 .iter()
-                .map(|i| RoomRow::of(i, server, scheme))
+                .map(|i| RoomRow::of(i, ws, server, scheme))
                 .collect(),
             folded: FoldedMark::of(&s.items, scheme),
         }
@@ -537,14 +552,45 @@ impl RoomSection {
 /// left out.
 pub(crate) fn sections(
     computed: &[Section],
+    ws: &Workspace,
     server: &ServerUrl,
     scheme: IndicatorScheme,
 ) -> Vec<RoomSection> {
     computed
         .iter()
         .filter(|s| !s.items.is_empty())
-        .map(|s| RoomSection::of(s, server, scheme))
+        .map(|s| RoomSection::of(s, ws, server, scheme))
         .collect()
+}
+
+/// A row that shows a status (`RoomRow.dm_status`): its place in what
+/// [`sections`] made of the same computed sections, and whose status it is.
+#[derive(Clone)]
+pub(crate) struct Partner {
+    pub(crate) section: usize,
+    pub(crate) row: usize,
+    pub(crate) username: String,
+}
+
+/// The rows of [`sections`] that show a status.
+pub(crate) fn partners(computed: Vec<Section>) -> Vec<Partner> {
+    let mut out = Vec::new();
+    let shown = computed.into_iter().filter(|s| !s.items.is_empty());
+    for (section, s) in shown.enumerate() {
+        for (row, item) in s.items.into_iter().enumerate() {
+            // The core's `dm_status` is the first participant's.
+            if item.dm_status.is_some()
+                && let Some(username) = item.participants.into_iter().next()
+            {
+                out.push(Partner {
+                    section,
+                    row,
+                    username,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The core's options for the mobile room list (design 3.7): no thread rows,
@@ -748,8 +794,13 @@ mod tests {
                 threads: Vec::new(),
                 threads_hidden: 0,
             };
-            if let TextLabel::Localized { text } =
-                RoomSection::of(&section, &server, IndicatorScheme::default()).title
+            if let TextLabel::Localized { text } = RoomSection::of(
+                &section,
+                &Workspace::new(),
+                &server,
+                IndicatorScheme::default(),
+            )
+            .title
             {
                 keys_of(&text, &mut emitted);
             }
@@ -847,7 +898,7 @@ mod tests {
     fn room_rows_are_bounded() {
         use crate::dto::lowered;
         use rocketchat::models::{Message, Room, Subscription, User};
-        use rustket_core::{Change, Workspace};
+        use rustket_core::Change;
         use serde_json::json;
         let big = "b".repeat(1 << 20);
         let mut ws = Workspace::new();
@@ -883,7 +934,7 @@ mod tests {
         let opts = core::RoomListOptions::default();
         let row = |rid: &str| {
             let item = core::item(&ws, ws.room(rid).unwrap(), &opts);
-            RoomRow::of(&item, &server, IndicatorScheme::RocketChat)
+            RoomRow::of(&item, &ws, &server, IndicatorScheme::RocketChat)
         };
         let cut = format!("{}…", "b".repeat(MAX_LABEL - 1));
         let dm = row("d");
@@ -907,6 +958,57 @@ mod tests {
         eprintln!(
             "DM with a megabyte name: row {bytes} bytes; preview by such an author: row {channel_bytes} bytes"
         );
+    }
+
+    /// `read` is what the server counts, not what the row shows: a room that
+    /// hides its unread state shows nothing and is not read.
+    #[test]
+    fn a_row_is_read_when_nothing_is_unread() {
+        use rocketchat::models::Subscription;
+        use rustket_core::Change;
+        use serde_json::json;
+        let server = ServerUrl::parse("https://chat.example.com").unwrap();
+        for scheme in [IndicatorScheme::RocketChat, IndicatorScheme::Rustket] {
+            for hidden in [false, true] {
+                for (unread, read) in [
+                    (json!({}), true),
+                    (json!({"alert": true}), false),
+                    (json!({"unread": 2}), false),
+                    (json!({"tunread": ["t1"]}), false),
+                    // Left over once a thread read elsewhere cleared the alert.
+                    (json!({"userMentions": 1}), false),
+                    (json!({"groupMentions": 1}), false),
+                    // Dropped over its bound: the list is empty.
+                    (json!({"tunread": ["t".repeat(300)]}), false),
+                    (
+                        json!({"tunread": [], "tunreadUser": [], "tunreadGroup": []}),
+                        true,
+                    ),
+                ] {
+                    let mut sub = json!({"_id": "s", "rid": "c", "t": "c", "name": "dev",
+                        "open": true, "hideUnreadStatus": hidden, "disableNotifications": hidden,
+                        "u": {"_id": "me", "username": "me"}});
+                    for (k, v) in unread.as_object().unwrap() {
+                        sub[k] = v.clone();
+                    }
+                    let mut ws = Workspace::new();
+                    ws.apply_subscription(
+                        Change::Inserted,
+                        serde_json::from_value::<Subscription>(sub).unwrap(),
+                    );
+                    let opts = core::RoomListOptions {
+                        scheme,
+                        ..Default::default()
+                    };
+                    let rows = sections(&core::compute(&ws, &opts, ""), &ws, &server, scheme);
+                    let row = &rows[0].rooms[0];
+                    assert_eq!(row.read, read, "{unread} hidden {hidden}");
+                    if hidden && unread.get("alert").is_some() {
+                        assert!(!row.indicator.marked, "a hidden alert shows nothing");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

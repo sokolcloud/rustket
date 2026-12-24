@@ -235,6 +235,6 @@ extension RoomRow {
             indicator: Indicator(count: 0, variant: nil, dot: false, highlighted: false, marked: false),
             favorite: false, muted: false, readOnly: false, encrypted: false, invited: false, hasDraft: false,
             dmStatus: .online, lastActivityMs: 1000,
-            preview: RoomPreview(kind: .text, text: L10n.mobile_text(text: preview), tsMs: 1000))
+            preview: RoomPreview(kind: .text, text: L10n.mobile_text(text: preview), tsMs: 1000), read: true)
     }
 }

@@ -52,10 +52,11 @@ fun row(
     dm: PresenceStatus? = null,
     preview: RoomPreview? = null,
     roomName: String = name,
+    read: Boolean = !indicator.marked,
 ) = RoomRow(
     rid, kind, name, roomName, "https://chat.example.com/avatar/room/$rid?size=128", indicator, favorite, muted,
     readOnly = false, encrypted = encrypted, invited = invited, hasDraft = draft, dmStatus = dm,
-    lastActivityMs = 1_000L, preview = preview,
+    lastActivityMs = 1_000L, preview = preview, read = read,
 )
 
 fun section(id: String, vararg rows: RoomRow, kind: SectionKind? = null, folded: FoldedMark? = null) =

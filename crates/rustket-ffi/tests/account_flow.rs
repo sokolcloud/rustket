@@ -16,8 +16,8 @@ use rustket_core::ServerId;
 use rustket_ffi::{
     Account, AccountNotice, AccountObserver, AccountPhase, AccountSnapshot, AuthRejection,
     BadgeVariant, Connection, ErrorKind, FfiError, LoginOutcome, LoginService, LoginServiceKind,
-    RoomKind, RoomListSnapshot, RoomRow, Rustket, SecretsBackend, SignedOutReason, SyncStatus,
-    TextLabel, TextValue, TwoFactorMethod,
+    PresenceStatus, RoomKind, RoomListSnapshot, RoomRow, Rustket, SecretsBackend, SignedOutReason,
+    SyncStatus, TextLabel, TextValue, TwoFactorMethod,
 };
 use serde_json::{Value, json};
 use support::account::*;
@@ -375,6 +375,46 @@ fn password_login_starts_session_and_publishes_room_list() {
     });
     assert!(config.contains("alice"));
     assert!(!config.contains(TOKEN));
+}
+
+/// Over the session's stream: strangers' statuses publish no room list, the
+/// partner of a direct message's gives one.
+#[test]
+fn only_a_partners_status_brings_a_new_list() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (_rk, account, _dirs) = account_on(&mock, "statuses");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    sign_in(&account, &rec);
+    mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/subscriptions-changed"),
+        json!(["inserted", {"_id": "s-dm", "rid": "r-dm", "t": "d", "name": "bob",
+            "fname": "Bob", "open": true, "alert": false, "unread": 0,
+            "ts": {"$date": 1_794_067_000_000i64},
+            "_updatedAt": {"$date": 1_794_067_000_000i64},
+            "u": {"_id": UID, "username": "alice"}}]),
+    );
+    let before = rec.wait_list("the direct message", |l| row(l, "r-dm").is_some());
+    assert!(row(&before, "r-dm").unwrap().read);
+    let status = |uid: &str, name: &str, status: u8| {
+        mock.stream(
+            "stream-notify-logged",
+            "user-status",
+            json!([[uid, name, status, null, name, ["user"], null, null]]),
+        );
+    };
+    for n in 0..20 {
+        status(&format!("u-{n}"), &format!("stranger{n}"), 1);
+    }
+    status("u-bob", "bob", 2);
+    let after = rec.wait_list("bob away", |l| {
+        row(l, "r-dm").is_some_and(|r| r.dm_status == Some(PresenceStatus::Away))
+    });
+    assert_eq!(after.revision, before.revision + 1);
 }
 
 #[test]

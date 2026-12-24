@@ -120,7 +120,8 @@ final class RoomLineTests: XCTestCase {
             rid: "1", kind: .direct, name: "Room", roomName: "", avatarUrl: "", indicator: indicator,
             favorite: favorite, muted: muted, readOnly: false, encrypted: false, invited: invited, hasDraft: false,
             dmStatus: status, lastActivityMs: lastActivityMs,
-            preview: preview.map { RoomPreview(kind: .text, text: L10n.mobile_text(text: $0), tsMs: 1000) })
+            preview: preview.map { RoomPreview(kind: .text, text: L10n.mobile_text(text: $0), tsMs: 1000) },
+            read: !indicator.marked)
         return .room(row, key: "r:1")
     }
 

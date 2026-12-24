@@ -700,6 +700,14 @@ the notice.
   latest, or without an observer the list as it was when the observer went.
   `RoomListSnapshot { revision, filter, loaded, sections, unread_total }`;
   sections without rooms are left out.
+- A list equal to the last one is not published and its `revision` stays: a
+  call that changed nothing returns without a new list, so never wait for a
+  higher `revision` after a call. Without a filter, people's statuses alone
+  cost no new computation: the partners' statuses in the list the actor keeps
+  are read again, and the list is published when one of them (`dm_status`)
+  changed. With a filter a status computes the list anew (the filter also
+  finds a partner by the name that comes with a status). A new observer gets
+  the list as it is, a restarted actor publishes its own first list.
 - `unread_total`: the unread messages of all rooms together, as the desktop's
   badge counts them (`rc_workspace_signal`), whatever the filter shows. Rooms
   without a number, threads, rooms whose counter the user hid, archived and
@@ -732,6 +740,15 @@ the notice.
   `sidebar.flag.red` for a flag the user has not named, or the group's or
   flag's own name). `RoomRow.rid` is the row's
   stable key. No thread rows; favorites are shown.
+- `RoomRow.read`: the server counts nothing unread in the room (no alert, no
+  unread message, no mention, no unread thread), also for a room that hides
+  its unread state or is muted. `Indicator.marked` false does not say so: it
+  is what the row shows. `read` does not prove that a pushed message was seen.
+  With the default `Unread_Count` a plain message sets only the alert, and
+  reading the last unread thread elsewhere clears it while the message is
+  unseen; a thread reply also sent to the channel is pushed to people whose
+  subscription it does not touch. So never take a notification away because of
+  `read` alone.
 - `RoomSection.folded` (`FoldedMark { count, variant, dot, rooms }`): what the
   section's header shows while the host folds it, computed by the core for
   the scheme in force; `None` when no room of it counts. Rocket.Chat scheme
