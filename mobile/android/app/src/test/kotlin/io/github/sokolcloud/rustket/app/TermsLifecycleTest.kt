@@ -1,6 +1,6 @@
 package io.github.sokolcloud.rustket.app
 
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,7 +27,7 @@ class TermsLifecycleTest {
     }
 
     private class Recorder : CoreLifecycle {
-        val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val calls = CopyOnWriteArrayList<String>()
 
         override suspend fun start() {
             calls += "start"

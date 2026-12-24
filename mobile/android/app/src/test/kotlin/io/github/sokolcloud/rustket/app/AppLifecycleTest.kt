@@ -1,7 +1,7 @@
 package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.ffi.FfiException
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,7 +72,7 @@ class AppLifecycleTest {
     }
 
     private class Recorder : CoreLifecycle {
-        val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val calls = CopyOnWriteArrayList<String>()
         val startGate = CompletableDeferred<Unit>()
         var failStarts = 0
 

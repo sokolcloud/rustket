@@ -10,7 +10,6 @@ import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.ffi.StorageFailure
 import io.github.sokolcloud.rustket.waitUntil
 import java.io.File
-import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -33,7 +32,7 @@ class TermsCoreTest {
 
     /** The facade's lifecycle calls, recorded, then made. */
     private class Life(private val rustket: Rustket) : LifeCalls {
-        val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val calls = CopyOnWriteArrayList<String>()
         private val real = LifeCalls.of(rustket)
 
         override fun beginSuspended() {
