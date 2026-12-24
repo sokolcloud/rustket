@@ -330,6 +330,18 @@ has_look() {
     }
 }
 
+# Gives the simulator the appearance $1 and the text size $2.
+take_look() {
+    run simctl ui "$simulator" appearance "$1" && run simctl ui "$simulator" content_size "$2" && has_look "$1" "$2"
+}
+
+# Whether the last run of the pass $1 ended before any test began, because the system did not start the program
+# that holds the tests. The app is not started then either, so this tells nothing about it.
+runner_did_not_start() {
+    local log="$build/walks-$1.log"
+    ! grep -q "^Test Case '" "$log" && grep -q 'Failed to install or launch the test runner' "$log"
+}
+
 pass() {
     local name look size walk one language folder old_appearance only=()
     case "$1" in
@@ -372,7 +384,7 @@ pass() {
     fi
     # What the last pass could not put back is not the simulator's own look.
     put_back || return 1
-    rm -rf "$folder"
+    rm -rf "$folder" "$build/walks-$name-first.log"
     mkdir -p "$folder" || return 1
 
     if ! setting appearance; then
@@ -388,12 +400,19 @@ pass() {
     text_size="$answer"
 
     local code=0
-    if run simctl ui "$simulator" appearance "$look" && run simctl ui "$simulator" content_size "$size" &&
-        has_look "$look" "$size"; then
+    if take_look "$look" "$size"; then
         extra=("TEST_RUNNER_RUSTKET_SHOTS=$shots" "TEST_RUNNER_RUSTKET_PASS=$name"
             "TEST_RUNNER_RUSTKET_LANGUAGE=$language")
         for one in $walk; do only+=("-only-testing:RustketUITests/$one"); done
         run_tests "$name" "${only[@]}" || code=1
+        if [ "$code" -ne 0 ] && runner_did_not_start "$name"; then
+            echo "==> $name: a second start, the test runner did not start"
+            echo "$name | a second start | the test runner did not start" >>"$folder/audit.txt"
+            mv "$build/walks-$name.log" "$build/walks-$name-first.log"
+            run simctl shutdown "$simulator" || true
+            boot_simulator
+            if take_look "$look" "$size" && run_tests "$name" "${only[@]}"; then code=0; fi
+        fi
         # Pictures and checks of another look are worth nothing.
         has_look "$look" "$size" || code=1
         echo "    pictures: $folder"

@@ -577,6 +577,10 @@ then runs a second time from its beginning (`WalkCase`), and `audit.txt` has a l
 failures of the first one were left out. A pass has one such second try: an app that hangs in both, or in another
 test, fails. Such a line is looked at as a failure is: the times in the log tell a slow Mac from an app that hung.
 
+The system may also refuse to start the program that holds the tests. When no test of a pass has begun for that
+reason, `walks.sh` boots the simulator anew and starts the pass once more, with a line `a second start` in its output
+and in `audit.txt`. The unit tests get none: the app itself is their program.
+
 Never reached by a walk: saving the acceptance and its failure, the start and a failed start, a
 server being added, a refused "Add", a workspace being restored, removed, waiting for the keychain or
 failed, a removal that fails, the warning that comes only after "Remove", "Load older messages" (the core follows
