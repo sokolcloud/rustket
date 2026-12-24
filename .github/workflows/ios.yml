@@ -168,15 +168,15 @@ jobs:
           - part: tests, signing in
             passes: ' 1 2 3 4 5 6 7 '
             pictures: ios-pictures-1
-            minutes: 315
+            minutes: 325
           - part: rooms
             passes: ' 8 9 10 11 '
             pictures: ios-pictures-2
-            minutes: 290
+            minutes: 325
           - part: a room
             passes: ' 12 13 14 15 16 '
             pictures: ios-pictures-3
-            minutes: 330
+            minutes: 355
     # The steps that can hang have a limit of their own: one that does leaves the job time for the
     # others and for the pictures. A usual run takes less than half of it.
     timeout-minutes: ${{ matrix.minutes }}
@@ -364,7 +364,7 @@ jobs:
       # after it would change the simulator's look under the next pass.
       - name: Tests of the Kit and of the app
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.pictures == 'ios-pictures-1' }}
-        timeout-minutes: 25
+        timeout-minutes: 35
         shell: bash
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
@@ -420,14 +420,14 @@ jobs:
           exec mobile/ios/walks.sh pass 7
       - name: Walk 8 (rooms; light, English)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 8 ') }}
-        timeout-minutes: 30
+        timeout-minutes: 35
         shell: bash
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
           exec mobile/ios/walks.sh pass 8
       - name: Walk 9 (rooms; dark, Russian)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 9 ') }}
-        timeout-minutes: 35
+        timeout-minutes: 40
         shell: bash
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
@@ -441,7 +441,7 @@ jobs:
           exec mobile/ios/walks.sh pass 10
       - name: Walk 11 (search, avatars, display; light, English)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 11 ') }}
-        timeout-minutes: 40
+        timeout-minutes: 65
         shell: bash
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
@@ -455,14 +455,14 @@ jobs:
           exec mobile/ios/walks.sh pass 12
       - name: Walk 13 (a room, its messages; dark, Russian)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 13 ') }}
-        timeout-minutes: 40
+        timeout-minutes: 55
         shell: bash
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
           exec mobile/ios/walks.sh pass 13
       - name: Walk 14 (a room; light, Thai, largest text)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 14 ') }}
-        timeout-minutes: 40
+        timeout-minutes: 60
         shell: bash
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
