@@ -18,7 +18,7 @@ use rustket_push_gateway::clock::ManualClock;
 use rustket_push_gateway::{Config, Gateway, Limits};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{Notify, watch};
 
 pub const SECRET: &str = "Secret-Path-0123456789_abcdefghijKLMN";
@@ -818,10 +818,9 @@ pub async fn wait_until(what: &str, f: impl Fn() -> bool) {
     }
 }
 
-/// An address nothing listens on.
-pub async fn closed_addr() -> SocketAddr {
-    let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let a = l.local_addr().expect("addr");
-    drop(l);
-    a
+/// An address nothing listens on. Nobody else gets its port while the socket is held.
+pub fn closed_addr() -> (SocketAddr, TcpSocket) {
+    let s = TcpSocket::new_v4().expect("socket");
+    s.bind(([127, 0, 0, 1], 0).into()).expect("bind");
+    (s.local_addr().expect("addr"), s)
 }

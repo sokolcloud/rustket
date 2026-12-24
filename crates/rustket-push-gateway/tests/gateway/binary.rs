@@ -427,7 +427,8 @@ fn write_apple_config(dir: &Path, production: &str, sandbox: Option<&str>) -> st
 
 /// Runs the binary with proxies set that would fail each call: (exit code, stdout, stderr).
 async fn run_apple(flag: &'static str, cfg: std::path::PathBuf) -> (Option<i32>, String, String) {
-    let closed = format!("http://{}", closed_addr().await);
+    let (addr, _held) = closed_addr();
+    let closed = format!("http://{addr}");
     tokio::task::spawn_blocking(move || {
         let mut cmd = Command::new(BIN);
         cmd.arg(flag).arg(&cfg);
@@ -546,7 +547,8 @@ async fn check_apple_asks_each_environment_once() {
     }
     assert_ne!(seen[0].token(), seen[1].token());
     // nobody there, and no table
-    let gone = write_apple_config(&dir, &format!("http://{}", closed_addr().await), None);
+    let (addr, _held) = closed_addr();
+    let gone = write_apple_config(&dir, &format!("http://{addr}"), None);
     let (code, out, _) = run_apple("--check-apple", gone).await;
     assert_eq!(code, Some(2));
     assert_eq!(out, "could not find out (production): no connection\n");

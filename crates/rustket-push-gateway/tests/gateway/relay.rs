@@ -97,8 +97,9 @@ async fn upstream_answers_come_back() {
 
 #[tokio::test]
 async fn upstream_unreachable_is_502() {
+    let (addr, _held) = closed_addr();
     let gw = start_gateway(Setup {
-        upstream: format!("http://{}", closed_addr().await),
+        upstream: format!("http://{addr}"),
         ..Setup::default()
     })
     .await;
