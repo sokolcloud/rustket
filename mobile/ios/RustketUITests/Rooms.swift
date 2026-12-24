@@ -152,13 +152,13 @@ extension Walk {
     }
 
     /// The number of every line that shows one is in the picture, not only in the tree: its frame is mostly
-    /// of another colour than the line's ground.
-    func checkBadges(_ name: String, picture: Data, file: StaticString, line: UInt) throws {
+    /// of another colour than the line's ground. Of the lines that end `above` a message in the picture.
+    func checkBadges(_ name: String, picture: Data, above: CGFloat, file: StaticString, line: UInt) throws {
         let rooms = try rooms
         guard !hasSheet else { return }
         let window = window
         // The home indicator may lie over the last points, and the search field stands over them.
-        let end = min(window.maxY - 40, free.maxY)
+        let end = min(window.maxY - 40, free.maxY, above)
         let seen = rooms.lines.filter { $0.frame.minY >= rooms.top && $0.frame.maxY <= end }
         guard seen.contains(where: { $0.badge != nil }) else {
             XCTAssertFalse(Self.withNumbers.contains(name), "\(name): no number", file: file, line: line)

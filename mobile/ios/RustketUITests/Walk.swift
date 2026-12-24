@@ -235,6 +235,13 @@ final class Walk {
         return CGRect(x: window.minX, y: top, width: window.width, height: bottom - top)
     }
 
+    /// Where the ground of a message begins, 12 points above its words; without one there is no end.
+    private var messageTop: CGFloat {
+        let message = element("message.text")
+        guard message.exists, let words = try? message.snapshot() else { return .infinity }
+        return words.frame.minY - 12
+    }
+
     /// The keyboard goes away, and does not come back without a tap on the field.
     func expectNoKeyboard(after what: String, file: StaticString = #filePath, line: UInt = #line) async throws {
         guard try await wait(40, { keyboard == nil }) else {
@@ -458,6 +465,8 @@ final class Walk {
     }
 
     private func record(_ name: String, still: Bool, file: StaticString, line: UInt) async throws -> Shown {
+        // A message goes by itself, and may have gone when the numbers are looked for in this picture.
+        let message = messageTop
         let picture = still ? try await stillPicture() : picture()
         try save(name, picture: picture, tree: tree())
         if keyboard != nil, panel == nil {
@@ -468,7 +477,9 @@ final class Walk {
         if hasSheet { expectWholeChoices(name, file: file, line: line) }
         if shown.hasRooms || hasStrip && !element("room.title").exists { try checkRooms(name, file: file, line: line) }
         if shown.hasTimeline { try checkTimeline(name, file: file, line: line) }
-        if shown.hasRooms { try checkBadges(name, picture: picture, file: file, line: line) }
+        if shown.hasRooms {
+            try checkBadges(name, picture: picture, above: min(message, messageTop), file: file, line: line)
+        }
         // The ground dims what lies under a sheet.
         if shown.menu.isEmpty, !shown.hasAlert, !hasSheet,
             let account = shown.controls.first(where: { $0.id == "rooms.account" })
