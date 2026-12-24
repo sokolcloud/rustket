@@ -5101,3 +5101,593 @@ fn explicit_status_releases_the_hold_and_sign_out_keeps_it() {
     let e = app.config.server(&sid).unwrap();
     assert!(e.status_hold.is_some() && e.status_expiry.is_some());
 }
+
+// --- clicks on the messages of apps ------------------------------------------------
+
+fn app_click(sid: &ServerId, app: &App, block: &str, value: &str) -> Message {
+    use rustket::uikit::{ActionRequest, Msg, SurfaceKey, UiKitMsg};
+    let msg = UiKitMsg::Change {
+        req: ActionRequest {
+            surface: SurfaceKey::Message {
+                rid: "L1".into(),
+                mid: "m1".into(),
+                tmid: None,
+            },
+            app_id: Some("app1".into()),
+            block_id: block.into(),
+            block: 0,
+            action_id: "a".into(),
+            value: Some(value.into()),
+            url: None,
+            in_video_conf: false,
+        },
+        emit: true,
+        confirm: None,
+    };
+    let epoch = app.servers[sid].generation;
+    Message::UiKit(sid.clone(), epoch, Msg::Ui { rid: None, msg })
+}
+
+/// Bob's message `m1`, edited at `edited`.
+fn bobs_message(app: &mut App, sid: &ServerId, text: &str, edited: Option<i64>) {
+    let mut m: rocketchat::models::Message = serde_json::from_value(serde_json::json!({
+        "_id": "m1", "rid": "L1", "msg": text, "u": {"_id": "B", "username": "bob"}
+    }))
+    .unwrap();
+    m.ts = RcDate::from_millis(T0);
+    m.edited_at = edited.and_then(RcDate::from_millis);
+    let s = app.servers.get_mut(sid).unwrap();
+    s.workspace.apply_message(m);
+}
+
+/// Whether the question or confirmation on top is armed, and its stamp.
+fn top_armed(app: &App) -> (bool, u64) {
+    match app.modals.last() {
+        Some(Modal::ConfirmApp { armed, stamp, .. } | Modal::ConfirmToken { armed, stamp, .. }) => {
+            (*armed, *stamp)
+        }
+        _ => panic!("no confirmation on top"),
+    }
+}
+
+/// The time the top one needs has passed.
+fn arm(app: &mut App) {
+    let (_, stamp) = top_armed(app);
+    let _ = app.update(Message::ArmConfirm(stamp));
+    assert!(top_armed(app).0);
+}
+
+fn say_yes(app: &mut App) {
+    let _ = app.update(Message::Modal(ModalMessage::ConfirmApp));
+}
+
+/// A card in the corner may stand over the yes: when one leaves, a click
+/// meant for it does not count as the yes.
+#[tokio::test]
+async fn a_card_that_leaves_the_corner_disarms() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, sid, _) = livechat_app(dir.path(), serde_json::json!({}));
+    let sent = |app: &App| app.servers[&sid].workspace.uikit().busy();
+    app.toasts.clear();
+    bobs_message(&mut app, &sid, "", None);
+    let click = app_click(&sid, &app, "b", "1");
+    let _ = app.update(click);
+    for id in [900, 901] {
+        app.toasts.push(rustket_ui::widget::Toast {
+            id,
+            kind: rustket_ui::widget::BannerKind::Info,
+            title: "x".into(),
+            body: String::new(),
+            action: None,
+        });
+    }
+    arm(&mut app);
+    let _ = app.update(Message::Noop);
+    assert!(top_armed(&app).0, "a card that comes or stays");
+    let _ = app.update(Message::CloseToast(900));
+    let (armed, stamp) = top_armed(&app);
+    assert!(!armed && stamp != 0, "it counts anew");
+    say_yes(&mut app);
+    assert_eq!((app.modals.len(), sent(&app)), (1, 0));
+
+    // The card of a call.
+    let call = rocketchat::models::VideoConference {
+        id: "c1".into(),
+        kind: rocketchat::models::VideoConfKind::Direct,
+        rid: "L1".into(),
+        status: rocketchat::models::VideoConfStatus::Calling,
+        created_by: Some(UserRef {
+            id: "B".into(),
+            username: Some("bob".into()),
+            name: None,
+        }),
+        provider_name: "jitsi".into(),
+        ..Default::default()
+    };
+    app.calls.inject_incoming(&sid, "A", &call);
+    let _ = app.update(Message::Noop);
+    arm(&mut app);
+    let m = rustket::videoconf::Message::Mute(sid.clone(), "c1".into());
+    let _ = app.update(Message::Calls(m));
+    assert!(app.calls.manager(&sid).unwrap().incoming().next().is_none());
+    assert!(!top_armed(&app).0, "the card of a call");
+
+    // The card of an update, also when it changes.
+    #[cfg(feature = "self-update")]
+    {
+        use rustket::updater::state::Phase;
+        let failed = Phase::Failed {
+            release: None,
+            version: "9.9.9".parse().unwrap(),
+            error: rustket::updater::UpdateError::NoAsset,
+            file: None,
+        };
+        app.updater.phase = failed;
+        let _ = app.update(Message::Noop);
+        arm(&mut app);
+        app.updater.phase = Phase::Idle;
+        let _ = app.update(Message::Noop);
+        assert!(!top_armed(&app).0, "the card of an update");
+    }
+
+    // The confirmation of a sign-in link likewise.
+    app.modals.clear();
+    app.modals.push(Modal::ConfirmToken {
+        server_id: sid.clone(),
+        credentials: Credentials::new("A", "tok"),
+        user: Box::new(user("A", "alice")),
+        armed: false,
+        stamp: 0,
+    });
+    let _ = app.update(Message::Noop);
+    arm(&mut app);
+    let _ = app.update(Message::CloseToast(901));
+    assert!(!top_armed(&app).0);
+}
+
+/// A message edited under the question: the question says so, shows the text
+/// and starts its time anew; the yes then counts.
+#[tokio::test]
+async fn an_edit_under_the_question_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, sid, _) = livechat_app(dir.path(), serde_json::json!({}));
+    let sent = |app: &App| app.servers[&sid].workspace.uikit().busy();
+    let changed = |app: &App| match app.modals.last() {
+        Some(Modal::ConfirmApp { question, .. }) => question.changed.clone(),
+        _ => panic!("no question"),
+    };
+    bobs_message(&mut app, &sid, "Lunch?", None);
+    let click = app_click(&sid, &app, "b", "1");
+    let _ = app.update(click);
+    arm(&mut app);
+    assert_eq!(changed(&app), None);
+    bobs_message(&mut app, &sid, "Dinner?", Some(T0 + 5_000));
+    let _ = app.update(Message::Noop);
+    let (armed, stamp) = top_armed(&app);
+    assert!(!armed && stamp != 0);
+    assert_eq!(changed(&app).as_deref(), Some("Dinner?"));
+    say_yes(&mut app);
+    assert_eq!((app.modals.len(), sent(&app)), (1, 0));
+    arm(&mut app);
+    say_yes(&mut app);
+    assert_eq!((app.modals.len(), sent(&app)), (0, 1));
+}
+
+/// The question goes with the place it was asked in: not over the settings,
+/// nor over another server.
+#[tokio::test]
+async fn a_question_goes_with_its_place() {
+    use rustket::workspace::rail::Message as Rail;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, sid, _) = livechat_app(dir.path(), serde_json::json!({}));
+    let other = app
+        .config
+        .add_server(ServerEntry::new("https://other.example.com", "Other"));
+    bobs_message(&mut app, &sid, "", None);
+    for away in ["settings", "server"] {
+        let click = app_click(&sid, &app, "b", "1");
+        let _ = app.update(click);
+        arm(&mut app);
+        let toasts = app.toasts.len();
+        if away == "settings" {
+            let _ = app.update(Message::Rail(Rail::Settings));
+        } else {
+            app.active = Some(other.clone());
+            let _ = app.update(Message::Noop);
+        }
+        assert!(app.modals.is_empty(), "{away}");
+        assert_eq!(app.toasts.len(), toasts + 1, "{away}");
+        assert_eq!(
+            app.toasts[toasts].title,
+            "Your click was not sent to the app. Click again."
+        );
+        say_yes(&mut app);
+        assert_eq!(app.servers[&sid].workspace.uikit().busy(), 0, "{away}");
+        let _ = app.update(Message::Rail(Rail::Select(sid.clone())));
+    }
+}
+
+/// A second click on the same element takes the place of the first one's
+/// question; under the terms no question arms or stays armed.
+#[tokio::test]
+async fn an_element_has_one_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, sid, _) = livechat_app(dir.path(), serde_json::json!({}));
+    bobs_message(&mut app, &sid, "", None);
+    for (block, value) in [("b", "1"), ("c", "2")] {
+        let click = app_click(&sid, &app, block, value);
+        let _ = app.update(click);
+    }
+    arm(&mut app);
+    let click = app_click(&sid, &app, "b", "3");
+    let _ = app.update(click);
+    assert_eq!(app.modals.len(), 2);
+    let (armed, stamp) = top_armed(&app);
+    assert!(!armed && stamp != 0);
+    let values: Vec<_> = app
+        .modals
+        .iter()
+        .map(|m| match m {
+            Modal::ConfirmApp { question, .. } => question.sent.last().unwrap().1.clone(),
+            _ => panic!("no question"),
+        })
+        .collect();
+    assert_eq!(values, ["2", "3"]);
+
+    arm(&mut app);
+    let terms = app.config.accepted_terms;
+    app.config.accepted_terms = 0;
+    let _ = app.update(Message::Noop);
+    assert_eq!(top_armed(&app), (false, 0));
+    app.config.accepted_terms = terms;
+    let _ = app.update(Message::Noop);
+    let (armed, stamp) = top_armed(&app);
+    assert!(!armed && stamp != 0);
+}
+
+/// The question before a click goes to an app counts a yes only after it was
+/// on top for a while, once, and goes with the session it was made in.
+#[tokio::test]
+async fn a_click_for_an_app_waits_for_an_armed_yes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, sid, _) = livechat_app(dir.path(), serde_json::json!({}));
+    bobs_message(&mut app, &sid, "", None);
+    // Each value is another button.
+    let click = |app: &mut App, value: &str| {
+        let m = app_click(&sid, app, value, value);
+        let _ = app.update(m);
+    };
+    let top = |app: &App| match app.modals.last() {
+        Some(Modal::ConfirmApp {
+            armed,
+            stamp,
+            question,
+            ..
+        }) => Some((*armed, *stamp, question.sent.last().unwrap().1.clone())),
+        _ => None,
+    };
+    let sent = |app: &App| app.servers[&sid].workspace.uikit().busy();
+    let yes = |app: &mut App| {
+        let _ = app.update(Message::Modal(ModalMessage::ConfirmApp));
+    };
+
+    click(&mut app, "1");
+    let (armed, stamp, _) = top(&app).unwrap();
+    assert!(!armed && stamp != 0);
+    yes(&mut app);
+    assert_eq!((app.modals.len(), sent(&app)), (1, 0), "not armed yet");
+    let _ = app.update(Message::ArmConfirm(stamp + 1000));
+    assert!(!top(&app).unwrap().0, "another showing's timer");
+    // A later question waits below; the first one stays on top.
+    click(&mut app, "2");
+    assert!(top(&app).unwrap().2.contains('1'));
+    let _ = app.update(Message::ArmConfirm(stamp));
+    yes(&mut app);
+    assert_eq!((app.modals.len(), sent(&app)), (1, 1));
+    // The next one starts disarmed: the same double click does not reach it.
+    let (armed, stamp, text) = top(&app).unwrap();
+    assert!(!armed && text.contains('2'));
+    yes(&mut app);
+    assert_eq!((app.modals.len(), sent(&app)), (1, 1));
+    // Covered, it has to arm anew.
+    let _ = app.update(Message::ArmConfirm(stamp));
+    assert!(top(&app).unwrap().0);
+    app.modals.push(Modal::Shortcuts);
+    let _ = app.update(Message::Noop);
+    app.modals.pop();
+    let _ = app.update(Message::Noop);
+    assert!(!top(&app).unwrap().0);
+    // Closing it is a no.
+    let _ = app.update(Message::CloseModal);
+    assert_eq!((app.modals.len(), sent(&app)), (0, 1));
+
+    // Nor does it arm, or stay armed, under the dialog of a call.
+    let call = || {
+        let call_id = String::from("c");
+        Some((sid.clone(), rustket::videoconf::Dialog::Info { call_id }))
+    };
+    app.calls.dialog = call();
+    click(&mut app, "4");
+    assert_eq!(top(&app).map(|t| (t.0, t.1)), Some((false, 0)));
+    app.calls.dialog = None;
+    let _ = app.update(Message::Noop);
+    let (armed, stamp, _) = top(&app).unwrap();
+    assert!(!armed && stamp != 0);
+    let _ = app.update(Message::ArmConfirm(stamp));
+    assert!(top(&app).unwrap().0);
+    app.calls.dialog = call();
+    let _ = app.update(Message::Noop);
+    app.calls.dialog = None;
+    let _ = app.update(Message::Noop);
+    yes(&mut app);
+    assert_eq!((app.modals.len(), sent(&app)), (1, 1));
+    let _ = app.update(Message::CloseModal);
+
+    // Away from the server the click does not go out, and the person is told.
+    let _ = app.update(Message::Rail(rustket::workspace::rail::Message::Settings));
+    let toasts = app.toasts.len();
+    click(&mut app, "5");
+    assert_eq!((app.modals.len(), sent(&app)), (0, 1));
+    assert_eq!(app.toasts.len(), toasts + 1);
+    assert!(app.toasts[toasts].body.is_empty());
+    let _ = app.update(Message::Rail(rustket::workspace::rail::Message::Select(
+        sid.clone(),
+    )));
+
+    // It does not outlive its session.
+    click(&mut app, "3");
+    assert!(top(&app).is_some());
+    app.servers.get_mut(&sid).unwrap().generation += 1;
+    let _ = app.update(Message::Noop);
+    assert!(top(&app).is_none());
+    assert_eq!(sent(&app), 1);
+}
+
+/// The app's window without a screen: what keys do to the widgets of the
+/// view shown.
+struct Keys {
+    cache: iced_runtime::user_interface::Cache,
+    renderer: iced::Renderer,
+}
+
+impl Keys {
+    fn new() -> Self {
+        Self {
+            cache: Default::default(),
+            renderer: iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
+                iced::Font::DEFAULT,
+                iced::Pixels(14.0),
+            )),
+        }
+    }
+
+    /// Shows `app`, moves the cursor into the field `focus` and presses `key`;
+    /// what this publishes goes to the app.
+    fn press(&mut self, app: &mut App, focus: Option<&str>, key: iced::keyboard::Key) {
+        use iced::advanced::widget::{Id, operation::focusable};
+        use iced::keyboard::{Event, Key, Location, Modifiers, key as keys};
+        let text = match &key {
+            Key::Character(c) => c.clone(),
+            _ => "\r".into(),
+        };
+        let event = iced::Event::Keyboard(Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keys::Physical::Unidentified(keys::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: Some(text),
+            repeat: false,
+        });
+        let mut msgs = Vec::new();
+        let mut ui = iced_runtime::user_interface::UserInterface::build(
+            app.view(),
+            iced::Size::new(1280.0, 800.0),
+            std::mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        if let Some(id) = focus {
+            let mut op = focusable::focus::<()>(Id::from(id.to_owned()));
+            ui.operate(&self.renderer, &mut op);
+        }
+        let _ = ui.update(
+            &[event],
+            iced::mouse::Cursor::Unavailable,
+            &mut self.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut msgs,
+        );
+        self.cache = ui.into_cache();
+        for m in msgs {
+            let _ = app.update(m);
+        }
+    }
+}
+
+/// A view in the place of another one does not take the keys typed for that
+/// one: neither the text nor Enter. An app that updates its own view does not
+/// interrupt who types into it.
+#[tokio::test]
+async fn a_view_in_anothers_place_takes_no_keys() {
+    use iced::keyboard::{Key, key::Named};
+    use rocketchat::uikit::{InteractionResponse, ServerInteraction};
+    use rustket::uikit::Msg;
+    use rustket_core::uikit::{InteractionResult, Origin, OriginKind};
+    use serde_json::{Value, json};
+
+    let view = |app: &str, id: &str| {
+        json!({
+            "appId": app, "id": id, "viewId": id, "type": "modal",
+            "title": {"type": "plain_text", "text": "T"},
+            "submit": {"type": "button", "actionId": "s", "blockId": "s",
+                "text": {"type": "plain_text", "text": "Go"}},
+            "blocks": [{"type": "input", "blockId": "b",
+                "label": {"type": "plain_text", "text": "L"},
+                "element": {"type": "plain_text_input", "actionId": "field"}}]})
+    };
+    let answer = |app: &mut App, sid: &ServerId, by: &str, kind: &str, view: Value| {
+        let origin = Origin::new(OriginKind::ActionButton(
+            rocketchat::models::ButtonContext::RoomAction,
+        ))
+        .rid(Some("L1"));
+        let s = app.servers.get_mut(sid).unwrap();
+        let epoch = s.generation;
+        let now = std::time::Instant::now();
+        let trigger = s.workspace.uikit_mut().begin(Some(by), origin, now);
+        let si = json!({"type": kind, "triggerId": trigger, "appId": by, "view": view});
+        let result = InteractionResult::Response(InteractionResponse::Interaction(
+            ServerInteraction::from_value(si),
+        ));
+        let task = app.update(Message::UiKit(
+            sid.clone(),
+            epoch,
+            Msg::Finished { trigger, result },
+        ));
+        drop(task);
+    };
+    // What the field shows: the state of a view, the text of a banner.
+    let text = |app: &App, sid: &ServerId, key: &str, id: &str| {
+        let u = app.servers[sid].workspace.uikit();
+        let of = |s: &rustket_core::uikit::ViewState| {
+            s.get("field").and_then(Value::as_str).map(str::to_owned)
+        };
+        let view = match &key[..1] {
+            "v" => u.modal().map(|m| (of(&m.state), m.submitting)),
+            "c" => u.bar(id).map(|b| (of(&b.state), b.submitting)),
+            _ => None,
+        };
+        let (text, submitting) =
+            view.unwrap_or_else(|| (u.scratch().texts.get(key).cloned(), false));
+        assert!(!submitting, "{key}");
+        text.unwrap_or_default()
+    };
+    let letter = |c: &str| Key::Character(c.into());
+    for (kind, prefix, next) in [
+        ("modal", "v:a|", "a"),
+        ("modal", "v:a|", "b"),
+        ("contextual_bar", "c:a|", "a"),
+        ("contextual_bar", "c:a|", "b"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, sid, _) = livechat_app(dir.path(), json!({}));
+        let mut keys = Keys::new();
+        let field = format!("{prefix}field");
+        let open = format!("{kind}.open");
+        answer(&mut app, &sid, "app1", &open, view("app1", "a"));
+        show_bar(&mut app, &sid, "a", kind);
+        keys.press(&mut app, None, letter("x"));
+        keys.press(&mut app, Some(&field), letter("x"));
+        assert_eq!(text(&app, &sid, &field, "a"), "x", "{kind}");
+        // Its own update keeps the cursor and the text.
+        let update = format!("{kind}.update");
+        answer(&mut app, &sid, "app1", &update, view("app1", "a"));
+        keys.press(&mut app, None, letter("y"));
+        assert_eq!(text(&app, &sid, &field, "a"), "xy", "{kind}");
+        answer(&mut app, &sid, "app2", &open, view("app2", next));
+        show_bar(&mut app, &sid, next, kind);
+        keys.press(&mut app, None, letter("z"));
+        keys.press(&mut app, None, Key::Named(Named::Enter));
+        let field = format!("{}:{next}|field", &prefix[..1]);
+        assert_eq!(text(&app, &sid, &field, next), "", "{kind} {next}");
+    }
+
+    // A banner: the same list again changes nothing, the next one is another.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, sid, _) = livechat_app(dir.path(), json!({}));
+    let mut keys = Keys::new();
+    let banners = |app: &mut App, id: &str, by: &str| {
+        // "n2" and "n3" use one view id.
+        let view = id.replace('3', "2");
+        let b: rocketchat::models::Banner = serde_json::from_value(json!({
+            "_id": id, "platform": ["web"], "surface": "banner", "active": true,
+            "view": {"appId": by, "viewId": view, "blocks": [
+                {"type": "input", "blockId": "b", "label": {"type": "plain_text", "text": "L"},
+                 "element": {"type": "plain_text_input", "actionId": "field"}}]}
+        }))
+        .unwrap();
+        let epoch = app.servers[&sid].generation;
+        let m = Msg::Banners(Ok(vec![b]));
+        let _ = app.update(Message::UiKit(sid.clone(), epoch, m));
+    };
+    let texts = |app: &App| {
+        let mut t: Vec<_> = app.servers[&sid]
+            .workspace
+            .uikit()
+            .scratch()
+            .texts
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        t.sort();
+        t
+    };
+    banners(&mut app, "n1", "app1");
+    let field = "b:n1|1:b|field";
+    keys.press(&mut app, None, letter("x"));
+    keys.press(&mut app, Some(field), letter("x"));
+    assert_eq!(texts(&app), [(field.to_owned(), "x".to_owned())]);
+    banners(&mut app, "n1", "app1");
+    keys.press(&mut app, None, letter("y"));
+    assert_eq!(texts(&app), [(field.to_owned(), "xy".to_owned())]);
+    banners(&mut app, "n2", "app2");
+    keys.press(&mut app, None, letter("z"));
+    assert_eq!(texts(&app), [(field.to_owned(), "xy".to_owned())]);
+    // Another app's banner under the same id starts empty.
+    let field = "b:n2|1:b|field";
+    keys.press(&mut app, Some(field), letter("x"));
+    assert!(texts(&app).contains(&(field.to_owned(), "x".to_owned())));
+    banners(&mut app, "n3", "app3");
+    assert!(texts(&app).iter().all(|(k, _)| k != field));
+    keys.press(&mut app, Some(field), letter("z"));
+    assert!(texts(&app).contains(&(field.to_owned(), "z".to_owned())));
+}
+
+/// Shows the bar `id` in the panel of the room, as the app's task does.
+fn show_bar(app: &mut App, sid: &ServerId, id: &str, kind: &str) {
+    if kind != "contextual_bar" {
+        return;
+    }
+    let epoch = app.servers[sid].generation;
+    let m = rustket::room::Message::Panel(rustket::room::panel::Message::ShowApp(id.into()));
+    let _ = app.update(Message::Room(sid.clone(), epoch, "L1".into(), m));
+}
+
+/// A click that waits for its author when the session is replaced waits no
+/// longer: the answer would be of the earlier session.
+#[tokio::test]
+async fn a_new_session_ends_the_lookups() {
+    use rustket::uikit::{ActionRequest, SurfaceKey};
+    use rustket_core::uikit::{Held, author_mark};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, sid, _) = livechat_app(dir.path(), serde_json::json!({}));
+    let req = ActionRequest {
+        surface: SurfaceKey::Message {
+            rid: "L1".into(),
+            mid: "m1".into(),
+            tmid: None,
+        },
+        app_id: Some("app1".into()),
+        block_id: "b".into(),
+        block: 0,
+        action_id: "a".into(),
+        value: None,
+        url: None,
+        in_video_conf: false,
+    };
+    let key = req.key();
+    let now = std::time::Instant::now();
+    let s = app.servers.get_mut(&sid).unwrap();
+    s.session = None;
+    let u = s.workspace.uikit_mut();
+    u.consent_mut().wait("B", Held::new(req, None, false), now);
+    u.scratch_mut()
+        .loading
+        .insert(key.clone(), author_mark("B"));
+    let before = s.generation;
+    let _ = app.update(Message::RetryConnection(sid.clone()));
+    let s = app.servers.get_mut(&sid).unwrap();
+    assert_ne!(s.generation, before);
+    let u = s.workspace.uikit_mut();
+    assert!(!u.scratch().is_loading(&key));
+    assert_eq!(u.consent().looking_since("B"), None);
+}

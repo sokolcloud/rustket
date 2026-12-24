@@ -348,6 +348,58 @@ Consequences:
   persists a section plus an actions block whose only element is a `url` button
   (`appId: 'videoconf-core'`, `actionId: 'joinLivechat'`, `blockId: callId`, text `Join_call`);
   `videoconf-core` ignores `joinLivechat` anyway (no handler for it, answers `{}`).
+- **What may be sent is not always sent at once** (`rustket_core::uikit::consent`,
+  `uikit::controller::ask`). A click on a message goes to the app the block names, in the
+  reader's name, and nothing in the message says whether that app wrote it. So:
+  - A regular app's button passes when the author's user record is that app's own user: `type`
+    is `app` and the username is `<nameSlug>.bot`, which the server gives an app's user when it
+    is installed. An update that renames the app leaves the user as it is: an app user whose name
+    no listed app has asks as an author that could not be checked, and a yes then counts for
+    everything between that user and that app, while the list is current and until a listed app
+    has the name, whether a message was edited or not; the question says so. The record is asked for once per author, at the first click
+    (`users.info?userId=`, taken only when the `_id` it returns is the author's: the server looks
+    usernames up as well), and kept for the session; the apps (`GET /api/apps/installed`, any
+    signed-in user) are read once after sign-in where there are any, and again at a click after a
+    `stream-apps` event. Showing messages asks for nothing.
+  - While the record is asked for the element shows that it is loading and takes no second click.
+    Offline, refused, or without an answer after 3 seconds, the click asks; a failure is not
+    kept, so the next click looks again. A click waits for the list of apps no longer than that
+    either, but the list itself is read to its end, one read at a time (a server collects the
+    status of every app for it), and counts for the clicks after. While the list cannot be read
+    an app's own messages ask too, once at every new button. Eight clicks wait at one time; one
+    more is not sent, and a toast says so. A new session, or 6 seconds
+    without the end of a lookup, frees the element.
+  - Any other author, an app writing in a person's name, and one app's user carrying another
+    app's button: the click asks first. The question names the app that gets it (name and
+    `@<nameSlug>.bot`; an id without a listed app is said not to be known), who wrote the message,
+    what is sent (`actionId`, `blockId`, `value`; each on one line, at most 1000 characters and
+    `+N` on the next line for the rest), and the host and address of a link that opens too. What the request names
+    beside these is the message and the room it was clicked in (`mid`, `container`, `rid`); the
+    server hands the app both as they are at that time, and the question does not repeat them.
+    A yes counts for that message as it was last edited (`editedAt`: `chat.update` changes the
+    text and leaves the blocks), app, block, action, value and address, so an edited message or
+    button asks again, and what goes out is what the question showed. An edit while the question
+    is up does not refuse the yes: the question says that the message was changed, shows its text
+    as it is now, and its time starts anew. For a text field that sends while
+    it is typed into, one answer (also a no) counts for the field, whatever the edits; emptying the field takes a no
+    back. Answers live in memory (the newest 1024).
+  - `mention-core`: "do nothing" passes; "add them" and "let them know" pass when the block names
+    the reader's own message, loaded in the room or thread, and every entry (`_id` and
+    `username`) is mentioned in it. Else the question names the people. Every other `-core`
+    button of an ephemeral message asks; `video_conf` `info` does not.
+  - The question is a dialog like the one for a sign-in link: the yes counts after it was on top
+    for 0.8 seconds, with nothing over it (a call dialog), and anew after a card left the corner
+    (a toast, a call, an update), which may have stood over the yes; closing it is a no, and it
+    goes away with the session. Where it cannot be shown, or when the window goes to another
+    server or the settings while it is up, a toast says that the click was not sent. A second
+    click on the same element takes the place of the first one's question.
+  - The tooltip of a button in a message names the app that gets the click.
+  - Views (modal, contextual bar, banner) ask nothing: they belong to the app that opened them.
+  - The same holds in an encrypted room. `blocks` lie outside the encryption, and what is pressed
+    or typed there goes to the server readable.
+  - Not covered: an app with `message.write` chooses the sender of what it posts, another app's
+    user or `rocket.cat` included, and the client cannot tell. The labels of a `mention-core`
+    ephemeral are translated by the server and not compared with its value.
 - Every control that opens an address gets it from `uikit::link` and names its host whatever the
   label says: a `url` button and an icon button in the tooltip, an overflow option on a line
   under the label, a preview beside or right under its title (one line of text, at most 255
@@ -507,7 +559,10 @@ non-2xx bodies through `Error::from_response`: `{error}` bodies become `Error::A
   delivered to every connection of the user (all devices and tabs), so this check is what
   keeps a modal from opening on every client. Responses without `triggerId` (`{}`,
   `{success:true}`) consume nothing. Neither the web nor RN compares the interaction's `appId`
-  with the trigger's app; Rustket does not either (core apps answer with their own `appId`).
+  with the trigger's app. Rustket goes by the trigger's app alone (the interaction's `appId` only
+  where the trigger has none): what is opened belongs to it, and `*.update`, `*.close` and
+  `errors` act only on its own views, since view ids are chosen by the apps and may be equal. A
+  `banner.open` with the id of another app's banner is ignored.
 - The web expires the trigger 5 s after issuing it, also while the HTTP request is still
   running: a late HTTP answer is then ignored (and the timeout path below already ran).
 - Slash commands register a trigger too and pass it to `commands.run` (§7). The web registers it
@@ -654,7 +709,8 @@ handle_server(si):                                   // HTTP body or stream push
       modal.update           -> if open modal.id == view.id: replace view, keep values (§5.2)
                                 (web shallow-merges `{...oldView, ...newView}` and keeps errors)
       modal.close            -> close the open modal with id == (si.view?.id ?? si.viewId), else
-                                the open modal if it belongs to si.appId. The web's handler
+                                the open modal; only if it belongs to
+                                the trigger's app, like every line below. The web's handler
                                 does nothing for modal.close (it only closes as a viewSubmit
                                 answer, like any non-keep type); RN closes on an HTTP-body
                                 modal.close and records a pushed one as `handled` (it closes the
@@ -797,7 +853,15 @@ style (selects, inputs, linear scale buttons turn danger). On new errors move fo
 first field with an error, otherwise to the first focusable field (`ModalBlock.tsx`; the web
 looks for the first `:invalid` element, i.e. native constraint validation, not the UIKit error).
 The web keeps errors across edits and across `modal.update` (only a new `errors` interaction or
-a new modal instance resets them); Rustket clears them on `modal.update` /
+a new modal instance resets them). Rustket moves the focus into a view (its first input when it
+opens, the first field with an error after a submit) only when the view answers something the
+person did and no text was typed anywhere in the app since: an announcement never takes it. The
+view is shown all the same; while it covers the window, keys typed on reach neither it nor the
+composer. Typing is a character, Backspace, Delete, paste, cut or an input method's text, being
+composed or committed; Enter is not, as it sends the command whose modal then opens, nor is what
+comes within 0.1 seconds of the action (Space presses a button). A view that takes the place of
+another one, with the same id too, starts with widgets of its own, so the cursor does not stay in
+a field; an update of a view keeps it. Rustket clears the errors on `modal.update` /
 `contextual_bar.update` (an updated view is usually the app's answer to the fix). The web ignores
 errors in contextual bars (`useContextualBarContextValue` passes none); Rustket shows them.
 
@@ -1275,7 +1339,7 @@ runs the close decision; pushes go to `apply`. Changes are reported as `UiKitCha
 count as one room), and reports `BarClosed` for the old room when a bar id moves rooms. Bars
 opened without an origin room (user menu, modal) have `rid: None` until the UI calls
 `place_bar(view_id, rid)` for the room it shows them in; their interactions then carry `rid` like
-the web's. Each opened modal/bar gets a `generation`; `viewSubmit` records it, so a late submit
+the web's. Each opened modal/bar/banner gets a `generation`, which keys its widgets; `viewSubmit` records it, so a late submit
 answer never closes a newer view reusing the same id. A view without `appId` (in the view and the
 interaction) falls back to the trigger's app (RN), and is not opened when none has one. `busy`
 counts app requests only (built-in slash commands do not show the pill). HTTP 429 and 401 map to

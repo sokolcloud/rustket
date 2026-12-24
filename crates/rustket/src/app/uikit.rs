@@ -7,7 +7,7 @@ use iced::{Element, Task};
 use rustket_core::ServerId;
 use rustket_ui::widget::BannerKind;
 
-use super::App;
+use super::{App, Modal};
 use crate::message::Message;
 use crate::room;
 use crate::uikit::controller::{self, Ctx, Effect, Out};
@@ -22,6 +22,7 @@ impl App {
             local: &mut s.uikit,
             rest: s.session.as_ref().map(|h| h.rest().clone()),
             active_rid: s.active_room.as_deref(),
+            typed: super::subscription::last_typed(),
         }
     }
 
@@ -78,6 +79,7 @@ impl App {
             Effect::OpenUrl(url) => self.open_url(url),
             Effect::Relogin => self.logged_out(sid, Some(String::from("rejected"))),
             Effect::Focus(id) => iced::widget::operation::focus(iced::widget::Id::from(id)),
+            Effect::Ask(question) => self.ask_app(sid, *question),
             Effect::ShowBar { rid, view_id } => {
                 self.panel_message(sid, &rid, room::panel::Message::ShowApp(view_id))
             }
@@ -132,6 +134,110 @@ impl App {
         }
     }
 
+    /// Shows the question about a click, like the confirmation of a sign-in
+    /// link. Only over the server it was made on, elsewhere the person is told
+    /// that the click did not go out; the earliest question stays on top of
+    /// later ones, and a later one about the same element takes its place.
+    fn ask_app(&mut self, sid: &ServerId, question: controller::ask::Question) -> Task<Message> {
+        let signed_in = self.servers.get(sid).filter(|s| s.is_logged_in());
+        let Some(epoch) = signed_in.map(|s| s.generation) else {
+            return Task::none();
+        };
+        if !self.accounts_live() {
+            return Task::none();
+        }
+        if !self.shows_server(sid) {
+            return self.toast(BannerKind::Info, t!("uikit.ask_not_shown"), String::new());
+        }
+        let element = question.held.req.key();
+        let same = self.modals.iter().position(|m| match m {
+            Modal::ConfirmApp {
+                server_id,
+                question,
+                ..
+            } => server_id == sid && question.held.req.key() == element,
+            _ => false,
+        });
+        let new = Modal::ConfirmApp {
+            server_id: sid.clone(),
+            epoch,
+            question: Box::new(question),
+            armed: false,
+            stamp: 0,
+        };
+        if let Some(i) = same {
+            self.modals[i] = new;
+            return Task::none();
+        }
+        let first = self
+            .modals
+            .iter()
+            .position(|m| matches!(m, Modal::ConfirmApp { .. }))
+            .unwrap_or(self.modals.len());
+        self.modals.insert(first, new);
+        Task::none()
+    }
+
+    /// Whether the window shows server `sid`.
+    fn shows_server(&self, sid: &ServerId) -> bool {
+        self.active.as_ref() == Some(sid) && matches!(self.screen, super::Screen::Server)
+    }
+
+    /// Questions about a click go with the session and the place they were
+    /// asked in; one whose message was edited says so and counts anew.
+    pub(super) fn review_app_questions(&mut self) -> Task<Message> {
+        let mut away = false;
+        for i in (0..self.modals.len()).rev() {
+            let Modal::ConfirmApp {
+                server_id, epoch, ..
+            } = &self.modals[i]
+            else {
+                continue;
+            };
+            let current = self
+                .servers
+                .get(server_id)
+                .is_some_and(|s| s.is_current(*epoch));
+            let here = self.shows_server(server_id);
+            if !current || !here {
+                away |= current;
+                self.modals.remove(i);
+            }
+        }
+        for m in &mut self.modals {
+            if let Modal::ConfirmApp {
+                server_id,
+                question,
+                armed,
+                stamp,
+                ..
+            } = m
+                && let Some(s) = self.servers.get(server_id)
+                && question.refresh(&s.workspace)
+            {
+                (*armed, *stamp) = (false, 0);
+            }
+        }
+        if away {
+            self.toast(BannerKind::Info, t!("uikit.ask_not_shown"), String::new())
+        } else {
+            Task::none()
+        }
+    }
+
+    /// The answer to the question on top, which is gone by now.
+    pub(super) fn answer_app(
+        &mut self,
+        sid: ServerId,
+        epoch: u64,
+        question: controller::ask::Question,
+        yes: bool,
+    ) -> Task<Message> {
+        let held = Box::new(question.held);
+        let m = Msg::Ask(controller::ask::Msg::Answer { held, yes });
+        self.on_uikit_in(sid, epoch, m)
+    }
+
     /// Delivers a panel message to the open view of `rid`.
     fn panel_message(
         &mut self,
@@ -168,7 +274,7 @@ impl App {
         }
     }
 
-    /// Widget-tree key of the app's overlay: the UIKit modal's view id (a
+    /// Widget-tree key of the app's overlay: the UIKit modal's instance (a
     /// modal replacing another starts with fresh widget state), else fixed.
     pub(super) fn overlay_key(&self) -> String {
         if self.modals.is_empty()

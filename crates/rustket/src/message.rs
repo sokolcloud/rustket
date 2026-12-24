@@ -67,6 +67,8 @@ pub enum Go {
 #[derive(Debug, Clone)]
 pub enum ModalMessage {
     ConfirmToken,
+    /// The click goes to the app.
+    ConfirmApp,
     AddOfferedServer,
     RegisterHandler,
     ConfirmRemove(ServerId),

@@ -319,13 +319,13 @@ fn modal_open_replaces_and_modal_close_matches() {
     assert_eq!(ch, vec![UiKitChange::ModalOpened("callid123-info".into())]);
     assert_eq!(s.modal().unwrap().app_id, "videoconf-core");
     // modal.close with another view id: nothing.
-    let t = s.slash_command_trigger(Some("x"), "r1", None, now);
+    let t = s.slash_command_trigger(Some("videoconf-core"), "r1", None, now);
     assert!(
         s.apply(si("synthetic_modal_close_viewid", &t), now)
             .is_empty()
     );
     // modal.close without a view id closes the app's own modal.
-    let t = s.slash_command_trigger(Some("x"), "r1", None, now);
+    let t = s.slash_command_trigger(Some("videoconf-core"), "r1", None, now);
     let close = ServerInteraction::from_value(
         json!({"type": "modal.close", "triggerId": t, "appId": "videoconf-core"}),
     );
@@ -1257,4 +1257,173 @@ fn apps_event_over_its_bound_still_refetches() {
         );
         assert_eq!(UiKitStore::new().apply_apps_event(&e), want, "{key}");
     }
+}
+
+/// View ids are chosen by the apps: an answer changes and closes only the
+/// views of the app the trigger was issued for, whatever `appId` it carries.
+#[test]
+fn only_its_app_changes_a_view() {
+    let now = Instant::now();
+    let answer = |s: &mut UiKitStore, app: &str, v: Value| {
+        let mut v = v;
+        let t = s.slash_command_trigger(Some(app), "r1", None, now);
+        v["triggerId"] = json!(t);
+        v["appId"] = json!("app1");
+        s.apply(ServerInteraction::from_value(v), now)
+    };
+    let view = |kind: &str, id: &str| {
+        json!({"type": kind, "view": {"id": id, "viewId": id, "title": "Changed",
+               "blocks": []}, "viewId": id, "errors": {"question": "No"}})
+    };
+    let file = |name: &str| fixture(&format!("uikit/{name}.json"));
+    let mut s = with_modal(now);
+    answer(&mut s, "app1", file("synthetic_contextual_bar_open"));
+    answer(&mut s, "app1", file("synthetic_banner_open"));
+    let shown = |s: &UiKitStore| (s.modal.clone(), s.bars.clone(), s.banners.clone());
+    let before = shown(&s);
+    assert!(before.0.is_some() && before.1.len() == 1 && before.2.len() == 1);
+    let changes = [
+        ("modal.update", "view-1"),
+        ("errors", "view-1"),
+        ("modal.close", "view-1"),
+        ("contextual_bar.update", "bar-1"),
+        ("errors", "bar-1"),
+        ("contextual_bar.close", "bar-1"),
+        ("banner.open", "banner-1"),
+        ("banner.update", "banner-1"),
+        ("banner.close", "banner-1"),
+    ];
+    for (kind, id) in changes {
+        assert_eq!(answer(&mut s, "app2", view(kind, id)), [], "{kind} {id}");
+        assert_eq!(shown(&s), before, "{kind} {id}");
+    }
+    let any = json!({"type": "modal.close"});
+    assert_eq!(answer(&mut s, "app2", any), []);
+    assert_eq!(shown(&s), before);
+    // The app itself changes and closes every one of them.
+    for (kind, id) in changes {
+        assert_eq!(
+            answer(&mut s, "app1", view(kind, id)).len(),
+            1,
+            "{kind} {id}"
+        );
+    }
+    assert_eq!(shown(&s), (None, Vec::new(), Vec::new()));
+}
+
+/// The answers kept are bounded, and so are the clicks that wait.
+#[test]
+fn consent_is_bounded() {
+    let held = |i: usize| Held {
+        req: ActionRequest {
+            surface: SurfaceKey::Message {
+                rid: "r1".into(),
+                mid: format!("m{i}"),
+                tmid: None,
+            },
+            app_id: Some("app1".into()),
+            block_id: "b".into(),
+            block: 0,
+            action_id: "a".into(),
+            value: None,
+            url: None,
+            in_video_conf: false,
+        },
+        value: None,
+        typed: false,
+        unlisted: None,
+        edited: None,
+    };
+    let now = Instant::now();
+    let mut c = Consent::default();
+    for i in 0..5000 {
+        c.answer(&held(i), true);
+    }
+    let passes = |c: &Consent, i: usize| {
+        let m = msg(&format!("m{i}"), "r1", 1, "alice");
+        c.verdict(&m, false, &held(i), None, true) == Verdict::Pass
+    };
+    assert_eq!((0..5000).filter(|i| passes(&c, *i)).count(), 1024);
+    assert!(passes(&c, 4999) && !passes(&c, 0));
+    assert_eq!(c.wait("u", held(0), now), Some(true));
+    assert_eq!(c.wait("u", held(0), now), Some(false));
+    let taken = (1..100)
+        .filter(|i| c.wait("u", held(*i), now).is_some())
+        .count();
+    assert_eq!(c.looked("u").len(), taken + 1);
+    assert!(taken < 10);
+    assert!(c.looked("u").is_empty());
+}
+
+/// A lookup whose answer never comes holds nothing for ever: it is made again
+/// after a while, and its elements take a click again.
+#[test]
+fn a_lost_lookup_ends() {
+    let held = || {
+        let req = ActionRequest {
+            surface: SurfaceKey::Message {
+                rid: "r1".into(),
+                mid: "m1".into(),
+                tmid: None,
+            },
+            app_id: Some("app1".into()),
+            block_id: "b".into(),
+            block: 0,
+            action_id: "a".into(),
+            value: None,
+            url: None,
+            in_video_conf: false,
+        };
+        Held::new(req, None, false)
+    };
+    let key = held().req.key();
+    let now = Instant::now();
+    let (soon, late) = (now + Duration::from_secs(5), now + consent::LOOK_LOST);
+    let waiting = || {
+        let mut s = UiKitStore::new();
+        assert_eq!(s.consent_mut().wait("u", held(), now), Some(true));
+        let loading = &mut s.scratch_mut().loading;
+        loading.insert(key.clone(), author_mark("u"));
+        loading.insert("m:m2|x".into(), "T1".into());
+        s
+    };
+    let mut s = waiting();
+    assert_eq!(s.consent_mut().wait("u", held(), soon), Some(false));
+    assert_eq!(s.consent_mut().wait("u", held(), late), Some(true));
+
+    let mut s = waiting();
+    s.drop_lost_lookups(soon);
+    assert!(s.scratch().is_loading(&key));
+    s.drop_lost_lookups(late);
+    assert!(!s.scratch().is_loading(&key));
+    assert!(s.scratch().is_loading("m:m2|x"), "a request of its own");
+    assert!(s.consent_mut().looked("u").is_empty());
+
+    // The end of the session ends every lookup, and the read of the list.
+    let mut s = waiting();
+    assert!(s.consent_mut().start_apps(now));
+    assert!(!s.consent_mut().start_apps(now), "one read at a time");
+    s.session_ended();
+    assert!(!s.scratch().is_loading(&key));
+    assert!(s.consent_mut().looked("u").is_empty());
+    assert_eq!(s.consent_mut().wait("u", held(), now), Some(true));
+    assert!(s.consent_mut().start_apps(now));
+}
+
+/// An app that changes while the list is read leaves the list old.
+#[test]
+fn a_change_during_the_read_is_not_lost() {
+    let now = Instant::now();
+    let mut c = Consent::default();
+    assert!(c.start_apps(now));
+    c.apps_changed();
+    c.set_apps(Vec::new());
+    assert!(c.apps_due());
+    assert!(c.start_apps(now));
+    c.set_apps(Vec::new());
+    assert!(!c.apps_due());
+    // A failed read may be repeated at once.
+    assert!(c.start_apps(now));
+    c.apps_failed();
+    assert!(c.start_apps(now));
 }

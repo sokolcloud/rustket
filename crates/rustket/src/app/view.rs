@@ -64,6 +64,30 @@ impl App {
         cards
     }
 
+    /// What stands in the corner now: the toasts and [`Self::corner_cards`],
+    /// each by an id that lasts as long as its size.
+    pub(super) fn corner_ids(&self) -> Vec<String> {
+        let mut ids: Vec<_> = self.toasts.iter().map(|t| format!("t{}", t.id)).collect();
+        for (sid, m) in self
+            .servers
+            .keys()
+            .filter_map(|id| Some((id, self.calls.manager(id)?)))
+        {
+            ids.extend(m.incoming().map(|c| format!("i{sid}|{}", c.call_id)));
+            let out = m.outgoing().filter(|o| !o.joined);
+            ids.extend(out.map(|o| format!("o{sid}|{}", o.rid)));
+        }
+        #[cfg(feature = "self-update")]
+        if self
+            .updater
+            .card_visible(self.ui_state.update_skipped.as_deref())
+        {
+            let phase = std::mem::discriminant(self.updater.shown());
+            ids.push(format!("u{phase:?}"));
+        }
+        ids
+    }
+
     pub fn view(&self) -> Element<'_, Message> {
         if crate::legal::terms_pending(&self.config) {
             return self.terms_view();
@@ -529,6 +553,21 @@ impl App {
                     Some(Message::CloseModal),
                 )
             }
+            Modal::ConfirmApp {
+                question, armed, ..
+            } => dialog(
+                t!("uikit.ask_title"),
+                question.body(),
+                vec![
+                    secondary_button(t!("app.cancel"), Some(Message::CloseModal)).into(),
+                    primary_button(
+                        t!("uikit.ask_send"),
+                        armed.then_some(Message::Modal(ModalMessage::ConfirmApp)),
+                    )
+                    .into(),
+                ],
+                Some(Message::CloseModal),
+            ),
             Modal::OfferAddServer { url } => dialog(
                 t!("deeplink.add_server_title"),
                 text(t!("deeplink.add_server_body", server = url.as_str()))

@@ -8,7 +8,7 @@ use iced::{Alignment, Element, Length, Theme, border};
 use rocketchat::uikit::{StrOrText, Surface};
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::theme::{SPACE_2, SPACE_3, TEXT_BODY, font_semibold, radius_md, tokens};
-use rustket_ui::widget::{icon_button_with, text};
+use rustket_ui::widget::{icon_button_with, keyed_list, text};
 
 use super::modal::AppCtx;
 use super::render::{self, Env};
@@ -76,29 +76,33 @@ pub fn view<'a>(app: AppCtx<'a>) -> Option<Element<'a, UiKitMsg>> {
     ]
     .spacing(SPACE_3)
     .align_y(Alignment::Start);
+    let strip = container(
+        container(content)
+            .padding([SPACE_2, SPACE_3])
+            .width(Length::Fill)
+            .style(move |th: &Theme| {
+                let t = tokens(th);
+                let bg = match variant.as_str() {
+                    "danger" => t.error_bg,
+                    "warning" => t.warning_bg,
+                    "success" => t.success_bg,
+                    "info" => t.info_bg,
+                    _ => t.surface_raised,
+                };
+                container::Style {
+                    background: Some(bg.into()),
+                    border: border::rounded(radius_md()).width(1).color(t.border),
+                    ..container::Style::default()
+                }
+            }),
+    )
+    .padding([SPACE_2, SPACE_3]);
+    // As a bar: the next banner starts with fresh widgets.
     Some(
-        container(
-            container(content)
-                .padding([SPACE_2, SPACE_3])
-                .width(Length::Fill)
-                .style(move |th: &Theme| {
-                    let t = tokens(th);
-                    let bg = match variant.as_str() {
-                        "danger" => t.error_bg,
-                        "warning" => t.warning_bg,
-                        "success" => t.success_bg,
-                        "info" => t.info_bg,
-                        _ => t.surface_raised,
-                    };
-                    container::Style {
-                        background: Some(bg.into()),
-                        border: border::rounded(radius_md()).width(1).color(t.border),
-                        ..container::Style::default()
-                    }
-                }),
-        )
-        .padding([SPACE_2, SPACE_3])
-        .into(),
+        keyed_list()
+            .width(Length::Fill)
+            .push(b.generation, strip)
+            .into(),
     )
 }
 

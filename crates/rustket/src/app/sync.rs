@@ -188,6 +188,7 @@ impl App {
                 s.start_error = None;
                 s.start_wait = None;
                 s.generation += 1;
+                s.workspace.uikit_mut().session_ended();
             }
         }
     }

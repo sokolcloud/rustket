@@ -4,6 +4,7 @@
 //! interactions this store builds and feeds the answers back.
 
 pub mod buttons;
+pub mod consent;
 pub mod i18n;
 pub mod scratch;
 pub mod trigger;
@@ -23,6 +24,7 @@ use rocketchat::uikit::{
 use serde_json::Value;
 
 pub use buttons::{ButtonCategory, ButtonQuery, button_visible, visible_buttons};
+pub use consent::{AppRef, Author, Consent, CoreAsk, Held, Named, Verdict, Why, author_mark};
 pub use i18n::AppTranslations;
 pub use scratch::{ActionRequest, Scratch, Suggestion, SurfaceKey, Unconfirmed};
 pub use trigger::{Origin, OriginKind, Trigger, TriggerRegistry, ViewTarget};
@@ -50,6 +52,9 @@ pub struct OpenView<V> {
     pub rid: Option<String>,
     /// Instance counter: a view reopened with the same id gets a new one.
     pub generation: u64,
+    /// When the person last did what this view (or its errors) answers;
+    /// `None` for one that opened by itself (an announcement).
+    pub asked: Option<Instant>,
 }
 
 impl<V: ViewKind> OpenView<V> {
@@ -77,6 +82,7 @@ impl<V: ViewKind> OpenView<V> {
             submitting: false,
             rid,
             generation,
+            asked: None,
         })
     }
 
@@ -103,6 +109,8 @@ pub struct BannerEntry {
     pub view: RawView<BannerView>,
     /// Modal-surface announcements carry a modal view instead.
     pub modal: Option<RawView<ModalView>>,
+    /// As [`OpenView::generation`]; an update or a new list keeps it.
+    pub generation: u64,
 }
 
 impl BannerEntry {
@@ -249,6 +257,7 @@ pub struct UiKitStore {
     /// (the server lists them until its dismiss ran; a refetch must not
     /// reopen them).
     announced: HashSet<String>,
+    consent: Consent,
 }
 
 impl UiKitStore {
@@ -329,7 +338,40 @@ impl UiKitStore {
         &mut self.translations
     }
 
-    /// Changes with the action buttons and app translations.
+    /// Whose clicks go out at once, and what the person has answered.
+    pub fn consent(&self) -> &Consent {
+        &self.consent
+    }
+
+    pub fn consent_mut(&mut self) -> &mut Consent {
+        &mut self.consent
+    }
+
+    /// Replaces the installed apps (`GET /api/apps/installed`).
+    pub fn set_apps(&mut self, apps: Vec<AppRef>) {
+        self.consent.set_apps(apps);
+        self.bump();
+    }
+
+    /// The session ended: no answer to a lookup comes any more, and the clicks
+    /// that waited for one are dropped.
+    pub fn session_ended(&mut self) {
+        self.consent.session_ended();
+        self.scratch
+            .loading
+            .retain(|_, t| !consent::is_author_mark(t));
+    }
+
+    /// Drops the clicks whose lookup lost its answer: their elements take a
+    /// click again.
+    pub fn drop_lost_lookups(&mut self, now: Instant) {
+        for uid in self.consent.lost(now) {
+            self.consent.looked(&uid);
+            self.scratch.settle(&consent::author_mark(&uid));
+        }
+    }
+
+    /// Changes with the action buttons, the apps and their translations.
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -742,6 +784,9 @@ impl UiKitStore {
 
     /// Applies a server interaction (HTTP body or `{uid}/uiInteraction` push).
     /// Ignored unless its trigger was issued here, is unexpired and unused.
+    /// What it opens belongs to the app the trigger was issued for (else to
+    /// the one the interaction names), and only that app's views are changed
+    /// or closed: view ids are chosen by the apps and may be equal.
     pub fn apply(&mut self, si: ServerInteraction, now: Instant) -> Vec<UiKitChange> {
         let Some(t) = self.triggers.accept(si.trigger_id(), now) else {
             tracing::debug!(
@@ -753,7 +798,13 @@ impl UiKitStore {
         t.handled = Some(si.type_name());
         let origin = t.origin.clone();
         let trigger_app = t.app_id.clone().unwrap_or_default();
+        let asked = Some(t.issued());
         let app_id = si.app_id().to_owned();
+        let owner = if trigger_app.is_empty() {
+            app_id.clone()
+        } else {
+            trigger_app.clone()
+        };
         let mut out = Vec::new();
         match si {
             ServerInteraction::ModalOpen { view, .. } => {
@@ -761,23 +812,26 @@ impl UiKitStore {
                 let g = self.next_generation();
                 match OpenView::new([&trigger_app, &app_id], *view, None, g) {
                     Some(m) => {
-                        self.modal = Some(m);
+                        self.modal = Some(OpenView { asked, ..m });
                         out.push(UiKitChange::ModalOpened(id));
                     }
                     None => tracing::debug!("ignoring modal.open without an app id"),
                 }
             }
             ServerInteraction::ModalUpdate { view, .. } => {
-                if let Some(m) = self.modal.as_mut().filter(|m| m.id() == view.id()) {
+                if let Some(m) = self
+                    .modal
+                    .as_mut()
+                    .filter(|m| m.id() == view.id() && m.app_id == owner)
+                {
                     let id = view.id().to_owned();
                     m.update(*view);
                     out.push(UiKitChange::ModalUpdated(id));
                 }
             }
             ServerInteraction::ModalClose { view_id, .. } => {
-                let matches = self.modal.as_ref().is_some_and(|m| match &view_id {
-                    Some(id) => m.id() == id,
-                    None => m.app_id == app_id,
+                let matches = self.modal.as_ref().is_some_and(|m| {
+                    m.app_id == owner && view_id.as_ref().is_none_or(|id| m.id() == id)
                 });
                 if matches && let Some(m) = self.modal.take() {
                     out.push(UiKitChange::ModalClosed(m.id().to_owned()));
@@ -804,19 +858,23 @@ impl UiKitStore {
                     }
                 }
                 self.bars.retain(|b| !replaced(b));
-                self.bars.push(bar);
+                self.bars.push(OpenView { asked, ..bar });
                 out.push(UiKitChange::BarOpened { rid, view_id: id });
             }
             ServerInteraction::ContextualBarUpdate { view, .. } => {
                 let id = view.id().to_owned();
-                if let Some(b) = self.bar_mut(&id) {
+                if let Some(b) = self.bar_mut(&id).filter(|b| b.app_id == owner) {
                     b.update(*view);
                     let rid = b.rid.clone();
                     out.push(UiKitChange::BarUpdated { rid, view_id: id });
                 }
             }
             ServerInteraction::ContextualBarClose { view_id, .. } => {
-                if let Some(i) = self.bars.iter().position(|b| b.id() == view_id) {
+                if let Some(i) = self
+                    .bars
+                    .iter()
+                    .position(|b| b.id() == view_id && b.app_id == owner)
+                {
                     let b = self.bars.remove(i);
                     out.push(UiKitChange::BarClosed {
                         rid: b.rid,
@@ -834,26 +892,38 @@ impl UiKitStore {
                     .flatten();
                 let in_modal = match from {
                     Some(t) => t == ViewTarget::Modal,
-                    None => self.modal.as_ref().is_some_and(|m| m.id() == view_id),
+                    None => self
+                        .modal
+                        .as_ref()
+                        .is_some_and(|m| m.id() == view_id && m.app_id == owner),
                 };
                 let target = if in_modal {
                     self.modal
                         .as_mut()
-                        .filter(|m| m.id() == view_id)
-                        .map(|m| (ViewTarget::Modal, &mut m.errors))
+                        .filter(|m| m.id() == view_id && m.app_id == owner)
+                        .map(|m| (ViewTarget::Modal, &mut m.errors, &mut m.asked))
                 } else {
                     self.bars
                         .iter_mut()
-                        .find(|b| b.id() == view_id)
-                        .map(|b| (ViewTarget::Bar, &mut b.errors))
+                        .find(|b| b.id() == view_id && b.app_id == owner)
+                        .map(|b| (ViewTarget::Bar, &mut b.errors, &mut b.asked))
                 };
-                if let Some((t, e)) = target {
+                if let Some((t, e, a)) = target {
                     *e = errors;
+                    *a = asked;
                     out.push(UiKitChange::ErrorsSet(t, view_id));
                 }
             }
             ServerInteraction::BannerOpen { view, .. } => {
                 let id = view.id().to_owned();
+                if self
+                    .banners
+                    .iter()
+                    .any(|b| b.view_id() == id && b.app_id != owner)
+                {
+                    tracing::debug!("ignoring banner.open with the id of another app's banner");
+                    return out;
+                }
                 self.banners.retain(|b| b.view_id() != id);
                 // Same order as `OpenView::new`.
                 let app = [&trigger_app, &app_id, &view.view.app_id]
@@ -861,25 +931,32 @@ impl UiKitStore {
                     .find(|a| !a.is_empty())
                     .cloned()
                     .unwrap_or_default();
+                let generation = self.next_generation();
                 self.banners.push(BannerEntry {
                     banner_id: None,
                     app_id: app,
                     surface: BannerSurface::Banner,
                     view: *view,
                     modal: None,
+                    generation,
                 });
                 out.push(UiKitChange::BannerOpened(id));
             }
             ServerInteraction::BannerUpdate { view, .. } => {
                 let id = view.id().to_owned();
-                if let Some(b) = self.banners.iter_mut().find(|b| b.view_id() == id) {
+                if let Some(b) = self
+                    .banners
+                    .iter_mut()
+                    .find(|b| b.view_id() == id && b.app_id == owner)
+                {
                     b.view = *view;
                     out.push(UiKitChange::BannerUpdated(id));
                 }
             }
             ServerInteraction::BannerClose { view_id, .. } => {
                 let before = self.banners.len();
-                self.banners.retain(|b| b.view_id() != view_id);
+                self.banners
+                    .retain(|b| b.view_id() != view_id || b.app_id != owner);
                 if self.banners.len() != before {
                     out.push(UiKitChange::BannerClosed(view_id));
                 }
@@ -987,7 +1064,10 @@ impl UiKitStore {
     /// none is open (state, submit and close then work like any app modal);
     /// otherwise it waits for [`Self::open_announcement_modal`].
     pub fn set_banners(&mut self, banners: Vec<Banner>) -> Vec<UiKitChange> {
-        self.banners.retain(|b| b.banner_id.is_none());
+        let shown: Vec<_> = self
+            .banners
+            .extract_if(.., |b| b.banner_id.is_some())
+            .collect();
         self.announced
             .retain(|id| banners.iter().any(|b| &b.id == id));
         for b in banners {
@@ -1025,12 +1105,27 @@ impl UiKitStore {
                     .filter(|i| !i.is_empty())
                     .unwrap_or_else(|| b.id.clone());
             }
+            let same = shown.iter().find(|s| {
+                s.banner_id.as_ref() == Some(&b.id)
+                    && s.view_id() == view.view.view_id
+                    && s.app_id == view.view.app_id
+            });
+            let generation = match same {
+                Some(s) => s.generation,
+                None => {
+                    // What was typed into another banner under this id.
+                    let surface = SurfaceKey::Banner(view.view.view_id.clone());
+                    self.scratch.forget(&surface.prefix());
+                    self.next_generation()
+                }
+            };
             self.banners.push(BannerEntry {
                 banner_id: Some(b.id),
                 app_id: view.view.app_id.clone(),
                 surface: b.surface,
                 view,
                 modal,
+                generation,
             });
         }
         self.open_announcement_modal().into_iter().collect()
@@ -1067,6 +1162,12 @@ impl UiKitStore {
 
     /// Reacts to a `stream-apps` event; returns what to refetch.
     pub fn apply_apps_event(&mut self, ev: &AppsStreamEvent) -> AppsFollowup {
+        if matches!(
+            ev,
+            AppsStreamEvent::Added(_) | AppsStreamEvent::Unknown { .. }
+        ) {
+            self.consent.apps_changed();
+        }
         match ev {
             AppsStreamEvent::ActionsChanged => AppsFollowup {
                 action_buttons: true,
@@ -1082,6 +1183,7 @@ impl UiKitStore {
                 ..Default::default()
             },
             AppsStreamEvent::Removed(id) => {
+                self.consent.remove_app(id);
                 self.translations.remove_app(id);
                 self.buttons.retain(|b| &b.app_id != id);
                 self.bump();
@@ -1100,7 +1202,14 @@ impl UiKitStore {
                     ..Default::default()
                 }
             }
-            AppsStreamEvent::Updated(_) | AppsStreamEvent::SettingUpdated { .. } => AppsFollowup {
+            AppsStreamEvent::Updated(_) => {
+                self.consent.apps_changed();
+                AppsFollowup {
+                    admin: true,
+                    ..Default::default()
+                }
+            }
+            AppsStreamEvent::SettingUpdated { .. } => AppsFollowup {
                 admin: true,
                 ..Default::default()
             },

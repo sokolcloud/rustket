@@ -146,6 +146,15 @@ pub enum Modal {
         /// Identifies this showing; a stale `ArmConfirm` never arms it.
         stamp: u64,
     },
+    /// Before a click on a message goes to an app that did not write it
+    /// (`crate::uikit::controller::ask`); armed like the above.
+    ConfirmApp {
+        server_id: ServerId,
+        epoch: u64,
+        question: Box<crate::uikit::controller::ask::Question>,
+        armed: bool,
+        stamp: u64,
+    },
     OfferAddServer {
         url: ServerUrl,
     },
@@ -183,6 +192,19 @@ pub enum Modal {
     Missed(crate::drafts::missed::Missed),
     /// Pause notifications until a custom time (`crate::quiet`).
     PauseCustom(crate::later::when::WhenPicker),
+}
+
+impl Modal {
+    /// `armed` and `stamp` of a dialog whose yes counts only after it was on
+    /// top for [`CONFIRM_ARM_DELAY`].
+    fn arming(&mut self) -> Option<(&mut bool, &mut u64)> {
+        match self {
+            Self::ConfirmToken { armed, stamp, .. } | Self::ConfirmApp { armed, stamp, .. } => {
+                Some((armed, stamp))
+            }
+            _ => None,
+        }
+    }
 }
 
 pub struct App {
@@ -238,6 +260,8 @@ pub struct App {
     pub active: Option<ServerId>,
     pub screen: Screen,
     pub toasts: Vec<Toast<Message>>,
+    /// The corner's cards after the last update ([`App::corner_ids`]).
+    corner_seen: Vec<String>,
     next_toast: u64,
     pub modals: Vec<Modal>,
     pub images: Images,
@@ -430,6 +454,7 @@ impl App {
             active: None,
             screen: Screen::Loading,
             toasts: Vec::new(),
+            corner_seen: Vec::new(),
             next_toast: 0,
             modals: Vec::new(),
             images: Images::new(cache_dir),
@@ -1196,9 +1221,7 @@ impl App {
                 Task::none()
             }
             Message::ArmConfirm(stamp) => {
-                if let Some(Modal::ConfirmToken {
-                    armed, stamp: s, ..
-                }) = self.modals.last_mut()
+                if let Some((armed, s)) = self.modals.last_mut().and_then(Modal::arming)
                     && *s == stamp
                 {
                     *armed = true;
@@ -1413,7 +1436,17 @@ impl App {
                 Task::none()
             }
             Message::CloseModal => {
-                if let Some(Modal::ConfirmToken { server_id, .. }) = self.modals.pop() {
+                let closed = self.modals.pop();
+                if let Some(Modal::ConfirmApp {
+                    server_id,
+                    epoch,
+                    question,
+                    ..
+                }) = closed
+                {
+                    return self.answer_app(server_id, epoch, *question, false);
+                }
+                if let Some(Modal::ConfirmToken { server_id, .. }) = closed {
                     // Rejecting the account also ends the browser login.
                     if let Some(l) = self
                         .servers
@@ -1547,6 +1580,23 @@ impl App {
                     me: Some(*user),
                 };
                 Task::batch([a, self.logged_in(&server_id, r, TokenKind::Login)])
+            }
+            ModalMessage::ConfirmApp => {
+                if !matches!(
+                    self.modals.last(),
+                    Some(Modal::ConfirmApp { armed: true, .. })
+                ) {
+                    return Task::none();
+                }
+                match self.modals.pop() {
+                    Some(Modal::ConfirmApp {
+                        server_id,
+                        epoch,
+                        question,
+                        ..
+                    }) => self.answer_app(server_id, epoch, *question, true),
+                    _ => Task::none(),
+                }
             }
             ModalMessage::AddOfferedServer => {
                 let Some(Modal::OfferAddServer { url }) = self.modals.pop() else {

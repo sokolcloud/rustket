@@ -11,7 +11,7 @@ use rustket_ui::style;
 use rustket_ui::theme::{
     HEADER_HEIGHT, SPACE_2, SPACE_4, TEXT_SMALL, TEXT_SUBTITLE, font_semibold,
 };
-use rustket_ui::widget::{divider, ellipsis, icon_button, text};
+use rustket_ui::widget::{divider, ellipsis, icon_button, keyed_list, text};
 
 use super::modal::{app_icon, footer_button, title_text, view_env};
 use super::render;
@@ -97,7 +97,13 @@ pub fn view<'a>(view_id: &str, ctx: &ViewCtx<'a>) -> Element<'a, UiKitMsg> {
     if v.close.is_some() || v.submit.is_some() {
         col = col.push(divider()).push(container(footer).padding(SPACE_4));
     }
-    col.into()
+    // A bar in another's place starts with fresh widgets: the cursor does not
+    // stay in a field that is another app's now.
+    keyed_list()
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .push(b.generation, col)
+        .into()
 }
 
 fn header<'a>(

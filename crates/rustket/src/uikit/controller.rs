@@ -15,7 +15,9 @@ use rocketchat::models::Message as RcMessage;
 use rocketchat::uikit::{Confirm, Element as El, LayoutBlock, UserInteraction};
 use rustket_core::Workspace;
 use rustket_core::room_list::Avatar;
-use rustket_core::uikit::{InteractionResult, UiKitChange, UiKitToast, Unconfirmed, ViewTarget};
+use rustket_core::uikit::{
+    Held, InteractionResult, UiKitChange, UiKitToast, Unconfirmed, ViewTarget,
+};
 use rustket_ui::widget::BannerKind;
 use serde_json::Value;
 
@@ -26,10 +28,15 @@ use super::{
 use crate::error::Failure;
 use crate::room::render::RenderMsg;
 
+pub mod ask;
+
 /// Debounce of `on_character_entered` inputs in views (§5.2).
 pub const TEXT_DEBOUNCE: Duration = Duration::from_millis(700);
 /// Debounce of `actions/changed` (§6.1).
 pub const BUTTONS_DEBOUNCE: Duration = Duration::from_millis(100);
+/// The key that presses a button is told just before the click it makes, or
+/// just after: what is typed until then is not typed over the answer.
+const OWN_KEY: Duration = Duration::from_millis(100);
 
 /// A timer that needs a runtime only when it runs.
 async fn sleep(d: Duration) {
@@ -43,6 +50,8 @@ pub struct Ctx<'a> {
     pub rest: Option<RestClient>,
     /// The room shown (bars opened without a room go there).
     pub active_rid: Option<&'a str>,
+    /// When text was last typed anywhere in the app.
+    pub typed: Option<Instant>,
 }
 
 /// What the app has to do.
@@ -64,6 +73,8 @@ pub enum Effect {
     Relogin,
     /// Focus the text input with this id (scratch key).
     Focus(String),
+    /// Ask before a click goes to an app ([`ask`]).
+    Ask(Box<ask::Question>),
     /// A `@user` / `#channel` in a view.
     OpenUser(String),
     OpenRoom(String),
@@ -121,6 +132,9 @@ impl Out {
 /// Handles one controller message.
 pub fn update(ctx: &mut Ctx<'_>, msg: Msg) -> Out {
     let now = Instant::now();
+    if !matches!(msg, Msg::Ask(_)) {
+        ctx.ws.uikit_mut().drop_lost_lookups(now);
+    }
     match msg {
         Msg::Ui { msg, .. } => {
             let message_surface = msg_surface(&msg)
@@ -229,11 +243,19 @@ pub fn update(ctx: &mut Ctx<'_>, msg: Msg) -> Out {
         },
         Msg::Languages(r) => {
             match r {
-                Ok(list) => ctx.ws.uikit_mut().translations_mut().set_all(list),
+                Ok(list) => {
+                    let any = !list.is_empty();
+                    ctx.ws.uikit_mut().translations_mut().set_all(list);
+                    // Their names, where there are any apps.
+                    if any {
+                        return ask::fetch_apps(ctx);
+                    }
+                }
                 Err(e) => tracing::debug!(error = %e, "apps languages failed"),
             }
             Out::none()
         }
+        Msg::Ask(m) => ask::update(ctx, m),
     }
 }
 
@@ -493,12 +515,8 @@ fn ui(ctx: &mut Ctx<'_>, msg: UiKitMsg) -> Out {
             if unchanged {
                 return Out::none();
             }
-            store_value(ctx.ws, &req, value.clone());
-            if !send {
-                return Out::none();
-            }
-            req.value = Some(value);
-            emit_action(ctx, req)
+            req.value = Some(value.clone());
+            changed(ctx, req, Some(value), send, None)
         }
         UiKitMsg::Popover(key) => {
             let s = ctx.ws.uikit_mut().scratch_mut();
@@ -583,7 +601,8 @@ fn ui(ctx: &mut Ctx<'_>, msg: UiKitMsg) -> Out {
 }
 
 /// Stores `value` for the element of `req` and sends `req` (`emit`). With a
-/// `confirm` both wait for the dialog: what is refused was never chosen.
+/// `confirm` both wait for the dialog, and on a message for [`ask`]: what is
+/// refused was never chosen.
 fn changed(
     ctx: &mut Ctx<'_>,
     req: ActionRequest,
@@ -598,6 +617,9 @@ fn changed(
             value,
         });
         return Out::none();
+    }
+    if emit && matches!(req.surface, SurfaceKey::Message { .. }) {
+        return ask::gate(ctx, Held::new(req, value, false));
     }
     if let Some(v) = value {
         store_value(ctx.ws, &req, v);
@@ -678,7 +700,7 @@ fn text_changed(ctx: &mut Ctx<'_>, req: ActionRequest, dispatch: bool) -> Out {
     }
     if matches!(req.surface, SurfaceKey::Message { .. }) {
         // Messages emit on every change, without debounce (§5.2).
-        return emit_action(ctx, req);
+        return ask::gate(ctx, Held::new(req, None, true));
     }
     let key = req.key();
     let stamp = ctx.ws.uikit_mut().scratch_mut().stamp(&key);
@@ -934,6 +956,12 @@ fn bar_opened(ctx: &mut Ctx<'_>, rid: Option<String>, view_id: String) -> Out {
     out
 }
 
+/// Whether a view that answers what the person did at `asked` may take the
+/// focus: not one that opened by itself, nor over text typed since.
+pub(super) fn may_focus(asked: Option<Instant>, typed: Option<Instant>) -> bool {
+    asked.is_some_and(|a| typed.is_none_or(|t| t <= a + OWN_KEY))
+}
+
 /// Reports store changes as effects (and keeps the scratch/editors tidy).
 pub fn apply_changes(ctx: &mut Ctx<'_>, changes: Vec<UiKitChange>) -> Out {
     let mut out = Out::none();
@@ -945,6 +973,7 @@ pub fn apply_changes(ctx: &mut Ctx<'_>, changes: Vec<UiKitChange>) -> Out {
                 ctx.ws.uikit_mut().scratch_mut().forget(&prefix);
                 sync_editors(ctx.ws, ctx.local);
                 if let Some(m) = ctx.ws.uikit().modal()
+                    && may_focus(m.asked, ctx.typed)
                     && let Some(a) = first_input(&m.view.view.blocks, None)
                 {
                     out.effects
@@ -974,30 +1003,42 @@ pub fn apply_changes(ctx: &mut Ctx<'_>, changes: Vec<UiKitChange>) -> Out {
             }
             UiKitChange::ErrorsSet(target, id) => {
                 let store = ctx.ws.uikit();
-                let (blocks, errors, surface) = match target {
+                let (blocks, errors, surface, asked) = match target {
                     ViewTarget::Modal => match store.modal().filter(|m| m.id() == id) {
                         Some(m) => (
                             &m.view.view.blocks,
                             &m.errors,
                             SurfaceKey::Modal(id.clone()),
+                            m.asked,
                         ),
                         None => continue,
                     },
                     ViewTarget::Bar => match store.bar(&id) {
-                        Some(b) => (&b.view.view.blocks, &b.errors, SurfaceKey::Bar(id.clone())),
+                        Some(b) => (
+                            &b.view.view.blocks,
+                            &b.errors,
+                            SurfaceKey::Bar(id.clone()),
+                            b.asked,
+                        ),
                         None => continue,
                     },
                 };
-                if let Some(a) = first_input(blocks, Some(errors)) {
+                if may_focus(asked, ctx.typed)
+                    && let Some(a) = first_input(blocks, Some(errors))
+                {
                     out.effects.push(Effect::Focus(surface.element(&a)));
                 }
             }
             UiKitChange::Toast(t) => out.effects.push(toast(&t)),
             UiKitChange::Unauthorized => out.effects.push(Effect::Relogin),
             UiKitChange::BarUpdated { .. }
-            | UiKitChange::BannerOpened(_)
             | UiKitChange::BannerUpdated(_)
             | UiKitChange::BannerClosed(_) => {}
+            // As a bar's: a new one starts without the old one's texts.
+            UiKitChange::BannerOpened(id) => {
+                let prefix = SurfaceKey::Banner(id).prefix();
+                ctx.ws.uikit_mut().scratch_mut().forget(&prefix);
+            }
         }
     }
     out

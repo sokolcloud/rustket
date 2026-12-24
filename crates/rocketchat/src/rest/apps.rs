@@ -206,12 +206,22 @@ impl RestClient {
     /// `GET /api/apps/installed?includeClusterStatus=true` (any logged-in user),
     /// without the apps' `languages`: [`Self::app_languages`] has them.
     pub async fn installed_apps(&self) -> Result<Vec<AppInfo>> {
+        self.installed(Query::new().push("includeClusterStatus", "true"))
+            .await
+    }
+
+    /// [`Self::installed_apps`] without what the server asks its other
+    /// instances for.
+    pub async fn known_apps(&self) -> Result<Vec<AppInfo>> {
+        self.installed(Query::new()).await
+    }
+
+    async fn installed(&self, query: Query) -> Result<Vec<AppInfo>> {
         let caps = ListCaps {
             element: self.element_cap().min(APP_WEIGHT_MAX),
             ..self.list_caps()
         };
         let list = ListSlot::<AppInfo>::new("apps", caps.element);
-        let query = Query::new().push("includeClusterStatus", "true");
         let url = self.inner.server.api_root(&query.apply("apps/installed"));
         let rb = self.request(Method::GET, &url, None);
         let p = self.records_within(rb, (list,), caps).await?;

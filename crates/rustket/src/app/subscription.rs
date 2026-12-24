@@ -1,5 +1,6 @@
 //! Custom title bar and subscriptions.
 
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use iced::{Subscription, Task, window};
@@ -11,6 +12,46 @@ use crate::message::Message;
 use crate::session;
 use crate::single_instance;
 use crate::url_handler;
+
+/// When text was last typed. Read when an app's view wants the focus; a
+/// message for each key would redraw the window once more.
+static TYPED: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub(super) fn last_typed() -> Option<Instant> {
+    *TYPED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether `event` changes a text that has the focus. Enter does not count:
+/// it sends the slash command whose view then takes the focus, and this runs
+/// beside the update that handles it.
+fn types(event: &iced::Event) -> bool {
+    use iced::advanced::input_method::Event as Ime;
+    use iced::keyboard::{Event, Key, key::Named};
+    match event {
+        iced::Event::InputMethod(Ime::Commit(_)) => true,
+        // A text being composed; an empty one ends it.
+        iced::Event::InputMethod(Ime::Preedit(text, _)) => !text.is_empty(),
+        iced::Event::Keyboard(Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            text,
+            ..
+        }) => match key {
+            Key::Named(Named::Backspace | Named::Delete | Named::Space) => true,
+            Key::Named(_) => false,
+            // Paste and cut; the other chords type nothing. Text with
+            // Ctrl+Alt is AltGr.
+            Key::Character(_) if modifiers.command() && !modifiers.alt() => key
+                .to_latin(*physical_key)
+                .is_some_and(|c| matches!(c.to_ascii_lowercase(), 'v' | 'x')),
+            _ => text
+                .as_ref()
+                .is_some_and(|t| t.chars().any(|c| !c.is_control())),
+        },
+        _ => false,
+    }
+}
 
 impl App {
     // --- custom title bar ------------------------------------------------------
@@ -131,6 +172,12 @@ impl App {
             iced::time::every(crate::room::timeline::transfer::MEDIA_PURGE_INTERVAL)
                 .map(|_| Message::PurgeStaleMedia),
         );
+        subs.push(iced::event::listen_with(|event, _status, _id| {
+            if types(&event) {
+                *TYPED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+            }
+            None
+        }));
         // Image misses recorded while drawing a frame are fetched right after it.
         subs.push(iced::event::listen_with(
             |event, _status, _id| match event {
@@ -282,4 +329,54 @@ pub(super) fn query_handler_task() -> Task<Message> {
         },
         |(c, reg, check)| Message::HandlerQueried(c, reg, check),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::types;
+    use iced::keyboard::{Event, Key, Location, Modifiers, key};
+
+    fn press(key: Key, text: Option<&str>, modifiers: Modifiers) -> iced::Event {
+        iced::Event::Keyboard(Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers,
+            text: text.map(Into::into),
+            repeat: false,
+        })
+    }
+
+    #[test]
+    fn only_what_changes_a_text_is_typing() {
+        use iced::advanced::input_method::Event as Ime;
+        let none = Modifiers::empty();
+        let c = |s: &str| Key::Character(s.into());
+        let named = |k| press(Key::Named(k), None, none);
+        for e in [
+            press(c("a"), Some("a"), none),
+            press(c("я"), Some("я"), Modifiers::SHIFT),
+            press(c("v"), None, Modifiers::COMMAND),
+            named(key::Named::Backspace),
+            named(key::Named::Space),
+            iced::Event::InputMethod(Ime::Commit("字".into())),
+            iced::Event::InputMethod(Ime::Preedit("zi".into(), Some(0..2))),
+        ] {
+            assert!(types(&e), "{e:?}");
+        }
+        for e in [
+            press(c("k"), Some("\u{b}"), Modifiers::COMMAND),
+            press(Key::Named(key::Named::Enter), Some("\r"), none),
+            named(key::Named::Shift),
+            named(key::Named::Escape),
+            named(key::Named::Tab),
+            named(key::Named::ArrowUp),
+            iced::Event::InputMethod(Ime::Opened),
+            iced::Event::InputMethod(Ime::Preedit(String::new(), None)),
+            iced::Event::Mouse(iced::mouse::Event::CursorLeft),
+        ] {
+            assert!(!types(&e), "{e:?}");
+        }
+    }
 }

@@ -7,11 +7,12 @@ use std::time::Instant;
 use rocketchat::models::{ActionButton, ButtonContext, Message as RcMessage, UserRef};
 use rocketchat::uikit::{InteractionResponse, ServerInteraction, decode_blocks};
 use rocketchat::{RcDate, ServerUrl};
-use rustket_core::uikit::{InteractionResult, Origin, OriginKind};
+use rustket_core::uikit::{AppRef, Author, InteractionResult, Origin, OriginKind};
 use rustket_core::{ServerId, Workspace};
 use rustket_ui::widget::MenuEntry;
 use serde_json::{Value, json};
 
+use super::controller::ask::{self, Question};
 use super::controller::{self, Ctx, Effect, Out};
 use super::{
     ActionRequest, Local, Msg, SessionHook, Shared, SurfaceKey, Typed, UiKitMsg, buttons, commands,
@@ -33,24 +34,70 @@ const ERRORS: &str =
 struct Fx {
     ws: Workspace,
     local: Local,
+    rest: Option<rocketchat::RestClient>,
+    typed: Option<Instant>,
 }
 
 impl Fx {
+    /// A workspace of `me` with the apps `app1` and `fake-app-id`, whose users
+    /// `one` and `fake` are known already.
     fn new() -> Self {
+        let mut fx = Self::strange();
+        let store = fx.ws.uikit_mut();
+        store.set_apps(apps());
+        for (uid, app, username) in [
+            ("one", true, "one.bot"),
+            ("fake", true, "fake.bot"),
+            ("alice", false, "alice"),
+        ] {
+            store.consent_mut().set_author(uid, author(app, username));
+        }
+        fx
+    }
+
+    /// The same with nothing known yet.
+    fn strange() -> Self {
         let mut ws = Workspace::new();
+        ws.apply_me(rocketchat::models::User {
+            id: "me".into(),
+            username: Some("me".into()),
+            ..Default::default()
+        });
         ws.open_room("r1");
         Self {
             ws,
             local: Local::default(),
+            rest: None,
+            typed: None,
         }
+    }
+
+    fn press(&mut self, r: &ActionRequest) -> Out {
+        self.ui(UiKitMsg::Change {
+            req: r.clone(),
+            emit: true,
+            confirm: None,
+        })
+    }
+
+    /// Clicks a button and gives the question, if one came.
+    fn click(&mut self, r: &ActionRequest) -> Option<Question> {
+        let out = self.press(r);
+        asked(out)
+    }
+
+    fn reply(&mut self, q: Question, yes: bool) -> Out {
+        let held = Box::new(q.held);
+        controller::update(&mut self.ctx(), Msg::Ask(ask::Msg::Answer { held, yes }))
     }
 
     fn ctx(&mut self) -> Ctx<'_> {
         Ctx {
             ws: &mut self.ws,
             local: &mut self.local,
-            rest: None,
+            rest: self.rest.clone(),
             active_rid: Some("r1"),
+            typed: self.typed,
         }
     }
 
@@ -95,6 +142,43 @@ fn message(id: &str, user: &str, blocks: Value) -> RcMessage {
         blocks: Some(blocks),
         ..Default::default()
     }
+}
+
+fn apps() -> Vec<AppRef> {
+    [("app1", "One", "one"), ("fake-app-id", "Fake", "fake")]
+        .map(|(id, name, slug)| AppRef {
+            id: id.into(),
+            name: name.into(),
+            slug: slug.into(),
+        })
+        .into()
+}
+
+/// `m` as edited `at` seconds later.
+fn edited(mut m: RcMessage, at: i64) -> RcMessage {
+    m.edited_at = RcDate::from_millis(1_000 + at * 1_000);
+    m
+}
+
+fn author(app: bool, username: &str) -> Author {
+    Author {
+        app,
+        username: username.into(),
+    }
+}
+
+/// The question among the effects; there is never more than one.
+fn asked(out: Out) -> Option<Question> {
+    let mut all: Vec<_> = out
+        .effects
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Ask(q) => Some(*q),
+            _ => None,
+        })
+        .collect();
+    assert!(all.len() <= 1);
+    all.pop()
 }
 
 fn mention_message() -> RcMessage {
@@ -169,7 +253,7 @@ fn core_app_actions_need_a_server_ephemeral_from_rocket_cat() {
 fn message_change_emits_and_tracks_loading() {
     let mut fx = Fx::new();
     let blocks: Value = serde_json::from_str(ALICE).unwrap();
-    fx.ws.apply_message(message("m1", "alice", blocks));
+    fx.ws.apply_message(message("m1", "fake", blocks));
     let s = msg_surface("m1");
     let key = s.element_in("blk_actions", 0, "sel");
     fx.ws.uikit_mut().scratch_mut().open = Some(key.clone());
@@ -238,7 +322,7 @@ fn http_errors_and_timeouts_toast() {
 fn url_buttons_open_and_emit() {
     let mut fx = Fx::new();
     let blocks: Value = serde_json::from_str(ALICE).unwrap();
-    fx.ws.apply_message(message("m1", "alice", blocks));
+    fx.ws.apply_message(message("m1", "fake", blocks));
     let mut r = req(
         msg_surface("m1"),
         Some("fake-app-id"),
@@ -269,7 +353,7 @@ fn confirmation_comes_first() {
         .flat_map(|b| b.inherited_elements())
         .find_map(|e| e.actionable().and_then(|a| a.confirm.clone()))
         .unwrap();
-    fx.ws.apply_message(message("m1", "alice", blocks));
+    fx.ws.apply_message(message("m1", "fake", blocks));
     let r = req(
         msg_surface("m1"),
         Some("fake-app-id"),
@@ -991,6 +1075,7 @@ fn bar_for_a_closed_room_opens_in_the_active_room() {
         local: &mut fx.local,
         rest: None,
         active_rid: None,
+        typed: None,
     };
     let out = controller::update(
         &mut ctx,
@@ -1128,7 +1213,7 @@ impl Shown {
     }
 
     fn element(&mut self, blocks: &Value) -> iced::Element<'static, RenderMsg> {
-        let m = message("m1", "alice", blocks.clone());
+        let m = message("m1", "one", blocks.clone());
         self.fx.ws.apply_message(m.clone());
         let rc = RenderCtx {
             server_id: &self.server_id,
@@ -1517,7 +1602,7 @@ fn blocks_keep_their_own_selection() {
 fn toggling_twice_restores_the_selection() {
     for (whole, emitted) in [(true, json!(["a"])), (false, json!("b"))] {
         let mut s = Shown::new();
-        s.fx.ws.apply_message(message("m1", "alice", json!([])));
+        s.fx.ws.apply_message(message("m1", "one", json!([])));
         let toggle = UiKitMsg::Toggle {
             from: Arc::new(Shared {
                 req: req(msg_surface("m1"), Some("app1"), "blk", "el", None),
@@ -2041,4 +2126,869 @@ fn a_shortened_list_says_so() {
             assert_eq!(s.labels(&blocks).contains(&note), cut, "{kind}");
         }
     }
+}
+
+// --- whose app gets a click ----------------------------------------------------------
+
+/// Button `go` of `app` with `value` in message `mid`.
+fn go(mid: &str, app: &str, value: &str) -> ActionRequest {
+    req(msg_surface(mid), Some(app), "blk", "go", Some(json!(value)))
+}
+
+/// `mention-core` buttons act with the reader's rights: they pass for people
+/// mentioned in the reader's own message, else the question names them.
+#[test]
+fn a_mention_button_asks_unless_it_is_mine() {
+    let bob = r#"[{"_id":"SLiu9igvh94B9T9Xu","username":"bob"}]"#;
+    let mention = |action: &str, value: &str| {
+        let m = mention_message();
+        req(
+            msg_surface(&m.id),
+            Some("mention-core"),
+            "vSxru3XTbnFh8HJrc",
+            action,
+            Some(json!(value)),
+        )
+    };
+    let with = |uid: &str, mentions: bool| {
+        let mut fx = Fx::new();
+        sent();
+        let eph = mention_message();
+        let mut mine = message("vSxru3XTbnFh8HJrc", uid, json!([]));
+        mine.mentions = eph.mentions.clone().filter(|_| mentions);
+        fx.ws.apply_message(mine);
+        fx.ws.apply_ephemeral_message(eph);
+        fx
+    };
+    for action in ["add-users", "share-message"] {
+        let mut fx = with("me", true);
+        assert_eq!(fx.click(&mention(action, bob)), None, "{action}");
+        assert_eq!(sent().len(), 1, "{action}");
+        // Not my message, or nobody mentioned in it.
+        for mut fx in [with("alice", true), with("me", false), {
+            let mut fx = with("me", true);
+            fx.ws.apply_message_deleted("r1", "vSxru3XTbnFh8HJrc");
+            fx
+        }] {
+            let q = fx.click(&mention(action, bob)).unwrap();
+            assert!(q.why.contains("“@bob”"), "{}", q.why);
+            assert!(sent().is_empty(), "{action}");
+        }
+        // Somebody else beside the one mentioned; a name on another's id.
+        for (list, name) in [
+            (
+                r#"[{"_id":"SLiu9igvh94B9T9Xu","username":"bob"},{"_id":"M","username":"mallory"}]"#,
+                "mallory",
+            ),
+            (r#"[{"_id":"M","username":"bob"}]"#, "bob"),
+            (
+                r#"[{"_id":"SLiu9igvh94B9T9Xu","username":"mallory"}]"#,
+                "mallory",
+            ),
+        ] {
+            let q = with("me", true).click(&mention(action, list)).unwrap();
+            assert!(q.why.contains(name), "{}", q.why);
+            assert_eq!(
+                q.why.contains("“M”"),
+                action == "share-message" && list.contains("\"M\"")
+            );
+        }
+    }
+    // Among many, those who are not mentioned are named.
+    let entry = |i: usize| json!({"_id": format!("U{i}"), "username": format!("friend{i}")});
+    let mut many: Vec<Value> = (0..7).map(entry).collect();
+    let mut fx = with("me", true);
+    let mut mine = message("vSxru3XTbnFh8HJrc", "me", json!([]));
+    mine.mentions = serde_json::from_value(json!(many)).unwrap();
+    fx.ws.apply_message(mine);
+    assert_eq!(
+        fx.click(&mention("add-users", &json!(many).to_string())),
+        None
+    );
+    sent();
+    many.push(json!({"_id": "M", "username": "mallory"}));
+    let q = fx
+        .click(&mention("add-users", &json!(many).to_string()))
+        .unwrap();
+    assert!(
+        q.why.contains("“@mallory”") && q.why.contains("\n+3"),
+        "{}",
+        q.why
+    );
+    // What cannot be read asks too; "do nothing" never does.
+    for value in ["", "[]", "{}", r#"[{"username":"bob"}]"#] {
+        assert!(
+            with("me", true)
+                .click(&mention("add-users", value))
+                .is_some()
+        );
+    }
+    assert!(with("me", true).click(&mention("other", bob)).is_some());
+    assert_eq!(with("alice", false).click(&mention("dismiss", bob)), None);
+    assert_eq!(sent().len(), 1);
+}
+
+/// A person's message with an app's button: one question for the button, the
+/// click goes out after the yes and not after a no.
+#[test]
+fn a_forged_button_asks_once() {
+    let mut fx = Fx::new();
+    sent();
+    fx.ws.apply_message(message("m1", "alice", json!([])));
+    let r = go("m1", "app1", "x");
+    let q = fx.click(&r).unwrap();
+    assert_eq!(q.app, "“One” @one.bot");
+    assert!(q.why.contains("“@alice”"), "{}", q.why);
+    assert_eq!(
+        q.sent,
+        [("actionId", "go"), ("blockId", "blk"), ("value", "x")].map(|(k, v)| (k, v.to_owned()))
+    );
+    let key = r.key();
+    assert!(sent().is_empty());
+    assert!(!fx.ws.uikit().scratch().values.contains_key(&key));
+    // A no: nothing sent, nothing chosen, and the next click asks again.
+    fx.reply(q, false);
+    assert!(sent().is_empty());
+    assert!(!fx.ws.uikit().scratch().values.contains_key(&key));
+    let q = fx.click(&r).unwrap();
+    fx.reply(q, true);
+    let out = sent();
+    assert_eq!((out.len(), out[0].0.as_str()), (1, "app1"));
+    assert_eq!(out[0].1["payload"], json!({"blockId": "blk", "value": "x"}));
+    assert_eq!(fx.ws.uikit().scratch().values.get(&key), Some(&json!("x")));
+    assert_eq!(fx.click(&r), None);
+    assert_eq!(sent().len(), 1);
+    // The same action elsewhere, or of another app, is another button.
+    fx.ws.apply_message(message("m2", "alice", json!([])));
+    assert!(fx.click(&go("m2", "app1", "x")).is_some());
+    assert!(fx.click(&go("m1", "fake-app-id", "x")).is_some());
+    assert!(fx.click(&go("m1", "no-such-app", "x")).is_some());
+    assert!(sent().is_empty());
+}
+
+/// The app itself wrote the message: no question, whatever the button. The
+/// user of one app does not speak for another.
+#[test]
+fn an_apps_own_message_never_asks() {
+    let mut fx = Fx::new();
+    sent();
+    fx.ws.apply_message(message("m1", "one", json!([])));
+    for i in 0..100 {
+        assert_eq!(fx.click(&go("m1", "app1", &i.to_string())), None);
+    }
+    assert_eq!(sent().len(), 100);
+    let q = fx.click(&go("m1", "fake-app-id", "x")).unwrap();
+    assert!(q.why.contains("“@one.bot”"), "{}", q.why);
+    assert!(sent().is_empty());
+}
+
+/// A yes counts for the action, the value and the address it was given to.
+#[test]
+fn an_edited_button_asks_again() {
+    let mut fx = Fx::new();
+    sent();
+    fx.ws.apply_message(message("m1", "alice", json!([])));
+    let r = go("m1", "app1", "x");
+    let q = fx.click(&r).unwrap();
+    // Edited while the question is up: what it showed is what goes out.
+    fx.ws
+        .apply_message(message("m1", "alice", json!([{"type": "divider"}])));
+    fx.reply(q, true);
+    assert_eq!(sent()[0].1["payload"]["value"], "x");
+    let changed = [
+        ActionRequest {
+            value: Some(json!("y")),
+            ..r.clone()
+        },
+        ActionRequest {
+            action_id: "other".into(),
+            ..r.clone()
+        },
+        ActionRequest {
+            block_id: "other".into(),
+            ..r.clone()
+        },
+        ActionRequest {
+            url: Some("https://example.com/".into()),
+            ..r.clone()
+        },
+    ];
+    for c in changed {
+        let q = fx.click(&c).unwrap();
+        let url = String::from("https://example.com/");
+        assert_eq!(
+            q.opens,
+            c.url.is_some().then(|| ("example.com".to_owned(), url))
+        );
+    }
+    assert!(sent().is_empty());
+    assert_eq!(fx.click(&r), None);
+}
+
+/// A yes to a button is about the message as the person saw it: an edited
+/// message asks again. A field that is typed into keeps its answer.
+#[test]
+fn a_yes_is_about_the_message_as_it_was() {
+    let mut fx = Fx::new();
+    sent();
+    let write = |fx: &mut Fx, text: &str, at: i64| {
+        let mut m = message("m1", "alice", json!([]));
+        m.msg = text.into();
+        fx.ws.apply_message(if at == 0 { m } else { edited(m, at) });
+    };
+    write(&mut fx, "Lunch?", 0);
+    let r = go("m1", "app1", "x");
+    let q = fx.click(&r).unwrap();
+    assert_eq!(q.changed, None);
+    fx.reply(q, true);
+    assert_eq!(fx.click(&r), None);
+    assert_eq!(sent().len(), 2);
+    write(&mut fx, "Another\nquestion?", 1);
+    let mut q = fx.click(&r).unwrap();
+    assert_eq!(q.changed, None, "edited before the click");
+    assert!(!q.refresh(&fx.ws));
+    // Edited under the question: it shows the text, and the yes is about it.
+    write(&mut fx, "A third\nquestion?", 2);
+    assert!(q.refresh(&fx.ws));
+    assert_eq!(q.changed.as_deref(), Some("A third question?"));
+    assert!(!q.refresh(&fx.ws));
+    fx.reply(q, true);
+    assert_eq!(sent().len(), 1);
+    assert_eq!(fx.click(&r), None);
+    assert_eq!(sent().len(), 1);
+
+    let typed = |fx: &mut Fx, text: &str| {
+        let mut r = go("m1", "app1", text);
+        r.action_id = "field".into();
+        let msg = UiKitMsg::Text {
+            req: r,
+            dispatch: true,
+        };
+        asked(fx.ui(msg))
+    };
+    let q = typed(&mut fx, "s").unwrap();
+    fx.reply(q, true);
+    write(&mut fx, "Edited at each letter", 3);
+    assert_eq!(typed(&mut fx, "se"), None);
+    assert_eq!(sent().len(), 2);
+}
+
+/// An edit while the click waits for its author is told in the question.
+#[tokio::test]
+async fn an_edit_during_the_lookup_is_told() {
+    let (rest, _seen) = lookups(Some("")).await;
+    let mut fx = Fx::strange();
+    fx.rest = Some(rest);
+    fx.ws.apply_message(message("m1", "one", json!([])));
+    assert!(fx.press(&go("m1", "app1", "x")).effects.is_empty());
+    fx.ws
+        .apply_message(edited(message("m1", "one", json!([])), 1));
+    let m = Msg::Ask(ask::Msg::Found(Box::new(ask::Found {
+        uid: "one".into(),
+        author: None,
+    })));
+    let q = asked(controller::update(&mut fx.ctx(), m)).unwrap();
+    assert_eq!(q.changed.as_deref(), Some("fallback"));
+}
+
+/// `bot`, an alias or a name are the sender's to write; only the user record
+/// counts.
+#[test]
+fn a_bot_mark_in_the_message_proves_nothing() {
+    let mut fx = Fx::new();
+    let mut m = serde_json::to_value(message("m1", "alice", json!([]))).unwrap();
+    m["bot"] = json!({"i": "app1"});
+    m["alias"] = json!("One");
+    m["appId"] = json!("app1");
+    m["u"] = json!({"_id": "alice", "username": "one.bot", "name": "One", "type": "app"});
+    fx.ws.apply_message(serde_json::from_value(m).unwrap());
+    let q = fx.click(&go("m1", "app1", "x")).unwrap();
+    assert!(q.why.contains("“@alice”"), "{}", q.why);
+}
+
+/// Offline, or with an answer about somebody else, the click asks and the
+/// next one looks again.
+#[test]
+fn an_unknown_author_asks() {
+    let mut fx = Fx::strange();
+    sent();
+    fx.ws.apply_message(message("m1", "one", json!([])));
+    let r = go("m1", "app1", "x");
+    let unknown = crate::i18n::t!("uikit.ask_author_unknown").into_owned();
+    let q = fx.click(&r).unwrap();
+    assert_eq!(q.why, unknown);
+    assert!(q.app.contains("“app1”"), "{}", q.app);
+    // `users.info` finds a username as well as an id.
+    let user = |id: &str| rocketchat::models::User {
+        id: id.into(),
+        username: Some("one.bot".into()),
+        kind: Some("app".into()),
+        ..Default::default()
+    };
+    assert_eq!(Author::of("one", &user("other")), None);
+    assert_eq!(
+        Author::of("one", &user("one")),
+        Some(author(true, "one.bot"))
+    );
+    // An app's user, but the list of apps is not there.
+    let store = fx.ws.uikit_mut();
+    store
+        .consent_mut()
+        .set_author("one", author(true, "one.bot"));
+    assert_eq!(fx.click(&r).unwrap().why, unknown);
+    fx.ws.uikit_mut().set_apps(apps());
+    assert_eq!(fx.click(&r), None);
+    assert_eq!(sent().len(), 1);
+}
+
+/// A server for `users.info` and `apps/installed` and the paths it was asked
+/// for; `silent`: it takes requests whose path has this in it and never
+/// answers.
+async fn lookups(
+    silent: Option<&'static str>,
+) -> (rocketchat::RestClient, Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut head = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                match sock.read(&mut chunk).await {
+                    Ok(n) if n > 0 => head.extend_from_slice(&chunk[..n]),
+                    _ => break,
+                }
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
+            log.lock().unwrap().push(path.clone());
+            if silent.is_some_and(|s| path.contains(s)) {
+                open.push(sock);
+                continue;
+            }
+            let body = if path.contains("users.info") {
+                let uid = path.rsplit('=').next().unwrap();
+                json!({"success": true, "user": {"_id": uid, "type": "app",
+                       "username": format!("{uid}.bot")}})
+            } else {
+                json!({"success": true, "apps": [
+                    {"id": "app1", "name": "One", "nameSlug": "one"}]})
+            }
+            .to_string();
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(answer.as_bytes()).await;
+        }
+    });
+    let tls = rocketchat::TlsConfig::new().build().unwrap();
+    let url = ServerUrl::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+    let rest = rocketchat::RestClient::new(url, &tls).unwrap();
+    rest.set_credentials(Some(rocketchat::Credentials::new("me", "tok")));
+    (rest, seen)
+}
+
+/// A room full of an app's messages asks the server for nothing; the first
+/// click asks for the author and the apps, further ones for nothing.
+#[tokio::test]
+async fn an_author_is_looked_up_once() {
+    let (rest, seen) = lookups(None).await;
+    let mut fx = Fx::strange();
+    fx.rest = Some(rest);
+    sent();
+    let mut s = Shown::new();
+    for i in 0..100 {
+        let b = actions(json!([{"type": "button", "actionId": "go", "text": "Go"}]));
+        let m = message(&format!("m{i}"), "one", b.clone());
+        s.widgets(&b);
+        fx.ws.apply_message(m);
+    }
+    assert!(seen.lock().unwrap().is_empty());
+    let click = |fx: &mut Fx, mid: &str| {
+        fx.ui(UiKitMsg::Change {
+            req: go(mid, "app1", "x"),
+            emit: true,
+            confirm: None,
+        })
+    };
+    let first = click(&mut fx, "m1");
+    let second = click(&mut fx, "m2");
+    // The same one again: it is held once.
+    let again = click(&mut fx, "m1");
+    assert!(sent().is_empty());
+    for mid in ["m1", "m2"] {
+        let key = go(mid, "app1", "x").key();
+        assert!(fx.ws.uikit().scratch().is_loading(&key), "{mid}");
+    }
+    let mut msgs = Vec::new();
+    for out in [first, second, again] {
+        assert!(out.effects.is_empty());
+        msgs.extend(crate::login_mock::run(out.task).await.unwrap());
+    }
+    // The author and the apps.
+    assert_eq!(msgs.len(), 2);
+    for m in msgs {
+        assert!(controller::update(&mut fx.ctx(), m).effects.is_empty());
+    }
+    let mids: Vec<_> = sent().into_iter().map(|(_, i)| i["mid"].clone()).collect();
+    assert_eq!(mids, ["m1", "m2"]);
+    assert_eq!(fx.click(&go("m3", "app1", "x")), None);
+    assert_eq!(sent().len(), 1);
+    let mut paths = seen.lock().unwrap().clone();
+    paths.sort();
+    assert_eq!(
+        paths,
+        ["/api/apps/installed", "/api/v1/users.info?userId=one"]
+    );
+}
+
+/// The next message of a task's stream.
+async fn next<S>(stream: &mut S) -> Option<Msg>
+where
+    S: iced::futures::Stream<Item = iced_runtime::Action<Msg>> + Unpin,
+{
+    use iced::futures::StreamExt;
+    loop {
+        if let iced_runtime::Action::Output(m) = stream.next().await? {
+            return Some(m);
+        }
+    }
+}
+
+/// The first message of `task`.
+async fn first(task: iced::Task<Msg>) -> Msg {
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    next(&mut stream).await.unwrap()
+}
+
+/// A click that waits for the list of apps waits no longer than one that
+/// waits for its author.
+#[tokio::test(start_paused = true)]
+async fn a_wait_for_the_list_ends_in_the_question() {
+    let (rest, _seen) = lookups(Some("")).await;
+    let mut fx = Fx::strange();
+    fx.rest = Some(rest);
+    fx.ws
+        .uikit_mut()
+        .consent_mut()
+        .set_author("one", author(true, "one.bot"));
+    sent();
+    fx.ws.apply_message(message("m1", "one", json!([])));
+    let out = fx.press(&go("m1", "app1", "x"));
+    assert!(out.effects.is_empty());
+    let start = tokio::time::Instant::now();
+    let m = first(out.task).await;
+    assert!(matches!(m, Msg::Ask(ask::Msg::Late { .. })));
+    assert!(start.elapsed() <= ask::LOOK_TIMEOUT * 2);
+    assert!(asked(controller::update(&mut fx.ctx(), m)).is_some());
+    assert!(sent().is_empty());
+}
+
+/// The list of apps may come before the author's record: the click then
+/// waits on for the record.
+#[tokio::test]
+async fn the_list_may_come_before_the_author() {
+    let (rest, _seen) = lookups(None).await;
+    let mut fx = Fx::strange();
+    fx.rest = Some(rest);
+    sent();
+    fx.ws.apply_message(message("m1", "one", json!([])));
+    let r = go("m1", "app1", "x");
+    assert!(fx.press(&r).effects.is_empty());
+    let m = Msg::Ask(ask::Msg::Apps(Some(apps())));
+    assert!(controller::update(&mut fx.ctx(), m).effects.is_empty());
+    assert!(fx.ws.uikit().scratch().is_loading(&r.key()));
+    assert!(sent().is_empty());
+    let m = Msg::Ask(ask::Msg::Found(Box::new(ask::Found {
+        uid: "one".into(),
+        author: Some(author(true, "one.bot")),
+    })));
+    assert!(controller::update(&mut fx.ctx(), m).effects.is_empty());
+    assert_eq!(sent().len(), 1);
+}
+
+/// An element whose lookup lost its answer is free at the next event.
+#[test]
+fn a_lost_lookup_frees_its_element() {
+    let mut fx = Fx::new();
+    let r = go("m1", "app1", "x");
+    let old = Instant::now().checked_sub(std::time::Duration::from_secs(7));
+    let store = fx.ws.uikit_mut();
+    let held = rustket_core::uikit::Held::new(r.clone(), None, false);
+    store.consent_mut().wait("bob", held, old.unwrap());
+    let mark = rustket_core::uikit::author_mark("bob");
+    store.scratch_mut().loading.insert(r.key(), mark);
+    let _ = controller::update(&mut fx.ctx(), Msg::Banners(Ok(Vec::new())));
+    assert!(!fx.ws.uikit().scratch().is_loading(&r.key()));
+    assert_eq!(fx.ws.uikit().consent().looking_since("bob"), None);
+}
+
+/// Only so many clicks wait at one time; the person is told of one more.
+#[tokio::test]
+async fn a_click_too_many_says_so() {
+    let (rest, _seen) = lookups(Some("")).await;
+    let mut fx = Fx::strange();
+    fx.rest = Some(rest);
+    let mut told = Vec::new();
+    for i in 0..9 {
+        let mid = format!("m{i}");
+        fx.ws.apply_message(message(&mid, "one", json!([])));
+        let r = go(&mid, "app1", "x");
+        let out = fx.press(&r);
+        let waits = fx.ws.uikit().scratch().is_loading(&r.key());
+        assert_eq!(waits, out.effects.is_empty(), "{i}");
+        told.extend(out.effects);
+    }
+    let [Effect::Toast(_, title, _)] = &told[..] else {
+        panic!("{} effects", told.len());
+    };
+    assert_eq!(*title, crate::i18n::t!("uikit.ask_not_shown"));
+}
+
+/// A list of apps that takes long holds the click no longer than an author
+/// does, is asked for once, and counts when it comes.
+#[tokio::test]
+async fn a_slow_list_of_apps_asks_once() {
+    let (rest, seen) = lookups(Some("installed")).await;
+    let mut fx = Fx::strange();
+    fx.rest = Some(rest);
+    sent();
+    fx.ws.apply_message(message("m1", "one", json!([])));
+    let click = |fx: &mut Fx, value: &str| fx.press(&go("m1", "app1", value));
+    let read = || {
+        let paths = seen.lock().unwrap();
+        paths.iter().filter(|p| p.contains("installed")).count()
+    };
+    let mut out = click(&mut fx, "1");
+    // The author comes, the list does not: the click is still held.
+    let mut tasks =
+        iced_runtime::task::into_stream(std::mem::replace(&mut out.task, iced::Task::none()))
+            .unwrap();
+    let m = next(&mut tasks).await.unwrap();
+    let limit = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    while read() == 0 {
+        assert!(tokio::time::Instant::now() < limit, "the list is not read");
+        let turn = std::time::Duration::from_millis(5);
+        let _ = tokio::time::timeout(turn, next(&mut tasks)).await;
+    }
+    assert!(matches!(&m, Msg::Ask(ask::Msg::Found(f)) if f.author.is_some()));
+    let out = controller::update(&mut fx.ctx(), m);
+    assert!(out.effects.is_empty());
+    assert!(
+        fx.ws
+            .uikit()
+            .scratch()
+            .is_loading(&go("m1", "app1", "1").key())
+    );
+    let late = |fx: &Fx| {
+        let since = fx.ws.uikit().consent().looking_since("one").unwrap();
+        let uid = String::from("one");
+        Msg::Ask(ask::Msg::Late { uid, since })
+    };
+    // A timer of an earlier wait ends nothing.
+    let old = Instant::now().checked_sub(std::time::Duration::from_millis(1));
+    if let Some(since) = old.filter(|t| fx.ws.uikit().consent().looking_since("one") != Some(*t)) {
+        let uid = String::from("one");
+        let m = Msg::Ask(ask::Msg::Late { uid, since });
+        assert!(controller::update(&mut fx.ctx(), m).effects.is_empty());
+    }
+    let m = late(&fx);
+    let q = asked(controller::update(&mut fx.ctx(), m)).unwrap();
+    assert_eq!(q.why, crate::i18n::t!("uikit.ask_author_unknown"));
+    assert_eq!(q.app, "an app not known here: “app1”");
+    fx.reply(q, false);
+    // Another click while the list is still being read waits for it and does
+    // not read it again: only its own time runs out.
+    let out = click(&mut fx, "2");
+    assert!(out.effects.is_empty());
+    let m = first(out.task).await;
+    assert!(matches!(m, Msg::Ask(ask::Msg::Late { .. })));
+    assert!(sent().is_empty());
+    let m = Msg::Ask(ask::Msg::Apps(Some(apps())));
+    assert!(controller::update(&mut fx.ctx(), m).effects.is_empty());
+    assert_eq!(sent().len(), 1);
+    for v in ["3", "4"] {
+        assert!(click(&mut fx, v).effects.is_empty());
+    }
+    assert_eq!(sent().len(), 2);
+    let paths = seen.lock().unwrap().clone();
+    let of = |s: &str| paths.iter().filter(|p| p.contains(s)).count();
+    assert!(of("installed") == 1 && of("users.info") == 1, "{paths:?}");
+}
+
+/// The list is read at sign-in without the limit a click has.
+#[tokio::test(start_paused = true)]
+async fn the_list_of_apps_is_waited_for() {
+    let (rest, _seen) = lookups(Some("")).await;
+    let mut fx = Fx::strange();
+    fx.rest = Some(rest);
+    let out = controller::update(
+        &mut fx.ctx(),
+        Msg::Languages(Ok(vec![rocketchat::models::AppLanguages::default()])),
+    );
+    let start = tokio::time::Instant::now();
+    let m = first(out.task).await;
+    assert!(matches!(m, Msg::Ask(ask::Msg::Apps(None))));
+    assert!(start.elapsed() > ask::LOOK_TIMEOUT * 3);
+}
+
+/// The user of an app under an older name: one yes counts for the user and
+/// the app, until the name is a listed app's.
+#[test]
+fn an_app_user_with_an_old_name_asks_once() {
+    let mut fx = Fx::new();
+    let store = fx.ws.uikit_mut();
+    store
+        .consent_mut()
+        .set_author("old", author(true, "older.bot"));
+    sent();
+    for i in 0..40 {
+        fx.ws
+            .apply_message(message(&format!("m{i}"), "old", json!([])));
+    }
+    let q = fx.click(&go("m0", "app1", "x")).unwrap();
+    assert_eq!(q.why, crate::i18n::t!("uikit.ask_author_unknown"));
+    assert_eq!(q.covers.as_deref(), Some("“@older.bot”"));
+    fx.reply(q, false);
+    let q = fx.click(&go("m0", "app1", "x")).unwrap();
+    fx.reply(q, true);
+    for i in 1..40 {
+        assert_eq!(fx.click(&go(&format!("m{i}"), "app1", "y")), None);
+    }
+    assert_eq!(sent().len(), 40);
+    // An edit does not end it: the question said how far the yes goes.
+    fx.ws
+        .apply_message(edited(message("m1", "old", json!([])), 1));
+    assert_eq!(fx.click(&go("m1", "app1", "y")), None);
+    assert_eq!(sent().len(), 1);
+    // Not for another app, nor for another user.
+    assert!(fx.click(&go("m1", "fake-app-id", "x")).is_some());
+    fx.ws.apply_message(message("a", "alice", json!([])));
+    let q = fx.click(&go("a", "app1", "x")).unwrap();
+    assert_eq!(q.covers, None);
+    // Not while the list is old.
+    let ev = rocketchat::models::AppsStreamEvent::Updated("app1".into());
+    fx.ws.uikit_mut().apply_apps_event(&ev);
+    assert!(fx.click(&go("m2", "app1", "z")).is_some());
+    fx.ws.uikit_mut().set_apps(apps());
+    assert_eq!(fx.click(&go("m2", "app1", "z")), None);
+    // An app that takes the name ends it.
+    let mut list = apps();
+    list.push(AppRef {
+        id: "new".into(),
+        name: "New".into(),
+        slug: "older".into(),
+    });
+    fx.ws.uikit_mut().set_apps(list);
+    let q = fx.click(&go("m3", "app1", "z")).unwrap();
+    assert!(q.why.contains("“@older.bot”"), "{}", q.why);
+}
+
+/// The question shows all that a block sends, each thing by its name, on one
+/// line, and says how much it leaves out.
+#[test]
+fn the_question_shows_what_is_sent() {
+    let mut fx = Fx::new();
+    fx.ws.apply_message(message("m1", "alice", json!([])));
+    let mut ask = |block: &str, value: Value| {
+        let r = req(msg_surface("m1"), Some("app1"), block, "go", Some(value));
+        let q = fx.click(&r).unwrap();
+        assert_eq!(q.sent[0], ("actionId", "go".to_owned()));
+        q.sent[1..].to_vec()
+    };
+    let s = |k: &'static str, v: &str| (k, v.to_owned());
+    assert_eq!(ask("invoice-1", json!("")), [s("blockId", "invoice-1")]);
+    assert_eq!(ask("invoice-2", json!("")), [s("blockId", "invoice-2")]);
+    assert_eq!(ask("", json!(["a", "b"])), [s("value", r#"["a","b"]"#)]);
+    let gap = format!("one{}\n\u{2028}two", " ".repeat(5000));
+    assert_eq!(ask("", json!(gap)), [s("value", "one two")]);
+    let v = "я".repeat(1000);
+    assert_eq!(ask("", json!(v)), [s("value", &v)]);
+    let long = format!("{v}{}", "b".repeat(234));
+    assert_eq!(ask("", json!(long)), [s("value", &format!("{v}\n+234"))]);
+}
+
+/// A server that does not answer holds the click for a while, then it asks.
+#[tokio::test(start_paused = true)]
+async fn a_slow_lookup_ends_in_the_question() {
+    let (rest, _seen) = lookups(Some("")).await;
+    let mut fx = Fx::strange();
+    fx.rest = Some(rest);
+    sent();
+    fx.ws.apply_message(message("m1", "one", json!([])));
+    let r = go("m1", "app1", "x");
+    let out = fx.ui(UiKitMsg::Change {
+        req: r.clone(),
+        emit: true,
+        confirm: None,
+    });
+    let start = tokio::time::Instant::now();
+    let m = first(out.task).await;
+    assert!(
+        start.elapsed() <= ask::LOOK_TIMEOUT * 2,
+        "{:?}",
+        start.elapsed()
+    );
+    let q = asked(controller::update(&mut fx.ctx(), m)).unwrap();
+    assert!(!fx.ws.uikit().scratch().is_loading(&r.key()));
+    assert!(sent().is_empty());
+    fx.reply(q, true);
+    assert_eq!(sent().len(), 1);
+}
+
+/// An app that came after the list was read is found by a new look.
+#[tokio::test]
+async fn a_new_app_is_looked_up() {
+    let (rest, _) = lookups(None).await;
+    let mut fx = Fx::strange();
+    fx.rest = Some(rest);
+    let store = fx.ws.uikit_mut();
+    store.set_apps(Vec::new());
+    store
+        .consent_mut()
+        .set_author("one", author(true, "one.bot"));
+    sent();
+    fx.ws.apply_message(message("m1", "one", json!([])));
+    let out = fx.press(&go("m1", "app1", "x"));
+    assert!(out.effects.is_empty() && sent().is_empty(), "held");
+    let mut tasks = iced_runtime::task::into_stream(out.task).unwrap();
+    let list = loop {
+        match next(&mut tasks).await.expect("the list is read") {
+            Msg::Ask(ask::Msg::Late { .. }) => {}
+            m => break m,
+        }
+    };
+    let out = controller::update(&mut fx.ctx(), list);
+    assert_eq!(asked(out), None);
+    assert_eq!(sent().len(), 1);
+}
+
+/// Text typed into a field of a person's message: one answer for the field.
+#[test]
+fn a_typed_field_asks_once() {
+    for yes in [true, false] {
+        let mut fx = Fx::new();
+        sent();
+        fx.ws.apply_message(message("m1", "alice", json!([])));
+        let typed = |fx: &mut Fx, text: &str| {
+            asked(fx.ui(UiKitMsg::Text {
+                req: go("m1", "app1", text),
+                dispatch: true,
+            }))
+        };
+        let q = typed(&mut fx, "s").unwrap();
+        assert!(q.held.typed);
+        assert!(sent().is_empty());
+        fx.reply(q, yes);
+        assert_eq!(sent().len(), usize::from(yes));
+        assert_eq!(typed(&mut fx, "se"), None);
+        assert_eq!(sent().len(), usize::from(yes));
+        // Emptied, the field forgets a no, and asks at the next text.
+        assert_eq!(typed(&mut fx, ""), None);
+        assert_eq!(typed(&mut fx, "n").is_some(), !yes);
+    }
+}
+
+/// A button's tooltip names the app that gets the click, by the name of its
+/// user too, which no other app has.
+#[test]
+fn a_button_names_its_app() {
+    rust_i18n::set_locale("en");
+    let mut fx = Fx::new();
+    fx.ws.apply_message(message("m1", "alice", json!([])));
+    let label = |id: &str| ask::app_label(&fx.ws, id);
+    assert_eq!(label("app1"), "“One” @one.bot");
+    assert_eq!(label("mention-core"), "Rocket.Chat (“mention-core”)");
+    assert_eq!(label("nobody"), "an app not known here: “nobody”");
+
+    let s = Shown::new();
+    let rc = RenderCtx {
+        server_id: &s.server_id,
+        server: &s.server,
+        workspace: &fx.ws,
+        images: &s.images,
+        state: &s.state,
+        clock_24h: true,
+        use_real_names: false,
+        interactive: true,
+    };
+    let tip = |app: Option<&str>, host: &str| {
+        let blocks = json!([{"type": "actions", "blockId": "blk", "elements": [
+            {"type": "button", "actionId": "go", "text": "Go", "appId": app}]}]);
+        let m = message("m1", "alice", blocks.clone());
+        let env = super::render::Env::message(&m, msg_surface("m1"), &rc, usize::MAX);
+        let el = decode_blocks(&blocks)[0].inherited_elements().remove(0);
+        let a = el.actionable().unwrap();
+        super::elements::with_app(&env, a, super::render::Ctx::Action, host.into())
+    };
+    assert_eq!(tip(Some("app1"), ""), "Goes to “One” @one.bot");
+    assert_eq!(
+        tip(Some("app1"), "example.com"),
+        "example.com\nGoes to “One” @one.bot"
+    );
+    // A button that sends nothing goes nowhere.
+    for app in [None, Some("mention-core")] {
+        assert_eq!(tip(app, ""), "");
+    }
+}
+
+/// Only a view that answers the person takes the focus, and only while
+/// nothing was typed since the click; it is shown all the same.
+#[test]
+fn an_announcement_takes_no_focus() {
+    let open = |typed: Option<Instant>| {
+        let mut fx = Fx::new();
+        fx.typed = typed;
+        let origin = Origin::new(OriginKind::ActionButton(ButtonContext::RoomAction));
+        let out = fx.answer(origin, serde_json::from_str(MODAL).unwrap());
+        assert!(fx.ws.uikit().modal().is_some());
+        (fx, out.effects)
+    };
+    let before = Instant::now();
+    let focus = Effect::Focus(SurfaceKey::Modal("view-1".into()).element("question"));
+    assert_eq!(open(Some(before)).1, std::slice::from_ref(&focus));
+    let later = Instant::now() + std::time::Duration::from_secs(3600);
+    let (mut fx, effects) = open(Some(later));
+    assert!(effects.is_empty());
+    // The key that pressed the button is told about the same time.
+    let ms = |n| before + std::time::Duration::from_millis(n);
+    assert!(controller::may_focus(Some(before), Some(ms(100))));
+    assert!(!controller::may_focus(Some(before), Some(ms(101))));
+    // The errors of a submit follow the same rule.
+    for (typed, wanted) in [(later, vec![]), (before, vec![focus])] {
+        fx.typed = Some(typed);
+        let (_, i) = fx
+            .ws
+            .uikit_mut()
+            .view_submit(
+                rustket_core::uikit::ViewTarget::Modal,
+                "view-1",
+                Instant::now(),
+            )
+            .unwrap();
+        let trigger = i.trigger_id().to_owned();
+        let mut si: Value = serde_json::from_str(ERRORS).unwrap();
+        si["triggerId"] = json!(trigger);
+        let result = InteractionResult::Response(InteractionResponse::Interaction(
+            ServerInteraction::from_value(si),
+        ));
+        let out = controller::update(&mut fx.ctx(), Msg::Finished { trigger, result });
+        assert_eq!(out.effects, wanted);
+    }
+
+    // The same view as an announcement, with nothing typed at all.
+    let mut fx = Fx::new();
+    let view = serde_json::from_str::<Value>(MODAL).unwrap()["view"].clone();
+    let banner: rocketchat::models::Banner = serde_json::from_value(json!({
+        "_id": "a1", "platform": ["web"], "surface": "modal", "active": true, "view": view
+    }))
+    .unwrap();
+    let out = controller::update(&mut fx.ctx(), Msg::Banners(Ok(vec![banner])));
+    assert_eq!(fx.ws.uikit().modal().unwrap().id(), "view-1");
+    assert!(out.effects.is_empty(), "{:?}", out.effects);
 }

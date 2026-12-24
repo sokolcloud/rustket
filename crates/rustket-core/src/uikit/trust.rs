@@ -9,6 +9,8 @@
 //! This does not exclude ephemerals sent by an installed app: apps choose the
 //! sender, so one with `message.write` can notify a user as `rocket.cat` and
 //! pass the core-app rule below. The client cannot tell those apart.
+//!
+//! What may be sent is not yet sent without a question: see `consent`.
 
 use rocketchat::models::Message;
 
@@ -17,6 +19,8 @@ pub const ROCKET_CAT: &str = "rocket.cat";
 /// App id the web falls back to when an element has none; no app has it.
 pub const FALLBACK_APP_ID: &str = "core";
 
+/// App id of the core app that offers to add or tell mentioned people.
+pub const MENTION_APP: &str = "mention-core";
 /// App id of the core video-conference app.
 pub const VIDEOCONF_APP: &str = "videoconf-core";
 /// `video_conf` block actions the client handles itself (§3.4).
@@ -35,7 +39,7 @@ pub enum Permit {
     Disabled,
 }
 
-fn resolved(app_id: Option<&str>) -> Option<&str> {
+pub(super) fn resolved(app_id: Option<&str>) -> Option<&str> {
     app_id.filter(|a| !a.is_empty() && *a != FALLBACK_APP_ID)
 }
 

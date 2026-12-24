@@ -118,6 +118,10 @@ impl Trigger {
         }
     }
 
+    pub fn issued(&self) -> Instant {
+        self.issued
+    }
+
     pub fn is_consumed(&self) -> bool {
         self.consumed
     }

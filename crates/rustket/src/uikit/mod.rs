@@ -239,6 +239,8 @@ pub enum Msg {
     Buttons(Res<Vec<ActionButton>>),
     Banners(Res<Vec<Banner>>),
     Languages(Res<Vec<AppLanguages>>),
+    /// A click that waits before it goes to an app.
+    Ask(controller::ask::Msg),
 }
 
 /// Per-server UI state that cannot live in the workspace (iced types).
@@ -346,7 +348,9 @@ pub fn overlay_key(ws: &Workspace) -> Option<String> {
     if store.scratch().confirm.is_some() {
         return Some(String::from("confirm"));
     }
-    store.modal().map(|m| format!("modal:{}", m.id()))
+    store
+        .modal()
+        .map(|m| format!("modal:{}:{}", m.generation, m.id()))
 }
 
 /// What the app shows above the room area: the banner (the busy pill floats

@@ -271,10 +271,36 @@ fn button_el(
     if link.is_some() {
         b = b.icon(Icon::ExternalLink);
     }
-    let el: W = b.into();
-    match link {
-        Some(l) => tooltip(el, l.host, TooltipPosition::Top),
-        None => el,
+    let tip = with_app(env, a, ctx, link.map(|l| l.host).unwrap_or_default());
+    tipped(b.into(), tip)
+}
+
+/// `tip` of a button and, in a message, the app that gets the click: the
+/// label is the word of whoever wrote the message.
+pub(super) fn with_app(env: &Env<'_>, a: &Actionable, ctx: Ctx, tip: String) -> String {
+    let sends = env.msg.is_some()
+        && !env.disabled
+        && !a.inert
+        && env.emits(a, ctx)
+        && env.permit(a, false) == Permit::Emit;
+    let app = env.req(a, None).app_id.filter(|_| sends);
+    let Some(app) = app else {
+        return tip;
+    };
+    let app = super::controller::ask::app_label(env.rc.workspace, &app);
+    let to = t!("uikit.goes_to", app = app.as_str());
+    if tip.is_empty() {
+        to.into_owned()
+    } else {
+        format!("{tip}\n{to}")
+    }
+}
+
+fn tipped(el: W, tip: String) -> W {
+    if tip.is_empty() {
+        el
+    } else {
+        tooltip(el, tip, TooltipPosition::Top)
     }
 }
 
@@ -1446,10 +1472,5 @@ fn icon_button_el(
         .style(style::button_icon)
         .on_press_maybe(on)
         .into();
-    let tip = icon_button_tip(e);
-    if tip.is_empty() {
-        b
-    } else {
-        tooltip(b, tip, TooltipPosition::Top)
-    }
+    tipped(b, with_app(env, a, ctx, icon_button_tip(e)))
 }

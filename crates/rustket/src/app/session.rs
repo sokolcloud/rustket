@@ -156,8 +156,13 @@ impl App {
                 stamp: 0,
             });
         }
+        let told = self.review_app_questions();
         self.disarm_covered_confirmations();
-        Task::batch([self.rearm_top_confirmation(), self.rearm_http_question()])
+        Task::batch([
+            told,
+            self.rearm_top_confirmation(),
+            self.rearm_http_question(),
+        ])
     }
 
     /// The question about plain http of a login screen counts like a
@@ -199,16 +204,23 @@ impl App {
     }
 
     /// When a confirmation is (or became) the top dialog it starts disarmed and
-    /// arms after [`CONFIRM_ARM_DELAY`].
+    /// arms after [`CONFIRM_ARM_DELAY`]. It is not seen under a call dialog, the
+    /// terms or the blocking screen: there it neither arms nor stays armed. A
+    /// card that leaves the corner may have stood over the yes: it arms anew.
     fn rearm_top_confirmation(&mut self) -> Task<Message> {
         let stamp = self.next_stamp();
-        let Some(Modal::ConfirmToken {
-            armed, stamp: s, ..
-        }) = self.modals.last_mut()
-        else {
+        let cards = self.corner_ids();
+        let left = self.corner_seen.iter().any(|c| !cards.contains(c));
+        self.corner_seen = cards;
+        let covered = self.calls.dialog.is_some() || !self.accounts_live();
+        let Some((armed, s)) = self.modals.last_mut().and_then(Modal::arming) else {
             return Task::none();
         };
-        if *s != 0 {
+        if covered {
+            (*armed, *s) = (false, 0);
+            return Task::none();
+        }
+        if *s != 0 && !left {
             // Armed, or counting down.
             return Task::none();
         }
@@ -224,7 +236,7 @@ impl App {
         let n = self.modals.len();
         for (i, m) in self.modals.iter_mut().enumerate() {
             if i + 1 < n
-                && let Modal::ConfirmToken { armed, stamp, .. } = m
+                && let Some((armed, stamp)) = m.arming()
             {
                 *armed = false;
                 *stamp = 0;
