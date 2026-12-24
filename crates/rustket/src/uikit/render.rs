@@ -4,8 +4,11 @@
 //! Everything is owned (`'static`) except multiline editors of the modal,
 //! so message rows can live inside `lazy`.
 
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
+use iced::widget::text::Wrapping;
 use iced::widget::{Column, button, column, container, image, row, space, text};
 use iced::{Alignment, Element, Length, Theme, border};
 use rocketchat::models::Message as RcMessage;
@@ -26,7 +29,9 @@ use serde_json::Value;
 
 use super::elements::{self, Editors};
 use super::{ActionRequest, SurfaceKey, UiKitMsg, text as tx};
-use crate::room::render::{RenderCtx, RenderMsg, safe_url};
+use crate::images::{Loaded, is_server_avatar};
+use crate::room::render::fold::{BLOCK_COST, PICTURE_COST, Spent};
+use crate::room::render::{MAX_URL_LEN, RenderCtx, char_prefix, safe_url};
 
 /// Elements shown in an actions block before "Show more..." (§2.3).
 pub const ACTIONS_SHOWN: usize = 5;
@@ -36,6 +41,9 @@ pub const MESSAGE_WIDTH: f32 = 560.0;
 const IMAGE_MAX: f32 = 360.0;
 /// Size of a preview block's thumb (`PreviewThumb`).
 const THUMB_SIZE: (f32, f32) = (344.0, 180.0);
+/// Most characters of a preview's title that is a link: a few lines, so that
+/// the host stands right under them.
+const LINK_TITLE_CHARS: usize = 255;
 
 /// Where an element sits (`BlockContext`): decides what a change emits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +58,21 @@ pub enum Ctx {
     Context,
 }
 
+/// The message of a message surface and what its blocks may still lay out,
+/// in characters: a widget costs [`BLOCK_COST`], a text its length. What
+/// comes after the first thing that did not fit is left out.
+#[derive(Clone)]
+pub struct FromMessage<'a> {
+    pub msg: &'a RcMessage,
+    left: Rc<Cell<usize>>,
+    cut: Rc<Cell<bool>>,
+    /// Addresses of the pictures paid for.
+    pictures: Rc<RefCell<HashSet<String>>>,
+    /// The open popover has been built: a second element with its key stays
+    /// closed.
+    opened: Rc<Cell<bool>>,
+}
+
 /// What the renderer needs to know about the surface.
 #[derive(Clone)]
 pub struct Env<'a> {
@@ -58,11 +81,14 @@ pub struct Env<'a> {
     pub rc: RenderCtx<'a>,
     /// App of the view (i18n namespace and emit fallback); `None` in messages.
     pub app_id: Option<String>,
+    /// Position of the block being rendered.
+    pub block: usize,
     /// Values of a modal / bar.
     pub state: Option<&'a ViewState>,
     pub errors: Option<&'a HashMap<String, String>>,
-    /// The message of a message surface (trust rule, §3.2).
-    pub msg: Option<&'a RcMessage>,
+    /// The message of a message surface (trust rule, §3.2) and its budget;
+    /// views have none.
+    pub msg: Option<FromMessage<'a>>,
     pub ephemeral: bool,
     /// The whole surface is inert (a submit is in flight).
     pub disabled: bool,
@@ -72,16 +98,29 @@ pub struct Env<'a> {
 }
 
 impl<'a> Env<'a> {
-    pub fn message(msg: &'a RcMessage, surface: SurfaceKey, rc: &RenderCtx<'a>) -> Self {
+    /// The blocks of `msg`, which may lay out `chars` characters.
+    pub fn message(
+        msg: &'a RcMessage,
+        surface: SurfaceKey,
+        rc: &RenderCtx<'a>,
+        chars: usize,
+    ) -> Self {
         Self {
             ephemeral: rc.workspace.is_ephemeral(&msg.rid, &msg.id),
             surface,
             kind: Surface::Message,
             rc: *rc,
             app_id: None,
+            block: 0,
             state: None,
             errors: None,
-            msg: Some(msg),
+            msg: Some(FromMessage {
+                msg,
+                left: Rc::new(Cell::new(chars)),
+                cut: Rc::default(),
+                pictures: Rc::default(),
+                opened: Rc::default(),
+            }),
             // Outside the loaded timeline (search, pinned, starred lists)
             // nothing could be sent: read-only.
             disabled: !super::controller::knows_message(
@@ -95,12 +134,95 @@ impl<'a> Env<'a> {
         }
     }
 
+    /// Characters that may still be laid out (`usize::MAX`: no budget).
+    pub fn left(&self) -> usize {
+        self.msg.as_ref().map_or(usize::MAX, |m| m.left.get())
+    }
+
+    /// Whether something did not fit.
+    pub fn is_cut(&self) -> bool {
+        self.msg.as_ref().is_some_and(|m| m.cut.get())
+    }
+
+    /// Something did not fit: nothing more does.
+    fn cut(&self) {
+        if let Some(m) = &self.msg {
+            m.left.set(0);
+            m.cut.set(true);
+        }
+    }
+
+    /// Takes `n` characters for a widget; `false`: it does not fit.
+    pub fn charge(&self, n: usize) -> bool {
+        self.spend(Spent {
+            used: n.min(self.left()),
+            cut: n > self.left(),
+        });
+        !self.is_cut()
+    }
+
+    /// The text being drawn is not all of it: nothing after it fits.
+    pub fn mark_cut(&self) {
+        if let Some(m) = &self.msg {
+            m.cut.set(true);
+        }
+    }
+
+    /// Takes what of `s` still fits.
+    pub fn take<'s>(&self, s: &'s str) -> &'s str {
+        if self.msg.is_none() {
+            return s;
+        }
+        let start = char_prefix(s, self.left());
+        self.spend(Spent {
+            used: start.chars().count(),
+            cut: start.len() < s.len(),
+        });
+        start
+    }
+
+    /// Takes what a part laid out.
+    pub fn spend(&self, spent: Spent) {
+        if let Some(m) = &self.msg {
+            m.left.set(m.left.get().saturating_sub(spent.used));
+            if spent.cut || m.cut.get() {
+                self.cut();
+            }
+        }
+    }
+
     pub fn scratch(&self) -> &'a Scratch {
         self.rc.workspace.uikit().scratch()
     }
 
-    pub fn key(&self, action_id: &str) -> String {
-        self.surface.element(action_id)
+    /// Scratch key of element `a` (already inherited).
+    pub fn key(&self, a: &Actionable) -> String {
+        let block_id = a.block_id.as_deref().unwrap_or_default();
+        self.surface.element_in(block_id, self.block, &a.action_id)
+    }
+
+    /// Whether the popover `key` is open. A closed one gets no content: it
+    /// would be built with every row and never shown.
+    pub fn opens(&self, key: &str) -> bool {
+        self.scratch().open.as_deref() == Some(key)
+            && self.msg.as_ref().is_none_or(|m| !m.opened.replace(true))
+    }
+
+    /// The picture at `url` once it is loaded. In a message each address
+    /// costs what a picture costs, the server's own avatars nothing; one that
+    /// does not fit is not asked for.
+    pub fn picture(&self, url: &str) -> Option<&'a Loaded> {
+        let url = resolve_image_url(self.rc.server, url)?;
+        if let Some(m) = &self.msg
+            && !is_server_avatar(self.rc.server, &url)
+            && !m.pictures.borrow().contains(&url)
+        {
+            if !self.charge(PICTURE_COST) {
+                return None;
+            }
+            m.pictures.borrow_mut().insert(url.clone());
+        }
+        self.rc.images.get(self.rc.server_id, &url)
     }
 
     /// The request of element `a` (already inherited) carrying `value`.
@@ -113,6 +235,7 @@ impl<'a> Env<'a> {
                 .filter(|s| !s.is_empty())
                 .or_else(|| self.app_id.clone()),
             block_id: a.block_id.clone().unwrap_or_default(),
+            block: self.block,
             action_id: a.action_id.clone(),
             value,
             url: None,
@@ -128,11 +251,15 @@ impl<'a> Env<'a> {
         }
     }
 
-    /// The §3.2 trust rule for an emitting element (views always emit).
+    /// The §3.2 trust rule for an emitting element (views always emit). One
+    /// whose ids were not kept does nothing.
     pub fn permit(&self, a: &Actionable, has_url: bool) -> Permit {
-        match self.msg {
+        if a.inert {
+            return Permit::Disabled;
+        }
+        match &self.msg {
             Some(m) => element_permit(
-                m,
+                m.msg,
                 self.ephemeral,
                 false,
                 a.app_id.as_deref(),
@@ -144,13 +271,14 @@ impl<'a> Env<'a> {
     }
 
     pub fn loading(&self, a: &Actionable) -> bool {
-        self.scratch().is_loading(&self.key(&a.action_id))
+        self.scratch().is_loading(&self.key(a))
     }
 
     /// Whether element `a` takes input (not loading, surface not busy, and —
     /// when a change emits — allowed by the trust rule).
     pub fn enabled(&self, a: &Actionable, ctx: Ctx) -> bool {
         !self.disabled
+            && !a.inert
             && !self.loading(a)
             && (!self.emits(a, ctx) || self.permit(a, false) == Permit::Emit)
     }
@@ -162,7 +290,7 @@ impl<'a> Env<'a> {
         if let Some(v) = self.state.and_then(|s| s.get(&a.action_id)) {
             return Some(v.clone());
         }
-        if let Some(v) = self.scratch().values.get(&self.key(&a.action_id)) {
+        if let Some(v) = self.scratch().values.get(&self.key(a)) {
             return Some(v.clone());
         }
         e.initial_value()
@@ -192,6 +320,9 @@ pub fn blocks<'e>(
     };
     let mut col: Column<'e, UiKitMsg> = column![].spacing(gap).width(Length::Fill);
     for (i, b) in blocks.iter().enumerate() {
+        if !env.charge(BLOCK_COST) {
+            break;
+        }
         if let Some(e) = block(env, editors, i, b) {
             col = col.push(e);
         }
@@ -214,16 +345,10 @@ fn block<'e>(
         .filter(|a| !a.is_empty());
     // Message blocks name their app per block: its bundle translates every
     // text of the block, element labels included.
-    let scoped;
-    let env = match &app {
-        Some(a) if env.app_id.is_none() => {
-            scoped = Env {
-                app_id: Some(a.clone()),
-                ..env.clone()
-            };
-            &scoped
-        }
-        _ => env,
+    let env = &Env {
+        app_id: env.app_id.clone().or_else(|| app.clone()),
+        block: index,
+        ..env.clone()
     };
     let app = app.as_deref();
     Some(match b {
@@ -238,6 +363,9 @@ fn block<'e>(
                 left = left.push(tx::body(env, t, app));
             }
             for pair in fields.chunks(2) {
+                if env.is_cut() {
+                    break;
+                }
                 let mut r = row![].spacing(SPACE_4).width(Length::Fill);
                 for f in pair {
                     r = r.push(container(tx::body(env, f, app)).width(Length::Fill));
@@ -269,7 +397,7 @@ fn block<'e>(
             let mut col = column![].spacing(SPACE_1);
             if let Some(t) = title {
                 col = col.push(
-                    ellipsis(tx::label(env, t, app))
+                    ellipsis(tx::line(env, t, app))
                         .size(TEXT_CAPTION)
                         .style(|th: &Theme| Some(tokens(th).text_hint)),
                 );
@@ -383,10 +511,10 @@ fn block<'e>(
 /// An image of a block or element (`max` = longest side). Relative URLs
 /// resolve against the server; SVG and unloaded images show the alt text.
 pub fn block_image(env: &Env<'_>, url: &str, alt: &str, max: f32) -> Element<'static, UiKitMsg> {
-    let Some(abs) = image_url(env, url) else {
-        return alt_box(alt, max.min(160.0), 40.0);
-    };
-    match env.rc.images.get(env.rc.server_id, &abs) {
+    if resolve_image_url(env.rc.server, url).is_none() {
+        return alt_box(env, alt, max.min(160.0), 40.0);
+    }
+    match env.picture(url) {
         Some(l) => {
             let (w, h) = (l.width as f32, l.height as f32);
             let scale = (max / w.max(h).max(1.0)).min(1.0);
@@ -396,47 +524,41 @@ pub fn block_image(env: &Env<'_>, url: &str, alt: &str, max: f32) -> Element<'st
                 .border_radius(radius_sm())
                 .into()
         }
-        None => alt_box(alt, max.min(360.0), (max * 154.0 / 360.0).min(154.0)),
+        None => alt_box(env, alt, max.min(360.0), (max * 154.0 / 360.0).min(154.0)),
     }
 }
 
 /// A square cropped image (`size` px; section accessory 88, context 20).
 pub fn square_image(env: &Env<'_>, url: &str, alt: &str, size: f32) -> Element<'static, UiKitMsg> {
-    let loaded = image_url(env, url).and_then(|u| env.rc.images.get(env.rc.server_id, &u));
-    match loaded {
+    match env.picture(url) {
         Some(l) => image(l.handle.clone())
             .width(size)
             .height(size)
             .content_fit(iced::ContentFit::Cover)
             .border_radius(if size > 30.0 { radius_sm() } else { size / 2.0 })
             .into(),
-        None => alt_box(if size > 30.0 { alt } else { "" }, size, size),
+        None => alt_box(env, if size > 30.0 { alt } else { "" }, size, size),
     }
 }
 
 /// An image cropped to fill `size` (preview thumbs).
 fn cover_image(env: &Env<'_>, url: &str, size: (f32, f32)) -> Element<'static, UiKitMsg> {
-    let loaded = image_url(env, url).and_then(|u| env.rc.images.get(env.rc.server_id, &u));
-    match loaded {
+    match env.picture(url) {
         Some(l) => image(l.handle.clone())
             .width(size.0)
             .height(size.1)
             .content_fit(iced::ContentFit::Cover)
             .border_radius(radius_sm())
             .into(),
-        None => alt_box("", size.0, size.1),
+        None => alt_box(env, "", size.0, size.1),
     }
 }
 
-fn image_url(env: &Env<'_>, url: &str) -> Option<String> {
-    resolve_image_url(env.rc.server, url)
-}
-
 /// The URL an image of a block is loaded from: relative URLs resolve against
-/// the server, others must be http(s).
+/// the server, others must be http(s). None is longer than a link may be.
 pub fn resolve_image_url(server: &rocketchat::ServerUrl, url: &str) -> Option<String> {
     let url = url.trim();
-    if url.is_empty() {
+    if url.is_empty() || url.len() > MAX_URL_LEN {
         return None;
     }
     if url.starts_with('/') && !url.starts_with("//") {
@@ -445,9 +567,12 @@ pub fn resolve_image_url(server: &rocketchat::ServerUrl, url: &str) -> Option<St
     safe_url(url).filter(|u| u.starts_with("http"))
 }
 
-fn alt_box(alt: &str, w: f32, h: f32) -> Element<'static, UiKitMsg> {
+/// Most characters of an alternative text: more than its box has room for.
+const ALT_CHARS: usize = 1_024;
+
+fn alt_box(env: &Env<'_>, alt: &str, w: f32, h: f32) -> Element<'static, UiKitMsg> {
     container(
-        text(alt.to_owned())
+        text(env.take(char_prefix(alt, ALT_CHARS)).to_owned())
             .size(TEXT_CAPTION)
             .style(style::text_hint),
     )
@@ -468,29 +593,31 @@ fn alt_box(alt: &str, w: f32, h: f32) -> Element<'static, UiKitMsg> {
 
 /// Every image URL a block list may show, as loaded (for row cache keys).
 pub fn image_urls(server: &rocketchat::ServerUrl, blocks: &[LayoutBlock]) -> Vec<String> {
-    fn el_url(e: &El) -> Option<String> {
+    fn el_url(e: &El) -> Option<&str> {
         match e {
-            El::Image { image_url, .. } => Some(image_url.clone()),
+            El::Image { image_url, .. } => Some(image_url),
             _ => None,
         }
     }
-    let mut out = Vec::new();
-    for b in rocketchat::uikit::resolve_conditionals(blocks, rocketchat::uikit::ENGINE) {
-        match &b {
-            LayoutBlock::Image { image_url, .. } => out.push(image_url.clone()),
+    let mut out: Vec<&str> = Vec::new();
+    for b in rocketchat::uikit::resolved(blocks, rocketchat::uikit::ENGINE) {
+        match b {
+            LayoutBlock::Image { image_url, .. } => out.push(image_url),
             LayoutBlock::Section { accessory, .. } => {
                 out.extend(accessory.as_deref().and_then(el_url));
             }
             LayoutBlock::Context { elements, .. } => out.extend(elements.iter().filter_map(el_url)),
             LayoutBlock::Preview(p) => {
-                out.extend(p.thumb.iter().map(|t| t.url.clone()));
-                out.extend(p.preview.iter().map(|t| t.url.clone()));
+                out.extend(p.thumb.iter().map(|t| t.url.as_str()));
+                out.extend(p.preview.iter().map(|t| t.url.as_str()));
                 out.extend(p.footer.iter().flatten().filter_map(el_url));
             }
             _ => {}
         }
     }
-    out.iter()
+    let mut seen = HashSet::new();
+    out.into_iter()
+        .filter(|u| seen.insert(*u))
         .filter_map(|u| resolve_image_url(server, u))
         .collect()
 }
@@ -534,6 +661,7 @@ fn context_row(
             image_url,
             alt_text,
         } = e
+            && env.charge(BLOCK_COST)
         {
             r = r.push(square_image(env, image_url, alt_text, 20.0));
         }
@@ -541,6 +669,7 @@ fn context_row(
     if joinable {
         let joined = texts
             .iter()
+            .take_while(|_| env.charge(BLOCK_COST))
             .map(|t| tx::string(env, t, app))
             .collect::<Vec<_>>()
             .join("   ");
@@ -573,28 +702,47 @@ fn card_style(secondary: bool) -> impl Fn(&Theme) -> container::Style {
 }
 
 fn preview(env: &Env<'_>, p: &PreviewBlock, app: Option<&str>) -> Element<'static, UiKitMsg> {
-    let link = p.external_url.as_deref().and_then(safe_url);
+    let link = p.external_url.as_deref().and_then(super::link);
     let mut info = column![].spacing(SPACE_1).width(Length::Fill);
     for t in &p.title {
-        let label = tx::label(env, t, app);
+        if !env.charge(BLOCK_COST) {
+            break;
+        }
+        let label = match &link {
+            Some(_) => tx::title(env, t, app, LINK_TITLE_CHARS),
+            None => tx::label(env, t, app),
+        };
+        if link.is_some() && env.is_cut() {
+            break;
+        }
         info = info.push(match &link {
-            Some(u) => Element::from(
-                button(
-                    text(label)
-                        .size(TEXT_BODY)
-                        .font(font_semibold())
-                        .style(style::text_link),
-                )
-                .padding(0)
-                .style(style::button_bare)
-                .on_press(UiKitMsg::Render(Box::new(RenderMsg::OpenUrl(
-                    u.as_str().into(),
-                )))),
+            Some(l) => Element::from(
+                row![
+                    button(
+                        text(label)
+                            .size(TEXT_BODY)
+                            .font(font_semibold())
+                            .style(style::text_link),
+                    )
+                    .padding(0)
+                    .style(style::button_bare)
+                    .on_press(l.open()),
+                    text(l.host.clone())
+                        .size(TEXT_CAPTION)
+                        .wrapping(Wrapping::WordOrGlyph)
+                        .style(style::text_hint),
+                ]
+                .spacing(SPACE_2)
+                .align_y(Alignment::Center)
+                .wrap(),
             ),
             None => text(label).size(TEXT_BODY).font(font_semibold()).into(),
         });
     }
     for d in &p.description {
+        if env.is_cut() {
+            break;
+        }
         info = info.push(tx::small(env, d, app));
     }
     if let Some(f) = &p.footer {
@@ -636,9 +784,15 @@ fn callout<'e>(
         CalloutVariant::Success => Icon::CircleCheck,
     };
     let mut col = column![].spacing(SPACE_1).width(Length::Fill);
-    if let Some(t) = title {
+    if let Some(t) = title
+        && env.charge(BLOCK_COST)
+    {
         // The raw title text: no i18n, no markdown (§2.1).
-        col = col.push(text(t.text.clone()).size(TEXT_BODY).font(font_semibold()));
+        col = col.push(
+            text(env.take(&t.text).to_owned())
+                .size(TEXT_BODY)
+                .font(font_semibold()),
+        );
     }
     col = col.push(tx::body(env, body, app));
     let mut r = row![
@@ -738,6 +892,9 @@ fn info_card<'e>(
 ) -> Element<'e, UiKitMsg> {
     let mut col = column![].spacing(0);
     for r in rows {
+        if !env.charge(BLOCK_COST) {
+            break;
+        }
         let mut line = row![].spacing(SPACE_2).align_y(Alignment::Center);
         for e in r
             .elements
@@ -745,7 +902,7 @@ fn info_card<'e>(
             .filter(|e| e.allowed_in(Slot::InfoCardElement))
         {
             match e {
-                El::Icon(i) => line = line.push(elements::icon(i)),
+                El::Icon(i) if env.charge(BLOCK_COST) => line = line.push(elements::icon(i)),
                 El::Text(t) => line = line.push(tx::body(env, t, app)),
                 _ => {}
             }

@@ -1,20 +1,24 @@
 #![allow(clippy::unwrap_used)]
 
+use std::cell::RefCell;
+use std::sync::Arc;
 use std::time::Instant;
 
-use rocketchat::RcDate;
 use rocketchat::models::{ActionButton, ButtonContext, Message as RcMessage, UserRef};
 use rocketchat::uikit::{InteractionResponse, ServerInteraction, decode_blocks};
-use rustket_core::Workspace;
+use rocketchat::{RcDate, ServerUrl};
 use rustket_core::uikit::{InteractionResult, Origin, OriginKind};
+use rustket_core::{ServerId, Workspace};
 use rustket_ui::widget::MenuEntry;
 use serde_json::{Value, json};
 
 use super::controller::{self, Ctx, Effect, Out};
 use super::{
-    ActionRequest, Local, Msg, SessionHook, SurfaceKey, Typed, UiKitMsg, buttons, commands,
+    ActionRequest, Local, Msg, SessionHook, Shared, SurfaceKey, Typed, UiKitMsg, buttons, commands,
 };
 use crate::error::Failure;
+use crate::images::Images;
+use crate::room::render::{RenderCtx, RenderMsg, RenderState};
 
 const MENTION: &str =
     include_str!("../../../rocketchat/tests/fixtures/uikit/ephemeral_mention.json");
@@ -111,6 +115,7 @@ fn req(
         surface,
         app_id: app.map(str::to_owned),
         block_id: block.into(),
+        block: 0,
         action_id: action.into(),
         value,
         url: None,
@@ -166,7 +171,8 @@ fn message_change_emits_and_tracks_loading() {
     let blocks: Value = serde_json::from_str(ALICE).unwrap();
     fx.ws.apply_message(message("m1", "alice", blocks));
     let s = msg_surface("m1");
-    fx.ws.uikit_mut().scratch_mut().open = Some(s.element("sel"));
+    let key = s.element_in("blk_actions", 0, "sel");
+    fx.ws.uikit_mut().scratch_mut().open = Some(key.clone());
     let out = fx.ui(UiKitMsg::Change {
         req: req(
             s.clone(),
@@ -181,11 +187,11 @@ fn message_change_emits_and_tracks_loading() {
     assert!(out.effects.is_empty());
     let sc = fx.ws.uikit().scratch();
     assert!(sc.open.is_none(), "choosing closes the select");
-    assert_eq!(sc.values.get(&s.element("sel")), Some(&json!("a")));
-    assert!(sc.is_loading(&s.element("sel")));
+    assert_eq!(sc.values.get(&key), Some(&json!("a")));
+    assert!(sc.is_loading(&key));
     assert_eq!(fx.ws.uikit().busy(), 1);
     // The answer settles the element.
-    let trigger = sc.loading[&s.element("sel")].clone();
+    let trigger = sc.loading[&key].clone();
     controller::update(
         &mut fx.ctx(),
         Msg::Finished {
@@ -193,7 +199,7 @@ fn message_change_emits_and_tracks_loading() {
             result: InteractionResult::Failed("500".into()),
         },
     );
-    assert!(!fx.ws.uikit().scratch().is_loading(&s.element("sel")));
+    assert!(!fx.ws.uikit().scratch().is_loading(&key));
     assert_eq!(fx.ws.uikit().busy(), 0);
 }
 
@@ -299,28 +305,26 @@ fn modal_values_toggles_text_and_submit() {
 
     // Checkbox in an input block: stored as the whole array, nothing sent.
     fx.ui(UiKitMsg::Toggle {
-        req: req(
-            surface.clone(),
-            None,
-            "b_opts",
-            "opts",
-            Some(json!(["anon"])),
-        ),
+        from: Arc::new(Shared {
+            req: req(surface.clone(), None, "b_opts", "opts", None),
+            emit: false,
+            confirm: None,
+        }),
+        shown: Arc::default(),
         option: "anon".into(),
-        emit: false,
+        whole: false,
     });
     // A toggle in an actions block emits only the toggled value.
     let before = fx.triggers();
     fx.ui(UiKitMsg::Toggle {
-        req: req(
-            surface.clone(),
-            None,
-            "b_act",
-            "chk",
-            Some(json!(["x", "y"])),
-        ),
+        from: Arc::new(Shared {
+            req: req(surface.clone(), None, "b_act", "chk", None),
+            emit: true,
+            confirm: None,
+        }),
+        shown: Arc::new(vec!["x".into()]),
         option: "y".into(),
-        emit: true,
+        whole: false,
     });
     assert_eq!(fx.triggers(), before + 1);
 
@@ -1073,5 +1077,968 @@ fn partial_date_and_time_are_not_errors() {
     }
     for t in ["25", "12:6", "9:30", "12:300"] {
         assert!(!typed_plausible(t, Typed::Time), "{t}");
+    }
+}
+
+// --- rendered blocks ---------------------------------------------------------------
+
+thread_local! {
+    static SENT: RefCell<Vec<(String, Value)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Notes an interaction the controller sends.
+pub(super) fn record(app: &str, i: &rocketchat::uikit::UserInteraction) {
+    SENT.with(|s| s.borrow_mut().push((app.to_owned(), json_of(i))));
+}
+
+/// Interactions sent since the last call.
+fn sent() -> Vec<(String, Value)> {
+    SENT.with(|s| std::mem::take(&mut *s.borrow_mut()))
+}
+
+type Screen =
+    iced_runtime::user_interface::UserInterface<'static, RenderMsg, iced::Theme, iced::Renderer>;
+
+/// Messages with blocks as the room shows them.
+struct Shown {
+    fx: Fx,
+    server_id: ServerId,
+    server: ServerUrl,
+    images: Images,
+    state: RenderState,
+    /// Addresses the clicks opened.
+    opened: Vec<String>,
+    /// Height of the window.
+    height: f32,
+}
+
+impl Shown {
+    fn new() -> Self {
+        rust_i18n::set_locale("en");
+        sent();
+        Self {
+            fx: Fx::new(),
+            server_id: ServerId("s".into()),
+            server: ServerUrl::parse("https://chat.example.com").unwrap(),
+            images: Images::new(None),
+            state: RenderState::new(),
+            opened: Vec::new(),
+            height: 4000.0,
+        }
+    }
+
+    fn element(&mut self, blocks: &Value) -> iced::Element<'static, RenderMsg> {
+        let m = message("m1", "alice", blocks.clone());
+        self.fx.ws.apply_message(m.clone());
+        let rc = RenderCtx {
+            server_id: &self.server_id,
+            server: &self.server,
+            workspace: &self.fx.ws,
+            images: &self.images,
+            state: &self.state,
+            clock_24h: true,
+            use_real_names: false,
+            interactive: true,
+        };
+        crate::room::render::message_body_with(&m, &rc)
+    }
+
+    /// Widgets built for `blocks`, those of closed popovers too.
+    fn widgets(&mut self, blocks: &Value) -> usize {
+        fn count(t: &iced::advanced::widget::Tree) -> usize {
+            1 + t.children.iter().map(count).sum::<usize>()
+        }
+        let el = self.element(blocks);
+        count(&iced::advanced::widget::Tree::new(el.as_widget()))
+    }
+
+    fn screen(&mut self, blocks: &Value) -> (Screen, iced::Renderer) {
+        let mut renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
+            iced::Font::DEFAULT,
+            iced::Pixels(14.0),
+        ));
+        let ui = Screen::build(
+            self.element(blocks),
+            iced::Size::new(600.0, self.height),
+            iced_runtime::user_interface::Cache::default(),
+            &mut renderer,
+        );
+        (ui, renderer)
+    }
+
+    /// The plain texts on the screen with their places, an open popover's
+    /// last.
+    fn texts(&mut self, blocks: &Value) -> Vec<(String, iced::Rectangle)> {
+        use iced::advanced::widget::{Id, Operation};
+        struct Texts(Vec<(String, iced::Rectangle)>);
+        impl Operation for Texts {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn text(&mut self, _id: Option<&Id>, bounds: iced::Rectangle, text: &str) {
+                self.0.push((text.to_owned(), bounds));
+            }
+        }
+        let (mut ui, renderer) = self.screen(blocks);
+        let mut t = Texts(Vec::new());
+        ui.operate(&renderer, &mut t);
+        t.0
+    }
+
+    fn labels(&mut self, blocks: &Value) -> Vec<String> {
+        self.texts(blocks).into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// What "select all, copy" gives (the `mrkdwn` texts).
+    fn copied(&mut self, blocks: &Value) -> String {
+        use rustket_ui::widget::selectable::{Copied, SelectAll};
+        let (mut ui, renderer) = self.screen(blocks);
+        ui.operate(&renderer, &mut SelectAll);
+        let mut c = Copied::default();
+        ui.operate(&renderer, &mut c);
+        c.texts.concat()
+    }
+
+    /// Presses the last widget that shows `label`, hands what it publishes
+    /// to the controller and returns the interactions this sends.
+    fn click(&mut self, blocks: &Value, label: &str) -> Vec<(String, Value)> {
+        let (_, at) = self
+            .texts(blocks)
+            .into_iter()
+            .rfind(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("{label} is not shown"));
+        let cursor = iced::mouse::Cursor::Available(at.center());
+        let (mut ui, mut renderer) = self.screen(blocks);
+        let mut msgs = Vec::new();
+        let left = iced::mouse::Button::Left;
+        for e in [
+            iced::mouse::Event::ButtonPressed(left),
+            iced::mouse::Event::ButtonReleased(left),
+        ] {
+            let _ = ui.update(
+                &[iced::Event::Mouse(e)],
+                cursor,
+                &mut renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut msgs,
+            );
+        }
+        for m in msgs {
+            match m {
+                RenderMsg::UiKit(m) => {
+                    let out = self.fx.ui(*m);
+                    self.opened.extend(out.effects.into_iter().map(|e| match e {
+                        Effect::OpenUrl(u) => u,
+                        other => panic!("{other:?}"),
+                    }));
+                }
+                RenderMsg::OpenUrl(u) => self.opened.push(u.to_string()),
+                _ => {}
+            }
+        }
+        // The answer came: the element takes input again.
+        self.fx.ws.uikit_mut().scratch_mut().loading.clear();
+        sent()
+    }
+
+    fn open(&mut self, key: &str) {
+        self.fx.ws.uikit_mut().scratch_mut().open =
+            Some(msg_surface("m1").element_in("blk", 0, key));
+    }
+
+    fn stored(&self, action: &str) -> Option<Value> {
+        let key = msg_surface("m1").element_in("blk", 0, action);
+        self.fx.ws.uikit().scratch().values.get(&key).cloned()
+    }
+}
+
+fn options(n: usize) -> Vec<Value> {
+    (0..n)
+        .map(|i| {
+            json!({"text": {"type": "plain_text", "text": format!("Option {i}")},
+                   "value": format!("v{i}")})
+        })
+        .collect()
+}
+
+/// An actions block of app `app1` with these elements.
+fn actions(elements: Value) -> Value {
+    json!([{"type": "actions", "appId": "app1", "blockId": "blk", "elements": elements}])
+}
+
+/// A closed list costs its trigger, however many options it has; an open one
+/// shows them.
+#[test]
+fn a_closed_select_builds_no_options() {
+    let mut s = Shown::new();
+    for (kind, key) in [
+        ("static_select", "el"),
+        ("multi_static_select", "el#multi"),
+        ("overflow", "el"),
+    ] {
+        let of = |n: usize| {
+            actions(
+                json!([{"type": kind, "actionId": "el", "options": options(n),
+                "initialValue": "v0"}]),
+            )
+        };
+        s.fx.ws.uikit_mut().scratch_mut().open = None;
+        let closed = s.widgets(&of(900));
+        assert_eq!(closed, s.widgets(&of(1)), "{kind}");
+        s.open(key);
+        let open = s.widgets(&of(900));
+        assert!(open > closed + 900, "{kind}: {open}");
+    }
+    for (kind, key) in [("datepicker", "el#cal"), ("time_picker", "el#time")] {
+        let blocks = actions(json!([{"type": kind, "actionId": "el"}]));
+        s.fx.ws.uikit_mut().scratch_mut().open = None;
+        let closed = s.widgets(&blocks);
+        s.open(key);
+        let open = s.widgets(&blocks);
+        assert!(open > closed + 30, "{kind}: {closed} closed, {open} open");
+    }
+}
+
+/// The options of one element share its request and its confirmation.
+#[test]
+fn options_share_one_request() {
+    use super::elements::overflow_entries;
+    use super::render::{Ctx as Slot, Env};
+    let mut s = Shown::new();
+    let blocks = actions(
+        json!([{"type": "overflow", "actionId": "el", "options": options(500),
+        "confirm": {"text": "Really?"}}]),
+    );
+    s.widgets(&blocks);
+    let m = message("m1", "alice", blocks.clone());
+    let rc = RenderCtx {
+        server_id: &s.server_id,
+        server: &s.server,
+        workspace: &s.fx.ws,
+        images: &s.images,
+        state: &s.state,
+        clock_24h: true,
+        use_real_names: false,
+        interactive: true,
+    };
+    let env = Env::message(&m, msg_surface("m1"), &rc, usize::MAX);
+    let el = decode_blocks(&blocks)[0].inherited_elements().remove(0);
+    let rocketchat::uikit::Element::Overflow { a, options } = &el else {
+        panic!("{el:?}");
+    };
+    let entries = overflow_entries(&env, a, options, Slot::Action);
+    let shared: Vec<&Arc<Shared>> = entries
+        .iter()
+        .filter_map(|e| match e {
+            MenuEntry::Item(i) => match &i.on_select {
+                UiKitMsg::Pick { from, .. } => Some(from),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shared.len(), 500);
+    assert!(shared.iter().all(|x| Arc::ptr_eq(x, shared[0])));
+    assert!(shared[0].confirm.is_some());
+}
+
+/// What each element sends when it is used: the bytes the web sends.
+#[test]
+fn payloads_are_unchanged() {
+    let mut s = Shown::new();
+    let list = json!([
+        {"text": "One", "value": "1"}, {"text": "Two", "value": "2"}, {"text": "Three", "value": "3"}
+    ]);
+    let expected = |action: &str, value: Option<Value>| {
+        let mut payload = json!({"blockId": "blk"});
+        if let Some(v) = value {
+            payload["value"] = v;
+        }
+        vec![(
+            "app1".to_owned(),
+            json!({"type": "blockAction", "actionId": action, "payload": payload,
+                   "container": {"type": "message", "id": "m1"},
+                   "mid": "m1", "rid": "r1", "triggerId": "T"}),
+        )]
+    };
+    let el = |kind: &str, more: Value| {
+        let mut e = json!({"type": kind, "actionId": "el", "options": list});
+        for (k, v) in more.as_object().unwrap() {
+            e[k] = v.clone();
+        }
+        actions(json!([e]))
+    };
+    let ids = json!([{"value": "3"}, {"value": "1"}]);
+
+    let b = el("static_select", json!({}));
+    s.open("el");
+    assert_eq!(s.click(&b, "Two"), expected("el", Some(json!("2"))));
+    assert_eq!(s.stored("el"), Some(json!("2")));
+    assert!(s.fx.ws.uikit().scratch().open.is_none(), "choosing closes");
+
+    let mut s = Shown::new();
+    let b = el("multi_static_select", json!({"initialOptions": ids}));
+    s.open("el#multi");
+    let all = Some(json!(["3", "1", "2"]));
+    assert_eq!(s.click(&b, "Two"), expected("el", all.clone()));
+    assert_eq!(s.stored("el"), all);
+    assert_eq!(
+        s.click(&b, "Three"),
+        expected("el", Some(json!(["1", "2"])))
+    );
+    assert!(s.fx.ws.uikit().scratch().open.is_some(), "stays open");
+
+    for kind in ["checkbox", "toggle_switch"] {
+        let mut s = Shown::new();
+        let b = el(kind, json!({"initialOptions": ids}));
+        assert_eq!(
+            s.click(&b, "Two"),
+            expected("el", Some(json!("2"))),
+            "{kind}"
+        );
+        assert_eq!(s.stored("el"), Some(json!(["3", "1", "2"])), "{kind}");
+        assert_eq!(
+            s.click(&b, "One"),
+            expected("el", Some(json!("1"))),
+            "{kind}"
+        );
+        assert_eq!(s.stored("el"), Some(json!(["3", "2"])), "{kind}");
+    }
+
+    let mut s = Shown::new();
+    let b = el("radio_button", json!({"initialValue": "1"}));
+    assert_eq!(s.click(&b, "Three"), expected("el", Some(json!("3"))));
+
+    let mut s = Shown::new();
+    let b = el("linear_scale", json!({"minValue": 1, "maxValue": 5}));
+    assert_eq!(s.click(&b, "4"), expected("el", Some(json!("4"))));
+
+    let mut s = Shown::new();
+    let b = el("datepicker", json!({"initialDate": "2026-11-08"}));
+    s.open("el#cal");
+    assert_eq!(s.click(&b, "23"), expected("el", Some(json!("2026-11-23"))));
+
+    let mut s = Shown::new();
+    let b = el("time_picker", json!({"initialTime": "08:30"}));
+    s.open("el#time");
+    assert_eq!(s.click(&b, ":45"), expected("el", Some(json!("08:45"))));
+
+    let mut s = Shown::new();
+    let b = el("overflow", json!({}));
+    s.open("el");
+    assert_eq!(s.click(&b, "One"), expected("el", Some(json!("1"))));
+    let b = el(
+        "overflow",
+        json!({"options": [{"text": "Site", "value": "s", "url": "https://example.com/a"}]}),
+    );
+    s.open("el");
+    assert_eq!(s.click(&b, "Site"), expected("el", Some(json!("s"))));
+    assert_eq!(s.opened, ["https://example.com/a"]);
+
+    let mut s = Shown::new();
+    let b = el("button", json!({"text": "Go", "value": "x"}));
+    assert_eq!(s.click(&b, "Go"), expected("el", Some(json!("x"))));
+    let b = el(
+        "button",
+        json!({"text": "Go", "value": "x", "url": "https://example.com"}),
+    );
+    assert!(s.opened.is_empty());
+    assert_eq!(s.click(&b, "Go"), expected("el", None));
+    assert_eq!(s.opened, ["https://example.com"]);
+
+    // A confirmation comes first and does not change what is sent; what is
+    // refused was not chosen.
+    for (kind, open, value, stored) in [
+        ("static_select", Some("el"), json!("2"), json!("2")),
+        (
+            "multi_static_select",
+            Some("el#multi"),
+            json!(["2"]),
+            json!(["2"]),
+        ),
+        ("checkbox", None, json!("2"), json!(["2"])),
+        ("toggle_switch", None, json!("2"), json!(["2"])),
+        ("radio_button", None, json!("2"), json!("2")),
+    ] {
+        let mut s = Shown::new();
+        let b = el(kind, json!({"confirm": {"text": "Really?"}}));
+        for (label, yes) in [("One", false), ("Two", true)] {
+            if let Some(key) = open {
+                s.open(key);
+            }
+            assert_eq!(s.click(&b, label), [], "{kind}");
+            assert!(s.fx.ws.uikit().scratch().confirm.is_some(), "{kind}");
+            assert_eq!(s.stored("el"), None, "{kind}");
+            s.fx.ui(UiKitMsg::Confirmed(yes));
+            assert_eq!(s.stored("el"), yes.then(|| stored.clone()), "{kind}");
+        }
+        assert_eq!(sent(), expected("el", Some(value)), "{kind}");
+    }
+}
+
+/// Elements of different blocks do not share a selection, an open list or a
+/// text because their action ids are the same.
+#[test]
+fn blocks_keep_their_own_selection() {
+    for ids in [["t1", "t2"], ["", ""]] {
+        let row = |id: &str, name: &str| {
+            json!({"type": "section", "appId": "app1", "blockId": id,
+                "text": name, "accessory": {"type": "multi_static_select", "actionId": "assign",
+                    "options": [{"text": format!("{name} A"), "value": format!("{name}-a")}]}})
+        };
+        let blocks = json!([row(ids[0], "First"), row(ids[1], "Second")]);
+        let mut s = Shown::new();
+        for (i, name) in ["First", "Second"].iter().enumerate() {
+            let key = msg_surface("m1").element_in(ids[i], i, "assign#multi");
+            s.fx.ws.uikit_mut().scratch_mut().open = Some(key);
+            let label = format!("{name} A");
+            let labels = s.labels(&blocks);
+            assert!(labels.contains(&label), "{labels:?}");
+            let other = if i == 0 { "Second A" } else { "First A" };
+            let shown = labels.iter().filter(|l| *l == other).count();
+            assert_eq!(shown, i, "only in the trigger that chose it");
+            let out = s.click(&blocks, &label);
+            assert_eq!(out.len(), 1, "{label}");
+            assert_eq!(out[0].1["payload"]["value"], json!([format!("{name}-a")]));
+        }
+    }
+    // Twins that nothing tells apart open one list at a time.
+    let mut s = Shown::new();
+    let twin = json!({"type": "static_select", "actionId": "el", "options": options(100)});
+    s.open("el");
+    let one = s.widgets(&actions(json!([twin])));
+    let five = s.widgets(&actions(Value::Array(vec![twin; 5])));
+    assert!(five < one + 100, "{one} and {five}");
+}
+
+/// The selection is computed from what is stored at the click, not from what
+/// the row showed when it was built.
+#[test]
+fn toggling_twice_restores_the_selection() {
+    for (whole, emitted) in [(true, json!(["a"])), (false, json!("b"))] {
+        let mut s = Shown::new();
+        s.fx.ws.apply_message(message("m1", "alice", json!([])));
+        let toggle = UiKitMsg::Toggle {
+            from: Arc::new(Shared {
+                req: req(msg_surface("m1"), Some("app1"), "blk", "el", None),
+                emit: true,
+                confirm: None,
+            }),
+            shown: Arc::new(vec!["a".into()]),
+            option: "b".into(),
+            whole,
+        };
+        s.fx.ui(toggle.clone());
+        assert_eq!(s.stored("el"), Some(json!(["a", "b"])));
+        s.fx.ui(toggle);
+        assert_eq!(s.stored("el"), Some(json!(["a"])));
+        let values: Vec<Value> = sent()
+            .into_iter()
+            .map(|(_, i)| i["payload"]["value"].clone())
+            .collect();
+        assert_eq!(values[1], emitted);
+    }
+}
+
+fn count(s: &str, c: char) -> usize {
+    s.chars().filter(|x| *x == c).count()
+}
+
+/// All texts of a message's blocks come out of one budget, what is left out
+/// is behind "Show more", and each click shows a step of it.
+#[test]
+fn block_texts_share_one_budget() {
+    use crate::room::render::fold::{EXPAND_REST, EXPAND_STEP, ROW_FOLDED_CHARS};
+    for kind in ["plain_text", "mrkdwn"] {
+        let mut s = Shown::new();
+        let text = json!({"type": kind, "text": "x".repeat(3_000)});
+        let blocks: Value = (0..40)
+            .map(|_| json!({"type": "section", "text": text, "fields": [text]}))
+            .collect();
+        let shown = |s: &mut Shown| match kind {
+            "mrkdwn" => count(&s.copied(&blocks), 'x'),
+            _ => s.labels(&blocks).iter().map(|l| count(l, 'x')).sum(),
+        };
+        let folded = shown(&mut s);
+        assert!(
+            folded > 15_000 && folded <= ROW_FOLDED_CHARS,
+            "{kind}: {folded}"
+        );
+        let more = |s: &mut Shown| s.labels(&blocks).iter().any(|l| l == "Show more");
+        assert!(more(&mut s), "{kind}");
+        s.state
+            .handle(&RenderMsg::ShowMore("m1".into(), EXPAND_REST));
+        let once = shown(&mut s);
+        assert!(
+            once > folded && once <= ROW_FOLDED_CHARS + EXPAND_STEP,
+            "{kind}: {once}"
+        );
+        for _ in 0..4 {
+            s.state
+                .handle(&RenderMsg::ShowMore("m1".into(), EXPAND_REST));
+        }
+        assert_eq!(shown(&mut s), 240_000, "{kind}");
+        assert!(!more(&mut s), "{kind}");
+    }
+}
+
+/// Widgets without a text are charged as well.
+#[test]
+fn empty_parts_are_charged() {
+    let of = |block: Value| Value::Array(vec![block; 50]);
+    let empty = json!({"type": "mrkdwn", "text": ""});
+    let check =
+        json!({"type": "checkbox", "actionId": "c", "options": vec![json!({"value": "v"}); 90]});
+    let scale = json!({"type": "linear_scale", "actionId": "s", "minValue": 0, "maxValue": 100});
+    let icon = json!({"type": "icon", "icon": "info"});
+    for block in [
+        json!({"type": "section", "fields": vec![empty.clone(); 25]}),
+        json!({"type": "context", "elements": vec![empty.clone(); 25]}),
+        json!({"type": "context", "elements": vec![json!({"type": "image", "imageUrl": "x"}); 25]}),
+        json!({"type": "preview", "title": vec![empty.clone(); 25], "description": vec![empty; 25]}),
+        json!({"type": "actions", "elements": vec![check; 5]}),
+        json!({"type": "actions", "elements": vec![scale; 5]}),
+        json!({"type": "info_card", "rows": vec![json!({"elements": vec![icon; 25]}); 25]}),
+    ] {
+        let kind = block["type"].clone();
+        let n = Shown::new().widgets(&of(block));
+        assert!(n < 8_000, "{kind}: {n} widgets");
+    }
+}
+
+/// An element whose label does not fit is not shown with a part of it; a list
+/// shows the options before the one that does not fit.
+#[test]
+fn elements_are_whole_or_hidden() {
+    let mut s = Shown::new();
+    let button = |text: String| json!({"type": "button", "actionId": "b", "text": text});
+    let blocks = actions(json!([
+        button("First".into()),
+        button(format!("Keep my account. {}", "z".repeat(20_000))),
+        button("Last".into())
+    ]));
+    let labels = s.labels(&blocks);
+    assert!(labels.iter().any(|l| l == "First"), "{labels:?}");
+    assert!(!labels.iter().any(|l| l.starts_with("Keep")), "{labels:?}");
+    assert!(!labels.iter().any(|l| l == "Last"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "Show more"), "{labels:?}");
+
+    let blocks = actions(json!([{"type": "checkbox", "actionId": "c", "options": options(900)}]));
+    let labels = s.labels(&blocks);
+    let shown = labels.iter().filter(|l| l.starts_with("Option")).count();
+    assert!((200..=400).contains(&shown), "{shown}");
+    assert!(labels.iter().any(|l| l == "Show more"), "{labels:?}");
+}
+
+/// Messages of ordinary apps, large ones too, are shown whole.
+#[test]
+fn ordinary_app_messages_are_whole() {
+    let whole = |blocks: &Value, last: &str| {
+        let mut s = Shown::new();
+        let shown = s.labels(blocks).concat() + &s.copied(blocks);
+        assert!(shown.contains(last), "{last} is missing");
+        assert!(!s.labels(blocks).iter().any(|l| l == "Show more"), "{last}");
+    };
+    // A poll of 20 options, each with a button and the names of its voters.
+    let names = "Alexandra Konstantinopolskaya, ".repeat(10);
+    let mut poll = vec![json!({"type": "section", "text": {"type": "mrkdwn",
+        "text": "*Where do we go?*"}})];
+    for i in 0..20 {
+        poll.push(
+            json!({"type": "section", "appId": "app1", "blockId": format!("o{i}"),
+            "text": {"type": "mrkdwn", "text": format!("*{i}.* A place with quite a long name")},
+            "accessory": {"type": "button", "actionId": "vote", "value": format!("{i}"),
+                "text": {"type": "plain_text", "text": format!("Vote {i}")}}}),
+        );
+        poll.push(json!({"type": "context", "elements": [
+            {"type": "mrkdwn", "text": format!("{names} voter {i}")}]}));
+    }
+    whole(&Value::Array(poll), "voter 19");
+    // A form with a select of 300 members, 50 blocks of report rows.
+    whole(
+        &actions(
+            json!([{"type": "static_select", "actionId": "who", "options": options(300)},
+            {"type": "button", "actionId": "ok", "text": "Assign"}]),
+        ),
+        "Assign",
+    );
+    let rows: Value = (0..50)
+        .map(|i| {
+            json!({"type": "section", "fields": [
+                {"type": "mrkdwn", "text": format!("*Service {i}*\nup since yesterday")},
+                {"type": "mrkdwn", "text": format!("latency row {i}")}]})
+        })
+        .collect();
+    whole(&rows, "row 49");
+}
+
+/// An element with an id too long to keep is drawn and does nothing.
+#[test]
+fn an_inert_element_sends_nothing() {
+    let id = "i".repeat(rocketchat::uikit::blocks::MAX_ID_BYTES + 1);
+    let mut s = Shown::new();
+    let b = actions(json!([
+        {"type": "button", "actionId": id, "text": "Go"},
+        {"type": "button", "actionId": id, "text": "Open", "url": "https://example.com"},
+        {"type": "checkbox", "actionId": id, "options": options(1)}
+    ]));
+    for label in ["Go", "Open", "Option 0"] {
+        assert_eq!(s.click(&b, label), [], "{label}");
+    }
+    assert!(s.fx.ws.uikit().scratch().values.is_empty());
+}
+
+/// Whatever a label says, the host is named beside it.
+#[test]
+fn every_link_control_names_its_host() {
+    use super::elements::icon_button_tip;
+    use super::link;
+    let url = "https://www.bank.example@evil.example/www.bank.example";
+    let l = link(url).unwrap();
+    assert_eq!((&*l.url, l.host.as_str()), (url, "evil.example"));
+    assert!(link("javascript:alert(1)").is_none());
+    assert_eq!(
+        link("mailto:bob@evil.example").unwrap().host,
+        "bob@evil.example"
+    );
+    // The end of a long name says whose it is.
+    let deep = format!("https://{}evil.example/", "www.bank.example.".repeat(10));
+    let host = link(&deep).unwrap().host;
+    assert!(
+        host.starts_with('…') && host.ends_with(".evil.example"),
+        "{host}"
+    );
+    assert_eq!(host.chars().count(), 100);
+
+    let tip = |label: &str, url: Option<&str>| {
+        let mut e = json!({"type": "icon_button", "icon": {"icon": "info"}, "label": label});
+        if let Some(u) = url {
+            e["url"] = json!(u);
+        }
+        icon_button_tip(&rocketchat::uikit::Element::from_value(&e))
+    };
+    assert_eq!(tip("Info", None), "Info");
+    assert_eq!(tip("", Some(url)), "evil.example");
+    assert_eq!(
+        tip("bank.example", Some(url)),
+        "bank.example (evil.example)"
+    );
+
+    let mut s = Shown::new();
+    let menu = actions(json!([{"type": "overflow", "actionId": "el", "options": [
+        {"text": "bank.example", "value": "1", "url": url},
+        {"text": "Rename", "value": "2"}]}]));
+    s.open("el");
+    let labels = s.labels(&menu);
+    assert_eq!(labels.iter().filter(|l| *l == "evil.example").count(), 1);
+    let preview = json!([{"type": "preview", "externalUrl": url,
+        "title": ["bank.example"], "description": ["text"]}]);
+    let labels = s.labels(&preview);
+    assert!(labels.iter().any(|l| l == "evil.example"), "{labels:?}");
+    // However the title is made, the host stands right under or beside it.
+    for title in [
+        format!("bank.example{}", "\n".repeat(300)),
+        format!("{}bank.example", "\n ".repeat(300)),
+        "bank.example ".repeat(1_000),
+        "W".repeat(5_000),
+    ] {
+        let texts = s.texts(&json!([{"type": "preview", "externalUrl": url, "title": [title]}]));
+        let (_, host) = texts.iter().find(|(t, _)| t == "evil.example").unwrap();
+        assert!(host.y < 400.0, "{host:?}");
+    }
+    // Without an address there is nothing to name.
+    let plain = json!([{"type": "preview", "title": ["bank.example"], "description": []}]);
+    assert_eq!(s.labels(&plain), ["bank.example"]);
+}
+
+/// The host under a menu's link takes no room from its label.
+#[test]
+fn a_menu_link_keeps_its_label() {
+    let mut s = Shown::new();
+    let label = "Open the ticket in Confluence";
+    let menu = |more: Value| {
+        let mut o = json!({"text": label, "value": "1"});
+        if let Some(u) = more.as_str() {
+            o["url"] = json!(u);
+        }
+        actions(json!([{"type": "overflow", "actionId": "el", "options": [o]}]))
+    };
+    s.open("el");
+    let mut place = |more: Value| {
+        let texts = s.texts(&menu(more));
+        texts.into_iter().rfind(|(t, _)| t == label).unwrap().1
+    };
+    let plain = place(Value::Null);
+    let link = place(json!("https://confluence.company-name.example.com/x"));
+    // The icon and its gap are all a link takes.
+    assert!(link.width + 32.0 >= plain.width, "{link:?} {plain:?}");
+}
+
+/// Pictures from other hosts cost what a picture costs, each address once.
+#[test]
+fn block_pictures_are_charged() {
+    use crate::room::render::fold::{PICTURE_COST, ROW_FOLDED_CHARS};
+    let picture = |u: String| json!({"type": "image", "imageUrl": u, "altText": "p"});
+    let context = |url: &dyn Fn(usize) -> String| -> Value {
+        (0..50)
+            .map(|i| {
+                let all: Vec<Value> = (0..5).map(|k| picture(url(5 * i + k))).collect();
+                json!({"type": "context", "elements": all})
+            })
+            .collect()
+    };
+    let foreign = |i: usize| format!("https://pics.example.org/{i}.png");
+    let section =
+        |i: usize| json!({"type": "section", "text": "t", "accessory": picture(foreign(i))});
+    let preview = |i: usize| {
+        json!({"type": "preview", "title": ["t"], "externalUrl": "https://example.org",
+            "thumb": {"url": foreign(2 * i)},
+            "preview": {"url": foreign(2 * i + 1), "dimensions": {"width": 1, "height": 1}}})
+    };
+    for blocks in [
+        context(&foreign),
+        (0..50).map(|i| picture(foreign(i))).collect(),
+        (0..50).map(section).collect(),
+        (0..50).map(preview).collect(),
+    ] {
+        let mut s = Shown::new();
+        assert!(s.labels(&blocks).iter().any(|l| l == "Show more"));
+        let asked = s.images.queued();
+        assert!(
+            asked > 20 && asked <= ROW_FOLDED_CHARS / PICTURE_COST,
+            "{asked}"
+        );
+    }
+    // One icon in every row, and the server's own avatars, stay whole.
+    for (blocks, n) in [
+        (context(&|_| foreign(0)), 1),
+        (context(&|i| format!("/avatar/user{i}")), 250),
+    ] {
+        let mut s = Shown::new();
+        assert!(!s.labels(&blocks).iter().any(|l| l == "Show more"));
+        assert_eq!(s.images.queued(), n);
+    }
+}
+
+/// What the reader types is not taken from the message's budget.
+#[test]
+fn typed_text_does_not_hide_its_field() {
+    let mut s = Shown::new();
+    let of = |initial: &str| {
+        json!([{"type": "input", "blockId": "blk", "label": "Reason",
+            "element": {"type": "plain_text_input", "actionId": "el", "initialValue": initial}},
+            {"type": "section", "text": "after"}])
+    };
+    let after = |s: &mut Shown, b: &Value| s.labels(b).iter().any(|l| l == "after");
+    let long = "x".repeat(20_000);
+    assert!(!after(&mut s, &of(&long)), "the message's own text counts");
+    let key = msg_surface("m1").element_in("blk", 0, "el");
+    s.fx.ws
+        .uikit_mut()
+        .scratch_mut()
+        .texts
+        .insert(key, long.clone());
+    assert!(after(&mut s, &of("")));
+}
+
+/// A view pass asks for the pictures of every message on the screen and does
+/// not read the blocks again for it; new blocks are read.
+#[test]
+fn row_keys_do_not_read_the_blocks_again() {
+    use super::cache::READS;
+    let mut s = Shown::new();
+    let picture = "https://pics.example.org/a.png";
+    let list = json!({"type": "static_select", "actionId": "el", "options": options(1_000)});
+    let mut all: Vec<RcMessage> = (0..6)
+        .map(|i| {
+            let blocks = json!([{"type": "actions", "elements": vec![list.clone(); 4]},
+                {"type": "image", "imageUrl": picture}]);
+            message(&format!("m{i}"), "alice", blocks)
+        })
+        .collect();
+    let keys = |s: &Shown, all: &[RcMessage]| -> Vec<u64> {
+        all.iter()
+            .map(|m| super::row_key(&s.fx.ws, &s.images, &s.server, m))
+            .collect()
+    };
+    let first = keys(&s, &all);
+    let reads = READS.with(std::cell::Cell::get);
+    for _ in 0..3 {
+        assert_eq!(keys(&s, &all), first);
+    }
+    assert_eq!(READS.with(std::cell::Cell::get), reads);
+    // The picture arrives: every row is built again.
+    let loaded = crate::images::Loaded {
+        handle: iced::widget::image::Handle::from_rgba(1, 1, vec![0; 4]),
+        width: 1,
+        height: 1,
+    };
+    assert!(s.images.finish(
+        &s.server_id,
+        s.images.generation(&s.server_id),
+        picture.into(),
+        Ok(crate::images::Fetched::Image(loaded)),
+    ));
+    let loaded = keys(&s, &all);
+    assert!(loaded.iter().zip(&first).all(|(a, b)| a != b));
+    // An edit without the picture.
+    all[0].blocks = Some(json!([{"type": "divider"}]));
+    assert_ne!(keys(&s, &all[..1]), loaded[..1]);
+    assert_eq!(READS.with(std::cell::Cell::get), reads + 1);
+    // A page of messages with long addresses.
+    let page: Vec<RcMessage> = (0..60)
+        .map(|m| {
+            let picture = |i: usize| {
+                json!({"type": "image", "altText": "p",
+                "imageUrl": format!("/{m}/{i}/{}", "a".repeat(1_000))})
+            };
+            let blocks = (0..4)
+                .map(|b| {
+                    json!({"type": "context",
+                    "elements": (0..25).map(|i| picture(25 * b + i)).collect::<Vec<_>>()})
+                })
+                .collect();
+            message(&format!("long{m}"), "alice", blocks)
+        })
+        .collect();
+    let first = keys(&s, &page);
+    let reads = READS.with(std::cell::Cell::get);
+    assert_eq!(keys(&s, &page), first);
+    assert_eq!(READS.with(std::cell::Cell::get), reads);
+    // A room of an app, scrolled back past the decoded blocks that are kept.
+    let far: Vec<RcMessage> = (0..700)
+        .map(|m| {
+            let blocks = json!([{"type": "image", "altText": "p", "imageUrl": picture}]);
+            message(&format!("far{m}"), "alice", blocks)
+        })
+        .collect();
+    let first = keys(&s, &far);
+    let reads = READS.with(std::cell::Cell::get);
+    assert_eq!(keys(&s, &far), first);
+    assert_eq!(READS.with(std::cell::Cell::get), reads);
+}
+
+/// The address of a picture has the limit of a link, a relative one too.
+#[test]
+fn picture_addresses_have_a_limit() {
+    use super::render::resolve_image_url;
+    use crate::room::render::MAX_URL_LEN;
+    let server = ServerUrl::parse("https://chat.example.com").unwrap();
+    for start in ["/", "https://pics.example.org/"] {
+        let of = |len: usize| format!("{start}{}", "a".repeat(len - start.len()));
+        assert!(resolve_image_url(&server, &of(MAX_URL_LEN)).is_some());
+        assert!(resolve_image_url(&server, &of(MAX_URL_LEN + 1)).is_none());
+    }
+}
+
+/// A link where the budget ends is not drawn as its source, and a long text
+/// says that there is more.
+#[test]
+fn a_link_at_the_cut_stays_a_link() {
+    let url = "https://jira.example.com/browse/projects/exports/issues/ABC-1234?tab=history";
+    for source in [format!("[ABC-1234]({url})"), format!("<{url}|ABC-1234>")] {
+        for before in (16_250..=16_350).step_by(10) {
+            let text = "x ".repeat(before / 2) + &source;
+            let blocks = json!([{"type": "section", "text": {"type": "mrkdwn", "text": text}}]);
+            let mut s = Shown::new();
+            let shown = s.copied(&blocks);
+            assert!(!shown.contains("jira"), "{source} after {before}");
+        }
+    }
+    let end = "The last line";
+    let text = format!("{}{end}", "word ".repeat(6_000));
+    let blocks = json!([{"type": "section", "text": {"type": "mrkdwn", "text": text}}]);
+    let mut s = Shown::new();
+    let more = |s: &mut Shown| s.labels(&blocks).iter().any(|l| l == "Show more");
+    assert!(more(&mut s));
+    s.state.handle(&RenderMsg::ShowMore(
+        "m1".into(),
+        crate::room::render::fold::EXPAND_REST,
+    ));
+    assert!(s.copied(&blocks).contains(end));
+    assert!(!more(&mut s));
+}
+
+/// A text whose addresses alone end it early, although what it shows is
+/// short: the rest and what comes after it are behind "Show more".
+#[test]
+fn a_text_ended_by_its_addresses_says_so() {
+    let link = |i: usize| format!("[link{i}.](https://a.example/{i}/{})\n", "a".repeat(1_000));
+    let text: String = (0..40).map(link).collect();
+    let blocks = json!([{"type": "section", "text": {"type": "mrkdwn", "text": text}},
+        {"type": "section", "text": "after"}]);
+    let mut s = Shown::new();
+    let has = |s: &mut Shown, label: &str| s.labels(&blocks).iter().any(|l| l == label);
+    let links = |s: &mut Shown| {
+        let c = s.copied(&blocks);
+        (0..40).filter(|i| c.contains(&format!("link{i}."))).count()
+    };
+    let folded = links(&mut s);
+    assert!(folded > 10 && folded < 40, "{folded}");
+    assert!(has(&mut s, "Show more") && !has(&mut s, "after"));
+    s.state.handle(&RenderMsg::ShowMore(
+        "m1".into(),
+        crate::room::render::fold::EXPAND_REST,
+    ));
+    assert_eq!(links(&mut s), 40);
+    assert!(!has(&mut s, "Show more") && has(&mut s, "after"));
+}
+
+/// A long menu scrolls: every option keeps its height and the menu fits the
+/// window.
+#[test]
+fn a_long_menu_keeps_its_options() {
+    let mut s = Shown::new();
+    s.height = 700.0;
+    let links: Vec<Value> = (0..40)
+        .map(|i| {
+            json!({"text": format!("Open {i}"), "value": "v",
+            "url": format!("https://h{i}.example/")})
+        })
+        .collect();
+    let blocks = actions(json!([{"type": "overflow", "actionId": "el", "options": links}]));
+    s.open("el");
+    let texts = s.texts(&blocks);
+    for i in 0..40 {
+        for label in [format!("Open {i}"), format!("h{i}.example")] {
+            let (_, at) = texts.iter().find(|(t, _)| *t == label).unwrap();
+            assert!(at.height > 10.0, "{label}: {at:?}");
+        }
+    }
+}
+
+/// A list shorter than the app's says so, whatever the filter finds.
+#[test]
+fn a_shortened_list_says_so() {
+    let max = rocketchat::uikit::blocks::MAX_OPTIONS;
+    let note = format!("Only the first {max} options are shown");
+    for (kind, key) in [
+        ("static_select", "el"),
+        ("multi_static_select", "el#multi"),
+        ("overflow", "el"),
+        ("checkbox", ""),
+    ] {
+        for (n, cut) in [(2, false), (max + 1, true)] {
+            let blocks = actions(json!([{"type": kind, "actionId": "el", "options": options(n)}]));
+            let mut s = Shown::new();
+            for _ in 0..2 {
+                s.state.handle(&RenderMsg::ShowMore(
+                    "m1".into(),
+                    crate::room::render::fold::EXPAND_REST,
+                ));
+            }
+            s.open(key);
+            // In a list that opens the note stands above the options.
+            if cut && !key.is_empty() {
+                s.height = 700.0;
+                let texts = s.texts(&blocks);
+                let (_, at) = texts.iter().find(|(t, _)| *t == note).unwrap();
+                assert!(at.height > 10.0 && at.y < 300.0, "{kind}: {at:?}");
+                let (_, option) = texts.iter().rfind(|(t, _)| t == "Option 0").unwrap();
+                assert!(at.y < option.y, "{kind}: {at:?} {option:?}");
+            }
+            s.fx.ws.uikit_mut().scratch_mut().filter = "no such".into();
+            assert_eq!(s.labels(&blocks).contains(&note), cut, "{kind}");
+        }
     }
 }

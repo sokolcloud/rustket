@@ -348,12 +348,19 @@ Consequences:
   persists a section plus an actions block whose only element is a `url` button
   (`appId: 'videoconf-core'`, `actionId: 'joinLivechat'`, `blockId: callId`, text `Join_call`);
   `videoconf-core` ignores `joinLivechat` anyway (no handler for it, answers `{}`).
-- `url` buttons show the target host in a tooltip and go through `Effect::OpenUrl`
+- Every control that opens an address gets it from `uikit::link` and names its host whatever the
+  label says: a `url` button and an icon button in the tooltip, an overflow option on a line
+  under the label, a preview beside or right under its title (one line of text, at most 255
+  characters when it is a link). All go through `Effect::OpenUrl`
   (http/https/mailto only); the web opens any URL (`UK:blocks/elements/ButtonElement.ts` carries
   a TODO about the missing validation).
 - Respect the existing md limits (`protocol.md`): apply the same depth/size guard to message
   `blocks` before decoding (e.g. ≤ 32 levels, ≤ 20 000 values, ≤ 1 MiB) and cap rendered blocks
-  (e.g. 50 top-level blocks, 25 elements per actions block). These limits are for messages only:
+  (e.g. 50 top-level blocks, 25 elements per actions block). What the blocks of one message lay
+  out has a budget as large as a row's (`room::render::fold`: 16 384 characters, 40 for each
+  block, element, text and option of a list, 10 for a point of a scale, 480 once for each
+  address of a picture that is not an avatar of the server); the rest is behind
+  "Show more". What the reader types costs nothing. Closed lists, menus and pickers build no content. These limits are for messages only:
   views (modal, contextual bar, banner) come from accepted interactions of installed or core
   apps and are decoded without the guard and with much looser caps, so long option lists
   (time zones) and long bars render like in the web.
@@ -1189,8 +1196,13 @@ allowed_in(Slot)}`, `LayoutBlock::inherited_elements`, `resolve_conditionals`,
 banner_closed}` (the §5.3 compact-form fallback lives in `view_submit`), `Message::{uikit_blocks,
 has_blocks}` (each call re-runs the guard and the decode: cache the result per message version,
 never call them from `view()`). Message decoding (`decode_blocks`, `Limits::MESSAGE`): 50
-top-level blocks, 25 elements per block/row, 500 options, plus the size guard reusing the `md`
-limits. View decoding (`decode_view_blocks`, used by `RawView`, `Limits::VIEW`): no size guard,
+top-level blocks, 25 elements per block/row, 1 000 options per element (all its groups
+together), 25 titles and descriptions of a preview, confirmation texts of 4 096 characters
+(256 for title and buttons), initial selections only of the options the app sent (those past the limit too) and each once
+(a list that was shortened says so: `Actionable::options_cut`),
+plus the size guard reusing the `md` limits. An `appId`, `blockId` or `actionId` over 1 024 bytes
+is not kept (never shortened: it would name another element) and its element is `inert`: shown,
+without input. View decoding (`decode_view_blocks`, used by `RawView`, `Limits::VIEW`): no size guard,
 1 000 blocks, 250 elements, 10 000 options. `RestClient::ui_interaction` passes the rate-limit
 reset (`Retry-After` seconds, or `X-RateLimit-Reset` in Unix seconds from express-rate-limit 5 /
 ms from the REST API) into `Error::RateLimited`; `app_settings` parses the body itself to keep
@@ -1344,8 +1356,9 @@ Rendering approach:
   time picker: `HH:MM` field with hour/minute steppers. Values exactly as §2.4.
 - Linear scale: wrap a row of small toggle buttons, cap the number of points at 101.
 - Ephemeral UI state (open popover, filter text, autocomplete results, "show more" expanded,
-  selected tab, per-action loading) lives in the owning component keyed by
-  `(SurfaceKey, actionId)`; durable values live in `ViewState` (views) — messages have none.
+  selected tab, per-action loading) lives in the owning component, keyed in messages and
+  banners by the surface, the block (its `blockId`, else its position) and the `actionId`, in
+  modals and contextual bars by the surface and the `actionId`; durable values live in `ViewState` (views) — messages have none.
 - Text: `plain_text` → `text`; `mrkdwn` → md AST through the shared message renderer
   (mentions/channels clickable, emoji); i18n via `uikit::i18n`.
 - Modal: header (app icon / initials, title, X), scrollable body, footer buttons, Escape and

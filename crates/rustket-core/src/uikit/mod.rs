@@ -24,7 +24,7 @@ use serde_json::Value;
 
 pub use buttons::{ButtonCategory, ButtonQuery, button_visible, visible_buttons};
 pub use i18n::AppTranslations;
-pub use scratch::{ActionRequest, Scratch, Suggestion, SurfaceKey};
+pub use scratch::{ActionRequest, Scratch, Suggestion, SurfaceKey, Unconfirmed};
 pub use trigger::{Origin, OriginKind, Trigger, TriggerRegistry, ViewTarget};
 pub use trust::{
     Permit, actions_allowed, element_permit, is_local_videoconf_action, is_openable_url,

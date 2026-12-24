@@ -4,6 +4,9 @@
 //! lacks a field it cannot do without, becomes `Unknown(Value)`; missing texts
 //! are `""`, missing lists are empty, invalid list entries are skipped.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
+
 use serde_json::{Map, Value};
 
 use super::text::TextObject;
@@ -12,17 +15,38 @@ use super::text::TextObject;
 pub const MAX_BLOCKS: usize = 50;
 /// Most elements decoded per `actions` / `context` block or info-card row of a message.
 pub const MAX_ELEMENTS: usize = 25;
-/// Most options decoded per select / overflow / checkbox list of a message.
-pub const MAX_OPTIONS: usize = 500;
+/// Most options decoded per select / overflow / checkbox list of a message, over
+/// all its groups together (a list of every IANA time zone has about 600).
+pub const MAX_OPTIONS: usize = 1_000;
+/// Longest `appId`, `blockId` or `actionId` of a message, in bytes.
+pub const MAX_ID_BYTES: usize = 1_024;
+/// Most titles, and most descriptions, decoded per `preview` block of a message.
+pub const MAX_PREVIEW_LINES: usize = 25;
+/// Most characters of the text of a message's confirmation dialog.
+pub const MAX_CONFIRM_TEXT: usize = 4_096;
+/// Most characters of the dialog's title and of its button labels.
+pub const MAX_CONFIRM_LABEL: usize = 256;
 
-/// List caps applied while decoding. Message blocks are untrusted (anyone can
+/// Caps applied while decoding. Message blocks are untrusted (anyone can
 /// post them, §3.2) and use [`Limits::MESSAGE`]; views only come from accepted
 /// interactions of installed or core apps and use the much looser [`Limits::VIEW`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub blocks: usize,
     pub elements: usize,
+    /// Options of one element, over all its groups together.
     pub options: usize,
+    /// Titles, and descriptions, of a `preview` block.
+    pub preview_lines: usize,
+    /// Bytes of an id. A longer one is not kept: its element does nothing
+    /// ([`Actionable::inert`]), since a shortened id would name another one.
+    pub id_bytes: usize,
+    /// Characters of a confirmation's text.
+    pub confirm_text: usize,
+    /// Characters of a confirmation's title and button labels.
+    pub confirm_label: usize,
+    /// Initial selections keep only values of the element's options, each once.
+    pub known_initials: bool,
 }
 
 impl Limits {
@@ -30,11 +54,21 @@ impl Limits {
         blocks: MAX_BLOCKS,
         elements: MAX_ELEMENTS,
         options: MAX_OPTIONS,
+        preview_lines: MAX_PREVIEW_LINES,
+        id_bytes: MAX_ID_BYTES,
+        confirm_text: MAX_CONFIRM_TEXT,
+        confirm_label: MAX_CONFIRM_LABEL,
+        known_initials: true,
     };
     pub const VIEW: Self = Self {
         blocks: 1_000,
         elements: 250,
         options: 10_000,
+        preview_lines: 1_000,
+        id_bytes: usize::MAX,
+        confirm_text: usize::MAX,
+        confirm_label: usize::MAX,
+        known_initials: false,
     };
 }
 /// Most points rendered for a `linear_scale`.
@@ -61,9 +95,25 @@ fn text(o: &Obj, k: &str) -> Option<TextObject> {
     o.get(k).and_then(TextObject::from_value)
 }
 
-fn texts(o: &Obj, k: &str) -> Vec<TextObject> {
+/// The id `k` of `o` (`None`: absent or empty), and whether it is longer
+/// than `lim` allows and so left out.
+fn id(o: &Obj, k: &str, lim: Limits) -> (Option<String>, bool) {
+    if let Some(Value::String(x)) = o.get(k)
+        && x.len() > lim.id_bytes
+    {
+        return (None, true);
+    }
+    (s(o, k).filter(|x| !x.is_empty()), false)
+}
+
+/// The first `max` text objects of the list `k`.
+fn texts(o: &Obj, k: &str, max: usize) -> Vec<TextObject> {
     match o.get(k) {
-        Some(Value::Array(a)) => a.iter().filter_map(TextObject::from_value).collect(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(TextObject::from_value)
+            .take(max)
+            .collect(),
         Some(v) => TextObject::from_value(v).into_iter().collect(),
         None => Vec::new(),
     }
@@ -80,11 +130,12 @@ fn strings(v: Option<&Value>) -> Vec<String> {
     }
 }
 
-fn options(o: &Obj, k: &str, lim: Limits) -> Vec<UiOption> {
-    match o.get(k) {
+/// The first `max` options of `o`.
+fn options(o: &Obj, max: usize) -> Vec<UiOption> {
+    match o.get("options") {
         Some(Value::Array(a)) => a
             .iter()
-            .take(lim.options)
+            .take(max)
             .filter_map(UiOption::from_value)
             .collect(),
         _ => Vec::new(),
@@ -104,13 +155,19 @@ fn int(o: &Obj, k: &str) -> Option<i64> {
 pub struct BlockMeta {
     pub app_id: Option<String>,
     pub block_id: Option<String>,
+    /// One of the ids was too long to keep: elements that would inherit it
+    /// are inert.
+    pub inert: bool,
 }
 
 impl BlockMeta {
-    fn from_obj(o: &Obj) -> Self {
+    fn from_obj(o: &Obj, lim: Limits) -> Self {
+        let (app_id, long_app) = id(o, "appId", lim);
+        let (block_id, long_block) = id(o, "blockId", lim);
         Self {
-            app_id: s(o, "appId").filter(|x| !x.is_empty()),
-            block_id: s(o, "blockId").filter(|x| !x.is_empty()),
+            app_id,
+            block_id,
+            inert: long_app || long_block,
         }
     }
 }
@@ -143,18 +200,95 @@ pub struct OptionGroup {
     pub options: Vec<UiOption>,
 }
 
-fn option_groups(o: &Obj, lim: Limits) -> Vec<OptionGroup> {
-    match o.get("optionGroups") {
+/// The options and option groups of a select: `lim.options` options over all
+/// lists together, and at most as many groups.
+fn grouped_options(o: &Obj, lim: Limits) -> (Vec<UiOption>, Vec<OptionGroup>) {
+    let plain = options(o, lim.options);
+    let mut left = lim.options - plain.len();
+    let groups = match o.get("optionGroups") {
         Some(Value::Array(a)) => a
             .iter()
             .filter_map(Value::as_object)
-            .map(|g| OptionGroup {
-                label: text(g, "label").unwrap_or_default(),
-                options: options(g, "options", lim),
+            .take(lim.options)
+            .map_while(|g| {
+                if left == 0 {
+                    return None;
+                }
+                let options = options(g, left);
+                left -= options.len();
+                Some(OptionGroup {
+                    label: text(g, "label").unwrap_or_default(),
+                    options,
+                })
             })
             .collect(),
         _ => Vec::new(),
+    };
+    (plain, groups)
+}
+
+/// The lists of options `o` holds as they were sent: its own, then those of
+/// its groups.
+fn raw_options(o: &Obj) -> impl Iterator<Item = &Vec<Value>> {
+    fn list(o: &Obj) -> Option<&Vec<Value>> {
+        o.get("options")?.as_array()
     }
+    let groups = o.get("optionGroups").and_then(Value::as_array);
+    list(o).into_iter().chain(
+        groups
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .filter_map(list),
+    )
+}
+
+/// Whether `o` has more options or groups than `lim` lets be decoded.
+fn lists_cut(o: &Obj, lim: Limits) -> bool {
+    let groups = o.get("optionGroups").and_then(Value::as_array);
+    groups.map_or(0, Vec::len) > lim.options
+        || raw_options(o).map(Vec::len).sum::<usize>() > lim.options
+}
+
+/// The initial selection `list` of element `o`. An option past the limit
+/// counts: leaving it out of the selection would take it away from the app.
+fn initials(list: Option<Vec<String>>, o: &Obj, lim: Limits) -> Option<Vec<String>> {
+    let list = list?;
+    if !lim.known_initials {
+        return Some(list);
+    }
+    let mut left: HashSet<Cow<'_, str>> = raw_options(o)
+        .flatten()
+        .filter_map(|x| match x.get("value")? {
+            Value::String(s) => Some(Cow::Borrowed(s.as_str())),
+            Value::Number(n) => Some(Cow::Owned(n.to_string())),
+            _ => None,
+        })
+        .collect();
+    Some(
+        list.into_iter()
+            .filter(|v| left.remove(v.as_str()))
+            .collect(),
+    )
+}
+
+/// `t` with at most `max` characters, the last a "…" when it was longer.
+/// Interpolation arguments of more than `max` characters go: the app's own
+/// text is shown then.
+fn cut(mut t: TextObject, max: usize) -> TextObject {
+    if max == usize::MAX {
+        return t;
+    }
+    if t.text.char_indices().nth(max).is_some()
+        && let Some((at, _)) = t.text.char_indices().nth(max - 1)
+    {
+        t.text.truncate(at);
+        t.text.push('…');
+    }
+    t.i18n = t
+        .i18n
+        .filter(|i| i.key.len() <= max && Value::Object(i.args.clone()).to_string().len() <= max);
+    t
 }
 
 /// `ConfirmationDialog`.
@@ -169,14 +303,15 @@ pub struct Confirm {
 }
 
 impl Confirm {
-    fn from_value(v: &Value) -> Option<Self> {
+    fn from_value(v: &Value, lim: Limits) -> Option<Self> {
         let o = v.as_object()?;
+        let part = |k: &str, max: usize| cut(text(o, k).unwrap_or_default(), max);
         Some(Self {
-            title: text(o, "title").unwrap_or_default(),
-            text: text(o, "text").unwrap_or_default(),
-            confirm: text(o, "confirm").unwrap_or_default(),
-            deny: text(o, "deny").unwrap_or_default(),
-            style: s(o, "style"),
+            title: part("title", lim.confirm_label),
+            text: part("text", lim.confirm_text),
+            confirm: part("confirm", lim.confirm_label),
+            deny: part("deny", lim.confirm_label),
+            style: s(o, "style").filter(|x| x.len() <= lim.confirm_label),
         })
     }
 }
@@ -193,16 +328,37 @@ pub struct Actionable {
     pub confirm: Option<Confirm>,
     /// `on_character_entered` / `on_item_selected`.
     pub dispatch_action_config: Vec<String>,
+    /// An id was too long to keep ([`Limits::id_bytes`]): the element is
+    /// shown and takes no input.
+    pub inert: bool,
+    /// The element has more options than were decoded ([`Limits::options`]).
+    pub options_cut: bool,
 }
 
 impl Actionable {
-    fn from_obj(o: &Obj) -> Self {
+    fn from_obj(o: &Obj, lim: Limits) -> Self {
+        let (app_id, long_app) = id(o, "appId", lim);
+        let (block_id, long_block) = id(o, "blockId", lim);
+        let (action_id, long_action) = id(o, "actionId", lim);
+        // Only these two mean anything; the others are not kept.
+        let config = o.get("dispatchActionConfig");
+        let has = |d: &str| match config {
+            Some(Value::Array(a)) => a.iter().any(|x| x.as_str() == Some(d)),
+            Some(Value::String(x)) => x == d,
+            _ => false,
+        };
         Self {
-            app_id: s(o, "appId").filter(|x| !x.is_empty()),
-            block_id: s(o, "blockId").filter(|x| !x.is_empty()),
-            action_id: s(o, "actionId").unwrap_or_default(),
-            confirm: o.get("confirm").and_then(Confirm::from_value),
-            dispatch_action_config: strings(o.get("dispatchActionConfig")),
+            app_id,
+            block_id,
+            action_id: action_id.unwrap_or_default(),
+            confirm: o.get("confirm").and_then(|c| Confirm::from_value(c, lim)),
+            dispatch_action_config: [ON_CHARACTER_ENTERED, ON_ITEM_SELECTED]
+                .into_iter()
+                .filter(|d| has(d))
+                .map(str::to_owned)
+                .collect(),
+            inert: long_app || long_block || long_action,
+            options_cut: lists_cut(o, lim),
         }
     }
 
@@ -212,6 +368,8 @@ impl Actionable {
         Self {
             app_id: self.app_id.clone().or_else(|| block.app_id.clone()),
             block_id: self.block_id.clone().or_else(|| block.block_id.clone()),
+            inert: self.inert
+                || (block.inert && (self.app_id.is_none() || self.block_id.is_none())),
             ..self.clone()
         }
     }
@@ -393,7 +551,7 @@ impl Element {
     fn decode(v: &Value, lim: Limits) -> Option<Self> {
         let o = v.as_object()?;
         let kind = o.get("type")?.as_str()?;
-        let a = || Actionable::from_obj(o);
+        let a = || Actionable::from_obj(o, lim);
         let placeholder = || text(o, "placeholder");
         Some(match kind {
             "button" => Self::Button {
@@ -406,26 +564,33 @@ impl Element {
             },
             "overflow" => Self::Overflow {
                 a: a(),
-                options: options(o, "options", lim),
+                options: options(o, lim.options),
             },
-            "static_select" => Self::StaticSelect {
-                a: a(),
-                placeholder: placeholder(),
-                options: options(o, "options", lim),
-                groups: option_groups(o, lim),
-                initial: s(o, "initialValue").or_else(|| initial_option_value(o)),
-            },
-            "multi_static_select" => Self::MultiStaticSelect {
-                a: a(),
-                placeholder: placeholder(),
-                options: options(o, "options", lim),
-                groups: option_groups(o, lim),
-                max: int(o, "maxSelectItems").and_then(|m| u32::try_from(m).ok()),
-                initial: match o.get("initialValue") {
+            "static_select" => {
+                let (options, groups) = grouped_options(o, lim);
+                Self::StaticSelect {
+                    a: a(),
+                    placeholder: placeholder(),
+                    options,
+                    groups,
+                    initial: s(o, "initialValue").or_else(|| initial_option_value(o)),
+                }
+            }
+            "multi_static_select" => {
+                let (options, groups) = grouped_options(o, lim);
+                let initial = match o.get("initialValue") {
                     Some(v @ (Value::Array(_) | Value::String(_))) => Some(strings(Some(v))),
                     _ => initial_options(o).or_else(|| initial_option_value(o).map(|v| vec![v])),
-                },
-            },
+                };
+                Self::MultiStaticSelect {
+                    a: a(),
+                    placeholder: placeholder(),
+                    initial: initials(initial, o, lim),
+                    options,
+                    groups,
+                    max: int(o, "maxSelectItems").and_then(|m| u32::try_from(m).ok()),
+                }
+            }
             "users_select" | "multi_users_select" => Self::UsersSelect {
                 a: a(),
                 placeholder: placeholder(),
@@ -469,19 +634,25 @@ impl Element {
                 pre: text(o, "preLabel"),
                 post: text(o, "postLabel"),
             },
-            "checkbox" => Self::Checkbox {
-                a: a(),
-                options: options(o, "options", lim),
-                initial: initial_options(o),
-            },
-            "toggle_switch" => Self::ToggleSwitch {
-                a: a(),
-                options: options(o, "options", lim),
-                initial: initial_options(o),
-            },
+            "checkbox" => {
+                let options = options(o, lim.options);
+                Self::Checkbox {
+                    a: a(),
+                    initial: initials(initial_options(o), o, lim),
+                    options,
+                }
+            }
+            "toggle_switch" => {
+                let options = options(o, lim.options);
+                Self::ToggleSwitch {
+                    a: a(),
+                    initial: initials(initial_options(o), o, lim),
+                    options,
+                }
+            }
             "radio_button" => Self::RadioButton {
                 a: a(),
-                options: options(o, "options", lim),
+                options: options(o, lim.options),
                 initial: s(o, "initialValue").or_else(|| initial_option_value(o)),
             },
             "tab" => Self::Tab {
@@ -843,12 +1014,12 @@ impl LayoutBlock {
     fn decode(v: &Value, top: bool, lim: Limits) -> Option<Self> {
         let o = v.as_object()?;
         let kind = o.get("type")?.as_str()?;
-        let meta = BlockMeta::from_obj(o);
+        let meta = BlockMeta::from_obj(o, lim);
         Some(match kind {
             "section" => Self::Section {
                 meta,
                 text: text(o, "text"),
-                fields: texts(o, "fields").into_iter().take(lim.elements).collect(),
+                fields: texts(o, "fields", lim.elements),
                 accessory: o
                     .get("accessory")
                     .map(|a| Box::new(Element::from_value_with(a, lim))),
@@ -896,8 +1067,8 @@ impl LayoutBlock {
             },
             "preview" => Self::Preview(Box::new(PreviewBlock {
                 meta,
-                title: texts(o, "title"),
-                description: texts(o, "description"),
+                title: texts(o, "title", lim.preview_lines),
+                description: texts(o, "description", lim.preview_lines),
                 footer: o
                     .get("footer")
                     .and_then(Value::as_object)
@@ -1017,26 +1188,29 @@ impl LayoutBlock {
     }
 }
 
-/// Replaces each `conditional` block by its `render` list when `when.engine`
-/// is absent or contains `engine`, else drops it (`resolveConditionalBlocks`).
-pub fn resolve_conditionals(blocks: &[LayoutBlock], engine: &str) -> Vec<LayoutBlock> {
-    let mut out = Vec::with_capacity(blocks.len());
-    for b in blocks {
-        match b {
-            LayoutBlock::Conditional {
-                engines, render, ..
-            } => {
-                if engines
-                    .as_ref()
-                    .is_none_or(|e| e.iter().any(|x| x == engine))
-                {
-                    out.extend(render.iter().cloned());
-                }
-            }
-            other => out.push(other.clone()),
+/// `blocks` with each `conditional` block replaced by its `render` list when
+/// `when.engine` is absent or contains `engine`, else without it
+/// (`resolveConditionalBlocks`).
+pub fn resolved<'b>(
+    blocks: &'b [LayoutBlock],
+    engine: &str,
+) -> impl Iterator<Item = &'b LayoutBlock> {
+    blocks.iter().flat_map(move |b| match b {
+        LayoutBlock::Conditional {
+            engines, render, ..
+        } => {
+            let applies = engines
+                .as_ref()
+                .is_none_or(|e| e.iter().any(|x| x == engine));
+            if applies { render.as_slice() } else { &[] }
         }
-    }
-    out
+        other => std::slice::from_ref(other),
+    })
+}
+
+/// A copy of what [`resolved`] gives.
+pub fn resolve_conditionals(blocks: &[LayoutBlock], engine: &str) -> Vec<LayoutBlock> {
+    resolved(blocks, engine).cloned().collect()
 }
 
 /// A UIKit surface: decides which block types render (§2.5).
@@ -1085,10 +1259,199 @@ impl Surface {
             Self::Message => Limits::MESSAGE.blocks,
             _ => Limits::VIEW.blocks,
         };
-        resolve_conditionals(blocks, ENGINE)
-            .into_iter()
+        resolved(blocks, ENGINE)
             .filter(|b| self.allows(b))
             .take(cap)
+            .cloned()
             .collect()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::uikit::{decode_blocks, decode_view_blocks};
+    use serde_json::json;
+
+    fn opts(from: usize, n: usize) -> Vec<Value> {
+        (from..from + n)
+            .map(|i| json!({"text": format!("Option {i}"), "value": format!("v{i}")}))
+            .collect()
+    }
+
+    /// The options of a select with those of its groups.
+    fn counted(e: &Element) -> (usize, usize) {
+        match e {
+            Element::StaticSelect {
+                options, groups, ..
+            }
+            | Element::MultiStaticSelect {
+                options, groups, ..
+            } => (
+                options.len() + groups.iter().map(|g| g.options.len()).sum::<usize>(),
+                groups.len(),
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn option_groups_count_together() {
+        for kind in ["static_select", "multi_static_select"] {
+            let groups: Vec<Value> = (0..30)
+                .map(|g| json!({"label": "G", "options": opts(g * 100, 100)}))
+                .collect();
+            let v = json!({"type": kind, "options": opts(9_000, 50), "optionGroups": groups});
+            assert_eq!(
+                counted(&Element::from_value(&v)),
+                (MAX_OPTIONS, 10),
+                "{kind}"
+            );
+            let view = Element::from_value_with(&v, Limits::VIEW);
+            assert_eq!(counted(&view), (3_050, 30), "{kind}");
+            // Groups without options count too.
+            let v = json!({"type": kind, "optionGroups": vec![json!({}); 5_000]});
+            assert_eq!(
+                counted(&Element::from_value(&v)),
+                (0, MAX_OPTIONS),
+                "{kind}"
+            );
+            // 600 time zones by region, or 300 members, stay whole.
+            let zones: Vec<Value> = (0..10)
+                .map(|g| json!({"label": "Region", "options": opts(g * 60, 60)}))
+                .collect();
+            let v = json!({"type": kind, "optionGroups": zones});
+            assert_eq!(counted(&Element::from_value(&v)), (600, 10), "{kind}");
+        }
+    }
+
+    #[test]
+    fn initial_values_are_options_once() {
+        let many: Vec<String> = (0..5_000).map(|i| format!("v{}", i % 4)).collect();
+        let initial = |v: &Value| Element::from_value(v).initial_value();
+        let v = json!({"type": "multi_static_select", "options": opts(0, 2),
+            "optionGroups": [{"options": opts(2, 1)}], "initialValue": many});
+        assert_eq!(initial(&v), Some(json!(["v0", "v1", "v2"])));
+        let picked: Vec<Value> = many.iter().map(|v| json!({"value": v})).collect();
+        for kind in ["checkbox", "toggle_switch", "multi_static_select"] {
+            let v = json!({"type": kind, "options": opts(0, 3), "initialOptions": picked});
+            assert_eq!(initial(&v), Some(json!(["v0", "v1", "v2"])), "{kind}");
+            // The order is the app's; none is not the same as an empty list.
+            let v = json!({"type": kind, "options": opts(0, 3),
+                "initialOptions": [{"value": "v2"}, {"value": "v0"}]});
+            assert_eq!(initial(&v), Some(json!(["v2", "v0"])), "{kind}");
+            let v = json!({"type": kind, "options": opts(0, 3)});
+            assert_eq!(initial(&v), None, "{kind}");
+        }
+        // One the list was too long to show stays selected.
+        let last = format!("v{}", MAX_OPTIONS + 199);
+        for lists in [
+            json!({"options": opts(0, MAX_OPTIONS + 200)}),
+            json!({"options": opts(0, 5), "optionGroups": [
+                {"options": opts(5, MAX_OPTIONS)}, {"options": opts(MAX_OPTIONS + 5, 195)}]}),
+        ] {
+            let mut v = json!({"type": "multi_static_select", "initialValue": ["v5", last, "x"]});
+            for (k, l) in lists.as_object().unwrap() {
+                v[k] = l.clone();
+            }
+            let e = Element::from_value(&v);
+            assert_eq!(e.initial_value(), Some(json!(["v5", last])));
+            assert_eq!(counted(&e).0, MAX_OPTIONS);
+            assert!(e.actionable().unwrap().options_cut);
+        }
+        let e = Element::from_value(&json!({"type": "checkbox", "options": opts(0, MAX_OPTIONS)}));
+        assert!(!e.actionable().unwrap().options_cut);
+        // A view's state goes back to its app as the app gave it.
+        let v = json!({"type": "multi_static_select", "initialValue": ["b", "b", "gone"]});
+        assert_eq!(
+            Element::from_value_with(&v, Limits::VIEW).initial_value(),
+            Some(json!(["b", "b", "gone"]))
+        );
+    }
+
+    #[test]
+    fn long_ids_make_an_element_inert() {
+        let long = "i".repeat(MAX_ID_BYTES + 1);
+        let fits = "i".repeat(MAX_ID_BYTES);
+        let inert = |block: Value, element: Value| {
+            let mut b = json!({"type": "actions", "elements": [element]});
+            for (k, v) in block.as_object().unwrap() {
+                b[k] = v.clone();
+            }
+            let e = decode_blocks(&json!([b]))[0].inherited_elements().remove(0);
+            let a = e.actionable().unwrap().clone();
+            for id in [a.app_id, a.block_id, Some(a.action_id)]
+                .into_iter()
+                .flatten()
+            {
+                assert!(
+                    id.is_empty() || id == "own" || id == "blk" || id == fits,
+                    "{id}"
+                );
+            }
+            a.inert
+        };
+        let button = |k: &str, v: &str| {
+            let mut e = json!({"type": "button"});
+            e[k] = json!(v);
+            e
+        };
+        for k in ["appId", "blockId", "actionId"] {
+            assert!(inert(json!({"blockId": "blk"}), button(k, &long)), "{k}");
+            assert!(!inert(json!({"blockId": "blk"}), button(k, &fits)), "{k}");
+        }
+        for k in ["appId", "blockId"] {
+            let mut block = json!({});
+            block[k] = json!(long);
+            assert!(inert(block.clone(), button("actionId", "own")), "{k}");
+            // An element with ids of its own does not need the block's.
+            let own = json!({"type": "button", "appId": "own", "blockId": "own"});
+            assert!(!inert(block, own), "{k}");
+        }
+        let view = decode_view_blocks(&json!([
+            {"type": "actions", "blockId": long, "elements": [button("actionId", &long)]}
+        ]));
+        let e = view[0].inherited_elements().remove(0);
+        assert_eq!(e.action_id(), Some(long.as_str()));
+        assert!(!e.actionable().unwrap().inert);
+    }
+
+    #[test]
+    fn confirmations_and_previews_are_cut() {
+        let long = "x".repeat(100_000);
+        let v = json!({"type": "button", "confirm": {"title": long, "text": long,
+            "confirm": long, "deny": {"type": "plain_text", "text": "No",
+                "i18n": {"key": "deny", "args": {"name": long}}}}});
+        let c = Element::from_value(&v)
+            .actionable()
+            .unwrap()
+            .confirm
+            .clone();
+        let c = c.unwrap();
+        assert_eq!(c.title.text.chars().count(), MAX_CONFIRM_LABEL);
+        assert_eq!(c.confirm.text.chars().count(), MAX_CONFIRM_LABEL);
+        assert_eq!(c.text.text.chars().count(), MAX_CONFIRM_TEXT);
+        assert!(c.text.text.ends_with('…'));
+        assert_eq!((c.deny.text.as_str(), c.deny.i18n), ("No", None));
+        // One that fits is kept as it is, its translation too.
+        let whole = json!({"title": "ы".repeat(MAX_CONFIRM_LABEL),
+            "text": {"type": "mrkdwn", "text": "*Sure?*",
+                "i18n": {"key": "sure", "args": {"name": "Ann"}}}});
+        let v = json!({"type": "button", "confirm": whole});
+        for lim in [Limits::MESSAGE, Limits::VIEW] {
+            let e = Element::from_value_with(&v, lim);
+            let c = e.actionable().unwrap().confirm.clone().unwrap();
+            assert_eq!(c.title.text.chars().count(), MAX_CONFIRM_LABEL);
+            assert_eq!(c.text, TextObject::from_value(&whole["text"]).unwrap());
+        }
+        let blocks = decode_blocks(&json!([
+            {"type": "preview", "title": vec!["t"; 5_000], "description": vec!["d"; 5_000]}
+        ]));
+        let LayoutBlock::Preview(p) = &blocks[0] else {
+            panic!()
+        };
+        assert_eq!(p.title.len(), MAX_PREVIEW_LINES);
+        assert_eq!(p.description.len(), MAX_PREVIEW_LINES);
     }
 }

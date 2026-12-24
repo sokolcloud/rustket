@@ -64,7 +64,7 @@ pub use keyed_list::{KeyedColumn, keyed_list, keyed_list_keys};
 pub use layer::focus_cycle;
 pub use menu::{
     MENU_MAX_WIDTH, MENU_WIDTH, MenuEntry, MenuItem, context_menu, menu_nav, menu_panel,
-    menu_width, popover_menu,
+    menu_width, popover_menu, scrolling_menu,
 };
 pub use message::{
     GUTTER, MESSAGE_AVATAR, MessageRowProps, READ_MARK_SIZE, ReadMark, discussion_summary,

@@ -5,7 +5,7 @@ use iced::advanced::overlay;
 use iced::advanced::renderer;
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
-use iced::widget::{button, column, container, row, space, text};
+use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{
     Alignment, Element, Event, Length, Point, Rectangle, Size, Theme, Vector, border, keyboard,
     mouse,
@@ -14,6 +14,7 @@ use iced::{
 use super::popover::{Placement, popover};
 
 use super::ellipsis::ellipsis;
+use super::focus_ring::{ScrollFix, ScrollTrack};
 use super::misc::divider;
 use crate::icon::{self, Icon};
 use crate::style;
@@ -28,6 +29,8 @@ pub struct MenuItem<Message> {
     pub label: String,
     /// Optional right-aligned hint (keyboard shortcut).
     pub hint: Option<String>,
+    /// Small second line under the label, never cut.
+    pub detail: Option<String>,
     pub danger: bool,
     pub disabled: bool,
     /// `Some`: a choice or toggle; `Some(true)` shows a check mark. A menu
@@ -51,6 +54,7 @@ impl<Message> MenuItem<Message> {
             icon: None,
             label: label.into(),
             hint: None,
+            detail: None,
             danger: false,
             disabled: false,
             checked: None,
@@ -68,6 +72,11 @@ impl<Message> MenuItem<Message> {
 
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
+        self
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 
@@ -156,8 +165,12 @@ pub fn menu_width<Message>(entries: &[MenuEntry<Message>]) -> f32 {
                 } else {
                     0.0
                 };
+                let detail = item.detail.as_deref().map_or(0.0, |d| {
+                    super::ellipsis::natural_width(d, TEXT_CAPTION, font_regular())
+                });
                 Some(
                     super::ellipsis::natural_width(&item.label, TEXT_BODY, font_regular())
+                        .max(detail)
                         + hint
                         + swatch
                         + dot
@@ -178,6 +191,42 @@ pub fn menu_width<Message>(entries: &[MenuEntry<Message>]) -> f32 {
 /// The menu card itself (usable standalone, e.g. inside a custom overlay).
 /// Up/Down/Home/End highlight an item and Enter or Space selects it.
 pub fn menu_panel<'a, Message: Clone + 'a>(entries: &[MenuEntry<Message>]) -> Element<'a, Message> {
+    container(rows(entries))
+        .padding(SPACE_1)
+        .width(menu_width(entries))
+        .style(style::container_popover)
+        .into()
+}
+
+/// A [`menu_panel`] of at most `max_height`, for a list of any length: the
+/// entries scroll under `note`, which stays at the top.
+pub fn scrolling_menu<'a, Message: Clone + 'a>(
+    note: Option<String>,
+    entries: &[MenuEntry<Message>],
+    max_height: f32,
+) -> Element<'a, Message> {
+    // The note takes its height first, the entries what is left.
+    let list = scrollable(rows(entries))
+        .width(Length::Fill)
+        .height(Length::Shrink)
+        .style(style::scrollable);
+    container(column![].push(note.map(caption)).push(list))
+        .padding(SPACE_1)
+        .width(menu_width(entries))
+        .max_height(max_height)
+        .style(style::container_popover)
+        .into()
+}
+
+/// A small line that is no item.
+fn caption<'a, Message: 'a>(s: String) -> Element<'a, Message> {
+    container(text(s).size(TEXT_CAPTION).style(style::text_hint))
+        .padding([SPACE_1, SPACE_2])
+        .into()
+}
+
+/// The entries of a menu with their keyboard navigation.
+fn rows<'a, Message: Clone + 'a>(entries: &[MenuEntry<Message>]) -> Element<'a, Message> {
     let actions = entries
         .iter()
         .map(|entry| match entry {
@@ -192,13 +241,7 @@ pub fn menu_panel<'a, Message: Clone + 'a>(entries: &[MenuEntry<Message>]) -> El
     let rows = entries.iter().map(|entry| -> Element<'a, Message> {
         match entry {
             MenuEntry::Separator => container(divider()).padding([SPACE_1, 0.0]).into(),
-            MenuEntry::Header(title) => container(
-                text(title.clone())
-                    .size(TEXT_CAPTION)
-                    .style(style::text_hint),
-            )
-            .padding([SPACE_1, SPACE_2])
-            .into(),
+            MenuEntry::Header(title) => caption(title.clone()),
             MenuEntry::Item(item) => {
                 let mut content = row![].spacing(SPACE_3).align_y(Alignment::Center);
                 let lead = match (item.checked, item.icon) {
@@ -215,7 +258,20 @@ pub fn menu_panel<'a, Message: Clone + 'a>(entries: &[MenuEntry<Message>]) -> El
                 if let Some(index) = item.swatch {
                     content = content.push(super::flag::flag_swatch(index, SWATCH));
                 }
-                content = content.push(ellipsis(item.label.clone()).size(TEXT_BODY));
+                let label = ellipsis(item.label.clone()).size(TEXT_BODY);
+                content = match &item.detail {
+                    Some(detail) => content.push(
+                        column![
+                            label,
+                            text(detail.clone())
+                                .size(TEXT_CAPTION)
+                                .wrapping(text::Wrapping::WordOrGlyph)
+                                .style(style::text_hint),
+                        ]
+                        .width(Length::Fill),
+                    ),
+                    None => content.push(label),
+                };
                 if let Some(kind) = item.dot {
                     content = content.push(super::dot(kind, DOT));
                 }
@@ -243,14 +299,7 @@ pub fn menu_panel<'a, Message: Clone + 'a>(entries: &[MenuEntry<Message>]) -> El
             }
         }
     });
-    container(MenuNav {
-        content: column(rows).spacing(0).into(),
-        actions,
-    })
-    .padding(SPACE_1)
-    .width(menu_width(entries))
-    .style(style::container_popover)
-    .into()
+    menu_nav(column(rows).spacing(0), actions)
 }
 
 /// Keyboard navigation for a custom menu column (e.g. the status menu):
@@ -283,6 +332,72 @@ impl Operation for Unfocus {
         state: &mut dyn iced::advanced::widget::operation::Focusable,
     ) {
         state.unfocus();
+    }
+}
+
+/// Finds the scroll that shows the highlighted row of a [`MenuNav`].
+#[derive(Default)]
+struct FindHighlight {
+    scroll: ScrollTrack,
+    reveal: Option<ScrollFix>,
+}
+
+impl Operation for FindHighlight {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        let scrolled = self.scroll.enter();
+        operate(self);
+        self.scroll.leave(scrolled);
+    }
+
+    fn container(&mut self, _id: Option<&iced::advanced::widget::Id>, _bounds: Rectangle) {
+        self.scroll.interrupt();
+    }
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&iced::advanced::widget::Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        translation: Vector,
+        _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        self.scroll.scrollable(bounds, content, translation);
+    }
+
+    fn custom(
+        &mut self,
+        _id: Option<&iced::advanced::widget::Id>,
+        bounds: Rectangle,
+        state: &mut dyn std::any::Any,
+    ) {
+        if state.is::<NavState>() {
+            self.reveal = self.scroll.reveal(bounds);
+        }
+    }
+}
+
+/// After `event`: scrolls the row the keyboard highlighted in a menu of
+/// `content` into view.
+pub(super) fn reveal_highlight<Message>(
+    event: &Event,
+    content: &mut Element<'_, Message>,
+    tree: &mut Tree,
+    layout: Layout<'_>,
+    renderer: &iced::Renderer,
+) {
+    use keyboard::key::Named;
+    let Event::Keyboard(keyboard::Event::KeyPressed {
+        key: keyboard::Key::Named(Named::ArrowDown | Named::ArrowUp | Named::Home | Named::End),
+        ..
+    }) = event
+    else {
+        return;
+    };
+    let mut find = FindHighlight::default();
+    let widget = content.as_widget_mut();
+    widget.operate(tree, layout, renderer, &mut find);
+    if let Some(mut fix) = find.reveal {
+        fix.apply(|op| widget.operate(tree, layout, renderer, op));
     }
 }
 
@@ -396,6 +511,10 @@ impl<Message: Clone> Widget<Message, Theme, iced::Renderer> for MenuNav<'_, Mess
         renderer: &iced::Renderer,
         operation: &mut dyn Operation,
     ) {
+        let state = tree.state.downcast_mut::<NavState>();
+        if let Some(row) = state.highlighted.and_then(|i| layout.children().nth(i)) {
+            operation.custom(None, row.bounds(), state);
+        }
         self.content
             .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, operation);

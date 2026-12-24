@@ -481,6 +481,17 @@ pub(crate) struct ScrollFix {
     seen: usize,
 }
 
+impl ScrollFix {
+    /// Runs both passes through `operate`, for a widget that scrolls its own
+    /// content.
+    pub(crate) fn apply(&mut self, mut operate: impl FnMut(&mut dyn Operation)) {
+        operate(self);
+        if let operation::Outcome::Chain(mut verify) = Operation::<()>::finish(self) {
+            operate(verify.as_mut());
+        }
+    }
+}
+
 impl<T> Operation<T> for ScrollFix {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
         operate(self);

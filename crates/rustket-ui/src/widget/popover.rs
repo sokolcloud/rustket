@@ -303,6 +303,7 @@ impl<Message: Clone> overlay::Overlay<Message, Theme, iced::Renderer>
         self.popup.as_widget_mut().update(
             self.tree, event, layout, cursor, renderer, clipboard, shell, &bounds,
         );
+        super::menu::reveal_highlight(event, self.popup, self.tree, layout, renderer);
         // Nothing under the popup (headers, separators, disabled items) may react
         // to presses or the wheel; releases and moves pass so drags can finish.
         if matches!(

@@ -17,6 +17,12 @@ uikit.no_options:
   es: "Sin opciones"
   th: "ไม่มีตัวเลือก"
   zh: "无选项"
+uikit.options_cut:
+  en: "Only the first %{count} options are shown"
+  ru: "Показаны только первые варианты: %{count}"
+  es: "Solo se muestran las primeras %{count} opciones"
+  th: "แสดงเฉพาะ %{count} ตัวเลือกแรก"
+  zh: "仅显示前 %{count} 个选项"
 uikit.filter:
   en: "Filter"
   ru: "Фильтр"

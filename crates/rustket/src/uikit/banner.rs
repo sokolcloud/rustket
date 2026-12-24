@@ -24,6 +24,7 @@ pub fn view<'a>(app: AppCtx<'a>) -> Option<Element<'a, UiKitMsg>> {
         kind: Surface::Banner,
         rc: app.rc(),
         app_id: Some(b.app_id.clone()),
+        block: 0,
         state: None,
         errors: None,
         msg: None,

@@ -640,6 +640,62 @@ fn popover_menu_works_from_the_keyboard() {
     assert_eq!(msgs, vec![M::Close(3)]);
 }
 
+/// A menu longer than its height scrolls: its rows keep their heights, the
+/// wheel and the arrow keys reach the last one.
+#[test]
+fn a_scrolling_menu_reaches_every_item() {
+    use keyboard::key::Named;
+    let entries: Vec<w::MenuEntry<M>> = (0..40)
+        .map(|i| {
+            w::MenuItem::new(format!("Item {i}"), M::Close(i))
+                .detail("host.example")
+                .into()
+        })
+        .collect();
+    let mut r = renderer();
+    let view = |note: Option<&str>| -> Element<'static, M> {
+        column![w::popover(
+            button(text("T")).width(30).height(30).on_press(M::Trig),
+            w::scrolling_menu(note.map(str::to_owned), &entries, 320.0),
+            true,
+            w::Placement::BelowStart,
+            M::Dismiss,
+        )]
+        .into()
+    };
+    let away = Point::new(700.0, 500.0);
+    // Where a click close to the end of the menu lands.
+    let low = Point::new(60.0, 34.0 + 320.0 - 20.0);
+    for note in [None, Some("Only the first 40")] {
+        let mut ui = UserInterface::build(view(note), SIZE, Cache::default(), &mut r);
+        let press_low = |ui: &mut Ui<'_>, r: &mut iced::Renderer| {
+            step(ui, r, &[moved(low), press(), release()], low).0
+        };
+        let first = press_low(&mut ui, &mut r);
+        assert!(
+            matches!(first[..], [M::Close(i)] if i > 3 && i < 10),
+            "{first:?}"
+        );
+        // Up wraps to the last item and shows it, Home goes back.
+        let up = [key(Named::ArrowUp, false)];
+        step(&mut ui, &mut r, &up, away);
+        assert_eq!(press_low(&mut ui, &mut r), [M::Close(39)]);
+        step(&mut ui, &mut r, &[key(Named::Home, false)], away);
+        assert_eq!(press_low(&mut ui, &mut r), first);
+        let down = [key(Named::ArrowDown, false)];
+        for i in 0..40 {
+            step(&mut ui, &mut r, &down, away);
+            let at = scroll_offsets(&mut ui, &r)[0].y;
+            assert!(i < 8 || at > 0.0, "{i}: {at}");
+        }
+        let (msgs, _) = step(&mut ui, &mut r, &[key(Named::Enter, false)], away);
+        assert_eq!(msgs, [M::Close(39)]);
+        step(&mut ui, &mut r, &[key(Named::Home, false)], away);
+        step(&mut ui, &mut r, &[wheel(-1_000.0)], low);
+        assert_eq!(press_low(&mut ui, &mut r), [M::Close(39)]);
+    }
+}
+
 /// Menus grow with long (e.g. Russian) labels instead of cutting them.
 #[test]
 fn menu_width_fits_long_labels() {

@@ -324,8 +324,11 @@ pub async fn shoot(d: &mut Driver, out: &Path, sid: &ServerId, rid: &str) {
             tmid: None,
         };
         let s = ws.uikit_mut().scratch_mut();
-        s.open = Some(surface.element("sel"));
-        s.loading.insert(surface.element("btn_primary"), "T".into());
+        s.open = Some(surface.element_in("blk_actions", 0, "sel"));
+        s.loading.insert(
+            surface.element_in("blk_actions", 0, "btn_primary"),
+            "T".into(),
+        );
     }
     both(d, out, "u2-message-select", TALL, None);
     // The date picker's calendar, with an app request in flight (the
@@ -339,7 +342,10 @@ pub async fn shoot(d: &mut Driver, out: &Path, sid: &ServerId, rid: &str) {
         };
         let s = ws.uikit_mut().scratch_mut();
         s.loading.clear();
-        s.open = Some(format!("{}#cal", surface.element("date")));
+        s.open = Some(format!(
+            "{}#cal",
+            surface.element_in("blk_actions", 0, "date")
+        ));
         ws.uikit_mut().begin(
             Some("app1"),
             Origin::new(OriginKind::SlashCommand),

@@ -10,16 +10,18 @@ use iced::Task;
 use iced::widget::text_editor;
 use rocketchat::RestClient;
 use rocketchat::models::Message as RcMessage;
-use rocketchat::uikit::{Element as El, LayoutBlock, UserInteraction};
+use rocketchat::uikit::{Confirm, Element as El, LayoutBlock, UserInteraction};
 use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::room_list::Avatar;
-use rustket_core::uikit::{InteractionResult, UiKitChange, UiKitToast, ViewTarget};
+use rustket_core::uikit::{InteractionResult, UiKitChange, UiKitToast, Unconfirmed, ViewTarget};
 use rustket_ui::widget::BannerKind;
 use serde_json::Value;
 
 use super::elements::{parse_date, parse_time};
-use super::{ActionRequest, Local, Msg, SessionHook, Suggestion, SurfaceKey, Typed, UiKitMsg};
+use super::{
+    ActionRequest, Local, Msg, SessionHook, Shared, Suggestion, SurfaceKey, Typed, UiKitMsg,
+};
 use crate::error::Failure;
 use crate::room::render::RenderMsg;
 
@@ -141,14 +143,14 @@ pub fn update(ctx: &mut Ctx<'_>, msg: Msg) -> Out {
             apply_changes(ctx, changes)
         }
         Msg::Debounced { req, stamp } => {
-            let key = req.surface.element(&req.action_id);
+            let key = req.key();
             if !ctx.ws.uikit_mut().scratch_mut().take_stamp(&key, stamp) {
                 return Out::none();
             }
             emit_action(ctx, req)
         }
         Msg::QueryDue { req, users, stamp } => {
-            let key = req.surface.element(&req.action_id);
+            let key = req.key();
             if !ctx
                 .ws
                 .uikit_mut()
@@ -358,7 +360,7 @@ async fn suggestions(
 /// value for messages and banners (banner `state` keeps the initial values).
 fn store_value(ws: &mut Workspace, req: &ActionRequest, value: Value) {
     let block = Some(req.block_id.as_str()).filter(|b| !b.is_empty());
-    let key = req.surface.element(&req.action_id);
+    let key = req.key();
     let store = ws.uikit_mut();
     if let Some((target, id)) = req.surface.view_target()
         && let Some(state) = store.view_state_mut(target, id)
@@ -381,17 +383,14 @@ fn current_value<'w>(ws: &'w Workspace, req: &ActionRequest) -> Option<&'w Value
             return state.get(&req.action_id);
         }
     }
-    store
-        .scratch()
-        .values
-        .get(&req.surface.element(&req.action_id))
+    store.scratch().values.get(&req.key())
 }
 
 fn ui(ctx: &mut Ctx<'_>, msg: UiKitMsg) -> Out {
     let now = Instant::now();
     match msg {
         UiKitMsg::Change { req, emit, confirm } => {
-            let key = req.surface.element(&req.action_id);
+            let key = req.key();
             {
                 let s = ctx.ws.uikit_mut().scratch_mut();
                 if s.open
@@ -419,31 +418,31 @@ fn ui(ctx: &mut Ctx<'_>, msg: UiKitMsg) -> Out {
                     }
                 }
             }
-            if let Some(v) = req.value.clone() {
-                store_value(ctx.ws, &req, v);
-            }
-            if !emit {
-                return Out::none();
-            }
-            if let Some(c) = confirm {
-                ctx.ws.uikit_mut().scratch_mut().confirm = Some((*c, req));
-                return Out::none();
-            }
-            emit_action(ctx, req)
+            let value = req.value.clone();
+            changed(ctx, req, value, emit, confirm.map(|c| *c))
         }
+        UiKitMsg::Pick { from, value, url } => ui(
+            ctx,
+            change(&from, Value::String(value), url.map(|u| u.to_string())),
+        ),
         UiKitMsg::Toggle {
-            mut req,
+            from,
+            shown,
             option,
-            emit: send,
+            whole,
         } => {
-            if let Some(v) = req.value.clone() {
-                store_value(ctx.ws, &req, v);
+            let selected = match current_value(ctx.ws, &from.req) {
+                Some(v) => values_of(Some(v)),
+                None => shown.to_vec(),
+            };
+            let next = toggled(selected, &option, whole);
+            let next = Value::Array(next.into_iter().map(Value::String).collect());
+            if whole {
+                return ui(ctx, change(&from, next, None));
             }
-            if !send {
-                return Out::none();
-            }
+            let mut req = from.req.clone();
             req.value = Some(Value::String(option));
-            emit_action(ctx, req)
+            changed(ctx, req, Some(next), from.emit, from.confirm.clone())
         }
         UiKitMsg::Text { req, dispatch } => text_changed(ctx, req, dispatch),
         UiKitMsg::Editor {
@@ -451,7 +450,7 @@ fn ui(ctx: &mut Ctx<'_>, msg: UiKitMsg) -> Out {
             dispatch,
             action,
         } => {
-            let key = req.surface.element(&req.action_id);
+            let key = req.key();
             let content = ctx.local.editors.entry(key).or_default();
             let edits = action.is_edit();
             content.perform(action);
@@ -467,7 +466,7 @@ fn ui(ctx: &mut Ctx<'_>, msg: UiKitMsg) -> Out {
             emit: send,
             kind,
         } => {
-            let key = req.surface.element(&req.action_id);
+            let key = req.key();
             if kind == Typed::Month {
                 ctx.ws
                     .uikit_mut()
@@ -511,7 +510,7 @@ fn ui(ctx: &mut Ctx<'_>, msg: UiKitMsg) -> Out {
             Out::none()
         }
         UiKitMsg::Query { req, text, users } => {
-            let key = req.surface.element(&req.action_id);
+            let key = req.key();
             let s = ctx.ws.uikit_mut().scratch_mut();
             s.texts.insert(key.clone(), text.clone());
             let stamp = s.stamp(&query_timer(&key));
@@ -542,7 +541,7 @@ fn ui(ctx: &mut Ctx<'_>, msg: UiKitMsg) -> Out {
         }
         UiKitMsg::Close { surface, cleared } => close(ctx, &surface, cleared),
         UiKitMsg::Confirmed(yes) => match ctx.ws.uikit_mut().scratch_mut().confirm.take() {
-            Some((_, req)) if yes => emit_action(ctx, req),
+            Some(c) if yes => changed(ctx, c.req, c.value, true, None),
             _ => Out::none(),
         },
         UiKitMsg::Button {
@@ -582,15 +581,68 @@ fn ui(ctx: &mut Ctx<'_>, msg: UiKitMsg) -> Out {
     }
 }
 
+/// Stores `value` for the element of `req` and sends `req` (`emit`). With a
+/// `confirm` both wait for the dialog: what is refused was never chosen.
+fn changed(
+    ctx: &mut Ctx<'_>,
+    req: ActionRequest,
+    value: Option<Value>,
+    emit: bool,
+    confirm: Option<Confirm>,
+) -> Out {
+    if emit && let Some(confirm) = confirm {
+        ctx.ws.uikit_mut().scratch_mut().confirm = Some(Unconfirmed {
+            confirm,
+            req,
+            value,
+        });
+        return Out::none();
+    }
+    if let Some(v) = value {
+        store_value(ctx.ws, &req, v);
+    }
+    if emit {
+        emit_action(ctx, req)
+    } else {
+        Out::none()
+    }
+}
+
+/// The change of an element whose options share `from`.
+fn change(from: &Shared, value: Value, url: Option<String>) -> UiKitMsg {
+    UiKitMsg::Change {
+        req: ActionRequest {
+            value: Some(value),
+            url,
+            ..from.req.clone()
+        },
+        emit: from.emit,
+        confirm: from.confirm.clone().map(Box::new),
+    }
+}
+
+/// `selected` with `option` taken out, or added at the end. A multi select
+/// (`one`) takes out one entry, a checkbox list every equal one.
+fn toggled(mut selected: Vec<String>, option: &str, one: bool) -> Vec<String> {
+    match selected.iter().position(|v| v == option) {
+        Some(i) if one => {
+            selected.remove(i);
+        }
+        Some(_) => selected.retain(|v| v != option),
+        None => selected.push(option.to_owned()),
+    }
+    selected
+}
+
 /// The surface a UI message acts on, if it names one.
 fn msg_surface(msg: &UiKitMsg) -> Option<&SurfaceKey> {
     match msg {
         UiKitMsg::Change { req, .. }
-        | UiKitMsg::Toggle { req, .. }
         | UiKitMsg::Text { req, .. }
         | UiKitMsg::Editor { req, .. }
         | UiKitMsg::Typing { req, .. }
         | UiKitMsg::Query { req, .. } => Some(&req.surface),
+        UiKitMsg::Pick { from, .. } | UiKitMsg::Toggle { from, .. } => Some(&from.req.surface),
         _ => None,
     }
 }
@@ -611,7 +663,7 @@ fn text_changed(ctx: &mut Ctx<'_>, req: ActionRequest, dispatch: bool) -> Out {
     let Some(value) = req.value.clone() else {
         return Out::none();
     };
-    let key = req.surface.element(&req.action_id);
+    let key = req.key();
     if let Value::String(s) = &value {
         ctx.ws
             .uikit_mut()
@@ -627,7 +679,7 @@ fn text_changed(ctx: &mut Ctx<'_>, req: ActionRequest, dispatch: bool) -> Out {
         // Messages emit on every change, without debounce (§5.2).
         return emit_action(ctx, req);
     }
-    let key = req.surface.element(&req.action_id);
+    let key = req.key();
     let stamp = ctx.ws.uikit_mut().scratch_mut().stamp(&key);
     Out::task(Task::perform(sleep(TEXT_DEBOUNCE), move |_| {
         Msg::Debounced {
@@ -730,7 +782,7 @@ fn emit_action(ctx: &mut Ctx<'_>, req: ActionRequest) -> Out {
         tracing::debug!(action = %req.action_id, "block action not sent (not allowed)");
         return out;
     };
-    let key = req.surface.element(&req.action_id);
+    let key = req.key();
     ctx.ws
         .uikit_mut()
         .scratch_mut()
@@ -761,6 +813,8 @@ fn close(ctx: &mut Ctx<'_>, surface: &SurfaceKey, cleared: bool) -> Out {
 
 /// Sends `interaction` to `app`; the answer comes back as `Msg::Finished`.
 pub fn send(rest: Option<RestClient>, app: String, interaction: UserInteraction) -> Out {
+    #[cfg(test)]
+    super::tests::record(&app, &interaction);
     let trigger = interaction.trigger_id().to_owned();
     let Some(rest) = rest else {
         return Out::task(Task::done(Msg::Finished {

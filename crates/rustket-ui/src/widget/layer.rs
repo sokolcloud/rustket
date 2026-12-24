@@ -799,15 +799,7 @@ fn cycle_focus<Message>(
     content
         .as_widget_mut()
         .operate(tree, layout, renderer, &mut op);
-    if let Some(fix) = op.reveal {
-        let mut fix = fix;
-        content
-            .as_widget_mut()
-            .operate(tree, layout, renderer, &mut fix);
-        if let widget::operation::Outcome::Chain(mut verify) = Operation::<()>::finish(&fix) {
-            content
-                .as_widget_mut()
-                .operate(tree, layout, renderer, verify.as_mut());
-        }
+    if let Some(mut fix) = op.reveal {
+        fix.apply(|op| content.as_widget_mut().operate(tree, layout, renderer, op));
     }
 }

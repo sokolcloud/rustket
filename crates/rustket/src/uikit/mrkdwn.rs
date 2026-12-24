@@ -8,7 +8,7 @@
 //! `#channel`.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
@@ -20,9 +20,9 @@ use crate::room::render::find_links;
 
 /// Deepest nesting of inline formatting.
 const MAX_DEPTH: usize = 6;
-/// Longest text parsed; the rest is dropped (views are trusted, messages are
-/// size-guarded, this only bounds the work per text object).
-const MAX_LEN: usize = 20_000;
+/// Longest text parsed where the reader has no way to ask for more (views;
+/// this only bounds the work per text object); the rest is dropped.
+pub const MAX_LEN: usize = 20_000;
 
 fn plain(s: &str) -> Plain {
     Plain {
@@ -30,44 +30,187 @@ fn plain(s: &str) -> Plain {
     }
 }
 
-/// Parsed texts kept before the cache starts over.
+/// Parsed texts kept; the oldest go first.
 const CACHE_CAPACITY: usize = 1024;
+/// What the kept texts and trees may hold ([`Cached::bytes`]), as in
+/// [`super::cache`]; the oldest go first, the newest always stays.
+const CACHE_BYTES: usize = 16 * 1024 * 1024;
 
-/// Text hash → (text, parsed blocks).
-type Cache = HashMap<u64, (String, Rc<Vec<Block>>)>;
+/// A parsed text.
+struct Cached {
+    text: String,
+    blocks: Rc<Vec<Block>>,
+    /// The text and what its tree allocates.
+    bytes: usize,
+}
+
+/// By the hash of the text, in insertion order, with the running total of
+/// the entries' bytes.
+#[derive(Default)]
+struct Cache {
+    entries: HashMap<u64, Cached>,
+    order: VecDeque<u64>,
+    bytes: usize,
+}
+
+impl Cache {
+    fn get(&self, key: u64, text: &str) -> Option<Rc<Vec<Block>>> {
+        let e = self.entries.get(&key)?;
+        (e.text == text).then(|| e.blocks.clone())
+    }
+
+    fn insert(&mut self, key: u64, text: &str, blocks: Rc<Vec<Block>>) {
+        let bytes =
+            size_of::<Cached>() + text.len() + blocks.iter().map(block_bytes).sum::<usize>();
+        self.bytes += bytes;
+        let e = Cached {
+            text: text.to_owned(),
+            blocks,
+            bytes,
+        };
+        match self.entries.insert(key, e) {
+            // Another text with this hash: its place in the order stays.
+            Some(old) => self.bytes -= old.bytes,
+            None => self.order.push_back(key),
+        }
+        while self.entries.len() > CACHE_CAPACITY
+            || (self.bytes > CACHE_BYTES && self.entries.len() > 1)
+        {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(e) = self.entries.remove(&old) {
+                self.bytes -= e.bytes;
+            }
+        }
+    }
+}
+
+/// What a block [`parse`] makes takes in memory: every node and its texts.
+fn block_bytes(b: &Block) -> usize {
+    let items = |v: &[ListItem]| {
+        v.iter()
+            .map(|i| size_of::<ListItem>() + inline_bytes(&i.value))
+            .sum::<usize>()
+    };
+    size_of::<Block>()
+        + match b {
+            Block::Paragraph { value } => inline_bytes(value),
+            Block::Quote { value } => value.iter().map(block_bytes).sum(),
+            Block::UnorderedList { value } | Block::OrderedList { value } => items(value),
+            Block::Code { language, value } => {
+                language.as_ref().map_or(0, String::len)
+                    + value
+                        .iter()
+                        .map(|l| size_of::<CodeLine>() + l.value.value.len())
+                        .sum::<usize>()
+            }
+            _ => 0,
+        }
+}
+
+fn inline_bytes(v: &[Inline]) -> usize {
+    v.iter()
+        .map(|i| {
+            size_of::<Inline>()
+                + match i {
+                    Inline::PlainText { value } => value.len(),
+                    Inline::Bold { value }
+                    | Inline::Italic { value }
+                    | Inline::Strike { value } => inline_bytes(value),
+                    Inline::InlineCode { value }
+                    | Inline::MentionUser { value }
+                    | Inline::MentionChannel { value } => value.value.len(),
+                    Inline::Link { value } => {
+                        value.src.value.len() + inline_bytes(value.label.as_slice())
+                    }
+                    Inline::Emoji(e) => {
+                        e.value.as_ref().map_or(0, |v| v.value.len())
+                            + e.short_code.as_ref().map_or(0, String::len)
+                    }
+                    _ => 0,
+                }
+        })
+        .sum()
+}
 
 thread_local! {
-    static CACHE: RefCell<Cache> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
+}
+
+/// The first `max` characters of `text`, without a link, a mention or a
+/// channel that does not end among them: half of it would lead elsewhere.
+fn whole_part(text: &str, max: usize) -> &str {
+    let start = crate::room::render::char_prefix(text, max);
+    if start.len() == text.len() {
+        return text;
+    }
+    let start = without_open_code(start, &text[start.len()..]);
+    let word = start
+        .char_indices()
+        .rfind(|(_, c)| c.is_whitespace())
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let tail = &start[word..];
+    let start = if tail.contains("](") || tail.contains('<') || !find_links(tail).is_empty() {
+        &start[..word]
+    } else {
+        start
+    };
+    // A name may go on where the text is cut.
+    let start = match start.trim_end_matches(is_name_char) {
+        s if s.ends_with(['@', '#']) => &s[..s.len() - 1],
+        _ => start,
+    };
+    // `<url|a label` cut in the label.
+    match start.rfind('<') {
+        Some(at) if start[at..].contains('|') && !start[at..].contains(['>', '\n']) => &start[..at],
+        _ => start,
+    }
+}
+
+/// `start` before a code span that is only closed in `rest`, what follows
+/// where the text is cut: without its end it would be read as text.
+fn without_open_code<'a>(start: &'a str, rest: &str) -> &'a str {
+    let line = start.rfind('\n').map_or(0, |i| i + 1);
+    let last = &start[line..];
+    let closed_later = rest.split('\n').next().is_some_and(|r| r.contains('`'));
+    match last.rfind('`') {
+        Some(at)
+            if closed_later
+                && last.matches('`').count() % 2 == 1
+                && !last.trim_start().starts_with("```") =>
+        {
+            &start[..line + at]
+        }
+        _ => start,
+    }
+}
+
+/// [`parse`] of the start of `text`, about `max` characters, and whether that
+/// was all of it.
+pub fn parse_upto(text: &str, max: usize) -> (Rc<Vec<Block>>, bool) {
+    let part = whole_part(text, max);
+    (parse_cached(part), part.len() == text.len())
 }
 
 /// [`parse`] through a per-thread cache: views re-render often and block
 /// texts rarely change.
-pub fn parse_cached(text: &str) -> Rc<Vec<Block>> {
+fn parse_cached(text: &str) -> Rc<Vec<Block>> {
     let mut h = DefaultHasher::new();
     text.hash(&mut h);
     let key = h.finish();
     CACHE.with(|c| {
-        if let Some((t, b)) = c.borrow().get(&key)
-            && t == text
-        {
-            return b.clone();
+        if let Some(b) = c.borrow().get(key, text) {
+            return b;
         }
         let parsed = Rc::new(parse(text));
-        let mut c = c.borrow_mut();
-        if c.len() >= CACHE_CAPACITY {
-            c.clear();
-        }
-        c.insert(key, (text.to_owned(), parsed.clone()));
+        c.borrow_mut().insert(key, text, parsed.clone());
         parsed
     })
 }
 
 /// Parses `text` into `md` blocks.
 pub fn parse(text: &str) -> Vec<Block> {
-    let text = match text.char_indices().nth(MAX_LEN) {
-        Some((i, _)) => &text[..i],
-        None => text,
-    };
     let mut out = Vec::new();
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
@@ -531,6 +674,92 @@ mod tests {
         assert_eq!((codes, links, emoji), (2, 2, 2));
         let p = parse("*a *b* c*");
         assert!(matches!(&para(&p[0])[0], Inline::Bold { .. }));
+    }
+
+    /// Wherever a text is cut, its links, mentions and channels lead where the
+    /// whole text's do.
+    #[test]
+    fn a_cut_text_has_no_half_links() {
+        let url = "https://a.example/browse/ABC-1234?tab=history";
+        let text = format!("see [AB 1](<x>) [A B]({url}), <{url}|A B> or {url} and {url}");
+        for max in 0..=text.chars().count() {
+            let (blocks, whole) = parse_upto(&text, max);
+            assert_eq!(whole, max == text.chars().count());
+            for i in blocks.first().map(para).unwrap_or_default() {
+                if let Inline::Link { value } = i {
+                    assert!(
+                        [url, "<x>"].contains(&value.src.value.as_str()),
+                        "{max}: {i:?}"
+                    );
+                }
+            }
+        }
+        let text = "hi @bob.smith, (#dev-ops) and *@bob.smith* or @bob.smith";
+        for max in 0..=text.chars().count() {
+            for i in parse_upto(text, max)
+                .0
+                .first()
+                .map(para)
+                .unwrap_or_default()
+            {
+                let inner = match i {
+                    Inline::Bold { value } => value,
+                    i => std::slice::from_ref(i),
+                };
+                for i in inner {
+                    match i {
+                        Inline::MentionUser { value } => assert_eq!(value.value, "bob.smith"),
+                        Inline::MentionChannel { value } => assert_eq!(value.value, "dev-ops"),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // What stands in code stays there; a lone backtick opens none.
+        let text = "@al `x @bob.smith #dev-ops https://a.example/x y` `z` it`s";
+        for max in 0..=text.chars().count() {
+            let (blocks, _) = parse_upto(text, max);
+            for i in blocks.first().map(para).unwrap_or_default() {
+                match i {
+                    Inline::MentionUser { value } => assert_eq!(value.value, "al", "{max}"),
+                    Inline::MentionChannel { .. } | Inline::Link { .. } => {
+                        panic!("{max}: {i:?}")
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(whole_part("it`s @al and more", 12), "it`s @al and");
+        // A long word that is no link is cut where it has to be.
+        let (blocks, whole) = parse_upto(&"x".repeat(50), 20);
+        assert_eq!(
+            (texts(para(&blocks[0])), whole),
+            (vec!["x".repeat(20)], false)
+        );
+    }
+
+    /// The cache counts texts and trees in bytes; the oldest go first.
+    #[test]
+    fn the_text_cache_has_a_byte_limit() {
+        // Ten thousand one-character lines: a tree far larger than the text.
+        let text = |n: usize| format!("{n}\n{}", "x\n".repeat(9_000));
+        parse_cached("first");
+        for n in 0..CACHE_CAPACITY / 4 {
+            parse_cached(&text(n));
+        }
+        CACHE.with(|c| {
+            let c = c.borrow();
+            assert!(c.bytes <= CACHE_BYTES, "{}", c.bytes);
+            assert!(c.entries.len() > 1 && c.entries.len() < CACHE_CAPACITY / 4);
+            assert_eq!(c.bytes, c.entries.values().map(|e| e.bytes).sum::<usize>());
+            assert_eq!(c.order.len(), c.entries.len());
+            let one = c.entries.values().next().map_or(0, |e| e.bytes);
+            assert!(one > 9_000 * size_of::<Block>(), "{one}");
+        });
+        // The newest is still served from it, and gives what `parse` gives.
+        let last = text(CACHE_CAPACITY / 4 - 1);
+        assert!(Rc::ptr_eq(&parse_cached(&last), &parse_cached(&last)));
+        assert_eq!(*parse_cached(&last), parse(&last));
     }
 
     #[test]

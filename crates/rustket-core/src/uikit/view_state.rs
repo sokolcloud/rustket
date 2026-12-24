@@ -143,7 +143,7 @@ impl ViewState {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use rocketchat::uikit::decode_blocks;
+    use rocketchat::uikit::decode_view_blocks as decode_blocks;
     use serde_json::json;
 
     fn blocks() -> Vec<LayoutBlock> {

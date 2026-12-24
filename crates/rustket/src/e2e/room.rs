@@ -126,6 +126,7 @@ pub fn menu_entries_with<M>(ws: &Workspace, rid: &str, f: fn(Msg) -> M) -> Vec<M
                 icon: i.icon,
                 label: i.label,
                 hint: i.hint,
+                detail: i.detail,
                 danger: i.danger,
                 disabled: i.disabled,
                 checked: i.checked,

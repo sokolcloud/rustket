@@ -10,7 +10,7 @@ pub mod view;
 pub use blocks::{
     Actionable, BlockMeta, CalloutVariant, Confirm, ENGINE, Element, Icon, InfoCardRow,
     LayoutBlock, Limits, OptionGroup, PreviewBlock, PreviewImage, Slot, Surface, UiOption,
-    resolve_conditionals,
+    resolve_conditionals, resolved,
 };
 pub use interaction::{
     ActionButtonPayload, BlockActionPayload, Container, InteractionResponse, ServerInteraction,

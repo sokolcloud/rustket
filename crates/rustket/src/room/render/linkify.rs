@@ -27,7 +27,7 @@ pub fn safe_url(src: &str) -> Option<String> {
 
 /// Longest URL recognised or opened, in bytes; a longer run is cut here.
 /// Bounds the work per link whatever the input.
-const MAX_URL_LEN: usize = 8 * 1024;
+pub const MAX_URL_LEN: usize = 8 * 1024;
 
 /// Most links recognised in one text; the rest stays plain text. Bounds the
 /// link widgets/spans built downstream.

@@ -41,9 +41,21 @@ impl SurfaceKey {
         }
     }
 
-    /// Scratch key of element `action_id` on this surface.
+    /// Scratch key of element `action_id` of a modal or bar, whose elements
+    /// are told apart by their action ids alone.
     pub fn element(&self, action_id: &str) -> String {
         format!("{}{action_id}", self.prefix())
+    }
+
+    /// Scratch key of element `action_id` in block `block_id` (without an id:
+    /// the block at position `block`). The blocks of a message or a banner
+    /// may use one action id each for its own element.
+    pub fn element_in(&self, block_id: &str, block: usize, action_id: &str) -> String {
+        match self {
+            Self::Modal(_) | Self::Bar(_) => self.element(action_id),
+            _ if block_id.is_empty() => format!("{}#{block}|{action_id}", self.prefix()),
+            _ => format!("{}{}:{block_id}|{action_id}", self.prefix(), block_id.len()),
+        }
     }
 
     /// The modal or bar this surface is, with its view id.
@@ -71,12 +83,32 @@ pub struct ActionRequest {
     /// Inherited `appId` of the element (`None`: no app, §2.2).
     pub app_id: Option<String>,
     pub block_id: String,
+    /// Position of the element's block, which names one without an id in
+    /// [`Self::key`].
+    pub block: usize,
     pub action_id: String,
     pub value: Option<Value>,
     /// A link button / overflow option URL to open as well (§3.2).
     pub url: Option<String>,
     /// The element is part of a `video_conf` block (§3.2 trust rule).
     pub in_video_conf: bool,
+}
+
+impl ActionRequest {
+    /// Scratch key of the element.
+    pub fn key(&self) -> String {
+        self.surface
+            .element_in(&self.block_id, self.block, &self.action_id)
+    }
+}
+
+/// An action that waits for the answer of its confirmation dialog.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unconfirmed {
+    pub confirm: Confirm,
+    pub req: ActionRequest,
+    /// The element's value once confirmed.
+    pub value: Option<Value>,
 }
 
 /// One autocomplete result of a users / channels select.
@@ -114,7 +146,7 @@ pub struct Scratch {
     /// Labels of chosen users/channels (`element key|value` → label).
     pub labels: HashMap<String, String>,
     /// An action waiting for its confirmation dialog (§2.2).
-    pub confirm: Option<(Confirm, ActionRequest)>,
+    pub confirm: Option<Unconfirmed>,
     /// Latest debounce timer per key (element key, or a timer name); a timer
     /// that fires with an older stamp was superseded.
     pub stamps: HashMap<String, u64>,
@@ -146,7 +178,7 @@ impl Scratch {
         if self
             .confirm
             .as_ref()
-            .is_some_and(|(_, a)| a.surface.prefix() == prefix)
+            .is_some_and(|c| c.req.surface.prefix() == prefix)
         {
             self.confirm = None;
         }
@@ -277,6 +309,17 @@ mod tests {
         let v = SurfaceKey::Modal("view".into());
         assert_eq!(m.element("a"), "m:m1|a");
         assert_eq!(v.element("a"), "v:view|a");
+        // A message's blocks have elements of their own, a view does not.
+        let keys = [
+            m.element_in("b|1", 0, "a"),
+            m.element_in("b", 0, "1|a"),
+            m.element_in("", 0, "a"),
+            m.element_in("", 1, "a"),
+            m.element_in("#0", 0, "a"),
+        ];
+        assert_eq!(keys.iter().collect::<HashSet<_>>().len(), keys.len());
+        assert!(keys.iter().all(|k| k.starts_with(&m.prefix())));
+        assert_eq!(v.element_in("b", 0, "a"), v.element("a"));
         assert_eq!(v.view_id(), Some("view"));
         assert_eq!(m.view_id(), None);
         let mut s = Scratch {

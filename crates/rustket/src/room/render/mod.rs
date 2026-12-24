@@ -36,7 +36,7 @@ use rustket_ui::theme::{Mode, SPACE_1};
 use super::ViewCtx;
 use crate::images::Images;
 
-pub use linkify::{find_links, safe_url};
+pub use linkify::{MAX_URL_LEN, find_links, safe_url};
 pub(crate) use md::mention_is_mine;
 pub use md::{EmojiPiece, emoji_element, emoji_piece, format_timestamp};
 pub use preview::preview_handle;

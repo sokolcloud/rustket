@@ -3,6 +3,7 @@
 //! value it sends is exactly what the web sends.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use chrono::{Datelike, NaiveDate};
 use iced::widget::{
@@ -24,21 +25,29 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     AvatarShape, ButtonKind, ButtonSize, MenuEntry, MenuItem, Placement, TooltipPosition,
-    action_button, avatar, ellipsis, icon_button_with, popover, popover_menu, tooltip,
+    action_button, avatar, ellipsis, icon_button_with, popover, scrolling_menu, tooltip,
 };
 use serde_json::Value;
 
 use super::render::{Ctx, Env, square_image};
-use super::{Typed, UiKitMsg, text as tx};
-use crate::room::render::{RenderMsg, safe_url};
+use super::{Link, Shared, Typed, UiKitMsg, link, text as tx};
+use crate::room::render::fold::BLOCK_COST;
 
 /// Multiline inputs of the modal (`text_editor` contents by scratch key).
 pub type Editors = HashMap<String, text_editor::Content>;
 
 /// Width of a select / picker that does not grow.
 const FIELD_WIDTH: f32 = 220.0;
+/// Most height of an open list of options; a longer one scrolls.
+const LIST_HEIGHT: f32 = 320.0;
 /// Most points of a linear scale.
 const MAX_SCALE_POINTS: i64 = rocketchat::uikit::blocks::MAX_SCALE_POINTS;
+/// What a point of a linear scale takes from a message's budget.
+const SCALE_POINT_COST: usize = 10;
+/// Most characters of a select's trigger, which shows one line of them.
+const TRIGGER_CHARS: usize = 512;
+/// Most characters of an icon button's label in its tooltip.
+const TIP_CHARS: usize = 255;
 
 type W = Element<'static, UiKitMsg>;
 
@@ -70,12 +79,52 @@ fn string(v: Option<&Value>) -> Option<String> {
     }
 }
 
-/// The host of `url` for a link tooltip.
-fn host(url: &str) -> String {
-    url::Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_owned))
-        .unwrap_or_else(|| url.to_owned())
+/// What the options of `a` share; `None`: it takes no input.
+fn shared(env: &Env<'_>, a: &Actionable, ctx: Ctx) -> Option<Arc<Shared>> {
+    env.enabled(a, ctx).then(|| {
+        Arc::new(Shared {
+            req: env.req(a, None),
+            emit: env.emits(a, ctx),
+            confirm: a.confirm.clone(),
+        })
+    })
+}
+
+/// Picking `value` from the list that shares `from`.
+fn pick(from: Option<&Arc<Shared>>, value: impl Into<String>) -> Option<UiKitMsg> {
+    from.map(|from| UiKitMsg::Pick {
+        from: from.clone(),
+        value: value.into(),
+        url: None,
+    })
+}
+
+/// Toggling `option` in the selection `shown`; `whole`: an action carries the
+/// new selection, not the option.
+fn toggle(
+    from: Option<&Arc<Shared>>,
+    shown: &Arc<Vec<String>>,
+    option: &str,
+    whole: bool,
+) -> Option<UiKitMsg> {
+    from.map(|from| UiKitMsg::Toggle {
+        from: from.clone(),
+        shown: shown.clone(),
+        option: option.to_owned(),
+        whole,
+    })
+}
+
+/// Says that a list has more options than were decoded.
+fn cut_note(a: &Actionable, shown: usize) -> Option<String> {
+    a.options_cut
+        .then(|| t!("uikit.options_cut", count = shown).into_owned())
+}
+
+fn note(s: String) -> W {
+    container(text(s).size(TEXT_CAPTION).style(style::text_hint))
+        .padding([SPACE_1, SPACE_2])
+        .into()
 }
 
 /// The message a change of `a` publishes: an emitting change needs the trust
@@ -99,6 +148,9 @@ pub fn element<'e>(
     ctx: Ctx,
     grow: bool,
 ) -> Option<Element<'e, UiKitMsg>> {
+    if !env.charge(BLOCK_COST) {
+        return None;
+    }
     let w: W = match e {
         El::Button {
             a,
@@ -152,8 +204,7 @@ pub fn element<'e>(
             multiline,
             ..
         } => {
-            if *multiline && let Some(content) = editors.and_then(|m| m.get(&env.key(&a.action_id)))
-            {
+            if *multiline && let Some(content) = editors.and_then(|m| m.get(&env.key(a))) {
                 return Some(editor(env, a, content, placeholder.as_ref(), ctx));
             }
             text_field(env, e, a, placeholder.as_ref(), *multiline, ctx)
@@ -180,23 +231,21 @@ pub fn element<'e>(
         El::IconButton {
             a,
             icon: i,
-            label,
             url,
             value,
-        } => icon_button_el(
-            env,
-            a,
-            i,
-            label.as_deref(),
-            url.as_deref(),
-            value.as_deref(),
-            ctx,
-        ),
+            ..
+        } => icon_button_el(env, e, a, i, url.as_deref(), value.as_deref(), ctx),
         El::ConversationsSelect { .. } | El::Tab { .. } | El::Text(_) | El::Unknown(_) => {
             return None;
         }
     };
-    Some(w)
+    // Half a label can say something else than the whole one: an element that
+    // does not fit is left out. A list shows its options up to there.
+    let list = matches!(
+        e,
+        El::Checkbox { .. } | El::ToggleSwitch { .. } | El::RadioButton { .. }
+    );
+    (list || !env.is_cut()).then_some(w)
 }
 
 fn button_el(
@@ -208,8 +257,8 @@ fn button_el(
     st: Option<&str>,
     ctx: Ctx,
 ) -> W {
-    let link = url.and_then(safe_url);
-    let on = press(env, a, ctx, link.clone(), url.is_some(), value);
+    let link = url.and_then(link);
+    let on = press(env, a, ctx, link.as_ref(), url.is_some(), value);
     let kind = match st {
         Some("primary") => ButtonKind::Primary,
         Some("danger") => ButtonKind::Danger,
@@ -223,7 +272,7 @@ fn button_el(
     }
     let el: W = b.into();
     match link {
-        Some(u) => tooltip(el, host(&u), TooltipPosition::Top),
+        Some(l) => tooltip(el, l.host, TooltipPosition::Top),
         None => el,
     }
 }
@@ -234,17 +283,15 @@ fn press(
     env: &Env<'_>,
     a: &Actionable,
     ctx: Ctx,
-    link: Option<String>,
+    link: Option<&Link>,
     has_url: bool,
     value: Option<&str>,
 ) -> Option<UiKitMsg> {
-    if env.disabled || env.loading(a) {
+    if env.disabled || a.inert || env.loading(a) {
         return None;
     }
     let value = (!has_url).then(|| Value::String(value.unwrap_or_default().to_owned()));
-    let open = link
-        .clone()
-        .map(|u| UiKitMsg::Render(Box::new(RenderMsg::OpenUrl(u.into()))));
+    let open = link.map(Link::open);
     if !env.emits(a, ctx) {
         // Context-block buttons only touch view state (nothing in messages).
         return match (&env.state, open) {
@@ -260,7 +307,7 @@ fn press(
     match env.permit(a, link.is_some()) {
         Permit::Emit => {
             let mut req = env.req(a, value);
-            req.url = link;
+            req.url = link.map(|l| l.url.to_string());
             Some(UiKitMsg::Change {
                 req,
                 emit: true,
@@ -272,34 +319,53 @@ fn press(
     }
 }
 
-fn overflow(env: &Env<'_>, a: &Actionable, options: &[UiOption], ctx: Ctx) -> W {
-    let key = env.key(&a.action_id);
-    let open = env.scratch().open.as_deref() == Some(key.as_str());
-    let enabled = env.enabled(a, ctx);
-    let entries: Vec<MenuEntry<UiKitMsg>> = options
+/// The items of an open overflow menu.
+pub(super) fn overflow_entries(
+    env: &Env<'_>,
+    a: &Actionable,
+    options: &[UiOption],
+    ctx: Ctx,
+) -> Vec<MenuEntry<UiKitMsg>> {
+    let from = shared(env, a, ctx);
+    options
         .iter()
         .map(|o| {
-            let link = o.url.as_deref().and_then(safe_url);
-            let msg = enabled.then(|| {
-                let mut req = env.req(a, Some(Value::String(o.value.clone())));
-                req.url = link.clone();
-                UiKitMsg::Change {
-                    req,
-                    emit: env.emits(a, ctx),
-                    confirm: a.confirm.clone().map(Box::new),
-                }
+            let link = o.url.as_deref().and_then(link);
+            let on = from.as_ref().map(|from| UiKitMsg::Pick {
+                from: from.clone(),
+                value: o.value.clone(),
+                url: link.as_ref().map(|l| l.url.clone()),
             });
-            let item = MenuItem::new(
-                tx::label(env, &o.text, None),
-                msg.clone().unwrap_or(UiKitMsg::Popover(None)),
-            )
-            .disabled(msg.is_none());
+            let item = MenuItem::new(tx::option(env, &o.text), UiKitMsg::Popover(None))
+                .disabled(on.is_none());
+            let item = match on {
+                Some(on) => MenuItem {
+                    on_select: on,
+                    ..item
+                },
+                None => item,
+            };
             match link {
-                Some(_) => item.icon(Icon::ExternalLink).into(),
+                Some(l) => item.icon(Icon::ExternalLink).detail(l.host).into(),
                 None => item.into(),
             }
         })
-        .collect();
+        .collect()
+}
+
+fn overflow(env: &Env<'_>, a: &Actionable, options: &[UiOption], ctx: Ctx) -> W {
+    let key = env.key(a);
+    let open = env.opens(&key);
+    let enabled = env.enabled(a, ctx);
+    let menu = if open {
+        scrolling_menu(
+            cut_note(a, options.len()),
+            &overflow_entries(env, a, options, ctx),
+            LIST_HEIGHT,
+        )
+    } else {
+        space().into()
+    };
     let trigger = icon_button_with(
         Icon::EllipsisVertical,
         enabled.then(|| UiKitMsg::Popover((!open).then(|| key.clone()))),
@@ -307,26 +373,32 @@ fn overflow(env: &Env<'_>, a: &Actionable, options: &[UiOption], ctx: Ctx) -> W 
         open,
         28.0,
     );
-    popover_menu(
+    popover(
         trigger,
-        &entries,
+        menu,
         open,
-        UiKitMsg::Popover(None),
         Placement::BelowEnd,
+        UiKitMsg::Popover(None),
     )
 }
 
 /// The trigger of a select: current text (or placeholder) and a chevron.
 fn select_trigger(
+    env: &Env<'_>,
     label: Option<String>,
-    placeholder: String,
+    placeholder: Option<&TextObject>,
     error: bool,
     on: Option<UiKitMsg>,
     grow: bool,
 ) -> W {
     let shown = label.is_some();
+    let label = match (label, placeholder) {
+        (Some(l), _) => env.take(&l).to_owned(),
+        (None, Some(p)) => tx::line(env, p, None),
+        (None, None) => String::new(),
+    };
     let content = row![
-        ellipsis(label.unwrap_or(placeholder))
+        ellipsis(label)
             .size(TEXT_BODY)
             .width(Length::Fill)
             .style(move |th: &Theme| Some(if shown {
@@ -352,38 +424,63 @@ fn select_trigger(
         .into()
 }
 
-fn option_label(
-    env: &Env<'_>,
-    options: &[UiOption],
-    groups: &[OptionGroup],
-    value: &str,
-) -> Option<String> {
+/// The options of a select with those of its groups.
+fn all_options<'o>(
+    options: &'o [UiOption],
+    groups: &'o [OptionGroup],
+) -> impl Iterator<Item = &'o UiOption> {
     options
         .iter()
         .chain(groups.iter().flat_map(|g| g.options.iter()))
-        .find(|o| o.value == value)
-        .map(|o| tx::label(env, &o.text, None))
 }
 
-/// The filterable option list of an open select.
-#[allow(clippy::too_many_arguments)]
-fn option_list(
+/// The labels of the selected options, as much of them as a trigger can show.
+fn selected_labels(
     env: &Env<'_>,
     options: &[UiOption],
     groups: &[OptionGroup],
-    selected: &BTreeSet<String>,
+    selected: &[String],
+) -> Option<String> {
+    let mut by_value: HashMap<&str, &UiOption> = HashMap::new();
+    for o in all_options(options, groups) {
+        by_value.entry(&o.value).or_insert(o);
+    }
+    let mut out: Option<String> = None;
+    let mut chars = 0;
+    for o in selected.iter().filter_map(|v| by_value.get(v.as_str())) {
+        let s = out.get_or_insert_default();
+        if chars > 0 {
+            s.push_str(", ");
+        }
+        let label = tx::option(env, &o.text);
+        s.push_str(&label);
+        chars += label.chars().count() + 2;
+        if chars > TRIGGER_CHARS {
+            break;
+        }
+    }
+    out
+}
+
+/// The filterable option list of an open select.
+fn option_list(
+    env: &Env<'_>,
+    a: &Actionable,
+    options: &[UiOption],
+    groups: &[OptionGroup],
+    selected: &BTreeSet<&str>,
     pick: impl Fn(&str) -> Option<UiKitMsg>,
 ) -> W {
     let filter = env.scratch().filter.to_lowercase();
     let mut list: Column<'static, UiKitMsg> = column![].spacing(0);
     let mut any = false;
     let mut push = |list: Column<'static, UiKitMsg>, o: &UiOption| -> Column<'static, UiKitMsg> {
-        let label = tx::label(env, &o.text, None);
+        let label = tx::option(env, &o.text);
         if !filter.is_empty() && !label.to_lowercase().contains(&filter) {
             return list;
         }
         any = true;
-        let is_sel = selected.contains(&o.value);
+        let is_sel = selected.contains(o.value.as_str());
         let mut r = row![ellipsis(label).size(TEXT_BODY).width(Length::Fill)]
             .spacing(SPACE_2)
             .align_y(Alignment::Center);
@@ -404,7 +501,7 @@ fn option_list(
     for g in groups {
         list = list.push(
             container(
-                text(tx::label(env, &g.label, None))
+                text(tx::option(env, &g.label))
                     .size(TEXT_CAPTION)
                     .style(style::text_hint),
             )
@@ -424,23 +521,26 @@ fn option_list(
             .padding(SPACE_2),
         );
     }
+    // Above the list, which takes the height that is left.
+    let cut = cut_note(a, all_options(options, groups).count()).map(note);
     let filter_field = text_input(&t!("uikit.filter"), &env.scratch().filter)
         .on_input(UiKitMsg::Filter)
         .size(TEXT_SMALL)
         .padding([4, 8])
         .style(style::text_input);
     container(
-        column![
-            filter_field,
-            scrollable(list)
-                .height(Length::Shrink)
-                .style(style::scrollable),
-        ]
-        .spacing(SPACE_1),
+        column![filter_field]
+            .push(cut)
+            .push(
+                scrollable(list)
+                    .height(Length::Shrink)
+                    .style(style::scrollable),
+            )
+            .spacing(SPACE_1),
     )
     .padding(SPACE_1)
     .width(FIELD_WIDTH + 40.0)
-    .max_height(320)
+    .max_height(LIST_HEIGHT)
     .style(style::container_popover)
     .into()
 }
@@ -456,27 +556,30 @@ fn select(
     ctx: Ctx,
     grow: bool,
 ) -> W {
-    let key = env.key(&a.action_id);
-    let open = env.scratch().open.as_deref() == Some(key.as_str());
+    let key = env.key(a);
+    let open = env.opens(&key);
     let current = string(env.value(e).as_ref());
-    let label = current
-        .as_deref()
-        .and_then(|v| option_label(env, options, groups, v));
-    let enabled = env.enabled(a, ctx);
-    let placeholder = placeholder
-        .map(|p| tx::label(env, p, None))
-        .unwrap_or_default();
+    let label = all_options(options, groups)
+        .find(|o| current.as_deref() == Some(o.value.as_str()))
+        .map(|o| tx::option(env, &o.text));
     let trigger = select_trigger(
+        env,
         label,
         placeholder,
         env.error(&a.action_id).is_some(),
-        enabled.then(|| UiKitMsg::Popover((!open).then(|| key.clone()))),
+        env.enabled(a, ctx)
+            .then(|| UiKitMsg::Popover((!open).then(|| key.clone()))),
         grow,
     );
-    let selected: BTreeSet<String> = current.into_iter().collect();
-    let popup = option_list(env, options, groups, &selected, |v| {
-        change(env, a, ctx, Some(Value::String(v.to_owned())))
-    });
+    let popup = if open {
+        let selected: BTreeSet<&str> = current.as_deref().into_iter().collect();
+        let from = shared(env, a, ctx);
+        option_list(env, a, options, groups, &selected, |v| {
+            pick(from.as_ref(), v)
+        })
+    } else {
+        space().into()
+    };
     popover(
         trigger,
         popup,
@@ -498,41 +601,28 @@ fn multi_select(
     grow: bool,
 ) -> W {
     // The `#multi` suffix keeps the list open while toggling.
-    let key = format!("{}#multi", env.key(&a.action_id));
-    let open = env.scratch().open.as_deref() == Some(key.as_str());
+    let key = format!("{}#multi", env.key(a));
+    let open = env.opens(&key);
     let current = strings(env.value(e).as_ref());
-    let enabled = env.enabled(a, ctx);
-    let labels: Vec<String> = current
-        .iter()
-        .filter_map(|v| option_label(env, options, groups, v))
-        .collect();
-    let label = (!labels.is_empty()).then(|| labels.join(", "));
-    let placeholder = placeholder
-        .map(|p| tx::label(env, p, None))
-        .unwrap_or_default();
     let trigger = select_trigger(
-        label,
+        env,
+        selected_labels(env, options, groups, &current),
         placeholder,
         env.error(&a.action_id).is_some(),
-        enabled.then(|| UiKitMsg::Popover((!open).then(|| key.clone()))),
+        env.enabled(a, ctx)
+            .then(|| UiKitMsg::Popover((!open).then(|| key.clone()))),
         grow,
     );
-    let selected: BTreeSet<String> = current.iter().cloned().collect();
-    let popup = option_list(env, options, groups, &selected, |v| {
-        let mut next = current.clone();
-        match next.iter().position(|x| x == v) {
-            Some(i) => {
-                next.remove(i);
-            }
-            None => next.push(v.to_owned()),
-        }
-        change(
-            env,
-            a,
-            ctx,
-            Some(Value::Array(next.into_iter().map(Value::String).collect())),
-        )
-    });
+    let popup = if open {
+        let shown = Arc::new(current);
+        let selected: BTreeSet<&str> = shown.iter().map(String::as_str).collect();
+        let from = shared(env, a, ctx);
+        option_list(env, a, options, groups, &selected, |v| {
+            toggle(from.as_ref(), &shown, v, true)
+        })
+    } else {
+        space().into()
+    };
     popover(
         trigger,
         popup,
@@ -587,7 +677,7 @@ fn people_select(
     ctx: Ctx,
     grow: bool,
 ) -> W {
-    let key = env.key(&a.action_id);
+    let key = env.key(a);
     let s = env.scratch();
     let enabled = env.enabled(a, ctx);
     let current = strings(env.value(e).as_ref());
@@ -599,7 +689,7 @@ fn people_select(
     };
     let query = s.texts.get(&key).cloned().unwrap_or_default();
     let field = text_input(
-        &placeholder.map(|p| p.text.clone()).unwrap_or_default(),
+        placeholder.map_or("", |p| env.take(tx::clip(&p.text))),
         &query,
     )
     .on_input_maybe(enabled.then(|| {
@@ -618,8 +708,13 @@ fn people_select(
     } else {
         style::text_input
     });
-    let suggestions = s.suggestions.get(&key).cloned().unwrap_or_default();
-    let open = s.open.as_deref() == Some(key.as_str()) && !suggestions.is_empty();
+    let suggestions = s
+        .suggestions
+        .get(&key)
+        .filter(|_| env.opens(&key))
+        .cloned()
+        .unwrap_or_default();
+    let open = !suggestions.is_empty();
     let mut list: Column<'static, UiKitMsg> = column![].spacing(0);
     for sug in suggestions {
         let value = if multi {
@@ -727,6 +822,20 @@ pub(super) fn typed_plausible(text: &str, kind: Typed) -> bool {
     })
 }
 
+/// What the text field `key` shows: the reader's own text, else `value`. Only
+/// a value the message brought is taken from its budget.
+fn field_text(env: &Env<'_>, key: &str, value: Option<String>) -> String {
+    let s = env.scratch();
+    if let Some(typed) = s.texts.get(key) {
+        return typed.clone();
+    }
+    let value = value.unwrap_or_default();
+    if s.values.contains_key(key) {
+        return value;
+    }
+    env.take(&value).to_owned()
+}
+
 /// A text field that turns valid typed text into a value (date / time).
 #[allow(clippy::too_many_arguments)]
 fn typed_field(
@@ -737,11 +846,10 @@ fn typed_field(
     kind: Typed,
     ctx: Ctx,
     grow: bool,
-    picker: (Icon, String, W),
+    picker: (Icon, String, Option<W>),
 ) -> W {
-    let key = env.key(&a.action_id);
-    let s = env.scratch();
-    let shown = s.texts.get(&key).cloned().or(current).unwrap_or_default();
+    let key = env.key(a);
+    let shown = field_text(env, &key, current);
     let enabled = env.enabled(a, ctx);
     let emit = env.emits(a, ctx);
     let field = text_input(&placeholder, &shown)
@@ -765,7 +873,7 @@ fn typed_field(
             },
         );
     let (ic, pkey, popup) = picker;
-    let open = s.open.as_deref() == Some(pkey.as_str());
+    let open = popup.is_some();
     let toggle = icon_button_with(
         ic,
         enabled.then(|| UiKitMsg::Popover((!open).then(|| pkey.clone()))),
@@ -777,7 +885,7 @@ fn typed_field(
         field,
         popover(
             toggle,
-            popup,
+            popup.unwrap_or_else(|| space().into()),
             open,
             Placement::BelowEnd,
             UiKitMsg::Popover(None)
@@ -797,7 +905,7 @@ fn date_picker(
     grow: bool,
 ) -> W {
     let current = string(env.value(e).as_ref());
-    let key = env.key(&a.action_id);
+    let key = env.key(a);
     let month_key = format!("{key}#month");
     let picked = current
         .as_deref()
@@ -813,9 +921,12 @@ fn date_picker(
             today.with_day(1).unwrap_or(today)
         });
     let placeholder = placeholder
-        .map(|p| tx::label(env, p, None))
+        .map(|p| tx::line(env, p, None))
         .unwrap_or_else(|| "YYYY-MM-DD".into());
-    let popup = calendar(env, a, ctx, month, picked);
+    let popup_key = format!("{key}#cal");
+    let popup = env
+        .opens(&popup_key)
+        .then(|| calendar(env, a, ctx, month, picked));
     typed_field(
         env,
         a,
@@ -824,7 +935,7 @@ fn date_picker(
         Typed::Date,
         ctx,
         grow,
-        (Icon::Calendar, format!("{key}#cal"), popup),
+        (Icon::Calendar, popup_key, popup),
     )
 }
 
@@ -869,6 +980,7 @@ fn calendar(
                 .into()
         })
         .collect();
+    let from = shared(env, a, ctx);
     let mut grid = column![row(header).spacing(2)].spacing(2);
     let offset = month.weekday().num_days_from_monday();
     let mut day = month;
@@ -891,12 +1003,7 @@ fn calendar(
                 } else {
                     style::button_ghost
                 })
-                .on_press_maybe(change(
-                    env,
-                    a,
-                    ctx,
-                    Some(Value::String(d.format("%Y-%m-%d").to_string())),
-                ))
+                .on_press_maybe(pick(from.as_ref(), d.format("%Y-%m-%d").to_string()))
                 .into(),
         );
         match day.succ_opt() {
@@ -930,17 +1037,10 @@ fn month_title(month: NaiveDate) -> String {
     }
 }
 
-fn time_picker(
-    env: &Env<'_>,
-    e: &El,
-    a: &Actionable,
-    placeholder: Option<&TextObject>,
-    ctx: Ctx,
-    grow: bool,
-) -> W {
-    let current = string(env.value(e).as_ref());
-    let key = env.key(&a.action_id);
-    let (h, m) = current.as_deref().and_then(parse_time).unwrap_or((0, 0));
+/// The hours and minutes of a time picker.
+fn clock(env: &Env<'_>, a: &Actionable, ctx: Ctx, current: Option<&str>) -> W {
+    let (h, m) = current.and_then(parse_time).unwrap_or((0, 0));
+    let from = shared(env, a, ctx);
     let cell = |label: String, value: String, sel: bool| -> W {
         button(text(label).size(TEXT_SMALL))
             .width(34)
@@ -950,7 +1050,7 @@ fn time_picker(
             } else {
                 style::button_ghost
             })
-            .on_press_maybe(change(env, a, ctx, Some(Value::String(value))))
+            .on_press_maybe(pick(from.as_ref(), value))
             .into()
     };
     let has = current.is_some();
@@ -969,12 +1069,28 @@ fn time_picker(
         }
         col.into()
     };
-    let popup: W = container(column![grid(hours), grid(minutes)].spacing(SPACE_2))
+    container(column![grid(hours), grid(minutes)].spacing(SPACE_2))
         .padding(SPACE_2)
         .style(style::container_popover)
-        .into();
+        .into()
+}
+
+fn time_picker(
+    env: &Env<'_>,
+    e: &El,
+    a: &Actionable,
+    placeholder: Option<&TextObject>,
+    ctx: Ctx,
+    grow: bool,
+) -> W {
+    let current = string(env.value(e).as_ref());
+    let key = env.key(a);
+    let popup_key = format!("{key}#time");
+    let popup = env
+        .opens(&popup_key)
+        .then(|| clock(env, a, ctx, current.as_deref()));
     let placeholder = placeholder
-        .map(|p| tx::label(env, p, None))
+        .map(|p| tx::line(env, p, None))
         .unwrap_or_else(|| "HH:MM".into());
     typed_field(
         env,
@@ -984,7 +1100,7 @@ fn time_picker(
         Typed::Time,
         ctx,
         grow,
-        (Icon::Clock, format!("{key}#time"), popup),
+        (Icon::Clock, popup_key, popup),
     )
 }
 
@@ -1019,25 +1135,20 @@ fn text_field(
     multiline: bool,
     ctx: Ctx,
 ) -> W {
-    let key = env.key(&a.action_id);
+    let key = env.key(a);
     let value = if env.state.is_some() {
         string(env.value(e).as_ref()).unwrap_or_default()
     } else {
-        env.scratch()
-            .texts
-            .get(&key)
-            .cloned()
-            .or_else(|| string(env.value(e).as_ref()))
-            .unwrap_or_default()
+        field_text(env, &key, string(env.value(e).as_ref()))
     };
     let dispatch = dispatches(a, ctx);
     // Typing never waits for the app (`on_character_entered` inputs are not
     // disabled while a request runs).
-    let enabled = !env.disabled;
+    let enabled = !env.disabled && !a.inert;
     let req = env.req(a, None);
     let mut field = text_input(
         &placeholder
-            .map(|p| tx::label(env, p, None))
+            .map(|p| tx::line(env, p, None))
             .unwrap_or_default(),
         &value,
     )
@@ -1116,7 +1227,11 @@ fn linear_scale(
     let top = max.max(min).min(min.saturating_add(MAX_SCALE_POINTS - 1));
     let error = env.error(&a.action_id).is_some();
     let mut points = row![].spacing(SPACE_1);
+    let from = shared(env, a, ctx);
     for n in min..=top {
+        if !env.charge(SCALE_POINT_COST) {
+            break;
+        }
         let sel = current == Some(n);
         points = points.push(
             button(text(n.to_string()).size(TEXT_SMALL))
@@ -1132,7 +1247,7 @@ fn linear_scale(
                     }
                     s
                 })
-                .on_press_maybe(change(env, a, ctx, Some(Value::String(n.to_string())))),
+                .on_press_maybe(pick(from.as_ref(), n.to_string())),
         );
     }
     let mut r = row![].spacing(SPACE_2).align_y(Alignment::Center);
@@ -1163,32 +1278,17 @@ fn checks(
     ctx: Ctx,
     switch: bool,
 ) -> W {
-    let selected = strings(env.value(e).as_ref());
-    let enabled = env.enabled(a, ctx);
-    let emit = env.emits(a, ctx);
+    let shown = Arc::new(strings(env.value(e).as_ref()));
+    let selected: BTreeSet<&str> = shown.iter().map(String::as_str).collect();
+    let from = shared(env, a, ctx);
     let mut col = column![].spacing(SPACE_1);
     for o in options {
-        let checked = selected.contains(&o.value);
-        let next: Vec<Value> = if checked {
-            selected
-                .iter()
-                .filter(|v| **v != o.value)
-                .cloned()
-                .map(Value::String)
-                .collect()
-        } else {
-            selected
-                .iter()
-                .cloned()
-                .chain([o.value.clone()])
-                .map(Value::String)
-                .collect()
-        };
-        let msg = enabled.then(|| UiKitMsg::Toggle {
-            req: env.req(a, Some(Value::Array(next))),
-            option: o.value.clone(),
-            emit,
-        });
+        let label = tx::body(env, &o.text, None);
+        if env.is_cut() {
+            break;
+        }
+        let checked = selected.contains(o.value.as_str());
+        let msg = toggle(from.as_ref(), &shown, &o.value, false);
         let control: W = if switch {
             let m = msg.clone();
             toggler(checked)
@@ -1204,7 +1304,7 @@ fn checks(
                 .style(style::checkbox)
                 .into()
         };
-        let label = mouse_area(tx::body(env, &o.text, None));
+        let label = mouse_area(label);
         let label = match msg {
             Some(m) => label.on_press(m),
             None => label,
@@ -1215,17 +1315,28 @@ fn checks(
                 .align_y(Alignment::Center),
         );
     }
-    col.into()
+    end_list(env, a, col, options.len())
+}
+
+/// A list of all its options says when the app had more.
+fn end_list(env: &Env<'_>, a: &Actionable, col: Column<'static, UiKitMsg>, n: usize) -> W {
+    let cut = cut_note(a, n).filter(|_| !env.is_cut());
+    col.push(cut.map(note)).into()
 }
 
 fn radios(env: &Env<'_>, e: &El, a: &Actionable, options: &[UiOption], ctx: Ctx) -> W {
     let current = string(env.value(e).as_ref());
+    let from = shared(env, a, ctx);
     let mut col = column![].spacing(SPACE_1);
     for o in options {
+        let label = tx::body(env, &o.text, None);
+        if env.is_cut() {
+            break;
+        }
         let sel = current.as_deref() == Some(o.value.as_str());
         let r = row![
             icon::sized(if sel { Icon::CircleDot } else { Icon::Circle }, 16.0),
-            tx::body(env, &o.text, None),
+            label,
         ]
         .spacing(SPACE_2)
         .align_y(Alignment::Center);
@@ -1233,10 +1344,10 @@ fn radios(env: &Env<'_>, e: &El, a: &Actionable, options: &[UiOption], ctx: Ctx)
             button(r)
                 .padding([2, 0])
                 .style(style::button_bare)
-                .on_press_maybe(change(env, a, ctx, Some(Value::String(o.value.clone())))),
+                .on_press_maybe(pick(from.as_ref(), o.value.as_str())),
         );
     }
-    col.into()
+    end_list(env, a, col, options.len())
 }
 
 fn glyph(name: &str) -> Icon {
@@ -1290,17 +1401,34 @@ pub fn icon(i: &UiIcon) -> W {
         .into()
 }
 
+/// The tooltip of icon button `e`, the only text it has: a link names its
+/// host whatever the label says.
+pub(super) fn icon_button_tip(e: &El) -> String {
+    let El::IconButton { label, url, .. } = e else {
+        return String::new();
+    };
+    let label = label
+        .as_deref()
+        .map(|l| tx::one_line(l, TIP_CHARS))
+        .unwrap_or_default();
+    match url.as_deref().and_then(link) {
+        Some(l) if label.is_empty() => l.host,
+        Some(l) => format!("{label} ({})", l.host),
+        None => label,
+    }
+}
+
 fn icon_button_el(
     env: &Env<'_>,
+    e: &El,
     a: &Actionable,
     i: &UiIcon,
-    label: Option<&str>,
     url: Option<&str>,
     value: Option<&str>,
     ctx: Ctx,
 ) -> W {
-    let link = url.and_then(safe_url);
-    let on = press(env, a, ctx, link.clone(), url.is_some(), value);
+    let link = url.and_then(link);
+    let on = press(env, a, ctx, link.as_ref(), url.is_some(), value);
     // Danger-coloured unless the icon says `default`, or it is a link.
     let danger = url.is_none() && i.variant != "default";
     let g = icon::sized(glyph(&i.icon), 16.0).style(move |th: &Theme| text::Style {
@@ -1317,10 +1445,7 @@ fn icon_button_el(
         .style(style::button_icon)
         .on_press_maybe(on)
         .into();
-    let tip = label
-        .map(str::to_owned)
-        .or(link.as_deref().map(host))
-        .unwrap_or_default();
+    let tip = icon_button_tip(e);
     if tip.is_empty() {
         b
     } else {

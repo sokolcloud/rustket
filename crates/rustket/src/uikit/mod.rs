@@ -26,6 +26,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 
 use iced::Element;
 use iced::widget::text_editor;
@@ -40,8 +41,8 @@ pub use rustket_core::uikit::{
 
 use crate::error::Res;
 use crate::images::Images;
-use crate::room::render::fold::Budget;
-use crate::room::render::{RenderCtx, RenderMsg};
+use crate::room::render::fold::{Budget, Shown};
+use crate::room::render::{RenderCtx, RenderMsg, safe_url};
 
 /// An interaction with a UIKit surface or an app button.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,13 +56,25 @@ pub enum UiKitMsg {
         emit: bool,
         confirm: Option<Box<Confirm>>,
     },
-    /// A checkbox / toggle switch option was toggled: `req.value` is the new
-    /// selection (the state keeps the whole array), an emitted action carries
-    /// only the toggled `option` (§2.4).
+    /// `value` was picked from a list (select, overflow menu, radio button,
+    /// scale, calendar): a [`UiKitMsg::Change`] whose request is made here,
+    /// at the click, from what the whole list shares.
+    Pick {
+        from: Arc<Shared>,
+        value: String,
+        /// The link of an overflow option.
+        url: Option<Arc<str>>,
+    },
+    /// `option` of a multi-value element was toggled. The new selection is
+    /// computed from the stored one (`shown`: the selection the element
+    /// showed, for one that has none stored yet); the state keeps the whole
+    /// array. `whole`: so does an emitted action (multi select); without it
+    /// the action carries only the toggled option (checkbox, switch; §2.4).
     Toggle {
-        req: ActionRequest,
+        from: Arc<Shared>,
+        shown: Arc<Vec<String>>,
         option: String,
-        emit: bool,
+        whole: bool,
     },
     /// Text typed into a plain text input (`req.value` = the text);
     /// `dispatch`: `on_character_entered` (debounced in views, §5.2).
@@ -122,6 +135,62 @@ pub enum UiKitMsg {
     },
     /// A link or mention inside a text object.
     Render(Box<RenderMsg>),
+}
+
+/// What the options of one element have in common.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shared {
+    /// The element's request, without a value.
+    pub req: ActionRequest,
+    pub emit: bool,
+    pub confirm: Option<Confirm>,
+}
+
+/// An address a control of a block opens. The label beside it is the
+/// sender's word, so the control names [`Link::host`] as well.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Link {
+    pub url: Arc<str>,
+    /// Where it leads: the host, or the address of a `mailto:` link.
+    pub host: String,
+}
+
+/// Most characters of [`Link::host`].
+const HOST_CHARS: usize = 100;
+
+/// The link to `url`, if it is one that may be opened ([`safe_url`]). Every
+/// control of a block that opens an address gets it here.
+pub(crate) fn link(url: &str) -> Option<Link> {
+    let url = safe_url(url)?;
+    let host = url::Url::parse(&url).ok().and_then(|u| {
+        u.host_str()
+            .map(str::to_owned)
+            .or_else(|| (u.scheme() == "mailto").then(|| u.path().to_owned()))
+    });
+    let host = rustket_ui::widget::sanitize_bidi(host.as_deref().unwrap_or(&url)).into_owned();
+    Some(Link {
+        host: tail(&host, HOST_CHARS),
+        url: url.into(),
+    })
+}
+
+impl Link {
+    /// Opens the link, nothing else.
+    pub fn open(&self) -> UiKitMsg {
+        UiKitMsg::Render(Box::new(RenderMsg::OpenUrl(self.url.clone())))
+    }
+}
+
+/// `host` with at most `max` characters. Its end stays: that is the part
+/// that says whose host it is.
+pub(crate) fn tail(host: &str, max: usize) -> String {
+    let n = host.chars().count();
+    if n <= max {
+        return host.to_owned();
+    }
+    std::iter::once('…')
+        .chain(host.chars().skip(n + 1 - max))
+        .collect()
 }
 
 /// What a typed field holds.
@@ -201,18 +270,25 @@ pub fn message_blocks(
     budget: &mut Budget,
 ) -> Option<(Element<'static, RenderMsg>, bool)> {
     let blocks = cache::blocks(msg)?;
+    let Shown::Upto(chars) = budget.next(0) else {
+        return Some((iced::widget::space().into(), true));
+    };
     let surface = SurfaceKey::Message {
         rid: msg.rid.clone(),
         mid: msg.id.clone(),
         tmid: msg.tmid.clone(),
     };
     let renderable = Surface::Message.renderable(&blocks);
-    let env = render::Env::message(msg, surface, rc);
+    let env = render::Env::message(msg, surface, rc, chars);
     let el: Element<'static, UiKitMsg> = render::blocks(&env, None, &renderable);
     let el = el.map(|m| match m {
         UiKitMsg::Render(r) => *r,
         m => RenderMsg::UiKit(Box::new(m)),
     });
+    budget.spend(chars - env.left());
+    if env.is_cut() {
+        budget.hide();
+    }
     Some((el, budget.hidden()))
 }
 
@@ -222,7 +298,7 @@ pub fn message_blocks(
 /// flag and loaded block images.
 pub fn row_key(ws: &Workspace, images: &Images, server: &ServerUrl, msg: &RcMessage) -> u64 {
     let store = ws.uikit();
-    let Some(blocks) = cache::blocks(msg) else {
+    let Some(pictures) = cache::pictures(msg, server) else {
         return store.revision();
     };
     let mut h = DefaultHasher::new();
@@ -235,8 +311,8 @@ pub fn row_key(ws: &Workspace, images: &Images, server: &ServerUrl, msg: &RcMess
     store.scratch().digest(&surface.prefix()).hash(&mut h);
     ws.is_ephemeral(&msg.rid, &msg.id).hash(&mut h);
     crate::i18n::cache_tag().hash(&mut h);
-    for url in render::image_urls(server, &blocks) {
-        images.contains(&url).hash(&mut h);
+    for url in pictures.iter() {
+        images.contains(url).hash(&mut h);
     }
     h.finish().max(1)
 }
@@ -253,10 +329,10 @@ pub fn overlay<'a>(
     app: modal::AppCtx<'a>,
     local: &'a Local,
 ) -> Option<(String, Element<'a, UiKitMsg>, UiKitMsg)> {
-    if let Some((c, _)) = &app.workspace.uikit().scratch().confirm {
+    if let Some(c) = &app.workspace.uikit().scratch().confirm {
         return Some((
             String::from("confirm"),
-            modal::confirm_view(app, c),
+            modal::confirm_view(app, &c.confirm),
             UiKitMsg::Confirmed(false),
         ));
     }
