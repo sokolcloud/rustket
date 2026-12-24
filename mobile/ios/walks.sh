@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Builds the app with its tests, runs the unit tests, and walks through the app in a simulator:
-# ten passes, each with its own look, text size and language, that leave pictures, accessibility
+# eleven passes, each with its own look, text size and language, that leave pictures, accessibility
 # trees and audit.txt.
 #
-# usage: mobile/ios/walks.sh [build|tests|pass <1..10>|all]
+# usage: mobile/ios/walks.sh [build|tests|pass <1..11>|all]
 #   build     xcodegen, then the app and all its tests (needs build-rust.sh to have run)
 #   tests     the Kit's tests and the hosted ones
 #   pass <n>  1 to 3 up to a workspace, 4 to 6 its sign-in, 7 the sign-in in the browser and links,
-#             8 to 10 its rooms;
-#             1, 4, 7 and 8: light, English; 2, 5 and 9: dark, Russian; 3, 6 and 10: light, Thai, the
+#             8 to 10 its rooms, 11 finding one of them;
+#             1, 4, 7, 8 and 11: light, English; 2, 5 and 9: dark, Russian; 3, 6 and 10: light, Thai, the
 #             largest text
 #   all       (default) build, tests and every pass, also after one of them failed
 #
@@ -42,8 +42,8 @@ pass)
     number="${1:-}"
     [ $# -eq 0 ] || shift
     case "$number" in
-    [1-9] | 10) ;;
-    *) die "pass needs a number from 1 to 10" ;;
+    [1-9] | 10 | 11) ;;
+    *) die "pass needs a number from 1 to 11" ;;
     esac
     ;;
 *) die "unknown command $command (build, tests, pass or all)" ;;
@@ -287,7 +287,8 @@ run_tests() {
     lines ': error: ' "$log" | sed 's/^/    /'
     if [ "$ran" -eq 0 ] || { [ "$code" -ne 0 ] && ! grep -q ': error: ' "$log"; }; then
         echo "    no failed check tells why; the end of the log:"
-        tail -n 60 "$log" | sed 's/^/    | /'
+        # The sed of macOS 27 aborts on some lines of it.
+        tail -n 60 "$log" | awk '{ print "    | " $0 }'
     fi
     echo "==> $name: $ran tests ran, $failed failed, $skipped skipped ($log, $result)"
     if [ "$code" -ne 0 ]; then
@@ -348,6 +349,7 @@ pass() {
         name=10-rooms-largest-th look=light size=accessibility-extra-extra-extra-large
         walk=RoomsGalleryWalk language=th
         ;;
+    11) name=11-find-light-en look=light size=large walk=FindWalk language=en ;;
     esac
     folder="$shots/$name"
     if [ -L "$folder" ] || { [ -e "$folder" ] && [ ! -d "$folder" ]; }; then
@@ -408,7 +410,7 @@ all)
     prepare
     failures=
     unit_tests || failures="tests"
-    for number in 1 2 3 4 5 6 7 8 9 10; do
+    for number in 1 2 3 4 5 6 7 8 9 10 11; do
         pass "$number" || failures="${failures:+$failures, }pass $number"
     done
     [ -z "$failures" ] || die "failed: $failures"

@@ -48,6 +48,10 @@ protocol AccountCalls: AnyObject, Sendable {
     func encryptionPendingPassphrase() async throws -> Bool
     func logout(everywhere: Bool) async throws
     func reconnect()
+    /// No answer: a later list carries the filter.
+    func setRoomFilter(_ filter: String)
+    /// A picture of this server; at most 8 MiB, up to 120 s.
+    func fetchAsset(_ url: String) async throws -> Asset
 }
 
 protocol CoreCalls: LifeCalls, TermsCalls, AddServerCalls {
@@ -58,4 +62,7 @@ protocol CoreCalls: LifeCalls, TermsCalls, AddServerCalls {
     func handleUrl(_ url: String) async throws -> LinkOutcome
     func removeServer(_ serverId: String) async throws
     func networkChanged(online: Bool)
+    /// One set for all accounts. Before `start` the defaults, and a change is ignored.
+    func roomListPrefs() -> RoomListPrefs
+    func setRoomListPrefs(_ prefs: RoomListPrefs)
 }

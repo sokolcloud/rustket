@@ -39,7 +39,8 @@ final class LinkRouterTests: XCTestCase {
 
     func testARoomShowsItsWorkspace() {
         let room = route(.openRoom(serverId: "s1", rid: "R1", path: "channel/general", messageId: "M1"))
-        XCTAssertEqual(room, LinkRoute(select: "s1", isRoom: true))
+        let request = RoomRequest(server: "s1", rid: "R1", path: "channel/general")
+        XCTAssertEqual(room, LinkRoute(select: "s1", room: request))
     }
 
     func testAnUnknownServerAnotherAddressAnInviteAndNothing() {

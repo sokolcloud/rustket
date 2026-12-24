@@ -77,6 +77,7 @@ final class RoomPlaceTests: XCTestCase {
     /// These have a preview of two lines whatever their number.
     private var grown: Set<Int> = []
     private var covered: CGFloat = 0
+    private var coveredBelow: CGFloat = 0
     private var now = Date.now
     /// What the list was given last, and where its lines were before that.
     private var drawn: [RoomItem] = []
@@ -98,7 +99,8 @@ final class RoomPlaceTests: XCTestCase {
         sections = [100..<180, 180..<260, 260..<340].enumerated().map { Section(id: "\($0)", rooms: Array($1)) }
         grown = []
         covered = 0
-        rooms = RoomListModel(strip: StripModel(clock: .system))
+        coveredBelow = 0
+        rooms = RoomListModel.alone()
         _ = rooms.take(.signedIn)
         take()
         drawn = rooms.shown.items
@@ -162,7 +164,7 @@ final class RoomPlaceTests: XCTestCase {
         RoomCollection(
             head: [], items: rooms.shown.items,
             drawing: RowDrawing(now: now, formats: RoomFormats(.en), presence: true), covered: covered,
-            texts: Self.texts, rooms: rooms, retry: {}, act: { _ in })
+            coveredBelow: coveredBelow, texts: Self.texts, rooms: rooms, retry: {}, act: { _ in })
     }
 
     private func show() {
@@ -519,6 +521,44 @@ final class RoomPlaceTests: XCTestCase {
         }
     }
 
+    func testAMessageGivesTheLastRowsRoomAndMovesNone() async throws {
+        let card: CGFloat = 90
+        try await open()
+        try go(Place())
+        for height in [card, 0] {
+            let lines = try frameNow().seen
+            let recorder = try await record {
+                self.coveredBelow = height
+                self.show()
+            }
+            check("a message, \(height) high", recorder.movement(of: lines))
+        }
+
+        // At the very end: it covers the last rows until they are scrolled up, and they go back when it goes.
+        func distance() throws -> CGFloat {
+            let last = IndexPath(item: drawn.count - 1, section: 0)
+            let line = try XCTUnwrap(list.layoutAttributesForItem(at: last)).frame
+            return list.convert(line, to: nil).maxY - list.convert(list.bounds, to: nil).maxY
+        }
+        func toTheEnd() {
+            for _ in 0..<8 {
+                list.contentOffset.y =
+                    list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
+                list.layoutIfNeeded()
+            }
+        }
+        toTheEnd()
+        let end = try distance()
+        coveredBelow = card
+        show()
+        XCTAssertEqual(try distance(), end, accuracy: most)
+        toTheEnd()
+        XCTAssertEqual(try distance(), end - card, accuracy: most)
+        coveredBelow = 0
+        show()
+        XCTAssertEqual(try distance(), end, accuracy: most)
+    }
+
     // The scroll
 
     /// UIKit moves the list, but no finger: only the scroll's begin is told by hand. A fling cannot be
@@ -535,7 +575,7 @@ final class RoomPlaceTests: XCTestCase {
         try await changeDuringAScroll()
     }
 
-    /// Each frame takes 0.1 s.
+    /// Adds 0.1 s to each frame.
     private final class Brake: NSObject {
         private var link: CADisplayLink?
 
@@ -556,13 +596,16 @@ final class RoomPlaceTests: XCTestCase {
         for way in [1500, 4000, 9000] as [CGFloat] {
             try await open()
             try go(Place())
-            if try await changes(onTheWay: way) { return }
+            if try await changes(onTheWay: way, atOnce: false) { return }
         }
-        XCTFail("the scroll was over too early")
+        // Too slow for any way: then before the first frame of the scroll.
+        try await open()
+        try go(Place())
+        _ = try await changes(onTheWay: 1500, atOnce: true)
     }
 
     /// False: the scroll was over before anything could change.
-    private func changes(onTheWay way: CGFloat) async throws -> Bool {
+    private func changes(onTheWay way: CGFloat, atOnce: Bool) async throws -> Bool {
         let start = list.contentOffset.y
         let target = start + way
         let recorder = ListRecorder(list)
@@ -570,9 +613,11 @@ final class RoomPlaceTests: XCTestCase {
         defer { recorder.stop() }
         controller.scrollViewWillBeginDragging(list)
         list.setContentOffset(CGPoint(x: 0, y: target), animated: true)
-        try await waitUntil("the scroll") { (try? self.frameNow().offset).map { $0 > start + 1 } ?? false }
-        // What is drawn can be a frame behind.
-        guard max(try frameNow().offset, list.contentOffset.y) < target - 1 else { return false }
+        if !atOnce {
+            try await waitUntil("the scroll") { (try? self.frameNow().offset).map { $0 > start + 1 } ?? false }
+            // What is drawn can be a frame behind.
+            guard max(try frameNow().offset, list.contentOffset.y) < target - 1 else { return false }
+        }
         let held = drawn
         remove(105)
         remove(106)

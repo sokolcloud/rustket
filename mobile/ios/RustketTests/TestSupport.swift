@@ -237,3 +237,22 @@ final class StubServer: @unchecked Sendable {
             }))
     }
 }
+
+/// One pixel of a picture, in sRGB.
+struct Pixel {
+    let red, green, blue: UInt8
+
+    init(_ image: CGImage, x: Int, y: Int) throws {
+        var bytes = [UInt8](repeating: 0, count: 4)
+        let context = try XCTUnwrap(
+            CGContext(
+                data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        // The origin of a context is at the bottom.
+        context.draw(
+            image, in: CGRect(x: -x, y: y + 1 - image.height, width: image.width, height: image.height))
+        context.flush()
+        (red, green, blue) = (bytes[0], bytes[1], bytes[2])
+    }
+}

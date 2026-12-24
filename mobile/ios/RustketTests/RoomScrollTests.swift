@@ -18,7 +18,7 @@ final class RoomScrollTests: XCTestCase {
     private var revision: UInt64 = 1
 
     override func setUp() async throws {
-        rooms = RoomListModel(strip: StripModel(clock: .system))
+        rooms = RoomListModel.alone()
         _ = rooms.take(.signedIn)
         give(0..<200)
         controller = RoomCollectionController(input())

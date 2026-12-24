@@ -20,7 +20,7 @@ final class RoomCollectionTests: XCTestCase {
     private var revision: UInt64 = 1
 
     override func setUp() async throws {
-        rooms = RoomListModel(strip: StripModel(clock: .system))
+        rooms = RoomListModel.alone()
         _ = rooms.take(.signedIn)
         list(0..<200)
         controller = RoomCollectionController(input())
@@ -204,8 +204,8 @@ final class RoomCollectionTests: XCTestCase {
         printed += "\(input()) \(key(IndexPath(item: 1, section: 0)))"
         let strip = [StatusLine(text: L10n.mobile_text(text: "Room 0"), detail: nil, retry: false)]
         let views: [Any] = [
-            Avatar(name: "Room 0", kind: .direct), HeadLine.strip(strip), ConnectionStrip(lines: strip, retry: {}),
-            HeadLineView(line: .strip(strip), retry: {}),
+            Avatar(name: "Room 0", kind: .direct, address: "Room 0"), HeadLine.strip(strip),
+            ConnectionStrip(lines: strip, retry: {}), HeadLineView(line: .strip(strip), retry: {}),
         ]
         for view in views {
             dump(view, to: &printed)

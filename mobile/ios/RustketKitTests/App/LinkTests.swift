@@ -89,7 +89,25 @@ final class LinkTests: XCTestCase {
         gate.open()
         try await waitUntil("the room's workspace") { app.navigator.selected == "b" }
         XCTAssertTrue(core.links == [link], "another link")
-        XCTAssertEqual(log.lines, ["link: no screen for its room yet"])
+        XCTAssertEqual(log.lines, [])
+        try await closeInTime(app)
+    }
+
+    /// Whatever comes behind it before the start, as long as that leads nowhere.
+    func testALinkToARoomBeforeTheStartIsNotLostBehindAnother() async throws {
+        let core = FakeCore([a, b])
+        let gate = Gate()
+        core.life.hold(.start, at: gate)
+        core.onLink { link in
+            link.hasSuffix("room") ? .openRoom(serverId: "b", rid: "R", path: nil, messageId: nil) : .ignored
+        }
+        let app = model(core)
+        app.launch()
+        app.handleLink("rocketchat://room")
+        app.handleLink("rocketchat://other")
+        gate.open()
+        try await waitUntil("both") { core.links.count == 2 && app.browser.linksUnderWay == 0 }
+        XCTAssertEqual(app.navigator.selected, "b")
         try await closeInTime(app)
     }
 

@@ -39,8 +39,7 @@ extension Walk {
         try await need("\(id) takes nothing") { field.isEnabled }
         XCTAssertTrue(isEmpty(id), "\(id) is not empty", file: file, line: line)
         XCTAssertTrue(reach(field), "\(id) cannot be reached by scrolling", file: file, line: line)
-        field.tap()
-        try await need("the keyboard does not open") { keyboard != nil }
+        try await openKeyboard(field, id)
         typedInto = id
         let isSecure = field.elementType == .secureTextField
         for attempt in 1...3 {
@@ -284,9 +283,8 @@ extension Walk {
     func shootSignInKeyboard(_ name: String) async throws {
         let field = element("login.user")
         reach(field)
-        field.tap()
         typedInto = nil
-        try await need("the keyboard does not open") { keyboard != nil }
+        try await openKeyboard(field, "login.user")
         try await expectAboveKeyboard(
             pass.hasPrefix("6") ? ["login.user"] : ["login.user", "login.password", "login.submit"])
         try await shoot(name)

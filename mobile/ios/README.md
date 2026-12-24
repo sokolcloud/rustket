@@ -4,7 +4,8 @@ SwiftUI app over the shared Rust core. The Rust facade (`crates/rustket-ffi`, Un
 built as a static library, wrapped in an XCFramework and called through generated Swift
 bindings. So far the app has the terms of use, "Add a workspace", the sign-in with a password and a
 second factor or in the browser, several workspaces side by side, and the list of a workspace's rooms,
-live and saved. A room's page says that messages cannot be shown yet; nothing is marked as read.
+live and saved, with a search, avatars and links to a room. A room's page says that messages cannot be
+shown yet; nothing is marked as read.
 
 ## Prerequisites
 
@@ -139,7 +140,7 @@ Rules:
   until the window's own link is answered. While any link is looked at, "Open again" is off: it may be for
   that same sign-in. The answer to what the window gives back shows at its own account alone and leads to
   no other screen. A link of another address of a known server is only told, an unknown server
-  goes to "Add a workspace". A link to a room selects its workspace: there is no room screen yet. One
+  goes to "Add a workspace". A link to a room opens its page (The rooms, below). One
   from outside whose answer comes after the tap on a service leads nowhere.
 - What another workspace brings (signed in by its poll, added at last) waits while a sign-in is in the
   browser or the workspace on screen asks for a code or a confirmation, and falls away when that one
@@ -196,8 +197,52 @@ who is signed in, the connection, "Log out" and "Remove workspace".
   the strip has shown they stay away until it has nothing more to say, also over the background and while it
   waits again at the return; a return from a live session keeps them.
 - "No conversations yet" needs the list's own `loaded`; before that there is a ring, or the saved rooms.
+- **What a server's picture may cost.** Anybody on a server can choose an avatar, and what a file costs does
+  not show in its length. So the decoder gets a file only as `PictureFile` in the Kit has cut it
+  down: PNG, JPEG, GIF and WebP, told by their bytes and never by what the server calls them, without texts,
+  further frames and colour profiles of unknown size. What is not understood there is not decoded, and our
+  letter stays; so it does for a HEIC, whose parts can contradict each other in too many ways. The bounds stand in
+  `docs/mobile.md` (Rule tables, `avatar-pictures.json`). Photos of 48 megapixels
+  are far within. Measured on a Mac and in the simulator: 170 MB and a second at most. `Pictures` decodes one file at a time
+  in the whole app, on a queue of its own; a download keeps its place among its server's four until its picture is
+  made, so that no files pile up.
 - What a row looks and sounds like is decided by `RowRules`. A number is that of the unread messages,
   never of the mentions; a folded section shows what the facade says, never a sum of ours.
+- **The search** is the system's field (`Screens/RoomSearch.swift`); where it stands is the system's choice, on
+  iOS 26 and 27 at the lower edge. The bar stays over an open search, but on a turned phone, where bar and
+  keyboard would leave no row. A screen with a bar of the system's at its lower edge says so (`hasLowerBar`),
+  and the short messages stand above it.
+  - `RoomListModel.searchText` is the search, nil while it is closed. The core filters: 0.3 s after the last
+    letter, at once when the text is empty, one request at a time (`FilterSender`). It compares names and the
+    user names of a direct message, not messages or people outside the list.
+  - A list that was made for another text is never shown as the answer: until the right one is there a thin
+    bar moves. Before the first load that bar shows too, and not "No room in your list matches".
+  - The search has folds of its own, so that one from before hides no match. Closing it shows the whole list at
+    once, with the old folds.
+  - A page, the sheet, the menu and the background end no search, though the system may say so
+    (`isInFront`). "Cancel", a link to a room, another workspace and the end of the session do.
+  - A search that ends as a page comes can leave UIKit's field open under the page, which then opens a search at
+    the return (seen on iOS 27.2, only without animations): `SearchField` closes a field without a search.
+  - What came of it is said once for each text (`OutcomeWatch`), not for a later list of the same text.
+- **Avatars** come through one `PictureLoader` for all workspaces, in memory only (32 MiB, the least recently
+  used go first; emptied in the background and when the system wants memory). A picture is asked for as long
+  as somebody shows it, four downloads at once for each server. After a failure that may pass (network,
+  certificate, server) it is asked for again after 15 seconds, doubling to 10 minutes, and when the account is
+  online again; what cannot be shown after an hour; without a session or where `http` is not allowed not by
+  itself. An answer that comes after a sign-out, a removal or a change of the picture is dropped.
+  - Never decoded: an SVG, whatever its type says, a PDF, what says that it is no image, anything over 10,000
+    pixels a side. The server's own letters are an SVG: Rust reads letter and colours out of it, and the app
+    draws them. Without a picture there is a letter of our own.
+  - A picture that comes draws its own row again and no other.
+- **"Room list display"** (`Screens/DisplaySheet.swift`) sets groups, unread first, order and names for all
+  workspaces; the core keeps them. A change holds at once, seen behind the sheet, which opens at half height,
+  with the largest texts whole. A link that leads somewhere or brings a message closes it.
+- **A link to a room** selects its workspace, closes the search and waits for that list: found by the id, else
+  by the path's word as an id, a room's own name or the shown one (`RoomLinks.decide`, the table `link`). "Not
+  in your list" is said only when the account has been online and up to date for a second without the room.
+  The newest link that leads somewhere wins; whoever opens a room, a search or another workspace meanwhile
+  drops it. While the question whether to leave stands, the link waits: after "Cancel" it leads to its room,
+  after a "yes" only when that is in another workspace.
 - Dates follow the phone's region, calendar and 12 or 24 hours in the app's language (`RoomFormats`): in
   Thailand the year is a Buddhist one. Which day is "Yesterday" is counted in the Gregorian calendar. The
   time is read again every minute and at each return.
@@ -207,8 +252,22 @@ who is signed in, the connection, "Log out" and "Remove workspace".
   an empty `customMirror` (`App/Unprinted.swift`).
 - Known: on a small phone with a zoomed display (320 points) a room with all five marks loses the edge of the
   last one at the largest text.
+- A short message lies over the list, above the search field at the lower edge, and the list's lower inset grows
+  by its height: the last rows can be scrolled clear of it, and no row moves by itself, except at the very end
+  when it goes.
+- Known: a picture without its colour profile (PNG, WebP, a JPEG with a profile in several parts) can have
+  slightly other colours, and of an animated one only the first frame's area is shown.
+- Known: the pictures in memory are dropped in the background: at the return the rows show letters for a
+  moment.
+- Known: at the largest text on a turned phone "Close" of a short message is reached by scrolling in it.
 - Known: folded sections, the chosen workspace and the open page are gone when iOS has ended the app.
+- Known: a picture that was changed while the app was away stays as it was until its row leaves the screen, as
+  on Android.
+- Known: the search field was measured on iOS 26.5 and 27 only. Before iOS 26 it is expected in the navigation
+  bar, and 17.0 cannot keep the bar over an open search.
 - Known: another workspace's list starts at its top, also on the way back.
+- Known: a room that is taken from somebody while its page lies over a search keeps the page until they go back.
+  The core's list has only the matches then, and a room that got another name is missing from it just the same.
 - Known: that the list keeps its place was measured on iOS 27.3 only. The walks look at it on iOS 26 in CI;
   17 and 18 are open.
 - Known: a row higher than the screen (the largest text on a turned phone) is held by its lower edge, which
@@ -274,7 +333,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..10> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..11> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
@@ -307,8 +366,9 @@ last is `stuck-<test>`.
 | `6-signin-largest-th` | light, Thai, the largest text: the same, and landscape |
 | `7-browser-light-en` | light, English: the ways through the browser window (web app, CAS, SAML, OAuth), what follows when it is closed or refused, that it is not taken for closed while it is there, links from outside |
 | `8-rooms-light-en` | light, English: the rooms from top to end, a fold, a room's page and back; rooms that move while the list stands still; the background, a lost network, a start without one, a first load, an empty workspace |
-| `9-rooms-dark-ru` | dark, Russian: every state of the rooms, the strip in its forms, the keychain's sentence, 300 rooms |
+| `9-rooms-dark-ru` | dark, Russian: every state of the rooms, the strip in its forms, the keychain's sentence, 300 rooms, avatars, the search and the display's sheet |
 | `10-rooms-largest-th` | light, Thai, the largest text: the same, and landscape |
+| `11-find-light-en` | light, English: the search with a match, without one, cleared and cancelled; that a page, the sheet and the background leave it as it was; a search before the first load; every choice of the display, seen in the list; avatars and their change; links to rooms, over a search, the sheet, the menu and a question, of another workspace, and to a room that is not there |
 
 The tree is checked, and of the pixels only the numbers of rooms and folded sections and the letter of one's
 own avatar, which has 4.5:1 on its ground as drawn: "I agree" can be reached by scrolling, a field and its
@@ -323,18 +383,32 @@ without the hyphens the system sets).
 In the passes of the rooms also: every row and header is one element with the words of the texts' table, at
 least 60 and 44 points high, none over another and the first not under the bar or the strip; the strip's
 lines lie within the window, none over another; the title is in the pass's language; when rooms come from
-below or above, the first row wholly seen has moved by 1 point at most; and no request of pass 8 marks
-anything as read or fetches messages.
+below or above, the first row wholly seen has moved by 1 point at most; and no request of passes 8 and 11
+marks anything as read or fetches messages.
+
+A picture with avatars waits until the server was asked for each one that is seen and its colour and letter are
+the server's (`needAvatars`, which knows the names of the mock's scene `rooms`). Pass 11 finds lines by their
+identifiers and reads the whole list after each choice of the display.
+
+What a walk presses in the search: `app.searchFields.firstMatch` opens it, the button in the field clears it, and
+the round one beside it cancels. The system gives none of them an identifier, and their names follow its
+language: found by their place, the field in a tree by what it is (`Shown.swift`), since what is around it differs
+from one iOS to the next. On a turned phone an open search leaves no bar: cancel first. At the largest text iOS
+26.5 leaves 3 of the open field's 79 points under the keyboard: up to a tenth is only noted.
 
 **Look at the pictures** after a change of a view: text cut off or over text, a control under the keyboard,
 a wrong language, an empty screen, pale words in the dark.
 
 Noted there with the reason beside them, and no failure either: lines of a menu (the system's height, 42
 points), the system's alerts, the keyboard, a workspace that is called by its address, names and previews of
-rooms that end after their lines, and what does not grow with the text: the title and the buttons of the
-rooms' bar and the letter of an avatar. Before iOS 27 the audit also says that a field with the keyboard and
-a text in it ignores the text size, which it does not: the walks measure the field instead. Two more have a
-likely cause, not a proven one:
+rooms that end after their lines, the search field with its two buttons, which the tree has with 28 or 38, 20
+and 38 points (the system's sizes; only the field, what is in it and the button right beside it, and only
+without an identifier of ours), "Close" of the display's sheet and the system's handle above it, 35 and 23
+points high in the tree (pass 11 taps "Close" at both edges of those 35 points; since iOS 27 it takes a tap 20
+points from its middle too, and before that a tap there is only noted), and what does not grow with the text:
+the title and the buttons of the rooms' bar, "Close" and the letter of an avatar. Before iOS 27 the audit also
+says that a field with the keyboard and a text in it ignores the text size, which it does not: the walks measure
+the field instead. Three more have a likely cause, not a proven one:
 
 - Clipped text and text that ignores the text size, both without an element, in a picture with lines of the
   list: the audit changes the text size, the list gives its cells to other lines meanwhile, and the element
@@ -345,12 +419,16 @@ likely cause, not a proven one:
 
   | Pass | Clipped text | Text size |
   |---|---|---|
-  | 8 | 104 | 15 |
-  | 9 | 86 | 31 |
-  | 10 | 74 | 17 |
+  | 8 | 107 | 15 |
+  | 9 | 87 | 31 |
+  | 10 | 100 | 17 |
+  | 11 | 104 | 9 |
 
 - Clipped text of exactly two lines, in Thai only: "Loading rooms" and the keychain's sentence. They are whole
   in the pictures; the audit seems to break Thai lines elsewhere than the system does.
+- Clipped text in the display's sheet, in every language. It is whole in the pictures, and each picture of the
+  sheet holds the rows to the height of their words (`expectWholeChoices`). A header there that is said to
+  ignore the text size at half height grows as well: at the largest text the audit has nothing to say of it.
 
 The check of the contrast sometimes does not end (iOS 27, the largest text; the same screen passes in other
 runs, the cause is not known): after 15 seconds the audit runs without it, up to twice more, with a line that
@@ -368,7 +446,11 @@ The system's question before the window and the page in it are not ours: one pic
 tree file made while the page is open has no words, only kinds, places and lengths: an address with a
 token could stand in it. The mock's page is tapped as a person does. Lines `page` in `audit.txt` say
 that it took more than 15 seconds to come, lines `confirmation` that the machine was too slow to see its
-"Sign in" off. Lines `typing`, in every pass, say that a field did not take at once what was typed.
+"Sign in" off. Lines `typing`, in every pass, say that a field did not take at once what was typed; lines
+`keyboard`, that a tap on a field opened none and was made again. One now and then is the simulator's; the same
+field in several runs is a fault of the form.
+A walk's `tearDown` is not `async`: a tap or a typing that fails ends the test on the main thread, and an
+`async` end waits there for itself, for as long as the step has time.
 The line `return` in pass 8 says how often the walk looked before the strip was back: 0 means that the machine
 was too slow, and that the walk proved nothing about old presence.
 
@@ -467,8 +549,16 @@ the rules below that can be read there.
 - No presence before the first load and while the strip shows, neither a dot nor a word.
 - The strip waits for the finger as the list does. At accessibility sizes it scrolls with the rooms.
 - The name and the preview of a room may take two lines each.
+- The search field stands at the lower edge, with the system's button to cancel. On a turned phone the bar goes
+  while it is open.
+- "Room list display" is a sheet, not a menu.
+- A picture that failed for its server's certificate or TLS is asked for again soon: it may have been the login
+  page of a hotel's network.
 - The keychain's sentence stands above the rooms, whatever the list shows.
 - A long press on a room does nothing yet.
+- A link to a room that is not in the list says so. Android asks the server and shows the room before one joins.
+- A link to a message opens its room, not yet the message.
+- An avatar that is a HEIC, an AVIF or a BMP stays a letter.
 - The warning before leaving has no "Show password" yet.
 - iOS asks whether to save a password when somebody leaves the form with one half typed. That is the
   system's own question, about what stood in the field.

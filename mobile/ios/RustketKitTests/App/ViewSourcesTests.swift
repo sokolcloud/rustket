@@ -23,11 +23,12 @@ private enum ViewSourceRules {
 
     /// The file with the button whose words are grey while it is disabled.
     static let parts = "Rustket/Screens/Parts.swift"
-    /// The texts that do not grow to the largest size: the bar's title and button, and a room's marks.
+    /// The texts that do not grow to the largest size, from the top of each file: the bar's title and buttons,
+    /// and a room's marks.
     static let heldSizes = [
-        "Rustket/Screens/RoomListScreen.swift": "...DynamicTypeSize.xxLarge",
-        "Rustket/Screens/WorkspaceMenu.swift": "...DynamicTypeSize.accessibility1",
-        "Rustket/Screens/RoomLine.swift": "...DynamicTypeSize.accessibility3",
+        "Rustket/Screens/RoomListScreen.swift": ["...DynamicTypeSize.xxLarge", "...DynamicTypeSize.accessibility1"],
+        "Rustket/Screens/WorkspaceMenu.swift": ["...DynamicTypeSize.accessibility1"],
+        "Rustket/Screens/RoomLine.swift": ["...DynamicTypeSize.accessibility3"],
     ]
 
     /// XCTest on Linux cannot start such a test, and the whole program ends before its first one.
@@ -92,7 +93,7 @@ private enum ViewSourceRules {
                 #/\bAccessibilityNotification\b|\bUIAccessibility\s*\.\s*post\b/#, "a notification outside Say.swift")
         }
         for limit in places(#/\blineLimit\(|\blines\s*:/#)
-        where SwiftText.argument(in: code, of: limit).contains(#/(?:^|\W)1(?:\W|$)/#) {
+        where SwiftText.argument(in: code, of: limit).contains(#/(?:^|\W)1(?!\w|\.\.)|\.\.<2(?!\w)/#) {
             report(limit, "a limit of one line")
         }
         let greys =
@@ -105,8 +106,8 @@ private enum ViewSourceRules {
             }
         }
         let sizes = places(#/\.dynamicTypeSize\(/#)
-        for size in sizes where sizes.count != 1 || heldSizes[file] != SwiftText.argument(in: code, of: size) {
-            report(size, "a text that does not grow to every size")
+        if sizes.map({ SwiftText.argument(in: code, of: $0) }) != heldSizes[file] ?? [] {
+            for size in sizes { report(size, "a text that does not grow to every size") }
         }
         forbid(#/\.environment\(\s*\\\.dynamicTypeSize\b/#, "a text that does not grow to every size")
         // They type the digits of the keyboard's language; a server takes 0 to 9 only.
@@ -309,15 +310,15 @@ private enum SwiftText {
     }
 
     /// What stands behind the bracket or the colon after the name at `start`, up to the next comma or the end of
-    /// the call, without white space. Nothing for a property that is declared.
+    /// the call, without white space. For a property that is declared, up to the end of the declaration.
     static func argument(in code: String, of start: String.Index) -> String {
         guard let begin = code[start...].firstIndex(where: { "(:".contains($0) }) else { return "" }
-        if code[begin] == ":", code[..<start].contains(#/\b(?:let|var)\s+$/#) { return "" }
+        let isDeclared = code[begin] == ":" && code[..<start].contains(#/\b(?:let|var)\s+$/#)
         var (depth, found) = (0, "")
         for character in code[code.index(after: begin)...] {
             if "([{".contains(character) { depth += 1 }
             if ")]}".contains(character) { depth -= 1 }
-            if depth < 0 || depth == 0 && character == "," { break }
+            if depth < 0 || depth == 0 && (character == "," || isDeclared && character.isNewline) { break }
             if !character.isWhitespace { found.append(character) }
         }
         return found
@@ -526,10 +527,12 @@ final class ViewSourcesTests: XCTestCase {
         for limit in [
             ".lineLimit(isLarge ? 3 : 1)", ".lineLimit(0...1)", ".lineLimit(\n        isLarge ? 1 : nil)",
             "RoomName(name: a, lines: 1)", "RoomName(lines: isLarge ? 3 : 1, font: b)", "func name(lines: Int = 1)",
+            "var lines: Int? = 1", "private var lines: Int {\n    isLarge ? 3 : 1\n}", ".lineLimit(..<2)",
         ] {
             XCTAssertEqual(lines(limit), ["Rustket/A.swift:1: a limit of one line"], limit)
         }
-        XCTAssertEqual(lines("Text(a).lineLimit(nil).lineLimit(10)"), [])
+        XCTAssertEqual(lines("Text(a).lineLimit(nil).lineLimit(10).lineLimit(1...5).lineLimit(1...)"), [])
+        XCTAssertEqual(lines("var lines: Int? = 2\nvar others = 1"), [])
         XCTAssertEqual(
             lines("let lines: Int?\nRoomName(lines: isLarge ? 3 : 2, side: 1).lineLimit(lines).padding(1)"), [])
     }
@@ -557,10 +560,14 @@ final class ViewSourcesTests: XCTestCase {
         let breach = "a text that does not grow to every size"
         let list = "Rustket/Screens/RoomListScreen.swift"
         let title = ".dynamicTypeSize(...DynamicTypeSize.xxLarge)"
-        XCTAssertEqual(lines(title, file: list), [])
+        let button = ".dynamicTypeSize(...DynamicTypeSize.accessibility1)"
+        XCTAssertEqual(lines("\(title)\n\(button)", file: list), [])
+        // One of them alone is a change of the file that the table does not know.
+        XCTAssertEqual(lines(title, file: list), ["\(list):1: \(breach)"])
         XCTAssertEqual(lines(title), ["Rustket/A.swift:1: \(breach)"])
         XCTAssertEqual(lines(".dynamicTypeSize(.large)", file: list), ["\(list):1: \(breach)"])
         XCTAssertEqual(lines("\(title)\n\(title)", file: list).count, 2)
+        XCTAssertEqual(lines("\(title)\n\(button)\n\(button)", file: list).count, 3)
         XCTAssertEqual(lines("a.environment(\\.dynamicTypeSize, .large)"), ["Rustket/A.swift:1: \(breach)"])
         XCTAssertEqual(lines("@Environment(\\.dynamicTypeSize) private var textSize"), [])
     }

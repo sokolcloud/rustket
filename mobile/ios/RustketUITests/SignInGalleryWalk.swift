@@ -266,9 +266,5 @@ final class SignInGalleryWalk: XCTestCase {
             "link-02-notice", from: walk.element("addServer.notice"), to: walk.button("addServer.cancel"))
     }
 
-    @MainActor
-    override func tearDown() async throws {
-        XCUIDevice.shared.orientation = .portrait
-        XCUIApplication().terminate()
-    }
+    override func tearDown() { Walk.end() }
 }

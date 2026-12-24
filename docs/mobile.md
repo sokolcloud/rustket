@@ -7628,6 +7628,7 @@ rule changes, change the table and both rules.
 | `reading.json` | Reading a room, in Kotlin and in Swift | `ReadingRulesTest`; written for the iPhone's Kit tests as well |
 | `composer.json` | Writing a message, in Kotlin and in Swift | `ComposerRulesTest`; written for the iPhone's Kit tests as well |
 | `push.json` | Push notifications, in Kotlin and in Swift | `PushRuleTableTest`; written for the iPhone's Kit tests as well |
+| `avatar-pictures.json` | Which avatar files are decoded, in Swift (`PictureFile`) | `PictureFileTests`; Android does not read it yet |
 | `letter-avatar.json` | The server's letter avatars, in Kotlin (`LetterAvatars.parse`) and in the facade (`dto/letter_avatar.rs`), whose result the iPhone app draws | `LetterAvatarTest`, `the_rule_table_holds` in `letter_avatar.rs` |
 
 A file is UTF-8 JSON, one object with exactly the members below, each a
@@ -7856,6 +7857,31 @@ receive notifications (`PushSettingsRules.section`):
 - The iPhone says `mobile.push.no_address` in place of
   `mobile.push.state_no_token` when Apple gave no address. That is its own and
   not in the table.
+
+`avatar-pictures.json` has one list, `pictures`: whether a server's picture is
+decoded or the app's own letter stays. It is decided by the file's bytes, before
+any decoder sees them, because what a file costs does not show in its length. A
+member that says nothing about the kind is null. Not in the table: a file whose
+content type is known and is not `image/*`, or is that of an SVG, stays the
+letter whatever its bytes are, on both platforms (`PictureRules.mayDecode`,
+`PictureRoutes` in Kotlin).
+
+- `kind`: by the first bytes, never by the content type: `"png"`, `"jpeg"`,
+  `"gif"`, `"webp"`, `"tiff"`, `"bmp"`, `"ico"`, `"heic"`, `"avif"` or
+  `"other"`. `width`, `height`: in pixels.
+- PNG: `bits` of a channel, `colour` (`"grey"`, `"rgb"`, `"palette"`,
+  `"greyAlpha"`, `"rgba"`), `interlaced`, `texts`: the packed length of all its
+  packed texts and profiles.
+- JPEG: `scans`. GIF: `data`, the length of the first frame's codes.
+- WebP: `lossless`; `alpha` is `"none"`, `"plain"` or `"packed"`, the first for
+  one without loss.
+- `shows`: `"picture"`, `"letter"`, or `"either"` where the platforms differ on
+  purpose: the case's name says why, and a reader checks no answer.
+- The bounds: 10,000 pixels a side; 100,000,000 bytes for what is unpacked
+  whole, with 4 bytes a pixel for an interlaced PNG, one with a palette and a
+  WebP with loss, 8 for an interlaced PNG of 16 bits and a GIF, 2 for a grey PNG
+  below 8 bits; the area of 512 x 512 pixels, whatever its sides, for a WebP
+  without loss or with packed alpha; 100 scans; 2 MiB of a GIF.
 
 `letter-avatar.json` has one member, `letter`:
 

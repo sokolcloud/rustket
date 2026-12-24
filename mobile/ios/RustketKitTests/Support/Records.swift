@@ -1,3 +1,4 @@
+import Foundation
 import RustketCore
 
 @testable import RustketKit
@@ -94,17 +95,22 @@ enum Records {
     static let quiet = Indicator(count: 0, variant: nil, dot: false, highlighted: false, marked: false)
 
     static func row(
-        _ rid: String, name: String? = nil, kind: RoomKind = .channel, indicator: Indicator = Records.quiet,
-        marks: Set<RowMark> = [], status: PresenceStatus? = nil, preview: String? = nil
+        _ rid: String, name: String? = nil, roomName: String? = nil, kind: RoomKind = .channel,
+        indicator: Indicator = Records.quiet, marks: Set<RowMark> = [], status: PresenceStatus? = nil,
+        preview: String? = nil
     ) -> RoomRow {
         RoomRow(
-            rid: rid, kind: kind, name: name ?? rid, roomName: name ?? rid,
+            rid: rid, kind: kind, name: name ?? rid, roomName: roomName ?? name ?? rid,
             avatarUrl: "https://a.example.com/avatar/room/\(rid)", indicator: indicator,
             favorite: marks.contains(.favorite), muted: marks.contains(.muted), readOnly: false,
             encrypted: marks.contains(.encrypted), invited: marks.contains(.invited), hasDraft: marks.contains(.draft),
             dmStatus: status, lastActivityMs: 1000,
             preview: preview.map { RoomPreview(kind: .text, text: L10n.mobile_text(text: $0), tsMs: 1000) },
             read: !indicator.marked)
+    }
+
+    static func asset(_ text: String = "", type: String? = "image/png", letter: LetterAvatar? = nil) -> Asset {
+        Asset(bytes: Data(text.utf8), contentType: type, letter: letter)
     }
 
     static func notice(_ number: Int) -> AccountNotice {

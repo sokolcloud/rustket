@@ -8,8 +8,8 @@ struct RootView: View {
     var body: some View {
         Group {
             switch launch.state {
-            case .running(let app):
-                ScreenView(app: app)
+            case .running(let app, let pictures):
+                ScreenView(app: app, pictures: pictures)
                     .modifier(SceneLifecycle(app: app))
                     .onOpenURL { app.handleLink($0.absoluteString) }
             case .failed(let sentence):
@@ -27,6 +27,7 @@ struct RootView: View {
 /// The one screen that `ScreenRules` decides on.
 private struct ScreenView: View {
     let app: AppModel
+    let pictures: AvatarLoader
     /// How often "Retry" was tapped on a screen that it may lead back to: the start's, or an account's
     /// that failed or waits.
     @State private var retries = 0
@@ -64,6 +65,7 @@ private struct ScreenView: View {
                         account.reconnect()
                     }
                     .id(account.id)
+                    .environment(\.avatars, AvatarSource(loader: pictures, server: account.id))
                 }
             }
         }
@@ -75,6 +77,9 @@ private struct ScreenView: View {
                 unsaid = false
                 Say.newScreen()
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            pictures.emptyCache()
         }
         .modifier(MessageBar(messages: app.messages, covered: app.browser.isUp))
         .modifier(LeaveDialogs(app: app))

@@ -170,9 +170,9 @@ jobs:
             pictures: ios-pictures-1
             minutes: 315
           - part: rooms
-            passes: ' 8 9 10 '
+            passes: ' 8 9 10 11 '
             pictures: ios-pictures-2
-            minutes: 215
+            minutes: 290
     # The steps that can hang have a limit of their own: one that does leaves the job time for the
     # others and for the pictures. A usual run takes less than half of it.
     timeout-minutes: ${{ matrix.minutes }}
@@ -423,18 +423,25 @@ jobs:
           exec mobile/ios/walks.sh pass 8
       - name: Walk 9 (rooms; dark, Russian)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 9 ') }}
-        timeout-minutes: 30
+        timeout-minutes: 35
         shell: bash
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
           exec mobile/ios/walks.sh pass 9
       - name: Walk 10 (rooms; light, Thai, largest text)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 10 ') }}
-        timeout-minutes: 60
+        timeout-minutes: 90
         shell: bash
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
           exec mobile/ios/walks.sh pass 10
+      - name: Walk 11 (search, avatars, display; light, English)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 11 ') }}
+        timeout-minutes: 40
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 11
       # What the pinned Xcode and its simulator do, for whoever has another one at hand: nothing
       # here fails the job.
       - name: Facts about this Xcode

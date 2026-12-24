@@ -269,8 +269,5 @@ final class RoomsWalk: XCTestCase {
         element.identifier == id ? element : element.children.lazy.compactMap { found(id, $0) }.first
     }
 
-    @MainActor
-    override func tearDown() async throws {
-        XCUIApplication().terminate()
-    }
+    override func tearDown() { Walk.end() }
 }

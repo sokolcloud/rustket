@@ -30,6 +30,12 @@ final class Walk {
     var site = Mock.demoName
     /// The field whose text was typed last: the keyboard's while that is open.
     var typedInto: String?
+    /// "Room list display" lies over the rooms.
+    var hasSheet = false
+    /// The screen with the keyboard that the open sheet has put away.
+    var behindSheet: Shown?
+    /// Every picture of rooms waits for these.
+    var avatars: ServerAvatars?
 
     private let test: XCTestCase
     private let language: String
@@ -57,6 +63,15 @@ final class Walk {
         folder = URL(fileURLWithPath: try value("RUSTKET_SHOTS"), isDirectory: true)
             .appendingPathComponent(pass, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    /// The end of every walk. `tearDown` is not `async`: a tap that fails ends the test on the main thread, which
+    /// would wait there for itself.
+    nonisolated static func end() {
+        MainActor.assumeIsolated {
+            XCUIDevice.shared.orientation = .portrait
+            XCUIApplication().terminate()
+        }
     }
 
     // The app's words
@@ -188,7 +203,7 @@ final class Walk {
         return panel.exists && !panel.frame.isEmpty ? panel.frame : nil
     }
 
-    /// The window without the clock, the bar, what lies under it over the rooms, and the keyboard.
+    /// The window without the clock, the bar, what lies under it over the rooms, the search field and the keyboard.
     var free: CGRect {
         let window = window
         let clock = Self.springboard.statusBars.firstMatch
@@ -196,6 +211,9 @@ final class Walk {
         if let bar { top = max(top, bar.maxY, stripOverRooms?.maxY ?? top) }
         var bottom = keyboard?.minY ?? window.maxY
         // The ground of a message is no element: what it covers still counts as hittable.
+        // Nor is that of the search field, which ends 10 points above it.
+        let search = app.searchFields.firstMatch
+        if !hasSheet, search.exists { bottom = min(bottom, search.frame.minY - 10) }
         let message = element("message.text")
         if message.exists { bottom = min(bottom, message.frame.minY) }
         return CGRect(x: window.minX, y: top, width: window.width, height: bottom - top)
@@ -306,8 +324,7 @@ final class Walk {
         let field = element("addServer.address")
         try await need(field, "addServer.address")
         reach(field)
-        if keyboard == nil { field.tap() }
-        try await need("the keyboard does not open") { keyboard != nil }
+        if keyboard == nil { try await openKeyboard(field, "addServer.address") }
         for attempt in 1...3 {
             try await clear(field)
             field.typeText(address)
@@ -315,6 +332,18 @@ final class Walk {
             try note("typing", "attempt \(attempt): the field does not hold what was typed")
         }
         try await need("the field does not hold what was typed", timeout: 0) { false }
+    }
+
+    /// A tap on the field opens the keyboard. The simulator loses a tap now and then: another one, at most
+    /// twice, each with a line in `audit.txt`, so that a form at fault still shows.
+    func openKeyboard(_ field: XCUIElement, _ id: String) async throws {
+        for attempt in 1...2 {
+            field.tap()
+            if try await wait(10, { keyboard != nil }) { return }
+            try note("keyboard", "attempt \(attempt): a tap on \(id) opened none")
+        }
+        field.tap()
+        try await need("the keyboard does not open") { keyboard != nil }
     }
 
     /// The tap, on the address below the field's name, puts the cursor behind the last letter that is
@@ -372,8 +401,7 @@ final class Walk {
     func shootKeyboard(_ name: String) async throws {
         let field = element("addServer.address")
         reach(field)
-        field.tap()
-        try await need("the keyboard does not open") { keyboard != nil }
+        try await openKeyboard(field, "addServer.address")
         try await expectAboveKeyboard(["addServer.address", "addServer.connect"])
         try await shoot(name)
     }
@@ -465,6 +493,7 @@ final class Walk {
         still: Bool = true,
         file: StaticString = #filePath, line: UInt = #line
     ) async throws {
+        try await needAvatars()
         // The app may be scrolling to its answer.
         if still { _ = try await stillPicture() }
         if let first, !isShown(first) {
@@ -489,9 +518,11 @@ final class Walk {
         }
         let shown = Shown(try app.snapshot())
         try checkSizes(name, shown, file: file, line: line)
+        if hasSheet { expectWholeChoices(name, file: file, line: line) }
         if shown.hasRooms || hasStrip { try checkRooms(name, file: file, line: line) }
         if shown.hasRooms { try checkBadges(name, picture: picture, file: file, line: line) }
-        if shown.menu.isEmpty, !shown.hasAlert,
+        // The ground dims what lies under a sheet.
+        if shown.menu.isEmpty, !shown.hasAlert, !hasSheet,
             let account = shown.controls.first(where: { $0.id == "rooms.account" })
         {
             try checkAccount(name, account.frame, picture: picture, file: file, line: line)
@@ -545,7 +576,7 @@ final class Walk {
     }
 
     /// PNG has no orientation: one that the picture carries is drawn into it.
-    private func picture() -> Data {
+    func picture() -> Data {
         let screenshot = XCUIScreen.main.screenshot()
         let image = screenshot.image
         if image.imageOrientation == .up { return screenshot.pngRepresentation }
@@ -589,6 +620,13 @@ final class Walk {
         }
         for item in shown.menu where isSmall(item) {
             try note(name, "size", "\(item.frame.width) x \(item.frame.height)", "\(item.name) (the system's menu)")
+        }
+        for item in shown.search where isSmall(item) {
+            try note(name, "size", "\(item.frame.width) x \(item.frame.height)", "\(item.name) (the system's search)")
+        }
+        for item in shown.sheet where isSmall(item) {
+            // `FindWalk` taps the edges of "Close".
+            try note(name, "size", "\(item.frame.width) x \(item.frame.height)", "\(item.name) (the sheet's bar)")
         }
         for control in shown.controls where isSmall(control) {
             let size = control.frame.size
@@ -644,7 +682,9 @@ final class Walk {
             let place = issue.place?.name ?? "no element"
             if issue.type.isDisjoint(with: failing) {
                 try note(name, type, issue.words, place)
-            } else if issue.type == .textClipped, issue.place?.type == .textField {
+            } else if issue.type == .textClipped,
+                [.textField, .searchField].contains(issue.place?.type)
+            {
                 // It says so of every field of the system: one line, which scrolls to the cursor.
                 try note(name, type, issue.words, "\(place) (a field of one line)")
             } else if issue.type == .textClipped, language == "ru", let place = issue.place, place.type == .staticText,
@@ -668,11 +708,19 @@ final class Walk {
                 // meanwhile, and the element that it noted is gone. A hosted test stands in for it: at each text
                 // size every line looks as one made anew at that size, and its cell is as high as it wants.
                 try note(name, type, issue.words, "\(place) \(Self.ofTheList)")
+            } else if issue.type == .textClipped, hasSheet {
+                // Whole in the pictures. `expectWholeChoices` holds the rows to the height of their words.
+                try note(name, type, issue.words, "\(place) (the display's sheet, whole in the picture)")
             } else if issue.type == .textClipped, language == "th", let part = issue.place, isWholeInThai(part) {
                 // Whole in the pictures. Likely the audit breaks Thai lines elsewhere than the system does.
                 try note(name, type, issue.words, "\(place) (Thai, whole in the picture)")
             } else if issue.type == .dynamicType, let part = issue.place, Self.keepsItsSize(part) {
                 try note(name, type, issue.words, "\(place) (the bar and the avatar do not grow)")
+            } else if issue.type == .dynamicType, hasSheet, !pass.hasPrefix("10"), let part = issue.place,
+                part.id.isEmpty, part.type == .staticText
+            {
+                // A header of the form: it grows, and at the largest text, where pass 10 looks, no issue is left.
+                try note(name, type, issue.words, "\(place) (the display's sheet at half height)")
             } else if issue.type == .dynamicType, shown.hasAlert {
                 // Its words grow, but not at every size.
                 try note(name, type, issue.words, "\(place) (the system's alert)")
@@ -681,8 +729,15 @@ final class Walk {
                 // 171.7 at the largest. iOS 26 leaves the dots and the keyboard of a password out of a picture; why
                 // it says so of the code too is not known. `expectGrown` holds the heights.
                 try note(name, type, issue.words, "\(place) (the field with the keyboard, before iOS 27)")
+            } else if let part = issue.place, shown.search.contains(part) {
+                try note(name, type, issue.words, "\(place) (the system's search)")
             } else if let part = issue.place, shown.isKeyboard(part) {
                 try note(name, type, issue.words, "\(place) (keyboard)")
+            } else if issue.type == .sufficientElementDescription, let part = issue.place,
+                behindSheet?.isKeyboard(part) == true
+            {
+                // The field behind the sheet keeps the cursor, and the audit at times sees its keyboard.
+                try note(name, type, issue.words, "\(place) (keyboard, behind the sheet)")
             } else {
                 XCTFail("\(name): \(type): \(issue.words): \(place)\(issue.more)", file: file, line: line)
             }
@@ -696,9 +751,10 @@ final class Walk {
     /// more, but at least nine, since one picture brings three to nine at once. The same numbers stand in the
     /// README.
     private static let ceilings = [
-        "8": (textClipped: 104, dynamicType: 15),
-        "9": (textClipped: 86, dynamicType: 31),
-        "10": (textClipped: 74, dynamicType: 17),
+        "8": (textClipped: 107, dynamicType: 15),
+        "9": (textClipped: 87, dynamicType: 31),
+        "10": (textClipped: 100, dynamicType: 17),
+        "11": (textClipped: 104, dynamicType: 9),
     ]
 
     /// Over all tests of the pass so far: `audit.txt` outlives each of them, and `walks.sh` empties the folder.
@@ -734,12 +790,12 @@ final class Walk {
     /// The bar has one height at every text size, and its buttons show themselves large under a long press.
     /// The letter of an avatar fills a picture of a fixed size.
     private static func keepsItsSize(_ part: Shown.Part) -> Bool {
-        ["rooms.title", "workspaces.menu", "rooms.account"].contains(part.id)
+        ["rooms.title", "workspaces.menu", "rooms.display", "rooms.account", "display.close"].contains(part.id)
             || part.id.isEmpty && part.type == .staticText && part.label.count == 1
                 && part.label.allSatisfy(\.isLetter)
     }
 
-    private static var isBefore27: Bool {
+    static var isBefore27: Bool {
         if #available(iOS 27, *) { return false }
         return true
     }

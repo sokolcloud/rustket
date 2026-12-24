@@ -11,9 +11,12 @@ struct RoomListScreen: View {
     @Environment(\.texts) private var texts
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.scenePhase) private var phase
+    @Environment(\.avatars) private var avatars
+    @Environment(LowerBars.self) private var lowerBars: LowerBars?
     /// Read again every minute and at each return.
     @State private var now = RowClock.now
     @State private var stripHeight: CGFloat = 0
+    @State private var isDisplayOpen = false
 
     var body: some View {
         let isLarge = textSize.isAccessibilitySize
@@ -35,6 +38,15 @@ struct RoomListScreen: View {
             .navigationTitle(Text(verbatim: app.label(account)))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { bar }
+            .modifier(RoomSearch(rooms: account.rooms, isCovered: { isCovered }))
+            .sheet(isPresented: $isDisplayOpen) { DisplaySheet(prefs: app.roomPrefs) }
+            // Nobody would see under the sheet what a link brings.
+            .onChange(of: app.places) { isDisplayOpen = false }
+            .onChange(of: app.warning?.id) { isDisplayOpen = false }
+            .onChange(of: app.messages.current?.id) { _, message in
+                if message != nil { isDisplayOpen = false }
+            }
+            .hasLowerBar(account.id)
             .onChange(of: app.showsSecretsInMemory, initial: true) { _, isInMemory in
                 account.rooms.offer(secretsInMemory: isInMemory)
             }
@@ -56,10 +68,19 @@ struct RoomListScreen: View {
                 drawing: RowDrawing(
                     now: now, formats: RoomFormats(texts.language, zone: RowClock.zone),
                     presence: account.showsPresence),
-                covered: covered, texts: texts, rooms: account.rooms, retry: retry, act: act
+                covered: covered, coveredBelow: lowerBars?.message ?? 0, texts: texts, avatars: avatars,
+                rooms: account.rooms, retry: retry, act: act
             )
             .ignoresSafeArea()
-        case .loading, .searching:
+        case .searching:
+            WithoutRooms(head: head.map(line), covered: covered, retry: retry) {
+                SearchingBar(waits: account.strip.isShown)
+                    .accessibilityLabel(Text(verbatim: texts.resolve(L10n.sidebar_thread_loading)))
+                    .accessibilityIdentifier("rooms.searching")
+                Spacer(minLength: 0)
+            }
+            .onHold { account.rooms.touch($0) }
+        case .loading:
             WithoutRooms(head: head.map(line), covered: covered, retry: retry) {
                 VStack(spacing: 16) {
                     ProgressView()
@@ -69,17 +90,27 @@ struct RoomListScreen: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("rooms.loading")
+                .inTheMiddle()
             }
             .onHold { account.rooms.touch($0) }
-        case .noRooms, .nothingFound:
-            WithoutRooms(head: head.map(line), covered: covered, retry: retry) {
-                Text(verbatim: texts.resolve(L10n.sidebar_no_rooms))
-                    .foregroundStyle(Color(.secondaryText))
-                    .accessibilityIdentifier("rooms.empty")
-            }
-            .onHold { account.rooms.touch($0) }
+        case .noRooms:
+            nothing(L10n.sidebar_no_rooms, "rooms.empty", head, covered: covered)
+        case .nothingFound:
+            nothing(L10n.mobile_rooms_none_match, "rooms.none", head, covered: covered)
         }
     }
+
+    private func nothing(_ sentence: LocalizedText, _ id: String, _ head: [HeadPart], covered: CGFloat) -> some View {
+        WithoutRooms(head: head.map(line), covered: covered, retry: retry) {
+            Text(verbatim: texts.resolve(sentence))
+                .foregroundStyle(Color(.secondaryText))
+                .accessibilityIdentifier(id)
+                .inTheMiddle()
+        }
+        .onHold { account.rooms.touch($0) }
+    }
+
+    private var isCovered: Bool { !app.showsRooms(of: account.id) || isDisplayOpen }
 
     private func line(_ part: HeadPart) -> HeadLine {
         switch part {
@@ -119,15 +150,36 @@ struct RoomListScreen: View {
                 .accessibilityIdentifier("rooms.title")
         }
         if #available(iOS 26, *) {
-            // Without the bar's glass: in the dark it makes the avatar's letter too pale, and around the menu it
-            // leaves a tap only the middle 36 points of the height.
+            // Without the bar's glass: in the dark it makes the avatar's letter too pale, and around a button of
+            // ours it leaves a tap only the middle 36 points of the height.
             ToolbarItem(placement: .topBarLeading) { menu }.sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .topBarTrailing) { displayButton }.sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .topBarTrailing) { AccountButton(app: app, account: account) }
                 .sharedBackgroundVisibility(.hidden)
         } else {
             ToolbarItem(placement: .topBarLeading) { menu }
+            ToolbarItem(placement: .topBarTrailing) { displayButton }
             ToolbarItem(placement: .topBarTrailing) { AccountButton(app: app, account: account) }
         }
+    }
+
+    private var displayButton: some View {
+        let name = texts.resolve(L10n.mobile_rooms_view_title)
+        return Button {
+            isDisplayOpen = true
+        } label: {
+            Image(systemName: "line.3.horizontal.decrease")
+                .font(.title2)
+                // As the symbol of the workspaces.
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(app.roomPrefs.prefs == nil)
+        .accessibilityLabel(Text(verbatim: name))
+        .accessibilityShowsLargeContentViewer { Label(name, systemImage: "line.3.horizontal.decrease") }
+        .accessibilityIdentifier("rooms.display")
     }
 }
 
@@ -158,7 +210,7 @@ private struct AccountButton: View {
         Button {
             app.open(.account)
         } label: {
-            Avatar(name: name, kind: .direct, presence: status, side: 30)
+            Avatar(name: name, kind: .direct, address: account.state.me?.avatarUrl ?? "", presence: status, side: 30)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(.rect)
         }
@@ -169,7 +221,16 @@ private struct AccountButton: View {
     }
 }
 
-/// The area without a list: what stands at its top, and one thing in the middle.
+extension View {
+    /// Of what `WithoutRooms` leaves below its head.
+    fileprivate func inTheMiddle() -> some View {
+        multilineTextAlignment(.center)
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// The area without a list: what stands at its top, and one thing instead of the rooms.
 private struct WithoutRooms<Content: View>: View, Unprinted {
     let head: [HeadLine]
     let covered: CGFloat
@@ -182,9 +243,6 @@ private struct WithoutRooms<Content: View>: View, Unprinted {
                 VStack(spacing: 0) {
                     ForEach(head) { HeadLineView(line: $0, retry: retry) }
                     content
-                        .multilineTextAlignment(.center)
-                        .padding(24)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(minHeight: max(0, area.size.height - covered))
             }

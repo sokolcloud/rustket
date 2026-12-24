@@ -6,45 +6,10 @@ import XCTest
 
 /// The room list against the mock server. A failure names a room by its number in the scene's table.
 @MainActor
-final class RoomListFlowTests: FlowTestCase {
-    private var mock: MockServer!
-    private var account: AccountModel!
-
-    private var rooms: RoomListModel { account.rooms }
-
-    /// Signed in to the scene as its user, with the first load running or done.
-    private func enter(_ scene: String, _ answer: MockServer.Answer = .ok) async throws {
-        mock = try await MockServer.start(scene: scene)
-        try await phone.start()
-        try await phone.acceptTerms()
-        account = try await phone.add(mock.url)
-        try await mock.answer(.rooms, answer)
-        try await signIn()
-    }
-
-    private func signIn() async throws { try await phone.signIn(account, user: "maya", password: "any") }
-
-    /// The rooms are there and the session is live.
-    private func live() async throws {
-        try await waitUntil("the list loaded", timeout: 30) { rooms.shown.loaded }
-        try await online()
-    }
-
-    private func online() async throws {
-        try await waitUntil("online", timeout: 30) {
-            account.state.connection == .online && account.state.sync == .idle
-        }
-    }
-
-    private func waitRow(_ what: String, _ rid: String, _ holds: (RoomRow) -> Bool) async throws {
-        try await waitUntil(what, timeout: 30) { rooms.shown.row(rid).map(holds) ?? false }
-    }
-
+final class RoomListFlowTests: RoomFlowTestCase {
     private func look(_ rid: String) throws -> RowLook {
         RowRules.look(try XCTUnwrap(rooms.shown.row(rid), "no such room"), presence: account.showsPresence)
     }
-
-    private func preview(_ row: RoomRow) -> String? { row.preview.map { Texts.english.resolve($0.text) } }
 
     /// The ids of the lines below the header of `rid`'s section.
     private func section(of rid: String) -> [String] {
@@ -58,16 +23,7 @@ final class RoomListFlowTests: FlowTestCase {
         return sections.first { $0.contains("r:\(rid)") } ?? []
     }
 
-    private var headers: [SectionHeader] {
-        rooms.shown.items.compactMap { if case .header(let header) = $0 { header } else { nil } }
-    }
-
     private func isEmpty(_ list: RoomListSnapshot) -> Bool { list.sections.allSatisfy(\.rooms.isEmpty) }
-
-    private func background() async throws {
-        try await FakeLife.returns("the background") { await self.phone.app.scene(.background)?.value }
-        try await mock.waitForSockets("none live") { $0.live == 0 }
-    }
 
     // Every row
 
@@ -367,36 +323,7 @@ final class RoomListFlowTests: FlowTestCase {
         try await mock.remove("demo-design")
         try await waitUntil("back at the list", timeout: 30) { phone.app.places.isEmpty }
         check("a room that is gone")
-
-        // Whatever marks a room as read or fetches its messages.
-        let words = ["read", "history", "messages", "sync", "openRoom", "chat."]
-        let paths = Set(try await mock.requests().map(\.path))
-        XCTAssertTrue(paths.contains("/api/v1/rooms.get"))
-        for path in paths {
-            XCTAssertFalse(words.contains { path.localizedCaseInsensitiveContains($0) }, path)
-        }
-    }
-
-    /// Never what was found in the failure, only its place.
-    private func check(_ step: String, line: UInt = #line) {
-        let app = phone.app!
-        var printed = phone.log.lines.joined(separator: "\n")
-        let models: [Any] =
-            [app, app.navigator, app.lifecycle, app.messages, app.leave]
-            + app.accounts.flatMap { [$0, $0.rooms, $0.strip, $0.said, $0.login] as [Any] }
-            + [rooms.shown, rooms.shown.items, app.places, rooms.place("demo-design"), account.said.key(account.state)]
-        for model in models {
-            printed += "\(model)" + String(reflecting: model)
-            dump(model, to: &printed)
-        }
-        for (number, row) in rooms.latest.sections.flatMap(\.rooms).enumerated() {
-            let parts = [row.rid, row.name, row.roomName, row.avatarUrl, preview(row)]
-            for (part, text) in parts.enumerated() {
-                guard let text, !text.isEmpty else { continue }
-                XCTAssertFalse(printed.contains(text), "\(step): row \(number), part \(part)", line: line)
-            }
-        }
-        XCTAssertFalse(printed.contains("/avatar/"), step, line: line)
+        try await nothingWasRead()
     }
 }
 

@@ -88,6 +88,10 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
 
     func networkChanged(online: Bool) { real.networkChanged(online: online) }
 
+    func roomListPrefs() -> RoomListPrefs { real.roomListPrefs() }
+
+    func setRoomListPrefs(_ prefs: RoomListPrefs) { real.setRoomListPrefs(prefs) }
+
     private func recording(_ account: any AccountCalls) -> any AccountCalls {
         RecordingAccount(
             account, keep: { self.keep($0) }, see: { list in self.lock.withLock { self.seenLists.append(list) } })
@@ -186,6 +190,10 @@ private final class RecordingAccount: AccountCalls {
     func logout(everywhere: Bool) async throws { try await real.logout(everywhere: everywhere) }
 
     func reconnect() { real.reconnect() }
+
+    func setRoomFilter(_ filter: String) { real.setRoomFilter(filter) }
+
+    func fetchAsset(_ url: String) async throws -> Asset { try await real.fetchAsset(url) }
 
     private func keepingErrors<T>(_ call: () async throws -> T) async throws -> T {
         do {

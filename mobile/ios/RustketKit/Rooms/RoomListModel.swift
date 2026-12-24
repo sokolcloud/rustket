@@ -18,6 +18,10 @@ public final class RoomListModel {
     public private(set) var shown = RoomListView.empty
     /// The newest list, held back or not; without a session none.
     private(set) var latest = RoomListSnapshot.none
+    /// What is typed into the search; nil: it is closed.
+    public private(set) var searchText: String?
+    /// Said once per text, after the answer to it is there. Nil: nothing to say.
+    public private(set) var outcome: SearchOutcome?
     /// Whether the line about secrets that are only in memory stands above the rooms.
     public private(set) var showsSecretsInMemory = false
     /// The room whose page is open, as the list had it last.
@@ -30,20 +34,94 @@ public final class RoomListModel {
     @ObservationIgnored private var isTouched = false
     @ObservationIgnored private var isMoving = false
     @ObservationIgnored private var folds = FoldMemory()
+    /// Of the lists of the open search: a fold from before must not hide a match.
+    @ObservationIgnored private var searchFolds: Set<String> = []
+    @ObservationIgnored private let filter: FilterSender
+    @ObservationIgnored private let onSearch: @MainActor () -> Void
+    /// The newest list without a filter.
+    @ObservationIgnored private var whole = RoomListSnapshot.none
+    @ObservationIgnored private var watch = OutcomeWatch()
+    @ObservationIgnored private var outcomes = 0
     /// Somebody is signed in: without a session no list is taken.
     @ObservationIgnored private var isOpen = false
 
-    /// `strip` stands still together with the list.
-    init(strip: StripModel) {
+    /// `strip` stands still together with the list; `onSearch` runs when the search is opened.
+    init(strip: StripModel, filter: FilterSender, onSearch: @escaping @MainActor () -> Void = {}) {
         self.strip = strip
+        self.filter = filter
+        self.onSearch = onSearch
     }
 
-    public var content: ListContent { ListRules.content(shown, wanted: "") }
+    public var content: ListContent {
+        let content = ListRules.content(shown, wanted: searchText ?? "")
+        // Before the first load there is nothing that could be searched.
+        let isBlank = !shown.loaded && whole.sections.allSatisfy(\.rooms.isEmpty)
+        return content == .nothingFound && isBlank ? .searching : content
+    }
 
     public func toggle(_ sectionId: String) {
         guard isOpen else { return }
-        folds.toggle(sectionId)
+        if isSearched(hold.shown) {
+            searchFolds.formSymmetricDifference([sectionId])
+        } else {
+            folds.toggle(sectionId)
+        }
         draw()
+    }
+
+    // The search
+
+    public func openSearch() {
+        guard isOpen, searchText == nil else { return }
+        searchFolds = []
+        searchText = ""
+        onSearch()
+    }
+
+    /// Does nothing while the search is closed.
+    public func type(_ text: String) {
+        guard isOpen, let old = searchText, text != old else { return }
+        let isSame = SpokenRules.said(text) == SpokenRules.said(old)
+        searchText = text
+        if !isSame { search() }
+    }
+
+    /// The whole list shows again, with its own folds.
+    public func closeSearch() {
+        guard let old = searchText else { return }
+        searchText = nil
+        if SpokenRules.said(old) != nil { search() }
+    }
+
+    /// What is searched for, compared and sent by the one rule for blanks; nil: nothing.
+    private var wanted: String? { searchText.flatMap(SpokenRules.said) }
+
+    private func isSearched(_ list: RoomListSnapshot) -> Bool { SpokenRules.said(list.filter) != nil }
+
+    /// The newest list for what is wanted; nil: it has not come yet.
+    private var answer: RoomListSnapshot? {
+        if SpokenRules.said(latest.filter) == wanted { return latest }
+        return wanted == nil ? whole : nil
+    }
+
+    private func search() {
+        filter.send(wanted ?? "")
+        // The core sends no list again that has come already.
+        if let answer, hold.offer(answer) { draw() } else { tell() }
+    }
+
+    private func tell() {
+        let content = content
+        let isSaid = watch.next(wanted, known: content == .rooms || content == .nothingFound)
+        if isSaid {
+            outcomes += 1
+            let text =
+                content == .rooms
+                ? L10n.mobile_find_found(count: Int64(shown.roomCount)) : L10n.mobile_rooms_none_match
+            outcome = SearchOutcome(id: outcomes, text: text)
+        } else if outcome != nil, wanted == nil || content == .searching {
+            outcome = nil
+        }
     }
 
     /// Whether secrets are only in memory. The line comes and goes when the list may change.
@@ -72,14 +150,14 @@ public final class RoomListModel {
 
     /// The room of an open page. Its row may be missing only because nothing is loaded.
     public func place(_ rid: String) -> RoomPlace {
-        if let row = row(rid) { return .shown(row) }
+        if let row = latest.sections.row(rid) { return .shown(row) }
         if latest.loaded, latest.revision > 0, SpokenRules.said(latest.filter) == nil { return .gone }
         if let openRow, openRow.rid == rid { return .shown(openRow) }
         return .waiting
     }
 
-    /// In the newest list.
-    func row(_ rid: String) -> RoomRow? { latest.sections.row(rid) }
+    /// In the newest list for what is wanted.
+    func row(_ rid: String) -> RoomRow? { answer?.sections.row(rid) }
 
     /// Nil: no room's page is open.
     func open(_ row: RoomRow?) {
@@ -108,12 +186,15 @@ public final class RoomListModel {
     func take(_ list: RoomListSnapshot) {
         guard isOpen else { return }
         latest = list
-        if let openRow, let row = row(openRow.rid) { self.openRow = row }
-        if hold.offer(list) { draw() }
+        if !isSearched(list) { whole = list }
+        if let openRow, let row = list.sections.row(openRow.rid) { self.openRow = row }
+        // One for an older text is no answer.
+        if SpokenRules.said(list.filter) == wanted, hold.offer(list) { draw() }
     }
 
     func close() {
         letGo()
+        filter.close()
         isOpen = false
     }
 
@@ -121,7 +202,9 @@ public final class RoomListModel {
         letGo()
         hold = ListHold(.none)
         latest = .none
+        whole = .none
         openRow = nil
+        closeSearch()
         folds.signedOut()
         draw()
     }
@@ -139,7 +222,8 @@ public final class RoomListModel {
     }
 
     private func draw() {
-        shown = RoomListView(hold.shown, folded: folds.folded)
+        shown = RoomListView(hold.shown, folded: isSearched(hold.shown) ? searchFolds : folds.folded)
+        tell()
     }
 }
 

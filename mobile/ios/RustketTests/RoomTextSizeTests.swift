@@ -15,7 +15,7 @@ final class RoomTextSizeTests: XCTestCase {
         .accessibilityExtraExtraExtraLarge,
     ]
 
-    private let rooms = RoomListModel(strip: StripModel(clock: .system))
+    private let rooms = RoomListModel.alone()
     private let texts = Texts(directory: KitFiles.strings, language: .en) { _ in }
     private let drawing = RowDrawing(
         now: Date(timeIntervalSince1970: 1_000_000), formats: RoomFormats(.en, zone: .gmt), presence: true)

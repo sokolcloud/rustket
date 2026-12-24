@@ -79,8 +79,5 @@ final class FirstStartWalk: XCTestCase {
         try await walk.shoot("14-terms-after-background", audited: true)
     }
 
-    @MainActor
-    override func tearDown() async throws {
-        XCUIApplication().terminate()
-    }
+    override func tearDown() { Walk.end() }
 }

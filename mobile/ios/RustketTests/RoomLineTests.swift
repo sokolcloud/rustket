@@ -32,7 +32,7 @@ final class RoomLineTests: XCTestCase {
         }
     }
 
-    private let rooms = RoomListModel(strip: StripModel(clock: .system))
+    private let rooms = RoomListModel.alone()
     private let texts = Texts(directory: KitFiles.strings, language: .en) { _ in }
     private var window: UIWindow!
 

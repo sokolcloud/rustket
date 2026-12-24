@@ -63,9 +63,9 @@ extension Walk {
         get throws { RoomsShown(try app.snapshot()) }
     }
 
-    /// The bar over the page; nil on a screen without one.
+    /// The bar over the page, or over the sheet that covers it; nil on a screen without one.
     var bar: CGRect? {
-        let bar = app.navigationBars.firstMatch
+        let bar = hasSheet ? sheetBar : app.navigationBars.firstMatch
         return bar.exists ? bar.frame : nil
     }
 
@@ -132,6 +132,8 @@ extension Walk {
                 shown.frame.height, least - 0.5, "\(name): the height of \(shown.id)", file: file, line: line)
             XCTAssertFalse(shown.label.isEmpty, "\(name): \(shown.id) has no words", file: file, line: line)
         }
+        // On a turned phone the search takes the bar away.
+        guard bar != nil else { return }
         XCTAssertEqual(
             element("rooms.title").label, try roomsTitle(site), "\(name): the title", file: file, line: line)
     }
@@ -141,6 +143,7 @@ extension Walk {
 
     /// The letter of one's own avatar in the bar can be read on its ground, as both are drawn there.
     func checkAccount(_ name: String, _ frame: CGRect, picture: Data, file: StaticString, line: UInt) throws {
+        guard avatars?.looks[Mock.userName] != .png else { return }
         // Within the avatar, which is smaller than its button.
         let avatar = frame.insetBy(dx: frame.width / 2 - 12, dy: frame.height / 2 - 12)
         XCTAssertGreaterThanOrEqual(
@@ -152,9 +155,11 @@ extension Walk {
     /// of another colour than the line's ground.
     func checkBadges(_ name: String, picture: Data, file: StaticString, line: UInt) throws {
         let rooms = try rooms
+        guard !hasSheet else { return }
         let window = window
-        // The home indicator may lie over the last points.
-        let seen = rooms.lines.filter { $0.frame.minY >= rooms.top && $0.frame.maxY <= window.maxY - 40 }
+        // The home indicator may lie over the last points, and the search field stands over them.
+        let end = min(window.maxY - 40, free.maxY)
+        let seen = rooms.lines.filter { $0.frame.minY >= rooms.top && $0.frame.maxY <= end }
         guard seen.contains(where: { $0.badge != nil }) else {
             XCTAssertFalse(Self.withNumbers.contains(name), "\(name): no number", file: file, line: line)
             return
@@ -269,19 +274,30 @@ extension Walk {
         try await need("\(id) does not change") { (element(id).value as? String)?.hasPrefix(state) == true }
     }
 
-    /// The whole height of the workspaces' button opens the menu, not only its middle.
-    func expectMenuButtonTakesTaps(file: StaticString = #filePath, line: UInt = #line) async throws {
-        let frame = button("workspaces.menu").frame
-        let last = try item("rail.add_server")
+    /// The whole height of a button in the bar takes a tap, not only its middle: each tap lets `isOpen` hold,
+    /// and `close` ends it.
+    func expectTakesTaps(
+        _ id: String, isOpen: () -> Bool, close: () async throws -> Void, file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
         for distance in [0.0, -20, 20] {
+            let frame = button(id).frame
             app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: frame.midX, dy: frame.midY + distance)).tap()
-            let isOpen = try await wait(5) { last.exists }
-            XCTAssertTrue(isOpen, "no menu after a tap \(distance) points from the middle", file: file, line: line)
-            guard isOpen else { continue }
-            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
-            try await needNoMenu()
+            let opens = try await wait(5, isOpen)
+            XCTAssertTrue(opens, "\(id): a tap \(distance) points from the middle", file: file, line: line)
+            if opens { try await close() }
         }
+    }
+
+    func expectMenuButtonTakesTaps(file: StaticString = #filePath, line: UInt = #line) async throws {
+        let last = try item("rail.add_server")
+        try await expectTakesTaps(
+            "workspaces.menu", isOpen: { last.exists },
+            close: {
+                app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+                try await needNoMenu()
+            }, file: file, line: line)
     }
 
     // The server and the background
@@ -355,7 +371,8 @@ extension Walk {
         let marks = ["read", "history", "messages", "sync", "openroom", "chat."]
         let paths = Set(try await mock.requests(server))
         XCTAssertTrue(paths.contains("/api/v1/rooms.get"), "the server was not asked", file: file, line: line)
-        for path in paths where marks.contains(where: path.lowercased().contains) {
+        // An avatar's address has the name of its room.
+        for path in paths where !path.hasPrefix("/avatar/") && marks.contains(where: path.lowercased().contains) {
             XCTFail("the app asked for \(path)", file: file, line: line)
         }
     }

@@ -15,6 +15,10 @@ final class Phone {
     private(set) var core: RecordingCore!
     /// Of the running app.
     private(set) var window: FakeWindow!
+    /// The avatars of the running app; a picture is its bytes.
+    private(set) var pictures: PictureLoader<Data>!
+    /// Of the pauses between tries for a picture, and of nothing else.
+    let pictureClock = ManualClock()
     /// What the models of every app that ran here logged; it holds no address and no secret.
     let log = FakeLog()
     /// The lines the test's own mistakes bring; compared at its end.
@@ -32,7 +36,8 @@ final class Phone {
         let core = RecordingCore(FacadeCore(rustket))
         self.core = core
         window = FakeWindow()
-        app = AppModel(core: core, window: window, log: { [log] in log.write($0) })
+        pictures = PictureLoader(clock: pictureClock.model) { asset, _ in asset.bytes }
+        app = AppModel(core: core, window: window, pictures: pictures, log: { [log] in log.write($0) })
         app.launch()
         app.scene(.active)
         try await waitUntil("started, it is \(startWord), log \(log.lines)") { app.lifecycle.state == .started }
@@ -49,6 +54,7 @@ final class Phone {
         self.app = nil
         core = nil
         window = nil
+        pictures = nil
         try await waitUntil("the core gone") { rustket == nil }
         try await waitUntil("the user in the config") { dirs.configText().contains("user_id") }
     }
@@ -61,6 +67,7 @@ final class Phone {
             app = nil
             core = nil
             window = nil
+            pictures = nil
             dirs.remove()
         }
         guard let app else { return }

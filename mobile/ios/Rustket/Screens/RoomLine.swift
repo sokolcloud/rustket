@@ -80,7 +80,7 @@ private struct RowLine: View, Unprinted {
         // A blank keeps the line's height.
         let preview = row.preview.map { texts.resolve($0.text) } ?? " "
         HStack(alignment: isLarge ? .firstRow : .center, spacing: 12) {
-            Avatar(name: row.name, kind: look.kind, presence: look.presence)
+            Avatar(name: row.name, kind: look.kind, address: row.avatarUrl, presence: look.presence)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     RoomName(name: row.name, look: look, lines: isLarge ? 3 : 2)

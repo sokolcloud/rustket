@@ -61,9 +61,5 @@ final class GalleryWalk: XCTestCase {
         try await walk.shoot("11-form-landscape", to: walk.button("addServer.connect"))
     }
 
-    @MainActor
-    override func tearDown() async throws {
-        XCUIDevice.shared.orientation = .portrait
-        XCUIApplication().terminate()
-    }
+    override func tearDown() { Walk.end() }
 }

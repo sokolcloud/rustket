@@ -24,6 +24,7 @@ public final class AccountModel: Identifiable {
     @ObservationIgnored private var signOuts = 0
     @ObservationIgnored private let onShow: @MainActor () -> Void
     @ObservationIgnored private let onLeft: @MainActor () -> Void
+    @ObservationIgnored private let onReachable: @MainActor () -> Void
     @ObservationIgnored private let onSignedIn: @MainActor () -> Void
     @ObservationIgnored private let tell: @MainActor (LocalizedText) -> Void
     @ObservationIgnored private let log: @Sendable (String) -> Void
@@ -38,13 +39,15 @@ public final class AccountModel: Identifiable {
     }
 
     /// `onShow` runs after each state shown, `onSignedIn` before it when the account became signed in,
-    /// `onLeft` when whoever was signed in no longer is, `onList` after each list of rooms; `onNotice` gets
-    /// the notices once the state from before each is shown; `onLink` the address that the account's browser
-    /// window gave back, with the window's number; `tell` posts a message.
+    /// `onLeft` when whoever was signed in no longer is, `onReachable` when somebody has signed in or the
+    /// connection is back, `onList` after each list of rooms, `onSearch` when the person opens the search;
+    /// `onNotice` gets the notices once the state from before each is shown; `onLink` the address that the
+    /// account's browser window gave back, with the window's number; `tell` posts a message.
     init(
         calls: any AccountCalls, tracker: CallTracker, browser: BrowserDriver, clock: ModelClock = .system,
         onShow: @escaping @MainActor () -> Void, onLeft: @escaping @MainActor () -> Void = {},
-        onList: @escaping @MainActor () -> Void = {},
+        onReachable: @escaping @MainActor () -> Void = {}, onList: @escaping @MainActor () -> Void = {},
+        onSearch: @escaping @MainActor () -> Void = {},
         onSignedIn: @escaping @MainActor () -> Void,
         onNotice: @escaping @MainActor (AccountNotice) -> Void, onLink: @escaping @MainActor (String, Int) -> Void,
         tell: @escaping @MainActor (LocalizedText) -> Void,
@@ -57,6 +60,7 @@ public final class AccountModel: Identifiable {
         self.clock = clock
         self.onShow = onShow
         self.onLeft = onLeft
+        self.onReachable = onReachable
         self.onSignedIn = onSignedIn
         self.tell = tell
         self.log = log
@@ -65,7 +69,8 @@ public final class AccountModel: Identifiable {
         self.state = state
         stateSince = clock.now()
         let strip = StripModel(clock: clock)
-        let rooms = RoomListModel(strip: strip)
+        let rooms = RoomListModel(
+            strip: strip, filter: FilterSender(calls: calls, tracker: tracker, clock: clock), onSearch: onSearch)
         self.strip = strip
         self.rooms = rooms
         login = LoginModel(
@@ -111,6 +116,12 @@ public final class AccountModel: Identifiable {
         calls?.reconnect()
     }
 
+    /// A picture of this workspace's server.
+    func fetchAsset(_ address: String) async throws -> Asset {
+        guard let calls else { throw FfiError.AccountStopped }
+        return try await tracker.run { try await calls.fetchAsset(address) }
+    }
+
     /// The app came to the front or went to the background.
     func scene(inFront: Bool) {
         if !inFront { rooms.letGo() }
@@ -146,6 +157,7 @@ public final class AccountModel: Identifiable {
         // A call that changed nothing brings the same state again: its times go on.
         if state.revision != self.state.revision { stateSince = clock.now() }
         let entered = state.phase == .signedIn && self.state.phase != .signedIn
+        let isBack = Self.isOnline(state) && !Self.isOnline(self.state)
         self.state = state
         let session = rooms.take(state)
         if session == .left || session == .replaced {
@@ -155,10 +167,15 @@ public final class AccountModel: Identifiable {
         }
         if session != .left, [.signedIn, .suspended].contains(state.phase) { strip.show(state, at: stateSince) }
         if session == .entered || session == .replaced { feed?.readList() }
+        if isBack || session == .entered || session == .replaced { onReachable() }
         if case .signedOut = state.phase { signingOut = false }
         login.show(state)
         if entered { onSignedIn() }
         onShow()
+    }
+
+    private static func isOnline(_ state: AccountSnapshot) -> Bool {
+        state.phase == .signedIn && state.connection == .online
     }
 }
 

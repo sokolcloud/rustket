@@ -24,7 +24,7 @@ struct LinkRoute: Equatable, Sendable, Unprinted {
     /// Comes alone.
     var warning: Warning?
     /// The link names a room of the selected workspace.
-    var isRoom = false
+    var room: RoomRequest?
     /// The account whose browser sign-in can no longer finish.
     var cancelLogin: String?
 
@@ -41,7 +41,8 @@ enum LinkRouter {
         case .loginCancelled(let id): return LinkRoute(select: id, message: L10n.deeplink_duplicate_token)
         case .authError(let id, let reason):
             return LinkRoute(select: id, message: L10n.mobile_link_auth_error(error: reason))
-        case .openRoom(let id, _, _, _): return LinkRoute(select: id, isRoom: true)
+        case .openRoom(let id, let rid, let path, _):
+            return LinkRoute(select: id, room: RoomRequest(server: id, rid: rid, path: path))
         case .offerAddServer(let url): return LinkRoute(addServer: url)
         case .otherOrigin(let id, let url):
             return LinkRoute(

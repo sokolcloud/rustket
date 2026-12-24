@@ -48,6 +48,10 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     private var cancelOwed = false
     private var confirmAnswer: (@Sendable (_ id: UInt64, _ accept: Bool) async throws -> LoginOutcome)?
     private var begunServices: [String?] = []
+    private var givenFilters: [String] = []
+    private var filterAnswer: (@Sendable (_ filter: String) -> Void)?
+    private var askedAssets: [String] = []
+    private var assetAnswer: (@Sendable (_ url: String) async throws -> Asset)?
 
     init(_ id: String = "a", state: AccountSnapshot? = nil) {
         self.id = id
@@ -68,6 +72,10 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     var signIns: [String] { lock.withLock { users } }
     /// The services of the browser sign-ins, in order; nil: the web app.
     var begun: [String?] { lock.withLock { begunServices } }
+    /// The filters of the room list, in order.
+    var filters: [String] { lock.withLock { givenFilters } }
+    /// The addresses of the pictures asked for, in order.
+    var assets: [String] { lock.withLock { askedAssets } }
     var observer: (any AccountObserver)? { lock.withLock { currentObserver } }
 
     // What the test sets. An answer that is not set succeeds and changes the phase.
@@ -125,6 +133,14 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     /// Without an answer accepting signs in and refusing ends the sign-in.
     func onConfirm(_ answer: @escaping @Sendable (_ id: UInt64, _ accept: Bool) async throws -> LoginOutcome) {
         lock.withLock { confirmAnswer = answer }
+    }
+
+    /// Runs in the call, off the main actor.
+    func onFilter(_ answer: @escaping @Sendable (_ filter: String) -> Void) { lock.withLock { filterAnswer = answer } }
+
+    /// Without an answer a picture is a PNG of no bytes.
+    func onAsset(_ answer: @escaping @Sendable (_ url: String) async throws -> Asset) {
+        lock.withLock { assetAnswer = answer }
     }
 
     /// The next revision of the state, signed out, with this on the sign-in screen.
@@ -251,6 +267,20 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     }
 
     func reconnect() { lock.withLock { madeCalls.append("reconnect") } }
+
+    func setRoomFilter(_ filter: String) {
+        let answer = lock.withLock { filterAnswer }
+        answer?(filter)
+        lock.withLock { givenFilters.append(filter) }
+    }
+
+    func fetchAsset(_ url: String) async throws -> Asset {
+        let answer = lock.withLock {
+            askedAssets.append(url)
+            return assetAnswer
+        }
+        return try await answer?(url) ?? Records.asset()
+    }
 
     private func read<T>(_ value: () -> T) -> T {
         lock.withLock {

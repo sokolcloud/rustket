@@ -227,8 +227,5 @@ final class SignInWalk: XCTestCase {
         try await walk.needNoAlert()
     }
 
-    @MainActor
-    override func tearDown() async throws {
-        XCUIApplication().terminate()
-    }
+    override func tearDown() { Walk.end() }
 }

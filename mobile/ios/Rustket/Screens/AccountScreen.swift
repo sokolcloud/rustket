@@ -46,8 +46,16 @@ struct AccountScreen: View {
     }
 
     private var person: some View {
+        let who = Labels.who(account.state.me, account.info)
+        return HStack(spacing: 12) {
+            Avatar(name: who ?? app.label(account), kind: .direct, address: account.state.me?.avatarUrl ?? "")
+            names(who)
+        }
+    }
+
+    private func names(_ who: String?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let who = Labels.who(account.state.me, account.info) {
+            if let who {
                 Text(verbatim: texts.resolve(L10n.mobile_home_signed_in_as(user: who)))
                     .font(.headline)
                     .accessibilityIdentifier("home.user")

@@ -12,6 +12,7 @@ final class PlacesTests: XCTestCase {
     private let b = FakeAccount("b")
     private var core: FakeCore!
     private var app: AppModel!
+    private let pictures = PictureLoader<Int> { _, _ in nil }
     private var revision: UInt64 = 10
 
     /// Two workspaces, each signed in with the rooms "general" and "random".
@@ -22,7 +23,7 @@ final class PlacesTests: XCTestCase {
         }
         core = FakeCore([a, b])
         let log = log
-        app = AppModel(core: core, clock: clock.model, log: { log.write($0) })
+        app = AppModel(core: core, pictures: pictures, clock: clock.model, log: { log.write($0) })
         app.launch()
         app.scene(.active)
         try await waitUntil("started") { app.screen == .home(id: "a") }
@@ -280,12 +281,31 @@ final class PlacesTests: XCTestCase {
         core.fake("d")?.set(rooms(20, "general"))
         try core.fake("d")?.publish()
         try await waitUntil("signed in") { app.screen == .home(id: "d") }
-        // Something of each model is under way: a wait, a hold, a page.
+        // Something of each model is under way: a wait, a hold, a page, a link, a search, a picture.
         try await waitUntil("the strip waits") { !clock.waits.isEmpty }
-        account.object?.rooms.scroll(true)
         app.open(room)
+        app.setPath([], for: "d")
+        core.fake("d")?.set(rooms(21, loaded: false))
+        try core.fake("d")?.publish()
+        try await waitUntil("loading") { account.object?.rooms.latest.revision == 21 }
+        core.onLink { _ in .openRoom(serverId: "d", rid: "later", path: nil, messageId: nil) }
+        app.handleLink("rocketchat://x")
+        try await waitUntil("the request") { app.roomRequest != nil }
+        account.object?.rooms.scroll(true)
+        account.object?.rooms.openSearch()
+        account.object?.rooms.type("gen")
+        try await waitUntil("the search waits") { clock.waits.contains(FilterSender.pause) }
+        let picture = Gate()
+        core.fake("d")?.onAsset { _ in
+            await picture.pass()
+            throw FfiError.Timeout
+        }
+        _ = pictures.ask(server: "d", address: "/avatar/x", pixels: 1, for: UUID())
+        try await waitUntil("a picture under way") { core.fake("d")?.assets.count == 1 }
         XCTAssertNotNil(calls.object)
         try await remove("d")
+        // The call holds them until it returns.
+        picture.open()
         try await waitUntil("the model is freed") { account.object == nil }
         try await waitUntil("the calls are freed") { calls.object == nil }
         XCTAssertEqual(clock.waits, [])

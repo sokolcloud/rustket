@@ -69,6 +69,28 @@ final class RoomListRulesTests: XCTestCase {
         }
     }
 
+    func testWhichRoomALinkOpens() throws {
+        let cases = try RoomListTable.read().link
+        unique(cases.map(\.name))
+        for test in cases {
+            let rooms = test.rows.map { Records.row($0.rid, name: $0.name, roomName: $0.roomName) }
+            // In two sections: the order goes through both.
+            let sections = [Array(rooms.prefix(1)), Array(rooms.dropFirst())].enumerated().map {
+                RoomSection(
+                    id: "\($0.offset)", kind: nil, title: .verbatim(text: "x"), rooms: $0.element, folded: nil)
+            }
+            let list = RoomListSnapshot(revision: 1, filter: test.filter, loaded: test.loaded, sections: sections)
+            let request = RoomRequest(server: "s", rid: test.rid, path: test.path)
+            let then: LinkCase.Then =
+                switch RoomLinks.decide(request, list: list, loaded: test.loaded, signedIn: test.signedIn) {
+                case .wait: .wait
+                case .notFound: .notFound
+                case .open(let row): .open(row.rid)
+                }
+            XCTAssertEqual(then, test.then, test.name)
+        }
+    }
+
     /// A table that says more than is read here is not passed over.
     func testAnUnknownMemberOrWordFails() throws {
         let good = """
@@ -91,5 +113,17 @@ final class RoomListRulesTests: XCTestCase {
             XCTAssertThrowsError(try strip(wrong))
         }
         XCTAssertThrowsError(try strip("\"online\"", "\"done\""))
+        func link(_ then: String, _ row: String = "") throws {
+            let json = """
+                {"name": "n", "rid": null, "path": null, "signedIn": true, "filter": "", "loaded": true,
+                 "rows": [\(row)], "then": \(then)}
+                """
+            _ = try JSONDecoder().decode(LinkCase.self, from: Data(json.utf8))
+        }
+        XCTAssertNoThrow(try link("{\"open\": \"R\"}", "{\"rid\": \"R\", \"roomName\": \"r\", \"name\": \"r\"}"))
+        for wrong in ["\"open\"", "{\"close\": \"R\"}", "{\"open\": \"R\", \"x\": 1}", "{\"open\": null}"] {
+            XCTAssertThrowsError(try link(wrong))
+        }
+        XCTAssertThrowsError(try link("\"wait\"", "{\"rid\": \"R\", \"name\": \"r\"}"))
     }
 }

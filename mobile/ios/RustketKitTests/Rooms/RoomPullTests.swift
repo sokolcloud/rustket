@@ -49,7 +49,10 @@ final class RoomSecretsTests: XCTestCase {
     private var rooms: RoomListModel!
 
     override func setUp() async throws {
-        rooms = RoomListModel(strip: StripModel(clock: ManualClock().model))
+        let clock = ManualClock().model
+        rooms = RoomListModel(
+            strip: StripModel(clock: clock),
+            filter: FilterSender(calls: FakeAccount(), tracker: CallTracker(), clock: clock))
         _ = rooms.take(Records.state(2, phase: .signedIn, connection: .online, user: "alice"))
     }
 

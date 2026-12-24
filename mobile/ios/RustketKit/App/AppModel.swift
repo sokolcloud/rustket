@@ -12,6 +12,7 @@ public final class AppModel {
     public let leave: LeaveGuard
     public let messages = Messages()
     public let browser: BrowserDriver
+    public let roomPrefs: RoomPrefsModel
     /// The last link named another address of a known server.
     public private(set) var warning: LinkWarning?
     /// In the core's order; empty before the start.
@@ -22,6 +23,18 @@ public final class AppModel {
             account(old.server)?.rooms.open(nil)
         }
     }
+    /// The room a link names, until it is found, not found or given up. Never shown, never logged.
+    @ObservationIgnored private(set) var roomRequest: RoomRequest? {
+        didSet { endCalm() }
+    }
+    /// Counts how long the request's account has been up to date.
+    @ObservationIgnored private var calm: Task<Void, Never>?
+    @ObservationIgnored private var isCalm = false
+    /// The links from outside, and the newest one that the core has answered.
+    @ObservationIgnored private var links = 0
+    @ObservationIgnored private var answered = 0
+    /// The newest link that has led somewhere.
+    @ObservationIgnored private var led = 0
     /// The ids of the servers being removed.
     public private(set) var removing: Set<String> = []
 
@@ -29,6 +42,7 @@ public final class AppModel {
     @ObservationIgnored private var core: (any CoreCalls)?
     @ObservationIgnored private let tracker: CallTracker
     @ObservationIgnored private let network: NetworkLink
+    @ObservationIgnored private let pictures: (any AccountPictures)?
     @ObservationIgnored private let clock: ModelClock
     @ObservationIgnored private let log: @Sendable (String) -> Void
     @ObservationIgnored private var scenes = SceneTracker()
@@ -57,16 +71,19 @@ public final class AppModel {
         weak var app: AppModel?
     }
 
-    /// The core that `makeCore` gives ends with this model: the caller keeps no reference to it.
-    public convenience init(
-        log: @escaping @Sendable (String) -> Void, window: any BrowserWindow, makeCore: () throws -> Rustket
+    /// The core that `makeCore` gives ends with this model: the caller keeps no reference to it. `pictures`
+    /// is the caller's, for its views; this model tells it of the accounts and closes it.
+    public convenience init<Picture>(
+        log: @escaping @Sendable (String) -> Void, window: any BrowserWindow, pictures: PictureLoader<Picture>,
+        makeCore: () throws -> Rustket
     ) throws {
-        self.init(core: FacadeCore(try makeCore()), window: window, log: log)
+        self.init(core: FacadeCore(try makeCore()), window: window, pictures: pictures, log: log)
     }
 
     /// Without a window a browser sign-in cannot open.
     init(
-        core: any CoreCalls, window: (any BrowserWindow)? = nil, clock: ModelClock = .system,
+        core: any CoreCalls, window: (any BrowserWindow)? = nil, pictures: (any AccountPictures)? = nil,
+        clock: ModelClock = .system,
         log: @escaping @Sendable (String) -> Void
     ) {
         let owner = Owner()
@@ -75,13 +92,16 @@ public final class AppModel {
         self.tracker = tracker
         self.clock = clock
         self.log = log
+        self.pictures = pictures
         network = NetworkLink(core)
+        roomPrefs = RoomPrefsModel(calls: core, tracker: tracker)
         lastSettings = core.appSettings()
         lifecycle = LifecycleDriver(
             calls: core, tracker: tracker,
             termsPending: { owner.app?.terms.state.pending ?? true },
             started: { _ in
                 owner.app?.terms.readAgain()
+                owner.app?.roomPrefs.read()
                 owner.app?.refreshAccounts()
             },
             log: log)
@@ -101,6 +121,7 @@ public final class AppModel {
             },
             shown: { owner.app?.canAsk($0, $1) ?? false },
             leave: { owner.app?.go($0, from: $1) },
+            changed: { owner.app?.questionChanged($0) },
             log: log)
         browser = BrowserDriver(
             window: window,
@@ -108,6 +129,10 @@ public final class AppModel {
             onSettled: { owner.app?.settle() },
             log: log)
         owner.app = self
+        pictures?.connect { server, address in
+            guard let account = owner.app?.account(server) else { throw FfiError.AccountStopped }
+            return try await account.fetchAsset(address)
+        }
     }
 
     /// Before the first `scene(_:)`: a move to the background waits for the start, so also for this.
@@ -142,6 +167,8 @@ public final class AppModel {
         guard !closed, !terms.state.pending, accounts.contains(where: { $0.id == id }) else { return }
         if navigator.addServer { addServer.clear() }
         waiting = nil
+        dropRequest { $0 != id }
+        for account in accounts where account.id != id { account.rooms.closeSearch() }
         navigator = Navigator(selected: id)
         leave.screenChanged()
     }
@@ -150,6 +177,7 @@ public final class AppModel {
         guard !closed, !terms.state.pending, !navigator.addServer else { return }
         addServer.clear()
         waiting = nil
+        dropRequest()
         navigator = Navigator(selected: navigator.selected, addServer: true)
         leave.screenChanged()
     }
@@ -170,6 +198,12 @@ public final class AppModel {
             row = rooms.row(rid)
             guard row != nil else { return }
         }
+        dropRequest()
+        show(place, row, of: id)
+    }
+
+    private func show(_ place: HomePlace, _ row: RoomRow?, of id: String) {
+        guard let rooms = account(id)?.rooms else { return }
         navigator.path = HomePath(server: id, places: [place])
         rooms.open(row)
         rooms.letGo()
@@ -183,8 +217,11 @@ public final class AppModel {
         navigator.path = places.isEmpty ? nil : HomePath(server: server, places: places)
     }
 
-    private func closePlaces(of id: String) {
+    /// Whoever was signed in no longer is, or the workspace is gone.
+    private func left(_ id: String) {
         if navigator.path?.server == id { navigator.path = nil }
+        dropRequest { $0 == id }
+        pictures?.drop(id)
     }
 
     /// The person left the open room elsewhere, or it was deleted.
@@ -218,6 +255,7 @@ public final class AppModel {
         for account in accounts {
             account.scene(inFront: move == .foreground)
         }
+        pictures?.scene(inFront: move == .foreground)
         switch move {
         case .foreground:
             lifecycle.foreground()
@@ -259,7 +297,8 @@ public final class AppModel {
         switch source {
         case .outside:
             guard takesLink() else { return }
-            Task { await follow(address) }
+            links += 1
+            Task { [links] in await follow(address, number: links) }
         case .window(let id, let number):
             guard !closed else { return }
             Task { await answer(address, ofWindow: number, of: id) }
@@ -278,6 +317,9 @@ public final class AppModel {
         terms.close()
         leave.close()
         browser.close()
+        roomPrefs.close()
+        pictures?.close()
+        roomRequest = nil
         for account in accounts {
             account.close()
         }
@@ -301,7 +343,7 @@ public final class AppModel {
         accounts = next
         for account in gone {
             account.close()
-            closePlaces(of: account.id)
+            left(account.id)
         }
         leave.screenChanged()
     }
@@ -322,8 +364,17 @@ public final class AppModel {
         }
     }
 
+    private func questionChanged(_ change: LeaveGuard.Change) {
+        switch change {
+        // Whoever is asked now has gone on from the link to something else.
+        case .asked: dropRequest()
+        case .stayed: followRequest()
+        }
+    }
+
     private func go(_ leave: Leave, from id: String) {
         guard !closed else { return }
+        dropRequest { $0 == id }
         switch leave {
         case .signOut:
             guard let account = account(id) else { return }
@@ -365,9 +416,16 @@ public final class AppModel {
             onShow: { [weak self] in
                 self?.leave.screenChanged()
                 self?.settle()
+                self?.followRequest()
             },
-            onLeft: { [weak self] in self?.closePlaces(of: id) },
-            onList: { [weak self] in self?.closeGoneRoom(of: id) },
+            onLeft: { [weak self] in self?.left(id) },
+            onReachable: { [weak self] in self?.pictures?.retry(id) },
+            onList: { [weak self] in
+                self?.closeGoneRoom(of: id)
+                self?.followRequest()
+            },
+            // The link has closed its own: this one is the person's.
+            onSearch: { [weak self] in self?.dropRequest { $0 == id } },
             onSignedIn: { [weak self] in self?.lifecycle.signedIn() },
             onNotice: { [weak self] in self?.noticed($0, from: id) },
             onLink: { [weak self] in self?.handleLink($0, from: .window(serverId: id, number: $1)) },
@@ -380,6 +438,10 @@ public final class AppModel {
     private func noticed(_ notice: AccountNotice, from id: String) {
         guard let account = account(id) else { return }
         if case .loginProgress(let outcome) = notice { return bring(LinkRouter.progress(outcome, of: id)) }
+        if case .avatarChanged(let username, let userId, let rid, let discussions) = notice {
+            let rooms = Set(discussions + [rid].compactMap { $0 })
+            pictures?.changed(ChangedAvatar(username: username, userId: userId, rooms: rooms), of: id)
+        }
         let text = NoticeText.of(notice, server: label(account), inBrowser: account.login.lastInBrowser)
         if let text { messages.post(text) }
     }
@@ -434,8 +496,13 @@ public final class AppModel {
 
     private func logDroppedLink() { log("link dropped: a sign-in is in the browser") }
 
-    /// A link from outside.
-    private func follow(_ address: String) async {
+    /// A link from outside. Whichever is answered first: no older one's room takes the place of what a newer one
+    /// has led to, and one that leads nowhere takes nothing away.
+    private func follow(_ address: String, number: Int) async {
+        defer {
+            answered = max(answered, number)
+            followRequest()
+        }
         // Both may have changed before the start.
         guard await lifecycle.untilStarted(), takesLink(), let core else { return }
         browser.linksUnderWay += 1
@@ -456,7 +523,8 @@ public final class AppModel {
             let goesOn = isInBrowser && !accounts.contains { $0.login.isCutOff }
             route = LinkRouter.failed(Self.info(error), meant: meant, othersGoOn: goesOn || !now.isEmpty)
         }
-        guard !closed else { return }
+        guard !closed, route.room == nil || number > led else { return }
+        if route.leadsAway { led = max(led, number) }
         apply(route)
     }
 
@@ -500,13 +568,18 @@ public final class AppModel {
             return
         }
         if let next = route.warning {
+            dropRequest()
             warnings += 1
             warning = LinkWarning(id: warnings, title: next.title, body: next.body)
             return
         }
         if let id = route.select { select(id) }
         if let address = route.addServer { offer(address) }
-        if route.isRoom { log("link: no screen for its room yet") }
+        if let room = route.room, selectedAccount?.id == room.server {
+            // Only the whole list tells whether the room is there.
+            account(room.server)?.rooms.closeSearch()
+            roomRequest = room
+        }
         if let id = route.cancelLogin { account(id)?.login.cancel() }
         if let message = route.message { messages.post(message) }
     }
@@ -515,8 +588,55 @@ public final class AppModel {
     private func offer(_ address: String) {
         guard !terms.state.pending, addServer.prefill(address) else { return }
         waiting = nil
+        dropRequest()
         navigator = Navigator(selected: navigator.selected, addServer: true)
         leave.screenChanged()
+    }
+
+    /// Opens the room a link names once the list has it, or says that it does not. A link that came under the
+    /// question whether to leave waits for its end.
+    private func followRequest() {
+        // A newer link that is being looked at may name another room.
+        guard !closed, answered == links, leave.ask == nil, let request = roomRequest,
+            let account = account(request.server)
+        else { return }
+        let (state, list) = (account.state, account.rooms.latest)
+        watchCalm(state.phase == .signedIn && state.connection == .online && state.sync == .idle)
+        // The list stays loaded while the account is away, and does not know yet what came meanwhile.
+        let isComplete = list.loaded && isCalm
+        let isIn = [.signedIn, .suspended].contains(state.phase)
+        switch RoomLinks.decide(request, list: list, loaded: isComplete, signedIn: isIn) {
+        case .wait: return
+        case .open(let row):
+            roomRequest = nil
+            show(.room(rid: row.rid), row, of: request.server)
+        case .notFound:
+            roomRequest = nil
+            messages.post(L10n.mobile_link_room_not_found)
+        }
+    }
+
+    /// The state comes before the list of the same change: it must last a moment.
+    private func watchCalm(_ isUpToDate: Bool) {
+        guard isUpToDate else { return endCalm() }
+        guard calm == nil else { return }
+        calm = Task { [weak self, clock] in
+            do { try await clock.wait(clock.now() + .seconds(1)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            isCalm = true
+            followRequest()
+        }
+    }
+
+    private func endCalm() {
+        calm?.cancel()
+        calm = nil
+        isCalm = false
+    }
+
+    /// The person went elsewhere: the link does not take over the screen when the list comes.
+    private func dropRequest(_ isOf: (String) -> Bool = { _ in true }) {
+        if let request = roomRequest, isOf(request.server) { roomRequest = nil }
     }
 
     private func open(_ id: String, opened: (any AccountCalls)?, core: any CoreCalls) -> AccountModel? {

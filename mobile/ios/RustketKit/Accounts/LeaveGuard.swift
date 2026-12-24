@@ -33,6 +33,7 @@ public final class LeaveGuard {
     @ObservationIgnored private let pending: @MainActor (String) async throws -> Bool
     @ObservationIgnored private let shown: @MainActor (Leave, String) -> Bool
     @ObservationIgnored private let leave: @MainActor (Leave, String) -> Void
+    @ObservationIgnored private let changed: @MainActor (Change) -> Void
     @ObservationIgnored private let log: @Sendable (String) -> Void
     /// Of the last question to the core: the answers to the ones before it are dropped.
     @ObservationIgnored private var number = 0
@@ -43,18 +44,22 @@ public final class LeaveGuard {
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var closed = false
 
+    /// `asked`: the person began to leave; `stayed`: the question is gone and nothing is left.
+    enum Change { case asked, stayed }
+
     /// `pending` asks the core for a server id, `shown` says whether that workspace is on screen and there
-    /// is something to leave, and `leave` does it. The closures are kept after `close()`, so they must not
-    /// hold the core.
+    /// is something to leave, and `leave` does it; `changed` runs after `ask` has changed. The closures are
+    /// kept after `close()`, so they must not hold the core.
     init(
         bound: Duration = .seconds(5), pending: @escaping @MainActor (String) async throws -> Bool,
         shown: @escaping @MainActor (Leave, String) -> Bool, leave: @escaping @MainActor (Leave, String) -> Void,
-        log: @escaping @Sendable (String) -> Void
+        changed: @escaping @MainActor (Change) -> Void = { _ in }, log: @escaping @Sendable (String) -> Void
     ) {
         self.bound = bound
         self.pending = pending
         self.shown = shown
         self.leave = leave
+        self.changed = changed
         self.log = log
     }
 
@@ -62,6 +67,7 @@ public final class LeaveGuard {
         guard !closed, ask == nil, shown(leave, serverId) else { return }
         (warned, decided) = (false, false)
         askCore(LeaveAsk(id: number + 1, serverId: serverId, leave: leave, step: .asking))
+        changed(.asked)
     }
 
     /// The warning's "anyway": the sign-out goes on, the removal shows its question unless that was
@@ -81,13 +87,13 @@ public final class LeaveGuard {
 
     /// An answer still coming is dropped.
     public func cancel() {
-        end()
+        stay()
     }
 
     /// After every change of what is on screen, and of an account: a question about another workspace
     /// goes, and one about a sign-out once the account is signed out.
     func screenChanged() {
-        if let ask, !shown(ask.leave, ask.serverId) { end() }
+        if let ask, !shown(ask.leave, ask.serverId) { stay() }
     }
 
     func close() {
@@ -121,7 +127,7 @@ public final class LeaveGuard {
         guard let ask, number == question, ask.step == .asking else { return }
         timer?.cancel()
         if let problem { log(problem) }
-        guard shown(ask.leave, ask.serverId) else { return end() }
+        guard shown(ask.leave, ask.serverId) else { return stay() }
         if waits {
             self.ask = ask.at(.warning)
         } else {
@@ -136,6 +142,12 @@ public final class LeaveGuard {
             end()
             leave(ask.leave, ask.serverId)
         }
+    }
+
+    private func stay() {
+        guard ask != nil else { return }
+        end()
+        changed(.stayed)
     }
 
     private func end() {

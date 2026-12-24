@@ -10,6 +10,7 @@ struct RoomListTable: Decodable {
     let content: [ContentCase]
     let strip: [StripCase]
     let time: [TimeCase]
+    let link: [LinkCase]
 
     static func read() throws -> RoomListTable {
         // <repo>/mobile/ios/RustketKitTests/Support/RuleTable.swift
@@ -27,6 +28,7 @@ struct RoomListTable: Decodable {
         content = try members.decode([ContentCase].self, forKey: .content)
         strip = try members.decode([StripCase].self, forKey: .strip)
         time = try members.decode([TimeCase].self, forKey: .time)
+        link = try members.decode([LinkCase].self, forKey: .link)
     }
 }
 
@@ -198,6 +200,57 @@ struct TimeCase: Decodable {
     }
 }
 
+struct LinkCase: Decodable {
+    let name: String
+    let rid, path: String?
+    let signedIn: Bool
+    let filter: String
+    let loaded: Bool
+    let rows: [Row]
+    let then: Then
+
+    enum Then: Equatable {
+        case wait, notFound
+        case open(String)
+    }
+
+    struct Row: Decodable {
+        let rid, roomName, name: String
+
+        private enum Member: String, CodingKey, CaseIterable { case rid, roomName, name }
+
+        init(from decoder: Decoder) throws {
+            let members = try decoder.members(Member.self)
+            rid = try members.decode(String.self, forKey: .rid)
+            roomName = try members.decode(String.self, forKey: .roomName)
+            name = try members.decode(String.self, forKey: .name)
+        }
+    }
+
+    private enum Member: String, CodingKey, CaseIterable {
+        case name, rid, path, signedIn, filter, loaded, rows, then
+    }
+    private enum Word: String, Decodable { case wait, notFound }
+    private enum Open: String, CodingKey, CaseIterable { case open }
+
+    init(from decoder: Decoder) throws {
+        let members = try decoder.members(Member.self)
+        name = try members.decode(String.self, forKey: .name)
+        rid = try members.decode(String?.self, forKey: .rid)
+        path = try members.decode(String?.self, forKey: .path)
+        signedIn = try members.decode(Bool.self, forKey: .signedIn)
+        filter = try members.decode(String.self, forKey: .filter)
+        loaded = try members.decode(Bool.self, forKey: .loaded)
+        rows = try members.decode([Row].self, forKey: .rows)
+        let then = try members.superDecoder(forKey: .then)
+        switch try then.word(Word.self) {
+        case .wait?: self.then = .wait
+        case .notFound?: self.then = .notFound
+        case nil: self.then = .open(try then.members(Open.self).decode(String.self, forKey: .open))
+        }
+    }
+}
+
 struct Unknown: Error { let what: String }
 
 private struct AnyMember: CodingKey {
@@ -210,7 +263,7 @@ private struct AnyMember: CodingKey {
 
 extension Decoder {
     /// An object with exactly these members.
-    fileprivate func members<Key: CodingKey & CaseIterable>(_ keys: Key.Type) throws -> KeyedDecodingContainer<Key> {
+    func members<Key: CodingKey & CaseIterable>(_ keys: Key.Type) throws -> KeyedDecodingContainer<Key> {
         let given = Set(try container(keyedBy: AnyMember.self).allKeys.map(\.stringValue))
         guard given == Set(Key.allCases.map(\.stringValue)) else {
             throw Unknown(what: "members of \(codingPath.map(\.stringValue)): \(given.sorted())")

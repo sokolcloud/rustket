@@ -2,8 +2,49 @@ import RustketCore
 import RustketKit
 import SwiftUI
 
-/// The short messages, one at a time, above the bottom edge and the keyboard. The screen gives them
-/// room, so that they lie over no button.
+/// What stands at the lower edge of the screens on top.
+@MainActor
+@Observable
+final class LowerBars {
+    /// The upper edge of the system's bar in the window, by the screen's id. While one screen takes another's
+    /// place there are two.
+    fileprivate(set) var tops: [String: CGFloat] = [:]
+    /// The height of the short message above such a bar; 0: there is none.
+    fileprivate(set) var message: CGFloat = 0
+}
+
+extension View {
+    /// The screen may have a bar of the system at its lower edge: the short messages stand above it, over the
+    /// screen, which makes room for `LowerBars.message` itself.
+    func hasLowerBar(_ id: String) -> some View { modifier(WatchLowerBar(id: id)) }
+}
+
+private struct WatchLowerBar: ViewModifier {
+    let id: String
+
+    @Environment(LowerBars.self) private var bars: LowerBars?
+    @State private var top: CGFloat?
+    @State private var isOnTop = false
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self) {
+                $0.frame(in: .global).maxY
+            } action: {
+                top = $0
+            }
+            .onChange(of: isOnTop ? top : nil) { _, top in bars?.tops[id] = top }
+            .onAppear { isOnTop = true }
+            .onDisappear {
+                isOnTop = false
+                bars?.tops[id] = nil
+            }
+    }
+}
+
+/// The short messages, one at a time, above the bottom edge and the keyboard. The screen gets less room, so
+/// that they lie over no button. A bar of the system would not move for that: over a screen with one they lie
+/// above the bar.
 struct MessageBar: ViewModifier {
     let messages: Messages
     /// The sign-in window lies over the app.
@@ -13,6 +54,7 @@ struct MessageBar: ViewModifier {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.scenePhase) private var phase
     @State private var height = CGFloat.infinity
+    @State private var lowerBars = LowerBars()
     /// The newest message that was announced.
     @State private var said: Int?
 
@@ -29,10 +71,22 @@ struct MessageBar: ViewModifier {
         let time = Time(
             id: message?.id, stays: messages.stays(voiceOver: voiceOver, inFront: phase == .active && !covered))
         content
+            .environment(lowerBars)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let message {
-                    AtMost(height: height / 2) {
-                        MessageCard(text: message.text) { messages.close(message.id) }
+                if let message, lowerBars.tops.isEmpty { card(message) }
+            }
+            .overlay {
+                if let message, let top = lowerBars.tops.values.min() {
+                    GeometryReader { area in
+                        card(message)
+                            .onGeometryChange(for: CGFloat.self) {
+                                $0.size.height
+                            } action: {
+                                lowerBars.message = $0
+                            }
+                            .onDisappear { lowerBars.message = 0 }
+                            .padding(.bottom, max(0, area.frame(in: .global).maxY - top))
+                            .frame(maxHeight: .infinity, alignment: .bottom)
                     }
                 }
             }
@@ -51,6 +105,12 @@ struct MessageBar: ViewModifier {
                 do { try await Task.sleep(for: stays) } catch { return }
                 messages.close(message.id)
             }
+    }
+
+    private func card(_ message: ShownMessage) -> some View {
+        AtMost(height: height / 2) {
+            MessageCard(text: message.text) { messages.close(message.id) }
+        }
     }
 }
 

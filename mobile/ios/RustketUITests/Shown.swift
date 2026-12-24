@@ -17,14 +17,21 @@ struct Shown {
             frame = element.frame
         }
 
-        /// For a message: the identifier, else the words.
-        var name: String { id.isEmpty ? "\"\(label)\"" : id }
+        /// For a message: the identifier, else the words, else what there is.
+        var name: String {
+            if id.isEmpty, label.isEmpty { return "\"\" (type \(type.rawValue), \(frame))" }
+            return id.isEmpty ? "\"\(label)\"" : id
+        }
     }
 
     /// Buttons, links and text fields outside the keyboard and an open menu.
     private(set) var controls: [Part] = []
     /// The lines of an open menu, whose height the system decides.
     private(set) var menu: [Part] = []
+    /// The system's search field, its "Clear text" and "close", whose sizes the system decides.
+    private(set) var search: [Part] = []
+    /// Of the display's sheet: "Close" in its bar, and the system's handle above it.
+    private(set) var sheet: [Part] = []
     /// An alert is open: the system draws it and holds the rest back.
     private(set) var hasAlert = false
     /// The list of the rooms shows.
@@ -32,30 +39,62 @@ struct Shown {
     private var keyboard: [Part] = []
 
     init(_ snapshot: any XCUIElementSnapshot) {
-        add(snapshot, inKeyboard: false, inMenu: false)
+        add(snapshot, inKeyboard: false, inMenu: false, inSearch: false)
+        takeCloseOfSearch()
+        guard let close = controls.first(where: { $0.id == "display.close" }) else { return }
+        func isOfBar(_ part: Part) -> Bool {
+            // iOS 27.3 names the handle, 27.2 does not.
+            part == close
+                || part.type == .button && ["", "SheetGrabber"].contains(part.id)
+                    && part.frame.midY < close.frame.minY
+        }
+        sheet = controls.filter(isOfBar)
+        controls.removeAll(where: isOfBar)
+    }
+
+    /// "close" stands beside the field. What is around the two differs from one iOS to the next, and on 26.5 from
+    /// one moment to the next: only the field itself tells it.
+    private mutating func takeCloseOfSearch() {
+        guard let field = search.first(where: { $0.type == .searchField })?.frame else { return }
+        func isBeside(_ part: Part) -> Bool {
+            part.type == .button && part.id.isEmpty && (0...40).contains(part.frame.minX - field.maxX)
+                && (field.minY...field.maxY).contains(part.frame.midY)
+        }
+        search += controls.filter(isBeside)
+        controls.removeAll(where: isBeside)
     }
 
     func isKeyboard(_ part: Part) -> Bool {
         part.type == .keyboard || part.type == .key || keyboard.contains(part)
     }
 
-    private mutating func add(_ element: any XCUIElementSnapshot, inKeyboard: Bool, inMenu: Bool) {
+    private mutating func add(_ element: any XCUIElementSnapshot, inKeyboard: Bool, inMenu: Bool, inSearch: Bool) {
         let part = Part(element)
         // Beside the keyboard its window holds "Next keyboard" and "Dictate".
         let inKeyboard =
             inKeyboard || part.type == .keyboard || part.id == "inputView"
             || (part.type == .window && Self.holds(.keyboard, element) && !Self.holds(.textField, element))
-        // The app's own collection view holds the rooms, an open menu is one of the system's.
+        // The app's own collection views hold the rooms and the display's choices, an open menu is one of the
+        // system's.
         let isRooms = part.type == .collectionView && part.id == "rooms.list"
         if isRooms { hasRooms = true }
-        let inMenu = inMenu || part.type == .collectionView && !isRooms
+        let inMenu = inMenu || part.type == .collectionView && !isRooms && !Self.holdsChoices(element)
+        // A field of ours has an identifier, and so has every button of ours.
+        let inSearch = inSearch || part.type == .searchField && part.id.isEmpty
         if part.type == .alert { hasAlert = true }
         if inKeyboard {
             keyboard.append(part)
-        } else if [.button, .link, .textField, .secureTextField].contains(part.type) {
+        } else if inSearch, part.id.isEmpty, [.button, .searchField].contains(part.type) {
+            search.append(part)
+        } else if [.button, .link, .textField, .secureTextField, .searchField].contains(part.type) {
             if inMenu { menu.append(part) } else { controls.append(part) }
         }
-        for child in element.children { add(child, inKeyboard: inKeyboard, inMenu: inMenu) }
+        for child in element.children { add(child, inKeyboard: inKeyboard, inMenu: inMenu, inSearch: inSearch) }
+    }
+
+    /// The system drops the identifiers in a menu.
+    private static func holdsChoices(_ element: any XCUIElementSnapshot) -> Bool {
+        element.identifier.hasPrefix("display.") || element.children.contains(where: holdsChoices)
     }
 
     private static func holds(_ type: XCUIElement.ElementType, _ element: any XCUIElementSnapshot) -> Bool {

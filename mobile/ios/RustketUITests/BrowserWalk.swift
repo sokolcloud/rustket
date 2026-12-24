@@ -204,8 +204,5 @@ final class BrowserWalk: XCTestCase {
         XCTAssertFalse(walk.element("addServer.address").exists, "an invite opens \"Add a workspace\"")
     }
 
-    @MainActor
-    override func tearDown() async throws {
-        XCUIApplication().terminate()
-    }
+    override func tearDown() { Walk.end() }
 }

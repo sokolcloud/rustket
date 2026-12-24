@@ -20,6 +20,9 @@ final class FakeCore: CoreCalls, @unchecked Sendable {
     private var removed: [String] = []
     private var removeAnswer: (@Sendable () async throws -> Void)?
     private var given: [String] = []
+    private var prefs = RoomListPrefs(groupByType: true, unreadOnTop: false, sort: .activity, realNames: nil)
+    private var prefsAnswer: (@Sendable () -> Void)?
+    private var writtenPrefs: [RoomListPrefs] = []
     private var linkAnswer: (@Sendable (_ link: String) async throws -> LinkOutcome)?
 
     init(_ accounts: [FakeAccount] = [], pending: Bool = false) {
@@ -50,6 +53,12 @@ final class FakeCore: CoreCalls, @unchecked Sendable {
     func onLink(_ answer: @escaping @Sendable (_ link: String) async throws -> LinkOutcome) {
         lock.withLock { linkAnswer = answer }
     }
+
+    /// The settings of the room list that were saved, in order.
+    var savedPrefs: [RoomListPrefs] { lock.withLock { writtenPrefs } }
+
+    /// Runs in the call that saves them, off the main actor.
+    func onPrefs(_ answer: @escaping @Sendable () -> Void) { lock.withLock { prefsAnswer = answer } }
 
     func set(_ accounts: [FakeAccount]) { lock.withLock { known = accounts } }
 
@@ -137,4 +146,14 @@ final class FakeCore: CoreCalls, @unchecked Sendable {
     }
 
     func networkChanged(online: Bool) { lock.withLock { reports.append(online) } }
+
+    func roomListPrefs() -> RoomListPrefs { lock.withLock { prefs } }
+
+    func setRoomListPrefs(_ prefs: RoomListPrefs) {
+        lock.withLock { prefsAnswer }?()
+        lock.withLock {
+            self.prefs = prefs
+            writtenPrefs.append(prefs)
+        }
+    }
 }

@@ -22,7 +22,7 @@ struct Mock {
     }
 
     /// Whose answers `answer` sets, and how they come from then on. `ok` also lets go what is held.
-    enum Asked: String { case options, login, rooms }
+    enum Asked: String { case options, login, rooms, avatars }
     enum How: String { case ok, hold, cut }
 
     /// The site name of the scene `demo` and of those of the sign-in, and the name of their user.
@@ -61,6 +61,11 @@ struct Mock {
 
     enum Mention: String { case me, all }
     enum Presence: String { case online, away, busy, offline }
+    /// What the server has as somebody's avatar.
+    enum Look: String {
+        case letter, png
+        case notFound = "not-found"
+    }
 
     private struct Asking: Decodable { let path: String }
 
@@ -117,6 +122,10 @@ struct Mock {
         _ = try await ask("POST", "presence?id=\(server.id)\(query)")
     }
 
+    func avatar(_ server: Server, of user: String, _ look: Look) async throws {
+        _ = try await ask("POST", "avatar?id=\(server.id)\(Self.query(["user": user, "how": look.rawValue]))")
+    }
+
     private func rooms(_ server: Server, _ change: String, _ values: [String: String?]) async throws {
         _ = try await ask("POST", "rooms?id=\(server.id)&do=\(change)\(Self.query(values))")
     }
@@ -148,7 +157,12 @@ struct Mock {
             + "Connection: close\r\n\r\n"
         try await Self.send(Data(head.utf8), on: connection)
         var answer = Data()
-        while let part = try await Self.receive(on: connection) { answer.append(part) }
+        var isWhole = false
+        while !isWhole {
+            let part = try await Self.receive(on: connection)
+            answer.append(part.data)
+            isWhole = part.isLast
+        }
         return try Self.body(of: answer)
     }
 
@@ -178,16 +192,16 @@ struct Mock {
         }
     }
 
-    /// Nil at the end of the answer.
-    private static func receive(on connection: NWConnection) async throws -> Data? {
+    /// The last part may come together with the end of the answer: to ask once more is an error then.
+    private static func receive(on connection: NWConnection) async throws -> (data: Data, isLast: Bool) {
         try await withCheckedThrowingContinuation { done in
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, error in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
                 if let data, !data.isEmpty {
-                    done.resume(returning: data)
+                    done.resume(returning: (data, isComplete))
                 } else if let error {
                     done.resume(throwing: error)
                 } else {
-                    done.resume(returning: nil)
+                    done.resume(returning: (Data(), true))
                 }
             }
         }

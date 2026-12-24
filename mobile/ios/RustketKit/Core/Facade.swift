@@ -52,6 +52,10 @@ final class FacadeCore: CoreCalls {
     func removeServer(_ serverId: String) async throws { try await rustket.removeServer(serverId: serverId) }
 
     func networkChanged(online: Bool) { rustket.networkChanged(online: online) }
+
+    func roomListPrefs() -> RoomListPrefs { rustket.roomListPrefs() }
+
+    func setRoomListPrefs(_ prefs: RoomListPrefs) { rustket.setRoomListPrefs(prefs: prefs) }
 }
 
 final class FacadeCandidate: CandidateCalls {
@@ -108,4 +112,8 @@ final class FacadeAccount: AccountCalls {
     func logout(everywhere: Bool) async throws { try await account.logout(everywhere: everywhere) }
 
     func reconnect() { account.reconnect() }
+
+    func setRoomFilter(_ filter: String) { account.setRoomFilter(filter: filter) }
+
+    func fetchAsset(_ url: String) async throws -> Asset { try await account.fetchAsset(url: url) }
 }

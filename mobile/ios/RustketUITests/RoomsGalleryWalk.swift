@@ -13,9 +13,10 @@ final class RoomsGalleryWalk: XCTestCase {
     @MainActor
     func testList() async throws {
         let walk = try Walk(self)
-        _ = try await walk.enterRooms("rooms", state: Walk.freshState())
+        let server = try await walk.enterRooms("rooms", state: Walk.freshState())
         try await walk.needLiveRooms()
         try walk.expectTop("section.favorites")
+        walk.avatars = ServerAvatars(server: server)
         try walk.expectSceneRooms(try await walk.shootWholeList("list"))
         // Its name is long, and it has a kind of its own.
         try await walk.tapRow("room.demo-thread-panel")
@@ -109,9 +110,15 @@ final class RoomsGalleryWalk: XCTestCase {
         let walk = try Walk(self)
         let server = try await walk.enterRooms("rooms", state: Walk.freshState(), rooms: .hold)
         try await walk.need(walk.element("rooms.loading"), "rooms.loading")
-        try await walk.shoot("loading", from: walk.element("rooms.loading"), still: false)
-        XCTAssertTrue(walk.element("rooms.loading").exists && !walk.hasStrip, "the audit saw another state")
+        try await walk.shoot("loading", from: walk.element("rooms.loading"), audited: true, still: false)
+        XCTAssertTrue(walk.element("rooms.loading").exists && !walk.hasStrip, "the picture shows another state")
         try await walk.mock.answer(server, on: .rooms, how: .ok)
+
+        // The app gives a load up after 60 seconds, and the audit may take as long: one for it alone, however it
+        // ends.
+        _ = try await walk.enterRooms("rooms", state: Walk.freshState(), rooms: .hold)
+        try await walk.need(walk.element("rooms.loading"), "rooms.loading")
+        try walk.auditAlone("loading")
     }
 
     /// The keychain's sentence stands first, above rooms and without them.
@@ -154,17 +161,14 @@ final class RoomsGalleryWalk: XCTestCase {
     @MainActor
     func testManyRooms() async throws {
         let walk = try Walk(self)
-        _ = try await walk.enterRooms("many-rooms", state: Walk.freshState())
+        let server = try await walk.enterRooms("many-rooms", state: Walk.freshState())
         try await walk.needLiveRooms()
+        walk.avatars = ServerAvatars(server: server)
         try walk.expectTop("section.channels")
         try await walk.shoot("many-01-top")
         try await walk.reachRow("room.demo-room-030")
         try await walk.shoot("many-02-long-name")
     }
 
-    @MainActor
-    override func tearDown() async throws {
-        XCUIDevice.shared.orientation = .portrait
-        XCUIApplication().terminate()
-    }
+    override func tearDown() { Walk.end() }
 }

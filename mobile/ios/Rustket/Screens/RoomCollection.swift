@@ -10,7 +10,10 @@ struct RoomCollection: UIViewControllerRepresentable, Unprinted {
     let drawing: RowDrawing
     /// How much of the list's upper end lies under the strip.
     let covered: CGFloat
+    /// How much of its lower end lies under a short message.
+    var coveredBelow: CGFloat = 0
     let texts: Texts
+    var avatars: AvatarSource?
     let rooms: RoomListModel
     let retry: @MainActor () -> Void
     /// A tap on a line. It decides itself whether the list is in front.
@@ -267,17 +270,20 @@ final class RoomCollectionController: UIViewController, UICollectionViewDelegate
     }
 
     private func showCovered() {
-        guard shown.covered != list.contentInset.top else { return }
+        let inset = UIEdgeInsets(top: shown.covered, left: 0, bottom: shown.coveredBelow, right: 0)
+        guard inset != list.contentInset else { return }
         let (offset, old, pull) = (list.contentOffset.y, topInset, pull)
-        list.contentInset.top = shown.covered
-        list.verticalScrollIndicatorInsets.top = shown.covered
+        list.contentInset = inset
+        list.verticalScrollIndicatorInsets = inset
         guard isPlaced else { return }
         if let seen = resized?.seen {
             // Measured from the inset.
             let by = old - topInset
             resized?.seen = seen.map { SeenLine(id: $0.id, top: $0.top + by, bottom: $0.bottom + by) }
         }
-        list.contentOffset.y = AnchorRules.offset(offset, oldTopInset: old, in: room, pull: pull)
+        let y = AnchorRules.offset(offset, oldTopInset: old, in: room, pull: pull)
+        // Setting it ends a scroll that goes on.
+        if list.contentOffset.y != y { list.contentOffset.y = y }
     }
 
     /// The bar has another height: at the very top the first line stays below it.
@@ -340,6 +346,7 @@ final class RoomCollectionController: UIViewController, UICollectionViewDelegate
                 }
             }
             .environment(\.texts, texts)
+            .environment(\.avatars, shown.avatars)
         }
         .margins(.all, 0)
         // From iOS 26 on a cell of a list has a least height of UIKit's own.
