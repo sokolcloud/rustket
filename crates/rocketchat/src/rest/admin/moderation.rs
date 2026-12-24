@@ -88,9 +88,11 @@ impl RestClient {
             .await?;
         let (count, offset, total) = numbers(&p.scalars)?;
         let (user, messages) = p.slots;
+        let messages = messages.or_empty();
         Ok(UserReportedMessages {
             user: user.kept(),
-            messages: messages.or_empty().items,
+            refused: messages.raw_len.saturating_sub(messages.items.len()) as u64,
+            messages: messages.items,
             count,
             offset,
             total,

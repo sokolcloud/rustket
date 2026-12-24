@@ -156,6 +156,10 @@ pub struct UserReportedMessages {
     pub user: Option<ReportUser>,
     #[serde(deserialize_with = "lenient::vec")]
     pub messages: Vec<ReportedMessage>,
+    /// Messages of the answer this client did not keep.
+    #[serde(skip)]
+    pub refused: u64,
+    /// Reports on this page: a message reported twice is listed once.
     pub count: u64,
     pub offset: u64,
     pub total: u64,

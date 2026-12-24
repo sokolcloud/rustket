@@ -659,7 +659,9 @@ impl Admin {
                 2,
                 dialog(
                     c.title.clone(),
-                    text(c.body.clone()).size(TEXT_BODY),
+                    text(c.body.clone())
+                        .size(TEXT_BODY)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                     vec![
                         secondary_button(t!("admin.cancel"), Some(Message::Confirmed(false)))
                             .into(),

@@ -83,6 +83,11 @@ impl ServiceBinding {
         self.rids.is_empty()
     }
 
+    /// The bound room ids, in the order they were bound.
+    pub fn rids(&self) -> &[String] {
+        &self.rids
+    }
+
     pub fn contains(&self, rid: &str) -> bool {
         self.rids.iter().any(|r| r == rid)
     }
@@ -517,9 +522,13 @@ pub fn trusted_service_subscriptions<'a>(
     service_subscriptions(entries.into_iter().filter(|(_, r)| binding.trusts(r)), uid)
 }
 
-/// Name of `uid`'s service room. Deterministic, so a second device creating it
-/// at the same time gets `error-duplicate-channel-name`. `attempt` > 0 adds a
-/// suffix, for when the name is taken by a room that is not the service room.
+/// Name of `uid`'s service room. The first (`attempt` 0) is deterministic, so
+/// a second device creating it at the same time gets
+/// `error-duplicate-channel-name`. A later one, for when that name is held by
+/// a room that is not the service room, ends in random characters: nobody can
+/// hold it in advance (the client that chose it may take up a room it finds
+/// there). Otherwise a room is never recognised by its name, only by the
+/// account's binding and its shape ([`trusted_service_subscriptions`]).
 /// Lowercase ASCII only, which every `UTF8_Channel_Names_Validation` in
 /// practice accepts.
 pub fn service_room_name(uid: &str, attempt: u32) -> String {
@@ -530,7 +539,10 @@ pub fn service_room_name(uid: &str, attempt: u32) -> String {
         .collect();
     match attempt {
         0 => format!("{SERVICE_ROOM_PREFIX}{id}"),
-        n => format!("{SERVICE_ROOM_PREFIX}{id}-{}", n + 1),
+        _ => format!(
+            "{SERVICE_ROOM_PREFIX}{id}-{}",
+            crate::ids::random_id().to_ascii_lowercase()
+        ),
     }
 }
 
@@ -929,9 +941,17 @@ mod tests {
     }
 
     #[test]
-    fn room_names_are_lowercase_and_deterministic() {
+    fn only_the_first_room_name_is_known_in_advance() {
         assert_eq!(service_room_name("aB3xYz", 0), "rustket-sync-ab3xyz");
-        assert_eq!(service_room_name("aB3xYz", 1), "rustket-sync-ab3xyz-2");
+        let next = service_room_name("aB3xYz", 1);
+        let random = next.strip_prefix("rustket-sync-ab3xyz-").unwrap();
+        assert_eq!(random.len(), 17);
+        assert!(
+            random
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        );
+        assert_ne!(service_room_name("aB3xYz", 1), next);
         assert_eq!(service_room_name("a.b$c", 0), "rustket-sync-abc");
     }
 }

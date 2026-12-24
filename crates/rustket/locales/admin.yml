@@ -1014,11 +1014,11 @@ admin.mod.deactivate:
   th: "ปิดใช้งานผู้ใช้"
   zh: "禁用用户"
 admin.mod.deactivate_body:
-  en: "The reported messages are deleted, the user is deactivated (rooms they own get a new owner) and the reports are dismissed."
-  ru: "Сообщения с жалобами будут удалены, пользователь деактивирован (у его комнат появится новый владелец), жалобы отклонены."
-  es: "Se eliminan los mensajes denunciados, se desactiva el usuario (las salas de las que es propietario reciben un nuevo propietario) y se descartan las denuncias."
-  th: "ข้อความที่ถูกรายงานจะถูกลบ ผู้ใช้จะถูกปิดใช้งาน (ห้องที่เป็นเจ้าของจะได้เจ้าของใหม่) และรายงานจะถูกยกเลิก"
-  zh: "被举报的消息将被删除，用户将被禁用（其拥有的聊天室将更换所有者），举报将被忽略。"
+  en: "The user is deactivated (rooms they own get a new owner) and the reports are dismissed."
+  ru: "Пользователь будет деактивирован (у его комнат появится новый владелец), жалобы отклонены."
+  es: "Se desactiva el usuario (las salas de las que es propietario reciben un nuevo propietario) y se descartan las denuncias."
+  th: "ผู้ใช้จะถูกปิดใช้งาน (ห้องที่เป็นเจ้าของจะได้เจ้าของใหม่) และรายงานจะถูกยกเลิก"
+  zh: "用户将被禁用（其拥有的聊天室将更换所有者），举报将被忽略。"
 admin.mod.delete_all:
   en: "Delete all messages"
   ru: "Удалить все сообщения"
@@ -1026,11 +1026,11 @@ admin.mod.delete_all:
   th: "ลบข้อความทั้งหมด"
   zh: "删除所有消息"
 admin.mod.delete_all_body:
-  en: "All reported messages of this user will be deleted."
-  ru: "Все сообщения пользователя с жалобами будут удалены."
-  es: "Se eliminarán todos los mensajes denunciados de este usuario."
-  th: "ข้อความที่ถูกรายงานทั้งหมดของผู้ใช้นี้จะถูกลบ"
-  zh: "将删除此用户所有被举报的消息。"
+  en: "The server deletes the messages of the newest reports (50, unless it is set otherwise) and dismisses all reports on this user's messages."
+  ru: "Сервер удалит сообщения из самых новых жалоб (50, если не настроено иначе) и отклонит все жалобы на сообщения этого пользователя."
+  es: "El servidor elimina los mensajes de las denuncias más recientes (50, salvo que esté configurado de otro modo) y descarta todas las denuncias de los mensajes de este usuario."
+  th: "เซิร์ฟเวอร์จะลบข้อความของรายงานล่าสุด (50 รายการ เว้นแต่ตั้งค่าไว้เป็นอย่างอื่น) และยกเลิกรายงานทั้งหมดเกี่ยวกับข้อความของผู้ใช้นี้"
+  zh: "服务器将删除最新举报（除非另有设置，否则为 50 条）所涉及的消息，并忽略针对此用户消息的所有举报。"
 admin.mod.delete_message:
   en: "Delete message"
   ru: "Удалить сообщение"

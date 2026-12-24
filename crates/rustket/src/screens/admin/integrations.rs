@@ -747,14 +747,12 @@ fn editor_view<'a>(e: &'a Editor, v: &V<'a>) -> Element<'a, Message> {
                 .workspace
                 .settings()
                 .str("Site_Url")
+                .filter(|s| !s.is_empty())
                 .unwrap_or(v.ctx.server.as_str())
                 .trim_end_matches('/')
                 .to_owned();
             if let Some(url) = i.webhook_url(&site) {
                 let token = format!("{}/{}", i.id, i.token.clone().unwrap_or_default());
-                let curl = format!(
-                    "curl -X POST -H 'Content-Type: application/json' --data '{{\"text\":\"Example message\"}}' {url}"
-                );
                 let copyable = |label: String, value: String| {
                     field(
                         label,
@@ -771,15 +769,15 @@ fn editor_view<'a>(e: &'a Editor, v: &V<'a>) -> Element<'a, Message> {
                         .align_y(Alignment::Center),
                     )
                 };
-                col = col.push(card(
-                    t!("admin.integrations.webhook").into_owned(),
-                    column![
-                        copyable(t!("admin.integrations.webhook_url").into_owned(), url),
-                        copyable(t!("admin.integrations.token").into_owned(), token),
-                        copyable(t!("admin.integrations.curl").into_owned(), curl),
-                    ]
-                    .spacing(SPACE_3),
-                ));
+                let mut lines = column![
+                    copyable(t!("admin.integrations.webhook_url").into_owned(), url),
+                    copyable(t!("admin.integrations.token").into_owned(), token),
+                ]
+                .spacing(SPACE_3);
+                if let Some(curl) = i.webhook_curl(&site) {
+                    lines = lines.push(copyable(t!("admin.integrations.curl").into_owned(), curl));
+                }
+                col = col.push(card(t!("admin.integrations.webhook").into_owned(), lines));
             }
         }
     }

@@ -529,7 +529,18 @@ async fn fixtures_parse_as_before() {
         new,
         serde_json::from_value::<UserReportedMessages>(value(&body)).unwrap()
     );
-    assert_eq!(new.messages.len(), 1);
+    assert_eq!((new.messages.len(), new.refused), (1, 0));
+    // A message this client does not keep is counted.
+    let body = format!(
+        r#"{{"messages":[{{"_id":"r1","message":{}}},7],"count":2,"total":2,"success":true}}"#,
+        message("m2", 0)
+    );
+    let new = serve(&body)
+        .await
+        .moderation_user_reported_messages("U", None, &page)
+        .await
+        .unwrap();
+    assert_eq!((new.messages.len(), new.refused), (1, 1));
 }
 
 // ===== one refused element among good ones =====

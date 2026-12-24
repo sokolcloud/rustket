@@ -455,6 +455,9 @@ struct TextOut<'a> {
     /// A quote link was left out: the white space character that follows it
     /// goes too, as `space_to_drop` tells.
     drop_space: bool,
+    /// Write the address of a link or an image after its label, where the
+    /// label does not name it.
+    targets: bool,
 }
 
 /// Whether a link (its target, its label) is left out of the plain text.
@@ -469,6 +472,15 @@ impl<'a> TextOut<'a> {
             skip: None,
             no_quotes: false,
             drop_space: false,
+            targets: false,
+        }
+    }
+
+    /// The first `max_chars` characters.
+    fn first(out: &'a mut String, max_chars: usize) -> Self {
+        Self {
+            left: Some(max_chars),
+            ..Self::all(out)
         }
     }
 
@@ -500,6 +512,25 @@ impl<'a> TextOut<'a> {
     fn push(&mut self, c: char) {
         self.push_str(c.encode_utf8(&mut [0; 4]));
     }
+
+    /// `src` after the label written from byte `before` on, when the walk
+    /// writes targets and the label is not that address.
+    fn push_target(&mut self, before: usize, src: &str) {
+        if self.targets && !src.trim().is_empty() && !names_target(&self.out[before..], src) {
+            self.push_str(" (");
+            self.push_str(src);
+            self.push(')');
+        }
+    }
+}
+
+/// Whether a link's label is its address, as it is or without the scheme.
+fn names_target(label: &str, src: &str) -> bool {
+    let label = label.trim();
+    label == src
+        || ["https://", "http://", "//", "mailto:"]
+            .iter()
+            .any(|scheme| src.strip_prefix(scheme) == Some(label))
 }
 
 /// Whether the plain text of `i` has a character that is not whitespace,
@@ -562,9 +593,15 @@ fn write_inline(i: &Inline, o: &mut TextOut<'_>) {
                     return;
                 }
                 o.push_str(src);
+            } else {
+                o.push_target(before, &value.src.value);
             }
         }
-        Inline::Image { value } => write_inlines(value.label.as_slice(), o),
+        Inline::Image { value } => {
+            let before = o.out.len();
+            write_inlines(value.label.as_slice(), o);
+            o.push_target(before, &value.src.value);
+        }
         Inline::MentionUser { value } => {
             o.push('@');
             o.push_str(&value.value);
@@ -723,15 +760,20 @@ pub fn to_plain_text(root: &[Block]) -> String {
 /// tree only until they are written.
 pub fn to_plain_text_prefix(root: &[Block], max_chars: usize) -> String {
     let mut out = String::new();
+    write_root(root, &mut TextOut::first(&mut out, max_chars));
+    out
+}
+
+/// [`to_plain_text_prefix`] with the address of every link and image behind
+/// its label (`label (address)`), unless the label is that address: for a
+/// reader who judges the text and cannot follow its links.
+pub fn to_plain_text_prefix_with_targets(root: &[Block], max_chars: usize) -> String {
+    let mut out = String::new();
     write_root(
         root,
         &mut TextOut {
-            out: &mut out,
-            left: Some(max_chars),
-            visited: 0,
-            skip: None,
-            no_quotes: false,
-            drop_space: false,
+            targets: true,
+            ..TextOut::first(&mut out, max_chars)
         },
     );
     out
@@ -748,12 +790,8 @@ pub fn to_plain_text_prefix_without(
     write_root(
         root,
         &mut TextOut {
-            out: &mut out,
-            left: Some(max_chars),
-            visited: 0,
             skip: Some(skip),
-            no_quotes: false,
-            drop_space: false,
+            ..TextOut::first(&mut out, max_chars)
         },
     );
     out
@@ -767,12 +805,8 @@ pub fn to_preview_text(root: &[Block], max_chars: usize) -> String {
     write_root(
         root,
         &mut TextOut {
-            out: &mut out,
-            left: Some(max_chars),
-            visited: 0,
-            skip: None,
             no_quotes: true,
-            drop_space: false,
+            ..TextOut::first(&mut out, max_chars)
         },
     );
     out
@@ -1267,12 +1301,8 @@ mod tests {
         let root: Root = serde_json::from_value(paragraph(wall)).unwrap();
         let mut out = String::new();
         let mut o = TextOut {
-            out: &mut out,
-            left: Some(10 * src.len()),
-            visited: 0,
-            skip: None,
             no_quotes: true,
-            drop_space: false,
+            ..TextOut::first(&mut out, 10 * src.len())
         };
         write_root(&root, &mut o);
         // The paragraph, ten links and their labels.
@@ -1293,14 +1323,7 @@ mod tests {
         ]))
         .unwrap();
         let mut out = String::new();
-        let mut o = TextOut {
-            out: &mut out,
-            left: Some(20),
-            visited: 0,
-            skip: None,
-            no_quotes: false,
-            drop_space: false,
-        };
+        let mut o = TextOut::first(&mut out, 20);
         write_root(&root, &mut o);
         assert!(o.visited < 20, "{}", o.visited);
         assert_eq!(out, "w0 w1 w2 w3 w4 w5 w6");
@@ -1308,5 +1331,62 @@ mod tests {
         let mut o = TextOut::all(&mut all);
         write_root(&root, &mut o);
         assert_eq!(o.visited, 20_003);
+    }
+
+    /// A link's or an image's address stands behind its label unless the
+    /// label is that address; the other plain texts stay as they were.
+    #[test]
+    fn plain_text_names_targets() {
+        let link = |label: &str, src: &str| {
+            serde_json::json!({"type": "LINK", "value": {
+                "src": {"type": "PLAIN_TEXT", "value": src},
+                "label": [{"type": "PLAIN_TEXT", "value": label}]}})
+        };
+        let text = |inline: Value| {
+            let root: Root = serde_json::from_value(paragraph(vec![inline])).unwrap();
+            let plain = to_plain_text_prefix(&root, 4096);
+            assert_eq!(plain, to_plain_text(&root));
+            (to_plain_text_prefix_with_targets(&root, 4096), plain)
+        };
+        for (label, src, shown) in [
+            (
+                "https://bank.example/login",
+                "https://other.example/login",
+                "https://bank.example/login (https://other.example/login)",
+            ),
+            ("docs", "https://a.example", "docs (https://a.example)"),
+            (
+                "https://a.example",
+                "https://a.example",
+                "https://a.example",
+            ),
+            ("a.example", "//a.example", "a.example"),
+            ("a.example", "https://a.example", "a.example"),
+            (
+                "http://a.example",
+                "https://a.example",
+                "http://a.example (https://a.example)",
+            ),
+            ("me@a.example", "mailto:me@a.example", "me@a.example"),
+        ] {
+            let (with, plain) = text(link(label, src));
+            assert_eq!(with, shown);
+            assert_eq!(plain, label, "the other texts name no target");
+        }
+        assert_eq!(text(link(" ", "https://a.example")).0, "https://a.example");
+        let mut image = link("a cat", "https://a.example/x.png");
+        image["type"] = "IMAGE".into();
+        let (with, plain) = text(image);
+        assert_eq!(with, "a cat (https://a.example/x.png)");
+        assert_eq!(plain, "a cat");
+        let mut blank = link("", "https://a.example/x.png");
+        blank["type"] = "IMAGE".into();
+        let (with, plain) = text(blank);
+        assert_eq!(with.trim(), "(https://a.example/x.png)");
+        assert_eq!(plain, "");
+        // The walk ends where the text does, also inside an address.
+        let root: Root =
+            serde_json::from_value(paragraph(vec![link("docs", "https://a.example")])).unwrap();
+        assert_eq!(to_plain_text_prefix_with_targets(&root, 9), "docs (htt");
     }
 }

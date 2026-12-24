@@ -13,7 +13,8 @@
 //! ([`Shared`]) and remember what they wrote, so a push never starts from
 //! fields older than this client's own last write. The first push creates
 //! the room (a deterministic name, so a second device racing gets a
-//! duplicate-name error and finds it) and binds it to the account
+//! duplicate-name error and finds it; a random one when a room that is not
+//! ours holds that name) and binds it to the account
 //! (`ServiceBinding`: a room is only trusted when the user's own preferences
 //! name it); hiding it is a flags duty (`super::flags`).
 //!
@@ -64,8 +65,11 @@ pub const PUSH_ATTEMPTS: usize = 4;
 /// How long written entries are watched for being dropped by another
 /// device's write.
 pub const VERIFY_AFTER: Duration = Duration::from_secs(30);
-/// Names tried for a new service room (another user may hold the first).
+/// Names tried for a new service room: the known one, which another room may
+/// hold, then random ones.
 const NAME_ATTEMPTS: u32 = 3;
+/// Rooms of the binding looked up when the known name is taken.
+const BOUND_LOOKUPS: usize = 5;
 /// Tries of a push whose failure is not recognised before giving up.
 const MAX_OTHER_FAILURES: u32 = 3;
 /// Pause after a rate-limit response without a reset time.
@@ -111,6 +115,23 @@ pub struct ServiceStore {
     last: LastWrite,
     /// The synced keys, to tell whether a seed shows `last`.
     keys: Vec<KeyCheck>,
+    /// What a push before this one may have left on the server.
+    unbound: Arc<std::sync::Mutex<Unbound>>,
+}
+
+/// A room this client made, or may have made, that the account's binding does
+/// not name: the next push takes it up instead of making another one. Kept
+/// in memory only.
+#[derive(Debug, Default)]
+struct Unbound {
+    /// The account the rest belongs to.
+    uid: String,
+    /// A room that could be neither bound nor deleted.
+    rid: Option<String>,
+    /// The random name this client tried last. Nobody else knew it before, so
+    /// a room of the account that holds it is this client's: the answer to
+    /// its creation was lost.
+    name: Option<String>,
 }
 
 impl ServiceStore {
@@ -127,6 +148,7 @@ impl ServiceStore {
             binding: ServiceBinding::default(),
             vetted: false,
             last: LastWrite::default(),
+            unbound: Arc::default(),
             keys: key_checks(),
         }
     }
@@ -142,6 +164,27 @@ impl ServiceStore {
     pub fn with_seeds(mut self, seeds: impl IntoIterator<Item = (String, ServiceFields)>) -> Self {
         self.seeds.extend(seeds);
         self
+    }
+
+    fn with_unbound(mut self, unbound: Arc<std::sync::Mutex<Unbound>>) -> Self {
+        self.unbound = unbound;
+        self
+    }
+
+    /// What is known of an unbound room of this account. Locked only for
+    /// `f`'s own short work.
+    fn unbound<T>(&self, f: impl FnOnce(&mut Unbound) -> T) -> T {
+        let mut u = self
+            .unbound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if u.uid != self.uid {
+            *u = Unbound {
+                uid: self.uid.clone(),
+                ..Unbound::default()
+            };
+        }
+        f(&mut u)
     }
 
     /// The primary room (after a write: also one it created or found).
@@ -195,8 +238,19 @@ impl ServiceStore {
         for (key, value) in values {
             fields.set(key, value.clone());
         }
+        if self.take_up_unbound().await? {
+            return Ok(());
+        }
         for attempt in 0..NAME_ATTEMPTS {
-            let name = service_room_name(&self.uid, attempt);
+            let kept = (attempt == 1)
+                .then(|| self.unbound(|u| u.name.clone()))
+                .flatten();
+            // Tried by an earlier push: a room of that name is ours.
+            let tried = kept.is_some();
+            let name = kept.unwrap_or_else(|| service_room_name(&self.uid, attempt));
+            if attempt > 0 {
+                self.unbound(|u| u.name = Some(name.clone()));
+            }
             match self.rest.create_service_room(&name, &fields).await {
                 Ok(room) => {
                     tracing::debug!(rid = %room.id, "service sync: service room created");
@@ -205,12 +259,16 @@ impl ServiceStore {
                         .bind_service_rooms(std::slice::from_ref(&room.id))
                         .await;
                     match bound {
-                        Ok(binding) => self.binding = binding,
+                        Ok(binding) => {
+                            self.binding = binding;
+                            self.unbound(|u| *u = Unbound::default());
+                        }
                         Err(e) => {
                             // Unbound it would never be trusted and would
                             // keep its name taken.
                             if let Err(e) = self.rest.rooms_delete(&room.id).await {
                                 tracing::warn!(rid = %room.id, error = %e, "service sync: unbound room kept");
+                                self.unbound(|u| u.rid = Some(room.id.clone()));
                             }
                             return Err(e);
                         }
@@ -226,30 +284,31 @@ impl ServiceStore {
                     return Ok(());
                 }
                 Err(e) if e.is_duplicate_room_name() => {
+                    // Whoever took the name first: only the account's binding
+                    // says whose room it is.
                     let found = self.rest.rooms_info_by_name(&name).await;
-                    match name_holder(&found, &self.uid) {
+                    let fresh = self.rest.read_service_binding().await?;
+                    match name_holder(&found, &self.uid, &fresh, tried) {
                         NameHolder::Service => {
-                            let Ok(room) = found else {
-                                return Err(lost_marker());
+                            let room = found?;
+                            tracing::debug!(rid = %room.id, "service sync: service room found");
+                            self.binding = if fresh.contains(&room.id) {
+                                fresh
+                            } else {
+                                self.rest
+                                    .bind_service_rooms(std::slice::from_ref(&room.id))
+                                    .await?
                             };
-                            // A room with this name and shape may have been
-                            // created in the user's name by someone else.
-                            let fresh = self.rest.read_service_binding().await?;
-                            if fresh.trusts(&room) {
-                                tracing::debug!(rid = %room.id, "service sync: service room found");
-                                self.binding = if fresh.contains(&room.id) {
-                                    fresh
-                                } else {
-                                    self.rest
-                                        .bind_service_rooms(std::slice::from_ref(&room.id))
-                                        .await?
-                                };
-                                self.adopt(&room);
+                            self.adopt(&room);
+                            self.unbound(|u| *u = Unbound::default());
+                            return Ok(());
+                        }
+                        NameHolder::Other => {
+                            tracing::debug!("service sync: another room holds the name");
+                            if self.find_bound(fresh).await? {
                                 return Ok(());
                             }
-                            tracing::warn!(rid = %room.id, "service sync: unbound room holds the name");
                         }
-                        NameHolder::Other => {}
                         NameHolder::Stop => {
                             tracing::warn!("service sync: the room holding the name is unreadable");
                             return Err(lost_marker());
@@ -263,6 +322,60 @@ impl ServiceStore {
             }
         }
         Err(Error::Protocol("no free name for the service room".into()))
+    }
+
+    /// Binds and adopts the room an earlier push could neither bind nor
+    /// delete. Fails while that cannot be done: another room would only be
+    /// left behind as well.
+    async fn take_up_unbound(&mut self) -> Result<bool, Error> {
+        let Some(rid) = self.unbound(|u| u.rid.clone()) else {
+            return Ok(false);
+        };
+        let room = match self.rest.rooms_info(&rid).await {
+            Ok(room) if room.is_service_room_of(&self.uid) => Some(room),
+            Ok(_) => None,
+            Err(e) if is_no_room(&e) => None,
+            Err(e) => return Err(e),
+        };
+        if let Some(room) = &room {
+            self.binding = self
+                .rest
+                .bind_service_rooms(std::slice::from_ref(&rid))
+                .await?;
+            tracing::debug!(%rid, "service sync: room of an earlier push bound");
+            self.adopt(room);
+        }
+        self.unbound(|u| u.rid = None);
+        Ok(room.is_some())
+    }
+
+    /// Adopts a service room `binding` names that this device does not know
+    /// yet: another device made it under a name of its own because the first
+    /// one was taken. The newest [`BOUND_LOOKUPS`] entries are looked up by id.
+    async fn find_bound(&mut self, binding: ServiceBinding) -> Result<bool, Error> {
+        for rid in binding.rids().iter().rev().take(BOUND_LOOKUPS) {
+            let found = self.rest.rooms_info(rid).await;
+            // The binding names this id: only the server's word that there is
+            // no such room says that it is not ours. One the gate refused is.
+            match &found {
+                Err(Error::Refused) => return Err(lost_marker()),
+                Err(e) if is_no_room(e) => continue,
+                _ => {}
+            }
+            match name_holder(&found, &self.uid, &binding, false) {
+                NameHolder::Service => {
+                    let room = found?;
+                    tracing::debug!(rid = %room.id, "service sync: bound service room found");
+                    self.binding = binding;
+                    self.adopt(&room);
+                    return Ok(true);
+                }
+                NameHolder::Other => {}
+                NameHolder::Stop => return Err(lost_marker()),
+                NameHolder::Failed => return Err(found.err().unwrap_or_else(lost_marker)),
+            }
+        }
+        Ok(false)
     }
 
     /// Adds the fields of the other service rooms to `copies` (their seeds,
@@ -391,34 +504,51 @@ fn lost_marker() -> Error {
     Error::Protocol("the service room lost its marker".into())
 }
 
-/// What the room that holds a service room's name is, for `create`.
+/// What the room that holds a service room's name (or that the binding
+/// names) is, for `create`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NameHolder {
-    /// `uid`'s service room by its shape and marker: adopted if bound.
+    /// `uid`'s service room by its shape and marker, trusted by the
+    /// account's binding: adopted.
     Service,
-    /// Not a service room of `uid`, or not visible (not a member): the next
-    /// name is tried.
+    /// Not trusted by the binding, not a service room of `uid`, or not
+    /// visible (not a member): the next name is tried. Whatever such a room
+    /// holds or lacks, it does not stop the sync.
     Other,
-    /// It may be `uid`'s service room but cannot be read: never try the
-    /// next name for it (that would make a second service room).
+    /// The binding trusts it but it cannot be read: never try the next name
+    /// for it (that would make a second service room).
     Stop,
-    /// The lookup failed for a while (network, server): the push retries.
+    /// Not known (network, server, an answer that broke off): the push ends
+    /// and is tried again.
     Failed,
 }
 
-fn name_holder(found: &Result<Room, Error>, uid: &str) -> NameHolder {
+/// The server's own answer that there is no such room, or none the user may
+/// see (`rooms.info`).
+fn is_no_room(e: &Error) -> bool {
+    matches!(e, Error::Api { status, .. } if (400..500).contains(status))
+}
+
+/// `tried`: the name is a random one of this client's, see [`Unbound::name`].
+fn name_holder(
+    found: &Result<Room, Error>,
+    uid: &str,
+    binding: &ServiceBinding,
+    tried: bool,
+) -> NameHolder {
     match found {
+        Ok(room) if !tried && !binding.trusts(room) => NameHolder::Other,
         Ok(room) => match room.service_verdict(uid) {
             ServiceVerdict::Service(_) => NameHolder::Service,
             ServiceVerdict::NotService => NameHolder::Other,
             ServiceVerdict::Unreadable => NameHolder::Stop,
         },
-        // A room the gate refused (an id past its bound) is not known not
-        // to be the service room.
-        Err(Error::Refused) => NameHolder::Stop,
-        Err(e) if e.is_transient() => NameHolder::Failed,
-        // Not a member (someone else's room): not found.
-        Err(_) => NameHolder::Other,
+        // Not a member (someone else's room): not found. Past the client's
+        // bounds: found by its name alone, it is nobody's in particular; the
+        // rooms the binding names are looked up by id.
+        Err(Error::Refused | Error::BodyTooLarge) => NameHolder::Other,
+        Err(e) if is_no_room(e) => NameHolder::Other,
+        Err(_) => NameHolder::Failed,
     }
 }
 
@@ -1096,6 +1226,8 @@ pub struct Shared {
     /// recovery for its read, check, compaction and write; holds what this
     /// client last wrote ([`core::push_locked`], [`core::recover_locked`]).
     lock: Arc<tokio::sync::Mutex<LastWrite>>,
+    /// See [`Unbound`].
+    unbound: Arc<std::sync::Mutex<Unbound>>,
     /// The recovery of a service room the gate cannot read ([`take_recovery`]).
     recovery: Recovery,
 }
@@ -1503,6 +1635,7 @@ pub fn push_task(
     let seeds = push_seeds(ws, &rooms);
     let binding = ws.me().map(ServiceBinding::of).unwrap_or_default();
     let store = ServiceStore::new(h.rest().clone(), uid, &rooms)
+        .with_unbound(shared.unbound.clone())
         .with_seeds(seeds)
         .with_binding(binding);
     let keys: Vec<(&'static str, u64)> = parts.iter().map(|p| (p.key, p.epoch)).collect();
@@ -1541,27 +1674,73 @@ pub(crate) mod tests {
         ws
     }
 
-    /// The room that holds a service room's name in `create`: a service
-    /// room whose marker the gate dropped, or a room the gate refused, stops
-    /// the sync (never the next name: a second service room); only a room
-    /// that is not one, or not visible, lets it try the next name.
+    fn bound_to(rids: &[&str]) -> ServiceBinding {
+        let list: Vec<Value> = rids
+            .iter()
+            .map(|r| serde_json::json!({ "action": format!("rustket-service-room:{r}") }))
+            .collect();
+        let mut prefs = serde_json::Map::new();
+        prefs.insert(rocketchat::models::BINDING_PREFERENCE.into(), list.into());
+        ServiceBinding::from_preferences(Some(&prefs))
+    }
+
+    /// A room as `rooms.info` answers it: `me`'s service room by its shape,
+    /// its fields padded by `pad` bytes.
+    fn info(rid: &str, pad: usize, t: &str) -> Value {
+        serde_json::json!({
+            "_id": rid, "t": t, "name": "rustket-sync-me", "usersCount": 1,
+            "ts": "2026-12-10T10:00:00.000Z",
+            "u": {"_id": "me", "username": "me"},
+            "customFields": {"rustketService": {"v": 1, "owner": "me"}, "pad": "x".repeat(pad)}
+        })
+    }
+
+    /// The room that holds a service room's name in `create`: one the
+    /// binding trusts whose marker the gate dropped stops the sync (never
+    /// the next name: a second service room); any other room, readable or
+    /// not, lets it try the next name.
     #[test]
-    fn service_sync_stops_on_unreadable_or_refused() {
+    fn only_a_trusted_unreadable_room_stops_the_sync() {
         let room = |pad: usize, t: &str| -> Result<Room, Error> {
-            Ok(serde_json::from_value(serde_json::json!({
-                "_id": "S", "t": t, "name": "rustket-sync", "usersCount": 1,
-                "u": {"_id": "me", "username": "me"},
-                "customFields": {"rustketService": {"v": 1, "owner": "me"}, "pad": "x".repeat(pad)}
-            }))
-            .unwrap())
+            Ok(serde_json::from_value(info("S", pad, t)).unwrap())
         };
-        assert_eq!(name_holder(&room(10, "p"), "me"), NameHolder::Service);
+        let (ours, none, other) = (bound_to(&["S"]), bound_to(&[]), bound_to(&["R"]));
+        assert_eq!(
+            name_holder(&room(10, "p"), "me", &ours, false),
+            NameHolder::Service
+        );
         let unreadable = room(300 * 1024, "p");
         assert!(unreadable.as_ref().unwrap().bounded.custom_fields_dropped);
-        assert_eq!(name_holder(&unreadable, "me"), NameHolder::Stop);
-        assert_eq!(name_holder(&Err(Error::Refused), "me"), NameHolder::Stop);
-        assert_eq!(name_holder(&room(300 * 1024, "c"), "me"), NameHolder::Other);
-        assert_eq!(name_holder(&room(10, "p"), "other"), NameHolder::Other);
+        assert_eq!(
+            name_holder(&unreadable, "me", &ours, false),
+            NameHolder::Stop
+        );
+        for binding in [&none, &other] {
+            assert_eq!(
+                name_holder(&unreadable, "me", binding, false),
+                NameHolder::Other
+            );
+            assert_eq!(
+                name_holder(&room(10, "p"), "me", binding, false),
+                NameHolder::Other
+            );
+        }
+        // From before bindings existed: trusted while the account has none.
+        let mut old = unreadable.unwrap();
+        old.ts = rocketchat::RcDate::from_millis(rocketchat::models::UNBOUND_CUTOFF_MS - 1);
+        assert_eq!(name_holder(&Ok(old), "me", &none, false), NameHolder::Stop);
+        assert_eq!(
+            name_holder(&Err(Error::Refused), "me", &ours, false),
+            NameHolder::Other
+        );
+        assert_eq!(
+            name_holder(&room(300 * 1024, "c"), "me", &ours, false),
+            NameHolder::Other
+        );
+        assert_eq!(
+            name_holder(&room(10, "p"), "other", &ours, false),
+            NameHolder::Other
+        );
         let not_member = Error::Api {
             status: 400,
             error: Some("error-room-not-found".into()),
@@ -1569,12 +1748,274 @@ pub(crate) mod tests {
             message: None,
             details: None,
         };
-        assert_eq!(name_holder(&Err(not_member), "me"), NameHolder::Other);
+        assert_eq!(
+            name_holder(&Err(not_member), "me", &ours, false),
+            NameHolder::Other
+        );
         let down = Error::Status {
             status: 503,
             body: String::new(),
         };
-        assert_eq!(name_holder(&Err(down), "me"), NameHolder::Failed);
+        for unknown in [
+            down,
+            Error::Timeout("read"),
+            Error::Protocol("cut".into()),
+            Error::Json(serde_json::from_str::<Value>("{").unwrap_err()),
+        ] {
+            assert_eq!(
+                name_holder(&Err(unknown), "me", &ours, false),
+                NameHolder::Failed
+            );
+        }
+    }
+
+    /// The part of a server `create` talks to: the names held by rooms of
+    /// others (with what `rooms.info` shows of them), the rooms by id, and
+    /// the binding in the account's preferences.
+    #[derive(Default)]
+    struct NameServer {
+        /// `None`: not visible to the user.
+        held: HashMap<String, Option<Value>>,
+        rooms: HashMap<String, Value>,
+        bound: Vec<Value>,
+        created: Vec<String>,
+        /// Requests whose path contains one of these are refused.
+        refuse: Vec<&'static str>,
+        /// The answer to a request whose path contains it breaks off, after
+        /// the request was carried out.
+        break_off: Option<&'static str>,
+    }
+
+    impl NameServer {
+        fn bind(&mut self, rid: &str) {
+            self.bound
+                .push(serde_json::json!({ "action": format!("rustket-service-room:{rid}") }));
+        }
+
+        fn answer(&mut self, path: &str, body: &Value) -> (u16, Value) {
+            if self.refuse.iter().any(|r| path.contains(r)) {
+                return (503, serde_json::json!({ "success": false }));
+            }
+            let (status, answer) = self.carry_out(path, body);
+            match self.break_off {
+                // The refusal of a taken name arrives.
+                Some(b) if path.contains(b) && !(b == "groups.create" && status == 400) => {
+                    (BROKEN, answer)
+                }
+                _ => (status, answer),
+            }
+        }
+
+        fn carry_out(&mut self, path: &str, body: &Value) -> (u16, Value) {
+            let not_found =
+                || serde_json::json!({ "success": false, "error": "error-room-not-found" });
+            let query = |k: &str| {
+                path.split_once('?')?
+                    .1
+                    .split('&')
+                    .find_map(|p| p.split_once('=').filter(|(n, _)| *n == k))
+                    .map(|(_, v)| v.to_owned())
+            };
+            if path.contains("groups.create") {
+                let name = body["name"].as_str().unwrap().to_owned();
+                if self.held.contains_key(&name) {
+                    return (
+                        400,
+                        serde_json::json!({
+                            "success": false,
+                            "error": "taken [error-duplicate-channel-name]",
+                            "errorType": "error-duplicate-channel-name",
+                        }),
+                    );
+                }
+                let rid = format!("New{}", self.created.len());
+                let mut group = info(&rid, 0, "p");
+                group["name"] = name.as_str().into();
+                group["customFields"] = body["customFields"].clone();
+                self.rooms.insert(rid, group.clone());
+                self.held.insert(name.clone(), Some(group.clone()));
+                self.created.push(name);
+                (200, serde_json::json!({ "success": true, "group": group }))
+            } else if path.contains("rooms.info") {
+                let room = match (query("roomId"), query("roomName")) {
+                    (Some(rid), _) => self.rooms.get(&rid).cloned(),
+                    (_, Some(name)) => self.held.get(&name).cloned().flatten(),
+                    _ => None,
+                };
+                match room {
+                    Some(room) => (200, serde_json::json!({ "success": true, "room": room })),
+                    None => (400, not_found()),
+                }
+            } else if path.contains("users.setPreferences") {
+                let list = &body["data"][rocketchat::models::BINDING_PREFERENCE];
+                self.bound = list.as_array().unwrap().clone();
+                (200, serde_json::json!({ "success": true }))
+            } else if path.contains("/me") {
+                let mut me = serde_json::json!({
+                    "_id": "me", "username": "me", "success": true,
+                    "settings": { "preferences": {} },
+                });
+                me["settings"]["preferences"][rocketchat::models::BINDING_PREFERENCE] =
+                    self.bound.clone().into();
+                (200, me)
+            } else {
+                (200, serde_json::json!({ "success": true }))
+            }
+        }
+    }
+
+    /// A store of a device that knows no service room yet, on `server`.
+    async fn new_device(server: &Arc<std::sync::Mutex<NameServer>>) -> ServiceStore {
+        let server = server.clone();
+        let rest = http_server(move |path, body| server.lock().unwrap().answer(path, body)).await;
+        ServiceStore::new(rest, "me", &[])
+    }
+
+    /// Rooms of others under the known name, whatever they hold and whether
+    /// the user sees them or not, do not keep the account from its sync
+    /// room; a second device finds that room by the account's binding.
+    #[tokio::test]
+    async fn foreign_rooms_do_not_stop_the_sync() {
+        let known = service_room_name("me", 0);
+        let mut foreign = info("Foreign", 0, "p");
+        foreign["u"] = serde_json::json!({"_id": "other", "username": "other"});
+        foreign["usersCount"] = 2.into();
+        let mut refused = foreign.clone();
+        refused["_id"] = "i".repeat(300).into();
+        for holder in [
+            None,
+            Some(foreign),
+            Some(refused),
+            // Made in the user's name by somebody else: the right shape.
+            Some(info("InMyName", 0, "p")),
+            Some(info("InMyName", 300 * 1024, "p")),
+        ] {
+            let server = Arc::new(std::sync::Mutex::new(NameServer::default()));
+            {
+                let mut s = server.lock().unwrap();
+                s.held.insert(known.clone(), holder);
+                // The names earlier versions tried next are taken too.
+                s.held.insert(format!("{known}-2"), None);
+                s.held.insert(format!("{known}-3"), None);
+            }
+            let flags = [(FLAGS_KEY, serde_json::json!({ "rooms": {} }))];
+            let mut first = new_device(&server).await;
+            FieldsStore::write(&mut first, &flags).await.unwrap();
+            assert_eq!(first.rid(), Some("New0"));
+            assert!(first.binding.contains("New0"));
+
+            let mut second = new_device(&server).await;
+            FieldsStore::write(&mut second, &flags).await.unwrap();
+            assert_eq!(second.rid(), Some("New0"), "found by the binding");
+            assert_eq!(server.lock().unwrap().created.len(), 1);
+        }
+    }
+
+    /// An answer about a room the binding names, or that holds the known
+    /// name, that breaks off says nothing about whose room it is: the push
+    /// fails and no other room is made; the next one finds the room.
+    #[tokio::test]
+    async fn a_broken_answer_makes_no_second_room() {
+        let known = service_room_name("me", 0);
+        let flags = [(FLAGS_KEY, serde_json::json!({ "rooms": {} }))];
+        for part in ["rooms.info?roomId", "rooms.info?roomName"] {
+            let server = Arc::new(std::sync::Mutex::new(NameServer::default()));
+            {
+                let mut s = server.lock().unwrap();
+                s.held.insert(known.clone(), None);
+                s.rooms.insert("Bound".into(), info("Bound", 0, "p"));
+                s.bind("Bound");
+                s.break_off = Some(part);
+            }
+            let mut store = new_device(&server).await;
+            assert!(FieldsStore::write(&mut store, &flags).await.is_err());
+            assert!(server.lock().unwrap().created.is_empty(), "{part}");
+            server.lock().unwrap().break_off = None;
+            FieldsStore::write(&mut store, &flags).await.unwrap();
+            assert_eq!(store.rid(), Some("Bound"));
+            assert!(server.lock().unwrap().created.is_empty());
+        }
+    }
+
+    /// Pushes that fail right after they made a room leave no more than one
+    /// behind for each name: the next push takes it up.
+    #[tokio::test]
+    async fn rooms_left_behind_are_taken_up() {
+        let flags = [(FLAGS_KEY, serde_json::json!({ "rooms": {} }))];
+        // (the known name is taken, refused, broken off, rooms made)
+        let cases: [(bool, &[&'static str], Option<&'static str>, usize); 3] = [
+            (false, &["setPreferences", "rooms.delete"], None, 1),
+            (true, &["setPreferences", "rooms.delete"], None, 1),
+            // Not known whether the room was made: its name tells later.
+            (false, &[], Some("groups.create"), 2),
+        ];
+        for (taken, refuse, break_off, made) in cases {
+            let server = Arc::new(std::sync::Mutex::new(NameServer::default()));
+            {
+                let mut s = server.lock().unwrap();
+                if taken {
+                    s.held.insert(service_room_name("me", 0), None);
+                }
+                s.refuse = refuse.to_vec();
+                s.break_off = break_off;
+            }
+            let shared = Shared::default();
+            for _ in 0..5 {
+                let mut store = new_device(&server)
+                    .await
+                    .with_unbound(shared.unbound.clone());
+                let res = FieldsStore::write(&mut store, &flags).await;
+                // A name of its own is found again, whatever its answer was.
+                assert!(res.is_err() || break_off.is_some());
+            }
+            {
+                let mut s = server.lock().unwrap();
+                assert_eq!(s.created.len(), made, "{:?}", s.created);
+                s.refuse.clear();
+                s.break_off = None;
+            }
+            let mut store = new_device(&server)
+                .await
+                .with_unbound(shared.unbound.clone());
+            FieldsStore::write(&mut store, &flags).await.unwrap();
+            let rid = store.rid().unwrap().to_owned();
+            let s = server.lock().unwrap();
+            assert_eq!(s.created.len(), made);
+            assert!(s.rooms.contains_key(&rid) && store.binding.contains(&rid));
+        }
+    }
+
+    /// What is left behind belongs to the account it was made for.
+    #[tokio::test]
+    async fn a_room_left_behind_is_not_another_accounts() {
+        let server = Arc::new(std::sync::Mutex::new(NameServer::default()));
+        let mut store = new_device(&server).await;
+        store.unbound(|u| u.rid = Some("Left".into()));
+        assert_eq!(store.unbound(|u| u.rid.clone()).as_deref(), Some("Left"));
+        store.uid = "other".into();
+        assert_eq!(store.unbound(|u| u.rid.clone()), None);
+    }
+
+    /// A room the binding names that cannot be read stops the sync: a second
+    /// room would hide what the first one holds.
+    #[tokio::test]
+    async fn an_unreadable_bound_room_stops_the_sync() {
+        let known = service_room_name("me", 0);
+        let mut refused = info("Bound", 0, "p");
+        refused["_id"] = "i".repeat(300).into();
+        for unreadable in [info("Bound", 300 * 1024, "p"), refused] {
+            let server = Arc::new(std::sync::Mutex::new(NameServer::default()));
+            {
+                let mut s = server.lock().unwrap();
+                s.held.insert(known.clone(), None);
+                s.rooms.insert("Bound".into(), unreadable);
+                s.bind("Bound");
+            }
+            let mut store = new_device(&server).await;
+            let flags = [(FLAGS_KEY, serde_json::json!({ "rooms": {} }))];
+            assert!(FieldsStore::write(&mut store, &flags).await.is_err());
+            assert!(server.lock().unwrap().created.is_empty());
+        }
     }
 
     fn synced() -> FlagSync {
@@ -2608,18 +3049,39 @@ pub(crate) mod tests {
     /// Requests a [`mock_server`] received: method and path, and the body.
     type Seen = Arc<std::sync::Mutex<Vec<(String, Value)>>>;
 
-    /// A plain HTTP server on localhost, one connection per request:
-    /// `groups.setCustomFields` gets [`group`], every other request `sub`.
+    /// [`http_server`] where `groups.setCustomFields` gets [`group`], every
+    /// other request `sub`.
     async fn mock_server(sub: Value) -> (RestClient, Seen) {
+        let seen: Seen = Arc::default();
+        let log = seen.clone();
+        let rest = http_server(move |path, body| {
+            log.lock().unwrap().push((path.to_owned(), body.clone()));
+            let reply = if path.contains("setCustomFields") {
+                group()
+            } else {
+                sub.clone()
+            };
+            (200, reply)
+        })
+        .await;
+        (rest, seen)
+    }
+
+    /// The status of [`http_server`] for an answer that breaks off.
+    const BROKEN: u16 = 0;
+
+    /// A plain HTTP server on localhost, one connection per request, that
+    /// answers a request (method and path, body) with a status and a body.
+    async fn http_server(
+        answer: impl FnMut(&str, &Value) -> (u16, Value) + Send + 'static,
+    ) -> RestClient {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let seen: Seen = Arc::default();
-        let log = seen.clone();
+        let answer = Arc::new(std::sync::Mutex::new(answer));
         tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
-                let log = log.clone();
-                let sub = sub.clone();
+                let answer = answer.clone();
                 tokio::spawn(async move {
                     let mut buf = Vec::new();
                     let mut chunk = [0u8; 8192];
@@ -2650,15 +3112,21 @@ pub(crate) mod tests {
                     let path = line.split(' ').take(2).collect::<Vec<_>>().join(" ");
                     let body = serde_json::from_slice(&buf[head_end..head_end + len])
                         .unwrap_or(Value::Null);
-                    let reply = if path.contains("setCustomFields") {
-                        group().to_string()
-                    } else {
-                        sub.to_string()
+                    let (status, reply) = {
+                        let mut answer = answer.lock().unwrap();
+                        (*answer)(&path, &body)
                     };
-                    log.lock().unwrap().push((path, body));
+                    let mut reply = reply.to_string();
+                    let (status, len) = match status {
+                        BROKEN => (200, reply.len()),
+                        _ => (status, 0),
+                    };
+                    if len > 0 {
+                        reply.truncate(len / 2);
+                    }
                     let out = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                        reply.len()
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        len.max(reply.len())
                     );
                     sock.write_all(out.as_bytes()).await.unwrap();
                 });
@@ -2668,7 +3136,7 @@ pub(crate) mod tests {
         let url = rocketchat::ServerUrl::parse(&format!("http://127.0.0.1:{port}")).unwrap();
         let rest = RestClient::new(url, &tls).unwrap();
         rest.set_credentials(Some(rocketchat::Credentials::new("me", "token")));
-        (rest, seen)
+        rest
     }
 
     /// The user's subscription to `svc`, as `subscriptions.getOne` answers

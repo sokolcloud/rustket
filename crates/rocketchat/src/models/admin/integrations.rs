@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::RcDate;
 use crate::models::{UserRef, lenient};
+use crate::server_url::encode_segment;
 
 /// `type` of an integration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -202,15 +203,30 @@ impl fmt::Debug for Integration {
 }
 
 impl Integration {
-    /// Incoming webhook URL `{site_url}/hooks/{_id}/{token}`.
+    /// Incoming webhook URL `{site_url}/hooks/{_id}/{token}`, the id and the
+    /// token percent-encoded.
     pub fn webhook_url(&self, site_url: &str) -> Option<String> {
         let token = self.token.as_deref().filter(|t| !t.is_empty())?;
         Some(format!(
             "{}/hooks/{}/{}",
             site_url.trim_end_matches('/'),
-            self.id,
-            token
+            encode_segment(&self.id),
+            encode_segment(token)
         ))
+    }
+
+    /// An example call of the incoming webhook for a terminal. The parts of
+    /// its address come from the server, so there is one only for a web
+    /// address made of characters that no shell gives a meaning to.
+    pub fn webhook_curl(&self, site_url: &str) -> Option<String> {
+        let url = self.webhook_url(site_url)?;
+        let harmless = |b: u8| b.is_ascii_alphanumeric() || b"-._:/".contains(&b);
+        let web = url.starts_with("https://") || url.starts_with("http://");
+        (web && url.bytes().all(harmless)).then(|| {
+            format!(
+                "curl -X POST -H 'Content-Type: application/json' --data '{{\"text\":\"Example message\"}}' {url}"
+            )
+        })
     }
 }
 
@@ -374,5 +390,59 @@ impl fmt::Debug for IntegrationHistory {
             .field("finished", &self.finished)
             .field("created_at", &self.created_at)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curl_only_for_a_harmless_address() {
+        let hook = |id: &str, token: &str| Integration {
+            id: id.into(),
+            token: Some(token.into()),
+            ..Integration::default()
+        };
+        let ours = hook("6a07Xy", "tok-EN_9.x");
+        let curl = ours.webhook_curl("https://chat.example.com:8443/sub/");
+        assert_eq!(
+            curl.as_deref(),
+            Some(
+                "curl -X POST -H 'Content-Type: application/json' --data '{\"text\":\"Example message\"}' https://chat.example.com:8443/sub/hooks/6a07Xy/tok-EN_9.x"
+            )
+        );
+        // The address is still shown, its parts percent-encoded.
+        let odd = hook("a/b c", "t?#%");
+        assert_eq!(
+            odd.webhook_url("https://a.example").as_deref(),
+            Some("https://a.example/hooks/a%2Fb%20c/t%3F%23%25")
+        );
+        assert_eq!(odd.webhook_curl("https://a.example"), None);
+        for c in "$`;&|<>()'\"\\ \n\r\t*?[]{}!#~=%^@,\u{a0}\u{2028}é".chars() {
+            let site = format!("https://a.example/{c}x");
+            assert_eq!(ours.webhook_curl(&site), None, "{c:?} in the address");
+            assert_eq!(
+                hook("i", &format!("t{c}")).webhook_curl("https://a.example"),
+                None,
+                "{c:?} in the token"
+            );
+            assert_eq!(
+                hook(&format!("i{c}"), "t").webhook_curl("https://a.example"),
+                None,
+                "{c:?} in the id"
+            );
+        }
+        for site in [
+            "",
+            "-o/x",
+            "chat.example.com",
+            "file:///etc",
+            "javascript:x",
+        ] {
+            assert_eq!(ours.webhook_curl(site), None, "{site}");
+        }
+        assert_eq!(hook("i", "").webhook_curl("https://a.example"), None);
     }
 }
