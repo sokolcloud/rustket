@@ -91,7 +91,8 @@ extension Walk {
 
     /// The message was where one sees it in a frame since `mark`, and only then the read came. A frame's time is the
     /// one at which the screen shows it, and a list at rest is told of only after some. `underFinger`: a line that
-    /// goes with the finger counts in the very frame that is being drawn, which the screen shows one later.
+    /// goes with the finger counts in the very frame that is being drawn, which the screen shows one later; the read
+    /// comes before the finger is lifted.
     func expectSeen(
         _ id: String, before read: Mock.Read, since mark: Int, underFinger: Bool = false,
         file: StaticString = #filePath, line: UInt = #line
@@ -99,6 +100,12 @@ extension Walk {
         let seconds = try sinceShown(id, read, since: mark)
         XCTAssertGreaterThan(
             seconds, underFinger ? -1.0 / 60 : 0, "read before \(id) was on screen, s", file: file, line: line)
+        if underFinger {
+            let frames = try seen(since: mark).drop { !$0.shows(id) }
+            let lifted = try XCTUnwrap(frames.first { $0.finger == nil }, "the finger is still there")
+            XCTAssertLessThan(
+                read.atMs / 1000, Self.at(lifted), "\(id) was read only without the finger", file: file, line: line)
+        }
         try note("read", id, "\(Int(seconds * 1000)) ms after the first frame that shows it")
     }
 
@@ -114,13 +121,13 @@ extension Walk {
         return read.atMs / 1000 - Self.at(first)
     }
 
-    /// Where the list came to rest, or went with a finger, since `mark`, the message was on screen: the app has to
-    /// take it for seen.
+    /// Where the list came to rest since `mark`, the message was on screen: the app has to take it for seen. A finger
+    /// that flicks the list does not count.
     func stood(_ id: String, since mark: Int) throws -> Bool {
         let seen = try seen(since: mark)
         return zip(seen, seen.dropFirst()).contains { frame, next in
             guard frame.shows(id) else { return false }
-            return next.number - frame.number > 2 || frame.finger != nil && next.finger != nil
+            return next.number - frame.number > 2 && frame.finger == nil
         }
     }
 

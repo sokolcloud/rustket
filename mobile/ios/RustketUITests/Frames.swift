@@ -17,12 +17,14 @@ final class FrameLog {
         let time: Double
         let movement: String
         let finger: CGFloat?
+        /// Nothing of the system lies over the app and holds it.
+        let isActive: Bool
         private let bounds: [CGFloat]
         /// Nil: no list was on screen.
         let lines: [Line]?
 
         private enum CodingKeys: String, CodingKey {
-            case number, time, movement, finger, lines
+            case number, time, movement, finger, isActive, lines
             case bounds = "free"
         }
 
@@ -35,7 +37,7 @@ final class FrameLog {
         func line(_ id: String) -> Line? { lines?.first { $0.id == id } }
 
         /// At least half of the message lies where nothing covers it, or as much as half of that place: what the
-        /// app takes for seen when the list is at rest or goes with the finger.
+        /// app takes for seen when the list is at rest or goes slowly with the finger.
         func shows(_ id: String) -> Bool {
             guard let line = line(id), let free else { return false }
             let (height, area) = (line.bottom - line.top, free.upperBound - free.lowerBound)
@@ -90,6 +92,30 @@ final class FrameLog {
         try? FileManager.default.removeItem(atPath: path)
         return path
     }
+
+    /// For another thread: a finger that is held keeps the walk's own.
+    struct Watch: Sendable {
+        let url: URL
+
+        /// Returns once the last frame says that something of the system holds the app.
+        func needInactive(timeout: TimeInterval) async throws {
+            let end = Date().addingTimeInterval(timeout)
+            while try last()?.isActive != false {
+                guard Date() < end else { throw Walk.Stuck(what: "the app stays active") }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+
+        /// The last line may be half written.
+        private func last() throws -> Frame? {
+            let lines = try Data(contentsOf: url).split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+            guard let line = lines.dropLast().last else { return nil }
+            return try JSONDecoder().decode(Frame.self, from: Data(line))
+        }
+    }
+
+    /// Of this start's file.
+    var watch: Watch { Watch(url: url) }
 
     private var url: URL { folder.appendingPathComponent("\(name)-\(number).jsonl") }
 

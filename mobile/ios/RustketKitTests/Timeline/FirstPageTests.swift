@@ -93,6 +93,51 @@ final class FirstPageTests: XCTestCase {
         XCTAssertEqual(new(), [])
     }
 
+    /// A tap draws the old lines once more, as an old build does that ends late.
+    func testOldLinesThatAreDrawnAfterAnotherTimelineCame() async throws {
+        try await publish(timeline(1..<4))
+        try await stand()
+        XCTAssertEqual(new(), ["visible"] + shown(1..<4))
+        reading.take(timeline(1..<4, epoch: 2))
+        XCTAssertEqual(new(), ["hidden"])
+        model.openSpoilers(of: "1")
+        try await list.stand()
+        XCTAssertEqual(new(), [])
+    }
+
+    /// Nothing says that a movement has ended whose list has gone or got other lines.
+    func testAMovementThatIsBrokenOff() async throws {
+        try await publish(timeline(1..<30))
+        try await stand()
+        reading.goToNewest()
+        XCTAssertNotNil(reading.target)
+        _ = new()
+        try await publish(timeline(1..<30, .firstUnread, epoch: 2))
+        XCTAssertNil(reading.target)
+        try await stand()
+        XCTAssertEqual(new(), ["hidden", "visible"] + shown(20..<30))
+        reading.goToNewest()
+        isInFront = false
+        reading.refresh()
+        XCTAssertNil(reading.target)
+        isInFront = true
+        reading.refresh()
+        try await stand()
+        XCTAssertEqual(new(), ["hidden", "visible"] + shown(20..<30))
+    }
+
+    /// The timeline that has the message is there before its lines.
+    func testNobodyGoesToALineThatIsNotDrawnYet() async throws {
+        try await publish(timeline(1..<30, .olderMessages))
+        try await stand()
+        reading.take(timeline(0..<30, .olderMessages))
+        reading.jumpToFirstUnread()
+        XCTAssertFalse(reading.isJumping)
+        XCTAssertNil(reading.target)
+        try await publish(timeline(0..<30, .olderMessages))
+        XCTAssertEqual(reading.target?.place, .line("m:0"))
+    }
+
     /// Messages that came by themselves while the page failed: they are not the room.
     func testLiveMessagesWithoutAPage() async throws {
         try await publish(timeline(1..<30, loaded: false, error: failure))

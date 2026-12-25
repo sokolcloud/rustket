@@ -19,6 +19,8 @@
             var time: Double
             var offset = 0.0
             var movement = ""
+            /// Nothing of the system lies over the app and holds it.
+            var isActive = true
             var finger: Double?
             var free = [0.0, 0.0]
             /// From top to bottom; nil while no list is on screen.
@@ -26,7 +28,7 @@
 
             func looks(like other: Entry) -> Bool {
                 lines == other.lines && free == other.free && offset == other.offset && movement == other.movement
-                    && finger == other.finger
+                    && finger == other.finger && isActive == other.isActive
             }
         }
 
@@ -57,6 +59,7 @@
         private func write(_ frame: TimelineRecorder.Frame?, at time: CFTimeInterval) {
             number += 1
             var entry = Entry(number: number, time: time)
+            entry.isActive = UIApplication.shared.applicationState == .active
             if let frame {
                 entry.offset = Self.short(frame.offset)
                 entry.movement = String(describing: frame.movement)

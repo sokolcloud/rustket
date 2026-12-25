@@ -83,6 +83,67 @@ final class RoomReadingTests: RoomReadingTestCase {
         XCTAssertGreaterThan(passed.intersection(told).count, try seen().count, "only the last page was told")
     }
 
+    /// A flick catches the fling of the one before, holds the list for a moment and goes on. What stands on screen
+    /// meanwhile is not told.
+    func testFlicksTellNothing() async throws {
+        try await open(unread(0..<200))
+        let (before, count) = (told, tellings)
+        stage.recorder?.clear()
+        beginFling()
+        try await scroll(by: -80, frames: 10)
+        for frames in [2, 6, 6] {
+            controller.scrollViewWillBeginDragging(list)
+            try await scroll(by: 0, finger: 0, frames: 3)
+            try await drag(speed: 4800, frames: frames)
+            controller.witness.finger = { nil }
+            controller.scrollViewDidEndDragging(list, willDecelerate: true)
+            try await scroll(by: -80, frames: 10)
+        }
+        XCTAssertEqual(tellings, count, "told in a flick")
+        let passed = try XCTUnwrap(stage.recorder).frames.map(seen).reduce(into: Set()) { $0.formUnion($1) }
+        controller.scrollViewDidEndDecelerating(list)
+        try await expectTold(before: before, "after the flicks")
+        XCTAssertGreaterThan(passed.subtracting(toldEver).count, 10, "what flew past was told")
+    }
+
+    /// Nothing moves, and the frames go on all the same until the finger has held the list long enough.
+    func testAFingerThatHoldsTheList() async throws {
+        let timeline = unread(0..<60)
+        try await open(timeline)
+        controller.witness.finger = { 400 }
+        var frames: [Bool] = []
+        controller.witness.heard = { frames.append($0) }
+        // The same lines with another number: they have to be told again.
+        room.beginViewing()
+        try room.publish(timeline)
+        try await waitUntil("told under the finger") { frames.last == true && !self.told.isEmpty }
+        XCTAssertGreaterThan(frames.count { !$0 }, 3, "at once")
+        try await expectTold("under the finger")
+        XCTAssertEqual(controller.movement, .none)
+    }
+
+    /// It trembles beside the list, which does not go with it, for longer than an untold list is watched. Nothing says
+    /// that it is lifted.
+    func testAFingerThatTremblesOnAListAtRest() async throws {
+        let timeline = unread(0..<60)
+        try await open(timeline)
+        let place = list.contentOffset.y
+        var (finger, frames): (CGFloat?, Int) = (400, 0)
+        controller.witness.finger = { finger }
+        controller.witness.heard = { _ in frames += 1 }
+        let recorder = try XCTUnwrap(stage.recorder)
+        recorder.beforeFrame = { finger = finger == 400 ? 402 : 400 }
+        room.beginViewing()
+        try room.publish(timeline)
+        try await waitUntil("the frames go on") { frames > 90 }
+        XCTAssertTrue(told.isEmpty, "told under a finger that the list does not follow")
+        recorder.beforeFrame = nil
+        finger = nil
+        try await waitUntil("told once it is lifted") { !self.told.isEmpty }
+        try await expectTold("after the finger")
+        XCTAssertEqual(list.contentOffset.y, place)
+    }
+
     /// It is announced as a finger, and the list goes much further.
     func testTheScrollIndicatorReadsNothing() async throws {
         try await open(unread(0..<200))
@@ -201,7 +262,7 @@ final class RoomReadingTests: RoomReadingTestCase {
             list.contentOffset.y -= 3
             place += 3
         }
-        try await stage.frames(5)
+        try await waitUntil("a finger that is followed") { settled > 5 }
         (settled, frames) = (0, 0)
         try await stage.publish(timeline.with(rows: rows(0..<200)), in: room)
         recorder.beforeFrame = nil

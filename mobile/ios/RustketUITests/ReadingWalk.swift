@@ -1,3 +1,4 @@
+import QuartzCore
 import XCTest
 
 /// Pass 17: what marks a room as read, and what does not. One sequence per test, each from a fresh start on a
@@ -117,6 +118,37 @@ final class ReadingWalk: WalkCase {
         try walk.expectSeen(first, before: read, since: mark, underFinger: true)
         try await walk.needNoBar()
         try await walk.expectOnlyRead(server, [Self.direct])
+    }
+
+    /// Quick flicks, the first of which brings the first unread message on screen under the finger.
+    @MainActor
+    func testFlicked() async throws {
+        let walk = try Walk(self)
+        let server = try await walk.enterReading()
+        try await walk.openRoom(Self.direct, "Priya Raman")
+        let (first, below) = (Walk.message(101, in: Self.direct), Walk.message(103, in: Self.direct))
+        try await walk.bring(Walk.message(112, in: Self.direct), to: 60...450)
+        // In small steps until it is the next but one above what is seen.
+        var mark = try await walk.needRest()
+        for _ in 0..<40 {
+            let frame = try walk.frame
+            if let line = frame.line(below), let free = frame.free, line.top > free.lowerBound - 40 { break }
+            walk.drag(by: 80, in: walk.free, velocity: 60)
+            mark = try await walk.needRest()
+        }
+        XCTAssertFalse(try walk.frame.shows(first), "the first unread message is on screen already")
+        try await walk.expectNoRead(server, after: 0, "before the flicks", for: 1)
+        for _ in 0..<5 { walk.flick() }
+        try await walk.needRest()
+        let ends = try walk.frame.messages.compactMap { TimelineShown.number($0.id) }
+        guard let newest = ends.max(), newest < 101 else {
+            throw Walk.Stuck(what: "the flicks came to rest at \(ends), not above the unread messages")
+        }
+        let seen = try walk.seen(since: mark)
+        let isUnderFinger = seen.contains { $0.movement == "finger" && $0.shows(first) }
+        XCTAssertTrue(isUnderFinger, "no finger brought the first unread message on screen")
+        try await walk.expectNoRead(server, after: 0, "flicks past the first unread message", for: 5)
+        try await walk.expectOnlyRead(server, [])
     }
 
     /// One hard fling from the end of the room, which ends above all that is unread.
@@ -294,9 +326,10 @@ final class ReadingWalk: WalkCase {
     func testUnderHeldNotifications() async throws {
         let (walk, server) = try await atEnd(of: "demo-quiet", "quiet-corner")
         let (mark, mock) = (try await walk.needRest(), walk.mock)
+        let watch = try XCTUnwrap(walk.frames).watch
         // The finger keeps the test's own thread.
-        let meanwhile = Task.detached { () -> (id: String, live: [Int], reads: [Int]) in
-            try await Task.sleep(nanoseconds: 2_000_000_000)
+        let meanwhile = Task.detached { () -> (id: String, live: [Int], reads: [Int], end: Double) in
+            try await watch.needInactive(timeout: 20)
             let id = try await mock.message(server, in: "demo-quiet", from: "leo", "Under it")
             var (live, reads): ([Int], [Int]) = ([], [])
             for _ in 0..<10 {
@@ -304,13 +337,18 @@ final class ReadingWalk: WalkCase {
                 live.append(try await mock.sockets(server).live)
                 reads.append(try await mock.reads(server).count)
             }
-            return (id, live, reads)
+            return (id, live, reads, CACurrentMediaTime())
         }
-        let begin = Date()
         walk.pullDown(at: 0.3, to: 0.45, holding: 8)
-        let held = Date().timeIntervalSince(begin)
-        let (id, live, reads) = try await meanwhile.value
-        XCTAssertGreaterThan(held, 7, "the finger was lifted too early")
+        let (id, live, reads, end) = try await meanwhile.value
+        try await walk.need("Notification Center stays") { (try? walk.frame.isActive) == true }
+        let covered = try walk.seen(since: mark).drop(while: \.isActive)
+        let lifted = try XCTUnwrap(covered.first(where: \.isActive)).time
+        guard lifted > end else {
+            throw Walk.Stuck(
+                what: "this machine is too slow: the finger was lifted \(end - lifted) s before the last look")
+        }
+        try walk.note("held", "the last look", "\(Int((lifted - end) * 1000)) ms before the finger was lifted")
         XCTAssertEqual(live, Array(repeating: 1, count: 10), "the connections meanwhile")
         XCTAssertEqual(reads, Array(repeating: 0, count: 10), "the reads meanwhile")
         let read = try await walk.needRead(server, "demo-quiet")

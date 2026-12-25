@@ -7,6 +7,8 @@ import UIKit
 final class TimelineWitness {
     /// How the list stands in one frame.
     struct Look: Unprinted {
+        /// When the screen shows it.
+        let time: CFTimeInterval
         /// Of the lines that are laid out.
         let number: Int
         let viewing: UInt64
@@ -115,11 +117,20 @@ final class TimelineWitness {
     /// To be called in every frame until it says that the list is settled. `top`: where a line begins in the content.
     func sees(_ look: Look, top: (String) -> CGFloat?) -> Bool {
         // The offset was moved to hold the lines: only what they moved on screen is a movement.
-        if let mark, let now = top(mark.id), now != mark.top { rule.shifted(by: now - mark.top) }
+        if let mark {
+            if let now = top(mark.id) {
+                if now != mark.top { rule.shifted(by: now - mark.top) }
+            } else {
+                // Nothing tells how the other lines have moved.
+                rule.startAgain()
+            }
+        }
+        if isInTransition { rule.startAgain() }
         mark = look.standing.anchor.flatMap { line in top(line.line.id).map { (line.line.id, $0) } }
         let isStill = rule.next(
             SettledRule.Frame(
-                offset: look.offset, finger: finger(), isMovedByApp: look.isMovedByApp || running != nil))
+                time: look.time, offset: look.offset, finger: finger(),
+                isMovedByApp: look.isMovedByApp || running != nil))
         let isSettled = isStill && look.isDrawn
         #if DEBUG
             heard?(isSettled)
@@ -147,8 +158,6 @@ final class TimelineWitness {
         running = target.number
         return target.place
     }
-
-    var isRunning: Bool { running != nil }
 
     /// Nobody but a fling moves the list any more, wherever it stands.
     func ended() {

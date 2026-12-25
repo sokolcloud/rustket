@@ -449,15 +449,15 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     }
 
     /// True once nothing more has to be told.
-    private func tellReading() -> Bool {
+    private func tellReading(at time: CFTimeInterval) -> Bool {
         if movement == .none || movement == .fling { witness.ended() }
         guard let shown else { return true }
         let (offset, free) = (list.contentOffset.y, free)
         let isDrawn = layout.lines(from: offset + free.lowerBound, to: offset + free.upperBound).allSatisfy(isDrawn)
         let isSettled = witness.sees(
             TimelineWitness.Look(
-                number: shown.number, viewing: shown.viewing, standing: standing, offset: offset, isDrawn: isDrawn,
-                isMovedByApp: movement == .app || resized != nil)
+                time: time, number: shown.number, viewing: shown.viewing, standing: standing, offset: offset,
+                isDrawn: isDrawn, isMovedByApp: movement == .app || resized != nil)
         ) { [layout] in layout.table.index(of: $0).map { layout.frame($0).minY } }
         return isSettled && !witness.isInTransition
     }
@@ -502,22 +502,21 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         link = nil
     }
 
-    @objc private func frameCame() {
+    @objc private func frameCame(_ link: CADisplayLink) {
         // What was changed since the last layout is not told of as if it stood there.
         list.layoutIfNeeded()
         let (offset, content) = (list.contentOffset.y, layout.collectionViewContentSize.height)
         let now = CACurrentMediaTime()
-        if offset != last.offset || content != last.content {
-            last = (offset, content, now, 0)
-        } else {
-            last.still += 1
-        }
+        let isSame = offset == last.offset && content == last.content
+        last = isSame ? (offset, content, last.since, last.still + 1) : (offset, content, now, 0)
         if list.isTracking || movement == .finger || last.still >= 3 || now > resizeEnds { resized = nil }
         // Not every end is told: a scroll to the top that a finger stops has none.
         if movement != .none, !list.isTracking, !list.isDragging, !list.isDecelerating, now - last.since > 1 {
             movement = .none
         }
-        let isTold = tellReading()
+        let isTold = tellReading(at: link.targetTimestamp)
+        // Nothing tells that a finger is lifted which has not moved the list.
+        if !isTold, witness.finger() != nil { last.still = 0 }
         // A line that never gets its height must not keep this running.
         if last.still >= (isTold ? 3 : 60), movement == .none, !witness.isInTransition { stopWatching() }
     }

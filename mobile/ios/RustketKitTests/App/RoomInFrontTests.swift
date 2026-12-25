@@ -90,6 +90,14 @@ final class RoomInFrontTests: XCTestCase {
         XCTAssertNil(app.roomInFront)
     }
 
+    /// The path stays: only where the person has gone says that the room is covered. Told in that very moment.
+    func testAnotherScreenOverThePath() async throws {
+        app.navigator.addServer = true
+        XCTAssertEqual(new(), ["hidden"])
+        app.navigator.addServer = false
+        XCTAssertEqual(new(), ["visible"])
+    }
+
     /// What was missed may belong between the lines on screen: the timeline says what the core waits for.
     func testAConnectionThatIsBackTellsNothing() async throws {
         for (revision, connection) in [(UInt64(3), Connection.offline), (4, .online)] {

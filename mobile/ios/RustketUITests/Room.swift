@@ -91,6 +91,15 @@ extension Walk {
             withVelocity: 6000, thenHoldForDuration: 0)
     }
 
+    /// As a hand that wants to get on: 250 points in a tenth of a second.
+    func flick() {
+        let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+        let (x, y) = (free.midX, free.midY)
+        origin.withOffset(CGVector(dx: x, dy: y - 125)).press(
+            forDuration: 0, thenDragTo: origin.withOffset(CGVector(dx: x, dy: y + 125)), withVelocity: 2500,
+            thenHoldForDuration: 0)
+    }
+
     /// Without momentum, by almost a screen; `older`: to what lies above.
     func scroll(older: Bool) {
         let free = free

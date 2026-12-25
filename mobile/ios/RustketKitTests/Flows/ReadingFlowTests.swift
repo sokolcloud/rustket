@@ -246,9 +246,7 @@ final class ReadingFlowTests: TimelineFlowTestCase {
         var room = try await read("demo-short")
         let shown = messages(room)
         XCTAssertEqual(shown.count, 12)
-        try await background()
-        account = nil
-        try await phone.stop()
+        try await stopSaved(shown)
         try await mock.refuse(true)
         try await phone.start()
         account = try XCTUnwrap(phone.app.selectedAccount)

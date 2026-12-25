@@ -265,9 +265,7 @@ final class FindFlowTests: RoomFlowTestCase {
     func testARowThatIsOpenedMeanwhileEndsTheWait() async throws {
         try await enter("rooms")
         try await live()
-        try await background()
-        account = nil
-        try await phone.stop()
+        try await stopSaved()
         let added = try await mock.add("autumn")
         try await mock.answer(.rooms, .hold)
         try await phone.start()
@@ -311,6 +309,7 @@ final class FindFlowTests: RoomFlowTestCase {
         phone.app.handleLink(link("rid=demo-design"))
         try await waitUntil("the room", timeout: 30) { phone.app.places.count == 1 }
         check("a link", typed, lists: whole)
+        try await needSaved()
         try await background()
         check("the background", typed, lists: whole)
         account = nil

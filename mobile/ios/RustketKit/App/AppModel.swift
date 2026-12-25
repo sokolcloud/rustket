@@ -172,13 +172,10 @@ public final class AppModel {
     public func scene(_ phase: SceneTracker.Phase) -> Task<Void, Never>? {
         guard !closed else { return nil }
         let move = scenes.take(phase)
-        // Hidden before the core is suspended, shown after it goes on.
-        if phase != .active { openRooms.scene(isActive: false) }
-        defer {
-            // After the move, which the core gets first.
-            browser.scene(active: phase == .active)
-            if phase == .active { openRooms.scene(isActive: true) }
-        }
+        // Hidden before the core is suspended: the lifecycle makes its calls later, in a loop of its own.
+        openRooms.scene(isActive: phase == .active)
+        // After the move, which the core gets first.
+        defer { browser.scene(active: phase == .active) }
         guard let move else { return nil }
         for account in accounts {
             account.scene(inFront: move == .foreground)

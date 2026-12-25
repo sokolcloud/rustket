@@ -295,8 +295,10 @@ public final class ReadingModel {
         let row = timeline.firstUnreadId.flatMap { id in timeline.rows.last { $0.id == id } }
         first = row.map { TimelineLine(id: TimelineLines.id(ofMessage: $0.id), atMs: $0.tsMs) }
         // Before anything can begin a new viewing. The lines of another timeline stay until its own are drawn.
-        if isOther || !timeline.firstPageLoaded { losePage() }
-        if isOther { startOver() }
+        if isOther {
+            losePage()
+            startOver()
+        }
         reporter.take(timeline.reading, viewing: timeline.viewing)
         if isOnScreen { arrivals.seen(timeline) }
         countBelow()
@@ -317,7 +319,9 @@ public final class ReadingModel {
 
     func drew(_ next: Drawn) {
         drawn = next
-        if next.hasPage, !isHeld, let newest, newest.firstPageLoaded, newest.epoch == next.epoch { hasPage = true }
+        // An old build may end after another timeline has come. While that shows nothing yet the old lines are drawn
+        // again, and `newest` is still theirs; the reporter would tell nothing then either.
+        if next.hasPage, !isHeld, newest?.epoch == next.epoch { hasPage = true }
         // The list may stand there already and be at rest.
         refresh()
         goToFound()

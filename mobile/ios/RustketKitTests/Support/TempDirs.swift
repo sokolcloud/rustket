@@ -25,6 +25,20 @@ struct TempDirs {
         (try? String(contentsOf: configFile, encoding: .utf8)) ?? ""
     }
 
+    /// What the core has saved of the workspaces: its database with the journal, as bytes. Texts and ids stand in it
+    /// as they are.
+    func savedBytes() -> [Data] {
+        savedFiles().filter { !$0.lastPathComponent.hasSuffix("-shm") }.compactMap { try? Data(contentsOf: $0) }
+    }
+
+    /// The journal goes when the core's own thread has written everything and closed the database.
+    var isSaving: Bool { savedFiles().contains { $0.lastPathComponent.hasSuffix("-wal") } }
+
+    private func savedFiles() -> [URL] {
+        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }
+        return (files ?? []).filter { $0.lastPathComponent.hasPrefix("cache.sqlite") }
+    }
+
     func remove() {
         try? FileManager.default.removeItem(at: root)
     }

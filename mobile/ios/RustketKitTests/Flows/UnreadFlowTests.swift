@@ -422,9 +422,7 @@ final class UnreadFlowTests: TimelineFlowTestCase {
     func testSavedMessagesAreNotRead() async throws {
         try await start()
         try await enterRoom("demo-short")
-        try await background()
-        account = nil
-        try await phone.stop()
+        try await stopSaved(messages(room))
         try await mock.refuse(true)
         try await phone.start()
         told = 0

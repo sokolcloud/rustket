@@ -306,9 +306,26 @@ there are and what stays in place, the views only draw.
 - The list says when its top line is on screen, once per layout and with the number of the lines that are laid
   out (`topShown`).
 - **What was seen** is told by `TimelineWitness` alone, in each frame while the list changes, and the Kit's
-  `ReadingModel` decides what of it the server hears. A frame is settled when the list stands still or goes exactly
-  with the finger, when each line in the free area has its cell and its height, and when neither the app nor another
-  size moves the lines. Where the lines stand counts, not the offset: a page above is no movement.
+  `ReadingModel` decides what of it the server hears. A frame is settled when the list stands still without a finger
+  or has gone exactly with the finger, slower than 800 points a second, for 0.15 s (standing still under it is slow
+  too), when each line in the free area has its cell and its height, and when neither the app nor another size moves
+  the lines. Where the lines stand counts, not the offset: a page above is no movement.
+- The two numbers, `SettledRule`: measured with XCTest's touches in a simulator (iOS 27.3, 60 frames a second), they
+  lie between a finger that reads and one that flicks. The speed is taken over the last 1/30 s.
+
+  | | the finger moves the list for | points a second, mean | highest over 1/30 s |
+  |---|---|---|---|
+  | drags of `.slow`, 200 and 400 | 0.8 to 1.7 s | 200 to 400 | 230 to 500 |
+  | drags of `.default` and 600 | 0.5 to 0.7 s | 505 to 610 | 690 to 950 |
+  | flicks of 1000 and `swipeDown(velocity: .default)` | 0.17 to 0.22 s | 1050 | 1140 |
+  | flicks of 1500 to 5000 | 0.02 to 0.15 s | 1570 to 4780 | 1700 to 3340 |
+
+  The quickest flick moves the list in a single frame: over 1/30 s that is half its speed. Between the groups, drags of
+  `.fast` and 800 (means of 764 to 790) are settled only in part and one of 1000 hardly ever. A touch that comes a frame
+  late makes a drag above some 530 points a second too quick for a moment, and its 0.15 s start again; at rest
+  everything is told all the same. Before it moves the list a finger rests for up to 0.08 s, in a drag of 60 for 0.22 s.
+  Neither number is enough alone: a flick begins slowly, and a slow one lasts longer than 0.15 s. XCTest waits until the
+  list rests before it touches it again, so a finger that catches a fling is not in the table.
 - What is told has the number of the timeline whose lines are laid out (`TimelineSnapshot.viewing`), never that of a
   newer one. Lines with another number are another `TimelineView`, also when they look the same, and the list tells of
   them once more; nothing else makes it tell again. `ShownReporter`, which alone calls the core, drops lines that are
@@ -525,7 +542,7 @@ last is `stuck-<test>`.
 | `14-room-largest-th` | light, Thai, the largest text: the same without the kinds of messages, and landscape |
 | `15-room-taps-light-en` | light, English: a room without its server, "Retry" of a page and of the first one, a start without a server, a room that goes, "Show message", spoilers, links, a link beside a spoiler |
 | `16-blocks-largest-th` | light, Thai, the largest text: every kind of message, the bar over unread ones, the button to the newest |
-| `17-reading-light-en` | light, English: what marks a room as read and what does not: opening it, the way to the first unread message, flings and a finger, messages that come at the end, further up, after leaving, under Notification Center, Control Center, the menu of a text and the sheet that shares it, over a lost connection; rooms with nothing to see; a server that refuses |
+| `17-reading-light-en` | light, English: what marks a room as read and what does not: opening it, the way to the first unread message, flings, flicks and a finger, messages that come at the end, further up, after leaving, under Notification Center, Control Center, the menu of a text and the sheet that shares it, over a lost connection; rooms with nothing to see; a server that refuses |
 
 The tree is checked, and of the pixels only the numbers of rooms and folded sections and the letter of one's
 own avatar, which has 4.5:1 on its ground as drawn: "I agree" can be reached by scrolling, a field and its
@@ -674,8 +691,9 @@ Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOp
   notification `io.github.sokolcloud.rustket.ui.background-done`. Under a test iOS never suspends the app: a
   walk that ends it in the background waits for this.
 - `RUSTKET_UI_FRAMES=<file>`: writes a line of JSON for each frame in which the list of a room looks different, and
-  for every thirtieth: its number and time, how the list moves and where the finger is, the part that nothing lies
-  over, and the id, top and bottom of each line. In the simulator the file is one of the Mac's.
+  for every thirtieth: its number and time, how the list moves and where the finger is, whether the app is
+  active, the part that nothing lies over, and the id, top and bottom of each line. In the simulator the file is one
+  of the Mac's.
 - `RUSTKET_UI_MEMORY=1`: the rooms and "My account" say that the keychain cannot be used; nothing else
   changes.
 

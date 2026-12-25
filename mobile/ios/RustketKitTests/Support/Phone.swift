@@ -60,6 +60,20 @@ final class Phone {
         pictures = nil
         try await waitUntil("the core gone") { rustket == nil }
         try await waitUntil("the user in the config") { dirs.configText().contains("user_id") }
+        // The thread that writes it outlives the core: the next one would read what is there by then.
+        try await waitUntil("the saved data written", timeout: 30) { !dirs.isSaving }
+    }
+
+    /// The core has saved these rooms and messages. To be asked before the background, where the core waits for its
+    /// own writing only for a time and an app that ends then may leave nothing.
+    func needSaved(rooms: Set<String>, messages: [String] = []) async throws {
+        XCTAssertFalse(rooms.isEmpty)
+        // A room's row is its kind, its id and its JSON.
+        let texts = (rooms.map { "room\($0){" } + messages).map { Data($0.utf8) }
+        try await waitUntil("the rooms and messages saved", timeout: 30) {
+            let saved = dirs.savedBytes()
+            return texts.allSatisfy { text in saved.contains { $0.range(of: text) != nil } }
+        }
     }
 
     /// Signs out whoever is still signed in, also after a test that failed: no token stays valid on a

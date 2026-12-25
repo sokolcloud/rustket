@@ -49,6 +49,20 @@ class RoomFlowTestCase: FlowTestCase {
         rooms.shown.items.compactMap { if case .header(let header) = $0 { header } else { nil } }
     }
 
+    /// All rooms that a list has shown are saved, and these messages.
+    func needSaved(_ messages: [String] = []) async throws {
+        let rooms = phone.core.lists.flatMap(\.sections).flatMap(\.rooms).map(\.rid)
+        try await phone.needSaved(rooms: Set(rooms), messages: messages)
+    }
+
+    /// Ends the app by way of the background with all that saved; `phone.start()` finds it.
+    func stopSaved(_ messages: [String] = []) async throws {
+        try await needSaved(messages)
+        try await background()
+        account = nil
+        try await phone.stop()
+    }
+
     func background() async throws {
         try await FakeLife.returns("the background") { await self.phone.app.scene(.background)?.value }
         try await mock.waitForSockets("none live") { $0.live == 0 }

@@ -110,6 +110,24 @@ class RoomReadingTestCase: XCTestCase {
         recorder.beforeFrame = nil
     }
 
+    /// A finger moves the list, back in time, at so many points a second, however long the frames are.
+    func drag(speed: Double, frames count: Int) async throws {
+        var (number, place, last) = (0, CGFloat(400), CACurrentMediaTime())
+        controller.witness.finger = { place }
+        let recorder = try XCTUnwrap(stage.recorder)
+        recorder.beforeFrame = { [unowned self] in
+            guard number < count else { return }
+            number += 1
+            let now = CACurrentMediaTime()
+            let way = speed * (now - last)
+            last = now
+            list.contentOffset.y -= way
+            place += way
+        }
+        try await waitUntil("the drag", timeout: 30) { number == count }
+        recorder.beforeFrame = nil
+    }
+
     func beginFling() {
         controller.scrollViewWillBeginDragging(list)
         controller.scrollViewDidEndDragging(list, willDecelerate: true)

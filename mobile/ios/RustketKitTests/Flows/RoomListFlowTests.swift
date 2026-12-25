@@ -163,9 +163,7 @@ final class RoomListFlowTests: RoomFlowTestCase {
     func testAStartWithoutAServerShowsTheSavedRooms() async throws {
         try await enter("rooms")
         try await live()
-        try await background()
-        account = nil
-        try await phone.stop()
+        try await stopSaved()
         try await mock.refuse(true)
         try await phone.start()
         account = try XCTUnwrap(phone.app.selectedAccount)

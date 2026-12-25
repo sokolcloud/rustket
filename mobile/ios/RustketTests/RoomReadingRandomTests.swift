@@ -24,6 +24,9 @@ final class RoomReadingRandomTests: RoomReadingTestCase {
         var area: CGFloat = 0
         var covers = ""
         var isCovered = false
+        /// How long a finger has been on the list, and how far it went in the last tenth of a second.
+        var held: Double?
+        var way: CGFloat = 0
     }
 
     private var look = Look()
@@ -31,6 +34,8 @@ final class RoomReadingRandomTests: RoomReadingTestCase {
     private var wrong: [String] = []
     private var event = ""
     private var frames = 0
+    /// Where the finger was in each frame since it came down.
+    private var fingers: [(time: Double, place: CGFloat)] = []
 
     /// Everything over the list, without the list.
     private func covers() -> (top: CGFloat, bottom: CGFloat, words: String) {
@@ -73,6 +78,11 @@ final class RoomReadingRandomTests: RoomReadingTestCase {
         let covers = covers()
         look.area = max(0, covers.bottom - covers.top)
         look.covers = covers.words
+        let time = CACurrentMediaTime()
+        if let place = controller.witness.finger() { fingers.append((time, place)) } else { fingers = [] }
+        look.held = fingers.first.map { time - $0.time }
+        let last = fingers.filter { time - $0.time <= 0.1 }.map(\.place)
+        look.way = zip(last, last.dropFirst()).reduce(0) { $0 + abs($1.1 - $1.0) }
         look.isCovered = !stage.window.isKeyWindow || sheet != nil && sheet?.presentingViewController != nil
         for cell in list.visibleCells where !cell.isHidden {
             guard let path = list.indexPath(for: cell), let line = controller.line(path.item), line.isMessage else {
@@ -94,6 +104,11 @@ final class RoomReadingRandomTests: RoomReadingTestCase {
         for id in new {
             guard look.settled else {
                 wrong.append("\(event): \(id) in a frame that is not settled")
+                continue
+            }
+            // A frame is told up to one late, by this clock.
+            if let held = look.held, held < 0.1 || look.way > 140 {
+                wrong.append("\(event): \(id) under a finger for \(held) s, \(Int(look.way)) points in the last 0.1")
                 continue
             }
             guard let line = look.lines[id] else {
@@ -194,8 +209,9 @@ final class RoomReadingRandomTests: RoomReadingTestCase {
                     controller.scrollViewDidEndDecelerating(list)
                 case 10:
                     controller.scrollViewWillBeginDragging(list)
-                    let step = CGFloat(random.next(2) == 0 ? -12 : 12)
-                    try await move(by: step, finger: true, frames: 5 + random.next(15))
+                    // Some 700 points a second, or a flick.
+                    let step = CGFloat(random.next(3) == 0 ? 50 : 12) * (random.next(2) == 0 ? -1 : 1)
+                    try await move(by: step, finger: true, frames: 5 + random.next(30))
                     letGo()
                 case 11: stage.model?.reading.jumpToFirstUnread()
                 case 12: stage.model?.reading.goToNewest()
