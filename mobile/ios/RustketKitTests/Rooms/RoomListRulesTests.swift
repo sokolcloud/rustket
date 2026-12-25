@@ -73,7 +73,7 @@ final class RoomListRulesTests: XCTestCase {
         let cases = try RoomListTable.read().link
         unique(cases.map(\.name))
         for test in cases {
-            let rooms = test.rows.map { Records.row($0.rid, name: $0.name, roomName: $0.roomName) }
+            let rooms = test.rows.map { Records.row($0.rid, name: $0.name, roomName: $0.roomName, kind: $0.kind) }
             // In two sections: the order goes through both.
             let sections = [Array(rooms.prefix(1)), Array(rooms.dropFirst())].enumerated().map {
                 RoomSection(
@@ -120,10 +120,16 @@ final class RoomListRulesTests: XCTestCase {
                 """
             _ = try JSONDecoder().decode(LinkCase.self, from: Data(json.utf8))
         }
-        XCTAssertNoThrow(try link("{\"open\": \"R\"}", "{\"rid\": \"R\", \"roomName\": \"r\", \"name\": \"r\"}"))
+        let row = "{\"rid\": \"R\", \"kind\": \"team\", \"roomName\": \"r\", \"name\": \"r\"}"
+        XCTAssertNoThrow(try link("{\"open\": \"R\"}", row))
         for wrong in ["\"open\"", "{\"close\": \"R\"}", "{\"open\": \"R\", \"x\": 1}", "{\"open\": null}"] {
             XCTAssertThrowsError(try link(wrong))
         }
-        XCTAssertThrowsError(try link("\"wait\"", "{\"rid\": \"R\", \"name\": \"r\"}"))
+        for (known, wrong) in [
+            ("\"team\"", "\"crew\""), ("\"kind\": \"team\", ", ""), ("\"kind\"", "\"more\": 1, \"kind\""),
+            ("\"roomName\": \"r\", ", ""),
+        ] {
+            XCTAssertThrowsError(try link("\"wait\"", row.replacingOccurrences(of: known, with: wrong)))
+        }
     }
 }

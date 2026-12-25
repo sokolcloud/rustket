@@ -47,7 +47,7 @@ final class MessageLinkTests: XCTestCase {
     }
 
     private func list(_ revision: UInt64, _ rids: [String]) -> RoomListSnapshot {
-        let rows = rids.map { Records.row($0, name: "Name of \($0)") }
+        let rows = rids.map { Records.row($0, name: "Name of \($0)", roomName: "own-\($0)") }
         let section = RoomSection(id: "channels", kind: nil, title: .verbatim(text: "x"), rooms: rows, folded: nil)
         return RoomListSnapshot(revision: revision, filter: "", loaded: true, sections: [section])
     }
@@ -645,7 +645,7 @@ final class MessageLinkTests: XCTestCase {
         XCTAssertTrue(app.room("outside") === outside)
         XCTAssertTrue(app.roomRequest == nil)
         app.setPath(rooms("general"), for: "a")
-        try await handOver(rid: "unknown", path: "channel/Name%20of%20general", message: "m3")
+        try await handOver(rid: "unknown", path: "channel/own-general", message: "m3")
         XCTAssertTrue(app.room("general") === general)
         try await waitUntil("looked for by its name") { count("reveal m3", in: "general") == 1 }
         // Not under a sheet: the page is left for it.

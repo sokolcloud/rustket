@@ -37,7 +37,7 @@ final class RoomLinkTests: XCTestCase {
     private func list(_ revision: UInt64, loaded: Bool = true, filter: String = "", _ rids: String...)
         -> RoomListSnapshot
     {
-        let rows = rids.map { Records.row($0, name: "Name of \($0)") }
+        let rows = rids.map { Records.row($0, name: "Name of \($0)", roomName: "own-\($0)") }
         let section = RoomSection(
             id: "channels", kind: nil, title: .verbatim(text: "channels"), rooms: rows, folded: nil)
         return RoomListSnapshot(
@@ -110,7 +110,7 @@ final class RoomLinkTests: XCTestCase {
         try await open(a, rid: "random")
         XCTAssertEqual(app.navigator.path, HomePath(server: "a", places: [.room(rid: "random")]))
         XCTAssertTrue(app.roomRequest == nil)
-        try await open(a, path: "channel/Name%20of%20general?msg=m1")
+        try await open(a, path: "channel/own-general?msg=m1")
         XCTAssertEqual(app.places, [.room(rid: "general")])
         XCTAssertNil(app.messages.current)
         // The page has its name also when nothing is loaded any more.
@@ -483,6 +483,32 @@ final class RoomLinkTests: XCTestCase {
         try await waitForB()
         try await closeInTime(app)
         XCTAssertTrue(app.roomRequest == nil)
+    }
+
+    /// The word of the path is the id of one room, the own name of another and the shown name of a third.
+    func testAPathOpensOnlyARoomOfItsKind() async {
+        let named: [RoomKind] = [.channel, .private, .team(private: true), .discussion]
+        let kinds = named + [.direct, .groupDirect, .omnichannel]
+        /// The kinds of the rooms that open.
+        func opened(_ path: String, _ row: (RoomKind) -> RoomRow) -> [RoomKind] {
+            kinds.filter { kind in
+                let list = Records.list(1, Records.section("s", row(kind)))
+                let request = RoomRequest(server: "a", rid: nil, path: path)
+                return RoomLinks.decide(request, list: list, loaded: true, signedIn: true) != .notFound
+            }
+        }
+        for (path, byId, byName) in [
+            ("channel/x", named, named), ("/group/x?msg=m/1", named, named),
+            ("direct/x", [.direct, .groupDirect], [.direct]), ("live/x", [.omnichannel], []),
+            ("Channel/x", [], []), ("home/x", [], []), ("x", [], []), ("channel", [], []), ("a/channel/x", [], []),
+        ] as [(String, [RoomKind], [RoomKind])] {
+            XCTAssertEqual(opened(path) { Records.row("x", name: "shown", roomName: "own", kind: $0) }, byId, path)
+            XCTAssertEqual(opened(path) { Records.row("id", name: "shown", roomName: "x", kind: $0) }, byName, path)
+            XCTAssertEqual(opened(path) { Records.row("id", name: "x", roomName: "own", kind: $0) }, [], path)
+        }
+        // Another room can have the name that only looks the same.
+        XCTAssertEqual(opened("channel/caf%C3%A9") { Records.row("id", roomName: "caf\u{E9}", kind: $0) }, named)
+        XCTAssertEqual(opened("channel/caf%C3%A9") { Records.row("id", roomName: "cafe\u{301}", kind: $0) }, [])
     }
 
     func testARequestIsNotPrinted() async throws {

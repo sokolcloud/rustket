@@ -6,6 +6,8 @@ struct RoomRequest: Equatable, Sendable, Unprinted {
     let rid: String?
     /// The room's id or name in the link's path.
     let name: String?
+    /// What the path says that it is; nil: nothing that has rooms.
+    let kind: PathKind?
     /// The message to go on to.
     let message: String?
     /// What the server is asked for when the list lacks the room; nil: nothing can be asked.
@@ -17,7 +19,35 @@ struct RoomRequest: Equatable, Sendable, Unprinted {
         self.message = message
         let room = path.flatMap(linkRoom(path:))
         name = room?.name
+        kind = path.flatMap(PathKind.init(path:))
         asked = rid.flatMap { $0.isEmpty ? nil : .id($0) } ?? room?.target.flatMap(AskedRoom.init)
+    }
+}
+
+/// The first segment of a room's path.
+enum PathKind: String {
+    case channel, group, direct, live
+
+    /// Read as the facade reads the rest of it (`linkRoom`), to which slashes before it say nothing.
+    init?(path: String) {
+        self.init(rawValue: String(path.unicodeScalars.drop { $0 == "/" }.prefix { $0 != "/" }))
+    }
+
+    /// Whether such a path can name a room of `kind`. A channel may have become a private group since.
+    func names(_ kind: RoomKind) -> Bool {
+        switch kind {
+        case .channel, .private, .team, .discussion: return self == .channel || self == .group
+        case .direct, .groupDirect: return self == .direct
+        case .omnichannel: return self == .live
+        }
+    }
+
+    /// Whether a room of `kind` has a name for a path beside its id.
+    static func hasName(_ kind: RoomKind) -> Bool {
+        switch kind {
+        case .groupDirect, .omnichannel: return false
+        case .channel, .private, .team, .discussion, .direct: return true
+        }
     }
 }
 
@@ -30,15 +60,18 @@ enum RoomLinks {
         case notFound
     }
 
-    /// By the id; else the path's word as an id, as the room's own name, as the name that is shown. `loaded`:
-    /// a room that is missing in the list is not there.
+    /// By the id; else, of the rooms that the path can name, by its word as an id, then as the room's own name:
+    /// never by the name that is shown, which anybody can give a room. `loaded`: a room that is missing in the list
+    /// is not there.
     static func decide(_ request: RoomRequest, list: RoomListSnapshot, loaded: Bool, signedIn: Bool) -> Answer {
         guard signedIn, SpokenRules.said(list.filter) == nil else { return .wait }
         if let row = request.rid.flatMap(list.sections.row) { return .open(row) }
-        if let name = request.name {
-            let rows = list.sections.lazy.flatMap(\.rooms)
+        if let name = request.name, let kind = request.kind {
+            let rows = list.sections.lazy.flatMap(\.rooms).filter { kind.names($0.kind) }
+            // To Swift two names are equal that are written with other characters: another room can have the other one.
             let row =
-                list.sections.row(name) ?? rows.first { $0.roomName == name } ?? rows.first { $0.name == name }
+                rows.first { $0.rid == name }
+                ?? rows.first { PathKind.hasName($0.kind) && $0.roomName.utf8.elementsEqual(name.utf8) }
             if let row { return .open(row) }
         }
         return loaded ? .notFound : .wait

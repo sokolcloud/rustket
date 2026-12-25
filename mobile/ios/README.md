@@ -244,8 +244,9 @@ where a stack begins empty and gets its page before its root was ever drawn, a w
   workspaces; the core keeps them. A change holds at once, seen behind the sheet, which opens at half height,
   with the largest texts whole. A link that leads somewhere or brings a message closes it.
 - **A link to a room** selects its workspace, closes the search and waits for that list: found by the id, else
-  by the path's word as an id, a room's own name or the shown one (`RoomLinks.decide`, the table `link`). When the
-  account has been online and up to date for a second without the room, the server is asked for it.
+  among the rooms of the path's kind by its word, as an id or as the room's own name (`RoomLinks.decide`, the table
+  `link`). Never by the name that is shown: anybody can give a room that of another. When the account has
+  been online and up to date for a second without the room, the server is asked for it.
   The newest link that leads somewhere wins; whoever opens a room, a search or another workspace meanwhile
   drops it. While the question whether to leave stands, the link waits: after "Cancel" it leads to its room,
   after a "yes" only when that is in another workspace.

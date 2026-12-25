@@ -215,13 +215,27 @@ struct LinkCase: Decodable {
     }
 
     struct Row: Decodable {
-        let rid, roomName, name: String
+        let rid: String
+        let kind: RoomKind
+        let roomName, name: String
 
-        private enum Member: String, CodingKey, CaseIterable { case rid, roomName, name }
+        private enum Member: String, CodingKey, CaseIterable { case rid, kind, roomName, name }
+        private enum Kind: String, Decodable {
+            case channel, `private`, direct, groupDirect, discussion, team, omnichannel
+        }
 
         init(from decoder: Decoder) throws {
             let members = try decoder.members(Member.self)
             rid = try members.decode(String.self, forKey: .rid)
+            switch try members.decode(Kind.self, forKey: .kind) {
+            case .channel: kind = .channel
+            case .private: kind = .private
+            case .direct: kind = .direct
+            case .groupDirect: kind = .groupDirect
+            case .discussion: kind = .discussion
+            case .team: kind = .team(private: false)
+            case .omnichannel: kind = .omnichannel
+            }
             roomName = try members.decode(String.self, forKey: .roomName)
             name = try members.decode(String.self, forKey: .name)
         }
