@@ -1,5 +1,6 @@
 package io.github.sokolcloud.rustket.app
 
+import io.github.sokolcloud.rustket.ffi.CutUpload
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
@@ -495,4 +496,26 @@ object UploadTexts {
     /** [count] null: a process died while it sent, how it ended is not known. */
     fun failed(count: Int?): LocalizedText =
         if (count != null) text("mobile.uploads.not_sent", "count" to count) else text("mobile.uploads.maybe_not_sent")
+
+    /**
+     * The files that the end of an earlier process cut off, in one sentence; null for none. The
+     * message of one may have been posted all the same just then. A file's name only where the
+     * facade gives it, the rooms by their names, the first [CUT_ROOMS] of them.
+     */
+    fun cut(files: List<CutUpload>): LocalizedText? {
+        val rooms = files.mapNotNull { it.roomName }.distinct()
+        val one = files.singleOrNull()
+        val name = one?.file
+        return when {
+            files.isEmpty() -> null
+            rooms.isEmpty() -> text("mobile.uploads.cut_unknown", "count" to files.size)
+            name != null -> text("mobile.uploads.cut_file", "file" to name, "room" to rooms.first())
+            else -> {
+                val named = rooms.take(CUT_ROOMS).joinToString(", ") + if (rooms.size > CUT_ROOMS) ", …" else ""
+                text("mobile.uploads.cut", "count" to files.size, "rooms" to named)
+            }
+        }
+    }
+
+    private const val CUT_ROOMS = 3
 }

@@ -36,6 +36,7 @@ use tokio::task::AbortHandle;
 
 use super::Account;
 use super::actor::{Actor, Cmd, Done, Reply};
+use super::cache::unsent;
 use super::reading;
 
 mod commands;
@@ -159,6 +160,10 @@ pub(crate) enum RoomCmd {
         handle: u64,
         why: UnencryptedReason,
         reply: Reply<()>,
+    },
+    /// `Account.take_cut_uploads`.
+    TakeCutUploads {
+        reply: Reply<Vec<crate::dto::upload::CutUpload>>,
     },
     /// `Room.send_file`. No `Debug`: the file and the texts are the user's.
     SendFile {
@@ -324,6 +329,8 @@ pub(crate) enum RoomCmd {
 /// Results of spawned room work. Watches are checked against the session
 /// generation, everything else against the workspace epoch only.
 pub(crate) enum RoomDone {
+    /// `Room.draft` after the saved data was read.
+    Draft { handle: u64, reply: Reply<String> },
     Watched {
         generation: u64,
         rid: String,
@@ -487,6 +494,10 @@ pub(super) struct RoomsState {
     /// (`MessageRow::maybe_sent`). Kept while the message is pending, also
     /// through a retry, until the server says that it has no such message.
     unsure: Marks,
+    /// Sends whose result is not in, by message id: one that has not left
+    /// yet (it waits for the disk, or asks first) does not when its entry
+    /// goes: discarded, settled by the stream, signed out.
+    going: HashMap<String, Arc<()>>,
     /// Orders handles by opening (`kept_unread`).
     next_seq: u64,
     /// Numbers read requests (`ReadState::in_flight`).
@@ -798,6 +809,36 @@ pub(super) fn answer<T: Send + 'static>(
     }));
 }
 
+/// Answers a send or a retry: once the message is on the disk too, when the
+/// host keeps what is unsent.
+fn answer_kept<T: Send + 'static>(actor: &mut Actor, reply: Reply<T>, r: Result<T, FfiError>) {
+    let gate = if r.is_ok() { unsent::gate(actor) } else { None };
+    if gate.is_none() {
+        return answer(actor, reply, r);
+    }
+    let (tx, published) = oneshot::channel();
+    later(actor, move || {
+        let _ = tx.send(());
+    });
+    tokio::spawn(async move {
+        if published.await.is_ok() {
+            unsent::passed(gate).await;
+            let _ = reply.send(r);
+        }
+    });
+}
+
+fn draft(actor: &mut Actor, handle: u64, reply: Reply<String>) {
+    let r = handle_of(actor, handle).map(|(rid, kind)| {
+        actor
+            .ws
+            .draft(&rid, kind.tmid())
+            .unwrap_or_default()
+            .to_owned()
+    });
+    answer(actor, reply, r);
+}
+
 /// Runs `f` once the batch is published, with the held replies (an
 /// `on_closed` of another area).
 pub(super) fn later(actor: &mut Actor, f: impl FnOnce() + Send + 'static) {
@@ -848,11 +889,11 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             reply,
         } => {
             let r = send(actor, handle, &text, &quoting, also_to_room);
-            answer(actor, reply, r);
+            answer_kept(actor, reply, r);
         }
         RoomCmd::Retry { handle, id, reply } => {
             let r = retry(actor, handle, &id);
-            answer(actor, reply, r);
+            answer_kept(actor, reply, r);
         }
         RoomCmd::WriteUnencrypted { handle, why, reply } => {
             let r = write_unencrypted(actor, handle, why);
@@ -876,6 +917,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             reply,
         } => uploads::op(actor, handle, &id, op, reply),
         RoomCmd::CancelUploads { reply } => uploads::cancel_all(actor, reply),
+        RoomCmd::TakeCutUploads { reply } => unsent::take_cut(actor, reply),
         RoomCmd::Read {
             handle,
             threads,
@@ -893,16 +935,17 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             Some(HandleOf::Thread { .. }) => threads::message_shown(actor, handle, &id, viewing),
             _ => message_shown(actor, handle, &id, viewing),
         },
-        RoomCmd::Draft { handle, reply } => {
-            let r = handle_of(actor, handle).map(|(rid, kind)| {
-                actor
-                    .ws
-                    .draft(&rid, kind.tmid())
-                    .unwrap_or_default()
-                    .to_owned()
-            });
-            answer(actor, reply, r);
-        }
+        RoomCmd::Draft { handle, reply } => match unsent::opened(actor) {
+            None => draft(actor, handle, reply),
+            // A stored draft is still to be read.
+            opened => {
+                let tx = actor.done_tx.clone();
+                tokio::spawn(async move {
+                    unsent::passed(opened).await;
+                    let _ = tx.send(Done::Room(RoomDone::Draft { handle, reply }));
+                });
+            }
+        },
         RoomCmd::SetDraft { handle, text } => {
             if let Ok((rid, kind)) = handle_of(actor, handle) {
                 actor.ws.set_draft(&rid, kind.tmid(), &text);
@@ -1005,6 +1048,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
 
 pub(super) fn done(actor: &mut Actor, done: RoomDone) {
     match done {
+        RoomDone::Draft { handle, reply } => draft(actor, handle, reply),
         RoomDone::Watched {
             generation,
             rid,
@@ -1446,6 +1490,7 @@ pub(super) fn workspace_replaced(actor: &mut Actor) {
     actor.rooms.failed.clear();
     actor.rooms.edits = super::actions::Edits::default();
     actor.rooms.unsure.clear();
+    actor.rooms.going.clear();
     uploads::clear(actor);
     targets::workspace_replaced(actor);
     person_block::workspace_replaced(actor);
@@ -2179,9 +2224,19 @@ fn send(
     };
     let m = actor.ws.new_local_message(&rid, &text, tmid, also_to_room);
     let id = m.id.clone();
-    spawn_send(actor, rest, &m, how);
+    let gate = unsent::gate(actor);
+    spawn_send(actor, rest, &m, how, gate);
     // Sealed there in a room that encrypts (`Workspace::is_sealed`).
     actor.ws.add_pending(m);
+    // Written with the message in one step: the text is never both.
+    if unsent::wanted(actor)
+        && actor
+            .ws
+            .draft(&rid, tmid)
+            .is_some_and(|d| d.trim() == raw.trim())
+    {
+        actor.ws.set_draft(&rid, tmid, "");
+    }
     if let Some(tmid) = tmid {
         threads::sent_here(actor, &rid, tmid);
     }
@@ -2350,6 +2405,7 @@ fn is_marked(marks: &Marks, rid: &str, id: &str) -> bool {
 
 /// Message `id` of `rid` is settled: nothing is kept of its sends.
 fn forget_send(actor: &mut Actor, rid: &str, id: &str) {
+    actor.rooms.going.remove(id);
     set_failed(actor, rid, id, None);
     unmark(&mut actor.rooms.unsure, rid, id);
 }
@@ -2373,6 +2429,8 @@ pub(crate) enum SendError {
     /// The server refused a message that may have arrived before, and
     /// answered that it has none with this id ([`look_up`]).
     NotStored(rocketchat::Error),
+    /// An earlier send arrived, and the message was deleted since.
+    Deleted,
     /// The text could not be encrypted when its turn came (the keys went
     /// away: a suspension, a sign-out, a new session; the room's key
     /// changed): nothing was sent.
@@ -2397,9 +2455,17 @@ enum Job {
 /// encrypted room (`SendHow::Encrypt`) the task encrypts the text with the
 /// room's key when it runs and sends `t: 'e2e'` with `content` only (no
 /// `msg`, no `md`); when it cannot encrypt, nothing goes out and the row
-/// fails. A refusal of a message that may have arrived before is looked into
-/// ([`look_up`]).
-fn spawn_send(actor: &Actor, rest: RestClient, m: &Message, how: SendHow) {
+/// fails. A message that may have arrived before is asked for first
+/// ([`arrived`]), and a refusal of it is looked into ([`look_up`]). Nothing
+/// leaves before `gate` ([`unsent::passed`]), nor once the row went meanwhile
+/// ([`RoomsState::going`]).
+fn spawn_send(
+    actor: &mut Actor,
+    rest: RestClient,
+    m: &Message,
+    how: SendHow,
+    gate: Option<oneshot::Receiver<()>>,
+) {
     let job = match how {
         SendHow::Plain => Job::Plain(OutgoingMessage {
             id: Some(m.id.clone()),
@@ -2419,9 +2485,25 @@ fn spawn_send(actor: &Actor, rest: RestClient, m: &Message, how: SendHow) {
     };
     let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
     let (rid, id) = (m.rid.clone(), m.id.clone());
-    let me = m.u.id.clone();
+    let (me, ts) = (m.u.id.clone(), m.ts);
     let unsure = is_marked(&actor.rooms.unsure, &rid, &id);
+    let going = Arc::new(());
+    let wanted = Arc::downgrade(&going);
+    actor.rooms.going.insert(id.clone(), going);
     tokio::spawn(async move {
+        unsent::passed(gate).await;
+        if unsure && let Some(result) = arrived(&rest, &rid, &id, &me, ts).await {
+            let _ = tx.send(Done::Room(RoomDone::Sent {
+                epoch,
+                rid,
+                id,
+                result: Box::new(result),
+            }));
+            return;
+        }
+        if wanted.strong_count() == 0 {
+            return;
+        }
         let mut result = match job {
             Job::Plain(out) => rest.send_message(&out).await.map_err(SendError::Server),
             Job::Encrypt {
@@ -2466,8 +2548,8 @@ fn spawn_send(actor: &Actor, rest: RestClient, m: &Message, how: SendHow) {
     });
 }
 
-/// How long [`look_up`] waits for its answer: the row stays `Sending`
-/// meanwhile.
+/// How long [`look_up`] and [`arrived`] wait for an answer: the row stays
+/// `Sending` meanwhile.
 const LOOK_UP_WAIT: Duration = Duration::from_secs(10);
 
 /// A refusal of a message (HTTP 4xx, neither a rate limit nor a rejected
@@ -2480,6 +2562,44 @@ fn is_refusal(e: &rocketchat::Error) -> bool {
         E::Api { status, .. } => (400..500).contains(status) && !matches!(status, 401 | 429),
         E::Status { status, .. } => (400..500).contains(status) && *status != 408,
         _ => false,
+    }
+}
+
+/// How far before a message's own time its deletion is looked for: the
+/// clocks of the phone and the server differ.
+const DELETED_LOOKBACK_MS: i64 = 15 * 60 * 1000;
+/// The same for a message whose time is ahead of the phone's clock, which
+/// was set back since.
+const DELETED_LOOKBACK_AHEAD_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Before message `id`, which may have arrived, is sent again: the stored
+/// message when the server has it, `Deleted` when it was deleted since (sent
+/// again it would come back), the error when the server cannot be asked now.
+/// `None`: it goes out. A deletion that cannot be looked up is left to the
+/// person's word: the server refuses an id it still has.
+async fn arrived(
+    rest: &RestClient,
+    rid: &str,
+    id: &str,
+    me: &str,
+    ts: Option<rocketchat::RcDate>,
+) -> Option<Result<Message, SendError>> {
+    let failed = |e| Some(Err(SendError::Server(e)));
+    match tokio::time::timeout(LOOK_UP_WAIT, rest.get_message(id)).await {
+        Ok(Ok(m)) if m.id == id && m.rid == rid && m.u.id == me => return Some(Ok(m)),
+        Ok(Err(e)) if e.is_passing() => return failed(e),
+        Err(_) => return failed(rocketchat::Error::Timeout("chat.getMessage")),
+        Ok(_) => {}
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let since = match ts.map(|t| t.timestamp_millis()) {
+        Some(ts) if ts <= now => ts - DELETED_LOOKBACK_MS,
+        _ => now - DELETED_LOOKBACK_AHEAD_MS,
+    };
+    let since = rocketchat::RcDate::from_millis(since)?;
+    match tokio::time::timeout(LOOK_UP_WAIT, rest.chat_sync_messages(rid, since)).await {
+        Ok(Ok(sync)) if sync.deleted.iter().any(|d| d.id == id) => Some(Err(SendError::Deleted)),
+        _ => None,
     }
 }
 
@@ -2522,6 +2642,31 @@ fn pending(actor: &Actor, rid: &str, id: &str) -> Option<Pending> {
         })
 }
 
+/// Message `id` of `rid` was unsent when an earlier process ended, and is
+/// back as failed; `maybe`: it may have arrived.
+pub(super) fn came_back(actor: &mut Actor, rid: &str, id: &str, maybe: bool) {
+    if maybe {
+        mark(&mut actor.rooms.unsure, rid, id);
+    }
+    let record = FailedSend {
+        error: ErrorInfo::from(&FfiError::Refused {
+            refusal: Refusal::NotSent,
+        }),
+        maybe_sent: maybe,
+    };
+    set_failed(actor, rid, id, Some(record));
+}
+
+/// Whether an attempt to send the pending message `id` may have arrived.
+pub(super) fn may_have_arrived(rooms: &RoomsState, rid: &str, id: &str) -> bool {
+    is_marked(&rooms.unsure, rid, id)
+}
+
+/// The uploads that would go with the process now.
+pub(super) fn unfinished_uploads(rooms: &RoomsState) -> impl Iterator<Item = unsent::Cut> + '_ {
+    uploads::unfinished(&rooms.uploads)
+}
+
 /// Records (`Some`) or forgets a failed send.
 fn set_failed(actor: &mut Actor, rid: &str, id: &str, record: Option<FailedSend>) {
     let failed = &mut actor.rooms.failed;
@@ -2551,6 +2696,13 @@ fn set_failed(actor: &mut Actor, rid: &str, id: &str, record: Option<FailedSend>
 /// the unsure ids whose message is still pending.
 fn prune_failed(actor: &mut Actor) {
     let ws = &actor.ws;
+    if !actor.rooms.going.is_empty() {
+        let pending: HashSet<&str> = ws.outbox_items().map(|i| i.message.id.as_str()).collect();
+        actor
+            .rooms
+            .going
+            .retain(|id, _| pending.contains(id.as_str()));
+    }
     actor.rooms.unsure.retain(|rid, ids| {
         let pending: HashSet<&str> = ws
             .pending_messages(rid)
@@ -2583,9 +2735,11 @@ fn prune_failed(actor: &mut Actor) {
 }
 
 fn sent(actor: &mut Actor, rid: &str, id: &str, result: Result<Message, SendError>) {
+    actor.rooms.going.remove(id);
     match result {
         // It arrived and was deleted since.
         Ok(echo) if echo.hidden == Some(true) => discard(actor, rid, id),
+        Err(SendError::Deleted) => discard(actor, rid, id),
         Ok(echo) => {
             forget_send(actor, rid, id);
             // An encrypted echo replaces the pending row and is decrypted
@@ -2597,7 +2751,7 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: Result<Message, SendErro
             // refusal may repeat what the user typed.
             let info = ErrorInfo::from(&match &e {
                 SendError::Server(e) | SendError::NotStored(e) => FfiError::of_action(e),
-                SendError::NotEncrypted => FfiError::EncryptionRequired,
+                SendError::NotEncrypted | SendError::Deleted => FfiError::EncryptionRequired,
             });
             tracing::warn!(server = %actor.sid, rid, kind = ?info.kind, "sending a message failed");
             // Discarded meanwhile: nothing to mark.
@@ -2610,7 +2764,7 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: Result<Message, SendErro
                     SendError::Server(e) if e.may_have_arrived() => mark(unsure, rid, id),
                     SendError::NotStored(_) => unmark(unsure, rid, id),
                     // An earlier attempt may have arrived all the same.
-                    SendError::Server(_) | SendError::NotEncrypted => {}
+                    SendError::Server(_) | SendError::NotEncrypted | SendError::Deleted => {}
                 }
                 let record = FailedSend {
                     error: info,
@@ -2646,6 +2800,12 @@ fn retry(actor: &mut Actor, handle: u64, id: &str) -> Result<(), FfiError> {
     if compose::parse_slash(&compose::typed(&p.message.msg)).is_some() {
         return Err(command_refused());
     }
+    // Saved rooms do not know yet whether this one was encrypted since.
+    if actor.ws.from_cache() {
+        return Err(FfiError::Network {
+            reason: "the rooms are not up to date yet".to_owned(),
+        });
+    }
     // The room may have changed since the first attempt; the row stays
     // failed when it refuses. A reply keeps its thread, whichever handle
     // retries it.
@@ -2665,7 +2825,8 @@ fn retry(actor: &mut Actor, handle: u64, id: &str) -> Result<(), FfiError> {
     // Sealed there when it goes out encrypted now.
     actor.ws.mark_pending_sending(&rid, p.tmid.as_deref(), id);
     set_failed(actor, &rid, id, None);
-    spawn_send(actor, rest, &p.message, how);
+    let gate = unsent::gate(actor);
+    spawn_send(actor, rest, &p.message, how, gate);
     Ok(())
 }
 
@@ -4079,7 +4240,7 @@ mod tests {
         let m = actor
             .ws
             .new_local_message("r1", "never in plain", None, false);
-        spawn_send(&actor, rest, &m, SendHow::Encrypt(mgr));
+        spawn_send(&mut actor, rest, &m, SendHow::Encrypt(mgr), None);
         let Done::Room(RoomDone::Sent { id, result, .. }) = next_done(&mut actor) else {
             panic!("not a send's result");
         };

@@ -6,6 +6,7 @@ import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.LoginScreen
+import io.github.sokolcloud.rustket.ffi.LostUnsent
 import io.github.sokolcloud.rustket.ffi.ThreadFilter
 import io.github.sokolcloud.rustket.ffi.TwoFactorMethod
 
@@ -798,6 +799,24 @@ object LeaveRules {
 enum class LoginErrorAt { TOP, PASSWORD, CODE, BROWSER }
 
 object LoginRules {
+    /**
+     * What went with the session the server ended ([lost], `LoginScreen.lost`), with its numbers;
+     * null when that is nothing. [kept]: drafts of the account still held here, which come back
+     * with the same user's sign-in and so are not lost.
+     */
+    fun lost(lost: LostUnsent?, kept: Int): LocalizedText? {
+        val messages = lost?.messages?.toInt() ?: 0
+        val drafts = ((lost?.drafts?.toInt() ?: 0) - kept).coerceAtLeast(0)
+        val m = text("mobile.login.lost_messages", "count" to messages)
+        val d = text("mobile.login.lost_drafts", "count" to drafts)
+        return when {
+            messages > 0 && drafts > 0 -> text("mobile.login.lost_both", "messages" to m, "drafts" to d)
+            messages > 0 -> text("mobile.login.lost", "what" to m)
+            drafts > 0 -> text("mobile.login.lost", "what" to d)
+            else -> null
+        }
+    }
+
     fun errorAt(login: LoginScreen): LoginErrorAt = when {
         login.twoFactor != null -> LoginErrorAt.CODE
         login.browser != null -> LoginErrorAt.BROWSER

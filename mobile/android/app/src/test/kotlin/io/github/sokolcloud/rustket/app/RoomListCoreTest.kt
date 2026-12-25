@@ -198,6 +198,34 @@ class RoomListCoreTest {
         waitFor { core.draft(r1) == null && core.draft(r2) == null }
     }
 
+    /** A saved state's drafts of a user who is not the one signed in: gone from the screen's composers too. */
+    @Test
+    fun anotherUsersSavedDraftsGo() = runBlocking<Unit> {
+        val id = entry.serverId
+        waitFor { core.draftsOwner(id) != null }
+        val mine = core.draftsOwner(id)!!
+        assertTrue(core.restoresDrafts(id, mine))
+        assertFalse(core.restoresDrafts(id, "someone-else"))
+        assertFalse(core.restoresDrafts(id, null))
+        // The state is read before the account's own came: the restored user's draft stands at first.
+        core.logout(id)
+        entry.timed.await("signed out") { it.snapshot.phase is AccountPhase.SignedOut }
+        waitFor { core.draftsOwner(id) == null }
+        entry.inFlight.await("idle") { it == 0 }
+        assertTrue(core.restoresDrafts(id, "someone-else"))
+        val r1 = OpenRoom(id, "R1")
+        core.restoreDraft(r1, "not yours", told = true)
+        val held = core.composer(r1)
+        assertEquals(1, core.draftsHeld(id))
+        core.loginPassword(id, "alice", "alicepass")
+        entry.timed.await("signed in") { it.snapshot.phase == AccountPhase.SignedIn }
+        waitFor { core.draft(r1) == null }
+        assertEquals("", held.state.value.text)
+        assertTrue("the screen's composer is still the room's", held === core.composer(r1))
+        assertEquals(mine, core.draftsOwner(id))
+        assertEquals(0, core.draftsHeld(id))
+    }
+
     @Test
     fun aThreadHasOneComposerHoweverItIsOpened() = runBlocking<Unit> {
         val id = entry.serverId

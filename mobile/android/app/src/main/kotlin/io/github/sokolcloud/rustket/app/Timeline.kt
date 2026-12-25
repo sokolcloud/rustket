@@ -265,12 +265,20 @@ object RowTexts {
     /**
      * A failed row's two lines: "not sent" and why ([send]: the room's header now; [encrypts]: what
      * is sent there now goes out encrypted). A message accepted encrypted never goes out otherwise.
+     * [maybe] (`MessageRow.maybe_sent`): the server may have it, so it is never said to be not sent.
      */
-    fun failed(delivery: Delivery, send: SendAvailability? = null, encrypts: Boolean = true): List<LocalizedText> = when (delivery) {
+    fun failed(delivery: Delivery, send: SendAvailability? = null, encrypts: Boolean = true, maybe: Boolean = false): List<LocalizedText> = when (delivery) {
         is Delivery.Failed -> {
             val only = delivery.error.kind == ErrorKind.EncryptionRequired &&
                 (send is SendAvailability.AskUnencrypted || send == SendAvailability.Allowed && !encrypts)
-            listOf(text("room_timeline.not_sent"), if (only) text("mobile.e2e.only_encrypted") else SendText.failure(delivery.error, send))
+            listOf(
+                text(if (maybe) "mobile.room.maybe_sent" else "room_timeline.not_sent"),
+                when {
+                    only -> text("mobile.e2e.only_encrypted")
+                    maybe -> text("mobile.room.maybe_sent_why")
+                    else -> SendText.failure(delivery.error, send)
+                },
+            )
         }
         Delivery.Sending, Delivery.Sent -> emptyList()
     }

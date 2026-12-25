@@ -538,6 +538,20 @@
     <string name="mobile_link_browser_login_failed">Не удалось завершить вход через браузер: %1$s Начните вход заново.</string>
     <string name="mobile_link_room_not_found">Этой комнаты нет в вашем списке: возможно, вы в ней не состоите.</string>
     <string name="mobile_login_checking_code">Проверка кода…</string>
+    <string name="mobile_login_lost">Вместе с завершённым сеансом удалено: %1$s.</string>
+    <string name="mobile_login_lost_both">Вместе с завершённым сеансом удалено: %2$s, %1$s.</string>
+    <plurals name="mobile_login_lost_drafts">
+        <item quantity="one">%1$d черновик</item>
+        <item quantity="few">%1$d черновика</item>
+        <item quantity="many">%1$d черновиков</item>
+        <item quantity="other">%1$d черновиков</item>
+    </plurals>
+    <plurals name="mobile_login_lost_messages">
+        <item quantity="one">%1$d неотправленное сообщение</item>
+        <item quantity="few">%1$d неотправленных сообщения</item>
+        <item quantity="many">%1$d неотправленных сообщений</item>
+        <item quantity="other">%1$d неотправленных сообщений</item>
+    </plurals>
     <string name="mobile_login_no_browser">Не найден браузер, через который можно войти.</string>
     <string name="mobile_login_not_returned">Ответ браузера не подошёл этому рабочему пространству. Если его веб-адрес отличается от %1$s, добавьте рабочее пространство с тем адресом.</string>
     <string name="mobile_login_options_failed">Не удалось загрузить способы входа: %1$s</string>
@@ -682,6 +696,7 @@
     <string name="mobile_room_mark_read_failed">На сервере комната осталась непрочитанной: %1$s</string>
     <string name="mobile_room_marked_read">Отмечено прочитанным</string>
     <string name="mobile_room_maybe_sent">Возможно, это сообщение отправлено</string>
+    <string name="mobile_room_maybe_sent_count">Возможно, отправлено сообщений: %1$s</string>
     <string name="mobile_room_maybe_sent_why">Сервер этого не подтвердил. Повтор не отправит его дважды.</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">Нет приложения, чтобы открыть эту ссылку.</string>
@@ -815,6 +830,19 @@
     <string name="mobile_thread_follow_bell">Подписка на тред</string>
     <string name="mobile_thread_list_failed">Не удалось загрузить треды</string>
     <string name="mobile_uploads_cancel">Отменить отправку %1$s</string>
+    <plurals name="mobile_uploads_cut">
+        <item quantity="one">Возможно, не отправлено файлов: %1$d (%2$s). Приложение закрылось до подтверждения отправки.</item>
+        <item quantity="few">Возможно, не отправлено файлов: %1$d (%2$s). Приложение закрылось до подтверждения отправки.</item>
+        <item quantity="many">Возможно, не отправлено файлов: %1$d (%2$s). Приложение закрылось до подтверждения отправки.</item>
+        <item quantity="other">Возможно, не отправлено файлов: %1$d (%2$s). Приложение закрылось до подтверждения отправки.</item>
+    </plurals>
+    <string name="mobile_uploads_cut_file">Возможно, файл «%1$s» не отправлен в %2$s: приложение закрылось до подтверждения отправки.</string>
+    <plurals name="mobile_uploads_cut_unknown">
+        <item quantity="one">Возможно, не отправлено файлов: %1$d. Приложение закрылось до подтверждения отправки.</item>
+        <item quantity="few">Возможно, не отправлено файлов: %1$d. Приложение закрылось до подтверждения отправки.</item>
+        <item quantity="many">Возможно, не отправлено файлов: %1$d. Приложение закрылось до подтверждения отправки.</item>
+        <item quantity="other">Возможно, не отправлено файлов: %1$d. Приложение закрылось до подтверждения отправки.</item>
+    </plurals>
     <string name="mobile_uploads_discard">Удалить %1$s</string>
     <string name="mobile_uploads_maybe_not_sent">Возможно, файл не отправлен</string>
     <plurals name="mobile_uploads_not_sent">

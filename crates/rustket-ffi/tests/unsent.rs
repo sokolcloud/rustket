@@ -1,0 +1,1156 @@
+//! What a person has not sent yet over the end of the process
+//! (`Rustket.set_keep_unsent`): messages, drafts and uploads under way. The
+//! process that ends is a copy of its directories taken while it runs: a
+//! drop would write once more.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rustket_ffi::{
+    Account, AccountNotice, AccountPhase, CutUpload, Delivery, ErrorKind, FfiError, FileOptions,
+    FileToSend, HostDirs, LostUnsent, Refusal, Reveal, Room, Rustket, SignedOutReason,
+};
+use serde_json::{Value, json};
+use support::account::*;
+use support::find::Scripted;
+use support::mock_rc::{Gate, MockRc, Reply, UID};
+use support::rooms::*;
+use support::saved::{complete_cache, saved_dir, wait_look};
+use support::{block_on_foreign, dirs, proxied};
+
+const SEND: &str = "/api/v1/chat.sendMessage";
+const RUN: &str = "/api/v1/commands.run";
+const LOOK: &str = "/api/v1/chat.getMessage";
+const SYNC: &str = "/api/v1/chat.syncMessages";
+/// A window in which nothing must happen.
+const WINDOW: Duration = Duration::from_millis(300);
+
+/// A mock whose `chat.getMessage` knows what is stored and whose
+/// `chat.syncMessages` names `trash`, and an account signed in on it before.
+struct World {
+    mock: MockRc,
+    rooms: Arc<RoomsMock>,
+    trash: Arc<Mutex<Vec<(String, i64)>>>,
+    store: Arc<HostStore>,
+    dirs: HostDirs,
+    sid: String,
+    logs: Logs,
+}
+
+/// One process.
+struct Run {
+    rk: Arc<Rustket>,
+    account: Arc<Account>,
+    rec: Arc<Recorder>,
+}
+
+fn run_with(dirs: &HostDirs, store: &Arc<HostStore>, keep: bool) -> Run {
+    let rk = Rustket::with_host_secrets(dirs.clone(), store.clone()).unwrap();
+    rk.set_keep_unsent(keep);
+    let r = rk.clone();
+    block_on_foreign(async move { r.start().await }).unwrap();
+    let account = rk.account(rk.accounts()[0].server_id.clone()).unwrap();
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    Run { rk, account, rec }
+}
+
+fn stored(rooms: &RoomsMock, id: &str) -> Option<Value> {
+    let history = rooms.history.lock().unwrap();
+    let mut all = history.values().flatten();
+    all.find(|(_, m)| m["_id"] == id).map(|(_, m)| m.clone())
+}
+
+fn world(name: &str) -> World {
+    let logs = logs();
+    let mock = MockRc::start();
+    let rooms = RoomsMock::install(&mock);
+    let r = rooms.clone();
+    mock.route_fn("GET", LOOK, move |q| {
+        match stored(&r, &q.query_param("msgId").unwrap()) {
+            Some(m) => Reply::json(200, json!({"message": m, "success": true})),
+            None => Reply::json(400, json!({"success": false})),
+        }
+    });
+    let trash: Arc<Mutex<Vec<(String, i64)>>> = Arc::default();
+    let t = trash.clone();
+    mock.route_fn("GET", SYNC, move |q| {
+        let since = q.query_param("lastUpdate").unwrap();
+        let gone = t.lock().unwrap().clone();
+        let gone: Vec<Value> = gone
+            .iter()
+            .map(|(id, at)| (id, iso(*at)))
+            .filter(|(_, at)| *at > since)
+            .map(|(id, at)| json!({"_id": id, "_deletedAt": at}))
+            .collect();
+        Reply::json(
+            200,
+            json!({"result": {"updated": [], "deleted": gone}, "success": true}),
+        )
+    });
+    let store = Arc::new(HostStore::default());
+    let (rk, account, dirs) = account_with_store(&mock, name, &store);
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    sign_in(&account, &rec);
+    let sid = account.server_id();
+    wait_until("the stored token", || {
+        store.entries().contains_key(&token_entry(&sid))
+    });
+    // Its thread ends with a whole database: the next run opens it.
+    wait_look(&dirs, &sid, |dir| complete_cache(dir, UID).map(drop));
+    drop((rk, account));
+    World {
+        mock,
+        rooms,
+        trash,
+        store,
+        dirs,
+        sid,
+        logs,
+    }
+}
+
+/// A failed test says what became of the saved data.
+impl Drop for World {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let lines = self.logs.flushed_since_start();
+            let of = format!("server={}", self.sid);
+            for l in lines.iter().filter(|l| l.contains(&of)) {
+                eprintln!("{l}");
+            }
+        }
+    }
+}
+
+impl World {
+    fn run(&self) -> Run {
+        let r = run_with(&self.dirs, &self.store, true);
+        r.rec.wait("online", |s| {
+            s.states.last().filter(|s| online(s)).map(|_| ())
+        });
+        r
+    }
+
+    /// The next process finds what the disk holds now; the one that ran
+    /// writes nothing more there.
+    fn killed(&mut self) {
+        let to = dirs("unsent-killed");
+        copy(&self.dirs.config_dir, &to.config_dir);
+        copy(&self.dirs.data_dir, &to.data_dir);
+        self.dirs = to;
+    }
+
+    fn sends(&self, id: &str) -> usize {
+        let all = self.mock.requests_to("POST", SEND);
+        all.iter()
+            .filter(|r| r.json()["message"]["_id"] == id)
+            .count()
+    }
+
+    /// Message `id` stands on the disk (a slow one is not waited for by the
+    /// send).
+    fn wait_kept(&self, id: &str) {
+        wait_until("the message on the disk", || self.on_disk(id));
+    }
+
+    /// Whether any file of the saved data holds `text`.
+    fn on_disk(&self, text: &str) -> bool {
+        let files = std::fs::read_dir(saved_dir(&self.dirs, &self.sid)).unwrap();
+        files.flatten().any(|f| {
+            let bytes = std::fs::read(f.path()).unwrap_or_default();
+            bytes.windows(text.len()).any(|w| w == text.as_bytes())
+        })
+    }
+}
+
+fn copy(from: &str, to: &str) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let to = Path::new(to).join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(e.path().to_str().unwrap(), to.to_str().unwrap());
+        } else {
+            std::fs::copy(e.path(), to).unwrap();
+        }
+    }
+}
+
+fn look_at(r: &Run, rid: &str) -> (Arc<Room>, Arc<RoomRec>) {
+    let obs = RoomRec::new();
+    let room = open(&r.account, rid, &obs).unwrap();
+    obs.wait_timeline("the first page", first_page);
+    (room, obs)
+}
+
+fn draft(room: &Arc<Room>) -> String {
+    let r = room.clone();
+    call("draft", async move { r.draft().await }).unwrap()
+}
+
+fn cut_uploads(r: &Run) -> Vec<CutUpload> {
+    let a = r.account.clone();
+    call(
+        "take_cut_uploads",
+        async move { a.take_cut_uploads().await },
+    )
+    .unwrap()
+}
+
+/// `(kind, maybe_sent)` of a failed row.
+fn failure(room: &Arc<Room>, id: &str) -> Option<(ErrorKind, bool)> {
+    let t = room.snapshot();
+    let r = row(&t, id)?;
+    match &r.delivery {
+        Delivery::Failed { error } => Some((error.kind.clone(), r.maybe_sent)),
+        _ => None,
+    }
+}
+
+/// The row `id`, back from an earlier process (the saved data may be read
+/// after the first page).
+fn back(room: &Arc<Room>, id: &str, maybe: bool) {
+    wait_until("the row is back", || row(&room.snapshot(), id).is_some());
+    assert_eq!(failure(room, id), Some((NOT_SENT, maybe)));
+}
+
+/// The server's commands (`/shrug` alone) and what `commands.run` answers.
+fn commands(w: &World) -> Arc<Scripted> {
+    let list = json!({
+        "commands": [{"command": "shrug", "clientOnly": true}],
+        "offset": 0, "count": 1, "total": 1, "success": true,
+    });
+    w.mock
+        .route("GET", "/api/v1/commands.list", Reply::json(200, list));
+    let ok = Reply::json(200, json!({"result": null, "success": true}));
+    Scripted::install(&w.mock, "POST", RUN, ok)
+}
+
+fn command_refused() -> Reply {
+    Reply::json(400, json!({"success": false, "error": "error-not-allowed"}))
+}
+
+type Answer = std::sync::mpsc::Receiver<Result<(), FfiError>>;
+
+/// Runs `text` on a thread of its own and waits for its request.
+fn command_under_way(w: &World, room: &Arc<Room>, text: &str) -> Answer {
+    let before = w.mock.requests_to("POST", RUN).len();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (r, text) = (room.clone(), text.to_owned());
+    std::thread::spawn(move || {
+        let _ = tx.send(command(&r, &text));
+    });
+    wait_until("the command's request", || {
+        w.mock.requests_to("POST", RUN).len() > before
+    });
+    rx
+}
+
+fn command(room: &Arc<Room>, text: &str) -> Result<(), FfiError> {
+    let (r, text) = (room.clone(), text.to_owned());
+    call("run_command", async move { r.run_command(text).await })
+}
+
+fn wait_marked(r: &Run, rid: &str) {
+    r.rec.wait_list("the mark in the list", |l| {
+        let mut rows = l.sections.iter().flat_map(|s| &s.rooms);
+        rows.any(|r| r.rid == rid && r.has_draft)
+    });
+}
+
+const NOT_SENT: ErrorKind = ErrorKind::Refused {
+    refusal: Refusal::NotSent,
+};
+
+/// The process ends while the server has the message and its answer is still
+/// on the way: the message is back as failed, nothing goes out by itself, and
+/// the retry finds it. Red without the write before the answer of `send`, and
+/// without the question before the retry (two sends).
+#[test]
+fn a_message_on_its_way_comes_back_and_is_there_once() {
+    if proxied() {
+        return;
+    }
+    let mut w = world("unsent-way");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    let gate = Gate::new();
+    *w.rooms.send_gate.lock().unwrap() = Some(gate.clone());
+    let id = send(&room, "written on the way").unwrap();
+    w.wait_kept(&id);
+    w.killed();
+    wait_until("the server has it", || stored(&w.rooms, &id).is_some());
+    drop((room, r));
+    gate.open();
+
+    // The server's page does not show it yet.
+    let copy = stored(&w.rooms, &id).unwrap();
+    let hide = |on: bool| {
+        let mut h = w.rooms.history.lock().unwrap();
+        let quiet = h.get_mut(QUIET).unwrap();
+        quiet.retain(|(_, m)| m["_id"] != id.as_str());
+        if !on {
+            quiet.push((rocketchat::RcDate::now().timestamp_millis(), copy.clone()));
+        }
+    };
+    hide(true);
+    let r = w.run();
+    let (room, obs) = look_at(&r, QUIET);
+    back(&room, &id, true);
+    std::thread::sleep(WINDOW);
+    assert_eq!(w.sends(&id), 1, "sent by itself");
+    hide(false);
+    assert_eq!(retry(&room, &id), Ok(()));
+    let t = obs.wait_timeline("sent", |t| is_sent(t, &id));
+    assert_eq!(t.rows.iter().filter(|r| r.id == id).count(), 1);
+    assert_eq!(w.sends(&id), 1, "sent twice");
+    drop((room, r));
+
+    // Nothing is left of it.
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    assert!(is_sent(&room.snapshot(), &id));
+}
+
+/// The request leaves and `send` returns once the message is on the disk: not
+/// while another writer keeps the database busy. Red without either wait.
+#[test]
+fn nothing_leaves_before_it_is_on_the_disk() {
+    if proxied() {
+        return;
+    }
+    let w = world("unsent-order");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    room.set_draft("open-marker".to_owned());
+    wait_until("the saved data is open", || w.on_disk("open-marker"));
+    let path = saved_dir(&w.dirs, &w.sid).join(rustket_core::cache::FILE_NAME);
+    let other = rusqlite::Connection::open(path).unwrap();
+    other.busy_timeout(Duration::from_secs(10)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let asked = std::time::Instant::now();
+    let sender = {
+        let room = room.clone();
+        std::thread::spawn(move || send(&room, "in order").unwrap())
+    };
+    std::thread::sleep(WINDOW);
+    let (left, returned) = (w.mock.requests_to("POST", SEND).len(), sender.is_finished());
+    // A send does not wait for the disk for ever.
+    if asked.elapsed() < Duration::from_secs(1) {
+        assert_eq!((left, returned), (0, false));
+    }
+    other.execute_batch("COMMIT").unwrap();
+    let id = join_within(sender);
+    w.wait_kept(&id);
+    wait_until("the request", || w.sends(&id) == 1);
+}
+
+/// A refused message comes back at its place, certain not to have arrived,
+/// and goes out once under its id.
+#[test]
+fn a_failed_message_comes_back_at_its_place() {
+    if proxied() {
+        return;
+    }
+    let mut w = world("unsent-failed");
+    let r = w.run();
+    let (room, obs) = look_at(&r, QUIET);
+    let refuse = Arc::new(Mutex::new(true));
+    let (on, rooms) = (refuse.clone(), w.rooms.clone());
+    w.mock.route_fn("POST", SEND, move |q| {
+        if std::mem::take(&mut *on.lock().unwrap()) {
+            Reply::json(400, json!({"success": false, "error": "error-not-allowed"}))
+        } else {
+            rooms.send_reply(q)
+        }
+    });
+    let id = send(&room, "refused first").unwrap();
+    obs.wait_timeline("failed", |t| {
+        row(t, &id).is_some_and(|r| matches!(r.delivery, Delivery::Failed { .. }))
+    });
+    let later = send(&room, "sent after it").unwrap();
+    obs.wait_timeline("sent", |t| is_sent(t, &later));
+    // That it did not arrive is written after the answer.
+    let dir = saved_dir(&w.dirs, &w.sid);
+    wait_until("the failure on the disk", || {
+        rustket_core::cache::CacheDb::open(&dir, UID).is_ok_and(|(db, _)| {
+            db.load_outbox()
+                .is_ok_and(|o| o.len() == 1 && !o[0].maybe_sent)
+        })
+    });
+    w.killed();
+    drop((room, r));
+
+    let r = w.run();
+    let (room, obs) = look_at(&r, QUIET);
+    back(&room, &id, false);
+    let ids: Vec<String> = room.snapshot().rows.iter().map(|r| r.id.clone()).collect();
+    let place = |id: &str| ids.iter().position(|i| i == id).unwrap();
+    assert_eq!(place(&id) + 1, place(&later), "{ids:?}");
+    assert_eq!(retry(&room, &id), Ok(()));
+    obs.wait_timeline("sent", |t| is_sent(t, &id));
+    assert_eq!(w.sends(&id), 2);
+    assert_eq!(w.mock.requests_to("GET", LOOK).len(), 0, "nothing to ask");
+}
+
+/// A retry too leaves only once the disk says that it may have arrived. Red
+/// with the retry sent without its gate.
+#[test]
+fn a_retry_leaves_after_the_disk_knows_of_it() {
+    if proxied() {
+        return;
+    }
+    let w = world("unsent-retry-order");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    w.mock.route(
+        "POST",
+        SEND,
+        Reply::json(400, json!({"success": false, "error": "error-not-allowed"})),
+    );
+    let id = send(&room, "refused first").unwrap();
+    wait_until("failed", || {
+        failure(&room, &id).is_some_and(|(_, maybe)| !maybe)
+    });
+    let dir = saved_dir(&w.dirs, &w.sid);
+    let maybe = || {
+        let (db, _) = rustket_core::cache::CacheDb::open(&dir, UID).ok()?;
+        let rows = db.load_outbox().ok()?;
+        rows.iter()
+            .find(|e| e.message.id == id)
+            .map(|e| e.maybe_sent)
+    };
+    wait_until("the failure on the disk", || maybe() == Some(false));
+    let path = dir.join(rustket_core::cache::FILE_NAME);
+    let other = rusqlite::Connection::open(path).unwrap();
+    other.busy_timeout(Duration::from_secs(10)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let asked = std::time::Instant::now();
+    let again = {
+        let (room, id) = (room.clone(), id.clone());
+        std::thread::spawn(move || retry(&room, &id))
+    };
+    std::thread::sleep(WINDOW);
+    let left = w.sends(&id);
+    // A retry does not wait for the disk for ever.
+    if asked.elapsed() < Duration::from_secs(1) {
+        assert_eq!(left, 1);
+    }
+    other.execute_batch("COMMIT").unwrap();
+    assert_eq!(join_within(again), Ok(()));
+    wait_until("the request", || w.sends(&id) == 2);
+}
+
+/// A failed message older than the loaded page does not say how far the page
+/// reaches: a message between the two is found.
+#[test]
+fn a_kept_row_above_the_page_hides_no_message() {
+    if proxied() {
+        return;
+    }
+    let mut w = world("unsent-above");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    w.mock.route("POST", SEND, Reply::cut());
+    let id = send(&room, "left alone").unwrap();
+    w.wait_kept(&id);
+    w.killed();
+    drop((room, r));
+    // More than a page is written there meanwhile.
+    let later = rocketchat::RcDate::now().timestamp_millis() + 1_000;
+    let mut history = w.rooms.history.lock().unwrap();
+    let quiet = history.get_mut(QUIET).unwrap();
+    quiet.extend((0..120).map(|i| {
+        let ts = later + i * 1_000;
+        let m = message(QUIET, &format!("later-{i}"), ts, (BOB, "bob"), "h");
+        (ts, m)
+    }));
+    drop(history);
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    back(&room, &id, true);
+    let t = room.snapshot();
+    assert_eq!(t.rows[0].id, id);
+    assert!(row(&t, "later-5").is_none());
+    let a = room.clone();
+    let shown = call("reveal", async move {
+        a.reveal("later-5".to_owned(), Some(later + 5_000)).await
+    });
+    assert_eq!(shown, Ok(Reveal::Shown));
+    // The retry finds that it had arrived: at its old time it still stands
+    // above what is not loaded.
+    let at = later - 1_000;
+    let mut m = message(QUIET, &id, at, (UID, "alice"), "left alone");
+    m["ts"] = json!(iso(at));
+    let mut history = w.rooms.history.lock().unwrap();
+    history.get_mut(QUIET).unwrap().insert(0, (at, m));
+    drop(history);
+    drop((room, r));
+    let r = w.run();
+    let (room, obs) = look_at(&r, QUIET);
+    back(&room, &id, true);
+    assert_eq!(retry(&room, &id), Ok(()));
+    let t = obs.wait_timeline("found", |t| is_sent(t, &id));
+    assert_eq!(t.rows[0].id, id);
+    assert!(row(&t, "later-5").is_none());
+    let a = room.clone();
+    let shown = call("reveal", async move {
+        a.reveal("later-5".to_owned(), Some(later + 5_000)).await
+    });
+    assert_eq!(shown, Ok(Reveal::Shown));
+}
+
+/// The message arrived, and before the retry it was edited or deleted on
+/// another device: the edited one is shown as it is there, the deleted one
+/// goes and does not come back.
+#[test]
+fn a_retry_meets_what_happened_meanwhile() {
+    if proxied() {
+        return;
+    }
+    let mut w = world("unsent-meanwhile");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    w.mock.route("POST", SEND, Reply::cut());
+    let edited = send(&room, "before the edit").unwrap();
+    let deleted = send(&room, "deleted meanwhile").unwrap();
+    let missing = send(&room, "never arrived").unwrap();
+    for id in [&edited, &deleted, &missing] {
+        w.wait_kept(id);
+    }
+    w.killed();
+    drop((room, r));
+
+    let r = w.run();
+    let (room, obs) = look_at(&r, QUIET);
+    for id in [&edited, &deleted, &missing] {
+        back(&room, id, true);
+    }
+    let mut m = live_message(QUIET, &edited, T0 + 900_000, "after the edit");
+    m["u"] = json!({"_id": UID, "username": "alice"});
+    for key in ["ts", "_updatedAt"] {
+        m[key] = json!(iso(T0 + 900_000));
+    }
+    let mut history = w.rooms.history.lock().unwrap();
+    history.get_mut(QUIET).unwrap().push((T0 + 900_000, m));
+    drop(history);
+    // By a server whose clock is ten minutes behind this one.
+    let at = rocketchat::RcDate::now().timestamp_millis() - 600_000;
+    w.trash.lock().unwrap().push((deleted.clone(), at));
+    let before = w.mock.requests_to("POST", SEND).len();
+    assert_eq!(retry(&room, &edited), Ok(()));
+    let t = obs.wait_timeline("the edited one", |t| is_sent(t, &edited));
+    assert!(format!("{:?}", row(&t, &edited).unwrap().body).contains("after the edit"));
+    assert_eq!(retry(&room, &deleted), Ok(()));
+    obs.wait_timeline("the deleted one goes", |t| row(t, &deleted).is_none());
+    assert_eq!(w.mock.requests_to("POST", SEND).len(), before);
+    let rooms = w.rooms.clone();
+    w.mock.route_fn("POST", SEND, move |q| rooms.send_reply(q));
+    assert_eq!(retry(&room, &missing), Ok(()));
+    obs.wait_timeline("the missing one", |t| is_sent(t, &missing));
+    assert_eq!(w.mock.requests_to("POST", SEND).len(), before + 1);
+}
+
+/// While the server cannot say whether it has the message, the retry fails
+/// and nothing is sent.
+#[test]
+fn a_retry_without_an_answer_sends_nothing() {
+    if proxied() {
+        return;
+    }
+    let mut w = world("unsent-no-answer");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    w.mock.route("POST", SEND, Reply::cut());
+    let id = send(&room, "unsure").unwrap();
+    w.wait_kept(&id);
+    w.killed();
+    drop((room, r));
+    let r = w.run();
+    let (room, obs) = look_at(&r, QUIET);
+    back(&room, &id, true);
+    w.mock.route("GET", LOOK, Reply::cut());
+    let before = w.mock.requests_to("POST", SEND).len();
+    assert_eq!(retry(&room, &id), Ok(()));
+    obs.wait_timeline("failed again", |t| {
+        row(t, &id).is_some_and(|r| {
+            r.maybe_sent
+                && matches!(&r.delivery, Delivery::Failed { error } if error.kind == ErrorKind::Network)
+        })
+    });
+    assert_eq!(w.mock.requests_to("POST", SEND).len(), before);
+}
+
+/// The drafts of a room and a thread are back, in the list also when the room
+/// was not opened. The text of a sent message is no draft any more. In an
+/// encrypted room nothing of the text is on the disk.
+#[test]
+fn drafts_come_back_and_those_of_an_encrypted_room_do_not() {
+    if proxied() {
+        return;
+    }
+    let mut w = world("unsent-drafts");
+    let _threads = ThreadRoutes::install(&w.mock, &w.rooms);
+    let r = w.run();
+    let (quiet, _o1) = look_at(&r, QUIET);
+    let (other, obs) = look_at(&r, OTHER);
+    let secret = open(&r.account, ENC, &RoomRec::new()).unwrap();
+    let parent = mid(THREADS, 0);
+    let thread = open_thread(&r.account, THREADS, &parent, &RoomRec::new()).unwrap();
+    quiet.set_draft("half a thought".to_owned());
+    thread.set_draft("half a reply".to_owned());
+    secret.set_draft("sealed-draft-marker".to_owned());
+    other.set_draft("soon sent ".to_owned());
+    let id = send(&other, "soon sent").unwrap();
+    obs.wait_timeline("sent", |t| is_sent(t, &id));
+    // Queued before this answer, so written with it.
+    assert_eq!(draft(&other), "");
+    wait_until("the drafts on the disk", || {
+        w.on_disk("half a thought") && w.on_disk("half a reply")
+    });
+    assert!(!w.on_disk("sealed-draft-marker"));
+    w.killed();
+    assert!(!w.on_disk("sealed-draft-marker"));
+    drop((quiet, other, secret, thread, r));
+
+    let r = w.run();
+    let list = r.rec.wait_list("the mark in the list", |l| {
+        let mut rows = l.sections.iter().flat_map(|s| &s.rooms);
+        rows.any(|r| r.rid == QUIET && r.has_draft)
+    });
+    let marked: Vec<&str> = list
+        .sections
+        .iter()
+        .flat_map(|s| &s.rooms)
+        .filter(|r| r.has_draft)
+        .map(|r| r.rid.as_str())
+        .collect();
+    assert!(
+        !marked.contains(&OTHER) && !marked.contains(&ENC),
+        "{marked:?}"
+    );
+    let (quiet, _o1) = look_at(&r, QUIET);
+    assert_eq!(draft(&quiet), "half a thought");
+    let thread = open_thread(&r.account, THREADS, &parent, &RoomRec::new()).unwrap();
+    assert_eq!(draft(&thread), "half a reply");
+    let secret = open(&r.account, ENC, &RoomRec::new()).unwrap();
+    assert_eq!(draft(&secret), "");
+}
+
+/// A command that fails after its room or thread was left is the draft there
+/// again, also over the end of the process. Red without `give_back` in
+/// `commands::done`.
+#[test]
+fn a_command_that_fails_is_a_draft_again() {
+    if proxied() {
+        return;
+    }
+    let mut w = world("unsent-command");
+    let _threads = ThreadRoutes::install(&w.mock, &w.rooms);
+    let run = commands(&w);
+    let r = w.run();
+    let (quiet, _o) = look_at(&r, QUIET);
+    let parent = mid(THREADS, 0);
+    let thread = open_thread(&r.account, THREADS, &parent, &RoomRec::new()).unwrap();
+    let gate = Gate::new();
+    for _ in 0..2 {
+        run.push(command_refused().held(&gate));
+    }
+    let answers = [
+        command_under_way(&w, &quiet, "/shrug in-the-room"),
+        command_under_way(&w, &thread, "/shrug in-the-thread"),
+    ];
+    quiet.detach();
+    thread.detach();
+    gate.open();
+    for a in answers {
+        assert!(a.recv_timeout(support::mock_rc::WAIT).unwrap().is_err());
+    }
+    wait_marked(&r, QUIET);
+    let drafts = |r: &Run| {
+        let quiet = open(&r.account, QUIET, &RoomRec::new()).unwrap();
+        let threads = open(&r.account, THREADS, &RoomRec::new()).unwrap();
+        let thread = open_thread(&r.account, THREADS, &parent, &RoomRec::new()).unwrap();
+        [draft(&quiet), draft(&thread), draft(&threads)]
+    };
+    let want = ["/shrug in-the-room", "/shrug in-the-thread", ""];
+    assert_eq!(drafts(&r), want);
+    wait_until("the drafts on the disk", || {
+        w.on_disk("in-the-room") && w.on_disk("in-the-thread")
+    });
+    w.killed();
+    drop((quiet, thread, r));
+    let r = w.run();
+    wait_marked(&r, QUIET);
+    assert_eq!(drafts(&r), want);
+}
+
+/// A command that ran leaves no draft; a failed one stands in front of what
+/// was typed since; one refused before a request too, and one whose text the
+/// host left as the draft is not doubled.
+#[test]
+fn only_a_failed_command_is_a_draft() {
+    if proxied() {
+        return;
+    }
+    let w = world("unsent-command-ends");
+    let run = commands(&w);
+    let r = w.run();
+    let (room, _o) = look_at(&r, QUIET);
+    assert_eq!(command(&room, "/shrug done"), Ok(()));
+    assert_eq!(draft(&room), "");
+    let gate = Gate::new();
+    run.push(command_refused().held(&gate));
+    let answer = command_under_way(&w, &room, "/shrug first");
+    room.set_draft("typed since".to_owned());
+    gate.open();
+    let answer = answer.recv_timeout(support::mock_rc::WAIT).unwrap();
+    assert!(answer.is_err());
+    assert_eq!(draft(&room), "/shrug first\ntyped since");
+    room.set_draft("typed since".to_owned());
+    assert!(command(&room, "/nosuch here").is_err());
+    assert_eq!(draft(&room), "/nosuch here\ntyped since");
+    room.set_draft(" /nosuch here ".to_owned());
+    assert!(command(&room, "/nosuch here").is_err());
+    assert_eq!(draft(&room), " /nosuch here ");
+}
+
+/// A suspension ends the calls that wait: their texts are drafts, in order.
+#[test]
+fn commands_that_waited_for_their_turn_are_drafts() {
+    if proxied() {
+        return;
+    }
+    let w = world("unsent-command-suspended");
+    let run = commands(&w);
+    let r = w.run();
+    let (room, _o) = look_at(&r, QUIET);
+    let gate = Gate::new();
+    run.push(Reply::json(200, json!({"success": true})).held(&gate));
+    let running = command_under_way(&w, &room, "/shrug running");
+    let mut waiting = Vec::new();
+    for text in ["/shrug second", "/shrug third"] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let room = room.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(command(&room, text));
+        });
+        // Queued before the next one.
+        assert!(rx.recv_timeout(WINDOW).is_err());
+        waiting.push(rx);
+    }
+    let rk = r.rk.clone();
+    call("suspend", async move { rk.suspend().await }).unwrap();
+    for a in waiting {
+        let a = a.recv_timeout(support::mock_rc::WAIT).unwrap();
+        assert_eq!(a, Err(FfiError::NotConnected));
+    }
+    assert_eq!(draft(&room), "/shrug second\n/shrug third");
+    gate.open();
+    let running = running.recv_timeout(support::mock_rc::WAIT).unwrap();
+    assert_eq!(running, Ok(()));
+    assert_eq!(draft(&room), "/shrug second\n/shrug third");
+}
+
+/// A sign-out while a command runs leaves no draft of it: not at once, not
+/// when its answer comes into the next session of the same user.
+#[test]
+fn a_command_that_ends_after_a_sign_out_is_no_draft() {
+    if proxied() {
+        return;
+    }
+    let w = world("unsent-command-signout");
+    let run = commands(&w);
+    let r = w.run();
+    let (room, _o) = look_at(&r, QUIET);
+    let gate = Gate::new();
+    run.push(command_refused().held(&gate));
+    let answer = command_under_way(&w, &room, "/shrug signed-out-marker");
+    let a = r.account.clone();
+    call("logout", async move { a.logout(false).await }).unwrap();
+    let answer = answer.recv_timeout(support::mock_rc::WAIT).unwrap();
+    assert_eq!(answer, Err(FfiError::NotSignedIn));
+    wait_until("the sign-in options", || {
+        let login = r.account.state().login;
+        login.is_some_and(|l| l.options.is_some())
+    });
+    sign_in(&r.account, &r.rec);
+    let (room, _o) = look_at(&r, QUIET);
+    gate.open();
+    std::thread::sleep(WINDOW);
+    assert_eq!(draft(&room), "");
+    // Written after it: the disk had its turn.
+    let (other, _o) = look_at(&r, OTHER);
+    other.set_draft("plain-draft".to_owned());
+    wait_until("the other draft", || w.on_disk("plain-draft"));
+    assert!(!w.on_disk("signed-out-marker"));
+}
+
+/// A command refused in an encrypted room is a draft of this process only:
+/// nothing of it is on the disk.
+#[test]
+fn a_command_of_an_encrypted_room_stays_off_the_disk() {
+    if proxied() {
+        return;
+    }
+    let mut w = world("unsent-command-sealed");
+    commands(&w);
+    let r = w.run();
+    let secret = open(&r.account, ENC, &RoomRec::new()).unwrap();
+    assert!(command(&secret, "/shrug sealed-command-marker").is_err());
+    assert_eq!(draft(&secret), "/shrug sealed-command-marker");
+    let (other, _o) = look_at(&r, OTHER);
+    other.set_draft("plain-draft".to_owned());
+    wait_until("the other draft", || w.on_disk("plain-draft"));
+    assert!(!w.on_disk("sealed-command-marker"));
+    w.killed();
+    drop((secret, other, r));
+    let r = w.run();
+    let (other, _o) = look_at(&r, OTHER);
+    assert_eq!(draft(&other), "plain-draft");
+    let secret = open(&r.account, ENC, &RoomRec::new()).unwrap();
+    assert_eq!(draft(&secret), "");
+}
+
+/// A host that did not ask for it finds its drafts as it left them.
+#[test]
+fn a_host_that_does_not_ask_gets_no_command_back() {
+    if proxied() {
+        return;
+    }
+    let w = world("unsent-command-off");
+    let run = commands(&w);
+    let r = run_with(&w.dirs, &w.store, false);
+    r.rec.wait("online", |s| {
+        s.states.last().filter(|s| online(s)).map(|_| ())
+    });
+    let (room, _o) = look_at(&r, QUIET);
+    run.push(command_refused());
+    assert!(command(&room, "/shrug refused").is_err());
+    assert!(command(&room, "/nosuch here").is_err());
+    assert_eq!(draft(&room), "");
+}
+
+/// A room that turns encrypted loses what stood on the disk of it, in the
+/// bytes of the files too.
+#[test]
+fn a_room_that_turns_encrypted_loses_its_rows() {
+    if proxied() {
+        return;
+    }
+    let w = world("unsent-turns");
+    let r = w.run();
+    let turns = |rid: &str, marker: &str| {
+        wait_until("on the disk", || w.on_disk(marker));
+        w.mock.stream(
+            "stream-notify-user",
+            &format!("{UID}/rooms-changed"),
+            json!(["updated", room_event(rid, json!({"encrypted": true}))]),
+        );
+        wait_until("gone from the disk", || !w.on_disk(marker));
+    };
+    // One at a time: each has its own reason to overwrite the freed pages.
+    let (quiet, _o1) = look_at(&r, QUIET);
+    w.mock.route("POST", SEND, Reply::cut());
+    send(&quiet, "message-marker-one").unwrap();
+    turns(QUIET, "message-marker-one");
+    let (other, _o2) = look_at(&r, OTHER);
+    other.set_draft("draft-marker-two".to_owned());
+    turns(OTHER, "draft-marker-two");
+}
+
+/// Without the host's word nothing is written, and what an earlier process
+/// kept is deleted and not shown.
+#[test]
+fn a_host_that_does_not_ask_keeps_nothing() {
+    if proxied() {
+        return;
+    }
+    let mut w = world("unsent-off");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    w.mock.route("POST", SEND, Reply::cut());
+    let id = send(&room, "kept-marker").unwrap();
+    w.wait_kept(&id);
+    w.killed();
+    assert!(w.on_disk("kept-marker"));
+    drop((room, r));
+
+    let r = run_with(&w.dirs, &w.store, false);
+    r.rec.wait("online", |s| {
+        s.states.last().filter(|s| online(s)).map(|_| ())
+    });
+    let (room, obs) = look_at(&r, QUIET);
+    assert!(row(&room.snapshot(), &id).is_none());
+    wait_until("deleted", || !w.on_disk("kept-marker"));
+    let id = send(&room, "unkept-marker").unwrap();
+    room.set_draft("undrafted-marker".to_owned());
+    obs.wait_timeline("failed", |t| {
+        row(t, &id).is_some_and(|r| matches!(r.delivery, Delivery::Failed { .. }))
+    });
+    assert_eq!(draft(&room), "undrafted-marker");
+    let rk = r.rk.clone();
+    call("suspend", async move { rk.suspend().await }).unwrap();
+    assert!(!w.on_disk("unkept-marker") && !w.on_disk("undrafted-marker"));
+}
+
+/// The server ends the session: the sign-in screen says how much went, the
+/// files are gone, and the next user finds nothing of it.
+#[test]
+fn a_session_the_server_ends_says_what_it_drops() {
+    if proxied() {
+        return;
+    }
+    let w = world("unsent-forced");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    w.mock.route("POST", SEND, Reply::cut());
+    let id = send(&room, "forced-marker").unwrap();
+    room.set_draft("forced-draft".to_owned());
+    wait_until("on the disk", || w.on_disk("forced-draft"));
+    let dir = saved_dir(&w.dirs, &w.sid);
+    w.mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/force_logout"),
+        json!([{}]),
+    );
+    let s = r
+        .rec
+        .wait_state("signed out", signed_out(SignedOutReason::ForceLogout));
+    assert_eq!(
+        s.login.unwrap().lost,
+        Some(LostUnsent {
+            messages: 1,
+            drafts: 1
+        })
+    );
+    wait_until("the files gone", || {
+        !dir.join(rustket_core::cache::FILE_NAME).exists()
+    });
+    w.mock.set_user("u-next");
+    r.rec.wait_state("the sign-in options", |s| {
+        s.login.as_ref().is_some_and(|l| l.options.is_some())
+    });
+    sign_in(&r.account, &r.rec);
+    let (room, _obs) = look_at(&r, QUIET);
+    assert!(row(&room.snapshot(), &id).is_none());
+    assert_eq!(draft(&room), "");
+    // Signing out oneself says nothing of it.
+    room.set_draft("own".to_owned());
+    let a = r.account.clone();
+    call("logout", async move { a.logout(false).await }).unwrap();
+    let s = r.account.state();
+    assert_eq!(s.phase, AccountPhase::SignedOut { reason: None });
+    assert_eq!(s.login.unwrap().lost, None);
+}
+
+/// Uploads the end of the process cut off are told once, with the room's name
+/// and, unless the room is encrypted, the file's; never its path.
+#[test]
+fn a_cut_upload_is_told_once() {
+    if proxied() {
+        return;
+    }
+    let mut w = world("unsent-upload");
+    let r = w.run();
+    let (room, obs) = look_at(&r, QUIET);
+    w.mock.route(
+        "POST",
+        &format!("/api/v1/rooms.media/{QUIET}"),
+        Reply::hang(),
+    );
+    let dir = dirs("unsent-files").cache_dir;
+    let path = Path::new(&dir).join("folder-marker");
+    std::fs::create_dir_all(&path).unwrap();
+    let path = path.join("report.pdf");
+    std::fs::write(&path, "x").unwrap();
+    let file = FileToSend {
+        path: path.to_string_lossy().into_owned(),
+        name: "report.pdf".to_owned(),
+        mime: None,
+        width: None,
+        height: None,
+    };
+    let up = room.clone();
+    call("send_file", async move {
+        up.send_file(file, FileOptions::default()).await
+    })
+    .unwrap();
+    obs.wait_uploads("running", |u| !u.is_empty());
+    wait_until("on the disk", || w.on_disk("report.pdf"));
+    assert!(!w.on_disk("folder-marker"));
+    w.killed();
+    drop((room, r));
+
+    // A process that ends before it told it leaves it to the next.
+    let r = w.run();
+    r.rec.wait("the notice", |s| {
+        s.notices.contains(&AccountNotice::UploadsCut).then_some(())
+    });
+    // Written again after the read took it off the disk.
+    wait_look(&w.dirs, &w.sid, |dir| {
+        let kept: Result<String, _> = complete_cache(dir, UID)?.query_row(
+            "SELECT value FROM meta WHERE key = 'interrupted_uploads'",
+            [],
+            |r| r.get(0),
+        );
+        kept.map(drop).map_err(|e| e.to_string())
+    });
+    w.killed();
+    drop(r);
+    let r = w.run();
+    r.rec.wait("the notice again", |s| {
+        s.notices.contains(&AccountNotice::UploadsCut).then_some(())
+    });
+    let told = cut_uploads(&r);
+    assert_eq!(told.len(), 1);
+    assert_eq!((told[0].rid.as_str(), &told[0].tmid), (QUIET, &None));
+    assert_eq!(told[0].file.as_deref(), Some("report.pdf"));
+    assert!(told[0].room_name.as_ref().is_some_and(|n| !n.is_empty()));
+    assert!(cut_uploads(&r).is_empty(), "told twice");
+    drop(r);
+    let r = w.run();
+    assert!(cut_uploads(&r).is_empty(), "told again by the next process");
+    let seen = r.rec.seen.lock().unwrap();
+    assert!(!seen.notices.contains(&AccountNotice::UploadsCut));
+}
+
+/// Saved rooms may not know yet that a room was encrypted since: a retry
+/// before the load is refused, and the row stays.
+#[test]
+fn nothing_is_sent_again_on_saved_data() {
+    if proxied() {
+        return;
+    }
+    let mut w = world("unsent-saved");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    w.mock.route("POST", SEND, Reply::cut());
+    let id = send(&room, "for later").unwrap();
+    w.wait_kept(&id);
+    w.killed();
+    drop((room, r));
+    w.mock.refuse(true);
+    let r = run_with(&w.dirs, &w.store, true);
+    r.rec.wait_state("saved data", |s| s.saved_data.is_some());
+    let obs = RoomRec::new();
+    let room = open(&r.account, QUIET, &obs).unwrap();
+    obs.wait_timeline("the row", |t| row(t, &id).is_some());
+    assert!(matches!(retry(&room, &id), Err(FfiError::Network { .. })));
+    assert_eq!(failure(&room, &id), Some((NOT_SENT, true)));
+}
+
+/// A room that loads again while the account is connected keeps the row that
+/// came back, once and at its place, and its retry goes out before the page
+/// is there. Red with the retry refused while the room's rows are not trusted
+/// (`saved_rows`), and with a reload that drops the pending rows too.
+#[test]
+fn a_reload_keeps_the_row_and_its_retry() {
+    if proxied() {
+        return;
+    }
+    let mut w = world("unsent-reload");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    let rooms = w.rooms.clone();
+    w.mock.route("POST", SEND, Reply::rate_limited(1_000));
+    let id = send(&room, "through a reload").unwrap();
+    w.wait_kept(&id);
+    wait_until("failed", || failure(&room, &id).is_some());
+    w.killed();
+    drop((room, r));
+    w.mock.route_fn("POST", SEND, move |q| rooms.send_reply(q));
+
+    let r = w.run();
+    let (room, obs) = look_at(&r, QUIET);
+    wait_until("the row is back", || row(&room.snapshot(), &id).is_some());
+    let ids = |t: &rustket_ffi::TimelineSnapshot| -> Vec<String> {
+        t.rows.iter().map(|r| r.id.clone()).collect()
+    };
+    let before = ids(&room.snapshot());
+    let page = Gate::new();
+    *w.rooms.history_gate.lock().unwrap() = Some(page.clone());
+    w.mock.stream(
+        "stream-notify-room",
+        &format!("{QUIET}/messagesImported"),
+        json!([]),
+    );
+    let t = obs.wait_timeline("the rows from before the reload", |t| t.saved_rows);
+    assert_eq!(ids(&t), before);
+    assert!(r.account.state().saved_data.is_none());
+    assert_eq!(retry(&room, &id), Ok(()));
+    wait_until("sent before the page", || is_sent(&room.snapshot(), &id));
+    page.open();
+    wait_until("the page", || {
+        let t = room.snapshot();
+        t.first_page_loaded && !t.saved_rows
+    });
+    let t = room.snapshot();
+    assert_eq!(t.rows.iter().filter(|r| r.id == id).count(), 1);
+    assert!(is_sent(&t, &id));
+    // The refused one and the retry.
+    assert_eq!(w.sends(&id), 2);
+}
+
+/// A room that was encrypted once: also after the person's yes to readable
+/// text neither the message nor the draft is on the disk, and the next start
+/// shows none of them. Red with `persistable` and `room_plaintext_on_disk`
+/// taking the yes for a word about the disk.
+#[test]
+fn a_yes_to_readable_text_is_none_to_the_disk() {
+    use rustket_ffi::{SendAvailability, UnencryptedReason};
+    if proxied() {
+        return;
+    }
+    let mut w = world("unsent-agreed");
+    let r = w.run();
+    let (room, obs) = look_at(&r, QUIET);
+    let says = |encrypted: bool| {
+        let mut e = room_event(QUIET, json!({"encrypted": encrypted}));
+        let at = e["_updatedAt"]["$date"].as_i64().unwrap() + i64::from(!encrypted);
+        e["_updatedAt"] = json!({"$date": at});
+        w.mock.stream(
+            "stream-notify-user",
+            &format!("{UID}/rooms-changed"),
+            json!(["updated", e]),
+        );
+    };
+    says(true);
+    obs.wait_timeline("encrypted", |t| t.header.encryption.encrypted);
+    says(false);
+    let why = UnencryptedReason::RoomOff;
+    obs.wait_timeline(
+        "asked",
+        |t| matches!(t.header.send, SendAvailability::AskUnencrypted { why: w, .. } if w == why),
+    );
+    let a = room.clone();
+    call("write_unencrypted", async move {
+        a.write_unencrypted(why).await
+    })
+    .unwrap();
+    w.mock.route("POST", SEND, Reply::cut());
+    let id = send(&room, "agreed-message").unwrap();
+    wait_until("failed", || failure(&room, &id).is_some());
+    room.set_draft("agreed-draft".to_owned());
+    assert_eq!(draft(&room), "agreed-draft");
+    // Another room's draft, written after them, shows that the disk had its turn.
+    let (other, _o) = look_at(&r, OTHER);
+    other.set_draft("plain-draft".to_owned());
+    wait_until("the other draft", || w.on_disk("plain-draft"));
+    assert!(!w.on_disk("agreed-message") && !w.on_disk("agreed-draft"));
+    w.killed();
+    drop((room, other, r));
+
+    let r = w.run();
+    let (other, _o) = look_at(&r, OTHER);
+    assert_eq!(draft(&other), "plain-draft");
+    let (room, _obs) = look_at(&r, QUIET);
+    assert_eq!(draft(&room), "");
+    assert!(row(&room.snapshot(), &id).is_none());
+}

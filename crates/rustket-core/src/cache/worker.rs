@@ -26,6 +26,8 @@ enum Cmd {
     Size(oneshot::Sender<u64>),
     /// Answered once everything sent before it is written.
     Flush(mpsc::Sender<()>),
+    /// The same, for a waiter that must not block.
+    Flushed(oneshot::Sender<()>),
     Destroy(oneshot::Sender<std::io::Result<()>>),
 }
 
@@ -182,6 +184,16 @@ impl CacheHandle {
         rx.recv_timeout(timeout).is_ok()
     }
 
+    /// Ends once everything queued before the call was written, or failed to
+    /// be; the call itself queues it.
+    pub fn flushed(&self) -> impl Future<Output = ()> + Send + use<> {
+        let (reply, rx) = oneshot::channel();
+        let _ = self.tx.send(Cmd::Flushed(reply));
+        async move {
+            let _ = rx.await;
+        }
+    }
+
     /// Stops the worker after the queued writes and deletes the cache
     /// directory (logout, server removal). Other clones stop working.
     pub async fn destroy(self) -> std::io::Result<()> {
@@ -330,6 +342,9 @@ fn run(
                 let _ = reply.send(db.as_ref().map_or(0, CacheDb::disk_size));
             }
             Cmd::Flush(reply) => {
+                let _ = reply.send(());
+            }
+            Cmd::Flushed(reply) => {
                 let _ = reply.send(());
             }
             Cmd::Destroy(reply) => {

@@ -2162,9 +2162,9 @@ class AppCore(
     fun threadEdit(thread: OpenThread): SavedEdit? = threadComposerOrNull(thread)?.savedEdit()
 
     /** Puts a thread's saved draft, quotes and edit back after the process was killed (the edit last: they go aside). */
-    fun restoreThread(thread: OpenThread, draft: String?, quotes: List<QuoteDraft>, edit: SavedEdit?) {
+    fun restoreThread(thread: OpenThread, draft: String?, quotes: List<QuoteDraft>, edit: SavedEdit?, told: Boolean = false) {
         val c = threadComposer(thread)
-        draft?.let(c::restore)
+        draft?.let { c.restore(it, told) }
         c.restoreQuotes(quotes)
         edit?.let(c::restoreEdit)
     }
@@ -2194,8 +2194,14 @@ class AppCore(
     fun draft(room: OpenRoom): String? =
         synchronized(composers) { composers[room] }?.state?.value?.draftText?.takeIf { it.isNotEmpty() }
 
-    /** Puts a saved draft back after the process was killed. */
-    fun restoreDraft(room: OpenRoom, text: String) = composer(room).restore(text)
+    /** Whether the core has the draft of [room] as it is here ([Composer.isTold]). */
+    fun draftTold(room: OpenRoom): Boolean = synchronized(composers) { composers[room] }?.isTold == true
+
+    /** The same of a thread's. */
+    fun threadDraftTold(thread: OpenThread): Boolean = threadComposerOrNull(thread)?.isTold == true
+
+    /** Puts a saved draft back after the process was killed ([Composer.restore]). */
+    fun restoreDraft(room: OpenRoom, text: String, told: Boolean = false) = composer(room).restore(text, told)
 
     /** The messages the draft of [room] quotes, while the process lives. */
     fun quotes(room: OpenRoom): List<QuoteDraft> =
@@ -2233,6 +2239,18 @@ class AppCore(
         profile = { id -> entry(id)?.profile?.holdLeave() == true },
     )
 
+    /** Whose drafts [serverId] keeps, for the activity's saved state beside them. */
+    fun draftsOwner(serverId: String): String? = synchronized(composers) { draftOwners.of(serverId) }
+
+    /** Whether the drafts of a saved state, [userId]'s at [serverId], may come back ([DraftOwners.restores]). */
+    fun restoresDrafts(serverId: String, userId: String?): Boolean = synchronized(composers) { draftOwners.restores(serverId, userId) }
+
+    /** How many rooms and threads of [serverId] have a draft here ([composer]). */
+    fun draftsHeld(serverId: String): Int = synchronized(composers) {
+        val all = composers.filterKeys { it.serverId == serverId }.values + threadComposers.filterKeys { it.serverId == serverId }.values
+        all.count { it.state.value.draftText.isNotBlank() }
+    }
+
     private fun dropDrafts(serverId: String) = synchronized(composers) {
         draftOwners.forget(serverId)
         composers.keys.removeAll { it.serverId == serverId }
@@ -2242,8 +2260,9 @@ class AppCore(
     /** [userId] is signed in at [serverId]: another user's drafts there go. */
     private fun draftsOf(serverId: String, userId: String) = synchronized(composers) {
         if (draftOwners.signedIn(serverId, userId)) {
-            composers.keys.removeAll { it.serverId == serverId }
-            threadComposers.keys.removeAll { it.serverId == serverId }
+            // Emptied, not dropped: a screen restored after a process death holds its composer already.
+            composers.filterKeys { it.serverId == serverId }.values.forEach(Composer::clear)
+            threadComposers.filterKeys { it.serverId == serverId }.values.forEach(Composer::clear)
         }
     }
 
@@ -2901,6 +2920,8 @@ class AppCore(
         entry.watcher = scope.launch { watchState(entry) }
         entry.jobs += entry.watcher
         entry.jobs += scope.launch { entry.flows.notices.collect { onNotice(entry, it) } }
+        // Also once by itself: a notice from before the observer was set is not repeated.
+        entry.jobs += scope.launch { tellCutUploads(entry) }
         // The encryption screens follow the account's state, never ahead of it.
         entry.jobs += scope.launch {
             entry.timedFlow.map { it.snapshot.encryption }.distinctUntilChanged().collect { entry.encryption.stateChanged(it) }
@@ -3111,7 +3132,26 @@ class AppCore(
                 UserAction.OpenRoom(entry.serverId, notice.rid, notice.tmid),
                 text("mobile.notice.show"),
             )
+            AccountNotice.UploadsCut -> scope.launch { tellCutUploads(entry) }
         }
+    }
+
+    /**
+     * Says once which files the end of an earlier process cut off ([UploadTexts.cut]). The answer
+     * takes them off the disk, so it is asked for only while the app is in front.
+     */
+    private suspend fun tellCutUploads(entry: AccountEntry) {
+        foregroundFlow.first { it }
+        val cut = try {
+            startCalls.takeCutUploads(entry.account)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The account ended meanwhile.
+            log("cut uploads not read: ${e.javaClass.simpleName}")
+            return
+        }
+        UploadTexts.cut(cut)?.let(::post)
     }
 
     // Account calls. Each runs on the scope; a login call's error shows on the login screen.

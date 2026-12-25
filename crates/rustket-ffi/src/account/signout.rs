@@ -213,6 +213,7 @@ pub(super) fn logged_out(actor: &mut Actor, raw_reason: &str) {
     mark_secrets(actor, Some(&credentials.user_id), false);
     push::login_ended(actor);
     actor.rest = None;
+    cache::unsent::count_lost(actor, &credentials.user_id);
     actor.reset_workspace();
     actor.phase = AccountPhase::SignedOut {
         reason: Some(reason),

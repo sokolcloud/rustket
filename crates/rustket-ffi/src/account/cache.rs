@@ -11,7 +11,8 @@
 //! shutdown closes it ([`close`]). Once a suspension is answered
 //! (`lifecycle::at_rest`) no pass opens, writes or reads the cache until the
 //! resume: what the passes would have written and asked for is held
-//! ([`CacheState::held`]) and goes out with the first pass after it.
+//! ([`CacheState::held`]) and goes out with the first pass after it. Only what
+//! is unsent is still written then, for a host that keeps it ([`unsent`]).
 //!
 //! Nothing here waits in the actor: the open, the wait for a busy directory
 //! and every deletion run in tasks of their own and post back (`Done::Cache`)
@@ -33,6 +34,8 @@ use rustket_core::cache::account::{
 use rustket_core::cache::{Batch, CacheHandle, CachedTimeline, Opened, server_dir};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
+
+pub(super) mod unsent;
 
 use super::actor::{Actor, Done};
 use super::lifecycle;
@@ -216,6 +219,7 @@ pub(super) struct CacheState {
     held_asks: Vec<SeedAsk>,
     /// Closed by the actor's shutdown: no pass opens or writes again.
     closed: bool,
+    unsent: unsent::UnsentState,
 }
 
 impl CacheState {
@@ -265,6 +269,11 @@ pub(super) fn pass(actor: &mut Actor) {
 
 /// [`pass`]; `seeds`: also ask for saved rows (not at the shutdown).
 fn pass_with(actor: &mut Actor, seeds_too: bool) {
+    pass_files(actor, seeds_too);
+    unsent::after_pass(actor);
+}
+
+fn pass_files(actor: &mut Actor, seeds_too: bool) {
     // The one gate of the account's cache files while suspended.
     let at_rest = lifecycle::at_rest(actor);
     if actor.cache.closed || (at_rest && !is_open(actor)) || super::kept::is_reading(actor) {
@@ -293,7 +302,8 @@ fn pass_with(actor: &mut Actor, seeds_too: bool) {
         Pass::Open(req) => open(actor, req),
         Pass::Ready { rewrote } => {
             let now = Instant::now();
-            if actor.cache.hold.after_pass(rewrote, now) {
+            let may_write = actor.cache.hold.after_pass(rewrote, now);
+            if may_write {
                 let batch = actor.cache.cache.collect(&actor.ws, now, None);
                 let held = &mut actor.cache.held;
                 if held.is_empty() {
@@ -306,6 +316,7 @@ fn pass_with(actor: &mut Actor, seeds_too: bool) {
                     actor.cache.cache.write(batch);
                 }
             }
+            unsent::pass(actor, rewrote, may_write);
             // Also while a failed write holds the writes.
             if seeds_too {
                 seeds(actor, at_rest);
@@ -418,34 +429,36 @@ pub(super) fn done(actor: &mut Actor, done: CacheDone) {
 fn opened(actor: &mut Actor, user: String, dir: &Path, result: Result<Opened, String>) {
     let signed_in = actor.credentials.as_ref().map(|c| c.user_id.clone());
     let offline = actor.offline.clone();
-    let sid = &actor.sid;
     if !actor
         .cache
         .cache
         .open_is_current(&user, signed_in.as_deref())
     {
+        unsent::late(actor, &user, &result);
         // Deleted again when its directory awaits it, else dropped (a std
         // channel, not a foreign object).
-        offline.stale(dir, result, sid);
+        offline.stale(dir, result, &actor.sid);
         return;
     }
+    unsent::settled(actor);
     // No lock held: applying the saved state may log.
     match actor.cache.cache.install(&mut actor.ws, user, result) {
         // `install` never answers it.
         OpenOutcome::Stale { destroy } => {
             if let Some(job) = destroy {
-                offline.spawn_delete(job, sid);
+                offline.spawn_delete(job, &actor.sid);
             }
         }
         OpenOutcome::Failed(e) => {
-            tracing::warn!(server = %sid, error = %e, "offline data unavailable");
+            tracing::warn!(server = %actor.sid, error = %e, "offline data unavailable");
         }
         OpenOutcome::Ready(r) => {
             if r.moved_aside.is_some() {
-                tracing::warn!(server = %sid, "unusable offline data moved aside");
+                tracing::warn!(server = %actor.sid, "unusable offline data moved aside");
             }
-            // Nothing on mobile writes an outbox, uploads or a preload.
-            tracing::debug!(server = %sid, shown = r.shown, "offline data opened");
+            tracing::debug!(server = %actor.sid, shown = r.shown, "offline data opened");
+            // Nothing on mobile asks for a preload.
+            unsent::restore(actor, r.outbox, r.drafts, &r.interrupted_uploads);
         }
     }
 }
@@ -465,9 +478,11 @@ pub(super) fn is_opening(actor: &Actor) -> bool {
 /// collected: queues the last batch (Later's data) on the open cache and
 /// returns a clone of its handle, for `suspend` to flush off the actor. At
 /// rest already (an earlier suspension was answered) nothing is queued.
-pub(super) fn suspended(actor: &Actor) -> Option<CacheHandle> {
+pub(super) fn suspended(actor: &mut Actor) -> Option<CacheHandle> {
     let handle = actor.cache.cache.handle()?.clone();
     if !lifecycle::at_rest(actor) {
+        // Also while a failed write holds the pass's writes.
+        unsent::write(actor);
         handle.write(AccountCache::final_batch(&actor.ws, None));
     }
     Some(handle)
@@ -476,8 +491,9 @@ pub(super) fn suspended(actor: &Actor) -> Option<CacheHandle> {
 /// The actor's shutdown: what this batch changed is queued (the pass of an
 /// open cache, which asks for no saved rows), then the last batch, and the
 /// cache closes (its thread writes its queue and stops). No pass opens,
-/// writes or reads afterwards. At rest it closes without a write.
+/// writes or reads afterwards. At rest only what is unsent is written.
 pub(super) fn close(actor: &mut Actor) {
+    unsent::write(actor);
     if lifecycle::at_rest(actor) {
         actor.cache.closed = true;
         actor.cache.cache = AccountCache::default();
@@ -500,6 +516,7 @@ pub(super) fn purge(actor: &mut Actor) -> PathBuf {
     actor.cache.hold = WriteHold::default();
     actor.cache.held = Batch::default();
     actor.cache.held_asks.clear();
+    actor.cache.unsent.purged();
     let job = cache.into_purge(dir.clone(), &mut offline.lock());
     offline.spawn_delete(job, &actor.sid);
     dir

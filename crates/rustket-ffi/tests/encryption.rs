@@ -2394,10 +2394,10 @@ fn a_retry_encrypts_again() {
     w.room.detach();
 }
 
-/// The answer to an encrypted message is lost and its retry refused: the
-/// stored envelope is found, and shown decrypted once.
+/// The answer to an encrypted message is lost: its retry finds the stored
+/// envelope, sends nothing, and shows it decrypted once.
 #[test]
-fn a_refused_retry_of_an_encrypted_message_finds_it() {
+fn a_retry_of_an_encrypted_message_finds_it() {
     use support::rooms::{retry, send};
 
     if proxied() {
@@ -2422,17 +2422,12 @@ fn a_refused_retry_of_an_encrypted_message_finds_it() {
     let copy = json!({"message": stored(&id), "success": true});
     w.mock
         .route("GET", "/api/v1/chat.getMessage", Reply::json(200, copy));
-    w.mock.route(
-        "POST",
-        "/api/v1/chat.sendMessage",
-        Reply::json(400, json!({"success": false, "error": "Cannot read"})),
-    );
     assert_eq!(retry(&w.room, &id), Ok(()));
     let t = w.obs.wait_timeline("sent and decrypted", |t| {
         delivery(t, &id) == Some(rustket_ffi::Delivery::Sent) && shows_decrypted(t, &id, marker)
     });
     assert_eq!(t.rows.iter().filter(|r| r.id == id).count(), 1);
-    assert_eq!(sent_messages(&w.mock).len(), 2);
+    assert_eq!(sent_messages(&w.mock).len(), 1);
     assert!(!all_traffic(&w.mock).contains(marker));
     w.room.detach();
 }

@@ -105,12 +105,15 @@ object SpokenRules {
     /** The button to the newest message: what it does ([label]), and how many came below ([count], null: none). */
     fun jump(label: String, count: String?): String = listOfNotNull(label, count).joinToString(", ")
 
-    /** Messages that failed to be sent ([FailedSaid]): one with its reason ([send]: the room's header now), several by their number. */
+    /** Messages that failed to be sent ([FailedSaid]): one with its reason ([send]: the room's header now), several by their number, those that may have been sent apart. */
     fun notSent(rows: List<MessageRow>, send: SendAvailability?, resolve: (LocalizedText) -> String): String =
         if (rows.size == 1) {
-            RowTexts.failed(rows.first().delivery, send).joinToString(": ", transform = resolve)
+            RowTexts.failed(rows.first().delivery, send, maybe = rows.first().maybeSent).joinToString(": ", transform = resolve)
         } else {
-            resolve(text("mobile.room.not_sent_count", "count" to rows.size.toString()))
+            val (maybe, not) = rows.partition { it.maybeSent }
+            listOf("mobile.room.not_sent_count" to not.size, "mobile.room.maybe_sent_count" to maybe.size)
+                .filter { it.second > 0 }
+                .joinToString(", ") { (key, n) -> resolve(text(key, "count" to n.toString())) }
         }
 
     /** The name of a message's menu: [label] and whose message it is. */

@@ -1239,7 +1239,7 @@ private fun Failed(session: RoomSession, row: MessageRow, toRow: () -> Unit, toF
     val timeline = session.timeline.collectAsStateWithLifecycle()
     val send by remember(timeline) { derivedStateOf { timeline.value?.header?.send } }
     val encrypts by remember(timeline) { derivedStateOf { timeline.value?.header?.encryption?.sending == SendEncryption.ENCRYPTED } }
-    val lines = RowTexts.failed(row.delivery, send, encrypts)
+    val lines = RowTexts.failed(row.delivery, send, encrypts, row.maybeSent)
     val error = MaterialTheme.colorScheme.error
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {

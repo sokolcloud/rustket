@@ -34,6 +34,7 @@ use rustket_core::e2e::outgoing::{
 };
 use rustket_core::files::{UploadBlock, direct_uploads_off, mime_for, upload_block};
 
+use super::super::cache::unsent::Cut;
 use super::super::e2e::files::{
     ConfirmKey, EncryptFail, EncryptedUpload, upload as upload_encrypted,
 };
@@ -1080,6 +1081,16 @@ pub(super) fn publish(actor: &mut Actor) {
             }
         }
     }
+}
+
+/// The uploads that would go with the process now, for a host that keeps what
+/// is unsent. A sealed one gives no name.
+pub(super) fn unfinished(uploads: &Uploads) -> impl Iterator<Item = Cut> + '_ {
+    uploads.entries.iter().map(|e| Cut {
+        rid: e.rid.clone(),
+        tmid: e.tmid.clone(),
+        file: (!e.sealed).then(|| e.name.clone()),
+    })
 }
 
 /// The workspace is replaced (sign-in, sign-out, a session the server

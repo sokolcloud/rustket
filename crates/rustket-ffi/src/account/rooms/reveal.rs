@@ -275,11 +275,9 @@ fn look(
             Next::Wait
         };
     }
-    let reached = ts.is_some_and(|ts| {
-        tl.oldest()
-            .and_then(|m| m.ts)
-            .is_some_and(|o| o.timestamp_millis() <= ts)
-    });
+    // Not by a row: one that waits here, or that a retry found on the server,
+    // may be older than the loaded pages.
+    let reached = ts.is_some_and(|ts| !tl.unloaded_after(ts));
     if reached || !p.has_more_before || pages >= SEEK_PAGES || requests >= SEEK_REQUESTS {
         return Next::Done(Ok(Reveal::NotLoaded));
     }

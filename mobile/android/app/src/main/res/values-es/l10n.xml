@@ -532,6 +532,18 @@
     <string name="mobile_link_browser_login_failed">No se pudo completar el inicio de sesión desde el navegador: %1$s Empieza de nuevo.</string>
     <string name="mobile_link_room_not_found">Esta sala no está en tu lista: puede que no seas miembro.</string>
     <string name="mobile_login_checking_code">Comprobando el código…</string>
+    <string name="mobile_login_lost">Eliminado con la sesión finalizada: %1$s.</string>
+    <string name="mobile_login_lost_both">Eliminado con la sesión finalizada: %2$s, %1$s.</string>
+    <plurals name="mobile_login_lost_drafts">
+        <item quantity="one">%1$d borrador</item>
+        <item quantity="many">%1$d borradores</item>
+        <item quantity="other">%1$d borradores</item>
+    </plurals>
+    <plurals name="mobile_login_lost_messages">
+        <item quantity="one">%1$d mensaje sin enviar</item>
+        <item quantity="many">%1$d mensajes sin enviar</item>
+        <item quantity="other">%1$d mensajes sin enviar</item>
+    </plurals>
     <string name="mobile_login_no_browser">No hay ningún navegador instalado para iniciar sesión.</string>
     <string name="mobile_login_not_returned">La respuesta del navegador no correspondía a este espacio de trabajo. Si su dirección web no es %1$s, añade el espacio de trabajo con esa otra dirección.</string>
     <string name="mobile_login_options_failed">No se pudieron cargar las opciones de inicio de sesión: %1$s</string>
@@ -676,6 +688,7 @@
     <string name="mobile_room_mark_read_failed">La sala sigue como no leída en el servidor: %1$s</string>
     <string name="mobile_room_marked_read">Marcado como leído</string>
     <string name="mobile_room_maybe_sent">Puede que este mensaje se haya enviado</string>
+    <string name="mobile_room_maybe_sent_count">Mensajes que quizá se hayan enviado: %1$s</string>
     <string name="mobile_room_maybe_sent_why">El servidor no lo confirmó. Reintentar no lo envía dos veces.</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">Ninguna aplicación puede abrir este enlace.</string>
@@ -802,6 +815,17 @@
     <string name="mobile_thread_follow_bell">Seguimiento del hilo</string>
     <string name="mobile_thread_list_failed">No se pudieron cargar los hilos</string>
     <string name="mobile_uploads_cancel">Cancelar el envío de %1$s</string>
+    <plurals name="mobile_uploads_cut">
+        <item quantity="one">Es posible que %1$d archivo no se haya enviado (%2$s): la aplicación se cerró antes de confirmarse el envío.</item>
+        <item quantity="many">Es posible que %1$d archivos no se hayan enviado (%2$s): la aplicación se cerró antes de confirmarse el envío.</item>
+        <item quantity="other">Es posible que %1$d archivos no se hayan enviado (%2$s): la aplicación se cerró antes de confirmarse el envío.</item>
+    </plurals>
+    <string name="mobile_uploads_cut_file">Es posible que «%1$s» no se haya enviado a %2$s: la aplicación se cerró antes de confirmarse el envío.</string>
+    <plurals name="mobile_uploads_cut_unknown">
+        <item quantity="one">Es posible que %1$d archivo no se haya enviado: la aplicación se cerró antes de confirmarse el envío.</item>
+        <item quantity="many">Es posible que %1$d archivos no se hayan enviado: la aplicación se cerró antes de confirmarse el envío.</item>
+        <item quantity="other">Es posible que %1$d archivos no se hayan enviado: la aplicación se cerró antes de confirmarse el envío.</item>
+    </plurals>
     <string name="mobile_uploads_discard">Descartar %1$s</string>
     <string name="mobile_uploads_maybe_not_sent">Es posible que un archivo no se haya enviado</string>
     <plurals name="mobile_uploads_not_sent">

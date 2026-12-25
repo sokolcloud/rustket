@@ -15,7 +15,7 @@ const WAIT: Duration = Duration::from_secs(10);
 const QUIET: Duration = Duration::from_millis(300);
 
 /// An actor of server `name` (not running) with user `u1` signed in.
-fn signed_in(app: &Arc<AppShared>, name: &str) -> Actor {
+pub(in crate::account) fn signed_in(app: &Arc<AppShared>, name: &str) -> Actor {
     let (mut actor, _cmd) = bare_actor(app, ServerId(name.to_owned()), "http://127.0.0.1:1");
     actor.credentials = Some(Credentials::new("u1", "token-1"));
     actor
@@ -37,7 +37,7 @@ fn save(dir: &Path) {
 }
 
 /// The next cache result `actor` gets (at most [`WAIT`]).
-fn next_cache(actor: &mut Actor) -> CacheDone {
+pub(in crate::account) fn next_cache(actor: &mut Actor) -> CacheDone {
     match next_done(actor) {
         Done::Cache(d) => d,
         _ => panic!("another result was posted"),
@@ -533,7 +533,7 @@ pub(in crate::account) fn live_actor(app: &Arc<AppShared>, name: &str) -> Actor 
 }
 
 /// The first load of `u1` with room `r1` applied to `actor`'s workspace.
-fn go_live(actor: &mut Actor) {
+pub(in crate::account) fn go_live(actor: &mut Actor) {
     use rocketchat::RcDate;
     use rocketchat::models::{Room, RoomType, Subscription, User};
     use rustket_core::sync::InitialData;
@@ -582,7 +582,7 @@ fn saved_now(dir: &Path, cond: impl Fn(&CachedState) -> bool) -> bool {
 
 /// The app suspended, then a `Suspend` handled by `actor`; the reply's
 /// receiver.
-fn suspend_cmd(
+pub(in crate::account) fn suspend_cmd(
     app: &AppShared,
     actor: &mut Actor,
 ) -> tokio::sync::oneshot::Receiver<crate::account::lifecycle::SuspendAck> {
@@ -650,7 +650,7 @@ fn suspend_is_answered_after_the_pass_of_its_batch() {
 }
 
 /// The end of `actor`'s batch.
-fn end_batch(actor: &mut Actor) {
+pub(in crate::account) fn end_batch(actor: &mut Actor) {
     let _rt = runtime::runtime().unwrap().enter();
     actor.after_batch();
 }
@@ -684,7 +684,7 @@ fn skip_to_cache(actor: &mut Actor) -> CacheDone {
 }
 
 /// The open `actor` asked for ends and is installed; the batch ends.
-fn finish_open(actor: &mut Actor) {
+pub(in crate::account) fn finish_open(actor: &mut Actor) {
     let opened = skip_to_cache(actor);
     assert!(matches!(opened, CacheDone::Opened { .. }));
     done(actor, opened);
@@ -831,7 +831,7 @@ fn rename(actor: &mut Actor, name: &str) {
 }
 
 /// `actor` suspended, answered and its batch ended.
-fn suspended_actor(app: &Arc<AppShared>, name: &str) -> Actor {
+pub(in crate::account) fn suspended_actor(app: &Arc<AppShared>, name: &str) -> Actor {
     let mut actor = live_actor(app, name);
     rename(&mut actor, "before");
     let mut ack = suspend_cmd(app, &mut actor);

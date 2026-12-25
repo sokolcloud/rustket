@@ -1548,7 +1548,7 @@ pub(super) mod tests {
             let _rt = rt.enter();
             actor.after_batch();
         }
-        let cache = cache::suspended(&actor).unwrap();
+        let cache = cache::suspended(&mut actor).unwrap();
         assert!(cache.flush_blocking(WAIT));
         // Written ahead of what follows.
         queue_big_write(&cache);
@@ -1637,7 +1637,7 @@ pub(super) mod tests {
         let mut actor = live_actor(&app, "suspend-sign-out");
         let dir = app.offline.dir(&actor.sid);
         let rt = runtime::runtime().unwrap();
-        queue_big_write(&cache::suspended(&actor).unwrap());
+        queue_big_write(&cache::suspended(&mut actor).unwrap());
         let (reply, _answer) = oneshot::channel();
         {
             let _rt = rt.enter();

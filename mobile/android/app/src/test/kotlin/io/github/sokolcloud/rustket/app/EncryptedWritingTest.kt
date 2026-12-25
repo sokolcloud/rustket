@@ -227,6 +227,12 @@ class EncryptedWritingTest {
         val main = "src/main/kotlin/io/github/sokolcloud/rustket/"
         val activity = SourceGuard.stripComments(source("${main}MainActivity.kt"))
         assertTrue(activity.contains("outState.putString(KEY_DRAFT, DraftRules.forSavedState(nav.room?.let(core::draft)))"))
+        // With whose it is: another user never sees it.
+        assertTrue(activity.contains("outState.putString(KEY_DRAFT_USER, nav.room?.let { core.draftsOwner(it.serverId) })"))
+        assertTrue(activity.contains("val mine = nav.room != null && core.restoresDrafts(nav.room.serverId, state.getString(KEY_DRAFT_USER))"))
+        assertTrue(activity.contains("if (nav.room != null && mine) {") && activity.contains("nav.thread?.takeIf { mine }?.let"))
+        assertTrue(activity.contains("outState.putBoolean(KEY_DRAFT_TOLD, nav.room?.let(core::draftTold) == true)"))
+        assertTrue(activity.contains("outState.putBoolean(KEY_THREAD_DRAFT_TOLD, nav.thread?.let(core::threadDraftTold) == true)"))
         for (banned in listOf("PersistableBundle", "outPersistentState", "SharedPreferences", "DataStore", "writeText", "FileOutputStream")) {
             assertFalse("$banned in MainActivity", activity.contains(banned))
         }

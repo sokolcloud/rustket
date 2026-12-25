@@ -133,6 +133,8 @@ below).
 - `server_info(url)`: normalises user input and reads `/api/info`; a 404, an
   answer that is not JSON (a web page) or one without a version is
   `NotRocketChat`.
+- `set_keep_unsent(keep)`: whether unsent messages, drafts and the names of
+  unfinished uploads outlive the process (What is unsent).
 - `set_allow_cleartext(allow)`, `allows_cleartext()`: whether `http://`
   servers other than this device may be reached (Cleartext, below).
 
@@ -420,7 +422,8 @@ state and the room list, never a notice. Keep one observer set for as long
 as a login can report, read `state()` after setting an observer, and do not
 rely on a notice alone where the state can tell: `LoginScreen.browser` shows
 a pending browser login, `LoginScreen.confirmation` the confirmation it waits
-for, `LoginScreen.two_factor` a prompt, `phase` a sign-out. Show the
+for, `LoginScreen.two_factor` a prompt, `phase` a sign-out (and
+`LoginScreen.lost` what unsent went with it). Show the
 confirmation dialog from `LoginScreen.confirmation` (the same record, same
 `id`, as the `ConfirmAccount` answer or notice, published before either), so
 a lost answer or notice loses nothing. A login's error, `TokenNotSaved`,
@@ -882,10 +885,11 @@ the notice.
   (the desktop waits for a pause too), when the room is left and when the app
   goes to the background, and at once when the field is emptied (a send),
   not at every keystroke. White space only clears it; the draft stays when
-  the room is closed. The facade keeps drafts in memory only: they go with
-  the process, a sign-out and a sign-in; a host that must keep them across
-  a process death saves its own copy and sets it again. (The desktop has
-  the core write them into its offline cache, `cache::drafts`.)
+  the room is closed. Without `Rustket.set_keep_unsent` drafts live in memory
+  only: they go with the process, a sign-out and a sign-in. With it they are
+  in the saved data (What is unsent, below), and `draft()` waits for that to
+  be read (at most 2 s), so a room opened first thing at a start shows its
+  text.
 - `RoomHeader.upload` (`UploadAvailability`): `Allowed`, `Off` (the server
   takes no files, `FileUpload_Enabled`), `OffInDirectMessages`
   (`FileUpload_Enabled_Direct` off and this is a direct message) or
@@ -1334,14 +1338,24 @@ the notice.
     not come back (`rooms::deleted`). These come only for open rooms. A
     prune told as a time range alone takes the row out of the open room; it
     is back, still unsure, once the room is opened again. A message deleted while its room was closed still says "may have been
-    sent", and where the server removed it a retry posts it again: the id
-    is free.
+    sent" until its retry.
+  - The retry of such a message first asks for it, as the desktop does
+    (`rooms::arrived`): `chat.getMessage`, then `chat.syncMessages` for a
+    deletion since 15 minutes before the message's own time (a day before now
+    when that time is ahead of the phone's clock), each for at most 10 s.
+    There: the row is `Sent`, with the text it has there now. Deleted since:
+    the row goes, where a second send would bring the message back. The
+    server cannot be asked: the retry fails with that error and nothing went
+    out. Else it is sent. Discarded meanwhile, it does not go out any more
+    (`RoomsState::going`). A deletion that could not be looked up does not
+    stop the retry. While `saved_data` is set a retry is refused with
+    `Network`: saved rooms do not know yet whether one was encrypted since.
   - A retry sends the same id, and the server keeps one message per id: it
     refuses the second one with a 400 that has no code (`Cannot read
     properties of undefined (reading 'starred')` on 8.9.1), also with another
     text. So when a retry of a message that may have arrived is refused (HTTP
     4xx in its JSON, not 401 or 429, or a filter's page with a 4xx, not a
-    proxy's 408), the send's task asks `chat.getMessage` once, for at most 10
+    proxy's 408), the send's task asks `chat.getMessage` once more, for at most 10
     s; the row is `Sending` until then. Found with this id, in this room, by
     this user: the row is `Sent`, or it goes when the message is `_hidden`
     (deleted since, on a server that keeps deleted messages). No such message
@@ -1351,8 +1365,6 @@ the notice.
   - Not told apart: a message the server stored and then refused because one
     of its own later steps failed. Its row says "not sent" until the copy
     arrives. Uploads have no such flag.
-  - Android does not read the field yet; it has the question after a refused
-    retry without a change of its own.
 - Acting on a message: `message_actions(id)` lists what the user may do
   with row `id` now, as `MessageAction` in menu order: `React`, `Quote`,
   `Reactions` (who reacted), `CopyLink`, `Edit`, `Delete`. A screen shows
@@ -2264,7 +2276,8 @@ so that a cold start without a network shows the room list at once
   account collects meanwhile is held in memory and written then, and a room
   or thread opened meanwhile gets its saved rows then (reading them is a
   write too: it marks them as used). An account that ends while suspended
-  closes its cache without that write. A deletion under way (below: a
+  closes its cache without that write. The one exception is what is unsent, for
+  a host that asked to keep it (below): it is written also then. A deletion under way (below: a
   sign-out, a sign-in, a removal, the start's sweep; it first writes what was
   queued) is waited for before `suspend` returns, inside the same bound. Not
   held back: a deletion that a sign-out, a sign-in or a removal starts while
@@ -2348,8 +2361,60 @@ so that a cold start without a network shows the room list at once
   one started (the copy is deleted with the directory). The log lines name
   the server id and the error only, never a message, a room or a path.
 - Later: a "Clear saved data" action and the saved size in the account
-  screen, pictures and avatars on disk, a local search, and messages that
-  wait in a persistent outbox until the server can be reached.
+  screen, pictures and avatars on disk, and a local search.
+
+#### What is unsent
+
+`Rustket.set_keep_unsent(true)`, before `start` and at every start: what a
+person has not sent yet outlives the process
+(`crates/rustket-ffi/src/account/cache/unsent.rs`). Off by default: nothing of
+it is written then, and what an earlier process kept is deleted at the open.
+It is a host's choice because it is written while the account is suspended
+too. Android turns it on; the iPhone app has no composer yet, and a host that
+the system kills for touching a file while suspended must not turn it on as it
+is.
+
+- Messages: every pending message of a room that is not encrypted, on its way
+  or failed, stands in the core's outbox. It is there before its request
+  leaves and before `send` or `retry_send` returns; a disk that takes longer
+  than 2 s is not waited for. The row itself may be published as `Sending` a
+  moment earlier. The draft the text came from goes in the same transaction.
+- At the next start they are back in their rooms at their time, all `Failed`
+  with `Refused { NotSent }`, one whose attempt had not ended or ended without
+  the server's word with `maybe_sent`. Nothing goes out by itself.
+  `retry_send` and `discard` do what they always do. They come with the saved
+  data, before or after the first load, whichever is first.
+  Such a row may be older than the loaded pages and stay on top of them: a
+  host that tells one page from the next by the oldest row takes the two
+  oldest that are `Sent`: one that `retry_send` found on the server keeps its
+  old time above the pages, and a page then comes between the two.
+- Drafts of rooms and threads: the core's rules (`cache::drafts`). The text of
+  a `Room.run_command` that ends in an error is the draft of its room or
+  thread again, in front of one set since, also when the handle was detached
+  or nobody waits; not after a sign-out. A host ends the draft when the
+  command starts: a process that ends while it runs leaves none, since the
+  command may have run.
+- Encrypted rooms: nothing of a text is written. `cache::outbox::persistable`
+  and `cache::drafts::room_plaintext_on_disk` decide, for the desktop too, and
+  count a room whose question ("this room was encrypted") is open as
+  encrypted. A room that turns encrypted loses its rows, and the freed pages
+  are overwritten.
+- Uploads are not continued. Those the process left behind (waiting, running
+  or failed) are told once: `AccountNotice::UploadsCut`, then
+  `Account.take_cut_uploads()` (ask also once after the observer is set) with
+  `CutUpload { rid, tmid, room_name, file }`; `file` is `None` for a room that
+  is encrypted now or was when the file was accepted. A path is never written.
+  They stay on the disk until they are taken.
+- Bounds of an account: the newest 500 messages and 4 MiB of their texts, 100
+  cut uploads, drafts of 32,000 characters and 1 MiB in all. What is beyond
+  them lives as long as the process.
+- A failed write: a send, a suspension and the pass that hears of the failure
+  do not wait for the pause of the other writes.
+- A sign-out, a removal and another user's sign-in delete it with the saved
+  data. When the server ends the session, `LoginScreen.lost` (`LostUnsent {
+  messages, drafts }`) says how much went, until the next sign-in or the end
+  of the process. A session that ends while the saved data is still being
+  read brings the numbers of the disk a moment later.
 
 #### Finding and starting conversations
 
@@ -2645,8 +2710,8 @@ next section.
   `load_older` loads (one in flight per room or thread, shared with a
   `load_older` the host makes meanwhile, which answers `false` while the
   seek's page loads), until the message is loaded. It answers `NotLoaded`
-  when the oldest loaded message is older than `ts_ms` without it (deleted,
-  or a thread reply that only its thread holds), when the start of the
+  when the oldest loaded message the server has is older than `ts_ms` without
+  it (deleted, or a thread reply that only its thread holds), when the start of the
   room or thread was reached, or after 20 pages it asked for itself; for
   a message that is loaded but not shown (a hidden system message) too.
   As the desktop's `continue_seek`, only the pages the seek asks for count
@@ -4341,8 +4406,8 @@ extraction rules), so the file never reaches another installation without
 the rest.
 
 The typed text of an encrypted room is never written anywhere: a pending
-or failed row lives in memory only (the offline cache saves no pending
-message and the facade keeps no outbox), so a failed encrypted message is
+or failed row lives in memory only (nothing of an encrypted room is kept
+unsent), so a failed encrypted message is
 gone after the app restarts; the text is in no request, error text or log
 line.
 
@@ -8424,9 +8489,8 @@ again comes with another `viewing`, which asks for the rows on screen
   is saved again only at that thread's next change (a kill before it shows
   the thread's older saved rows, or none).
 - Offline cache, not built: a message written while the server cannot be
-  reached is not sent later by itself (the desktop's saved outbox has no
-  counterpart here: the failed row offers retry and is gone when the process
-  ends); pictures and avatars are not saved (a saved room shows letter
+  reached is not sent later by itself (the failed row offers retry, also at
+  the next start for a host that keeps what is unsent); pictures and avatars are not saved (a saved room shows letter
   avatars and a picture's "did not load" tile); the thread list and the room
   list's thread data are not saved; search does not read saved messages; the
   saved data is not encrypted (Offline cache); there is no control to delete

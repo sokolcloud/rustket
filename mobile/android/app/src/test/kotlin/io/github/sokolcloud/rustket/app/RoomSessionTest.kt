@@ -46,6 +46,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1218,6 +1219,28 @@ class RoomSessionTest {
         assertFalse(RetryRules.stillFailed(null, "f"))
     }
 
+    /** As after a restart: refused, and the server may have it. */
+    @Test
+    fun aFailedRowTheServerMayHaveSaysSo() {
+        val delivery = Delivery.Failed(ErrorInfo(ErrorKind.Refused(Refusal.NOT_SENT), null))
+        assertEquals(listOf(text("mobile.room.maybe_sent"), text("mobile.room.maybe_sent_why")), RowTexts.failed(delivery, maybe = true))
+        assertEquals(text("room_timeline.not_sent"), RowTexts.failed(delivery).first())
+        assertTrue(RowTexts.failed(Delivery.Sent, maybe = true).isEmpty())
+        // Of one accepted encrypted, that it goes out only so comes first.
+        assertEquals(
+            listOf(text("mobile.room.maybe_sent"), text("mobile.e2e.only_encrypted")),
+            RowTexts.failed(Delivery.Failed(ErrorInfo(ErrorKind.EncryptionRequired, null)), SendAvailability.Allowed, encrypts = false, maybe = true),
+        )
+        for (t in RowTexts.failed(delivery, maybe = true)) assertResolvable(t)
+        assertTrue(source("ui/MessageRow.kt").contains("RowTexts.failed(row.delivery, send, encrypts, row.maybeSent)"))
+    }
+
+    private fun source(path: String): String {
+        val name = "src/main/kotlin/io/github/sokolcloud/rustket/$path"
+        val file = listOf(java.io.File(name), java.io.File("app/$name")).firstOrNull { it.isFile } ?: error("$name not found")
+        return SourceGuard.stripComments(file.readText())
+    }
+
     @Test
     fun aKeyTypedOnATextTheSendTookNeverBringsItBack() {
         val c = Composer()
@@ -1298,6 +1321,112 @@ class RoomSessionTest {
     }
 
     /**
+     * After a process death the field may hold a saved state's text and the core its own draft: the
+     * core's wins only when it holds the saved one, which the core was told of, whole.
+     */
+    @Test
+    fun theNewerOfASavedTextAndTheCoresDraftStands() = runBlocking<Unit> {
+        room.coreDraft = "refused before\nsaved"
+        val told = Composer().also { it.restore("saved", told = true) }
+        session(composer = told).phase.await("open") { it == RoomPhase.Open }
+        told.state.await("the core's draft") { it.text == "refused before\nsaved" }
+        assertEquals("refused before\nsaved", room.coreDraft)
+        // Told to the core, but its write never reached the disk (full): the disk's draft is older.
+        room.coreDraft = "old"
+        val unwritten = Composer().also { it.restore("old and newer", told = true) }
+        session(composer = unwritten).phase.await("open") { it == RoomPhase.Open }
+        waitUntil("the newer text told") { room.coreDraft == "old and newer" }
+        assertEquals("old and newer", unwritten.state.value.text)
+        // Typed after the last flush, or before the room had opened.
+        val untold = Composer().also { it.restore("saved later") }
+        session(composer = untold).phase.await("open") { it == RoomPhase.Open }
+        waitUntil("the saved text told") { room.coreDraft == "saved later" }
+        assertEquals("saved later", untold.state.value.text)
+        // The same text is left as it is: no new version, the cursor stays.
+        val same = Composer().also { it.restore("saved later", told = true) }
+        val version = same.state.value.version
+        same.kept("saved later")
+        assertEquals(version, same.state.value.version)
+        // Where the core has none (an encrypted room after a restart), the saved one stays.
+        same.kept("")
+        assertEquals("saved later", same.state.value.text)
+        // Changed since the restore, also while the core's was being read: typing wins.
+        val typed = Composer().also { it.restore("saved", told = true) }
+        typed.type("saved and more")
+        typed.kept("the core's")
+        assertEquals("saved and more", typed.state.value.text)
+        // While a message is edited the core's draft waits aside.
+        val editing = Composer().also { it.restore("saved", told = true) }
+        editing.restoreEdit(SavedEdit("m", "edited", true, "source"))
+        editing.kept("saved and the core's")
+        assertEquals("edited", editing.state.value.text)
+        assertEquals("saved and the core's", editing.state.value.draftText)
+    }
+
+    /** What the activity saves beside a draft: whether the core has that very text. */
+    @Test
+    fun aDraftIsToldOnlyOnceTheCoreHasIt() = runBlocking<Unit> {
+        val composer = Composer()
+        val s = session(composer = composer, draftPauseMs = 60_000)
+        s.phase.await("open") { it == RoomPhase.Open }
+        s.screen(true)
+        waitUntil("the core's draft read") { composer.isTold }
+        composer.type("typed")
+        assertFalse(composer.isTold)
+        s.screen(false)
+        assertTrue(composer.isTold)
+        composer.type("typed on")
+        assertFalse(composer.isTold)
+    }
+
+    /** The process may end while a send is under way: the core still has the whole text, never its start alone. */
+    @Test
+    fun aSendLeavesTheDraftToTheCore() = runBlocking<Unit> {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        room.sendAnswer = { gate.await(); "id" }
+        val composer = Composer()
+        val s = session(composer = composer, draftPauseMs = 60_000)
+        try {
+            s.phase.await("open") { it == RoomPhase.Open }
+            s.screen(true)
+            composer.type("the start")
+            s.screen(false)
+            s.screen(true)
+            composer.type("the start and the end")
+            s.send(composer, SendAvailability.Allowed)
+            waitUntil("under way") { room.calls.any { it.startsWith("send:") } }
+            assertEquals("the start and the end", room.coreDraft)
+            // Home at once: the emptied field does not end the draft before the core took the text.
+            s.screen(false)
+            assertEquals("the start and the end", room.coreDraft)
+        } finally {
+            gate.countDown()
+        }
+        waitUntil("taken") { room.coreDraft == "" }
+    }
+
+    /** A send with a quote may wait long for older pages: its text is the core's draft meanwhile. */
+    @Test
+    fun aSendThatWaitsForAQuotesPageIsADraftUntilThen() = runBlocking<Unit> {
+        val composer = Composer()
+        val s = session(composer = composer, draftPauseMs = 60_000)
+        s.phase.await("open") { it == RoomPhase.Open }
+        val page = timeline(message("b", 2), more = true)
+        room.publish(page)
+        s.timeline.await("in") { it == page }
+        val asked = CompletableDeferred<String>()
+        room.older = {
+            asked.complete(room.coreDraft)
+            room.publish(timeline(message("a", 1), message("b", 2)))
+        }
+        composer.type("short")
+        composer.addQuote(QuoteDraft("a", "bob", "quoted"))
+        s.send(composer, SendAvailability.Allowed)
+        assertEquals("short", withTimeout(10_000) { asked.await() })
+        waitUntil("sent") { room.calls.any { it == "send:short|quoting:a" } }
+    }
+
+    /**
      * Each change of the core's draft recomputes the room list: the field's text goes to the core
      * once typing pauses, when the room is hidden or left, and an emptied field at once, never
      * at every keystroke.
@@ -1353,6 +1482,36 @@ class RoomSessionTest {
         val two = s.listMemory(2u)
         assertFalse(one === two)
         assertEquals(2uL, two.epoch)
+    }
+
+    @Test
+    fun aSavedDraftComesBackOnlyToItsUser() {
+        val owners = DraftOwners()
+        assertFalse("nobody named", owners.restores("S", null))
+        assertNull(owners.of("S"))
+        assertTrue(owners.restores("S", "alice"))
+        assertEquals("alice", owners.of("S"))
+        // bob signs in after that: alice's restored drafts go as her typed ones.
+        assertTrue(owners.signedIn("S", "bob"))
+        assertFalse(owners.restores("S", "alice"))
+        assertTrue(owners.restores("T", "alice"))
+    }
+
+    @Test
+    fun aClearedComposerHoldsNothingOfItsUser() {
+        val c = Composer()
+        c.type("draft")
+        c.addQuote(QuoteDraft("q", "bob", "quoted"))
+        c.restoreEdit(SavedEdit("m", "edited", true, "source"))
+        c.told("draft")
+        val field = c.state.value.version
+        c.clear()
+        val s = c.state.value
+        assertEquals("" to "", s.text to s.draftText)
+        assertTrue(s.draftQuotes.isEmpty() && s.editing == null && !c.isTold)
+        // A key on the field as it was drawn before brings nothing back.
+        c.edit("edited x", field)
+        assertEquals("", c.state.value.draftText)
     }
 
     @Test

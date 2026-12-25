@@ -40,7 +40,7 @@ class SlashCommandTest {
     @After
     fun stop() = scope.cancel()
 
-    private fun opened(): RoomSession {
+    private fun opened(composer: Composer = Composer(), draftPauseMs: Long = RoomSession.DRAFT_PAUSE_MS): RoomSession {
         val s = RoomSession(
             OpenRoom("S", "R"),
             CoroutineScope(scope.coroutineContext + SupervisorJob()),
@@ -53,6 +53,8 @@ class SlashCommandTest {
             { posted += it },
             {},
             commandMark = mark,
+            composer = composer,
+            draftPauseMs = draftPauseMs,
         )
         s.start { true }
         runBlocking { s.phase.await("open") { it == RoomPhase.Open } }
@@ -101,6 +103,103 @@ class SlashCommandTest {
         assertEquals(ScrollTarget.Bottom, s.scroll.await("to the bottom") { it != null }?.target)
         // The room did not end with it: the mark goes once the window for its end has passed.
         waitUntil("mark cleared") { marks.toList() == listOf("begin", "end:false") }
+        s.close()
+    }
+
+    /** The room is left while the command runs: its text is no draft that a tap would run again. */
+    @Test
+    fun aCommandUnderWayIsNoDraftWhenTheRoomIsLeft() = runBlocking<Unit> {
+        val s = opened()
+        val c = s.composer
+        room.sendAnswer = { throw FfiException.Refused(Refusal.COMMAND_NOT_SENT) }
+        val gate = CompletableDeferred<Unit>()
+        room.commandAnswer = { gate.await() }
+        c.type("/kick @bob")
+        waitUntil("the draft told") { room.coreDraft == "/kick @bob" }
+        s.send(c, SendAvailability.Allowed)
+        waitUntil("command run") { commandCalls().any { it == "command:/kick @bob" } }
+        s.close()
+        gate.complete(Unit)
+        c.state.await("answered") { !it.sending }
+        assertEquals("", room.coreDraft)
+        assertEquals("", c.state.value.text)
+    }
+
+    /** Runs [typed] in the session's own composer; before it fails, [meanwhile], then the facade gives the text back. */
+    private suspend fun fails(s: RoomSession, typed: String, meanwhile: () -> Unit) {
+        room.sendAnswer = { throw FfiException.Refused(Refusal.COMMAND_NOT_SENT) }
+        val gate = CompletableDeferred<Unit>()
+        room.commandAnswer = {
+            gate.await()
+            // As the facade's `give_back`: in front of a draft set since.
+            room.coreDraft = listOf(typed.trim(), room.coreDraft).filter { it.isNotEmpty() }.joinToString("\n")
+            throw FfiException.NotConnected()
+        }
+        s.composer.type(typed)
+        s.send(s.composer, SendAvailability.Allowed)
+        waitUntil("command run") { commandCalls().isNotEmpty() }
+        meanwhile()
+        gate.complete(Unit)
+        s.composer.state.await("answered") { !it.sending }
+    }
+
+    /** The facade and the field both take a failed command back: once, in front of what was typed since. */
+    @Test
+    fun aFailedCommandComesBackOnceToTheFieldAndTheCore() = runBlocking<Unit> {
+        // Only hiding the room and the failure itself tell the core.
+        val s = opened(draftPauseMs = 60_000)
+        s.screen(true)
+        fails(s, "/topic Hello") {
+            s.composer.type("typed since")
+            s.screen(false)
+            assertEquals("typed since", room.coreDraft)
+        }
+        assertEquals("/topic Hello\ntyped since", s.composer.state.value.text)
+        waitUntil("told whole") { room.drafts.lastOrNull() == "/topic Hello\ntyped since" }
+        assertEquals("/topic Hello\ntyped since", room.coreDraft)
+        // Cleared by hand: no draft is left in the core.
+        s.composer.type("")
+        waitUntil("cleared") { room.coreDraft == "" }
+        s.close()
+    }
+
+    /** The room is left before the command fails: opened again, it shows the text once. */
+    @Test
+    fun aCommandThatFailedAfterTheRoomWasLeftIsThereOnce() = runBlocking<Unit> {
+        val s = opened()
+        fails(s, " /topic Hello ") { s.close() }
+        assertEquals("/topic Hello", room.coreDraft)
+        val again = opened(s.composer)
+        waitUntil("told") { room.coreDraft == " /topic Hello " }
+        assertEquals(" /topic Hello ", again.composer.state.value.text)
+        again.close()
+        // The next process has the core's draft alone.
+        val next = opened()
+        next.composer.state.await("the core's draft") { it.text == " /topic Hello " }
+        next.close()
+    }
+
+    /** The core knows a command before it is sent, also one sent at once; one it knows is not told again. */
+    @Test
+    fun aCommandIsToldToTheCoreBeforeItIsSent() = runBlocking<Unit> {
+        val s = opened()
+        val at = CopyOnWriteArrayList<String>()
+        room.commandAnswer = {}
+        room.sendAnswer = {
+            at += room.coreDraft
+            throw FfiException.Refused(Refusal.COMMAND_NOT_SENT)
+        }
+        s.composer.type("/shrug now")
+        s.send(s.composer, SendAvailability.Allowed)
+        waitUntil("answered") { commandCalls().size == 1 && !s.composer.state.value.sending }
+        assertEquals(listOf("/shrug now"), at.toList())
+        assertEquals(listOf("/shrug now", ""), room.drafts.toList())
+        room.drafts.clear()
+        s.composer.type("/shrug later ")
+        waitUntil("the draft told") { room.coreDraft == "/shrug later " }
+        s.send(s.composer, SendAvailability.Allowed)
+        waitUntil("answered") { commandCalls().size == 2 && !s.composer.state.value.sending }
+        assertEquals(listOf("/shrug later ", ""), room.drafts.toList())
         s.close()
     }
 

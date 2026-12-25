@@ -81,6 +81,7 @@ fun message(
     tmid: String? = null,
     inThread: String? = null,
     call: VideoCallCard? = null,
+    maybeSent: Boolean = false,
 ) = MessageRow(
     id = id,
     revision = revision,
@@ -99,6 +100,7 @@ fun message(
     delivery = delivery,
     ephemeral = ephemeral,
     call = call,
+    maybeSent = maybeSent,
 )
 
 fun header(

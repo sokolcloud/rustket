@@ -222,6 +222,14 @@ sealed interface JumpStep {
     data object Oldest : JumpStep
 }
 
+/**
+ * The ids of the two oldest rows the server has, for telling one page from the next. A row that
+ * waits here (failed, on its way) may be older than the loaded pages and stay on top of them, and
+ * so may the first of the two, which a retry found on the server: a page then comes between them.
+ */
+val TimelineSnapshot.oldestSentIds: List<String>
+    get() = rows.asSequence().filter { it.delivery == Delivery.Sent }.map { it.id }.take(2).toList()
+
 object JumpRules {
     /**
      * The next step towards the first unread row as the facade names it
@@ -241,7 +249,7 @@ object JumpRules {
     /** Whether [after] is no longer the timeline [before] was (a page arrived, the start or a new timeline). */
     fun moved(before: TimelineSnapshot, after: TimelineSnapshot): Boolean =
         before.epoch != after.epoch ||
-            before.rows.firstOrNull()?.id != after.rows.firstOrNull()?.id ||
+            before.oldestSentIds != after.oldestSentIds ||
             before.hasMoreBefore != after.hasMoreBefore ||
             before.reading != after.reading ||
             before.firstUnreadId != after.firstUnreadId
@@ -252,7 +260,7 @@ object JumpRules {
 
 /**
  * Asks for older messages when the top of the list is reached: once per reach (the oldest
- * loaded row tells one reach from the next), not while a page loads, not after a failure (the
+ * loaded rows tell one reach from the next), not while a page loads, not after a failure (the
  * retry button asks again), not when the start is loaded.
  */
 class PagingTrigger {
@@ -261,7 +269,7 @@ class PagingTrigger {
     /** [topVisible]: the top line (above the oldest message) is on screen. */
     fun shouldLoad(snapshot: TimelineSnapshot, topVisible: Boolean): Boolean {
         if (!topVisible || !snapshot.hasMoreBefore || snapshot.loadingBefore || snapshot.historyError != null) return false
-        val key = "${snapshot.epoch}:${snapshot.rows.firstOrNull()?.id}"
+        val key = LoadMoreRules.place(snapshot)
         if (key == last) return false
         last = key
         return true

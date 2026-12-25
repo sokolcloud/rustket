@@ -479,10 +479,11 @@ impl Room {
     /// the message then stays `Failed`. The same whole text goes out again
     /// (a quote reply with its links).
     ///
-    /// When the server refuses the retry of a message that may have arrived
-    /// before (`MessageRow.maybe_sent`), it is asked for the message: the row
-    /// stays `Sending` for up to 10 seconds more and becomes `Sent` when it is
-    /// there, or goes when it was deleted there since.
+    /// The server is first asked for a message that may have arrived before
+    /// (`MessageRow.maybe_sent`), and again when it refuses the retry: the row
+    /// stays `Sending` for up to 10 seconds a question and becomes `Sent` when
+    /// it is there, or goes when it was deleted there since. `Network` while
+    /// only saved data is shown.
     pub async fn retry_send(&self, message_id: String) -> Result<(), FfiError> {
         let handle = self.handle;
         self.ask(|reply| RoomCmd::Retry {
@@ -689,10 +690,10 @@ impl Room {
     }
 
     /// The room's draft: the text the core keeps for it (`set_draft`), empty
-    /// when there is none. Drafts live in the account's memory only: they go
-    /// with the process, with a sign-out and with a sign-in (a new
-    /// workspace); a host that must keep them across a process death saves
-    /// its own copy. `UnknownRoom` after `detach` or once the room ended.
+    /// when there is none. Drafts go with a sign-out and with a sign-in (a new
+    /// workspace), and with the process unless the host keeps what is unsent
+    /// (`Rustket.set_keep_unsent`; then this waits for the saved data to be
+    /// read, at most 2 seconds). `UnknownRoom` after `detach` or once the room ended.
     pub async fn draft(&self) -> Result<String, FfiError> {
         let handle = self.handle;
         self.ask(|reply| RoomCmd::Draft { handle, reply }).await
@@ -1096,7 +1097,11 @@ impl Room {
     /// `Internal` the command may have run all the same (only
     /// `NotConnected`, a refusal and the argument errors mean it did not);
     /// a sign-out while a request
-    /// runs answers `NotSignedIn` and the command may still run. The text
+    /// runs answers `NotSignedIn` and the command may still run. For a host
+    /// that keeps what is unsent (`Rustket.set_keep_unsent`) the text of a
+    /// command that ends in an error is the draft of this room or thread
+    /// again, in front of one set since, also after `detach` or a cancelled
+    /// call; not after a sign-out. The text
     /// reaches no log line and no error.
     pub async fn run_command(&self, text: String) -> Result<(), FfiError> {
         let handle = self.handle;

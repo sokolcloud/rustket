@@ -235,6 +235,12 @@ class Composer {
     /** The text the edit replaces (null: not known after a restore, the edit counts as changed). */
     private var editSource: String? = null
 
+    /** The text a saved state put here that the core had been told of ([restore]). */
+    private var restored: String? = null
+
+    /** The draft the core was told last, or gave ([told]). */
+    private var told: String? = null
+
     /** Saves begun ([beginSave]), so that an answer finds its own save. */
     private var saves = 0L
 
@@ -276,15 +282,57 @@ class Composer {
     /** [edit] on the text as it is now (tests, a restore). */
     fun type(text: String) = edit(text, flow.value.version)
 
-    /** The text after a restore (the process was killed with the room open); aside while a message is edited. */
-    fun restore(text: String) = synchronized(this) {
+    /**
+     * The text after a restore (the process was killed with the room open); aside while a message is
+     * edited. [told]: the core had this text as the draft when it was saved ([isTold]), so that a
+     * longer draft it gives now may be newer ([kept]).
+     */
+    fun restore(text: String, told: Boolean = false) = synchronized(this) {
         val s = flow.value
-        val e = s.editing
         when {
             s.sending -> Unit
-            e != null -> if (e.asideText.isEmpty()) flow.value = s.copy(editing = e.copy(asideText = text))
-            s.text.isEmpty() -> replace(text, s)
+            s.draftText.isNotEmpty() -> Unit
+            else -> {
+                restored = text.takeIf { told }
+                putDraft(text, s)
+            }
         }
+    }
+
+    /**
+     * The draft the core keeps, read as the room opens. It comes into an empty field and in place
+     * of a text that a saved state put there ([restore]), nobody changed and the draft holds whole
+     * (the saved text was cut, a refused send came back beside it). Over anything else it does
+     * nothing: that the core was told of the saved text does not say that the disk has it.
+     */
+    fun kept(text: String) = synchronized(this) {
+        val s = flow.value
+        val now = s.draftText
+        if (s.sending || text.isEmpty() || text == now) return@synchronized
+        if (now.isEmpty() || now == restored && now in text) putDraft(text, s)
+    }
+
+    /** The core has [text] as the draft. */
+    fun told(text: String) = synchronized(this) { told = text }
+
+    /** Whether the core has the draft as it is here, for the activity's saved state. */
+    val isTold: Boolean get() = synchronized(this) { told == flow.value.draftText }
+
+    /** Under the lock: [text] is the draft: the field, or what waits aside while a message is edited. */
+    private fun putDraft(text: String, s: ComposerState) {
+        val e = s.editing
+        if (e != null) flow.value = s.copy(editing = e.copy(asideText = text)) else replace(text, s)
+    }
+
+    /** What was typed here is another user's: all of it goes, also for a screen that holds this composer. */
+    fun clear() = synchronized(this) {
+        inFlight = null
+        inFlightQuotes = emptyList()
+        editSource = null
+        restored = null
+        told = null
+        replace("", ComposerState(version = flow.value.version))
+        stale.clear()
     }
 
     /** The quotes after a restore, unless the user chose some meanwhile; aside while a message is edited. */
@@ -500,6 +548,17 @@ class DraftOwners {
         val before = owners.put(serverId, userId)
         return before != null && before != userId
     }
+
+    /** Whose drafts are kept at [serverId]; null when nobody signed in there yet. */
+    fun of(serverId: String): String? = owners[serverId]
+
+    /**
+     * A saved state holds drafts of [userId] at [serverId]: whether they may come back. Not when it
+     * does not say whose they are, nor when another user is signed in there by now; one who signs
+     * in later ends them as any other's ([signedIn]).
+     */
+    fun restores(serverId: String, userId: String?): Boolean =
+        userId != null && owners.getOrPut(serverId) { userId } == userId
 
     fun forget(serverId: String) {
         owners.remove(serverId)

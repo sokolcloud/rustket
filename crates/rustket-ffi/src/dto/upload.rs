@@ -149,6 +149,25 @@ pub struct FailedUpload {
     pub tmid: Option<String>,
 }
 
+/// An upload that the end of an earlier process cut off
+/// (`Account.take_cut_uploads`). It never holds a path.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CutUpload {
+    pub rid: String,
+    pub tmid: Option<String>,
+    /// The room's name now; `None` when the account no longer has the room.
+    pub room_name: Option<String>,
+    /// The file's name; `None` for a room that is encrypted.
+    pub file: Option<String>,
+}
+
+/// Without the names, which are the user's.
+impl std::fmt::Debug for CutUpload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CutUpload").finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

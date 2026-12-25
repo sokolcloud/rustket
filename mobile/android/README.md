@@ -687,8 +687,8 @@ is), without "Copy text". Elsewhere (thread list previews, pinned, starred and m
 search, quotes, the room list's preview, notifications) the app draws what the facade gives and
 adds nothing: those show such messages as before, as the desktop does.
 
-The room's list asks for older messages when its top is reached, once per oldest row
-(`PagingTrigger`). The facade may answer `load_older` `true` with nothing older shown (it stops a
+The room's list asks for older messages when its top is reached, once per place
+(`PagingTrigger`; the two oldest rows the server has). The facade may answer `load_older` `true` with nothing older shown (it stops a
 long run of pages that show nothing): then, while older messages remain and no page loads, the
 top of the list offers "Load older messages", which asks again on a tap (`RoomSession.stalled`,
 `LoadMoreRules`). The app's own paging (the jump to the first unread, a thread opened at a reply,
@@ -1392,6 +1392,10 @@ Sending (`app/Uploads`, `app/SendSheet`, `ui/SendFiles`):
   finished while its room was not open stays until then, or until that room opens again).
 - `AccountNotice.UploadFailed` (a file failed while its room was not open) shows "A file was not
   sent." with "Show", which opens the room (or the thread over it), where the failed row waits.
+- Files that the end of an earlier process cut off are not sent again (their copies are swept as above): while
+  the app is in front it asks `take_cut_uploads()` once per account at the start and at each
+  `AccountNotice.UploadsCut`, and says them in one snackbar (`UploadTexts.cut`): the file's name when there is
+  one file and the facade gives its name, else the number, with the names of up to three rooms.
 
 Files sent after the app is left (Android 14 and later; below it a file goes on only for as long as the
 system leaves the process alone):
@@ -1416,8 +1420,8 @@ system leaves the process alone):
   process is the only trace of its files and stays until it is tapped or wiped away (`uploads/JobRun`).
   The room's failed row, and the notice "A file was not sent." where no handle of the room was open, say it there;
   the notice for the room a tap opens goes, so that it is not told twice.
-- When the process dies the system starts the job again in a new one, which knows of no upload (their
-  text is written down nowhere): the app says "A file may not have been sent", unless a line about files not
+- When the process dies the system starts the job again in a new one, which knows of no upload (the
+  core tells once which were cut off, above, but continues none): the app says "A file may not have been sent", unless a line about files not
   sent stands already, and ends the job.
 - The lines hold numbers only: no name of a file, a room or a person. Their ids are 1 and 2, push's is 0 and
   push clears only those.
@@ -1652,9 +1656,9 @@ would go out unencrypted too.
   says that commands are not available in encrypted rooms (or, while the question is open, that it
   comes first), its text kept. The new refusals
   (`ENCRYPTED_TOO_LARGE`, `EDIT_*`) are said where a send's or an edit's refusal is, the text kept.
-  A failed encrypted row is gone after a restart (the facade keeps no outbox). The draft of an
-  encrypted room is kept as a plain room's: in memory and in the activity's saved state, never
-  written to disk by the app.
+  A failed encrypted row is gone after a restart (the core writes nothing of an encrypted room's
+  texts). The draft of an encrypted room is in memory and, for the room on screen, in the
+  activity's saved state, never written to disk by the app.
 - Signing out and removing a server ask `encryption_pending_passphrase` first (`LeaveGuard`, at
   most five seconds, a progress naming the account meanwhile; a failed or slow ask counts as
   true; an answer for an account no longer on screen is dropped): when true, a warning naming the
@@ -2416,7 +2420,18 @@ helpers are in `ui/Common.kt`:
   the text kept per room and user while the process lives and for the room on screen in the
   activity's saved state; the core's draft follows the field (`Room.set_draft`, the room list's
   draft mark) when typing pauses (half a second), when the room is hidden or left and at once when
-  the field empties, and fills an empty field when the room opens. The account screen shows the
+  the field empties, and fills an empty field when the room opens. What is unsent outlives the
+  process (`Rustket.setKeepUnsent(true)` in `RustketApp`, before the start; `docs/mobile.md`, What
+  is unsent): a message comes back as a failed row with its retry and "Delete" ("may have been sent"
+  where `MessageRow.maybe_sent` says so), a draft from the core. Between the core's draft and the
+  saved state's (`Composer.kept`): what was typed since wins, then the core's when it had been told
+  of the saved text and holds it whole, else the saved text (being told is not being on the disk).
+  A command is told to the core before it is sent; its draft ends when the command starts, not with
+  its answer, and one that fails is the draft again (the facade, also once the room is left). The saved state names the user, and comes back only to
+  that one. A draft's quotes and a text over 32,000 characters are in the saved state only (the
+  text cut there), so for the room on screen only. When the server ends a session, the sign-in
+  screen says how many unsent messages and drafts went with it (`LoginRules.lost`), without the
+  drafts this process still holds for the same user. The account screen shows the
   user (the own avatar with its presence dot, name, `@username`, the status and its text,
   "Clears …"; the room list's top bar shows the same avatar), "Edit profile" (below), "Settings" (below) and "Set a status", which opens the
   status sheet (`ui/StatusSheet`, `app/OwnStatus`: `StatusRules`, `OwnStatusModel`; docs/mobile.md,

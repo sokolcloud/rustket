@@ -11,6 +11,7 @@ import java.io.File
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -192,6 +193,44 @@ class RoomReadingTest {
         assertFalse(t.shouldLoad(timeline(message("x", 0)), topVisible = true))
         // A new epoch with the same oldest row is another reach.
         assertTrue(t.shouldLoad(older.copy(epoch = 2u), topVisible = true))
+    }
+
+    /** A message that failed days ago stands above the loaded pages: each page is a reach of its own. */
+    @Test
+    fun aFailedRowAboveThePagesDoesNotStopThePaging() {
+        val failed = message("f", -9, delivery = Delivery.Failed(ErrorInfo(ErrorKind.Network, null)))
+        val one = timeline(failed, message("b", 2), more = true)
+        val two = timeline(failed, message("a", 1), message("b", 2), more = true)
+        val t = PagingTrigger()
+        assertTrue(t.shouldLoad(one, topVisible = true))
+        assertFalse(t.shouldLoad(one, topVisible = true))
+        assertTrue(t.shouldLoad(two, topVisible = true))
+        assertNull("a page came", LoadMoreRules.stalled(one, two))
+        assertNotNull("nothing came", LoadMoreRules.stalled(one, one))
+        assertTrue(JumpRules.moved(one, two))
+        assertFalse(JumpRules.moved(one, one))
+    }
+
+    /** A retry found that an old message had arrived: sent, it still stands far above the loaded pages. */
+    @Test
+    fun aFoundRowAboveThePagesDoesNotStopThePaging() {
+        val found = message("f", -9)
+        val pages = listOf(
+            timeline(found, message("c", 3), more = true),
+            timeline(found, message("b", 2), message("c", 3), more = true),
+            timeline(found, message("a", 1), message("b", 2), message("c", 3), more = true),
+        )
+        val t = PagingTrigger()
+        for (page in pages) {
+            assertTrue(t.shouldLoad(page, topVisible = true))
+            assertFalse(t.shouldLoad(page, topVisible = true))
+            assertNotNull("nothing came", LoadMoreRules.stalled(page, page))
+            assertFalse(JumpRules.moved(page, page))
+        }
+        for ((one, two) in pages.zipWithNext()) {
+            assertNull("a page came", LoadMoreRules.stalled(one, two))
+            assertTrue(JumpRules.moved(one, two))
+        }
     }
 
     @Test

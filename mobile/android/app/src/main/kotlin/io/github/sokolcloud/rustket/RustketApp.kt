@@ -77,6 +77,8 @@ class RustketApp : Application() {
         rustket = Rustket.withHostSecrets(hostDirs(), KeystoreSecretStore(this))
         // Only a debug build talks to http:// servers that are not this device (the dev server).
         rustket.setAllowCleartext(BuildConfig.DEBUG)
+        // Unsent messages and drafts outlive the process: said at every start, before the core's.
+        rustket.setKeepUnsent(true)
         pictureDecoder = PictureDecoder.of(
             this,
             object : PictureDecoderEvents {

@@ -101,6 +101,8 @@ fun LoginScreen(core: AppCore, entry: AccountEntry, snapshot: AccountSnapshot, p
         (snapshot.phase as? AccountPhase.SignedOut)?.let { phase ->
             // A line of its own for each: "is being deleted" and "was deleted" can follow each other quickly.
             DeleteRules.signedOutLine(deleted, deleting, unsure, phase.reason, keysReset)?.let { key(it) { Notice(tr(it)) } }
+            // The person who deleted the account knows that it all goes.
+            if (!deleted) LoginRules.lost(login.lost, core.draftsHeld(id))?.let { key(it) { Notice(tr(it)) } }
         }
         if (LoginRules.errorAt(login) == LoginErrorAt.TOP) FormError(error)
         val prompt = login.twoFactor

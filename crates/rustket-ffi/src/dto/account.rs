@@ -718,6 +718,21 @@ pub struct LoginScreen {
     /// login screen shows; when the `Rustket` is released the last state may
     /// still show it, and `confirm_account` fails with `AccountStopped`).
     pub confirmation: Option<AccountConfirmation>,
+    /// What the server's end of the last session dropped, `None` when that
+    /// was nothing (or the person signed out). For a host that keeps what is
+    /// unsent it may grow once, when the session ended while the saved data
+    /// was still being read. Gone with the next sign-in and with the process.
+    #[uniffi(default = None)]
+    pub lost: Option<LostUnsent>,
+}
+
+/// Unsent texts that went with a session the server ended: numbers only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct LostUnsent {
+    /// Messages on their way or failed.
+    pub messages: u32,
+    /// Rooms and threads with a draft.
+    pub drafts: u32,
 }
 
 /// One-off events of an account, delivered in order and never coalesced.
@@ -774,6 +789,10 @@ pub enum AccountNotice {
         rid: String,
         tmid: Option<String>,
     },
+    /// The end of an earlier process cut uploads off: `take_cut_uploads`
+    /// names them, once. Only for a host that keeps what is unsent
+    /// (`Rustket.set_keep_unsent`).
+    UploadsCut,
 }
 
 #[cfg(test)]

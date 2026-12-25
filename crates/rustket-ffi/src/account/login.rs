@@ -437,6 +437,7 @@ pub(super) fn screen(actor: &Actor) -> Option<LoginScreen> {
         two_factor: l.two_factor.as_ref().map(|r| r.prompt.clone()),
         browser: l.browser.as_ref().map(|b| b.completion),
         confirmation: l.browser.as_ref().and_then(browser::confirmation_shown),
+        lost: super::cache::unsent::lost(actor),
     })
 }
 

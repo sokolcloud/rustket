@@ -18,6 +18,10 @@
 //! a suspension the calls not yet sent `NotConnected`, the account's end
 //! `AccountStopped`.
 //!
+//! For a host that keeps what is unsent (`Rustket.set_keep_unsent`) the text
+//! of a call that ends in an error is the room's or thread's draft again
+//! ([`give_back`]), whoever still waits for the answer.
+//!
 //! The text, the parameters and the server's answer reach no log line, no
 //! error text and no `Debug` output: nothing here derives `Debug`, a failure
 //! is logged by its kind and mapped by its code.
@@ -56,11 +60,17 @@ pub(in crate::account) struct Commands {
 
 #[derive(Default)]
 struct Line {
-    /// The request running and its caller.
-    running: Option<(u64, Reply<()>)>,
+    /// The request running, its caller and what was typed.
+    running: Option<(u64, Reply<()>, Typed)>,
     /// The calls waiting, first the one at its turn (which may wait for the
     /// server's list of commands).
     queue: VecDeque<Call>,
+}
+
+/// What a call was asked to run, and the draft it becomes when it fails.
+struct Typed {
+    text: String,
+    tmid: Option<String>,
 }
 
 /// A call whose text passed its checks.
@@ -70,6 +80,7 @@ struct Call {
     /// The command's name as typed, without the slash.
     name: String,
     params: String,
+    typed: Typed,
     reply: Reply<()>,
 }
 
@@ -88,8 +99,8 @@ enum Step {
 /// `RoomCmd::RunCommand`: checks `raw`, then queues the call behind the
 /// room's command running, if any.
 pub(super) fn start(actor: &mut Actor, handle: u64, raw: String, reply: Reply<()>) {
-    let rid = match handle_of(actor, handle) {
-        Ok((rid, _)) => rid,
+    let (rid, tmid) = match handle_of(actor, handle) {
+        Ok((rid, kind)) => (rid, kind.tmid().map(str::to_owned)),
         Err(e) => return answer(actor, reply, Err(e)),
     };
     if !actor.is_signed_in() {
@@ -97,17 +108,39 @@ pub(super) fn start(actor: &mut Actor, handle: u64, raw: String, reply: Reply<()
     }
     let (name, params) = match parse(actor, &raw) {
         Ok(v) => v,
-        Err(e) => return answer(actor, reply, Err(e)),
+        Err(e) => {
+            give_back(actor, &rid, &Typed { text: raw, tmid });
+            return answer(actor, reply, Err(e));
+        }
     };
-    drop(raw);
     let line = actor.rooms.commands.rooms.entry(rid.clone()).or_default();
     line.queue.push_back(Call {
         handle,
         name,
         params,
+        typed: Typed { text: raw, tmid },
         reply,
     });
     advance(actor, &rid);
+}
+
+/// A call failed: its text is a draft again, in front of one typed since (the
+/// rule by which a host's field takes a refused text back). Nothing for a
+/// host that keeps nothing, an account without a user or a room that is gone.
+/// Whether the draft may stand on the disk is asked where drafts are written
+/// (`cache::drafts`).
+fn give_back(actor: &mut Actor, rid: &str, typed: &Typed) {
+    if !unsent::wanted(actor) || !actor.is_signed_in() || actor.ws.room(rid).is_none() {
+        return;
+    }
+    let tmid = typed.tmid.as_deref();
+    let text = match actor.ws.draft(rid, tmid) {
+        // The host left it there.
+        Some(d) if d.trim() == typed.text.trim() => return,
+        Some(d) => format!("{}\n{d}", typed.text),
+        None => typed.text.clone(),
+    };
+    actor.ws.set_draft(rid, tmid, &text);
 }
 
 /// The text's checks: within the facade's bound for a text (1 MiB of
@@ -162,7 +195,10 @@ fn advance(actor: &mut Actor, rid: &str) {
                 line.queue.push_front(call);
                 return;
             }
-            Err(e) => answer(actor, call.reply, Err(e)),
+            Err(e) => {
+                give_back(actor, rid, &call.typed);
+                answer(actor, call.reply, Err(e));
+            }
         }
     }
 }
@@ -243,7 +279,7 @@ fn run(
     c.next += 1;
     let seq = c.next;
     let line = c.rooms.entry(rid.to_owned()).or_default();
-    line.running = Some((seq, call.reply));
+    line.running = Some((seq, call.reply, call.typed));
     let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
     let (rid, params) = (rid.to_owned(), call.params);
     // As the desktop makes it (`UiKitStore::slash_command_trigger`).
@@ -276,10 +312,10 @@ pub(super) fn done(actor: &mut Actor, done: CommandDone) {
     let Some(line) = actor.rooms.commands.rooms.get_mut(&rid) else {
         return;
     };
-    if line.running.as_ref().is_none_or(|(s, _)| *s != seq) {
+    if line.running.as_ref().is_none_or(|(s, ..)| *s != seq) {
         return;
     }
-    let Some((_, reply)) = line.running.take() else {
+    let Some((_, reply, typed)) = line.running.take() else {
         return;
     };
     let result = result.map_err(|e| {
@@ -288,6 +324,9 @@ pub(super) fn done(actor: &mut Actor, done: CommandDone) {
         tracing::debug!(server = %actor.sid, kind = ?kind, "a slash command failed");
         error
     });
+    if result.is_err() {
+        give_back(actor, &rid, &typed);
+    }
     answer(actor, reply, result);
     advance(actor, &rid);
 }
@@ -349,6 +388,7 @@ pub(super) fn list_loaded(actor: &mut Actor, outcome: Result<(), FfiError>) {
                 .get_mut(&rid)
                 .and_then(|l| l.queue.pop_front())
         {
+            give_back(actor, &rid, &call.typed);
             answer(actor, call.reply, Err(not_sent(e)));
         }
         advance(actor, &rid);
@@ -359,27 +399,30 @@ pub(super) fn list_loaded(actor: &mut Actor, outcome: Result<(), FfiError>) {
 /// request running answers as usual.
 pub(super) fn suspended(actor: &mut Actor) {
     let mut waiting = Vec::new();
-    for line in actor.rooms.commands.rooms.values_mut() {
-        waiting.extend(line.queue.drain(..).map(|c| c.reply));
+    for (rid, line) in &mut actor.rooms.commands.rooms {
+        // Each goes in front of the draft: the last first.
+        waiting.extend(line.queue.drain(..).rev().map(|c| (rid.clone(), c)));
     }
     actor
         .rooms
         .commands
         .rooms
         .retain(|_, l| l.running.is_some());
-    for reply in waiting {
-        answer(actor, reply, Err(FfiError::NotConnected));
+    for (rid, call) in waiting {
+        give_back(actor, &rid, &call.typed);
+        answer(actor, call.reply, Err(FfiError::NotConnected));
     }
 }
 
 /// The workspace is about to be replaced: every caller answers
-/// `NotSignedIn` now; the ends of the old workspace's requests are dropped.
+/// `NotSignedIn` now, its text no draft of the next one; the ends of the old
+/// workspace's requests are dropped.
 pub(super) fn workspace_replaced(actor: &mut Actor) {
     let lines = std::mem::take(&mut actor.rooms.commands.rooms);
     for (_, line) in lines {
         let all = line
             .running
-            .map(|(_, r)| r)
+            .map(|(_, r, _)| r)
             .into_iter()
             .chain(line.queue.into_iter().map(|c| c.reply));
         for reply in all.collect::<Vec<_>>() {

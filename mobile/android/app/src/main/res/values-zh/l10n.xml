@@ -520,6 +520,14 @@
     <string name="mobile_link_browser_login_failed">无法完成来自浏览器的登录：%1$s请重新开始。</string>
     <string name="mobile_link_room_not_found">此聊天室不在你的列表中：你可能不是其成员。</string>
     <string name="mobile_login_checking_code">正在检查验证码…</string>
+    <string name="mobile_login_lost">已随结束的会话删除：%1$s。</string>
+    <string name="mobile_login_lost_both">已随结束的会话删除：%2$s，%1$s。</string>
+    <plurals name="mobile_login_lost_drafts">
+        <item quantity="other">%1$d 条草稿</item>
+    </plurals>
+    <plurals name="mobile_login_lost_messages">
+        <item quantity="other">%1$d 条未发送的消息</item>
+    </plurals>
     <string name="mobile_login_no_browser">没有可用于登录的浏览器。</string>
     <string name="mobile_login_not_returned">浏览器返回的结果与此工作区不符。如果此工作区的网址不是 %1$s，请用它的实际网址添加工作区。</string>
     <string name="mobile_login_options_failed">无法加载登录选项：%1$s</string>
@@ -664,6 +672,7 @@
     <string name="mobile_room_mark_read_failed">该聊天室在服务器上仍为未读：%1$s</string>
     <string name="mobile_room_marked_read">已标记为已读</string>
     <string name="mobile_room_maybe_sent">此消息可能已发送</string>
+    <string name="mobile_room_maybe_sent_count">可能已发送的消息：%1$s</string>
     <string name="mobile_room_maybe_sent_why">服务器未确认。重试不会重复发送。</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">没有可以打开此链接的应用。</string>
@@ -776,6 +785,13 @@
     <string name="mobile_thread_follow_bell">讨论串关注</string>
     <string name="mobile_thread_list_failed">无法加载讨论串</string>
     <string name="mobile_uploads_cancel">取消发送 %1$s</string>
+    <plurals name="mobile_uploads_cut">
+        <item quantity="other">%1$d 个文件可能未发送（%2$s）：应用在确认发送前关闭了。</item>
+    </plurals>
+    <string name="mobile_uploads_cut_file">“%1$s”可能未发送到 %2$s：应用在确认发送前关闭了。</string>
+    <plurals name="mobile_uploads_cut_unknown">
+        <item quantity="other">%1$d 个文件可能未发送：应用在确认发送前关闭了。</item>
+    </plurals>
     <string name="mobile_uploads_discard">丢弃 %1$s</string>
     <string name="mobile_uploads_maybe_not_sent">可能有文件未发送</string>
     <plurals name="mobile_uploads_not_sent">

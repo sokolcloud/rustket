@@ -660,6 +660,14 @@ class AccessibilityTest {
         val why = SendText.failure(ErrorInfo(ErrorKind.NotConnected, null), SendAvailability.Allowed).key
         assertEquals("room_timeline.not_sent: $why", SpokenRules.notSent(listOf(failed("a")), SendAvailability.Allowed, resolve))
         assertEquals("mobile.room.not_sent_count/2", SpokenRules.notSent(listOf(failed("a"), failed("b")), null, resolve))
+        // One that the server may have is never said to be not sent, alone or among others.
+        val maybe = failed("m").copy(maybeSent = true)
+        assertEquals("mobile.room.maybe_sent: mobile.room.maybe_sent_why", SpokenRules.notSent(listOf(maybe), SendAvailability.Allowed, resolve))
+        assertEquals(
+            "mobile.room.not_sent_count/2, mobile.room.maybe_sent_count/1",
+            SpokenRules.notSent(listOf(failed("a"), maybe, failed("b")), null, resolve),
+        )
+        assertEquals("mobile.room.maybe_sent_count/2", SpokenRules.notSent(listOf(maybe, maybe), null, resolve))
     }
 
     private val spoken = { t: LocalizedText ->

@@ -91,13 +91,13 @@ object RevealPlace {
  * oldest row ([PagingTrigger]), so a room whose newest messages are all hidden would stay empty.
  */
 object LoadMoreRules {
-    /** Where the timeline is: its epoch and its oldest row (none: empty). */
-    fun place(snapshot: TimelineSnapshot): String = "${snapshot.epoch}:${snapshot.rows.firstOrNull()?.id.orEmpty()}"
+    /** Where the timeline is: its epoch and its two oldest rows the server has ([oldestSentIds]). */
+    fun place(snapshot: TimelineSnapshot): String = "${snapshot.epoch}:${snapshot.oldestSentIds.joinToString(",")}"
 
     /**
      * After a `load_older` that answered `true` ([before]: the timeline when it was asked,
      * [after]: when it answered): the place where nothing older came while older messages remain,
-     * or null when the page moved the oldest row (or a new timeline came, or the start).
+     * or null when the page moved the oldest rows (or a new timeline came, or the start).
      */
     fun stalled(before: TimelineSnapshot?, after: TimelineSnapshot?): String? {
         if (before == null || after == null || !after.hasMoreBefore) return null

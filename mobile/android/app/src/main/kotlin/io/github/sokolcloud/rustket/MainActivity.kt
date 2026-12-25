@@ -167,15 +167,18 @@ class MainActivity : ComponentActivity() {
             val nav = readNav(state)
             core.restoreNav(nav)
             // The text typed in the room that was open (kept over the process's death), its
-            // quotes, then a message being edited there (they go aside).
-            if (nav.room != null) {
+            // quotes, then a message being edited there (they go aside). Only its own user's.
+            val mine = nav.room != null && core.restoresDrafts(nav.room.serverId, state.getString(KEY_DRAFT_USER))
+            if (nav.room != null && mine) {
                 val room = nav.room
-                state.getString(KEY_DRAFT)?.let { core.restoreDraft(room, it) }
+                state.getString(KEY_DRAFT)?.let { core.restoreDraft(room, it, state.getBoolean(KEY_DRAFT_TOLD)) }
                 core.restoreQuotes(room, readQuotes(state, ROOM))
                 readEdit(state, ROOM)?.let { core.restoreEdit(room, it) }
             }
             // The same of the thread over it.
-            nav.thread?.let { t -> core.restoreThread(t, state.getString(KEY_THREAD_DRAFT), readQuotes(state, THREAD), readEdit(state, THREAD)) }
+            nav.thread?.takeIf { mine }?.let { t ->
+                core.restoreThread(t, state.getString(KEY_THREAD_DRAFT), readQuotes(state, THREAD), readEdit(state, THREAD), state.getBoolean(KEY_THREAD_DRAFT_TOLD))
+            }
         }
         takeLink(intent, restored = savedInstanceState != null)
         takePush(intent, restored = savedInstanceState != null)
@@ -312,7 +315,11 @@ class MainActivity : ComponentActivity() {
             outState.putString(KEY_SEARCH_ALL_TEXT, nav.searchAllText.orEmpty())
         }
         // The one piece of user text kept: an unsent draft (losing it is worse), up to a size
-        // the saved state can carry; the core keeps drafts in memory only.
+        // the saved state can carry, with whose it is and whether the core has it too: its own
+        // wins then (Composer.kept); of an encrypted room it keeps none over the process's end.
+        outState.putString(KEY_DRAFT_USER, nav.room?.let { core.draftsOwner(it.serverId) })
+        outState.putBoolean(KEY_DRAFT_TOLD, nav.room?.let(core::draftTold) == true)
+        outState.putBoolean(KEY_THREAD_DRAFT_TOLD, nav.thread?.let(core::threadDraftTold) == true)
         outState.putString(KEY_DRAFT, DraftRules.forSavedState(nav.room?.let(core::draft)))
         // And what it quotes, so that a restored draft does not lose the quote it answers.
         putQuotes(outState, ROOM, nav.room?.let(core::quotes).orEmpty())
@@ -690,6 +697,9 @@ private const val KEY_THREAD_LIST = "nav.thread_list"
 private const val KEY_THREAD_LIST_FILTER = "nav.thread_list.filter"
 private const val KEY_THREAD_LIST_TEXT = "nav.thread_list.text"
 private const val KEY_DRAFT = "nav.room.draft"
+private const val KEY_DRAFT_USER = "nav.draft.user"
+private const val KEY_DRAFT_TOLD = "nav.room.draft.told"
+private const val KEY_THREAD_DRAFT_TOLD = "nav.thread.draft.told"
 private const val KEY_THREAD_DRAFT = "nav.thread.draft"
 private const val KEY_NEW_SERVER = "nav.new.server"
 private const val KEY_NEW_KIND = "nav.new.kind"

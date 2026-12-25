@@ -6,6 +6,7 @@ import io.github.sokolcloud.rustket.await
 import io.github.sokolcloud.rustket.ffi.Account
 import io.github.sokolcloud.rustket.ffi.AccountNotice
 import io.github.sokolcloud.rustket.ffi.AccountPhase
+import io.github.sokolcloud.rustket.ffi.CutUpload
 import io.github.sokolcloud.rustket.ffi.RoomObserver
 import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.ffi.UploadsSummary
@@ -52,7 +53,13 @@ class UploadCoreTest {
 
         override suspend fun openThread(account: Account, rid: String, tmid: String, observer: RoomObserver): RoomHandle =
             room.also { it.observer = observer }
+
+        override suspend fun takeCutUploads(account: Account): List<CutUpload> = synchronized(cut) { cut.toList().also { cut.clear() } }.also { taken.incrementAndGet() }
     }
+
+    /** What the facade kept of the uploads an earlier process was at, and how often it was asked. */
+    private val cut = ArrayList<CutUpload>()
+    private val taken = java.util.concurrent.atomic.AtomicInteger()
 
     private suspend fun core(): AppCore {
         val r = Rustket.withMemorySecrets(HostLibrary.tempDirs()).also { rustket = it }
@@ -177,6 +184,26 @@ class UploadCoreTest {
         val thread = core.threadSession.await("the thread") { it?.thread?.id == "t1" }!!
         cancelReachesTheSheet(core, id, thread) { core.back(Screen.Thread(id, "R", "t1")) }
         cancelReachesTheSheet(core, id, session) { core.back(Screen.Room(id, "R")) }
+    }
+
+    /** Asked for by itself (the notice may have come before the observer) and at the notice, once told, never behind the user's back. */
+    @Test
+    fun filesCutOffAreToldOnceWhenTheAppIsInFront() = runBlocking<Unit> {
+        synchronized(cut) { cut += CutUpload("r1", null, "general", "plan.pdf") }
+        val core = core()
+        val entry = core.accounts.value.single()
+        entry.flows.onNotice(AccountNotice.UploadsCut)
+        Thread.sleep(200)
+        assertEquals("taken in the background", 0, taken.get())
+        core.toForeground()
+        waitUntil("both asked") { taken.get() == 2 }
+        val told = core.messages.await("told") { it.isNotEmpty() }
+        assertEquals(listOf(text("mobile.uploads.cut_file", "file" to "plan.pdf", "room" to "general")), told.map { it.text })
+        // A later notice.
+        synchronized(cut) { repeat(2) { cut += CutUpload("r1", null, "general", null) } }
+        entry.flows.onNotice(AccountNotice.UploadsCut)
+        core.messages.await("told again") { it.size == 2 }
+        waitUntil("asked once more") { taken.get() == 3 }
     }
 
     /** The room that a tap opens shows the failed file: the notice that offers to open it goes, another room's stays. */

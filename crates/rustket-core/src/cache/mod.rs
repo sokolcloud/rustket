@@ -27,6 +27,7 @@
 pub mod account;
 mod db;
 pub mod drafts;
+pub mod outbox;
 pub mod sanitize;
 mod worker;
 

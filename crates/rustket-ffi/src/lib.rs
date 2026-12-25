@@ -118,7 +118,7 @@ pub use dto::timeline::{
     UploadAvailability,
 };
 pub use dto::upload::{
-    FailedUpload, FileOptions, FileToSend, UploadRow, UploadState, UploadsSummary,
+    CutUpload, FailedUpload, FileOptions, FileToSend, UploadRow, UploadState, UploadsSummary,
 };
 pub use error::{AuthRejection, ErrorInfo, ErrorKind, FfiError, Refusal, StorageFailure};
 pub use legal::{LegalLinks, legal_links};
@@ -264,6 +264,8 @@ pub(crate) struct AppShared {
     pub(crate) net: account::lifecycle::NetState,
     /// `http://` servers other than this device are allowed (`cleartext`).
     allow_cleartext: AtomicBool,
+    /// What is unsent outlives the process (`account::cache::unsent`).
+    pub(crate) keep_unsent: AtomicBool,
     /// `HostDirs.cache_dir`: the downloads live in its `downloads`
     /// (`account::download`).
     pub(crate) cache_dir: PathBuf,
@@ -313,6 +315,7 @@ impl Rustket {
             links: links::LinkState::default(),
             net: account::lifecycle::NetState::default(),
             allow_cleartext: AtomicBool::new(false),
+            keep_unsent: AtomicBool::new(false),
             cache_dir: PathBuf::from(&dirs.cache_dir),
             swept: AtomicBool::new(false),
             offline: account::cache::OfflineShared::new(Path::new(&dirs.data_dir).join("offline")),

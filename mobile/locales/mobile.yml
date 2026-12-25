@@ -298,6 +298,55 @@ mobile.login.tfa_email_help_unknown:
   es: "Hemos enviado un código a tu correo electrónico."
   th: "เราได้ส่งรหัสไปยังอีเมลของคุณแล้ว"
   zh: "我们已向你的电子邮箱发送了验证码。"
+# What went with a session that the server ended: messages not sent and drafts, by number.
+mobile.login.lost:
+  en: "Deleted with the ended session: %{what}."
+  ru: "Вместе с завершённым сеансом удалено: %{what}."
+  es: "Eliminado con la sesión finalizada: %{what}."
+  th: "ถูกลบพร้อมกับเซสชันที่สิ้นสุด: %{what}"
+  zh: "已随结束的会话删除：%{what}。"
+mobile.login.lost_both:
+  en: "Deleted with the ended session: %{messages}, %{drafts}."
+  ru: "Вместе с завершённым сеансом удалено: %{messages}, %{drafts}."
+  es: "Eliminado con la sesión finalizada: %{messages}, %{drafts}."
+  th: "ถูกลบพร้อมกับเซสชันที่สิ้นสุด: %{messages}, %{drafts}"
+  zh: "已随结束的会话删除：%{messages}，%{drafts}。"
+mobile.login.lost_messages_one:
+  en: "%{count} unsent message"
+  ru: "%{count} неотправленное сообщение"
+  es: "%{count} mensaje sin enviar"
+  th: "ข้อความที่ยังไม่ได้ส่ง %{count} รายการ"
+  zh: "%{count} 条未发送的消息"
+mobile.login.lost_messages_few:
+  en: "%{count} unsent messages"
+  ru: "%{count} неотправленных сообщения"
+  es: "%{count} mensajes sin enviar"
+  th: "ข้อความที่ยังไม่ได้ส่ง %{count} รายการ"
+  zh: "%{count} 条未发送的消息"
+mobile.login.lost_messages_many:
+  en: "%{count} unsent messages"
+  ru: "%{count} неотправленных сообщений"
+  es: "%{count} mensajes sin enviar"
+  th: "ข้อความที่ยังไม่ได้ส่ง %{count} รายการ"
+  zh: "%{count} 条未发送的消息"
+mobile.login.lost_drafts_one:
+  en: "%{count} draft"
+  ru: "%{count} черновик"
+  es: "%{count} borrador"
+  th: "ฉบับร่าง %{count} รายการ"
+  zh: "%{count} 条草稿"
+mobile.login.lost_drafts_few:
+  en: "%{count} drafts"
+  ru: "%{count} черновика"
+  es: "%{count} borradores"
+  th: "ฉบับร่าง %{count} รายการ"
+  zh: "%{count} 条草稿"
+mobile.login.lost_drafts_many:
+  en: "%{count} drafts"
+  ru: "%{count} черновиков"
+  es: "%{count} borradores"
+  th: "ฉบับร่าง %{count} รายการ"
+  zh: "%{count} 条草稿"
 mobile.login.tfa_email_not_sent:
   en: "No new e-mail was sent: enter the code from the earlier e-mail, or send a new one."
   ru: "Новое письмо не отправлялось: введите код из предыдущего письма или отправьте код ещё раз."
@@ -624,6 +673,12 @@ mobile.room.not_sent_count:
   es: "Mensajes no enviados: %{count}"
   th: "ข้อความที่ส่งไม่สำเร็จ: %{count}"
   zh: "未发送的消息：%{count}"
+mobile.room.maybe_sent_count:
+  en: "Messages that may have been sent: %{count}"
+  ru: "Возможно, отправлено сообщений: %{count}"
+  es: "Mensajes que quizá se hayan enviado: %{count}"
+  th: "ข้อความที่อาจถูกส่งไปแล้ว: %{count}"
+  zh: "可能已发送的消息：%{count}"
 # A failed message that may be on the server all the same: the two lines of its row.
 mobile.room.maybe_sent:
   en: "This message may have been sent"
@@ -1414,6 +1469,49 @@ mobile.uploads.maybe_not_sent:
   es: "Es posible que un archivo no se haya enviado"
   th: "อาจมีไฟล์ที่ยังไม่ได้ส่ง"
   zh: "可能有文件未发送"
+# The files that the end of an earlier process cut off, told once at the next start.
+mobile.uploads.cut_file:
+  en: "“%{file}” may not have been sent to %{room}: the app ended before that was confirmed."
+  ru: "Возможно, файл «%{file}» не отправлен в %{room}: приложение закрылось до подтверждения отправки."
+  es: "Es posible que «%{file}» no se haya enviado a %{room}: la aplicación se cerró antes de confirmarse el envío."
+  th: "“%{file}” อาจยังไม่ได้ส่งไปยัง %{room}: แอปปิดลงก่อนยืนยันการส่ง"
+  zh: "“%{file}”可能未发送到 %{room}：应用在确认发送前关闭了。"
+mobile.uploads.cut_one:
+  en: "%{count} file may not have been sent (%{rooms}): the app ended before that was confirmed."
+  ru: "Возможно, не отправлено файлов: %{count} (%{rooms}). Приложение закрылось до подтверждения отправки."
+  es: "Es posible que %{count} archivo no se haya enviado (%{rooms}): la aplicación se cerró antes de confirmarse el envío."
+  th: "อาจมี %{count} ไฟล์ที่ยังไม่ได้ส่ง (%{rooms}): แอปปิดลงก่อนยืนยันการส่ง"
+  zh: "%{count} 个文件可能未发送（%{rooms}）：应用在确认发送前关闭了。"
+mobile.uploads.cut_few:
+  en: "%{count} files may not have been sent (%{rooms}): the app ended before that was confirmed."
+  ru: "Возможно, не отправлено файлов: %{count} (%{rooms}). Приложение закрылось до подтверждения отправки."
+  es: "Es posible que %{count} archivos no se hayan enviado (%{rooms}): la aplicación se cerró antes de confirmarse el envío."
+  th: "อาจมี %{count} ไฟล์ที่ยังไม่ได้ส่ง (%{rooms}): แอปปิดลงก่อนยืนยันการส่ง"
+  zh: "%{count} 个文件可能未发送（%{rooms}）：应用在确认发送前关闭了。"
+mobile.uploads.cut_many:
+  en: "%{count} files may not have been sent (%{rooms}): the app ended before that was confirmed."
+  ru: "Возможно, не отправлено файлов: %{count} (%{rooms}). Приложение закрылось до подтверждения отправки."
+  es: "Es posible que %{count} archivos no se hayan enviado (%{rooms}): la aplicación se cerró antes de confirmarse el envío."
+  th: "อาจมี %{count} ไฟล์ที่ยังไม่ได้ส่ง (%{rooms}): แอปปิดลงก่อนยืนยันการส่ง"
+  zh: "%{count} 个文件可能未发送（%{rooms}）：应用在确认发送前关闭了。"
+mobile.uploads.cut_unknown_one:
+  en: "%{count} file may not have been sent: the app ended before that was confirmed."
+  ru: "Возможно, не отправлено файлов: %{count}. Приложение закрылось до подтверждения отправки."
+  es: "Es posible que %{count} archivo no se haya enviado: la aplicación se cerró antes de confirmarse el envío."
+  th: "อาจมี %{count} ไฟล์ที่ยังไม่ได้ส่ง: แอปปิดลงก่อนยืนยันการส่ง"
+  zh: "%{count} 个文件可能未发送：应用在确认发送前关闭了。"
+mobile.uploads.cut_unknown_few:
+  en: "%{count} files may not have been sent: the app ended before that was confirmed."
+  ru: "Возможно, не отправлено файлов: %{count}. Приложение закрылось до подтверждения отправки."
+  es: "Es posible que %{count} archivos no se hayan enviado: la aplicación se cerró antes de confirmarse el envío."
+  th: "อาจมี %{count} ไฟล์ที่ยังไม่ได้ส่ง: แอปปิดลงก่อนยืนยันการส่ง"
+  zh: "%{count} 个文件可能未发送：应用在确认发送前关闭了。"
+mobile.uploads.cut_unknown_many:
+  en: "%{count} files may not have been sent: the app ended before that was confirmed."
+  ru: "Возможно, не отправлено файлов: %{count}. Приложение закрылось до подтверждения отправки."
+  es: "Es posible que %{count} archivos no se hayan enviado: la aplicación se cerró antes de confirmarse el envío."
+  th: "อาจมี %{count} ไฟล์ที่ยังไม่ได้ส่ง: แอปปิดลงก่อนยืนยันการส่ง"
+  zh: "%{count} 个文件可能未发送：应用在确认发送前关闭了。"
 mobile.uploads.not_sent_hint:
   en: "Check the room and send again what is missing."
   ru: "Проверьте в комнате и отправьте снова то, чего не хватает."

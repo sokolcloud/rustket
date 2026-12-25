@@ -814,10 +814,15 @@ class RoomSession(
                 log("draft not read: ${e.javaClass.simpleName}")
                 ""
             }
-            if (kept.isNotEmpty()) composer.restore(kept)
-            synchronized(lock) { if (draftCore == null) draftCore = kept }
+            composer.kept(kept)
+            synchronized(lock) {
+                if (draftCore == null) {
+                    draftCore = kept
+                    composer.told(kept)
+                }
+            }
             // The draft, never a message's text being edited (it waits aside then).
-            composer.state.map { it.draftText }.distinctUntilChanged().collectLatest { text ->
+            composer.state.map { it.draftText to it.sending }.distinctUntilChanged().collectLatest { (text, _) ->
                 if (text.isNotEmpty()) delay(draftPauseMs)
                 // Only the text this waited for: a newer one is on its way here with its own pause
                 // (the field may change between this test and a second read, so the text is handed over).
@@ -829,13 +834,17 @@ class RoomSession(
     /**
      * Under [lock]: [text] (the field's text, unless the caller waited for one) goes to the core's
      * draft now, if it differs. Before the core's draft was read an empty field sends nothing (it
-     * would clear a draft it never saw); a field with text wins over it anyway.
+     * would clear a draft it never saw); a field with text wins over it anyway. Nor does the field
+     * a send emptied: the core ends the draft with the message it takes, in one step, so that the
+     * end of the process leaves the text as one of the two. [taken]: a command took the text.
      */
-    private fun flushDraft(text: String = composer.state.value.draftText) {
+    private fun flushDraft(text: String = composer.state.value.draftText, taken: Boolean = false) {
+        val h = handle ?: return
         val core = draftCore
-        if (closed || text == core || core == null && text.isEmpty()) return
+        if (closed || text == core || text.isEmpty() && (core == null || composer.state.value.sending && !taken)) return
         draftCore = text
-        handle?.setDraft(text)
+        composer.told(text)
+        h.setDraft(text)
     }
 
     private fun openFailure(kind: ErrorKind, e: FfiException): LocalizedText = when {
@@ -999,8 +1008,21 @@ class RoomSession(
         val h = synchronized(lock) { handle.takeUnless { closed } } ?: return
         val out = composer.begin(send) ?: return
         val alsoToRoom = thread != null && alsoSend.checked.value
+        // The core ends only the very draft it is sent: not the start of this text, as it was at
+        // the last pause. And a send that waits for a quote's page keeps the whole of it there.
+        // And a command: its failure is told to a room that may be left by then.
+        val command = out.text.startsWith("/")
+        synchronized(lock) {
+            val known = command && draftCore?.trim() == out.text
+            if (!known && (command || out.quoting.isNotEmpty() || !draftCore.isNullOrEmpty())) flushDraft(out.text)
+        }
         appScope.launch {
-            if (sendText(h, composer, out, alsoToRoom)) runCommand(h, composer, out.text)
+            if (sendText(h, composer, out, alsoToRoom)) {
+                // No message ends its draft in the core. Now: once the room is left nobody could.
+                // A failure makes the text the core's draft again (`Room.run_command`).
+                synchronized(lock) { flushDraft(taken = true) }
+                runCommand(h, composer, out.text)
+            }
         }
     }
 
@@ -1069,6 +1091,9 @@ class RoomSession(
             commandMark.end(endedRoom = false)
             log("command refused: ${e.javaClass.simpleName}")
             composer.refused(SendText.commandFailure(e, flows.timeline.value?.header?.send))
+            // The core took the text back by itself, unseen here: it is told the whole field, so that a
+            // field emptied right after is told too.
+            synchronized(lock) { flushDraft() }
             return
         }
         composer.sent()

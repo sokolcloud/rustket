@@ -1,5 +1,6 @@
 package io.github.sokolcloud.rustket.app
 
+import io.github.sokolcloud.rustket.ffi.CutUpload
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.Refusal
@@ -41,6 +42,21 @@ class UploadsTest {
 
     /** Everything under [root], as paths relative to it. */
     private fun tree(): List<String> = root.walkTopDown().filter { it != root }.map { it.relativeTo(root).path }.sorted().toList()
+
+    @Test
+    fun filesCutOffAreOneSentence() {
+        fun file(room: String?, name: String? = null) = CutUpload("rid", null, room, name)
+        assertNull(UploadTexts.cut(emptyList()))
+        assertEquals(text("mobile.uploads.cut_file", "file" to "a.pdf", "room" to "general"), UploadTexts.cut(listOf(file("general", "a.pdf"))))
+        // No name of the file (an encrypted room's), none of the room (gone since).
+        assertEquals(text("mobile.uploads.cut", "count" to 1, "rooms" to "secret"), UploadTexts.cut(listOf(file("secret"))))
+        assertEquals(text("mobile.uploads.cut_unknown", "count" to 1), UploadTexts.cut(listOf(file(null, "a.pdf"))))
+        assertEquals(
+            text("mobile.uploads.cut", "count" to 6, "rooms" to "a, b, c, …"),
+            UploadTexts.cut(listOf("a", "b", "a", "c", null, "d").map { file(it, "x") }),
+        )
+        for (files in listOf(listOf(file("general", "a.pdf")), listOf(file("a"), file("b")), listOf(file(null)))) assertResolvable(UploadTexts.cut(files)!!)
+    }
 
     @Test
     fun aNameIsTheLastPartWithoutControlOrDirectionCharactersAndFitsTheLimit() {

@@ -2,6 +2,7 @@ package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.RoomFlows
 import io.github.sokolcloud.rustket.ffi.Account
+import io.github.sokolcloud.rustket.ffi.CutUpload
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.LocalizedText
@@ -203,6 +204,9 @@ interface StartCalls {
 
     /** A user's card (`Account.user_card`). */
     suspend fun userCard(account: Account, who: UserRef, rid: String?): UserCard = account.userCard(who, rid)
+
+    /** The files that the end of an earlier process cut off, once (`Account.take_cut_uploads`). */
+    suspend fun takeCutUploads(account: Account): List<CutUpload> = account.takeCutUploads()
 
     companion object {
         val FFI: StartCalls = object : StartCalls {

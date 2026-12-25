@@ -75,6 +75,7 @@ final class MessagesTests: XCTestCase {
             // The state shows these.
             (.signedOut(reason: .forceLogout), nil),
             (.browserLoginEnded, nil),
+            (.uploadsCut, nil),
             (.loginProgress(outcome: .signedIn), nil),
             (Records.notice(1), nil),
         ]

@@ -1672,6 +1672,28 @@ public enum L10n {
     /// Checking the code…
     public static let mobile_login_checking_code = LocalizedText(key: "mobile.login.checking_code", args: [])
 
+    /// Deleted with the ended session: %{what}.
+    public static func mobile_login_lost(what: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.login.lost", args: [TextArg(name: "what", value: what.textValue)])
+    }
+
+    /// Deleted with the ended session: %{messages}, %{drafts}.
+    public static func mobile_login_lost_both(drafts: some TextArgument, messages: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.login.lost_both", args: [TextArg(name: "drafts", value: drafts.textValue), TextArg(name: "messages", value: messages.textValue)])
+    }
+
+    /// one: %{count} draft
+    /// many: %{count} drafts
+    public static func mobile_login_lost_drafts(count: Int64) -> LocalizedText {
+        LocalizedText(key: "mobile.login.lost_drafts", args: [TextArg(name: "count", value: .count(value: count))])
+    }
+
+    /// one: %{count} unsent message
+    /// many: %{count} unsent messages
+    public static func mobile_login_lost_messages(count: Int64) -> LocalizedText {
+        LocalizedText(key: "mobile.login.lost_messages", args: [TextArg(name: "count", value: .count(value: count))])
+    }
+
     /// The browser window could not be opened. Try again.
     public static let mobile_login_no_browser = LocalizedText(key: "mobile.login.no_browser", args: [])
 
@@ -2142,6 +2164,11 @@ public enum L10n {
     /// This message may have been sent
     public static let mobile_room_maybe_sent = LocalizedText(key: "mobile.room.maybe_sent", args: [])
 
+    /// Messages that may have been sent: %{count}
+    public static func mobile_room_maybe_sent_count(count: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.room.maybe_sent_count", args: [TextArg(name: "count", value: count.textValue)])
+    }
+
     /// The server did not confirm it. Retry does not send it twice.
     public static let mobile_room_maybe_sent_why = LocalizedText(key: "mobile.room.maybe_sent_why", args: [])
 
@@ -2487,6 +2514,23 @@ public enum L10n {
     /// Cancel sending %{name}
     public static func mobile_uploads_cancel(name: some TextArgument) -> LocalizedText {
         LocalizedText(key: "mobile.uploads.cancel", args: [TextArg(name: "name", value: name.textValue)])
+    }
+
+    /// one: %{count} file may not have been sent (%{rooms}): the app ended before that was confirmed.
+    /// many: %{count} files may not have been sent (%{rooms}): the app ended before that was confirmed.
+    public static func mobile_uploads_cut(count: Int64, rooms: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.uploads.cut", args: [TextArg(name: "count", value: .count(value: count)), TextArg(name: "rooms", value: rooms.textValue)])
+    }
+
+    /// “%{file}” may not have been sent to %{room}: the app ended before that was confirmed.
+    public static func mobile_uploads_cut_file(file: some TextArgument, room: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.uploads.cut_file", args: [TextArg(name: "file", value: file.textValue), TextArg(name: "room", value: room.textValue)])
+    }
+
+    /// one: %{count} file may not have been sent: the app ended before that was confirmed.
+    /// many: %{count} files may not have been sent: the app ended before that was confirmed.
+    public static func mobile_uploads_cut_unknown(count: Int64) -> LocalizedText {
+        LocalizedText(key: "mobile.uploads.cut_unknown", args: [TextArg(name: "count", value: .count(value: count))])
     }
 
     /// Discard %{name}

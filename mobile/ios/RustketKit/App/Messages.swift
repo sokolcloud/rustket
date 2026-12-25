@@ -55,7 +55,7 @@ enum NoticeText {
             return loginFailed(error, server: server, inBrowser: inBrowser)
         case .tokenNotSaved: return L10n.app_token_not_saved
         case .secretsNotDeleted: return L10n.app_secrets_not_deleted
-        case .signedOut, .browserLoginEnded, .loginProgress, .avatarChanged, .uploadFailed: return nil
+        case .signedOut, .browserLoginEnded, .loginProgress, .avatarChanged, .uploadFailed, .uploadsCut: return nil
         }
     }
 
