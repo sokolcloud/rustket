@@ -33,7 +33,7 @@ extension AppModel {
     func opened(_ rid: String) -> RoomModel? {
         guard !closed, let id = navigator.path?.server else { return nil }
         return account(id)?.room(
-            rid, isInFront: { [weak self] in self?.roomInFront == rid },
+            rid, opened: openRooms.takeEarly(rid), isInFront: { [weak self] in self?.roomInFront == rid },
             onGone: { [weak self] in self?.leaveGoneRoom(rid, of: id) })
     }
 
@@ -59,11 +59,6 @@ extension AppModel {
             guard row != nil else { return }
         }
         dropRequest()
-        show(place, row, of: id)
-    }
-
-    func show(_ place: HomePlace, _ row: RoomRow?, of id: String) {
-        guard let rooms = account(id)?.rooms else { return }
         navigator.path = HomePath(server: id, places: [place])
         rooms.open(row)
         rooms.letGo()
@@ -87,7 +82,13 @@ extension AppModel {
     /// The list has come without a room that is open.
     func closeGoneRoom(of id: String) {
         guard let path = navigator.path, path.server == id, let rooms = account(id)?.rooms else { return }
-        for case .room(let rid) in path.places where rooms.place(rid) == .gone { leaveGoneRoom(rid, of: id) }
+        for case .room(let rid) in path.places {
+            switch rooms.place(rid) {
+            case .waiting: break
+            case .shown: openRooms.listHas(rid)
+            case .gone: if !openRooms.isUnlisted(rid) { leaveGoneRoom(rid, of: id) }
+            }
+        }
     }
 
     /// The person left the room elsewhere, or it was deleted. The list and the room itself both tell it, in

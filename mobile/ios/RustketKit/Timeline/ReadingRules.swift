@@ -128,23 +128,37 @@ public enum RevealPlace {
         max(0, min(max(area / 4, divider), area - row))
     }
 
-    /// Where the top of that row goes when the free area is another one: no farther than it takes to show the whole
-    /// row, with the divider above it where both fit. None where nothing has to move, or the row does not fit.
-    public static func again(
-        _ top: CGFloat, row: CGFloat, divider: CGFloat = 0, in free: ClosedRange<CGFloat>
-    ) -> CGFloat? {
-        let lowest = free.upperBound - row
-        guard lowest >= free.lowerBound else { return nil }
-        let place = min(max(top, free.lowerBound + divider), lowest)
-        return abs(place - top) > 0.5 ? place : nil
-    }
-
     /// Whether the newest message, `row` high, is seen at the list's end, above a last line that is `below` high.
     /// Else its own end is the place to go to.
     public static func showsNewestAtEnd(area: CGFloat, row: CGFloat, below: CGFloat) -> Bool {
         // The list can stand so far from its end: in doubt the message's end.
         let bottom = area - below - TimelineAnchor.nearEnd
         return VisibleRows.isSeen(top: bottom - row, bottom: bottom, in: 0...max(0, area))
+    }
+}
+
+/// A drawn line that the list went to or is to go to: where its top stands, how high it is, and the divider above it.
+public struct RevealedLine {
+    let top: CGFloat
+    let row: CGFloat
+    let divider: CGFloat
+
+    public init(top: CGFloat, row: CGFloat, divider: CGFloat = 0) {
+        (self.top, self.row, self.divider) = (top, row, divider)
+    }
+
+    /// The whole line is on screen, and the one above it if it belongs to it.
+    public func isWhole(in free: ClosedRange<CGFloat>) -> Bool {
+        top - divider >= free.lowerBound - 0.5 && top + row <= free.upperBound + 0.5
+    }
+
+    /// Where its top goes when the free area is another one: no farther than it takes to show the whole row, with the
+    /// divider above it where both fit. None where nothing has to move, or the row does not fit.
+    public func again(in free: ClosedRange<CGFloat>) -> CGFloat? {
+        let lowest = free.upperBound - row
+        guard lowest >= free.lowerBound else { return nil }
+        let place = min(max(top, free.lowerBound + divider), lowest)
+        return abs(place - top) > 0.5 ? place : nil
     }
 }
 

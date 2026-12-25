@@ -6,11 +6,18 @@ struct RoomRequest: Equatable, Sendable, Unprinted {
     let rid: String?
     /// The room's id or name in the link's path.
     let name: String?
+    /// The message to go on to.
+    let message: String?
+    /// What the server is asked for when the list lacks the room; nil: nothing can be asked.
+    let asked: AskedRoom?
 
-    init(server: String, rid: String?, path: String?) {
+    init(server: String, rid: String?, path: String?, message: String? = nil) {
         self.server = server
         self.rid = rid
-        name = path.flatMap(linkRoom(path:))?.name
+        self.message = message
+        let room = path.flatMap(linkRoom(path:))
+        name = room?.name
+        asked = rid.flatMap { $0.isEmpty ? nil : .id($0) } ?? room?.target.flatMap(AskedRoom.init)
     }
 }
 
@@ -35,5 +42,12 @@ enum RoomLinks {
             if let row { return .open(row) }
         }
         return loaded ? .notFound : .wait
+    }
+
+    /// Why the server's room did not open; nil: nothing is to be said.
+    static func sentence(unopened error: any Error) -> LocalizedText? {
+        guard Sentences.worthTelling(error) else { return nil }
+        if case .unknownRoom? = (error as? FfiError)?.info().kind { return L10n.mobile_link_room_not_found }
+        return L10n.mobile_room_open_failed(error: Sentences.inRoom(error))
     }
 }

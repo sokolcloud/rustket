@@ -665,6 +665,7 @@
     "mobile.room.image_failed": "Изображение не загрузилось. Нажмите, чтобы повторить.",
     "mobile.room.left_maybe_sent": "%{room}: возможно, ваше сообщение отправлено. Откройте комнату, чтобы проверить.",
     "mobile.room.left_not_sent": "%{room}: ваше сообщение не отправлено. Откройте комнату, чтобы повторить.",
+    "mobile.room.link_action": "Ссылка: %{text}",
     "mobile.room.load_older": "Загрузить более ранние сообщения",
     "mobile.room.mark_read_failed": "На сервере комната осталась непрочитанной: %{error}",
     "mobile.room.marked_read": "Отмечено прочитанным",

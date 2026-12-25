@@ -37,11 +37,13 @@ private final class Pages<Place: Hashable & Sendable> {
     func follow(_ path: [Place]) async {
         old = nil
         do {
-            for _ in 1...5 {
-                if try await haveCome(path) { return }
+            // On a slow phone SwiftUI can miss the moment, or UIKit refuse once more: until they are there.
+            var pause = 50
+            while try await !haveCome(path) {
                 old = shown
-                try await Task.sleep(for: .milliseconds(50))
+                try await Task.sleep(for: .milliseconds(pause))
                 old = nil
+                pause = min(2 * pause, 400)
             }
         } catch {
             // Another path has come.

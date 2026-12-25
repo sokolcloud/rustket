@@ -56,6 +56,10 @@ final class FacadeCore: CoreCalls {
     func roomListPrefs() -> RoomListPrefs { rustket.roomListPrefs() }
 
     func setRoomListPrefs(_ prefs: RoomListPrefs) { rustket.setRoomListPrefs(prefs: prefs) }
+
+    func markReadOnOpen() -> Bool { rustket.markReadOnOpen() }
+
+    func setMarkReadOnOpen(_ on: Bool) { rustket.setMarkReadOnOpen(on: on) }
 }
 
 final class FacadeCandidate: CandidateCalls {
@@ -120,6 +124,17 @@ final class FacadeAccount: AccountCalls {
     func openRoom(_ rid: String, observer: any RoomObserver) async throws -> any RoomCalls {
         FacadeRoom(try await account.openRoom(rid: rid, observer: observer))
     }
+
+    func linkTarget(_ url: String) async -> LinkTarget? { await account.linkTarget(url: url) }
+
+    func openTarget(_ room: AskedRoom, observer: any RoomObserver) async throws -> any RoomCalls {
+        let target: RoomTarget =
+            switch room {
+            case .id(let rid): .room(rid: rid)
+            case .name(let name): .name(name: name)
+            }
+        return FacadeRoom(try await account.openTarget(target: target, observer: observer))
+    }
 }
 
 final class FacadeRoom: RoomCalls {
@@ -142,6 +157,16 @@ final class FacadeRoom: RoomCalls {
     }
 
     func markRead(includeThreads: Bool) async throws { try await room.markRead(includeThreads: includeThreads) }
+
+    func locate(_ messageId: String) async throws -> MessagePlace { try await room.locate(messageId: messageId) }
+
+    func reveal(_ messageId: String, atMs: Int64) async throws -> Reveal {
+        try await room.reveal(messageId: messageId, tsMs: atMs)
+    }
+
+    func quoteTarget(_ messageId: String, quoted: String) async throws -> LinkTarget? {
+        try await room.quoteTarget(messageId: messageId, quotedMessageId: quoted)
+    }
 
     func detach() { room.detach() }
 }

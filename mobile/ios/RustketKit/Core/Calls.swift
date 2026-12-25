@@ -55,6 +55,25 @@ protocol AccountCalls: AnyObject, Sendable {
     /// The first timeline is given to `observer` before this returns; the first page follows by itself. The
     /// room is there until `detach()`, also one that nobody waits for any more.
     func openRoom(_ rid: String, observer: any RoomObserver) async throws -> any RoomCalls
+    /// The message of this server that a link names. Nil: the link is for the browser. Asks the server nothing.
+    func linkTarget(_ url: String) async -> LinkTarget?
+    /// As `openRoom`, also of a room that is not in the list: one the user is no member of opens as a preview,
+    /// a hidden one is in the list again.
+    func openTarget(_ room: AskedRoom, observer: any RoomObserver) async throws -> any RoomCalls
+}
+
+/// A room that a link names. Never a person: the core would begin a direct message with them on the server.
+enum AskedRoom: Equatable, Sendable, Unprinted {
+    case id(String)
+    case name(String)
+
+    init?(_ target: RoomTarget) {
+        switch target {
+        case .room(let rid): self = .id(rid)
+        case .name(let name): self = .name(name)
+        case .user, .users: return nil
+        }
+    }
 }
 
 /// An open room. What the person has seen is told by `ShownReporter` alone: it marks the room as read.
@@ -71,6 +90,12 @@ protocol RoomCalls: AnyObject, Sendable {
     func messageShown(_ messageId: String, viewing: UInt64)
     /// From then on the room waits for nothing, also when this throws.
     func markRead(includeThreads: Bool) async throws
+    /// Where a message of this room is shown.
+    func locate(_ messageId: String) async throws -> MessagePlace
+    /// Loads older pages until the message is a row of the timeline. A newer one ends it with `Cancelled`.
+    func reveal(_ messageId: String, atMs: Int64) async throws -> Reveal
+    /// Of a quote in the message. Nil: what it quotes is in this room, if anywhere.
+    func quoteTarget(_ messageId: String, quoted: String) async throws -> LinkTarget?
     /// No callback begins afterwards.
     func detach()
 }
@@ -86,4 +111,7 @@ protocol CoreCalls: LifeCalls, TermsCalls, AddServerCalls {
     /// One set for all accounts. Before `start` the defaults, and a change is ignored.
     func roomListPrefs() -> RoomListPrefs
     func setRoomListPrefs(_ prefs: RoomListPrefs)
+    /// Whether opening a room marks it as read, for all accounts. As with the prefs before `start`.
+    func markReadOnOpen() -> Bool
+    func setMarkReadOnOpen(_ on: Bool)
 }

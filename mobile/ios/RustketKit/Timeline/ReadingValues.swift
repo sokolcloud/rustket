@@ -1,0 +1,48 @@
+import RustketCore
+
+/// How the lines of a room stand on screen, told by the list.
+public struct RoomLayout: Sendable, Unprinted {
+    let number: Int
+    let viewing: UInt64
+    let standing: TimelineStanding
+    let isSettled: Bool
+    let list: ListOnScreen
+
+    /// `number` and `viewing`: of the `TimelineView` whose lines are laid out; `isSettled`: by `SettledRule`.
+    public init(number: Int, viewing: UInt64, standing: TimelineStanding, isSettled: Bool, list: ListOnScreen) {
+        self.number = number
+        self.viewing = viewing
+        self.standing = standing
+        self.isSettled = isSettled
+        self.list = list
+    }
+}
+
+/// Where the list has to go, once for each number.
+public struct ScrollTarget: Equatable, Sendable, Unprinted {
+    public enum Place: Equatable, Sendable, Unprinted {
+        case newest
+        /// To the line of this id, by `RevealPlace`; VoiceOver goes there too.
+        case line(String)
+    }
+
+    public let number: Int
+    public let place: Place
+}
+
+/// Something to be said by VoiceOver, once for each id.
+public struct RoomSaid: Equatable, Sendable, Unprinted {
+    public let id: Int
+    public let text: LocalizedText
+}
+
+/// What a room's reading needs of what is around the room.
+struct RoomSurroundings {
+    var clock = ModelClock.system
+    /// Whether the room's page is on top of everything of the app.
+    var isInFront: @MainActor () -> Bool = { false }
+    /// The room in the list of rooms.
+    var row: @MainActor () -> RoomRow? = { nil }
+    /// Posts a message.
+    var tell: @MainActor (LocalizedText) -> Void = { _ in }
+}

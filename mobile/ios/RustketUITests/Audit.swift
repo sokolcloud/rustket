@@ -179,7 +179,7 @@ extension Walk {
         "12": (textClipped: 51, dynamicType: 9),
         "13": (textClipped: 53, dynamicType: 14),
         "14": (textClipped: 9, dynamicType: 9),
-        "15": (textClipped: 29, dynamicType: 9),
+        "15": (textClipped: 34, dynamicType: 9),
         "16": (textClipped: 9, dynamicType: 9),
         "17": (textClipped: 17, dynamicType: 9),
     ]

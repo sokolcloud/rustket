@@ -23,6 +23,9 @@ final class FakeCore: CoreCalls, @unchecked Sendable {
     private var prefs = RoomListPrefs(groupByType: true, unreadOnTop: false, sort: .activity, realNames: nil)
     private var prefsAnswer: (@Sendable () -> Void)?
     private var writtenPrefs: [RoomListPrefs] = []
+    private var marksOnOpen = false
+    private var ruleAnswer: (@Sendable () -> Void)?
+    private var writtenRules: [Bool] = []
     private var linkAnswer: (@Sendable (_ link: String) async throws -> LinkOutcome)?
 
     init(_ accounts: [FakeAccount] = [], pending: Bool = false) {
@@ -59,6 +62,12 @@ final class FakeCore: CoreCalls, @unchecked Sendable {
 
     /// Runs in the call that saves them, off the main actor.
     func onPrefs(_ answer: @escaping @Sendable () -> Void) { lock.withLock { prefsAnswer = answer } }
+
+    /// "Mark rooms as read when I open them", as it was saved, in order.
+    var savedRules: [Bool] { lock.withLock { writtenRules } }
+
+    /// Runs in the call that saves it, off the main actor.
+    func onRule(_ answer: @escaping @Sendable () -> Void) { lock.withLock { ruleAnswer = answer } }
 
     func set(_ accounts: [FakeAccount]) { lock.withLock { known = accounts } }
 
@@ -154,6 +163,16 @@ final class FakeCore: CoreCalls, @unchecked Sendable {
         lock.withLock {
             self.prefs = prefs
             writtenPrefs.append(prefs)
+        }
+    }
+
+    func markReadOnOpen() -> Bool { lock.withLock { marksOnOpen } }
+
+    func setMarkReadOnOpen(_ on: Bool) {
+        lock.withLock { ruleAnswer }?()
+        lock.withLock {
+            marksOnOpen = on
+            writtenRules.append(on)
         }
     }
 }

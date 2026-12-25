@@ -162,10 +162,10 @@ Rules:
 
 `HomeStack` is a `NavigationStack` over `AppModel.places`; the list, a room's page (`RoomScreen`) and
 "My account" (`AccountScreen`) are its screens. "My account" is behind one's own avatar in the bar and holds
-who is signed in, the connection, "Log out" and "Remove workspace". The stack is a `PageStack`: iOS 26 can refuse
-a page while the search field opens ("the navigation stack will not be updated" in its log), and SwiftUI does not
-ask again, so the app looks whether the page has come and asks once more. A test holds every stack with a path to
-it.
+who is signed in, the connection, "Mark rooms as read", "Log out" and "Remove workspace". The stack is a
+`PageStack`: iOS 26 can refuse a page while the search field opens ("the navigation stack will not be updated" in its
+log), and SwiftUI does not ask again, so the app looks whether the page has come and asks once more. A test holds every
+stack with a path to it.
 
 - **The list is a `UICollectionView`, not a `List`** (`Screens/RoomCollection.swift`). A `List` jumps when
   its rows change without an animation, and keeps its place with one only under conditions that Apple does not
@@ -241,8 +241,8 @@ it.
   workspaces; the core keeps them. A change holds at once, seen behind the sheet, which opens at half height,
   with the largest texts whole. A link that leads somewhere or brings a message closes it.
 - **A link to a room** selects its workspace, closes the search and waits for that list: found by the id, else
-  by the path's word as an id, a room's own name or the shown one (`RoomLinks.decide`, the table `link`). "Not
-  in your list" is said only when the account has been online and up to date for a second without the room.
+  by the path's word as an id, a room's own name or the shown one (`RoomLinks.decide`, the table `link`). When the
+  account has been online and up to date for a second without the room, the server is asked for it.
   The newest link that leads somewhere wins; whoever opens a room, a search or another workspace meanwhile
   drops it. While the question whether to leave stands, the link waits: after "Cancel" it leads to its room,
   after a "yes" only when that is in another workspace.
@@ -347,8 +347,9 @@ there are and what stays in place, the views only draw.
 - A room is told as shown only once its first page is drawn (`ReadingModel.hasPage`): the core marks a group that
   nobody has read yet by that alone, and with "mark read on open" any room. Not while only an error or saved messages
   are there, nor while another timeline has begun without a page. The bar and the button do not wait for it.
-- A way through the room (`ScrollTarget`) is gone at once, without the rows between: `go(to:)`. A finger on the list
-  keeps it. The end of each is told, also when there was nothing to do: the reading waits for it.
+- A way through the room (`ScrollTarget`) is gone at once, without the rows between: `go(to:)`. A finger that
+  moves the list ends it; one that only rests on it is waited for. A message that is wholly on screen is gone to
+  without a movement. The end of each is told, also when there was nothing to do: the reading waits for it.
 - **A text is never cut on screen.** A stack gives its parts a height, and a text that gets too little ends in
   "…" without a word: every text beside something else is `whole()`. `RowPicturesTests` finds the empty line that
   one without it leaves. Only a name of a person, a file or a card that is longer than any real one is
@@ -359,9 +360,28 @@ there are and what stays in place, the views only draw.
   no link, and the row's note says that something is missing. VoiceOver offers no link whose name would be such a
   place. In the views: all the bars of a quote are one shape; a text of more than 60 blocks cannot be selected, since
   selection doubles its work; a row clips.
-- Every link goes out through one place, the `openURL` of `RowView`.
+- Every link of a row goes through one place, the `openURL` of `RowView`, and each one first to the core
+  (`AppModel.follow(link:in:)`): the page opens the browser only when the core knows no message of this server in it,
+  and not when a later tap or another page came meanwhile. The background ends every such way without a word, also to
+  a message or a room (`leaveWays`): the person finds the place that they left. A link from outside waits instead, and
+  then leads on to its message. The core gets the address as `URL` writes it: letters escaped (it reads them back), an
+  international host in ASCII. A link that the system has not answered for yet is not opened again (`LinkOpener`).
+- **A tap anywhere on a quote with an id leads to its message**, at least 44 points high; a link in its words comes first.
+  What does nothing by itself, a file, a card or a quote without an id, is a part of it, and a quote within it with an
+  id leads to its own message. The outermost quote alone takes the taps and finds the innermost one under the finger
+  (`QuoteTaps`): a button or a tap gesture within another one takes what is close above it too. It is the one where
+  the finger came down, for a new message can move the row before the finger is up. The quote takes none while a
+  spoiler of the row is covered. The words of such a quote cannot be selected.
+- To VoiceOver a quote is an action of the row, named by its author, else by its time; two of one author by both, and
+  what is still called the same, a link too, has a number after it. The name of a link begins with "Link:", since its
+  words are anybody's and could sound like another action. Quotes and links are at most 50 together. The double tap
+  shows what is folded or covered and else does nothing: without an action of its own it would be a tap in the middle
+  of the row, on whatever link is there.
+- **The line that was gone to** is lit for three seconds (`ReadingModel.lit`): the ground of its cell, by the line's id
+  and never by the cell, so that nothing moves and a row made anew stays lit. `TimelineCell.strength` is as much
+  accent as leaves every colour of the words 4.5:1. It fades, but not with Reduce Motion.
 - A covered spoiler is a bar as long as at most twenty letters; the row is 44 points high at least while one is covered.
-- To VoiceOver a row is one element: `RowSpoken` is its label, its links (the first 50), "show" and the spoilers are
+- To VoiceOver a row is one element: `RowSpoken` is its label, its links and quotes (the first 50), "show" and the spoilers are
   its actions. After one that changes the row the cursor stays and the new label is read (`Say.changed`). Days, and
   the line above the first unread message, are headings.
 - At accessibility sizes the avatar stands beside the name alone, and the text has the row's whole width.
@@ -384,6 +404,14 @@ there are and what stays in place, the views only draw.
 - `RoomArea` says what stands in the place of the messages: the list, or a ring, "No messages yet", why an
   encrypted room cannot be read, why the room was not opened (with "Retry") or is closed. Messages that come
   for an encrypted room all the same stand below a short form of why.
+- **A room that is only looked at**, by a link: over it is no bar of unread messages, and nothing is told as read. What
+  only members can read is a sentence in place of the messages (`RoomModel.unreadable`).
+- **While a link or a quote is followed** a thin line runs under the bar of the page on top (`WayLine`), over what
+  stands there and without taps; with Reduce Motion it stands still. VoiceOver hears it after a second, once for each
+  way, also when it leads to a room and then to its message. The view with the stack must not read the way: a page
+  that goes in the same frame would stay on screen (`ViewSourcesTests` holds it).
+- Known: scrolling ends the way to a message of the room on screen, not the one to another room that the server is
+  still asked for.
 - The list reaches behind the bars. What lies over it is told to it in points without the screen's edges: the strip
   and the note on encryption above; the typing line, the line at the end and a short message below.
 - `LayoutRules.roomColumn` divides the height. The strip, the bar over unread messages, the note and the typing line
@@ -391,7 +419,8 @@ there are and what stays in place, the views only draw.
   the room; with less than that there is no list at all, and nothing counts as read.
 - A line without room keeps its place in the page, without height or opacity: VoiceOver does not meet it. A UI test
   finds it in its tree all the same, with a frame over the messages, so a walk goes by the picture there.
-- The bar and the button to the newest message lie over the list, and no line moves for them. The bar is shown once
+- The bar and the button to the newest message lie over the list, and no line moves for them. One thing does:
+  the message that the list has just gone to stays whole when the bar goes by that. The bar is shown once
   its height is known, or a line under it would count as seen. The button is no inset: the row under it is still on
   screen. It has a ground of its own, since rows can have any colour.
 - Known: where a short message leaves less room than the button is high, the button waits until the message is gone;
@@ -441,6 +470,8 @@ What the walks find on the pages by its identifier:
 | `timeline.top`, `timeline.older` | its first line, and "Load older messages" in it |
 | `day.<yyyy-MM-dd>`, `divider`, `row.<message id>` | its other lines |
 | `bar.unread` | the bar over unread messages, with `bar.jump` (not always there) and `bar.read` |
+| `way` | the thin line while a link or a quote is followed |
+| `readrule.seen`, `readrule.open` | the two choices of "Mark rooms as read" in "My account" |
 | `button.newest` | the way to the newest message; its label: how many are new |
 | `room.typing` | who is typing; not there while nobody is |
 | `room.bottom` | the line at the end, below the list or its last line |
@@ -540,8 +571,8 @@ last is `stuck-<test>`.
 | `12-room-light-en` | light, English: a room and back; the pages above under a finger, at rest and under flings, also with the app's animations and one that is empty; messages that come, change and go while the list is read; a short room; the background and a turn |
 | `13-room-dark-ru` | dark, Russian: every kind of message, what stands in place of messages, the encrypted room, the rings, a page that failed, typing, the strip, the bar over unread messages with a number and without, the button to the newest |
 | `14-room-largest-th` | light, Thai, the largest text: the same without the kinds of messages, and landscape |
-| `15-room-taps-light-en` | light, English: a room without its server, "Retry" of a page and of the first one, a start without a server, a room that goes, "Show message", spoilers, links, a link beside a spoiler |
-| `16-blocks-largest-th` | light, Thai, the largest text: every kind of message, the bar over unread ones, the button to the newest |
+| `15-room-taps-light-en` | light, English: a room without its server, "Retry" of a page and of the first one, a start without a server, a room that goes, "Show message", spoilers, links, a link beside a spoiler, a tap on each part of a quote and of the quote within it |
+| `16-blocks-largest-th` | light, Thai, the largest text: every kind of message, the bar over unread ones, the button to the newest, the taps on quotes of pass 15 |
 | `17-reading-light-en` | light, English: what marks a room as read and what does not: opening it, the way to the first unread message, flings, flicks and a finger, messages that come at the end, further up, after leaving, under Notification Center, Control Center, the menu of a text and the sheet that shares it, over a lost connection; rooms with nothing to see; a server that refuses |
 
 The tree is checked, and of the pixels only the numbers of rooms and folded sections and the letter of one's
@@ -632,7 +663,7 @@ instead. Four more have a likely cause, not a proven one:
   | 12 | 51 | 9 |
   | 13 | 53 | 14 |
   | 14 | 9 | 9 |
-  | 15 | 29 | 9 |
+  | 15 | 34 | 9 |
   | 16 | 9 | 9 |
   | 17 | 17 | 9 |
 
@@ -791,8 +822,13 @@ the rules below that can be read there.
   sets. Android counts five minutes itself.
 - The words of a message can be selected where they stand, block by block, but not in a block with a link. In list
   items, quotes and an opened spoiler the simulator showed no menu for it; why is not known.
-- A link to a room that is not in the list says so. Android asks the server and shows the room before one joins.
-- A link to a message opens its room, not yet the message.
+- Until the rooms are loaded a link in a message to its own server opens in the browser, as does one to a room without
+  a message.
+- A link to a room that lies under the one on screen goes back to it, and the pages over it are gone.
+- A reply in a thread is gone to only when it stands in the room too: there are no threads yet.
+- There is no button to join a room that is only looked at.
+- An international host is compared in ASCII: where a server's own address is set in other letters, its links open in
+  the browser.
 - An avatar that is a HEIC, an AVIF or a BMP stays a letter.
 - The warning before leaving has no "Show password" yet.
 - iOS asks whether to save a password when somebody leaves the form with one half typed. That is the

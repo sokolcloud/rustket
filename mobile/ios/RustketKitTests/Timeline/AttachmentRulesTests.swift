@@ -82,11 +82,11 @@ final class AttachmentRulesTests: XCTestCase {
         for (link, shown) in addresses {
             let face = face([R.card(title: "Shop", link: link)])
             XCTAssertEqual(face.attachments.first?.card?.address, shown)
-            XCTAssertEqual(face.spoken.actions.first?.name, "Shop (\(shown))")
+            XCTAssertEqual(face.spoken.actions.first?.name, "Link: Shop (\(shown))")
             // Without words of the sender the address is the title.
             let bare = self.face([R.card(link: link)])
             XCTAssertEqual(bare.attachments.first?.card?.title, shown)
-            XCTAssertEqual(bare.spoken.actions.first?.name, shown)
+            XCTAssertEqual(bare.spoken.actions.first?.name, "Link: " + shown)
         }
     }
 

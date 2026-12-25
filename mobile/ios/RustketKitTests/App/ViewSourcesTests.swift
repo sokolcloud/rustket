@@ -26,6 +26,9 @@ private enum ViewSourceRules {
     /// The only file with a stack that has a path.
     static let pageStack = "Rustket/Screens/PageStack.swift"
 
+    /// The only views that read a way to a message. The one with the stack would lose a page by it.
+    static let wayLine = "Rustket/Screens/WayLine.swift"
+
     /// The file with the button whose words are grey while it is disabled.
     static let parts = "Rustket/Screens/Parts.swift"
     /// The texts that do not grow to the largest size, from the top of each file: the bars' titles and buttons,
@@ -129,6 +132,9 @@ private enum ViewSourceRules {
         forbid(#/\.environment\(\s*\\\.dynamicTypeSize\b/#, "a text that does not grow to every size")
         if file != pageStack {
             forbid(#/\bNavigationStack\s*\(\s*path\b/#, "a stack that is not asked again for a refused page")
+        }
+        if file != wayLine, file.hasPrefix("Rustket/") {
+            forbid(#/\b(?:isOnTheWay|wayNumber)\b/#, "a view beside the thin line that reads the way")
         }
         // They type the digits of the keyboard's language; a server takes 0 to 9 only.
         forbid(#/\.(?:numberPad|decimalPad|numbersAndPunctuation)\b/#, "a keyboard with other digits")
@@ -692,6 +698,9 @@ final class ViewSourcesTests: XCTestCase {
         XCTAssertEqual(lines(stack), ["Rustket/A.swift:1: a stack that is not asked again for a refused page"])
         XCTAssertEqual(lines(stack, file: ViewSourceRules.pageStack), [])
         XCTAssertEqual(lines("NavigationStack { a }"), [])
+        let way = "let a = app.isOnTheWay && b"
+        XCTAssertEqual(lines(way), ["Rustket/A.swift:1: a view beside the thin line that reads the way"])
+        XCTAssertEqual(lines(way, file: ViewSourceRules.wayLine), [])
     }
 
     func testNoFontHasAFixedSize() {

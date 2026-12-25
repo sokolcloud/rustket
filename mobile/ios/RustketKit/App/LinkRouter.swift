@@ -41,8 +41,8 @@ enum LinkRouter {
         case .loginCancelled(let id): return LinkRoute(select: id, message: L10n.deeplink_duplicate_token)
         case .authError(let id, let reason):
             return LinkRoute(select: id, message: L10n.mobile_link_auth_error(error: reason))
-        case .openRoom(let id, let rid, let path, _):
-            return LinkRoute(select: id, room: RoomRequest(server: id, rid: rid, path: path))
+        case .openRoom(let id, let rid, let path, let message):
+            return LinkRoute(select: id, room: RoomRequest(server: id, rid: rid, path: path, message: message))
         case .offerAddServer(let url): return LinkRoute(addServer: url)
         case .otherOrigin(let id, let url):
             return LinkRoute(

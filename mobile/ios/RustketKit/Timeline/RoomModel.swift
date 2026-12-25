@@ -23,6 +23,13 @@ public enum RoomContent: Equatable, Sendable {
 struct OpenedRoom: Unprinted {
     let calls: any RoomCalls
     let feed: RoomFeed
+
+    /// Nobody wants it any more.
+    @MainActor
+    func close() {
+        calls.detach()
+        feed.close()
+    }
 }
 
 /// One room that is open: its timeline, ready to be drawn. It opens the room when it is made and lets go of it in
@@ -52,6 +59,9 @@ public final class RoomModel {
     /// A message is encrypted and could be read with the person's password or the room's key, and nothing above
     /// the messages says so.
     public private(set) var hasLocked = false
+
+    /// In place of the messages: why someone who is no member cannot read the room. Nil: it can be read.
+    public private(set) var unreadable: LocalizedText?
 
     /// What of the room is read, and the ways through its unread messages.
     public let reading: ReadingModel
@@ -86,7 +96,7 @@ public final class RoomModel {
     @ObservationIgnored private var drawnVersion: UInt64 = 0
     @ObservationIgnored private var drawnHasPage = false
     @ObservationIgnored private var drawnViewing: UInt64 = 0
-    /// Without the jump to the first unread message, whose pages the top line shows as loading.
+    /// Without the ways to a message, whose pages the top line shows as loading.
     @ObservationIgnored private var restingTop = TopState.more
     @ObservationIgnored private var tops = 0
     @ObservationIgnored private var openSpoilers: Set<String> = []
@@ -206,6 +216,17 @@ public final class RoomModel {
     public func showAnyway(_ id: String) {
         guard shownAnyway.insert(id).inserted else { return }
         draw(tapped: TimelineLines.id(ofMessage: id))
+    }
+
+    /// Where the quote of `quoted` in the message leads. Nil: to this room, if anywhere.
+    func quoteTarget(_ message: String, quoted: String) async -> LinkTarget? {
+        guard let calls else { return nil }
+        do {
+            return try await tracker.run { try await calls.quoteTarget(message, quoted: quoted) }
+        } catch {
+            log("quote not followed: \(ErrorName.of(error))")
+            return nil
+        }
     }
 
     /// How the list stands, before it goes off the screen. That of another timeline is forgotten.
@@ -349,6 +370,8 @@ public final class RoomModel {
         if savedRows != snapshot.savedRows { savedRows = snapshot.savedRows }
         let hasLocked = lines.hasLocked && snapshot.header.encryption.body == nil
         if self.hasLocked != hasLocked { self.hasLocked = hasLocked }
+        let unreadable = Self.unreadable(snapshot)
+        if self.unreadable != unreadable { self.unreadable = unreadable }
         let content = Self.content(snapshot)
         if self.content != content { self.content = content }
         drawTop(top(of: snapshot))
@@ -362,6 +385,11 @@ public final class RoomModel {
         }
         // Live messages alone are not the room.
         return snapshot.loadingBefore && !snapshot.savedRows ? .loading : .lines
+    }
+
+    private static func unreadable(_ snapshot: TimelineSnapshot) -> LocalizedText? {
+        guard snapshot.isUnreadable else { return nil }
+        return snapshot.header.join == nil ? L10n.mobile_join_cannot_read : L10n.mobile_join_to_read
     }
 
     /// The conversation begins only where the server's page says so.
@@ -381,7 +409,7 @@ public final class RoomModel {
     /// Without a state: as it rests, with the jump or without.
     private func drawTop(_ state: TopState? = nil) {
         if let state { restingTop = state }
-        let state = reading.isJumping ? .loading : restingTop
+        let state = reading.isJumping || reading.isSeeking ? .loading : restingTop
         let offers = !isHeld && drawn.map { LoadMoreRules.offers($0, stalled: stalled) } ?? false
         guard state != top || offers != offersOlder else { return }
         tops += 1
@@ -476,6 +504,13 @@ public final class RoomModel {
             self.waitingTop = nil
             topReached(waitingTop)
         }
+    }
+}
+
+extension TimelineSnapshot {
+    /// The core asks for no page of a preview that the server does not show.
+    var isUnreadable: Bool {
+        header.send == .notJoined && !firstPageLoaded && !loadingBefore && historyError == nil
     }
 }
 

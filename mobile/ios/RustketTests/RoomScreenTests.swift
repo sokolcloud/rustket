@@ -392,7 +392,7 @@ final class RoomScreenTests: XCTestCase {
         let note = try XCTUnwrap(EncryptionNote(Records.header(secret, body: .enterPassphrase)))
         let sentence = L10n.mobile_text(text: secret)
         let shown: [Any?] = [
-            RoomPage(account: account, model: model, refused: {}),
+            RoomPage(app: stage.app, account: account, model: model),
             RoomScreen(app: stage.app, account: account, rid: secret),
             RoomFacts(account, model), note, RoomArea.locked(note), RoomArea.failed(sentence),
             RoomEnd(note: note, reason: sentence), RoomEndLine(end: RoomEnd(note: note, reason: sentence)),

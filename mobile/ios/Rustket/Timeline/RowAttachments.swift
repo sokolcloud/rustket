@@ -1,6 +1,18 @@
 import RustketKit
 import SwiftUI
 
+extension EnvironmentValues {
+    /// Goes to the message of this id, which the row quotes. Nil: a tap on a quote shows what the row covers.
+    var goToQuoted: ((String) -> Void)? {
+        get { self[GoToQuotedKey.self] }
+        set { self[GoToQuotedKey.self] = newValue }
+    }
+}
+
+private struct GoToQuotedKey: EnvironmentKey {
+    static var defaultValue: ((String) -> Void)? { nil }
+}
+
 /// The attachments of a message below each other, those of a quote or card inside it.
 struct AttachmentsView: View, Unprinted {
     let nodes: [AttachmentNode]
@@ -15,6 +27,8 @@ struct AttachmentsView: View, Unprinted {
 private struct AttachmentView: View, Unprinted {
     let node: AttachmentNode
 
+    @Environment(\.goToQuoted) private var goToQuoted
+
     var body: some View {
         switch node.look {
         case .file(let file)?:
@@ -24,21 +38,18 @@ private struct AttachmentView: View, Unprinted {
                 children
             }
         case .quote(let quote)?:
-            VStack(alignment: .leading, spacing: 4) {
-                if quote.author != nil || quote.time != nil {
-                    FlowLayout(rowSpacing: 0) {
-                        if let author = quote.author {
-                            Text(verbatim: author.name()).font(.subheadline.bold())
-                        }
-                        if let time = quote.time {
-                            Text(verbatim: time).font(.footnote).foregroundStyle(Color(.secondaryText))
-                        }
-                    }
+            if let id = quote.messageId, let goToQuoted {
+                QuoteTaps(id: id, go: goToQuoted) {
+                    words(quote)
+                    children
                 }
-                if !quote.text.isEmpty { BlocksView(blocks: quote.text) }
-                children
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    words(quote)
+                    children
+                }
+                .bars(1)
             }
-            .bars(1)
         case .card(let card)?:
             CardLines(card: card) { children }
                 .bars(1)
@@ -52,8 +63,101 @@ private struct AttachmentView: View, Unprinted {
         }
     }
 
+    private func words(_ quote: QuoteLook) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if quote.author != nil || quote.time != nil {
+                FlowLayout(rowSpacing: 0) {
+                    if let author = quote.author {
+                        Text(verbatim: author.name()).font(.subheadline.bold())
+                    }
+                    if let time = quote.time {
+                        Text(verbatim: time).font(.footnote).foregroundStyle(Color(.secondaryText))
+                    }
+                }
+                .multilineTextAlignment(.leading)
+            }
+            if !quote.text.isEmpty { BlocksView(blocks: quote.text) }
+        }
+    }
+
     @ViewBuilder private var children: some View {
         if !node.children.isEmpty { AttachmentsView(nodes: node.children) }
+    }
+}
+
+/// A quote that a tap anywhere on it leads away from, also one on a file or a card in it, but for a link. Of quotes in
+/// each other the outermost takes every tap and finds the innermost one under it: a tap or a button within another one
+/// would also take what is close above it. The row can move under the finger, so the quote is the one where the finger
+/// came down.
+private struct QuoteTaps<Content: View>: View, Unprinted {
+    let id: String
+    let go: (String) -> Void
+    @ViewBuilder let content: Content
+
+    @Environment(\.quotePlaces) private var outer
+    @State private var own = QuotePlaces()
+    @State private var place = QuotePlace()
+
+    var body: some View {
+        if let outer {
+            quote
+                .onGeometryChange(for: CGRect.self) {
+                    $0.frame(in: .named(QuotePlaces.space))
+                } action: {
+                    place.frame = $0
+                }
+                .onChange(of: id, initial: true) {
+                    place.id = id
+                    outer.all.add(place)
+                }
+        } else {
+            quote
+                .environment(\.quotePlaces, own)
+                .environment(\.takesTaps, true)
+                .onFinger { own.pressed = $0.map { own.id(at: $0) ?? id } }
+                .onTapGesture(coordinateSpace: .named(QuotePlaces.space)) { go(own.pressed ?? own.id(at: $0) ?? id) }
+                .coordinateSpace(.named(QuotePlaces.space))
+        }
+    }
+
+    private var quote: some View {
+        VStack(alignment: .leading, spacing: 4) { content }
+            .bars(1)
+            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+            .contentShape(.rect)
+    }
+}
+
+/// A quote within another one, as long as its view lives: a row that leaves the screen and comes back tells nothing.
+@MainActor
+private final class QuotePlace: Unprinted {
+    var id = ""
+    var frame = CGRect.null
+}
+
+/// Where the quotes within a quote lie.
+@MainActor
+private final class QuotePlaces: Unprinted {
+    nonisolated static let space = "quote"
+
+    let all = NSHashTable<QuotePlace>.weakObjects()
+    /// The one under the finger that is there, from its coming down until after its tap.
+    var pressed: String?
+
+    /// Of the innermost one there, which is the least high.
+    func id(at point: CGPoint) -> String? {
+        all.allObjects.filter { $0.frame.contains(point) }.min { $0.frame.height < $1.frame.height }?.id
+    }
+}
+
+private struct QuotePlacesKey: EnvironmentKey {
+    static var defaultValue: QuotePlaces? { nil }
+}
+
+extension EnvironmentValues {
+    fileprivate var quotePlaces: QuotePlaces? {
+        get { self[QuotePlacesKey.self] }
+        set { self[QuotePlacesKey.self] = newValue }
     }
 }
 

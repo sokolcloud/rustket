@@ -45,8 +45,12 @@ final class ScreenList {
                 list: place))
     }
 
-    /// The lines of the viewing that the app tells of are drawn, or it tells of none.
-    var isCurrent: Bool { !room.reading.reporter.isVisible || room.reading.reporter.viewing == room.view.viewing }
+    /// The lines of the viewing that the app tells of are drawn, or it tells of none, as of a room that is only looked
+    /// at.
+    var isCurrent: Bool {
+        let reporter = room.reading.reporter
+        return !reporter.isVisible || room.header?.send == .notJoined || reporter.viewing == room.view.viewing
+    }
 
     /// It stands still until it has laid out the lines of the viewing that began with it.
     func stand() async throws {

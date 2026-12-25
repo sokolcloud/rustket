@@ -665,6 +665,7 @@
     "mobile.room.image_failed": "The picture did not load. Tap to try again.",
     "mobile.room.left_maybe_sent": "%{room}: your message may have been sent. Open the room to look.",
     "mobile.room.left_not_sent": "%{room}: your message was not sent. Open the room to try again.",
+    "mobile.room.link_action": "Link: %{text}",
     "mobile.room.load_older": "Load older messages",
     "mobile.room.mark_read_failed": "The room is still unread on the server: %{error}",
     "mobile.room.marked_read": "Marked as read",

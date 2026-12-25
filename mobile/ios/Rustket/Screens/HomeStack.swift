@@ -14,15 +14,21 @@ struct HomeStack: View {
 
     var body: some View {
         let connection = account.said.key(account.state)
+        // Nothing here may read what changes with a way to a message (`WayLine.swift`).
         PageStack(path: path) {
             RoomListScreen(app: app, account: account, onTitle: $onTitle)
+                .wayLine(app, of: account)
                 .navigationDestination(for: HomePlace.self) { place in
-                    switch place {
-                    case .room(let rid): RoomScreen(app: app, account: account, rid: rid).id(rid)
-                    case .account: AccountScreen(title: title, app: app, account: account)
+                    Group {
+                        switch place {
+                        case .room(let rid): RoomScreen(app: app, account: account, rid: rid).id(rid)
+                        case .account: AccountScreen(title: title, app: app, account: account)
+                        }
                     }
+                    .wayLine(app, of: account, at: place)
                 }
         }
+        .background { WayVoice(app: app, account: account) }
         // A new screen begins at its title, which stands behind the menu in the bar. Once: after a page
         // VoiceOver goes back to the row by itself.
         .task(id: app.browser.isUp) {

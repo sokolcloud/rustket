@@ -467,14 +467,14 @@ jobs:
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
           exec mobile/ios/walks.sh pass 14
-      - name: Walk 15 (a room, taps, a lost server; light, English)
+      - name: Walk 15 (a room, taps, quotes, a lost server; light, English)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 15 ') }}
         timeout-minutes: 55
         shell: bash
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
           exec mobile/ios/walks.sh pass 15
-      - name: Walk 16 (messages; light, Thai, largest text)
+      - name: Walk 16 (messages, quotes; light, Thai, largest text)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 16 ') }}
         timeout-minutes: 55
         shell: bash

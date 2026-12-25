@@ -1,0 +1,182 @@
+import RustketCore
+
+/// The ways to a room and to a message in it: by a link or a quote in a message, and by a link from outside.
+extension AppModel {
+    /// A room is opened or a message looked for, for the page that is on top.
+    public var isOnTheWay: Bool {
+        guard case .room(let rid)? = places.last else { return way.isOpening }
+        return way.isOpening || openRooms.model(rid)?.reading.isSeeking == true
+    }
+
+    /// Another one for each link and quote that is followed, whatever it takes to get there.
+    public var wayNumber: Int { way.number }
+
+    /// A tap on a link in a message of the room on top. True: it is no message of this server, the page opens it
+    /// in the browser. False: it is followed here, or something else has taken its place.
+    public func follow(link: String, in room: RoomModel) async -> Bool {
+        guard let (account, number) = setOut(from: room) else { return false }
+        let target = await account.linkTarget(link)
+        guard way.isOn(number) else { return false }
+        guard let target, let asked = AskedRoom(target.target) else {
+            way.end()
+            return true
+        }
+        await go(to: asked, message: target.messageId, of: account, number, isOver: true)
+        return false
+    }
+
+    /// A tap on a quote in the message `message` of the room on top. `quoted`: the id of what it quotes.
+    public func follow(quote quoted: String, of message: String, in room: RoomModel) async {
+        guard let (account, number) = setOut(from: room) else { return }
+        let target = await room.quoteTarget(message, quoted: quoted)
+        guard way.isOn(number) else { return }
+        guard let target, let asked = AskedRoom(target.target) else {
+            way.end()
+            return room.reading.show(quoted, isQuote: true)
+        }
+        await go(to: asked, message: target.messageId, of: account, number, isOver: true)
+    }
+
+    /// Whatever ran before ends. Nil: the room is not on top.
+    private func setOut(from room: RoomModel) -> (AccountModel, Int)? {
+        guard !closed, let path = navigator.path, path.places.last == .room(rid: room.rid),
+            openRooms.model(room.rid) === room, let account = account(path.server)
+        else { return nil }
+        dropRequest()
+        room.reading.stopSeek()
+        return (account, way.begin(on: account.id))
+    }
+
+    /// `isOver`: the room comes over those that are open, else in their place.
+    private func go(
+        to asked: AskedRoom, message: String?, of account: AccountModel, _ number: Int, isOver: Bool
+    ) async {
+        guard way.isOn(number) else { return }
+        if case .id(let rid) = asked, isAtHand(rid, of: account) {
+            way.end()
+            return arrive(rid, message: message, of: account, isOver: isOver)
+        }
+        way.opens()
+        do {
+            let opened = try await account.open(asked)
+            guard way.isOn(number) else { return opened.close() }
+            way.end()
+            arrive(opened.calls.rid(), opened, message: message, of: account, isOver: isOver)
+        } catch {
+            guard way.isOn(number) else { return }
+            way.end()
+            if let sentence = RoomLinks.sentence(unopened: error) { messages.post(sentence) }
+        }
+    }
+
+    /// It is open, or in the list.
+    private func isAtHand(_ rid: String, of account: AccountModel) -> Bool {
+        if places.contains(.room(rid: rid)) { return true }
+        if case .shown = account.rooms.place(rid) { return true }
+        return false
+    }
+
+    /// Back to the room where it is open already, else to a new page.
+    private func arrive(
+        _ rid: String, _ opened: OpenedRoom? = nil, message: String?, of account: AccountModel, isOver: Bool
+    ) {
+        let place = HomePlace.room(rid: rid)
+        let below = isOver ? places.prefix { $0 != place } : []
+        openRooms.bring(opened) {
+            navigator.path = HomePath(server: account.id, places: below + [place])
+        }
+        if case .shown(let row) = account.rooms.place(rid) {
+            openRooms.listHas(rid)
+            account.rooms.open(row)
+        }
+        account.rooms.letGo()
+        if let message { openRooms.model(rid)?.reading.show(message) }
+    }
+
+    /// The app goes to the background: a person who comes back finds the place that they left. What was tapped there
+    /// is given up without a word; a link from outside, which cannot be tapped again here, waits.
+    func leaveWays() {
+        if way.server != nil, let request = way.request { roomRequest = request }
+        way.end()
+        guard case .room(let rid)? = places.last, let reading = openRooms.model(rid)?.reading else { return }
+        if reading.seeks, let request = way.request {
+            // The room is there already: only its message is gone to.
+            roomRequest = RoomRequest(server: request.server, rid: rid, path: nil, message: request.message)
+        }
+        reading.stopSeek()
+    }
+
+    // From outside
+
+    /// The room that a link names is on top already, with nothing over it: only its message is gone to. False: it is
+    /// another room, or not known to be this one.
+    func stays(for request: RoomRequest) -> Bool {
+        guard case .home(request.server) = screen, case .room(let rid)? = places.last, let model = openRooms.model(rid),
+            let account = account(request.server), !model.reading.isPresentedOver, leave.ask == nil, warning == nil
+        else { return false }
+        // One that did not open is opened anew.
+        guard model.phase == .open || model.phase == .opening else { return false }
+        if request.rid != rid {
+            let list = account.rooms.latest
+            guard case .open(let row) = RoomLinks.decide(request, list: list, loaded: list.loaded, signedIn: true),
+                row.rid == rid
+            else { return false }
+        }
+        dropRequest()
+        waiting = nil
+        way.passes(on: account.id, for: request)
+        if let message = request.message { model.reading.show(message) }
+        return true
+    }
+
+    /// Opens the room a link names once the list has it; the server is asked for one that the list lacks. A link
+    /// that came under the question whether to leave waits for its end.
+    func followRequest() {
+        // A newer link that is being looked at may name another room.
+        guard !closed, !isInBackground, answered == links, leave.ask == nil, let request = roomRequest,
+            let account = account(request.server)
+        else { return }
+        if stays(for: request) { return }
+        let (state, list) = (account.state, account.rooms.latest)
+        watchCalm(state.phase == .signedIn && state.connection == .online && state.sync == .idle)
+        // The list stays loaded while the account is away, and does not know yet what came meanwhile.
+        let isComplete = list.loaded && isCalm
+        let isIn = [.signedIn, .suspended].contains(state.phase)
+        switch RoomLinks.decide(request, list: list, loaded: isComplete, signedIn: isIn) {
+        case .wait: return
+        case .open(let row):
+            roomRequest = nil
+            way.passes(on: account.id, for: request)
+            arrive(row.rid, message: request.message, of: account, isOver: false)
+        case .notFound:
+            roomRequest = nil
+            guard let asked = request.asked else { return messages.post(L10n.mobile_link_room_not_found) }
+            let number = way.begin(on: account.id, for: request)
+            Task { await go(to: asked, message: request.message, of: account, number, isOver: false) }
+        }
+    }
+
+    /// The state comes before the list of the same change: it must last a moment.
+    private func watchCalm(_ isUpToDate: Bool) {
+        guard isUpToDate else { return endCalm() }
+        guard calm == nil else { return }
+        calm = Task { [weak self, clock] in
+            do { try await clock.wait(clock.now() + .seconds(1)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            isCalm = true
+            followRequest()
+        }
+    }
+
+    func endCalm() {
+        calm?.cancel()
+        calm = nil
+        isCalm = false
+    }
+
+    /// The person went elsewhere: the link does not take over the screen when the list or the room comes.
+    func dropRequest(_ isOf: (String) -> Bool = { _ in true }) {
+        if let request = roomRequest, isOf(request.server) { roomRequest = nil }
+        if let server = way.server, isOf(server) { way.end() }
+    }
+}

@@ -122,15 +122,50 @@ public final class AccountModel: Identifiable {
         return try await tracker.run { try await calls.fetchAsset(address) }
     }
 
-    /// Opens a room of this workspace. Whoever asks closes the model; `isInFront`: the room's page is on top of
-    /// everything; `onGone`: the room is not there any more.
-    func room(
-        _ rid: String, isInFront: @escaping @MainActor () -> Bool, onGone: @escaping @MainActor () -> Void
-    ) -> RoomModel? {
+    /// The message of this server that a link names; nil: it is for the browser.
+    func linkTarget(_ link: String) async -> LinkTarget? {
         guard let calls else { return nil }
+        return try? await tracker.run { await calls.linkTarget(link) }
+    }
+
+    /// Whoever asks closes the room, also when it is not wanted any more.
+    func open(_ room: AskedRoom) async throws -> OpenedRoom {
+        guard let calls else { throw FfiError.AccountStopped }
+        let feed = RoomFeed()
+        do {
+            let opened = try await tracker.run { try await calls.openTarget(room, observer: feed.relay) }
+            let room = OpenedRoom(calls: opened, feed: feed)
+            guard self.calls != nil else {
+                room.close()
+                throw FfiError.AccountStopped
+            }
+            return room
+        } catch {
+            feed.close()
+            // Nor is the app's own end a failure, or that there is no such room.
+            guard self.calls != nil else { throw error }
+            if case .unknownRoom? = (error as? FfiError)?.info().kind { throw error }
+            log("room of a link not opened: \(ErrorName.of(error))")
+            throw error
+        }
+    }
+
+    /// Opens a room of this workspace, or goes on with the `opened` one. Whoever asks closes the model;
+    /// `isInFront`: the room's page is on top of everything; `onGone`: the room is not there any more.
+    func room(
+        _ rid: String, opened: OpenedRoom? = nil, isInFront: @escaping @MainActor () -> Bool,
+        onGone: @escaping @MainActor () -> Void
+    ) -> RoomModel? {
+        guard let calls else {
+            opened?.close()
+            return nil
+        }
         let around = RoomSurroundings(
             clock: clock, isInFront: isInFront,
             row: { [rooms] in if case .shown(let row) = rooms.place(rid) { row } else { nil } }, tell: tell)
+        if let opened {
+            return RoomModel(opened, account: calls, tracker: tracker, around: around, onGone: onGone, log: log)
+        }
         return RoomModel(rid: rid, account: calls, tracker: tracker, around: around, onGone: onGone, log: log)
     }
 

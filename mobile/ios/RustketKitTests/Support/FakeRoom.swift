@@ -16,6 +16,9 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private var olderAnswer: (@Sendable () async throws -> Bool)?
     private var left: [TimelineSnapshot] = []
     private var readAnswer: (@Sendable () async throws -> Void)?
+    private var locateAnswer: (@Sendable (_ message: String) async throws -> MessagePlace)?
+    private var revealAnswer: (@Sendable (_ message: String) async throws -> Reveal)?
+    private var quoteAnswer: (@Sendable (_ quoted: String) async throws -> LinkTarget?)?
 
     init(_ rid: String, observer: any RoomObserver) {
         id = rid
@@ -23,8 +26,8 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
         shown = Records.timeline(rid: rid, loading: true, loaded: false)
     }
 
-    /// "older", "visible", "hidden", "shown <id>", "markRead", "detach", in order. What the core would drop is "late
-    /// <id>".
+    /// "older", "visible", "hidden", "shown <id>", "markRead", "locate <id>", "reveal <id>",
+    /// "quote <id>", "detach", in order. What the core would drop is "late <id>".
     var calls: [String] { lock.withLock { made } }
 
     var isShown: Bool { lock.withLock { isVisible } }
@@ -57,6 +60,21 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
 
     /// Without an answer the room is marked at once.
     func onRead(_ answer: @escaping @Sendable () async throws -> Void) { lock.withLock { readAnswer = answer } }
+
+    /// Without an answer every message is there, at the beginning of time.
+    func onLocate(_ answer: @escaping @Sendable (_ message: String) async throws -> MessagePlace) {
+        lock.withLock { locateAnswer = answer }
+    }
+
+    /// Without an answer the message is shown.
+    func onReveal(_ answer: @escaping @Sendable (_ message: String) async throws -> Reveal) {
+        lock.withLock { revealAnswer = answer }
+    }
+
+    /// Without an answer a quote is of this room.
+    func onQuote(_ answer: @escaping @Sendable (_ quoted: String) async throws -> LinkTarget?) {
+        lock.withLock { quoteAnswer = answer }
+    }
 
     /// What `snapshot()` shows, without the observer.
     func set(_ timeline: TimelineSnapshot) {
@@ -110,6 +128,30 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
             return readAnswer
         }
         try await answer?()
+    }
+
+    func locate(_ messageId: String) async throws -> MessagePlace {
+        let answer = lock.withLock {
+            made.append("locate \(messageId)")
+            return locateAnswer
+        }
+        return try await answer?(messageId) ?? MessagePlace(threadId: nil, tsMs: 0)
+    }
+
+    func reveal(_ messageId: String, atMs: Int64) async throws -> Reveal {
+        let answer = lock.withLock {
+            made.append("reveal \(messageId)")
+            return revealAnswer
+        }
+        return try await answer?(messageId) ?? .shown
+    }
+
+    func quoteTarget(_ messageId: String, quoted: String) async throws -> LinkTarget? {
+        let answer = lock.withLock {
+            made.append("quote \(quoted)")
+            return quoteAnswer
+        }
+        return try await answer?(quoted)
     }
 
     func detach() { lock.withLock { made.append("detach") } }

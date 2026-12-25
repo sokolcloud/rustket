@@ -735,6 +735,13 @@ mobile.room.quote_at:
   es: "Cita, %{time}"
   th: "อ้างอิง %{time}"
   zh: "引用，%{time}"
+# What a screen reader offers for a link in a message, with the link's own words.
+mobile.room.link_action:
+  en: "Link: %{text}"
+  ru: "Ссылка: %{text}"
+  es: "Enlace: %{text}"
+  th: "ลิงก์: %{text}"
+  zh: "链接：%{text}"
 mobile.room.sending:
   en: "Sending…"
   ru: "Отправляется…"

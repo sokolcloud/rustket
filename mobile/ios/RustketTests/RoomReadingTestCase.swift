@@ -34,9 +34,11 @@ class RoomReadingTestCase: XCTestCase {
     }
 
     /// A room whose first message is the first unread one. Where nothing waits, nothing has to be told after a movement.
-    func unread(_ numbers: Range<Int>) -> TimelineSnapshot {
-        Records.timeline(rows(numbers), reading: .firstUnread, first: "\(numbers.lowerBound)")
+    func unread(_ rows: [MessageRow], version: UInt64 = 1) -> TimelineSnapshot {
+        Records.timeline(rows, reading: .firstUnread, first: rows.first?.id, version: version)
     }
+
+    func unread(_ numbers: Range<Int>) -> TimelineSnapshot { unread(rows(numbers)) }
 
     func open(_ timeline: TimelineSnapshot, _ size: UIContentSizeCategory = .large) async throws {
         stage = try await RoomStage(size: size)

@@ -148,14 +148,15 @@ final class RoomPageTests: XCTestCase {
         try await stage.open(Records.timeline(rows(0..<6) + [row]))
         let shown = try await find("row.6")
         try XCTUnwrap(shown.actions.first, "no action to open it").act()
+        try await waitUntil("the link") { !self.stage.shown.links.isEmpty }
         XCTAssertTrue(stage.shown.links.map(\.absoluteString) == [link], "\(stage.shown.links.count) links went out")
         XCTAssertNil(stage.app.messages.current)
         stage.shown.opensLinks = false
         try acts().open(try XCTUnwrap(URL(string: link)))
-        XCTAssertEqual(stage.shown.links.count, 2)
         try await waitUntil("the refusal") {
             self.stage.app.messages.current?.text == L10n.mobile_room_no_app_for_link
         }
+        XCTAssertEqual(stage.shown.links.count, 2)
     }
 
     func testTheTopLineLoadsOlderMessages() async throws {

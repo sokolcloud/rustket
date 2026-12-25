@@ -1,53 +1,6 @@
 import Observation
 import RustketCore
 
-/// How the lines of a room stand on screen, told by the list.
-public struct RoomLayout: Sendable, Unprinted {
-    let number: Int
-    let viewing: UInt64
-    let standing: TimelineStanding
-    let isSettled: Bool
-    let list: ListOnScreen
-
-    /// `number` and `viewing`: of the `TimelineView` whose lines are laid out; `isSettled`: by `SettledRule`.
-    public init(number: Int, viewing: UInt64, standing: TimelineStanding, isSettled: Bool, list: ListOnScreen) {
-        self.number = number
-        self.viewing = viewing
-        self.standing = standing
-        self.isSettled = isSettled
-        self.list = list
-    }
-}
-
-/// Where the list has to go, once for each number.
-public struct ScrollTarget: Equatable, Sendable, Unprinted {
-    public enum Place: Equatable, Sendable, Unprinted {
-        case newest
-        /// To the line of this id, by `RevealPlace`; VoiceOver goes there too.
-        case line(String)
-    }
-
-    public let number: Int
-    public let place: Place
-}
-
-/// Something to be said by VoiceOver, once for each id.
-public struct RoomSaid: Equatable, Sendable, Unprinted {
-    public let id: Int
-    public let text: LocalizedText
-}
-
-/// What a room's reading needs of what is around the room.
-struct RoomSurroundings {
-    var clock = ModelClock.system
-    /// Whether the room's page is on top of everything of the app.
-    var isInFront: @MainActor () -> Bool = { false }
-    /// The room in the list of rooms.
-    var row: @MainActor () -> RoomRow? = { nil }
-    /// Posts a message.
-    var tell: @MainActor (LocalizedText) -> Void = { _ in }
-}
-
 /// What of an open room is read, and the ways through its unread messages. The room's model tells it of every
 /// timeline, the list of every layout.
 @MainActor
@@ -57,6 +10,10 @@ public final class ReadingModel {
     public private(set) var target: ScrollTarget?
     /// Older pages are loaded on the way to the first unread message.
     public private(set) var isJumping = false
+    /// A message that a link or a quote names is looked for.
+    private(set) var isSeeking = false
+    /// The line of that message, for a moment after the list went there.
+    public private(set) var lit: String?
     public private(set) var said: RoomSaid?
     /// The newest message is not to be seen to its end, so there is a way to it.
     private var isAway = false
@@ -99,11 +56,27 @@ public final class ReadingModel {
     @ObservationIgnored private var jump: UnreadJump?
     /// A message to go to, once the timeline that has it is drawn.
     @ObservationIgnored private var found: (line: String, epoch: UInt64, version: UInt64)?
+    /// What a link or a quote names, until the list has gone there. It outlives the background, and a room that is
+    /// not open yet.
+    @ObservationIgnored private var sought: Sought?
+    @ObservationIgnored private var seek: MessageSeek?
+    /// It is not looked for yet: the room is not open, or it cannot be read before the person has joined.
+    @ObservationIgnored private var seekWaits = false
+    /// Its line, when the list has gone there: whether it did, the next layout at rest tells.
+    @ObservationIgnored private var arrival: String?
+    @ObservationIgnored private var litTimer: Task<Void, Never>?
     /// The number of the movement by the app that runs.
     @ObservationIgnored private var movement: Int?
     @ObservationIgnored private var movements = 0
     @ObservationIgnored private var sayings = 0
     @ObservationIgnored private var isMarking = false
+
+    private struct Sought: Unprinted {
+        let message: String
+        let isQuote: Bool
+    }
+
+    private static let litTime = Duration.seconds(3)
 
     /// What of a timeline is drawn.
     struct Drawn: Unprinted {
@@ -123,7 +96,7 @@ public final class ReadingModel {
         self.log = log
     }
 
-    /// `page` asks for an older page; `jumpChanged`: `isJumping` is another one.
+    /// `page` asks for an older page; `jumpChanged`: `isJumping` or `isSeeking` is another one.
     func connect(
         page: @escaping @MainActor (@escaping @MainActor (UnreadJump.Page) -> Void) -> Void,
         jumpChanged: @escaping @MainActor () -> Void
@@ -150,7 +123,8 @@ public final class ReadingModel {
 
     /// The bar's "jump to the first unread". One at a time.
     public func jumpToFirstUnread() {
-        guard isOnScreen, jump == nil, found == nil else { return }
+        guard isOnScreen, jump == nil, sought != nil || found == nil else { return }
+        stopSeek()
         let jump = UnreadJump(
             clock: around.clock, timeline: { [weak self] in self.flatMap { $0.isHeld ? nil : $0.newest } }, page: page,
             ended: { [weak self] in self?.jumped($0) })
@@ -162,6 +136,7 @@ public final class ReadingModel {
     public func goToNewest() {
         guard isOnScreen else { return }
         stopJump()
+        stopSeek()
         go(to: .newest)
     }
 
@@ -170,7 +145,7 @@ public final class ReadingModel {
         guard let calls, !isMarking else { return }
         isMarking = true
         // Nothing is unread any more: there is nowhere to go.
-        stopJump()
+        if sought == nil { stopJump() }
         Task { [weak self, tracker, log, tell = around.tell] in
             do {
                 try await tracker.run { try await calls.markRead(includeThreads: false) }
@@ -211,6 +186,11 @@ public final class ReadingModel {
         if let drawn, layout.isSettled {
             reporter.report(visible.map(\.id), of: drawn.rows, viewing: layout.viewing)
         }
+        if let arrival, let drawn, layout.number == drawn.number, layout.isSettled {
+            self.arrival = nil
+            // A finger that rests on the list keeps it where it is.
+            if visible.contains(where: { $0.id == arrival }) { light(arrival) }
+        }
         settle()
     }
 
@@ -221,12 +201,16 @@ public final class ReadingModel {
         settle()
     }
 
+    /// A sheet or a menu lies over the list.
+    var isPresentedOver: Bool { list.isPresentedOver }
+
     /// The list goes off the screen for good.
     public func listGone() { listChanged(.away) }
 
     /// A finger begins to move the list: it goes nowhere by itself any more.
     public func touched() {
         stopJump()
+        stopSeek()
         settle()
     }
 
@@ -234,6 +218,7 @@ public final class ReadingModel {
     /// `moved(_:)`.
     public func moves() -> Int {
         stopJump()
+        stopSeek()
         let number = move()
         settle()
         return number
@@ -243,6 +228,10 @@ public final class ReadingModel {
     /// nothing to do. An older one than the last says nothing.
     public func moved(_ number: Int) {
         guard number == movement else { return }
+        if let sought, isGoing {
+            self.sought = nil
+            arrival = TimelineLines.id(ofMessage: sought.message)
+        }
         movement = nil
         target = nil
         reporter.resume()
@@ -254,6 +243,33 @@ public final class ReadingModel {
     func begin(_ calls: any RoomCalls) {
         self.calls = calls
         reporter.begin(calls)
+        startSeek()
+    }
+
+    /// Goes to a message of this room, however far back; the newest one counts. `isQuote`: a quote names it, which
+    /// may be of any room. The list goes there once the room is before the person's eyes.
+    func show(_ message: String, isQuote: Bool = false) {
+        stopJump()
+        stopSeek()
+        litTimer?.cancel()
+        if lit != nil { lit = nil }
+        sought = Sought(message: message, isQuote: isQuote)
+        seekWaits = true
+        startSeek()
+    }
+
+    /// It has not come there yet.
+    var seeks: Bool { sought != nil }
+
+    /// The person went elsewhere: nothing leads to the message any more.
+    func stopSeek() {
+        seek?.cancel()
+        seek = nil
+        if sought != nil { found = nil }
+        sought = nil
+        seekWaits = false
+        arrival = nil
+        showSeek()
     }
 
     /// Nothing is told afterwards. `isGivenAway`: the room goes on in another model, whose person has not seen
@@ -263,10 +279,12 @@ public final class ReadingModel {
         reporter.end()
         calls = nil
         stopJump()
+        stopSeek()
         movement = nil
         target = nil
         arrivalTimer?.cancel()
         waitTimer?.cancel()
+        litTimer?.cancel()
         newest = nil
         first = nil
         isOnScreen = false
@@ -295,22 +313,28 @@ public final class ReadingModel {
         let row = timeline.firstUnreadId.flatMap { id in timeline.rows.last { $0.id == id } }
         first = row.map { TimelineLine(id: TimelineLines.id(ofMessage: $0.id), atMs: $0.tsMs) }
         // Before anything can begin a new viewing. The lines of another timeline stay until its own are drawn.
-        if isOther {
-            losePage()
-            startOver()
-        }
+        if isOther { losePage() }
+        reporter.take(isPreview: timeline.header.send == .notJoined)
+        if isOther { startOver() }
         reporter.take(timeline.reading, viewing: timeline.viewing)
         if isOnScreen { arrivals.seen(timeline) }
         countBelow()
         jump?.changed()
         refresh()
+        startSeek()
         settle()
     }
 
     /// The list opens the other timeline at its end by itself.
     private func startOver() {
-        found = nil
+        // The core's answer can come before the timeline that it speaks of.
+        let isPast = found.map { $0.epoch < newest?.epoch ?? 0 } ?? (movement != nil && seek == nil)
+        if isPast { found = nil }
+        arrival = nil
+        let again = isPast ? sought : nil
+        if again != nil { sought = nil }
         if let movement { moved(movement) }
+        if let again { show(again.message, isQuote: again.isQuote) }
         counter = BelowCounter()
         arrivals = ArrivalsSaid()
         // Whatever the old lines stood at.
@@ -336,12 +360,18 @@ public final class ReadingModel {
         guard isOnScreen != wasOnScreen else { return }
         if isOnScreen {
             if let newest { arrivals.seen(newest) }
+            goToFound()
         } else {
-            stopJump()
+            if sought == nil { stopJump() }
             movement = nil
             target = nil
             arrivalTimer?.cancel()
             arrivalTimer = nil
+            // The list was on its way there: once more when the room is back.
+            arrival = nil
+            if let sought, isGoing, let newest {
+                found = (TimelineLines.id(ofMessage: sought.message), newest.epoch, newest.version)
+            }
         }
         settle()
     }
@@ -422,8 +452,15 @@ public final class ReadingModel {
     }
 
     private func goToFound() {
-        guard let found, let drawn, drawn.epoch == found.epoch, drawn.version >= found.version else { return }
+        guard isOnScreen, let found, let drawn, drawn.epoch == found.epoch, drawn.version >= found.version else {
+            return
+        }
         self.found = nil
+        // Deleted after it was found.
+        guard sought == nil || drawn.rows.time(found.line) != nil else {
+            sought = nil
+            return around.tell(L10n.mobile_show_gone)
+        }
         go(to: .line(found.line))
     }
 
@@ -438,6 +475,60 @@ public final class ReadingModel {
         target = nil
         reporter.pause()
         return movements
+    }
+
+    // A message that is named
+
+    /// The list is on its way to it.
+    private var isGoing: Bool { sought != nil && !seekWaits && seek == nil && found == nil }
+
+    private func startSeek() {
+        guard let calls, let sought, seekWaits, let newest, !newest.isUnreadable else { return }
+        seekWaits = false
+        let seek = MessageSeek(calls: calls, clock: around.clock, tracker: tracker, log: log) { [weak self] in
+            self?.sought($0)
+        }
+        self.seek = seek
+        seek.start(sought.message, isQuote: sought.isQuote)
+        showSeek()
+    }
+
+    private func sought(_ end: MessageSeek.End) {
+        guard let sought else { return }
+        seek = nil
+        switch end {
+        case .shown(let epoch, let version):
+            found = (TimelineLines.id(ofMessage: sought.message), epoch, version)
+            goToFound()
+        case .inThread:
+            if newest?.rows.contains(where: { $0.id == sought.message }) == true {
+                goWhenDrawn(TimelineLines.id(ofMessage: sought.message))
+            } else {
+                self.sought = nil
+                around.tell(L10n.mobile_room_only_reading)
+            }
+        case .none(let sentence):
+            self.sought = nil
+            if let sentence { around.tell(sentence) }
+        case .noPage(let sentence):
+            self.sought = nil
+            // Else the line at the top says it, before the person's eyes.
+            if !showsTop, let sentence { around.tell(sentence) }
+        }
+        showSeek()
+    }
+
+    private func showSeek() {
+        let isSeeking = seek != nil
+        guard self.isSeeking != isSeeking else { return }
+        self.isSeeking = isSeeking
+        jumpChanged()
+    }
+
+    private func light(_ line: String) {
+        lit = line
+        litTimer?.cancel()
+        litTimer = after(Self.litTime) { $0.lit = nil }
     }
 
     // What takes time

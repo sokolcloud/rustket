@@ -44,6 +44,18 @@ final class RoomLinkTests: XCTestCase {
             revision: revision, filter: filter, loaded: loaded, sections: rids.isEmpty ? [] : [section])
     }
 
+    /// The person goes elsewhere before the way has asked for anything.
+    func testAWayThatEndsBeforeItsBeginning() async throws {
+        app.roomRequest = RoomRequest(server: "a", rid: "outside", path: nil)
+        app.isCalm = true
+        app.followRequest()
+        XCTAssertTrue(app.roomRequest == nil)
+        app.dropRequest()
+        try await quietWindow(0.05)
+        XCTAssertFalse(app.isOnTheWay)
+        XCTAssertEqual(a.targets, [])
+    }
+
     private func model(_ account: FakeAccount) -> AccountModel { app.accounts[account === a ? 0 : 1] }
 
     private func publish(_ account: FakeAccount, _ list: RoomListSnapshot) async throws {
@@ -114,6 +126,16 @@ final class RoomLinkTests: XCTestCase {
         try await publish(a, list(11, "later"))
         XCTAssertEqual(app.places, [])
         try await publish(b, list(12, loaded: false, "saved", "later"))
+        XCTAssertEqual(app.navigator.path, HomePath(server: "b", places: [.room(rid: "later")]))
+        XCTAssertTrue(app.roomRequest == nil)
+    }
+
+    func testARoomThatComesInTheBackgroundOpensWithTheApp() async throws {
+        try await waitForB()
+        await app.scene(.background)?.value
+        try await publish(b, list(11, "later"))
+        XCTAssertEqual(app.places, [])
+        app.scene(.active)
         XCTAssertEqual(app.navigator.path, HomePath(server: "b", places: [.room(rid: "later")]))
         XCTAssertTrue(app.roomRequest == nil)
     }

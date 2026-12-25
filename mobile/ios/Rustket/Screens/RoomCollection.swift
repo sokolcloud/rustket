@@ -310,8 +310,8 @@ final class RoomCollectionController: UIViewController, UICollectionViewDelegate
         list.accessibilityIdentifier = "rooms.list"
         // Under the lines and as large as the list: it covers the strip's place too.
         let place = TouchWatch.Place()
-        place.touches.held = { [weak self, weak place] down in
-            self?.touch(down, at: place.map { $0.convert($0.touches.downAt, to: self?.list) })
+        place.touches.held = { [weak self, weak place] point in
+            self?.touch(point != nil, at: point.flatMap { place?.convert($0, to: self?.list) })
         }
         list.backgroundView = place
         let cell = UICollectionView.CellRegistration<UICollectionViewListCell, LineKey> { [weak self] cell, _, key in

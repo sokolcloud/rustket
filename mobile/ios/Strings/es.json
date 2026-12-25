@@ -665,6 +665,7 @@
     "mobile.room.image_failed": "La imagen no se cargó. Toca para volver a intentarlo.",
     "mobile.room.left_maybe_sent": "%{room}: puede que tu mensaje se haya enviado. Abre la sala para comprobarlo.",
     "mobile.room.left_not_sent": "%{room}: tu mensaje no se envió. Abre la sala para volver a intentarlo.",
+    "mobile.room.link_action": "Enlace: %{text}",
     "mobile.room.load_older": "Cargar mensajes anteriores",
     "mobile.room.mark_read_failed": "La sala sigue como no leída en el servidor: %{error}",
     "mobile.room.marked_read": "Marcado como leído",

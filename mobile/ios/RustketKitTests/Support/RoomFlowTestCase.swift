@@ -87,7 +87,7 @@ class RoomFlowTestCase: FlowTestCase {
         let app = phone.app!
         var printed = phone.log.lines.joined(separator: "\n")
         let models: [Any] =
-            [app, app.navigator, app.lifecycle, app.messages, app.leave, app.roomPrefs]
+            [app, app.navigator, app.lifecycle, app.messages, app.leave, app.roomPrefs, app.way, app.readRule]
             + app.accounts.flatMap { [$0, $0.rooms, $0.strip, $0.said, $0.login] as [Any] }
             + [rooms.shown, rooms.shown.items, app.places, rooms.place("demo-design"), account.said.key(account.state)]
             + [phone.pictures as Any, app.roomRequest as Any, rooms.outcome as Any]

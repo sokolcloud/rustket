@@ -221,6 +221,19 @@ final class RoomSearchTests: XCTestCase {
         }
     }
 
+    /// However often: a person would stand before a tapped room that never comes.
+    func testPagesThatUIKitRefusesOftenCome() async throws {
+        pages = way(from: list)
+        let refusal = try Refusal(try XCTUnwrap(pages))
+        defer { refusal.end() }
+        // One try can be refused twice: the way back to the old pages, and the new ones.
+        refusal.left = 15
+        cover.path = [1]
+        try await waitUntil("the page", timeout: 40) { self.pages?.viewControllers.count == 2 }
+        XCTAssertEqual(refusal.left, 0)
+        XCTAssertEqual(cover.path, [1])
+    }
+
     /// What iOS 26 does then, on every system: it leaves the pages as they are and says nothing.
     func testPagesThatUIKitRefusesAreAskedForAgain() async throws {
         pages = way(from: list)

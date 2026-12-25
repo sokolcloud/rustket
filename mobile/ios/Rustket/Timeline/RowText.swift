@@ -2,14 +2,15 @@ import RustketKit
 import SwiftUI
 
 extension EnvironmentValues {
-    /// Something of the row is covered: a tap anywhere on it shows it, and no text of it can be selected.
-    var isCovered: Bool {
-        get { self[CoveredKey.self] }
-        set { self[CoveredKey.self] = newValue }
+    /// What holds the text takes each tap on it, a covered row or a quote that leads to its message: no text there
+    /// can be selected.
+    var takesTaps: Bool {
+        get { self[TakesTapsKey.self] }
+        set { self[TakesTapsKey.self] = newValue }
     }
 }
 
-private struct CoveredKey: EnvironmentKey {
+private struct TakesTapsKey: EnvironmentKey {
     static let defaultValue = false
 }
 
@@ -21,18 +22,18 @@ struct BlocksView: View, Unprinted {
     /// Selection doubles the work of a text on screen: hundreds of them would hold up the scrolling.
     private static let mostSelectable = 60
 
-    @Environment(\.isCovered) private var isCovered
+    @Environment(\.takesTaps) private var takesTaps
 
     /// A text that can be selected takes every tap for itself: a link in it would lead nowhere.
-    static func isSelectable(_ block: RichBlock, of count: Int, isCovered: Bool) -> Bool {
-        count <= mostSelectable && !isCovered && !block.runs.contains { $0.link != nil }
+    static func isSelectable(_ block: RichBlock, of count: Int, takesTaps: Bool) -> Bool {
+        count <= mostSelectable && !takesTaps && !block.runs.contains { $0.link != nil }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(blocks.indices, id: \.self) { index in
                 let block = blocks[index]
-                BlockView(block: block, isSelectable: Self.isSelectable(block, of: blocks.count, isCovered: isCovered))
+                BlockView(block: block, isSelectable: Self.isSelectable(block, of: blocks.count, takesTaps: takesTaps))
                     .padding(.top, index == 0 ? 0 : Self.spacing)
                     .bars(block.quoteDepth)
             }

@@ -2235,6 +2235,11 @@ public enum L10n {
         LocalizedText(key: "mobile.room.left_not_sent", args: [TextArg(name: "room", value: room.textValue)])
     }
 
+    /// Link: %{text}
+    public static func mobile_room_link_action(text: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.room.link_action", args: [TextArg(name: "text", value: text.textValue)])
+    }
+
     /// Load older messages
     public static let mobile_room_load_older = LocalizedText(key: "mobile.room.load_older", args: [])
 

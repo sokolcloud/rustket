@@ -112,7 +112,7 @@ final class ReadingRulesTests: XCTestCase {
 
     func testWhereThatRowGoesInAnotherArea() {
         func again(_ top: CGFloat, row: CGFloat = 100, divider: CGFloat = 40) -> CGFloat? {
-            RevealPlace.again(top, row: row, divider: divider, in: 100...600)
+            RevealedLine(top: top, row: row, divider: divider).again(in: 100...600)
         }
         for top in [140, 300, 500] as [CGFloat] { XCTAssertNil(again(top)) }
         XCTAssertEqual(again(120), 140)
@@ -122,7 +122,20 @@ final class ReadingRulesTests: XCTestCase {
         XCTAssertEqual(again(100, row: 480), 120)
         XCTAssertNil(again(120, row: 480))
         XCTAssertNil(again(90, row: 501))
-        XCTAssertNil(RevealPlace.again(0, row: 10, in: 5...5))
+        XCTAssertNil(RevealedLine(top: 0, row: 10).again(in: 5...5))
+    }
+
+    func testWhetherThatRowIsWhole() {
+        func isWhole(_ top: CGFloat, row: CGFloat = 100, divider: CGFloat = 40) -> Bool {
+            RevealedLine(top: top, row: row, divider: divider).isWhole(in: 100...600)
+        }
+        for top in [139.6, 300, 500.4] as [CGFloat] { XCTAssertTrue(isWhole(top)) }
+        for top in [139, 501] as [CGFloat] { XCTAssertFalse(isWhole(top)) }
+        XCTAssertTrue(isWhole(100, divider: 0))
+        XCTAssertFalse(isWhole(100, row: 501, divider: 0))
+        // Nothing to move, and still not all of it on screen.
+        XCTAssertNil(RevealedLine(top: 120, row: 480, divider: 40).again(in: 100...600))
+        XCTAssertFalse(isWhole(120, row: 480))
     }
 
     // The end of the list

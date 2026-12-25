@@ -665,6 +665,7 @@
     "mobile.room.image_failed": "โหลดรูปภาพไม่สำเร็จ แตะเพื่อลองอีกครั้ง",
     "mobile.room.left_maybe_sent": "%{room}: ข้อความของคุณอาจถูกส่งไปแล้ว เปิดห้องเพื่อตรวจสอบ",
     "mobile.room.left_not_sent": "%{room}: ข้อความของคุณยังไม่ถูกส่ง เปิดห้องเพื่อลองอีกครั้ง",
+    "mobile.room.link_action": "ลิงก์: %{text}",
     "mobile.room.load_older": "โหลดข้อความก่อนหน้า",
     "mobile.room.mark_read_failed": "บนเซิร์ฟเวอร์ ห้องนี้ยังอยู่ในสถานะยังไม่ได้อ่าน: %{error}",
     "mobile.room.marked_read": "ทำเครื่องหมายว่าอ่านแล้วเรียบร้อย",

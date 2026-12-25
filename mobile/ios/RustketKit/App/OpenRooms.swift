@@ -8,9 +8,14 @@ import RustketCore
 final class OpenRooms {
     private var models: [String: RoomModel] = [:]
     @ObservationIgnored private var server: String?
+    @ObservationIgnored private var rids: [String] = []
     /// The scene is active, which it is not under a pull of Notification Center either.
     private(set) var isActive = false
     @ObservationIgnored private var watch = 0
+    /// A room that was opened before its place is there.
+    @ObservationIgnored private var early: OpenedRoom?
+    /// Those that the list has not had since they were opened by a link: that it lacks them says nothing.
+    @ObservationIgnored private var unlisted: Set<String> = []
 
     func model(_ rid: String) -> RoomModel? { models[rid] }
 
@@ -24,7 +29,39 @@ final class OpenRooms {
             models[rid] = nil
         }
         server = path?.server
-        for rid in rids where models[rid] == nil { models[rid] = make(rid) }
+        self.rids = rids
+        unlisted.formIntersection(models.keys)
+        for rid in rids where models[rid] == nil {
+            let model = make(rid)
+            // One that had ended by then has left the path while it was made.
+            if self.rids.contains(rid), self.server == path?.server { models[rid] = model } else { model?.close() }
+        }
+    }
+
+    /// Runs `move`, which gives this room a place. When that place has a room already, or there is none, the new
+    /// one is let go of: a room is never open twice.
+    func bring(_ opened: OpenedRoom?, _ move: () -> Void) {
+        early = opened
+        move()
+        early?.close()
+        early = nil
+    }
+
+    /// The room of `bring`, for the model that is made for it.
+    func takeEarly(_ rid: String) -> OpenedRoom? {
+        guard let opened = early, opened.calls.rid() == rid else { return nil }
+        early = nil
+        unlisted.insert(rid)
+        return opened
+    }
+
+    func isUnlisted(_ rid: String) -> Bool { unlisted.contains(rid) }
+
+    func listHas(_ rid: String) { unlisted.remove(rid) }
+
+    /// What was looked for in a room under another page is not any more.
+    func covered(by top: HomePlace?) {
+        for (rid, model) in models where top != .room(rid: rid) { model.reading.stopSeek() }
     }
 
     func close() {

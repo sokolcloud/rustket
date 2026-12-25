@@ -16,10 +16,8 @@ struct RoomScreen: View, Unprinted {
         let model = (app.selectedAccount?.id == account.id ? app.room(rid) : nil) ?? kept
         ZStack {
             if let model {
-                RoomPage(account: account, model: model) { [app] in
-                    app.messages.post(L10n.mobile_room_no_app_for_link)
-                }
-                .id(ObjectIdentifier(model))
+                RoomPage(app: app, account: account, model: model)
+                    .id(ObjectIdentifier(model))
             }
         }
         .onChange(of: model.map(ObjectIdentifier.init), initial: true) { kept = model }
@@ -29,10 +27,9 @@ struct RoomScreen: View, Unprinted {
 
 /// Everything of one model.
 struct RoomPage: View, Unprinted {
+    let app: AppModel
     let account: AccountModel
     let model: RoomModel
-    /// The system has no app for a link.
-    let refused: @MainActor () -> Void
 
     @Environment(\.texts) private var texts
     @Environment(\.avatars) private var avatars
@@ -42,6 +39,7 @@ struct RoomPage: View, Unprinted {
     @Environment(LowerBars.self) private var lowerBars: LowerBars?
     @ScaledMetric(relativeTo: .body) private var row = LayoutRules.row
     @State private var acts = TimelineActs()
+    @State private var opener = LinkOpener()
     /// Grows when the phone may say dates and times in another way.
     @State private var changes = 0
     @State private var stripHeight: CGFloat = 0
@@ -75,7 +73,8 @@ struct RoomPage: View, Unprinted {
             : RoomEnd(reason: reason, hasLocked: model.hasLocked)
         let hasStrip = account.strip.isShown
         let below = isLarge ? 0 : endHeight
-        let bar = place == .list ? model.reading.bar : nil
+        // Nothing is read, and nothing can be marked, in a room that is only looked at.
+        let bar = place == .list && model.header?.send != .notJoined ? model.reading.bar : nil
         // The first one is the last to go where there is little room.
         let optional = [
             hasStrip ? stripHeight : 0, bar == nil ? 0 : barHeight, note != nil && !isLarge ? noteHeight : 0,
@@ -182,10 +181,21 @@ struct RoomPage: View, Unprinted {
             RoomTimeline(
                 model: model, view: model.view,
                 drawing: TimelineDrawing(texts: texts, formats: formats, avatars: avatars, acts: acts), end: end,
-                top: top, bottom: bottom, isShown: isShown, target: model.reading.target
-            ) { [openURL, refused] url in
+                top: top, bottom: bottom, isShown: isShown, target: model.reading.target,
+                lit: model.reading.lit
+            ) { [app, openURL, opener, weak model] link in
                 // Not the page: the list keeps this, and the page's state keeps the list's acts.
-                openURL(url) { if !$0 { refused() } }
+                guard let model else { return }
+                Task {
+                    // Not when another tap came meanwhile, nor when the page has gone.
+                    guard await app.follow(link: link.absoluteString, in: model) else { return }
+                    opener.open(link, { openURL($0, completion: $1) }) {
+                        app.messages.post(L10n.mobile_room_no_app_for_link)
+                    }
+                }
+            } goToQuoted: { [app, weak model] quoted, message in
+                guard let model else { return }
+                Task { await app.follow(quote: quoted, of: message, in: model) }
             }
             .ignoresSafeArea()
         } else {
@@ -204,7 +214,7 @@ struct RoomPage: View, Unprinted {
                 TimelineButton(text: L10n.room_timeline_retry) { model.retry() }
                     .accessibilityIdentifier("timeline.retry")
             }
-        case .closed(let sentence):
+        case .closed(let sentence), .unreadable(let sentence):
             grey(sentence)
         case .locked(let note):
             EncryptionPanel(note: note)

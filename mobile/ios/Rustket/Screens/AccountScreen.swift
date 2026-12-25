@@ -33,6 +33,7 @@ struct AccountScreen: View {
             person
             ConnectionCard(account: account)
             if app.showsSecretsInMemory { SecretsInMemoryLine() }
+            ReadRuleChoice(rule: app.readRule)
             VStack(spacing: 12) {
                 LogoutButton(app: app, account: account)
                 SecondaryButton(label: L10n.status_menu_remove_server, role: .destructive) {

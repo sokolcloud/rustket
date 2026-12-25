@@ -5,6 +5,7 @@ import SwiftUI
 struct SearchingBar: View {
     /// There is no connection: nothing is on its way.
     var waits = false
+    var height: CGFloat = 4
 
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @Environment(\.scenePhase) private var phase
@@ -23,9 +24,11 @@ struct SearchingBar: View {
                     .offset(x: isStill ? (width - part) / 2 : -part + (width + part) * way)
             }
         }
-        .frame(height: 4)
-        .background(Color(.quaternarySystemFill))
+        .frame(height: height)
+        .background(Color(.quaternarySystemFill), ignoresSafeAreaEdges: [])
         .clipped()
+        // Else VoiceOver's frame is as wide as what runs through the bar.
+        .contentShape(.accessibility, .rect)
         .accessibilityElement(children: .ignore)
     }
 }

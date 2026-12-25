@@ -72,23 +72,19 @@ final class RoomTapsWalk: WalkCase {
         try await walk.expectOnlyRead(server, [])
     }
 
-    /// A tap on a link leaves for the browser, with the link's address: the mock is asked for its page. The room is
-    /// as it was afterwards.
+    /// A link to a message of this server leads to it in the app, and back to the room as it was.
     @MainActor
     func testLink() async throws {
-        let (walk, server) = try await atLinks()
-        let mark = try await walk.needRest()
+        let (walk, _) = try await atLinks()
         try walk.link(in: "row.demo-blocks-links", to: "/channel/release-planning?msg=demo-long-h200").tap()
-        try await walk.need("a tap on a link does not leave the app") { walk.app.state != .runningForeground }
-        try await walk.needPage(server, "/channel/release-planning", query: "msg=demo-long-h200")
-        walk.app.activate()
-        try await walk.need("the room is gone after the browser") {
-            walk.app.state == .runningForeground && walk.element("row.demo-blocks-links").exists
+        try await walk.needPlace("release-planning")
+        try await walk.need("the message of the link is not there") {
+            (try? walk.frame.line(Walk.message(200))) != nil
         }
-        try await walk.needRest()
-        walk.expectStill(try walk.seen(since: mark), after: "a link")
-        // It was read before.
-        try await walk.expectOnlyRead(server, [])
+        XCTAssertEqual(walk.app.state, .runningForeground, "a link to a message leaves the app")
+        walk.app.navigationBars.buttons.firstMatch.tap()
+        try await walk.needPlace("formatting")
+        try await walk.need("the room is not as it was") { walk.element("row.demo-blocks-links").exists }
     }
 
     /// A link that no app takes is answered with a sentence: the simulator has no mail.

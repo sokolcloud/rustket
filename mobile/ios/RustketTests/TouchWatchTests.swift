@@ -36,18 +36,18 @@ final class TouchWatchTests: XCTestCase {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = UIWindow(windowScene: try XCTUnwrap(scene))
         window.addSubview(place)
-        var told: [Bool] = []
+        var told: [CGPoint?] = []
         place.touches.held = { told.append($0) }
-        let finger = Finger(CGPoint(x: 10, y: 20))
+        let point = CGPoint(x: 10, y: 20)
+        let finger = Finger(point)
         func down() { place.touches.touchesBegan([finger], with: UIEvent()) }
         func up() { place.touches.touchesEnded([finger], with: UIEvent()) }
 
         down()
-        XCTAssertEqual(told, [true])
-        XCTAssertEqual(place.touches.downAt, CGPoint(x: 10, y: 20))
+        XCTAssertEqual(told, [point])
         up()
-        XCTAssertEqual(told, [true])
-        try await waitUntil("the end") { told == [true, false] }
+        XCTAssertEqual(told, [point])
+        try await waitUntil("the end") { told == [point, nil] }
 
         // Down again before the end was told: the first touch's end does not end the second.
         told = []
@@ -55,9 +55,9 @@ final class TouchWatchTests: XCTestCase {
         up()
         down()
         try await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(told, [true, true])
+        XCTAssertEqual(told, [point, point])
         place.removeFromSuperview()
-        XCTAssertEqual(told, [true, true, false])
+        XCTAssertEqual(told, [point, point, nil])
         XCTAssertNil(place.touches.view)
     }
 }

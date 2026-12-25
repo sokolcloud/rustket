@@ -39,11 +39,11 @@ final class RowLooksTests: XCTestCase {
         let words = RichBlock(.paragraph, [RichRun("words")])
         let link = RichBlock(
             .paragraph, [RichRun("the "), RichRun("notes", link: URL(string: "https://example.org/notes"))])
-        XCTAssertTrue(BlocksView.isSelectable(words, of: 60, isCovered: false))
-        XCTAssertFalse(BlocksView.isSelectable(words, of: 61, isCovered: false))
-        XCTAssertFalse(BlocksView.isSelectable(link, of: 1, isCovered: false))
+        XCTAssertTrue(BlocksView.isSelectable(words, of: 60, takesTaps: false))
+        XCTAssertFalse(BlocksView.isSelectable(words, of: 61, takesTaps: false))
+        XCTAssertFalse(BlocksView.isSelectable(link, of: 1, takesTaps: false))
         // There a tap anywhere shows what is covered.
-        XCTAssertFalse(BlocksView.isSelectable(words, of: 1, isCovered: true))
+        XCTAssertFalse(BlocksView.isSelectable(words, of: 1, takesTaps: true))
     }
 
     /// The whole row takes the tap that shows a spoiler, and it is as high as a finger.
@@ -76,26 +76,43 @@ final class RowLooksTests: XCTestCase {
         for style in [UIUserInterfaceStyle.light, .dark] {
             let traits = UITraitCollection(userInterfaceStyle: style)
             for (what, words, behind) in pairs {
-                let contrast = Self.contrast(words.resolvedColor(with: traits), behind.resolvedColor(with: traits))
+                let contrast = Contrast.of(words.resolvedColor(with: traits), behind.resolvedColor(with: traits))
                 XCTAssertGreaterThanOrEqual(contrast, 4.5, "\(what), style \(style.rawValue)")
             }
         }
         let all = BadgePalette.of(.groupMention, dark: false)
         XCTAssertGreaterThanOrEqual(
-            Self.contrast(UIColor(Color(rgb: all.content)), UIColor(Color(rgb: all.background))), 4.5)
+            Contrast.of(UIColor(Color(rgb: all.content)), UIColor(Color(rgb: all.background))), 4.5)
     }
+}
 
-    private static func contrast(_ one: UIColor, _ other: UIColor) -> Double {
+/// How well words can be read on a ground.
+enum Contrast {
+    static func of(_ one: UIColor, _ other: UIColor) -> Double {
         let (light, dark) = (max(luminance(one), luminance(other)), min(luminance(one), luminance(other)))
         return (light + 0.05) / (dark + 0.05)
     }
 
-    private static func luminance(_ color: UIColor) -> Double {
+    private static func parts(_ color: UIColor) -> [CGFloat] {
         var (red, green, blue) = (CGFloat(0), CGFloat(0), CGFloat(0))
         color.getRed(&red, green: &green, blue: &blue, alpha: nil)
-        func linear(_ part: CGFloat) -> Double {
+        return [red, green, blue]
+    }
+
+    /// A colour of this strength over another one.
+    static func mix(_ color: UIColor, _ strength: CGFloat, over ground: UIColor, _ traits: UITraitCollection)
+        -> UIColor
+    {
+        let mixed = zip(parts(ground.resolvedColor(with: traits)), parts(color.resolvedColor(with: traits))).map {
+            $0 * (1 - strength) + $1 * strength
+        }
+        return UIColor(red: mixed[0], green: mixed[1], blue: mixed[2], alpha: 1)
+    }
+
+    private static func luminance(_ color: UIColor) -> Double {
+        let linear = parts(color).map { part in
             part <= 0.04045 ? Double(part) / 12.92 : pow((Double(part) + 0.055) / 1.055, 2.4)
         }
-        return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
     }
 }

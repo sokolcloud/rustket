@@ -5,6 +5,8 @@ import RustketCore
 public struct RowAction: Equatable, Sendable, Unprinted {
     public enum Kind: Equatable, Sendable, Unprinted {
         case open(URL)
+        /// Goes to the message of this id, which the row quotes.
+        case goToQuoted(String)
         /// Shows a collapsed row.
         case show
         /// Shows the row's spoilers.
@@ -16,12 +18,15 @@ public struct RowAction: Equatable, Sendable, Unprinted {
 }
 
 /// What VoiceOver hears of a row, which is one element. Its label takes the links away as elements of their
-/// own, so the actions are the only way to them.
+/// own, so the actions are the only way to them. So it is with the quotes that lead to their message.
 public struct RowSpoken: Equatable, Sendable, Unprinted {
     public let label: String
     public let actions: [RowAction]
 
-    /// The most links that become actions.
+    /// What a double tap on the row does: it shows what is collapsed or covered. Nil: nothing.
+    public var shows: RowAction.Kind? { actions.last { $0.kind == .show || $0.kind == .uncover }?.kind }
+
+    /// The most links and quotes that become actions.
     static let maxLinks = 50
     private static let maxName = 100
 
@@ -35,17 +40,45 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
         actions = words.actions
     }
 
+    /// A link or a quote before its name is settled.
+    private struct Way: Equatable {
+        let kind: RowAction.Kind
+        let name: String
+        /// With more in it, for two that have the same name.
+        var longer: String?
+
+        var isQuote: Bool { if case .goToQuoted = kind { true } else { false } }
+
+        /// No two names are the same.
+        static func named(_ ways: [Way]) -> [RowAction] {
+            let same = Dictionary(grouping: ways, by: \.name)
+            var taken: Set<String> = []
+            return ways.map { way in
+                let isShared = same[way.name].map { $0.count > 1 } ?? false
+                let name = isShared ? way.longer ?? way.name : way.name
+                var (free, number) = (name, 1)
+                while !taken.insert(free).inserted {
+                    number += 1
+                    free = "\(name) \(number)"
+                }
+                return RowAction(name: free, kind: way.kind)
+            }
+        }
+    }
+
     private struct Words {
         let texts: Texts
         private(set) var lines: [String] = []
-        private var links: [RowAction] = []
+        private var links: [Way] = []
         private var shows: String?
         private var isCovered = false
 
         init(texts: Texts) { self.texts = texts }
 
         var actions: [RowAction] {
-            links + (shows.map { [RowAction(name: $0, kind: .show)] } ?? [])
+            // While something is covered a tap anywhere shows it, on a quote too.
+            Way.named(links.filter { !isCovered || !$0.isQuote })
+                + (shows.map { [RowAction(name: $0, kind: .show)] } ?? [])
                 + (isCovered ? [RowAction(name: spoiler, kind: .uncover)] : [])
         }
 
@@ -87,8 +120,7 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
                 add([file.lock, file.kind, file.title, file.size])
                 add(file.caption)
             case .quote(let quote)?:
-                let title = quote.author.map { L10n.room_composer_quoting(user: $0) } ?? L10n.room_composer_format_quote
-                add([texts.resolve(title), quote.time])
+                add(quote)
                 add(quote.text)
             case .card(let card)?:
                 // The address is long: only the action says it.
@@ -99,6 +131,22 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             case nil: break
             }
             for child in node.children { add(child) }
+        }
+
+        private mutating func add(_ quote: QuoteLook) {
+            if let author = quote.author {
+                add([texts.resolve(L10n.room_composer_quoting(user: author)), quote.time])
+            } else {
+                let title = quote.time.map { L10n.mobile_room_quote_at(time: $0) } ?? L10n.room_composer_format_quote
+                add(texts.resolve(title))
+            }
+            guard let id = quote.messageId else { return }
+            let jump = texts.resolve(L10n.room_render_jump_to_message)
+            let author = quote.author.map { shortened($0) ?? $0 }
+            offer(
+                Way(
+                    kind: .goToQuoted(id), name: (author ?? quote.time).map { "\(jump) (\($0))" } ?? jump,
+                    longer: author.flatMap { author in quote.time.map { "\(jump) (\(author), \($0))" } }))
         }
 
         private mutating func add(_ blocks: [RichBlock]) {
@@ -149,19 +197,28 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             let address = LinkRules.words(link)
             // Without words of its own, and with a place that is too long to be said.
             guard var name = SpokenRules.said(words) ?? address else { return }
-            let short = name.prefix(maxName)
-            if short.endIndex != name.endIndex, name != address {
+            if let short = shortened(name), name != address {
                 if link.absoluteString.hasPrefix(name) {
                     // The address as its own words keeps its place.
                     guard let address else { return }
                     name = address
                 } else {
-                    name = short + RichRules.ellipsis
+                    name = short
                 }
             }
             if let place { name += " (\(place))" }
-            let action = RowAction(name: name, kind: .open(link))
-            if !links.contains(action) { links.append(action) }
+            // The words are anybody's and could sound like another action.
+            offer(Way(kind: .open(link), name: texts.resolve(L10n.mobile_room_link_action(text: name))))
+        }
+
+        /// Nil: it is short enough.
+        private func shortened(_ name: String) -> String? {
+            let short = name.prefix(maxName)
+            return short.endIndex == name.endIndex ? nil : short + RichRules.ellipsis
+        }
+
+        private mutating func offer(_ way: Way) {
+            if links.count < maxLinks, !links.contains(way) { links.append(way) }
         }
     }
 }

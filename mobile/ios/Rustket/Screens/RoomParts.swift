@@ -10,22 +10,29 @@ enum RoomArea: Equatable, Unprinted {
     case locked(EncryptionNote)
     case failed(LocalizedText)
     case closed(LocalizedText)
+    /// The server does not show it to one who is no member.
+    case unreadable(LocalizedText)
 
     @MainActor
     init(_ model: RoomModel) {
         self.init(
             model.phase, model.content, EncryptionNote(model.header),
-            hasMessages: model.view.lines.contains(where: \.isMessage))
+            hasMessages: model.view.lines.contains(where: \.isMessage), unreadable: model.unreadable)
     }
 
-    init(_ phase: RoomPhase, _ content: RoomContent, _ note: EncryptionNote?, hasMessages: Bool) {
+    init(
+        _ phase: RoomPhase, _ content: RoomContent, _ note: EncryptionNote?, hasMessages: Bool,
+        unreadable: LocalizedText? = nil
+    ) {
         switch phase {
         case .failed(let sentence): self = .failed(sentence)
         case .closed(let sentence) where sentence != L10n.mobile_room_closed_gone: self = .closed(sentence)
         case .opening: self = .loading
         // Of a room that is gone the page goes too, as it was; a short message says why.
         case .closed, .open:
-            if let note, !hasMessages {
+            if let unreadable {
+                self = .unreadable(unreadable)
+            } else if let note, !hasMessages {
                 self = .locked(note)
             } else {
                 switch content {

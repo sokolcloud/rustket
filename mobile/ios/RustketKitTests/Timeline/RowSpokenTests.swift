@@ -88,7 +88,8 @@ final class RowSpokenTests: XCTestCase {
             attachments: [R.preview(), R.card(title: "x", link: "file:///etc/hosts")])
         let actions = spoken(row).actions
         XCTAssertEqual(
-            actions.map(\.name), ["the plan", "bank.example (evil.example)", "A page (https://example.org/a)"])
+            actions.map(\.name),
+            ["Link: the plan", "Link: bank.example (evil.example)", "Link: A page (https://example.org/a)"])
         XCTAssertEqual(
             actions.map(\.kind),
             ["https://a.example/1", "https://evil.example/", "https://example.org/a"].compactMap {
@@ -106,7 +107,7 @@ final class RowSpokenTests: XCTestCase {
             ("https://other.example:8443/x", "other.example"), ("https://www.other.example/", "other.example"),
             ("https://shop.example@other.example/", "other.example"), ("mailto:a@Other.example?x", "other.example"),
         ]
-        for (link, place) in places { XCTAssertEqual(name(link, " (\(place)) and"), "Shop (\(place))", link) }
+        for (link, place) in places { XCTAssertEqual(name(link, " (\(place)) and"), "Link: Shop (\(place))", link) }
         // The sender's own words.
         let others = [
             ("https://other.example/shop.example", "shop.example"),
@@ -117,7 +118,7 @@ final class RowSpokenTests: XCTestCase {
             ("mailto:shop.example@other.example", "shop.example"),
             ("https://other.example/", "https"), ("https://other.example/", ""),
         ]
-        for (link, words) in others { XCTAssertEqual(name(link, " (\(words))"), "Shop", link) }
+        for (link, words) in others { XCTAssertEqual(name(link, " (\(words))"), "Link: Shop", link) }
     }
 
     func testALinkThatACutTookIsNoAction() {
@@ -135,7 +136,7 @@ final class RowSpokenTests: XCTestCase {
         let place = "https://shop.example." + String(repeating: "sub.", count: 30) + "other.example"
         for (words, link) in [(place, place + "/"), (place + "/x", place + "/x")] {
             let row = R.row(R.rich(R.block(.paragraph, R.span(words, link: link))))
-            XCTAssertEqual(spoken(row).actions.map(\.name), [link])
+            XCTAssertEqual(spoken(row).actions.map(\.name), ["Link: " + link])
         }
     }
 
@@ -157,9 +158,9 @@ final class RowSpokenTests: XCTestCase {
         XCTAssertEqual(actions.count, 51)
         XCTAssertEqual(actions.last?.kind, .uncover, "the links do not take its place")
         let long = R.span(String(repeating: "w", count: 5000), link: "https://a.example/")
-        XCTAssertEqual(spoken(R.row(R.rich(R.block(.paragraph, long)))).actions[0].name.count, 101)
+        XCTAssertEqual(spoken(R.row(R.rich(R.block(.paragraph, long)))).actions[0].name.count, "Link: ".count + 101)
         let blank = R.span("  ", link: "https://a.example/")
-        XCTAssertEqual(spoken(R.row(R.rich(R.block(.paragraph, blank)))).actions[0].name, "https://a.example/")
+        XCTAssertEqual(spoken(R.row(R.rich(R.block(.paragraph, blank)))).actions[0].name, "Link: https://a.example/")
     }
 
     /// Its place is outside the budget of the text and cannot be cut.
@@ -170,10 +171,81 @@ final class RowSpokenTests: XCTestCase {
         }
         let start = "https://" + String(repeating: "h", count: 200)
         for words in [" ", start] {
-            XCTAssertEqual(names(words, 512).map(\.count), [520])
+            XCTAssertEqual(names(words, 512).map(\.count), ["Link: ".count + 520])
             XCTAssertEqual(names(words, 513), [])
         }
-        XCTAssertEqual(names("notes", 8000), ["notes"])
+        XCTAssertEqual(names("notes", 8000), ["Link: notes"])
+    }
+
+    func testAQuoteWithAnIdLeadsToItsMessage() {
+        let row = R.row(
+            attachments: [
+                R.quote(author: "Priya", text: nil, id: "q1"), R.quote(author: "Sam", text: nil, id: "q2", depth: 1),
+                R.quote(author: "", text: nil, id: "q3"), R.quote(author: "", text: nil, id: "q4", atMs: nil),
+                R.quote(author: "Ann", text: nil, id: nil), R.quote(author: "Priya", text: nil, id: "q1"),
+                R.quote(author: String(repeating: "n", count: 300), text: nil, id: "q5"),
+            ])
+        let spoken = spoken(row)
+        XCTAssertEqual(
+            spoken.actions.prefix(4),
+            [
+                RowAction(name: "Jump to message (Priya)", kind: .goToQuoted("q1")),
+                RowAction(name: "Jump to message (Sam)", kind: .goToQuoted("q2")),
+                RowAction(name: "Jump to message (21 Dec 2026 at 10:30)", kind: .goToQuoted("q3")),
+                RowAction(name: "Jump to message", kind: .goToQuoted("q4")),
+            ])
+        XCTAssertEqual(spoken.actions.count, 5)
+        XCTAssertLessThan(spoken.actions[4].name.count, 130)
+        XCTAssertTrue(spoken.label.contains("\nQuote, 21 Dec 2026 at 10:30\nQuote\n"))
+    }
+
+    func testNoTwoActionsHaveTheSameName() {
+        let hour: Int64 = 3_600_000
+        let quotes = [
+            R.quote(author: "Sam", text: nil, id: "1"), R.quote(author: "Sam", text: nil, id: "2", atMs: R.at + hour),
+            R.quote(author: "Sam", text: nil, id: "3", atMs: R.at + hour), R.quote(author: "Ann", text: nil, id: "4"),
+            R.quote(author: "Leo", text: nil, id: "5", atMs: nil),
+            R.quote(author: "Leo", text: nil, id: "6", atMs: nil),
+        ]
+        let words = ["Jump to message (Ann)", "here", "here", "here 2"]
+        let spans = words.enumerated().flatMap { [R.span($1, link: "https://b.example/\($0)"), R.span(" ")] }
+        let text = TextBlock(kind: .paragraph, quoteDepth: 0, spans: spans)
+        XCTAssertEqual(
+            spoken(R.row(R.rich(text), attachments: quotes)).actions.map(\.name),
+            [
+                "Link: Jump to message (Ann)", "Link: here", "Link: here 2", "Link: here 2 2",
+                "Jump to message (Sam, 21 Dec 2026 at 10:30)", "Jump to message (Sam, 21 Dec 2026 at 11:30)",
+                "Jump to message (Sam, 21 Dec 2026 at 11:30) 2", "Jump to message (Ann)", "Jump to message (Leo)",
+                "Jump to message (Leo) 2",
+            ])
+    }
+
+    func testWhatADoubleTapShows() {
+        let spoiler = R.rich(R.block(.paragraph, R.span("s", spoiler: true), R.span("a", link: "https://b.example/1")))
+        XCTAssertEqual(spoken(R.row(spoiler)).shows, .uncover)
+        XCTAssertNil(spoken(R.row(spoiler), spoilers: true).shows)
+        XCTAssertEqual(spoken(R.row(collapsed: .ignoredAuthor)).shows, .show)
+        XCTAssertNil(spoken(R.row(attachments: [R.quote()])).shows)
+    }
+
+    /// Never what shows the row or its spoilers.
+    func testQuotesCountAsLinks() {
+        let quotes = (0..<32).map { R.quote(author: "q\($0)", text: nil, id: "q\($0)") }
+        func row(_ links: Int, _ collapsed: Collapsed? = nil, covers: Bool = false) -> MessageRow {
+            let spans = (0..<links).flatMap { [R.span("l", link: "https://b.example/\($0)"), R.span(" ")] }
+            let end = covers ? [R.span("s", spoiler: true)] : []
+            let text = TextBlock(kind: .paragraph, quoteDepth: 0, spans: spans + end)
+            return R.row(R.rich(text), attachments: quotes, collapsed: collapsed)
+        }
+        XCTAssertEqual(spoken(row(18)).actions.count, 50)
+        XCTAssertEqual(spoken(row(40)).actions.count, 50)
+        XCTAssertEqual(spoken(row(40)).actions.last?.kind, .goToQuoted("q9"))
+        // There a tap on a quote shows what is covered.
+        let covered = spoken(row(3, covers: true)).actions
+        XCTAssertEqual(covered.count, 4)
+        XCTAssertEqual(covered.last?.kind, .uncover)
+        XCTAssertEqual(spoken(row(3, covers: true), spoilers: true).actions.count, 35)
+        XCTAssertEqual(spoken(row(3, .ignoredAuthor)).actions.map(\.kind), [.show])
     }
 
     func testACoveredSpoilerIsHeardAsOne() {

@@ -11,6 +11,8 @@ final class TimelineActs {
     /// Shows the spoilers of a message, by its id.
     var uncover: (String) -> Void = { _ in }
     var open: (URL) -> Void = { _ in }
+    /// Goes to a quoted message; both by their ids: it, and the one that quotes it.
+    var goToQuoted: (_ quoted: String, _ message: String) -> Void = { _, _ in }
 }
 
 /// What the lines of a timeline are drawn with. Another one draws them all anew.

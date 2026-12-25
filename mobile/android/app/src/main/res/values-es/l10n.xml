@@ -705,6 +705,7 @@
     <string name="mobile_room_image_failed">La imagen no se cargó. Toca para volver a intentarlo.</string>
     <string name="mobile_room_left_maybe_sent">%1$s: puede que tu mensaje se haya enviado. Abre la sala para comprobarlo.</string>
     <string name="mobile_room_left_not_sent">%1$s: tu mensaje no se envió. Abre la sala para volver a intentarlo.</string>
+    <string name="mobile_room_link_action">Enlace: %1$s</string>
     <string name="mobile_room_load_older">Cargar mensajes anteriores</string>
     <string name="mobile_room_mark_read_failed">La sala sigue como no leída en el servidor: %1$s</string>
     <string name="mobile_room_marked_read">Marcado como leído</string>

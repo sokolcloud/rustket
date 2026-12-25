@@ -20,7 +20,7 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
     }
 
     /// "beginSuspended", "start", "suspend", "resume", and of the rooms "open", "older", "visible",
-    /// "hidden", "shown <id>", "markRead", "detach", in order.
+    /// "hidden", "shown <id>", "markRead", "locate", "reveal", "detach", in order.
     var calls: [String] { lock.withLock { recorded } }
 
     func count(_ call: String) -> Int { calls.filter { $0 == call }.count }
@@ -100,6 +100,10 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
     func roomListPrefs() -> RoomListPrefs { real.roomListPrefs() }
 
     func setRoomListPrefs(_ prefs: RoomListPrefs) { real.setRoomListPrefs(prefs) }
+
+    func markReadOnOpen() -> Bool { real.markReadOnOpen() }
+
+    func setMarkReadOnOpen(_ on: Bool) { real.setMarkReadOnOpen(on) }
 
     private func recording(_ account: any AccountCalls) -> any AccountCalls {
         RecordingAccount(
@@ -187,6 +191,20 @@ private final class RecordingRoom: RoomCalls {
     func markRead(includeThreads: Bool) async throws {
         record(includeThreads ? "markReadWithThreads" : "markRead")
         try await real.markRead(includeThreads: includeThreads)
+    }
+
+    func locate(_ messageId: String) async throws -> MessagePlace {
+        record("locate")
+        return try await real.locate(messageId)
+    }
+
+    func reveal(_ messageId: String, atMs: Int64) async throws -> Reveal {
+        record("reveal")
+        return try await real.reveal(messageId, atMs: atMs)
+    }
+
+    func quoteTarget(_ messageId: String, quoted: String) async throws -> LinkTarget? {
+        try await real.quoteTarget(messageId, quoted: quoted)
     }
 
     func detach() {
@@ -277,7 +295,18 @@ private final class RecordingAccount: AccountCalls {
     func fetchAsset(_ url: String) async throws -> Asset { try await real.fetchAsset(url) }
 
     func openRoom(_ rid: String, observer: any RoomObserver) async throws -> any RoomCalls {
-        let room = try await real.openRoom(rid, observer: RecordingRoomObserver(observer, see: rooms.see))
+        await opened(try await real.openRoom(rid, observer: RecordingRoomObserver(observer, see: rooms.see)))
+    }
+
+    func linkTarget(_ url: String) async -> LinkTarget? { await real.linkTarget(url) }
+
+    func openTarget(_ room: AskedRoom, observer: any RoomObserver) async throws -> any RoomCalls {
+        try await keepingErrors {
+            await opened(try await real.openTarget(room, observer: RecordingRoomObserver(observer, see: rooms.see)))
+        }
+    }
+
+    private func opened(_ room: any RoomCalls) async -> any RoomCalls {
         await rooms.passes()
         rooms.record("open")
         return RecordingRoom(room, record: rooms.record)

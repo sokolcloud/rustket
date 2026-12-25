@@ -55,6 +55,10 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     private var openedRooms: [FakeRoom] = []
     private var askedRooms: [String] = []
     private var openAnswer: (@Sendable (_ rid: String) async throws -> Void)?
+    private var askedTargets: [AskedRoom] = []
+    private var targetAnswer: (@Sendable (_ room: AskedRoom) async throws -> TimelineSnapshot)?
+    private var askedLinks: [String] = []
+    private var linkAnswer: (@Sendable (_ link: String) async -> LinkTarget?)?
 
     init(_ id: String = "a", state: AccountSnapshot? = nil) {
         self.id = id
@@ -82,6 +86,9 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     /// The rooms asked for, in order, and those that were opened.
     var asked: [String] { lock.withLock { askedRooms } }
     var opened: [FakeRoom] { lock.withLock { openedRooms } }
+    /// The rooms of links asked for, and the links looked at, in order.
+    var targets: [AskedRoom] { lock.withLock { askedTargets } }
+    var links: [String] { lock.withLock { askedLinks } }
     var observer: (any AccountObserver)? { lock.withLock { currentObserver } }
 
     // What the test sets. An answer that is not set succeeds and changes the phase.
@@ -152,6 +159,16 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     /// Runs before the room is there; when it throws, there is none. Without one a room opens at once.
     func onOpen(_ answer: @escaping @Sendable (_ rid: String) async throws -> Void) {
         lock.withLock { openAnswer = answer }
+    }
+
+    /// What the room of a link shows once it is there. Without an answer there is no such room.
+    func onTarget(_ answer: @escaping @Sendable (_ room: AskedRoom) async throws -> TimelineSnapshot) {
+        lock.withLock { targetAnswer = answer }
+    }
+
+    /// Without an answer every link is for the browser.
+    func onLink(_ answer: @escaping @Sendable (_ link: String) async -> LinkTarget?) {
+        lock.withLock { linkAnswer = answer }
     }
 
     /// The next revision of the state, signed out, with this on the sign-in screen.
@@ -303,6 +320,27 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
         try room.publish(room.snapshot())
         lock.withLock { openedRooms.append(room) }
         return room
+    }
+
+    func linkTarget(_ url: String) async -> LinkTarget? {
+        let answer = lock.withLock {
+            askedLinks.append(url)
+            return linkAnswer
+        }
+        return await answer?(url)
+    }
+
+    func openTarget(_ room: AskedRoom, observer: any RoomObserver) async throws -> any RoomCalls {
+        let answer = lock.withLock {
+            askedTargets.append(room)
+            return targetAnswer
+        }
+        guard let answer else { throw FfiError.UnknownRoom }
+        let timeline = try await answer(room)
+        let opened = FakeRoom(timeline.rid, observer: observer)
+        try opened.publish(timeline)
+        lock.withLock { openedRooms.append(opened) }
+        return opened
     }
 
     private func read<T>(_ value: () -> T) -> T {

@@ -13,6 +13,7 @@ public final class AppModel {
     public let messages = Messages()
     public let browser: BrowserDriver
     public let roomPrefs: RoomPrefsModel
+    public let readRule: ReadRuleModel
     /// The last link named another address of a known server.
     public private(set) var warning: LinkWarning?
     /// In the core's order; empty before the start.
@@ -21,21 +22,26 @@ public final class AppModel {
         didSet {
             defer { openRooms.refresh() }
             guard oldValue.path != navigator.path else { return }
+            let top = navigator.path?.places.last
+            if oldValue.path?.places.last != top || oldValue.path?.server != navigator.path?.server { way.end() }
             if let old = oldValue.path { account(old.server)?.rooms.open(nil) }
             openRooms.follow(navigator.path, make: opened)
+            openRooms.covered(by: top)
         }
     }
     let openRooms = OpenRooms()
+    @ObservationIgnored private(set) var isInBackground = false
+    let way = RoomWay()
     /// The room a link names, until it is found, not found or given up. Never shown, never logged.
-    @ObservationIgnored private(set) var roomRequest: RoomRequest? {
+    @ObservationIgnored var roomRequest: RoomRequest? {
         didSet { endCalm() }
     }
     /// Counts how long the request's account has been up to date.
-    @ObservationIgnored private var calm: Task<Void, Never>?
-    @ObservationIgnored private var isCalm = false
+    @ObservationIgnored var calm: Task<Void, Never>?
+    @ObservationIgnored var isCalm = false
     /// The links from outside, and the newest one that the core has answered.
-    @ObservationIgnored private var links = 0
-    @ObservationIgnored private var answered = 0
+    @ObservationIgnored private(set) var links = 0
+    @ObservationIgnored private(set) var answered = 0
     /// The newest link that has led somewhere.
     @ObservationIgnored private var led = 0
     /// The ids of the servers being removed.
@@ -46,7 +52,7 @@ public final class AppModel {
     @ObservationIgnored private let tracker: CallTracker
     @ObservationIgnored private let network: NetworkLink
     @ObservationIgnored let pictures: (any AccountPictures)?
-    @ObservationIgnored private let clock: ModelClock
+    @ObservationIgnored let clock: ModelClock
     @ObservationIgnored private let log: @Sendable (String) -> Void
     @ObservationIgnored private var scenes = SceneTracker()
     @ObservationIgnored private var lastSettings: AppSettings
@@ -98,6 +104,7 @@ public final class AppModel {
         self.pictures = pictures
         network = NetworkLink(core)
         roomPrefs = RoomPrefsModel(calls: core, tracker: tracker)
+        readRule = ReadRuleModel(calls: core, tracker: tracker)
         lastSettings = core.appSettings()
         lifecycle = LifecycleDriver(
             calls: core, tracker: tracker,
@@ -105,6 +112,7 @@ public final class AppModel {
             started: { _ in
                 owner.app?.terms.readAgain()
                 owner.app?.roomPrefs.read()
+                owner.app?.readRule.read()
                 owner.app?.refreshAccounts()
             },
             log: log)
@@ -172,10 +180,16 @@ public final class AppModel {
     public func scene(_ phase: SceneTracker.Phase) -> Task<Void, Never>? {
         guard !closed else { return nil }
         let move = scenes.take(phase)
+        let wasInBackground = isInBackground
+        isInBackground = phase == .background
+        if isInBackground, !wasInBackground { leaveWays() }
         // Hidden before the core is suspended: the lifecycle makes its calls later, in a loop of its own.
         openRooms.scene(isActive: phase == .active)
-        // After the move, which the core gets first.
-        defer { browser.scene(active: phase == .active) }
+        defer {
+            // After the move, which the core gets first.
+            browser.scene(active: phase == .active)
+            if wasInBackground { followRequest() }
+        }
         guard let move else { return nil }
         for account in accounts {
             account.scene(inFront: move == .foreground)
@@ -243,8 +257,10 @@ public final class AppModel {
         leave.close()
         browser.close()
         roomPrefs.close()
+        readRule.close()
         pictures?.close()
         roomRequest = nil
+        way.end()
         openRooms.close()
         for account in accounts {
             account.close()
@@ -499,11 +515,13 @@ public final class AppModel {
             warning = LinkWarning(id: warnings, title: next.title, body: next.body)
             return
         }
+        if let room = route.room, stays(for: room) { return }
         if let id = route.select { select(id) }
         if let address = route.addServer { offer(address) }
         if let room = route.room, selectedAccount?.id == room.server {
             // Only the whole list tells whether the room is there.
             account(room.server)?.rooms.closeSearch()
+            way.end()
             roomRequest = room
         }
         if let id = route.cancelLogin { account(id)?.login.cancel() }
@@ -517,52 +535,6 @@ public final class AppModel {
         dropRequest()
         navigator = Navigator(selected: navigator.selected, addServer: true)
         leave.screenChanged()
-    }
-
-    /// Opens the room a link names once the list has it, or says that it does not. A link that came under the
-    /// question whether to leave waits for its end.
-    private func followRequest() {
-        // A newer link that is being looked at may name another room.
-        guard !closed, answered == links, leave.ask == nil, let request = roomRequest,
-            let account = account(request.server)
-        else { return }
-        let (state, list) = (account.state, account.rooms.latest)
-        watchCalm(state.phase == .signedIn && state.connection == .online && state.sync == .idle)
-        // The list stays loaded while the account is away, and does not know yet what came meanwhile.
-        let isComplete = list.loaded && isCalm
-        let isIn = [.signedIn, .suspended].contains(state.phase)
-        switch RoomLinks.decide(request, list: list, loaded: isComplete, signedIn: isIn) {
-        case .wait: return
-        case .open(let row):
-            roomRequest = nil
-            show(.room(rid: row.rid), row, of: request.server)
-        case .notFound:
-            roomRequest = nil
-            messages.post(L10n.mobile_link_room_not_found)
-        }
-    }
-
-    /// The state comes before the list of the same change: it must last a moment.
-    private func watchCalm(_ isUpToDate: Bool) {
-        guard isUpToDate else { return endCalm() }
-        guard calm == nil else { return }
-        calm = Task { [weak self, clock] in
-            do { try await clock.wait(clock.now() + .seconds(1)) } catch { return }
-            guard let self, !Task.isCancelled else { return }
-            isCalm = true
-            followRequest()
-        }
-    }
-
-    private func endCalm() {
-        calm?.cancel()
-        calm = nil
-        isCalm = false
-    }
-
-    /// The person went elsewhere: the link does not take over the screen when the list comes.
-    func dropRequest(_ isOf: (String) -> Bool = { _ in true }) {
-        if let request = roomRequest, isOf(request.server) { roomRequest = nil }
     }
 
     private func open(_ id: String, opened: (any AccountCalls)?, core: any CoreCalls) -> AccountModel? {

@@ -7,7 +7,8 @@
 #   build     xcodegen, then the app and all its tests (needs build-rust.sh to have run)
 #   tests     the Kit's tests and the hosted ones
 #   pass <n>  1 to 3 up to a workspace, 4 to 6 its sign-in, 7 the sign-in in the browser and links,
-#             8 to 10 its rooms, 11 finding one of them, 12 to 16 a room and its messages,
+#             8 to 10 its rooms, 11 finding one of them, 12 to 16 a room and its messages (15 and 16: with taps
+#             on quotes and what lies in them),
 #             17 what marks a room as read;
 #             1, 4, 7, 8, 11, 12, 15 and 17: light, English; 2, 5, 9 and 13: dark, Russian; 3, 6, 10, 14 and 16:
 #             light, Thai, the largest text
@@ -387,10 +388,13 @@ pass() {
         name=14-room-largest-th look=light size=accessibility-extra-extra-extra-large
         walk=RoomGalleryWalk language=th
         ;;
-    15) name=15-room-taps-light-en look=light size=large walk=RoomTapsWalk language=en ;;
+    15)
+        name=15-room-taps-light-en look=light size=large walk="RoomTapsWalk RoomQuotesWalk"
+        language=en
+        ;;
     16)
         name=16-blocks-largest-th look=light size=accessibility-extra-extra-extra-large
-        walk=RoomBlocksWalk language=th
+        walk="RoomBlocksWalk RoomQuotesWalk" language=th
         ;;
     17) name=17-reading-light-en look=light size=large walk=ReadingWalk language=en ;;
     esac

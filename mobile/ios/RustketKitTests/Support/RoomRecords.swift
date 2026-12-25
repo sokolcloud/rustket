@@ -4,10 +4,13 @@ import RustketCore
 @testable import RustketKit
 
 extension Records {
-    static func header(_ name: String = "general", body: EncryptedBody? = nil) -> RoomHeader {
+    static func header(
+        _ name: String = "general", body: EncryptedBody? = nil, send: SendAvailability = .allowed,
+        join: JoinOffer? = nil
+    ) -> RoomHeader {
         RoomHeader(
-            name: name, kind: .channel, avatarUrl: "", topic: nil, send: .allowed, canReact: true, dmStatus: nil,
-            threads: true, threadsUnread: nil, unreadThreads: [], upload: .allowed, uploadMaxBytes: nil, join: nil,
+            name: name, kind: .channel, avatarUrl: "", topic: nil, send: send, canReact: true, dmStatus: nil,
+            threads: true, threadsUnread: nil, unreadThreads: [], upload: .allowed, uploadMaxBytes: nil, join: join,
             detailsDigest: 0,
             encryption: RoomEncryption(
                 encrypted: body != nil, key: .off, body: body, sending: .off, canToggle: false, canResetKey: false,
@@ -33,10 +36,12 @@ extension Records {
         _ rows: [MessageRow] = [], rid: String = "general", epoch: UInt64 = 1, name: String = "general",
         more: Bool = false, loading: Bool = false, loaded: Bool = true, error: ErrorInfo? = nil,
         divider: String? = nil, typing: LocalizedText? = nil, saved: Bool = false, body: EncryptedBody? = nil,
-        reading: RoomReading = .notWaiting, first: String? = nil, version: UInt64 = 1, viewing: UInt64 = 1
+        reading: RoomReading = .notWaiting, first: String? = nil, version: UInt64 = 1, viewing: UInt64 = 1,
+        send: SendAvailability = .allowed, join: JoinOffer? = nil
     ) -> TimelineSnapshot {
         TimelineSnapshot(
-            rid: rid, epoch: epoch, version: version, header: header(name, body: body), rows: rows, hasMoreBefore: more,
+            rid: rid, epoch: epoch, version: version, header: header(name, body: body, send: send, join: join),
+            rows: rows, hasMoreBefore: more,
             loadingBefore: loading, firstPageLoaded: loaded, historyError: error, unreadDividerId: divider,
             typing: typing, reading: reading, firstUnreadId: first, thread: nil, savedRows: saved,
             viewing: viewing)
@@ -49,7 +54,7 @@ extension Records {
             more: timeline.hasMoreBefore, loading: timeline.loadingBefore, loaded: timeline.firstPageLoaded,
             error: timeline.historyError, divider: timeline.unreadDividerId, typing: typing, saved: timeline.savedRows,
             reading: timeline.reading, first: timeline.firstUnreadId, version: timeline.version,
-            viewing: timeline.viewing)
+            viewing: timeline.viewing, send: timeline.header.send, join: timeline.header.join)
     }
 
     static func numbered(_ timeline: TimelineSnapshot, _ viewing: UInt64) -> TimelineSnapshot {

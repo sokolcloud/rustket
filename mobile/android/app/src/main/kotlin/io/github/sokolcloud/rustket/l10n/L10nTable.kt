@@ -680,6 +680,7 @@ object L10nTable {
         "mobile.room.image_failed" to L10nEntry(R.string.mobile_room_image_failed, false, listOf()),
         "mobile.room.left_maybe_sent" to L10nEntry(R.string.mobile_room_left_maybe_sent, false, listOf("room")),
         "mobile.room.left_not_sent" to L10nEntry(R.string.mobile_room_left_not_sent, false, listOf("room")),
+        "mobile.room.link_action" to L10nEntry(R.string.mobile_room_link_action, false, listOf("text")),
         "mobile.room.load_older" to L10nEntry(R.string.mobile_room_load_older, false, listOf()),
         "mobile.room.mark_read_failed" to L10nEntry(R.string.mobile_room_mark_read_failed, false, listOf("error")),
         "mobile.room.marked_read" to L10nEntry(R.string.mobile_room_marked_read, false, listOf()),

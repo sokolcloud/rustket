@@ -28,6 +28,8 @@ final class ShownReporter {
     private(set) var isVisible = false
     /// Since the room came on screen a new viewing was begun while the person never left.
     private(set) var hasBegunAnew = false
+    /// The person is no member of the room: nothing of it can be read, and nothing is told.
+    private var isPreview = false
     /// Nil: no timeline has come, or another one has begun that shows nothing yet.
     private var reading: RoomReading?
     /// `TimelineSnapshot.viewing` of the newest timeline.
@@ -74,7 +76,19 @@ final class ShownReporter {
         guard let calls, visible != isVisible, reading != nil || !visible else { return }
         isVisible = visible
         forget()
-        calls.setVisible(visible)
+        if !isPreview { calls.setVisible(visible) }
+    }
+
+    /// Of each timeline, before `take(_:viewing:)`.
+    func take(isPreview: Bool) {
+        guard isPreview != self.isPreview else { return }
+        self.isPreview = isPreview
+        guard isVisible else { return }
+        // A movement goes on.
+        let isMoving = isMoving
+        forget()
+        self.isMoving = isMoving
+        calls?.setVisible(!isPreview)
     }
 
     private func forget() {
@@ -121,13 +135,14 @@ final class ShownReporter {
         guard let calls else { return }
         forget()
         hasBegunAnew = true
+        guard !isPreview else { return }
         calls.setVisible(false)
         calls.setVisible(true)
     }
 
     /// `shown`: the messages on screen in a settled layout of `rows`; `number`: the `viewing` of their timeline.
     func report(_ shown: [String], of rows: LoadedRows, viewing number: UInt64) {
-        guard let calls, isVisible, number == viewing, !isMoving, !isDue, reading != nil else { return }
+        guard let calls, isVisible, !isPreview, number == viewing, !isMoving, !isDue, reading != nil else { return }
         let present = Set(shown)
         told.formIntersection(present)
         guard present.contains(where: { rows.isSent($0) && !told.contains($0) }) else { return }

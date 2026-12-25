@@ -19,9 +19,11 @@ final class OneReporterTests: XCTestCase {
         }
     }
 
+    private static let ios = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
     private func sources() throws -> [(file: String, text: String)] {
-        let ios = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let ios = Self.ios
         return try ["Rustket", "RustketKit"].flatMap { folder in
             let root = ios.appendingPathComponent(folder)
             let files: [String]
@@ -58,6 +60,21 @@ final class OneReporterTests: XCTestCase {
         // Its own way round the wrapper.
         let opens = sources.filter { $0.text.contains(".openRoom(rid, observer:") }.map(\.file)
         XCTAssertEqual(opens, ["RustketKit/Timeline/RoomModel.swift"])
+    }
+
+    /// The core begins a direct message with a person whom it is asked to open: nothing here names one to it.
+    func testNoLinkOpensAPerson() throws {
+        let sources = try sources()
+        let opens = try Self.callers(of: "openTarget", in: sources)
+        XCTAssertEqual(opens, ["RustketKit/Accounts/AccountModel.swift"])
+        let person = try Regex("\\.users?\\(\\s*username")
+        XCTAssertFalse(sources.contains { $0.text.contains(person) })
+        XCTAssertTrue(".users(usernames: [name])".contains(person))
+        // The wrapper takes a room alone.
+        let facade = try String(
+            contentsOf: Self.ios.appendingPathComponent("RustketKit/Core/Facade.swift"), encoding: .utf8)
+        XCTAssertTrue(facade.contains("func openTarget(_ room: AskedRoom,"))
+        XCTAssertFalse(facade.contains(person))
     }
 
     func testACallIsFound() throws {

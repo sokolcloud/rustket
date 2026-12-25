@@ -1,0 +1,251 @@
+import Network
+import XCTest
+
+/// Passes 15 and 16: real fingers on a quote and on what lies in it. The outer quote, the link in its last line and the
+/// inner quote each lead to another message; what a tap reaches shows which of them took it.
+final class RoomQuotesWalk: XCTestCase {
+    private static let row = "quotes"
+
+    @MainActor
+    override func setUp() async throws {
+        continueAfterFailure = true
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    override func tearDown() { Walk.end() }
+
+    private enum End: String {
+        case outer = "m:demo-long-h380"
+        case link = "m:demo-long-h200"
+        case inner = "m:demo-quiet-h003"
+
+        var room: String { self == .inner ? "quiet-corner" : "release-planning" }
+        var path: String { "/channel/\(room)?msg=\(rawValue.dropFirst(2))" }
+    }
+
+    private struct Login: Decodable {
+        struct Data: Decodable { let userId, authToken: String }
+        let data: Data
+    }
+
+    /// What no control of the mock does: a message whose quotes are made here.
+    private func post(_ server: Mock.Server, _ path: String, _ body: [String: Any], _ login: Login? = nil) async throws
+        -> Data
+    {
+        let address = try XCTUnwrap(URLComponents(string: server.address))
+        let port = try XCTUnwrap(address.port.flatMap { NWEndpoint.Port(rawValue: UInt16($0)) })
+        let connection = NWConnection(host: NWEndpoint.Host(address.host ?? ""), port: port, using: .tcp)
+        defer { connection.cancel() }
+        connection.start(queue: .global())
+        let data = try JSONSerialization.data(withJSONObject: body)
+        var head = ["POST /api/v1/\(path) HTTP/1.1", "Host: 127.0.0.1", "Content-Type: application/json"]
+        if let login { head += ["X-Auth-Token: \(login.data.authToken)", "X-User-Id: \(login.data.userId)"] }
+        head += ["Content-Length: \(data.count)", "Connection: close", "\r\n"]
+        connection.send(
+            content: Data(head.joined(separator: "\r\n").utf8) + data, completion: .contentProcessed { _ in })
+        var answer = Data()
+        while true {
+            let part: (Data?, Bool) = try await withCheckedThrowingContinuation { done in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isEnd, error in
+                    if let error { done.resume(throwing: error) } else { done.resume(returning: (data, isEnd)) }
+                }
+            }
+            answer.append(part.0 ?? Data())
+            if part.1 || part.0 == nil { break }
+        }
+        let end = try XCTUnwrap(answer.range(of: Data("\r\n\r\n".utf8)))
+        return answer[end.upperBound...]
+    }
+
+    private func line(_ text: String, link: String? = nil) -> [String: Any] {
+        let words: [String: Any] = ["type": "PLAIN_TEXT", "value": text]
+        guard let link else { return ["type": "PARAGRAPH", "value": [words]] }
+        let source: [String: Any] = ["type": "PLAIN_TEXT", "value": link]
+        return ["type": "PARAGRAPH", "value": [["type": "LINK", "value": ["src": source, "label": [words]]]]]
+    }
+
+    /// A message with the quote of "Sam", `last` as its last line, and `within` in it, above everything else.
+    @MainActor
+    private func atQuotes(
+        last: (Mock.Server) -> [String: Any], within: (Mock.Server) -> [[String: Any]]
+    ) async throws -> (
+        Walk, Mock.Server
+    ) {
+        let walk = try Walk(self)
+        let server = try await walk.enterReading()
+        let login = try JSONDecoder().decode(
+            Login.self, from: await post(server, "login", ["user": "maya", "password": Mock.password]))
+        let outer = quote(.outer, of: server, "Sam", [line("one"), last(server)], within(server))
+        let message: [String: Any] = ["_id": Self.row, "rid": "demo-blocks", "msg": "yes", "attachments": [outer]]
+        _ = try await post(server, "chat.sendMessage", ["message": message], login)
+        try await walk.openRoom("demo-blocks", "formatting")
+        try await walk.need("the quotes are not there") { self.place(walk, "Sam") != nil }
+        try await walk.needRest()
+        return (walk, server)
+    }
+
+    private func quote(
+        _ end: End, of server: Mock.Server, _ author: String, _ lines: [[String: Any]], _ within: [[String: Any]] = []
+    ) -> [String: Any] {
+        [
+            "message_link": server.address + end.path, "author_name": author, "text": "words", "md": lines,
+            "attachments": within, "ts": "2026-12-21T10:00:00.000Z",
+        ]
+    }
+
+    /// Of the lowest thing in the row that has these words.
+    @MainActor
+    private func place(_ walk: Walk, _ words: String) -> CGRect? {
+        walk.element("row.\(Self.row)").descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", words)).allElementsBoundByIndex.map(\.frame)
+            .min { $0.height < $1.height }
+    }
+
+    /// Taps there, finds the message, and goes back.
+    @MainActor
+    private func expect(
+        _ end: End, _ what: String, _ walk: Walk, _ server: Mock.Server, line: UInt = #line, _ point: CGPoint,
+        by touch: @MainActor (XCUICoordinate) -> Void = { $0.tap() }
+    ) async throws {
+        let asked = try await lookedFor(walk, server)
+        touch(
+            walk.app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: point.x, dy: point.y)))
+        try await walk.need("\(what): no other room") {
+            walk.element("room.title").exists && walk.element("room.title").label != "formatting"
+        }
+        XCTAssertEqual(walk.element("room.title").label, end.room, what, line: line)
+        try await walk.need("\(what): its message is not there") { (try? walk.frame.line(end.rawValue)) != nil }
+        try await walk.needRest()
+        let more = try await lookedFor(walk, server) - asked
+        XCTAssertLessThanOrEqual(more, 1, "\(what): \(more) answers to one tap", line: line)
+        walk.app.navigationBars.buttons.firstMatch.tap()
+        // One page has come, not two.
+        try await walk.need("\(what): not back by one step") { walk.element("room.title").label == "formatting" }
+        try await walk.needRest()
+    }
+
+    @MainActor
+    private func lookedFor(_ walk: Walk, _ server: Mock.Server) async throws -> Int {
+        try await walk.mock.asked(server).filter { $0.path == "/api/v1/chat.getMessage" }.count
+    }
+
+    @MainActor
+    func testTheOuterQuoteAndTheOneInIt() async throws {
+        let (walk, server) = try await atQuotes(
+            last: { _ in self.line("the last line") },
+            within: { [self.quote(.inner, of: $0, "Leo", [self.line("inner")])] })
+        func at(_ words: String) throws -> CGRect { try XCTUnwrap(place(walk, words), "not there") }
+        for above in [2, 8, 14] as [CGFloat] {
+            let last = try at("the last line")
+            let point = CGPoint(x: last.minX + 24, y: last.maxY - above)
+            try await expect(.outer, "\(above) above its end", walk, server, point)
+        }
+        // At the largest text the author can lie under the bar.
+        let (first, top) = (try at("one"), try XCTUnwrap(walk.frame.free).lowerBound)
+        let start = CGPoint(x: first.minX + 12, y: max(first.minY, top) + 6)
+        try await expect(.outer, "its first line", walk, server, start)
+        let bar = CGPoint(x: try at("the last line").minX - 9, y: try at("Leo").midY)
+        try await expect(.outer, "its bar beside the inner one", walk, server, bar)
+        let last = try at("the last line")
+        try await expect(.outer, "right of its words", walk, server, CGPoint(x: last.maxX + 12, y: last.midY))
+
+        for below in [4, 20] as [CGFloat] {
+            let leo = try at("Leo")
+            let point = CGPoint(x: leo.minX + 12, y: leo.minY + below)
+            try await expect(.inner, "the inner one, \(below) below its beginning", walk, server, point)
+        }
+        let words = try at("inner")
+        try await expect(.inner, "right of its words", walk, server, CGPoint(x: words.maxX + 12, y: words.midY))
+        // Last: its audit changes the text size, and the place of the scroll with it.
+        try await walk.shoot("quotes-01")
+    }
+
+    @MainActor
+    func testALinkRightAboveTheInnerQuote() async throws {
+        let (walk, server) = try await atQuotes(
+            last: { self.line("a link here", link: $0.address + End.link.path) },
+            within: { [self.quote(.inner, of: $0, "Leo", [self.line("inner")])] })
+        for share in [0.3, 0.9] as [CGFloat] {
+            let link = try walk.link(in: "row.\(Self.row)", to: "msg=demo-long-h200").frame
+            let point = CGPoint(x: link.minX + min(40, link.width / 2), y: link.minY + link.height * share)
+            try await expect(.link, "\(share) of the link", walk, server, point)
+        }
+        let leo = try XCTUnwrap(place(walk, "Leo"))
+        try await expect(.inner, "the one below it", walk, server, CGPoint(x: leo.minX + 12, y: leo.minY + 6))
+    }
+
+    /// At the end of a room each message that comes moves the row up. The quote counts on which the finger came down.
+    /// (A link that moves away under the finger opens nothing: so does the system.)
+    @MainActor
+    func testANewMessageWhileTheFingerIsDown() async throws {
+        let (walk, server) = try await atQuotes(
+            last: { _ in self.line("the last line") },
+            within: { [self.quote(.inner, of: $0, "Leo", [self.line("inner")])] })
+        for delay in [300, 450, 600, 200, 750] {
+            let words = try XCTUnwrap(place(walk, "inner"), "not there")
+            let (mark, mock) = (try await walk.needRest(), walk.mock)
+            let new = Task.detached {
+                try await Task.sleep(for: .milliseconds(delay))
+                try await mock.message(server, in: "demo-blocks", from: "leo", "one more")
+            }
+            let point = CGPoint(x: words.minX + 12, y: words.midY)
+            try await expect(.inner, "a message after \(delay) ms", walk, server, point) { $0.press(forDuration: 0.7) }
+            try await new.value
+            let tops = try walk.seen(since: mark).filter { $0.finger != nil }.compactMap {
+                $0.line("m:\(Self.row)")?.top
+            }
+            if let low = tops.min(), let high = tops.max(), high - low > 12 { return }
+        }
+        XCTFail("the row never moved under the finger")
+    }
+
+    /// The first tap shows it and leads nowhere.
+    @MainActor
+    func testAQuoteWithSomethingCovered() async throws {
+        let words = ["type": "PLAIN_TEXT", "value": "under the mat"]
+        let spoiler: [String: Any] = ["type": "SPOILER", "value": [words]]
+        let covered: [String: Any] = ["type": "PARAGRAPH", "value": [spoiler]]
+        let (walk, server) = try await atQuotes(last: { _ in covered }, within: { _ in [] })
+        XCTAssertNil(place(walk, "under the mat"), "it is not covered")
+        let asked = try await lookedFor(walk, server)
+        func point() throws -> CGPoint {
+            let first = try XCTUnwrap(place(walk, "one"), "not there")
+            return CGPoint(x: first.minX + 12, y: first.midY)
+        }
+        let start = try point()
+        walk.app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: start.x, dy: start.y)).tap()
+        try await walk.need("the tap does not show it") { self.place(walk, "under the mat") != nil }
+        try await walk.needRest()
+        XCTAssertEqual(walk.element("room.title").label, "formatting")
+        let now = try await lookedFor(walk, server)
+        XCTAssertEqual(now, asked, "it leads elsewhere too")
+        try await expect(.outer, "the second tap", walk, server, try point())
+    }
+
+    /// What does nothing by itself is a part of the quote.
+    @MainActor
+    func testWhatLiesInAQuote() async throws {
+        let picture = [
+            "title": "photo.png", "title_link": "/file-upload/x/photo.png", "image_url": "/file-upload/x/photo.png",
+            "image_type": "image/png", "type": "file",
+        ]
+        let sound = ["title": "song.mp3", "title_link": "/file-upload/x/song.mp3", "type": "file"]
+        let card = ["title": "a card", "text": "words of it"]
+        let bare = ["author_name": "Mia", "text": "no message", "message_link": "https://elsewhere.example/channel/x"]
+        let (walk, server) = try await atQuotes(
+            last: { _ in self.line("look at this") }, within: { _ in [picture, sound, card, bare] })
+        for words in ["no message", "words of it", "a card", "song.mp3", "photo.png", "look at this"] {
+            var place = try XCTUnwrap(place(walk, words), "\(words): not there")
+            let free = try XCTUnwrap(walk.frame.free)
+            if place.midY < free.lowerBound + 8 {
+                walk.scroll(older: true)
+                try await walk.needRest()
+                place = try XCTUnwrap(self.place(walk, words), "\(words): not there")
+            }
+            try await expect(.outer, words, walk, server, CGPoint(x: place.minX + 20, y: place.midY))
+        }
+        try await walk.shoot("quotes-02-parts")
+    }
+}

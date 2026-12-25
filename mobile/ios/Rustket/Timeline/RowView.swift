@@ -14,6 +14,30 @@ struct RowView: View, Unprinted {
     @ScaledMetric(relativeTo: .body) private var air: CGFloat = 2
 
     var body: some View {
+        drawn
+            .contentShape(.accessibility, .rect)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: face.spoken.label))
+            // Without it a double tap would be a finger's tap in the middle of the row, on whatever quote or link is
+            // there.
+            .accessibilityAction { if let shows = face.spoken.shows { act(shows) } }
+            // The action brings it, and most rows do nothing.
+            .accessibilityRemoveTraits(.isButton)
+            .accessibilityActions {
+                ForEach(face.spoken.actions.indices, id: \.self) { index in
+                    let action = face.spoken.actions[index]
+                    Button {
+                        act(action.kind)
+                    } label: {
+                        Text(verbatim: action.name)
+                    }
+                }
+            }
+            .accessibilityIdentifier("row.\(row.id)")
+    }
+
+    /// For the eye and the finger.
+    var drawn: some View {
         Group {
             if case .system? = face.parts.first {
                 VStack(spacing: 6) { parts(face.parts[...]) }
@@ -35,7 +59,8 @@ struct RowView: View, Unprinted {
         .contentShape(.rect)
         // A link in the row comes first.
         .gesture(TapGesture().onEnded { acts.uncover(row.id) }, including: isCovered ? .all : .subviews)
-        .environment(\.isCovered, isCovered)
+        .environment(\.takesTaps, isCovered)
+        .environment(\.goToQuoted, isCovered ? nil : { acts.goToQuoted($0, row.id) })
         // The one way out for every link of the row.
         .environment(
             \.openURL,
@@ -44,20 +69,6 @@ struct RowView: View, Unprinted {
                 return .handled
             }
         )
-        .contentShape(.accessibility, .rect)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: face.spoken.label))
-        .accessibilityActions {
-            ForEach(face.spoken.actions.indices, id: \.self) { index in
-                let action = face.spoken.actions[index]
-                Button {
-                    act(action.kind)
-                } label: {
-                    Text(verbatim: action.name)
-                }
-            }
-        }
-        .accessibilityIdentifier("row.\(row.id)")
     }
 
     /// It has a spoiler that nobody has opened.
@@ -66,6 +77,7 @@ struct RowView: View, Unprinted {
     func act(_ kind: RowAction.Kind) {
         switch kind {
         case .open(let link): acts.open(link)
+        case .goToQuoted(let id): acts.goToQuoted(id, row.id)
         case .show: acts.show(row.id)
         case .uncover: acts.uncover(row.id)
         }

@@ -665,6 +665,7 @@
     "mobile.room.image_failed": "图片未能加载。轻触重试。",
     "mobile.room.left_maybe_sent": "%{room}：你的消息可能已发送。请打开聊天室查看。",
     "mobile.room.left_not_sent": "%{room}：你的消息未发送。请打开聊天室重试。",
+    "mobile.room.link_action": "链接：%{text}",
     "mobile.room.load_older": "加载更早的消息",
     "mobile.room.mark_read_failed": "该聊天室在服务器上仍为未读：%{error}",
     "mobile.room.marked_read": "已标记为已读",

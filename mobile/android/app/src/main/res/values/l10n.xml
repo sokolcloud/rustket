@@ -697,6 +697,7 @@
     <string name="mobile_room_image_failed">The picture did not load. Tap to try again.</string>
     <string name="mobile_room_left_maybe_sent">%1$s: your message may have been sent. Open the room to look.</string>
     <string name="mobile_room_left_not_sent">%1$s: your message was not sent. Open the room to try again.</string>
+    <string name="mobile_room_link_action">Link: %1$s</string>
     <string name="mobile_room_load_older">Load older messages</string>
     <string name="mobile_room_mark_read_failed">The room is still unread on the server: %1$s</string>
     <string name="mobile_room_marked_read">Marked as read</string>

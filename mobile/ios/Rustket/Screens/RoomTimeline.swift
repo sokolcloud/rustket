@@ -16,7 +16,10 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
     let isShown: Bool
     /// Of the model's reading.
     let target: RustketKit.ScrollTarget?
+    /// The line that is lit.
+    let lit: String?
     let open: @MainActor (URL) -> Void
+    let goToQuoted: @MainActor (_ quoted: String, _ message: String) -> Void
 
     func makeUIViewController(context: Context) -> TimelineController {
         let controller = TimelineController(drawing, place: model.place)
@@ -27,6 +30,7 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
         drawing.acts.show = { [weak model] in model?.showAnyway($0) }
         drawing.acts.uncover = { [weak model] in model?.openSpoilers(of: $0) }
         drawing.acts.open = open
+        drawing.acts.goToQuoted = goToQuoted
         update(controller)
         return controller
     }
@@ -42,6 +46,7 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
         controller.show(view, drawing, end: end)
         controller.cover(top: top, bottom: bottom)
         controller.go(to: target)
+        controller.lit = lit
     }
 }
 

@@ -12,6 +12,11 @@ extension View {
     /// True from the first finger that comes down within this view, false when the last one is up, after
     /// what it did there, or when the view goes.
     func onHold(_ held: @escaping @MainActor (Bool) -> Void) -> some View {
+        onFinger { held($0 != nil) }
+    }
+
+    /// The same, with the place in this view where the finger came down; nil: it is up.
+    func onFinger(_ held: @escaping @MainActor (CGPoint?) -> Void) -> some View {
         background { TouchWatch(held: held).accessibilityHidden(true) }
     }
 }
@@ -19,7 +24,7 @@ extension View {
 /// Marks the place and hangs the recognizer on the window.
 struct TouchWatch: UIViewRepresentable {
     var touched: (@MainActor () -> Void)?
-    var held: (@MainActor (Bool) -> Void)?
+    var held: (@MainActor (CGPoint?) -> Void)?
 
     func makeUIView(context: Context) -> Place { Place() }
 
@@ -53,9 +58,8 @@ struct TouchWatch: UIViewRepresentable {
     final class Touches: UIGestureRecognizer {
         weak var place: UIView?
         var touched: (@MainActor () -> Void)?
-        var held: (@MainActor (Bool) -> Void)?
-        /// Where the first finger came down, in the place.
-        private(set) var downAt = CGPoint.zero
+        /// Where the first finger came down, in the place; nil: the last one is up.
+        var held: (@MainActor (CGPoint?) -> Void)?
         /// A finger that came down within the place is there.
         private var isDown = false
         /// What `held` was told last.
@@ -75,11 +79,10 @@ struct TouchWatch: UIViewRepresentable {
             else { return }
             touched?()
             guard !isDown else { return }
-            downAt = point
             isDown = true
             isHeld = true
             downs += 1
-            held?(true)
+            held?(point)
         }
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { finish(event) }
@@ -121,7 +124,7 @@ struct TouchWatch: UIViewRepresentable {
             isDown = false
             guard isHeld else { return }
             isHeld = false
-            held?(false)
+            held?(nil)
         }
     }
 }
