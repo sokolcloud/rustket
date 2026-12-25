@@ -188,6 +188,12 @@ class SeenTest {
             reads(RoomReading.FIRST_UNREAD)
         }
 
+        /** The server says that [id], shown for long, is unread: the viewing goes on. */
+        suspend fun turnsOutUnread(id: Int) {
+            firstUnread = "$id"
+            reads(RoomReading.FIRST_UNREAD)
+        }
+
         /** How often the app began a new viewing. */
         val renewed: Int get() = room.calls.count { it == "renew" }
 
@@ -277,13 +283,17 @@ class SeenTest {
     }
 
     @Test
-    fun aRoomThatWaitsForNothingBeginsAViewingOnlyOnceSomethingComes() = runBlocking<Unit> {
+    fun aFlingInARoomThatWaitsForNothingBeginsAViewingToo() = runBlocking<Unit> {
         val p = Phone(firstUnread = null, reading = RoomReading.NOT_WAITING)
         p.open()
         p.fling()
-        assertEquals(0, p.renewed)
-        assertTrue("what is on screen is reported all the same", "shown:${99 - (p.up / 60).toInt() - 3}" in p.room.calls)
-        // The core drops what it was told only when nothing of it reaches the new message: the app begins anew.
+        assertEquals(1, p.renewed)
+        assertFalse("what is on screen counts, nothing passed over: ${p.seen}", p.seen.isEmpty() || 85 in p.seen)
+        // One of the messages passed over turns out to be unread: it was not seen.
+        p.turnsOutUnread(85)
+        p.rest()
+        assertFalse("seen: ${p.seen}", p.seen.isEmpty() || 85 in p.seen)
+        // One that comes was not seen either.
         p.comes()
         p.rest()
         assertEquals(1, p.renewed)

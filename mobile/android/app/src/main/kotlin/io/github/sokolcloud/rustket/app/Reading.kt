@@ -52,8 +52,8 @@ object VisibleRows {
  * The facade takes all between two rows of one viewing for seen. So where a movement has passed a
  * message that nobody saw ([ReportGap]), a new viewing begins first too ([renew]), and the rows
  * are reported from the next snapshot. Not while the facade asks the server, whose question that
- * would end: until then nothing is reported. And not in a room that waits for nothing: the facade
- * starts over by itself when something comes there ([reads]).
+ * would end: until then nothing is reported. In a room that waits for nothing too: the server can
+ * say later that a message between two reported rows is unread ([reads]).
  *
  * Only the list itself calls [layout], and only with rows that are settled on screen
  * ([SettledRule]). [layoutGone] when that list leaves the composition, so that the one that
@@ -98,7 +98,7 @@ class ShownReporter(private val renew: () -> Unit = {}, private val report: (id:
         if (due || rows.all { it in reported }) return
         if (loaded != null) {
             val shown = rows.mapTo(HashSet()) { it.id }
-            if (reading != RoomReading.NOT_WAITING && ReportGap.starts(seen, shown, turn, loaded)) {
+            if (ReportGap.starts(seen, shown, turn, loaded)) {
                 due = true
                 renewDue()
                 return
