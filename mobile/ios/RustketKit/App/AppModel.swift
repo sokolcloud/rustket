@@ -30,7 +30,6 @@ public final class AppModel {
         }
     }
     let openRooms = OpenRooms()
-    @ObservationIgnored private(set) var isInBackground = false
     let way = RoomWay()
     /// The room a link names, until it is found, not found or given up. Never shown, never logged.
     @ObservationIgnored var roomRequest: RoomRequest? {
@@ -115,6 +114,8 @@ public final class AppModel {
                 owner.app?.readRule.read()
                 owner.app?.refreshAccounts()
             },
+            // A link that came before is followed only now: the core asks for no message while it is suspended.
+            resumed: { owner.app?.followRequest() },
             log: log)
         terms = TermsModel(
             calls: core, tracker: tracker,
@@ -180,16 +181,11 @@ public final class AppModel {
     public func scene(_ phase: SceneTracker.Phase) -> Task<Void, Never>? {
         guard !closed else { return nil }
         let move = scenes.take(phase)
-        let wasInBackground = isInBackground
-        isInBackground = phase == .background
-        if isInBackground, !wasInBackground { leaveWays() }
+        if phase == .background { leaveWays() }
         // Hidden before the core is suspended: the lifecycle makes its calls later, in a loop of its own.
         openRooms.scene(isActive: phase == .active)
-        defer {
-            // After the move, which the core gets first.
-            browser.scene(active: phase == .active)
-            if wasInBackground { followRequest() }
-        }
+        // After the move, which the core gets first.
+        defer { browser.scene(active: phase == .active) }
         guard let move else { return nil }
         for account in accounts {
             account.scene(inFront: move == .foreground)

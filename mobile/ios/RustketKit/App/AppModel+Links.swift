@@ -108,8 +108,8 @@ extension AppModel {
 
     // From outside
 
-    /// The room that a link names is on top already, with nothing over it: only its message is gone to. False: it is
-    /// another room, or not known to be this one.
+    /// The room that a link names is on top already, with nothing over it: only its message is gone to, once the core
+    /// goes on. False: it is another room, or not known to be this one.
     func stays(for request: RoomRequest) -> Bool {
         guard case .home(request.server) = screen, case .room(let rid)? = places.last, let model = openRooms.model(rid),
             let account = account(request.server), !model.reading.isPresentedOver, leave.ask == nil, warning == nil
@@ -124,16 +124,20 @@ extension AppModel {
         }
         dropRequest()
         waiting = nil
+        guard lifecycle.isResumed else {
+            roomRequest = request
+            return true
+        }
         way.passes(on: account.id, for: request)
         if let message = request.message { model.reading.show(message) }
         return true
     }
 
     /// Opens the room a link names once the list has it; the server is asked for one that the list lacks. A link
-    /// that came under the question whether to leave waits for its end.
+    /// that came under the question whether to leave waits for its end, one from before the core goes on for that.
     func followRequest() {
         // A newer link that is being looked at may name another room.
-        guard !closed, !isInBackground, answered == links, leave.ask == nil, let request = roomRequest,
+        guard !closed, lifecycle.isResumed, answered == links, leave.ask == nil, let request = roomRequest,
             let account = account(request.server)
         else { return }
         if stays(for: request) { return }

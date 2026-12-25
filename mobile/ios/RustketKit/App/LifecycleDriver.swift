@@ -48,12 +48,16 @@ public final class LifecycleDriver {
     /// The last answer about the secret store: it keeps nothing over a restart, so the person will
     /// have to sign in again.
     public private(set) var secretsInMemory = false
+    /// The core was told to go on, and no move to the background was reported since: what it is asked from now on
+    /// it does with the network. Later than the scene's `.active`, and not while the terms are pending.
+    @ObservationIgnored private(set) var isResumed = false
 
     /// Nil once closed: the core ends with its last reference, and the app model keeps this object.
     @ObservationIgnored private var calls: (any LifeCalls)?
     @ObservationIgnored private let tracker: CallTracker
     @ObservationIgnored private let termsPending: @MainActor () -> Bool
     @ObservationIgnored private let started: @MainActor ([AccountInfo]) -> Void
+    @ObservationIgnored private let resumed: @MainActor () -> Void
     @ObservationIgnored private let log: @Sendable (String) -> Void
 
     @ObservationIgnored private var loop: Task<Void, Never>?
@@ -67,16 +71,18 @@ public final class LifecycleDriver {
 
     private var closed: Bool { calls == nil }
 
-    /// `started` gets the accounts before the state says that the core has started. The closures
-    /// are kept after `close()`, so they must not hold the core.
+    /// `started` gets the accounts before the state says that the core has started; `resumed` is called whenever
+    /// `isResumed` comes true. The closures are kept after `close()`, so they must not hold the core.
     init(
         calls: any LifeCalls, tracker: CallTracker, termsPending: @escaping @MainActor () -> Bool,
-        started: @escaping @MainActor ([AccountInfo]) -> Void, log: @escaping @Sendable (String) -> Void
+        started: @escaping @MainActor ([AccountInfo]) -> Void, resumed: @escaping @MainActor () -> Void = {},
+        log: @escaping @Sendable (String) -> Void
     ) {
         self.calls = calls
         self.tracker = tracker
         self.termsPending = termsPending
         self.started = started
+        self.resumed = resumed
         self.log = log
     }
 
@@ -97,6 +103,7 @@ public final class LifecycleDriver {
 
     /// The move has its place in the order when this returns.
     func moveToBackground() -> BackgroundMove {
+        isResumed = false
         let move = BackgroundMove()
         guard !closed else {
             move.finish()
@@ -175,8 +182,17 @@ public final class LifecycleDriver {
             if resumes {
                 calls?.resume()
                 readSecrets()
+                if !closed, !leavesAgain {
+                    isResumed = true
+                    resumed()
+                }
             }
         }
+    }
+
+    /// A move to the background waits for its turn.
+    private var leavesAgain: Bool {
+        moves.contains { if case .background = $0 { true } else { false } }
     }
 
     /// Tries until the core has started; false when the driver was closed before.

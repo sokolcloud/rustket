@@ -364,7 +364,8 @@ there are and what stays in place, the views only draw.
   (`AppModel.follow(link:in:)`): the page opens the browser only when the core knows no message of this server in it,
   and not when a later tap or another page came meanwhile. The background ends every such way without a word, also to
   a message or a room (`leaveWays`): the person finds the place that they left. A link from outside waits instead, and
-  then leads on to its message. The core gets the address as `URL` writes it: letters escaped (it reads them back), an
+  then leads on to its message. One that comes while the app is on its way back waits too, until the core was told to
+  go on (`LifecycleDriver.isResumed`): what is asked of a suspended core fails. The core gets the address as `URL` writes it: letters escaped (it reads them back), an
   international host in ASCII. A link that the system has not answered for yet is not opened again (`LinkOpener`).
 - **A tap anywhere on a quote with an id leads to its message**, at least 44 points high; a link in its words comes first.
   What does nothing by itself, a file, a card or a quote without an id, is a part of it, and a quote within it with an

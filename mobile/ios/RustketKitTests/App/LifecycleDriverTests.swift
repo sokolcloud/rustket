@@ -15,6 +15,7 @@ final class LifecycleDriverTests: XCTestCase {
     /// What `started` was given, and the state of the driver then.
     private var startedWith: [[AccountInfo]] = []
     private var startedIn: [StartState] = []
+    private var resumes = 0
 
     private func driver(_ core: FakeLife) -> LifecycleDriver {
         let log = log
@@ -24,6 +25,10 @@ final class LifecycleDriverTests: XCTestCase {
             started: {
                 self.startedWith.append($0)
                 if let state = made?.state { self.startedIn.append(state) }
+            },
+            resumed: {
+                self.resumes += 1
+                XCTAssertEqual(made?.isResumed, true)
             },
             log: { log.write($0) })
         made = driver
@@ -231,6 +236,53 @@ final class LifecycleDriverTests: XCTestCase {
         // Also after it finished.
         let late = Outcome { await move.finished() }
         try await returned("late", late)
+    }
+
+    /// Not from the move to the front on, which waits for the start and for a suspension under way.
+    func testItIsResumedOnceTheCoreWasTold() async throws {
+        let core = FakeLife()
+        let (start, suspend) = (Gate(), Gate())
+        core.hold(.start, at: start)
+        let driver = driver(core)
+        defer { driver.close() }
+        driver.launch()
+        driver.foreground()
+        try await calls(core, begun)
+        XCTAssertFalse(driver.isResumed)
+        start.open()
+        try await waitUntil("resumed") { driver.isResumed }
+        XCTAssertEqual(core.calls, begun + ["resume"])
+
+        core.hold(.suspend, at: suspend)
+        _ = driver.moveToBackground()
+        XCTAssertFalse(driver.isResumed, "at once")
+        driver.foreground()
+        try await calls(core, begun + ["resume", "suspend"])
+        try await quietWindow(0.05)
+        XCTAssertFalse(driver.isResumed)
+        XCTAssertEqual(resumes, 1)
+        suspend.open()
+        try await waitUntil("resumed again") { driver.isResumed }
+        XCTAssertEqual(resumes, 2)
+    }
+
+    /// The app was in front for a moment only: the core is told, and nobody else.
+    func testItIsNotResumedWhenTheAppHasLeftAgain() async throws {
+        let core = FakeLife()
+        let suspend = Gate()
+        core.hold(.suspend, at: suspend)
+        let driver = driver(core)
+        defer { driver.close() }
+        driver.launch()
+        _ = driver.moveToBackground()
+        try await calls(core, begun + ["suspend"])
+        driver.foreground()
+        let last = driver.moveToBackground()
+        suspend.open()
+        await last.finished()
+        XCTAssertEqual(core.calls, begun + ["suspend", "resume", "suspend"])
+        XCTAssertFalse(driver.isResumed)
+        XCTAssertEqual(resumes, 0)
     }
 
     func testBackgroundReturnsWhenTheStartUnderWayFails() async throws {

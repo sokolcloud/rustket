@@ -136,7 +136,9 @@ final class RoomLinkTests: XCTestCase {
         try await publish(b, list(11, "later"))
         XCTAssertEqual(app.places, [])
         app.scene(.active)
-        XCTAssertEqual(app.navigator.path, HomePath(server: "b", places: [.room(rid: "later")]))
+        try await waitUntil("the room") {
+            app.navigator.path == HomePath(server: "b", places: [.room(rid: "later")])
+        }
         XCTAssertTrue(app.roomRequest == nil)
     }
 

@@ -186,6 +186,99 @@ final class MessageLinkTests: XCTestCase {
         try await waitUntil("the room") { app.places == rooms("outside") }
     }
 
+    /// What the core is asked while it is suspended fails. Also when the person is back before it is suspended.
+    func testALinkFromOutsideIsFollowedOnceTheCoreGoesOn() async throws {
+        let suspend = Gate()
+        core.life.hold(.suspend, at: suspend)
+        let move = app.scene(.background)
+        try await waitUntil("suspending") { core.life.calls.last == "suspend" }
+        app.scene(.inactive)
+        try await handOver(rid: "random", message: "m7")
+        app.scene(.active)
+        app.followRequest()
+        try await quietWindow(0.05)
+        XCTAssertEqual(app.places, [])
+        suspend.open()
+        await move?.value
+        try await waitUntil("looked for") { self.count("reveal m7", in: "random") == 1 }
+        XCTAssertEqual(app.places, rooms("random"))
+        XCTAssertEqual(core.life.calls.last, "resume")
+        // And into the room that is there now.
+        await app.scene(.background)?.value
+        app.scene(.inactive)
+        try await handOver(rid: "random", message: "m8")
+        try await quietWindow(0.05)
+        XCTAssertEqual(count("reveal m8", in: "random"), 0)
+        app.scene(.active)
+        try await waitUntil("looked for there") { self.count("reveal m8", in: "random") == 1 }
+        XCTAssertEqual(a.opened.count, 1)
+        XCTAssertTrue(app.roomRequest == nil)
+    }
+
+    /// Control Center, or a question of the system: the core is not suspended.
+    func testALinkFromOutsideIsFollowedInAnInactiveApp() async throws {
+        app.scene(.inactive)
+        try await handOver(rid: "random", message: "m7")
+        try await waitUntil("looked for") { self.count("reveal m7", in: "random") == 1 }
+        app.scene(.active)
+        try await quietWindow(0.05)
+        XCTAssertEqual(count("reveal m7", in: "random"), 1)
+        XCTAssertEqual(app.places, rooms("random"))
+    }
+
+    /// The app is started by the link: at once in front, or in the background first. The core begins suspended.
+    func testALinkThatStartsTheApp() async throws {
+        for phases in [[.active], [.inactive, .active], [.background, .inactive, .active]] as [[SceneTracker.Phase]] {
+            for failure in [nil, FfiError.Internal(reason: "x")] {
+                try await closeInTime(app)
+                let start = Gate()
+                (core, revision) = (FakeCore([a, b]), revision + 1)
+                core.life.hold(.start, at: start)
+                if let failure { core.life.failNext(.start, with: failure) }
+                core.onLink { _ in .openRoom(serverId: "a", rid: "random", path: nil, messageId: "m7") }
+                let (log, opened) = (log, a.opened.count)
+                app = AppModel(core: core, clock: clock.model, log: { log.write($0) })
+                app.launch()
+                app.handleLink("rocketchat://x")
+                for phase in phases.dropLast() { app.scene(phase) }
+                start.open()
+                if failure != nil {
+                    try await waitUntil("failed") { if case .failed = app.lifecycle.state { true } else { false } }
+                    XCTAssertEqual(log.taken(), ["start failed: internal"])
+                    app.lifecycle.retryStart()
+                }
+                try await waitUntil("the answer") { core.links.count == 1 && app.browser.linksUnderWay == 0 }
+                try await quietWindow(0.05)
+                XCTAssertEqual(app.places, [], "the core is suspended")
+                app.scene(.active)
+                try await waitUntil("looked for") { self.count("reveal m7", in: "random") == 1 }
+                try await quietWindow(0.05)
+                XCTAssertEqual(count("reveal m7", in: "random"), 1)
+                XCTAssertEqual(a.opened.count, opened + 1)
+            }
+        }
+    }
+
+    /// One that comes under the terms is dropped (`LinkTests`); one right after them is followed, once.
+    func testALinkRightAfterTheTermsWereAccepted() async throws {
+        try await closeInTime(app)
+        core = FakeCore([a, b], pending: true)
+        core.onLink { _ in .openRoom(serverId: "a", rid: "random", path: nil, messageId: "m7") }
+        let log = log
+        app = AppModel(core: core, clock: clock.model, log: { log.write($0) })
+        app.launch()
+        app.scene(.active)
+        try await waitUntil("started") { app.lifecycle.state == .started }
+        XCTAssertFalse(app.lifecycle.isResumed)
+        app.terms.accept()
+        try await waitUntil("accepted") { !app.terms.state.pending }
+        app.handleLink("rocketchat://x")
+        try await waitUntil("looked for") { self.count("reveal m7", in: "random") == 1 }
+        XCTAssertEqual(core.life.calls.last, "resume")
+        try await quietWindow(0.05)
+        XCTAssertEqual(count("reveal m7", in: "random"), 1)
+    }
+
     func testEachWayHasItsNumber() async throws {
         let general = try await enter()
         leads(to: .room(rid: "general"))
