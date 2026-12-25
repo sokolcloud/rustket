@@ -14,8 +14,7 @@ struct PageStack<Place: Hashable & Sendable, Root: View>: View {
         NavigationStack(
             path: Binding(
                 get: { pages.old ?? path },
-                // The old pages are no way back that a person has taken.
-                set: { if pages.old == nil { path = $0 } })
+                set: { if pages.isWay(from: path) { path = $0 } })
         ) {
             root.background { StackFinder { pages.finder = $0 }.accessibilityHidden(true) }
         }
@@ -33,6 +32,14 @@ private final class Pages<Place: Hashable & Sendable> {
     @ObservationIgnored weak var finder: UIViewController?
     /// The last ones that came.
     @ObservationIgnored private var shown: [Place] = []
+
+    /// Whether what SwiftUI tells is a way that a person has gone, and not the old pages while the new ones have not
+    /// come: it tells them when they are asked for here, and when UIKit refuses a page of a stack that has just begun.
+    func isWay(from path: [Place]) -> Bool {
+        guard old == nil else { return false }
+        guard shown != path, let stack = finder?.navigationController else { return true }
+        return stack.viewControllers.count == path.count + 1
+    }
 
     func follow(_ path: [Place]) async {
         old = nil

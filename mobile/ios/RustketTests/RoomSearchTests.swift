@@ -50,9 +50,7 @@ final class RoomSearchTests: XCTestCase {
         give(0..<200)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window = UIWindow(windowScene: try XCTUnwrap(scene))
-        window.rootViewController = UIHostingController(
-            rootView: Screen(
-                rooms: rooms, texts: Texts(directory: KitFiles.strings, language: .en) { _ in }, cover: cover))
+        show()
         window.makeKeyAndVisible()
         try await waitUntil("the first lines") {
             self.list = self.find(UICollectionView.self)
@@ -85,6 +83,13 @@ final class RoomSearchTests: XCTestCase {
             id: "all", kind: nil, title: .verbatim(text: "All"), rooms: numbers.map { RoomRow($0, preview: "Hello") },
             folded: nil)
         rooms.take(RoomListSnapshot(revision: revision, filter: filter, loaded: true, sections: [section]))
+    }
+
+    /// The rooms as they come on screen, with nothing over them.
+    private func show() {
+        window.rootViewController = UIHostingController(
+            rootView: Screen(
+                rooms: rooms, texts: Texts(directory: KitFiles.strings, language: .en) { _ in }, cover: cover))
     }
 
     /// The first line that is wholly seen, and where.
@@ -232,6 +237,35 @@ final class RoomSearchTests: XCTestCase {
         try await waitUntil("the page", timeout: 40) { self.pages?.viewControllers.count == 2 }
         XCTAssertEqual(refusal.left, 0)
         XCTAssertEqual(cover.path, [1])
+    }
+
+    /// Of a list that has just come SwiftUI tells the old pages then, as if a person had gone back.
+    func testAPageThatUIKitRefusesAtTheStartIsNoWayBack() async throws {
+        for wait in [0, 5, 20] {
+            cover.path = []
+            show()
+            window.layoutIfNeeded()
+            let root = try XCTUnwrap(window.rootViewController)
+            try await waitUntil("the stack") { self.stack(in: root) != nil }
+            let stack = try XCTUnwrap(stack(in: root))
+            let refusal = try Refusal(stack)
+            defer { refusal.end() }
+            try await Task.sleep(for: .milliseconds(wait))
+            refusal.left = 1
+            cover.path = [1]
+            try await waitUntil("the page after \(wait) ms") { stack.viewControllers.count == 2 }
+            XCTAssertEqual(refusal.left, 0)
+            XCTAssertEqual(cover.path, [1])
+            // What a person does counts.
+            try await waitUntil("the page at rest") { stack.transitionCoordinator == nil }
+            stack.popViewController(animated: true)
+            try await waitUntil("the way back") { self.cover.path.isEmpty }
+            XCTAssertEqual(stack.viewControllers.count, 1)
+        }
+    }
+
+    private func stack(in controller: UIViewController) -> UINavigationController? {
+        controller as? UINavigationController ?? controller.children.lazy.compactMap(stack).first
     }
 
     /// What iOS 26 does then, on every system: it leaves the pages as they are and says nothing.
