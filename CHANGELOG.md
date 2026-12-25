@@ -32,6 +32,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sent, not that the server is unreachable now.
 - Desktop app: without a system keyring, the notice says in your language where
   your sign-in is kept and what that means, instead of a technical error.
+- Desktop app: quitting right after you sign out no longer leaves that sign-in
+  valid on the server.
+- Desktop app: started minimized, Rustket goes to the tray without showing its
+  window for a moment, and no longer sometimes ends at the start under KDE on
+  X11. When a link starts Rustket, its window is shown.
+- Desktop app: going to an older message works also while an old message of yours
+  waits to be sent.
+- Desktop app: a thread whose replies could not be loaded loads them on the next
+  connection.
+- Desktop app: the emoji picker scrolls more lightly.
+- Desktop app: people's pictures appear in search results and call cards as soon
+  as they are loaded.
 - Android app: after a restart the app shows the workspace you used last.
 - Android app: the question before signing out or removing a workspace names what
   will be deleted: drafts, unsent messages or unsent files.
@@ -56,8 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when it was sent, not that the server is unreachable now.
 - Android app: thread lists and the lines above thread replies name mentioned
   people by their full names, as the room does.
-- Android app: an encrypted room whose key is missing says to wait for a member,
-  not to save your password.
+- An encrypted room whose key is missing says to wait for a member, not to save
+  your password.
 - Android app: with large fonts, a room's header, its encryption notice and the
   question before signing out can be read in full.
 - Android app on Android 8: a picture that cannot be shown no longer brings up
