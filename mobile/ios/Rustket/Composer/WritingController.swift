@@ -1,25 +1,44 @@
 import RustketKit
 import UIKit
 
-/// The list of a room's messages with the field under it: the one owner of the keyboard. The list keeps the whole
-/// height; what the composer and the keyboard cover is its lower inset.
+/// The page on which one writes: the composer, and over it the list of the room's messages while there is one. It is the
+/// one owner of the keyboard. The list keeps the whole height; what the composer and the keyboard cover is its lower
+/// inset.
 final class WritingController: UIViewController {
-    let timeline: TimelineController
-    let field = MessageField()
-    let sendButton = UIButton(type: .system)
-    /// There while the keyboard is on screen: with a list of no height nobody could drag the keyboard down.
-    let hideButton = UIButton(type: .system)
-    /// Field and buttons. Its lower end is the keyboard's upper one.
-    let composer = UIView()
+    /// Comes and goes by `show`.
+    private(set) var timeline: TimelineController?
+    /// Its lower end is the keyboard's upper one.
+    let composer = ComposerView()
+    var field: MessageField { composer.field }
+    var sendButton: UIButton { composer.sendButton }
+    var hideButton: UIButton { composer.hideButton }
 
     /// What lies over the upper end of the list, below the bars.
     private(set) var top: CGFloat = 0
     /// What lies over its lower end, above the composer.
     private var bottom: CGFloat = 0
 
-    /// Told when what lies over the list has to give way, or can come back: field and button win.
-    var topFits: ((Bool) -> Void)?
-    private(set) var isTopShown = true
+    /// Told how the page stands when that has changed: after the layout, in a turn of its own, for SwiftUI must not hear
+    /// of it in the middle of an update.
+    var stands: ((ComposerPlace) -> Void)?
+    private var told: ComposerPlace?
+    private var isTelling = false
+    /// What lies over the list has to give way where field and button have no room beside it.
+    var isTopShown: Bool { composer.topFits }
+
+    /// The button to the newest message was tapped.
+    var toNewest: () -> Void = {}
+    private let newest = HostedView()
+    private lazy var newestPlace = (
+        end: newest.bottomAnchor.constraint(equalTo: composer.topAnchor),
+        width: newest.widthAnchor.constraint(equalToConstant: 0),
+        height: newest.heightAnchor.constraint(equalToConstant: 0)
+    )
+    /// Above and below the button.
+    private static let gap: CGFloat = 4
+
+    /// Gets one line for the app's log, once, when the list follows the composer by the frame.
+    var log: ((String) -> Void)?
 
     /// Goes on behind the round corners of the keyboard and to the end of the screen.
     private let ground = UIView()
@@ -42,11 +61,9 @@ final class WritingController: UIViewController {
     private let slack = "slack"
     /// The composer's upper end: its animations are those of nothing else.
     private let edge = UIView()
-    private let row = UIStackView()
     private var isFitting = false
-    private lazy var fieldHeight = field.heightAnchor.constraint(equalToConstant: 44)
 
-    init(_ timeline: TimelineController) {
+    init(_ timeline: TimelineController? = nil) {
         self.timeline = timeline
         super.init(nibName: nil, bundle: nil)
     }
@@ -54,26 +71,31 @@ final class WritingController: UIViewController {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    private var list: UIScrollView? { timeline.view as? UIScrollView }
+    private var list: UIScrollView? { timeline?.view as? UIScrollView }
+
+    override func loadView() {
+        // Read in this order: on screen the others lie over the list.
+        view = SpokenView { [weak self] in
+            guard let self else { return [] }
+            return [timeline?.viewIfLoaded, newest, composer].compactMap { $0 }.filter { !$0.isHidden }
+        }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        addChild(timeline)
-        view.addSubview(holder)
-        holder.addSubview(timeline.view)
-        view.addSubview(upperCover)
+        ground.backgroundColor = .systemBackground
+        for part in [holder, upperCover, newest, ground, composer, edge] {
+            view.addSubview(part)
+            part.translatesAutoresizingMaskIntoConstraints = false
+        }
         upperCover.isHidden = true
         upperCover.isUserInteractionEnabled = false
-        timeline.didMove(toParent: self)
-        timeline.isUnderWay = { [weak self] in self?.isUnderWay ?? false }
-        timeline.hasGone = { [weak self] in self?.listHasGone() }
-        list?.keyboardDismissMode = .interactive
-        setContentScrollView(list)
-        makeComposer()
-        for part in [holder, upperCover, timeline.view, ground, composer, edge] {
-            part?.translatesAutoresizingMaskIntoConstraints = false
-        }
+        newest.isHidden = true
+        if let timeline { putIn(timeline) }
+        field.changed = { [weak self] in self?.fieldChanged() }
+        // In SwiftUI, after a turn, only the composer is laid out with its last width.
+        field.widthChanged = { [weak self] in self?.view.setNeedsLayout() }
         NSLayoutConstraint.activate([
             holder.topAnchor.constraint(equalTo: view.topAnchor),
             holder.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -83,10 +105,8 @@ final class WritingController: UIViewController {
             upperCover.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             upperCover.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             upperCover.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            timeline.view.topAnchor.constraint(equalTo: holder.topAnchor),
-            timeline.view.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
-            timeline.view.leadingAnchor.constraint(equalTo: holder.leadingAnchor),
-            timeline.view.trailingAnchor.constraint(equalTo: holder.trailingAnchor),
+            newest.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            newestPlace.end, newestPlace.width, newestPlace.height,
             ground.topAnchor.constraint(equalTo: composer.topAnchor),
             ground.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             ground.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -98,57 +118,99 @@ final class WritingController: UIViewController {
             composer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
             composer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             composer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            composer.hairline.topAnchor.constraint(equalTo: composer.topAnchor),
+            composer.hairline.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale)),
+            composer.hairline.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            composer.hairline.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
             self.view.setNeedsLayout()
         }
     }
 
-    private func makeComposer() {
-        ground.backgroundColor = .systemBackground
-        view.addSubview(ground)
-        view.addSubview(composer)
-        view.addSubview(edge)
-        sendButton.setImage(UIImage(systemName: "arrow.up.circle.fill"), for: .normal)
-        sendButton.accessibilityIdentifier = "composer.send"
-        sendButton.addAction(UIAction { [weak self] _ in self?.field.send() }, for: .primaryActionTriggered)
-        hideButton.setImage(UIImage(systemName: "keyboard.chevron.compact.down"), for: .normal)
-        hideButton.accessibilityIdentifier = "composer.keyboard"
-        hideButton.isHidden = true
-        hideButton.addAction(
-            UIAction { [weak self] _ in self?.field.resignFirstResponder() }, for: .primaryActionTriggered)
-        field.changed = { [weak self] in self?.fieldChanged() }
-        // In SwiftUI, after a turn, only the composer is laid out with its last width.
-        field.widthChanged = { [weak self] in self?.view.setNeedsLayout() }
-        for part in [hideButton, field, sendButton] { row.addArrangedSubview(part) }
-        row.alignment = .bottom
-        row.spacing = 4
-        row.translatesAutoresizingMaskIntoConstraints = false
-        composer.addSubview(row)
-        NSLayoutConstraint.activate([
-            row.topAnchor.constraint(equalTo: composer.topAnchor, constant: 4),
-            row.bottomAnchor.constraint(equalTo: composer.bottomAnchor, constant: -4),
-            row.leadingAnchor.constraint(equalTo: composer.leadingAnchor, constant: 8),
-            row.trailingAnchor.constraint(equalTo: composer.trailingAnchor, constant: -8),
-            fieldHeight,
-        ])
-        for button in [sendButton, hideButton] {
-            NSLayoutConstraint.activate([
-                button.widthAnchor.constraint(equalToConstant: 44), button.heightAnchor.constraint(equalToConstant: 44),
-            ])
+    // The list
+
+    /// Takes a list, or gives its own up for good. Composer, field, text, cursor and keyboard know nothing of it, also
+    /// while they move.
+    func show(_ new: TimelineController?) {
+        guard new !== timeline else { return }
+        guard isViewLoaded else {
+            timeline = new
+            return
         }
-        fieldChanged()
+        UIView.performWithoutAnimation {
+            if let timeline { takeAway(timeline) }
+            timeline = new
+            if let new { putIn(new) }
+            view.setNeedsLayout()
+            guard view.window != nil else { return }
+            view.layoutIfNeeded()
+        }
     }
 
-    // The field
+    private func putIn(_ timeline: TimelineController) {
+        guard let list = timeline.view else { return }
+        addChild(timeline)
+        holder.addSubview(list)
+        list.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            list.topAnchor.constraint(equalTo: holder.topAnchor),
+            list.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
+            list.leadingAnchor.constraint(equalTo: holder.leadingAnchor),
+            list.trailingAnchor.constraint(equalTo: holder.trailingAnchor),
+        ])
+        timeline.didMove(toParent: self)
+        timeline.isUnderWay = { [weak self] in self?.isUnderWay ?? false }
+        timeline.hasGone = { [weak self] in self?.listHasGone() }
+        self.list?.keyboardDismissMode = .interactive
+        setContentScrollView(self.list)
+    }
+
+    private func takeAway(_ timeline: TimelineController) {
+        timeline.willMove(toParent: nil)
+        timeline.view.removeFromSuperview()
+        timeline.removeFromParent()
+        timeline.witness.goes()
+        timeline.isUnderWay = { false }
+        timeline.hasGone = {}
+        setContentScrollView(nil)
+        // The way it went is not the next one's.
+        link?.invalidate()
+        link = nil
+        share = nil
+        lift = 0
+        putHolder()
+        holder.layer.removeAllAnimations()
+        upperCover.isHidden = true
+    }
+
+    // The composer
+
+    /// What stands in it. The newest message moves with a line that comes or goes, in the same frame. The same again
+    /// changes nothing.
+    func show(_ value: ComposerValue) {
+        let old = composer.value
+        guard value != old else { return }
+        loadViewIfNeeded()
+        composer.show(value)
+        if value.newest != old.newest, let new = value.newest {
+            newest.show(
+                NewestLook(label: new.label, count: new.count) { [weak self] in self?.toNewest() })
+        }
+        layOut()
+    }
 
     private func fieldChanged() {
-        sendButton.isEnabled = !field.isBlank
-        // The field and the list get their new places in the same frame.
+        composer.textChanged()
+        layOut()
+    }
+
+    /// Composer and list get their new places in the same frame.
+    private func layOut() {
         guard viewIfLoaded?.window != nil else { return }
         UIView.performWithoutAnimation {
             // Before the text is laid out: a long one costs much, and would be laid out twice.
-            _ = fitField()
+            _ = fit()
             view.setNeedsLayout()
             view.layoutIfNeeded()
         }
@@ -173,7 +235,8 @@ final class WritingController: UIViewController {
             view.layoutIfNeeded()
             isFitting = false
         }
-        place()
+        putList()
+        tell()
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
@@ -191,36 +254,45 @@ final class WritingController: UIViewController {
         view.setNeedsLayout()
     }
 
-    /// Until button and field are right: with another button, or on a phone that was turned, the field has another
-    /// width, and it lies deeper than what is laid out by now. True: something had to be changed.
+    /// The parts of the composer, and the button over it, get the heights that are right. True: one had another.
     private func fit() -> Bool {
-        for number in 0..<4 {
-            composer.layoutIfNeeded()
-            if !fitField() { return number > 0 }
+        composer.isKeyboardUp = isKeyboardUp
+        let isOther = composer.fit(
+            ComposerView.Room(height: keyboardTop - view.safeAreaInsets.top, top: top, list: leastList))
+        return fitNewest() || isOther
+    }
+
+    private func fitNewest() -> Bool {
+        guard timeline != nil, composer.value.newest != nil else {
+            newest.isHidden = true
+            return false
         }
+        let size = newest.size()
+        // Neither over what stands above the messages nor over a short message.
+        let left = keyboardTop - composer.fitted - bottom - upperEnd
+        newest.isHidden = left < max(leastList, size.height + 2 * Self.gap)
+        let new = (-bottom - Self.gap, size.width.rounded(.up), size.height.rounded(.up))
+        guard (newestPlace.end.constant, newestPlace.width.constant, newestPlace.height.constant) != new else {
+            return false
+        }
+        (newestPlace.end.constant, newestPlace.width.constant, newestPlace.height.constant) = new
         return true
     }
 
-    /// The field gets the height that is right. True: it had another one.
-    private func fitField() -> Bool {
-        let isHidden = !isKeyboardUp
-        if hideButton.isHidden != isHidden {
-            hideButton.isHidden = isHidden
-            return true
+    private func tell() {
+        guard stands != nil, !isTelling, view.window != nil, place != told else { return }
+        isTelling = true
+        Task { [weak self] in
+            guard let self else { return }
+            isTelling = false
+            let place = place
+            guard place != told else { return }
+            told = place
+            stands?(place)
         }
-        guard field.bounds.width > 0 else { return false }
-        let least = max(44, field.leastHeight) + composer.bounds.height - row.bounds.height
-        let fits = keyboardTop - view.safeAreaInsets.top - top >= least
-        if fits != isTopShown {
-            isTopShown = fits
-            topFits?(fits)
-        }
-        let room = keyboardTop - upperEnd
-        let height = max(44, field.height(width: field.bounds.width, room: room))
-        guard height != fieldHeight.constant else { return false }
-        fieldHeight.constant = height
-        return true
     }
+
+    private var place: ComposerPlace { ComposerPlace(height: composer.fitted, topFits: isTopShown) }
 
     /// What else lies over the list's ends. This page alone tells the list what is covered: it adds the composer and
     /// the keyboard. The same numbers again move nothing.
@@ -230,16 +302,16 @@ final class WritingController: UIViewController {
         viewIfLoaded?.setNeedsLayout()
     }
 
-    /// Less is left for the list than one row.
-    private var hasNoRoom: Bool {
-        composer.frame.minY - bottom - upperEnd
-            < UIFontMetrics(forTextStyle: .body).scaledValue(
-                for: LayoutRules.row, compatibleWith: traitCollection)
+    /// One row.
+    private var leastList: CGFloat {
+        UIFontMetrics(forTextStyle: .body).scaledValue(for: LayoutRules.row, compatibleWith: traitCollection)
     }
 
-    private func place() {
+    private var hasNoRoom: Bool { composer.frame.minY - bottom - upperEnd < leastList }
+
+    private func putList() {
         // A list that goes is seen until all has arrived.
-        if !hasNoRoom { timeline.isCovered = false }
+        if !hasNoRoom { timeline?.isCovered = false }
         coverList()
         // Else the finger would have to reach the keyboard itself.
         let padding = composer.bounds.height
@@ -256,6 +328,7 @@ final class WritingController: UIViewController {
     private var isAnimated: Bool { UIView.areAnimationsEnabled && UIView.inheritedAnimationDuration > 0 }
 
     private func coverList() {
+        guard let timeline else { return }
         let covered = covered
         // The system turns the lines by themselves; with the composer's way on top they would be further off.
         guard isAnimated || isUnderWay, !isTurning else { return settle() }
@@ -274,6 +347,7 @@ final class WritingController: UIViewController {
                 let left = old - covered - way
                 if isAnimated, !ride(slack, from: left), behind != 0 {
                     share = 1 + left / behind
+                    tellFallback()
                     UIView.performWithoutAnimation { putHolder() }
                 }
             } else {
@@ -292,7 +366,7 @@ final class WritingController: UIViewController {
 
     /// The list goes where its reading wants it, also while the keyboard moves.
     private func listHasGone() {
-        guard isUnderWay else { return }
+        guard isUnderWay, let timeline else { return }
         if !timeline.followsNewest {
             // It stands where the line is seen when all has arrived.
             UIView.performWithoutAnimation {
@@ -317,8 +391,15 @@ final class WritingController: UIViewController {
         for key in running where !rides(key) && !ride(key, as: key) {
             holder.layer.removeAllAnimations()
             share = known ?? 1
-            return putHolder()
+            tellFallback()
+            return UIView.performWithoutAnimation { putHolder() }
         }
+    }
+
+    /// The next system may move its keyboard in another way: the log is where that is seen first.
+    private func tellFallback() {
+        log?("The keyboard moves in an unknown way: the list follows by the frame")
+        log = nil
     }
 
     /// The list goes by this animation already. The copy that began together with it is not made anew: a later one can
@@ -364,8 +445,8 @@ final class WritingController: UIViewController {
             putHolder()
             holder.layer.removeAllAnimations()
             upperCover.isHidden = true
-            timeline.cover(top: isTopShown ? top : 0, bottom: covered, lift: was)
-            timeline.isCovered = hasNoRoom
+            timeline?.cover(top: isTopShown ? top : 0, bottom: covered, lift: was)
+            timeline?.isCovered = hasNoRoom
         }
     }
 
@@ -393,4 +474,31 @@ final class WritingController: UIViewController {
 extension WritingController: CustomReflectable {
     /// `dump` would print what was typed.
     nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+/// Tells by ear what stands on it in an order of its own.
+private final class SpokenView: UIView {
+    private let parts: () -> [UIView]
+
+    init(_ parts: @escaping () -> [UIView]) {
+        self.parts = parts
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override var accessibilityElements: [Any]? {
+        get { parts() }
+        set {}
+    }
+
+    /// A finger that explores the screen meets what is seen there. By the order alone it would be a message that lies
+    /// under the button or the composer.
+    @available(iOS 18.0, *)
+    override func accessibilityHitTest(_ point: CGPoint, event: UIEvent?) -> Any? {
+        let over = parts().last { $0.bounds.contains(convert(point, to: $0)) }
+        guard let over else { return super.accessibilityHitTest(point, event: event) }
+        return over.accessibilityHitTest(convert(point, to: over), event: event)
+    }
 }

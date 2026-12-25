@@ -135,6 +135,13 @@ struct TypingSlot: View, Unprinted {
     let sentence: LocalizedText?
 
     @Environment(\.texts) private var texts
+
+    var body: some View { TypingWords(words: sentence.map(texts.resolve)) }
+}
+
+struct TypingWords: View, Unprinted {
+    let words: String?
+
     @Environment(\.dynamicTypeSize) private var textSize
     /// Compact on a turned phone, where the line is long and the list low.
     @Environment(\.verticalSizeClass) private var height
@@ -145,8 +152,8 @@ struct TypingSlot: View, Unprinted {
         Color.clear
             .frame(height: textSize.isAccessibilitySize && height != .compact ? 2 * line : line)
             .overlay(alignment: .leading) {
-                if let sentence {
-                    Text(verbatim: texts.resolve(sentence))
+                if let words {
+                    Text(verbatim: words)
                         .font(.caption)
                         .foregroundStyle(Color(.secondaryText))
                         .accessibilityIdentifier("room.typing")

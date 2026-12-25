@@ -17,6 +17,9 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
     /// Its text has other lines now.
     var widthChanged: (() -> Void)?
 
+    /// Whether "Send" does something, the key for it too.
+    var maySend = true
+
     /// Of the last write that is in the field.
     private(set) var version: UInt64 = 0
     /// What the owner knows of the text.
@@ -28,6 +31,7 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
     private var held: (text: String, version: UInt64, told: String)?
     private var isPutting = false
     private var width: CGFloat = 0
+    private var height: CGFloat = 0
 
     init() {
         // TextKit 2, until somebody asks for the layout manager.
@@ -36,8 +40,11 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
         adjustsFontForContentSizeCategory = true
         textColor = .label
         backgroundColor = .clear
-        textContainerInset = UIEdgeInsets(top: 8, left: 4, bottom: 8, right: 4)
+        // Clear of the round corners, and one line in the middle of a button's height.
+        textContainerInset = UIEdgeInsets(top: 11, left: 8, bottom: 11, right: 8)
         contentInsetAdjustmentBehavior = .never
+        // A tap on the clock is the list's.
+        scrollsToTop = false
         smartQuotesType = .no
         smartDashesType = .no
         inlinePredictionType = .no
@@ -166,6 +173,7 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
     /// Nobody has seen a text that still waited to be written, or one that loses the end of its last word: then it is
     /// only written, or cut.
     func send() {
+        guard maySend else { return }
         let isComposed = markedTextRange != nil
         let isOther = isHolding || isComposed && FieldRules.cut(text, from: whole, at: place) != nil
         if isComposed { unmarkText() }
@@ -259,8 +267,29 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
             width = bounds.width
             widthChanged?()
         }
+        let isLower = bounds.height < height
+        height = bounds.height
         if !isTracking, contentSize.height <= bounds.height + 1, contentOffset.y != 0 { contentOffset.y = 0 }
+        // Who writes goes on seeing where, when a line over the field takes some of its height.
+        if isLower, isFirstResponder, !isTracking { showCursor() }
     }
+}
+
+extension MessageField {
+    private func showCursor() {
+        guard let end = selectedTextRange?.end else { return }
+        let cursor = caretRect(for: end)
+        guard cursor.minY.isFinite, cursor.maxY.isFinite, !cursor.isNull else { return }
+        let (upper, lower) = (cursor.minY - textContainerInset.top, cursor.maxY + textContainerInset.bottom)
+        if lower > contentOffset.y + bounds.height {
+            contentOffset.y = lower - bounds.height
+        } else if upper < contentOffset.y {
+            contentOffset.y = max(0, upper)
+        }
+    }
+
+    /// UIKit's own holds the text, and is in every line that the system writes about a view.
+    override var description: String { "\(Self.self)" }
 }
 
 extension MessageField: CustomReflectable {

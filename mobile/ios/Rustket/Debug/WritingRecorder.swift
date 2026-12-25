@@ -8,7 +8,9 @@
     final class WritingRecorder: NSObject {
         /// All places are the window's.
         struct Frame {
+            /// Of no lines while there is no list.
             let list: TimelineRecorder.Frame
+            let hasList: Bool
             /// From its upper to its lower end.
             let composer: ClosedRange<CGFloat>
             /// Where the lines begin to be seen: below the bars and what lies over the list.
@@ -20,6 +22,7 @@
 
             /// The highest place between the bars and the composer where no line is and one belongs.
             var hole: CGFloat {
+                guard hasList else { return 0 }
                 var (at, worst) = (max(top, first?.lowerBound ?? top), CGFloat(0))
                 for line in list.lines.values.sorted(by: { $0.lowerBound < $1.lowerBound }) {
                     worst = max(worst, min(line.lowerBound, composer.lowerBound) - at)
@@ -69,15 +72,19 @@
 
         /// Nil: the page is not on screen.
         static func frame(of controller: WritingController, at time: CFTimeInterval = 0) -> Frame? {
-            guard let list = TimelineRecorder.frame(of: controller.timeline, at: time),
-                let root = controller.view.window?.layer.presentation(),
+            // Else what is changed but not committed is seen in its old place.
+            CATransaction.flush()
+            let shown = controller.timeline.map { TimelineRecorder.frame(of: $0, at: time) }
+            let none = TimelineRecorder.Frame(
+                time: time, offset: 0, movement: .none, finger: nil, free: 0...0, lines: [:])
+            guard let list = shown ?? none, let root = controller.view.window?.layer.presentation(),
                 let layer = controller.composer.layer.presentation()
             else { return nil }
             let place = layer.convert(layer.bounds, to: root)
             return Frame(
-                list: list, composer: place.minY...place.maxY,
+                list: list, hasList: controller.timeline != nil, composer: place.minY...place.maxY,
                 top: controller.view.convert(CGPoint(x: 0, y: controller.upperEnd), to: nil).y,
-                first: controller.timeline.line(0).flatMap { list.lines[$0.id] }, isUnderWay: controller.isUnderWay)
+                first: controller.timeline?.line(0).flatMap { list.lines[$0.id] }, isUnderWay: controller.isUnderWay)
         }
     }
 #endif

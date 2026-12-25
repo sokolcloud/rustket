@@ -78,7 +78,9 @@
             if let page = controller.parent as? WritingController {
                 let recorder = WritingRecorder(page)
                 recorder.tells = { [weak self, weak page] frame, time in
-                    self?.write(frame?.list, frame.flatMap { frame in page.map { Self.writing($0, frame) } }, at: time)
+                    self?.write(
+                        frame.flatMap { $0.hasList ? $0.list : nil },
+                        frame.flatMap { frame in page.map { Self.writing($0, frame) } }, at: time)
                 }
                 recorder.start()
                 pageRecorder = recorder
@@ -113,7 +115,7 @@
 
         private static func writing(_ page: WritingController, _ frame: WritingRecorder.Frame) -> Entry.Writing {
             let field = page.field
-            let place = page.timeline.witness.told
+            let place = page.timeline?.witness.told
             return Entry.Writing(
                 composer: [short(frame.composer.lowerBound), short(frame.composer.upperBound)], hole: short(frame.hole),
                 isUnderWay: frame.isUnderWay,

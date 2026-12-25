@@ -92,6 +92,14 @@ struct NewestButton: View, Unprinted {
 
     @Environment(\.texts) private var texts
 
+    var body: some View { NewestLook(label: texts.resolve(words), count: count, act: act) }
+}
+
+struct NewestLook: View, Unprinted {
+    let label: String
+    let count: Int
+    let act: () -> Void
+
     var body: some View {
         Button(action: act) {
             HStack(spacing: 6) {
@@ -109,7 +117,7 @@ struct NewestButton: View, Unprinted {
             .shadow(color: .black.opacity(0.2), radius: 4, y: 1)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: texts.resolve(words)))
+        .accessibilityLabel(Text(verbatim: label))
         .accessibilityIdentifier("button.newest")
     }
 }

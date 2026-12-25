@@ -1,0 +1,236 @@
+import RustketKit
+import UIKit
+
+/// All that rides on the keyboard, from top to bottom: a hairline, who is typing, `composer.line`, and the row of field
+/// and buttons. It decides itself how high each part is; its owner gives it the room.
+final class ComposerView: UIView {
+    /// What is between the bars and the keyboard.
+    struct Room {
+        let height: CGFloat
+        /// What lies over the upper end of the list. It gives way to line and row.
+        let top: CGFloat
+        /// Less than this is no list: the typing line gives way to it.
+        let list: CGFloat
+    }
+
+    let field = MessageField()
+    let sendButton = UIButton(type: .system)
+    /// There while the keyboard is on screen: with a list of no height nobody could drag the keyboard down. Its place
+    /// is always kept, so that the field does not shift.
+    let hideButton = UIButton(type: .system)
+    /// Its owner lets it go as far as the screen does.
+    let hairline = UIView()
+
+    private(set) var value = ComposerValue()
+    /// There is room for `Room.top`.
+    private(set) var topFits = true
+
+    private let typing = HostedView()
+    private let line = HostedLine()
+    /// The field's name in the empty field.
+    private let prompt = UILabel()
+    /// It has its size with it: the button draws a symbol without one larger, and forgets what it was told of its size.
+    private var arrow: UIImage?
+    private let ring = UIActivityIndicatorView(style: .large)
+    private lazy var height = heightAnchor.constraint(equalToConstant: 0)
+    /// As the parts were given their room last.
+    private var heights = Heights()
+
+    private struct Heights: Equatable {
+        var typing: CGFloat = 0
+        var line: CGFloat = 0
+        /// 0: there is no row.
+        var field: CGFloat = 0
+        var isStacked = false
+    }
+
+    private static let button: CGFloat = 44
+    private static let side: CGFloat = 8
+    private static let gap: CGFloat = 4
+
+    init() {
+        super.init(frame: .zero)
+        height.isActive = true
+        for part in [typing, line, field, prompt, hideButton, sendButton, hairline] { addSubview(part) }
+        sendButton.accessibilityIdentifier = "composer.send"
+        sendButton.addAction(UIAction { [weak self] _ in self?.field.send() }, for: .primaryActionTriggered)
+        sendButton.addSubview(ring)
+        ring.isUserInteractionEnabled = false
+        ring.color = UIColor(resource: .secondaryText)
+        hideButton.accessibilityIdentifier = "composer.keyboard"
+        hideButton.isHidden = true
+        hideButton.addAction(
+            UIAction { [weak self] _ in self?.field.resignFirstResponder() }, for: .primaryActionTriggered)
+        field.layer.cornerRadius = Self.button / 2
+        prompt.font = .preferredFont(forTextStyle: .body)
+        prompt.adjustsFontForContentSizeCategory = true
+        prompt.textColor = UIColor(resource: .secondaryText)
+        prompt.numberOfLines = 0
+        hairline.isUserInteractionEnabled = false
+        hairline.translatesAutoresizingMaskIntoConstraints = false
+        typing.show(TypingWords(words: nil))
+        line.show(ComposerLineView(line: nil))
+        look()
+        showRow()
+        registerForTraitChanges([
+            UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self, UITraitPreferredContentSizeCategory.self,
+        ]) { (self: Self, _) in self.look() }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    // What it shows
+
+    /// Changes only what is another. Afterwards it has to be given its room anew.
+    func show(_ new: ComposerValue) {
+        let old = value
+        value = new
+        if new.typing != old.typing { typing.show(TypingWords(words: new.typing)) }
+        if new.line != old.line { line.show(ComposerLineView(line: new.line)) }
+        if new.words != old.words || new.send != old.send || new.hasField != old.hasField { showRow() }
+        if new.hasField != old.hasField { look() }
+    }
+
+    private func showRow() {
+        let words = value.words
+        field.accessibilityLabel = words.field
+        prompt.text = words.field
+        sendButton.accessibilityLabel = words.send
+        sendButton.accessibilityValue = words.sendState
+        hideButton.accessibilityLabel = words.hide
+        field.maySend = value.hasField && value.send == .on
+        if value.hasField != field.isEditable {
+            // Before it can be written in again too: whoever has chosen some of it has asked for no keyboard.
+            field.resignFirstResponder()
+            field.isEditable = value.hasField
+        }
+        field.accessibilityIdentifier = value.hasField ? "composer.field" : "composer.kept"
+        let waits = value.send == .waits
+        sendButton.setImage(waits ? nil : arrow, for: .normal)
+        if waits != ring.isAnimating { waits ? ring.startAnimating() : ring.stopAnimating() }
+        textChanged()
+    }
+
+    /// The field has another text.
+    func textChanged() {
+        sendButton.isEnabled = field.maySend && !field.isBlank
+        prompt.isHidden = !value.hasField || field.textStorage.length > 0
+    }
+
+    var isKeyboardUp = false {
+        didSet { if isKeyboardUp != oldValue { hideButton.isHidden = !(isKeyboardUp && value.hasField) } }
+    }
+
+    /// Colours of a layer follow nothing by themselves, nor does the size of a symbol keep within its button.
+    private func look() {
+        let isHigh = traitCollection.accessibilityContrast == .high
+        hairline.backgroundColor = isHigh ? UIColor(resource: .fieldBorder) : .separator
+        field.backgroundColor = value.hasField ? .secondarySystemBackground : .clear
+        field.layer.borderWidth = value.hasField ? 1 : 0
+        field.layer.borderColor = UIColor(resource: .fieldBorder).resolvedColor(with: traitCollection).cgColor
+        func size(_ usual: CGFloat, _ most: CGFloat) -> UIImage.SymbolConfiguration {
+            let grown = UIFontMetrics(forTextStyle: .body).scaledValue(for: usual, compatibleWith: traitCollection)
+            return UIImage.SymbolConfiguration(pointSize: min(most, grown), weight: .regular, scale: .medium)
+        }
+        arrow = UIImage(systemName: "arrow.up.circle.fill", withConfiguration: size(28, 34))
+        sendButton.setImage(value.send == .waits ? nil : arrow, for: .normal)
+        hideButton.setImage(UIImage(systemName: "keyboard.chevron.compact.down"), for: .normal)
+        hideButton.setPreferredSymbolConfiguration(size(20, 26), forImageIn: .normal)
+        let scale = (arrow?.size.height ?? 0) / max(1, ring.intrinsicContentSize.height)
+        ring.transform = CGAffineTransform(scaleX: scale, y: scale)
+        setNeedsLayout()
+    }
+
+    // How high it is
+
+    /// At the largest sizes the buttons stand under the field, but not on a turned phone: there is no height for it
+    /// above the keyboard, and the field is wide.
+    private var isStacked: Bool {
+        value.hasField && traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+            && traitCollection.verticalSizeClass != .compact
+    }
+
+    private var hasRow: Bool { value.hasField || !field.isBlank }
+
+    /// A text without a field stands under the words of the line.
+    private var fieldSide: CGFloat {
+        value.hasField
+            ? Self.side : 16 - field.textContainerInset.left - field.textContainer.lineFragmentPadding
+    }
+
+    private func fieldWidth(_ isStacked: Bool) -> CGFloat {
+        let buttons = value.hasField && !isStacked ? 2 * (Self.button + Self.gap) : 0
+        return max(0, bounds.width - 2 * fieldSide - buttons)
+    }
+
+    /// Of the row, beside the field itself.
+    private func rest(_ isStacked: Bool) -> CGFloat { 2 * Self.gap + (isStacked ? Self.gap + Self.button : 0) }
+
+    /// As high as it is to be; its frame gets there with the next layout.
+    var fitted: CGFloat { height.constant }
+
+    /// The row goes first, then the line, then what lies over the list, then the list, then who is typing.
+    /// True: something has another height than before.
+    func fit(_ room: Room) -> Bool {
+        guard bounds.width > 0 else { return false }
+        var new = Heights(isStacked: isStacked)
+        let rest = rest(new.isStacked)
+        let least = hasRow ? max(Self.button, field.leastHeight) + rest : 0
+        if value.line != nil {
+            let whole = line.height(width: bounds.width)
+            let given = min(whole, room.height - least)
+            // The rest of a long one can be scrolled to, but not in a strip where nothing can be read.
+            if given >= min(whole, Self.button) { new.line = given }
+        }
+        topFits = room.height - room.top >= least + new.line
+        let left = room.height - (topFits ? room.top : 0) - new.line
+        if hasRow { new.field = max(Self.button, field.height(width: fieldWidth(new.isStacked), room: left)) }
+        let slot = typing.size(width: bounds.width).height.rounded(.up)
+        if left - (hasRow ? new.field + rest : 0) - slot >= room.list { new.typing = slot }
+        guard new != heights else { return false }
+        heights = new
+        height.constant = new.typing + new.line + (hasRow ? new.field + rest : 0)
+        setNeedsLayout()
+        return true
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let (width, size) = (bounds.width, Self.button)
+        typing.frame = CGRect(x: 0, y: 0, width: width, height: heights.typing)
+        line.frame = CGRect(x: 0, y: heights.typing, width: width, height: heights.line)
+        (typing.isHidden, line.isHidden) = (heights.typing == 0, heights.line == 0)
+        let isGone = heights.field == 0
+        (field.isHidden, sendButton.isHidden) = (isGone, isGone || !value.hasField)
+        hideButton.isHidden = !(isKeyboardUp && value.hasField)
+        guard !isGone else { return }
+        let top = heights.typing + heights.line + Self.gap
+        let beside = value.hasField && !heights.isStacked ? size + Self.gap : 0
+        field.frame = CGRect(
+            x: fieldSide + beside, y: top, width: fieldWidth(heights.isStacked), height: heights.field)
+        // Beside its last line, or under it.
+        let end = top + heights.field + (heights.isStacked ? Self.gap + size : 0)
+        hideButton.frame = CGRect(x: Self.side, y: end - size, width: size, height: size)
+        sendButton.frame = CGRect(x: width - Self.side - size, y: end - size, width: size, height: size)
+        ring.center = CGPoint(x: size / 2, y: size / 2)
+        let edges = field.textContainerInset
+        let inner = field.frame.inset(by: edges).insetBy(dx: field.textContainer.lineFragmentPadding, dy: 0)
+        let words = prompt.sizeThatFits(CGSize(width: inner.width, height: .greatestFiniteMagnitude))
+        prompt.frame = CGRect(
+            origin: inner.origin, size: CGSize(width: inner.width, height: min(inner.height, words.height)))
+    }
+
+    // By ear
+
+    /// In the order in which they are read; what is not there is left out.
+    override var accessibilityElements: [Any]? {
+        get { [typing, line, field, hideButton, sendButton].filter { !$0.isHidden } }
+        set {}
+    }
+}
+
+extension ComposerView: CustomReflectable {
+    /// `dump` would print what was typed.
+    nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
+}

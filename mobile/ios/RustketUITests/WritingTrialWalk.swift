@@ -313,10 +313,11 @@ final class WritingTrialWalk: WritingWalkCase {
                 }
             }
         }
-        // The key of a hardware keyboard ends no word.
-        keys("wnat")
+        // The key of a hardware keyboard ends no word. Not a word from above: the keyboard learns what is sent as it was
+        // typed, and after some runs it no longer corrects it.
+        keys("becuase")
         try await Task.sleep(for: .milliseconds(500))
-        try await sends("wnat", "Command-Return") { field.typeKey("\n", modifierFlags: .command) }
+        try await sends("becuase", "Command-Return") { field.typeKey("\n", modifierFlags: .command) }
         say("4 with \"Send\": 12 misspelt words, 4 right ones; with Command-Return: one misspelt word")
     }
 

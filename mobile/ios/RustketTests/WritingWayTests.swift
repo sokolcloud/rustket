@@ -100,7 +100,8 @@ final class WritingWayTests: WritingTestCase {
             let roomy = recorder.frames.filter { $0.composer.lowerBound - $0.top >= row }
             let hole = roomy.map(\.hole).max() ?? 0
             print("writing: 8 on the way, \(roomy.count) frames with room for a row: empty \(hole) pt")
-            XCTAssertGreaterThan(roomy.count, 3)
+            // The line of who is typing takes some of it before the keyboard comes.
+            XCTAssertGreaterThan(roomy.count, 2)
             XCTAssertLessThanOrEqual(hole, most, "the list is gone while there is room")
         }
     }
@@ -131,7 +132,7 @@ final class WritingWayTests: WritingTestCase {
         var from: Int?
         recorder.clear()
         midway {
-            self.page.timeline.go(to: ScrollTarget(number: 78, place: .line(id)))
+            self.page.timeline?.go(to: ScrollTarget(number: 78, place: .line(id)))
             from = self.recorder.frames.count
         }
         try await openKeyboard()
@@ -142,5 +143,5 @@ final class WritingWayTests: WritingTestCase {
         XCTAssertLessThan(place, try now().composer.lowerBound)
     }
 
-    private func goToTheEnd() { page.timeline.go(to: ScrollTarget(number: 77, place: .newest)) }
+    private func goToTheEnd() { page.timeline?.go(to: ScrollTarget(number: 77, place: .newest)) }
 }

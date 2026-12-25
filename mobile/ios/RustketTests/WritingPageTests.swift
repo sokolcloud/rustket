@@ -106,7 +106,7 @@ final class WritingPageTests: WritingTestCase {
             XCTAssertTrue(page.hideButton.isHidden, "a button for a keyboard that never was")
         }
         try await openKeyboard()
-        field.insertText(String(repeating: "some words ", count: 11))
+        field.insertText(String(repeating: "some words ", count: 9))
         try await closeKeyboard()
         let upright = field.bounds.height
         for to in [UIInterfaceOrientationMask.landscapeRight, .portrait] {

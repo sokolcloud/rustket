@@ -15,6 +15,11 @@
         static let copy = "Copy"
         static let oneText = "one text"
         static let twoTexts = "two texts"
+        static let typing = "Leo is typing…"
+        static let error = "Cannot reach the server. The message is still here."
+        static let waits = "The message before this one is still on its way."
+        static let note = "Only moderators can write in this room."
+        static let newest = "To the newest message"
     }
 
     /// `RUSTKET_UI_WRITING`: the list and the field over made messages, for the walks; no core is needed.
@@ -97,6 +102,11 @@
     final class WritingTrialRoom: NSObject, UIContextMenuInteractionDelegate {
         static let shared = WritingTrialRoom()
         let page: WritingController
+        /// What stands in the composer.
+        private var value = ComposerValue(
+            words: ComposerValue.Words(field: TrialWords.field, send: TrialWords.send, hide: TrialWords.hide))
+        private var state = 0
+        private var view = RustketKit.TimelineView.empty
         private let drawing = TimelineDrawing(
             texts: Texts(directory: KitFiles.strings, language: .en) { _ in },
             formats: RoomFormats(.en, zone: .gmt, phone: Locale(identifier: "en_GB")), acts: TimelineActs())
@@ -118,14 +128,17 @@
             super.init()
             show()
             page.loadViewIfNeeded()
-            page.field.accessibilityLabel = TrialWords.field
-            page.sendButton.accessibilityLabel = TrialWords.send
-            page.hideButton.accessibilityLabel = TrialWords.hide
+            page.show(value)
+            page.toNewest = { [weak self] in
+                self?.page.timeline?.go(to: ScrollTarget(number: (self?.number ?? 0) + 1_000_000, place: .newest))
+                self?.change { $0.newest = nil }
+            }
             page.field.typed = { [weak self] text, _ in self?.typed = text }
             page.field.sent = { [weak self] text, _ in
                 guard let self else { return }
                 // The walk asks for it: the text itself is only in the new line.
-                page.sendButton.accessibilityValue = typed == text ? TrialWords.oneText : TrialWords.twoTexts
+                let told = typed == text ? TrialWords.oneText : TrialWords.twoTexts
+                change { $0.words.sendState = told }
                 typed = ""
                 texts.append(text)
                 show()
@@ -143,7 +156,7 @@
                 NotificationCenter.default.addObserver(
                     self, selector: #selector(goToTheEnd), name: UIResponder.keyboardDidShowNotification, object: nil)
             }
-            page.timeline.view.addInteraction(UIContextMenuInteraction(delegate: self))
+            page.timeline?.view.addInteraction(UIContextMenuInteraction(delegate: self))
             makeStrip()
         }
 
@@ -168,10 +181,14 @@
                 lines.append(TimelineLine(id: id, atMs: atMs, startsGroup: index % 3 == 0 || index >= 400))
                 items[id] = .message(RowValue(row(index, text, atMs), in: context))
             }
-            page.timeline.show(
-                RustketKit.TimelineView(
-                    epoch: 1, number: number, viewing: 1, lines: lines, items: items, top: (.start, false), tapped: nil)
-            )
+            view = RustketKit.TimelineView(
+                epoch: 1, number: number, viewing: 1, lines: lines, items: items, top: (.start, false), tapped: nil)
+            page.timeline?.show(view)
+        }
+
+        private func change(_ change: (inout ComposerValue) -> Void) {
+            change(&value)
+            page.show(value)
         }
 
         private func row(_ index: Int, _ text: String, _ atMs: Int64) -> MessageRow {
@@ -196,28 +213,61 @@
             case middle = "writing.middle"
             case write = "writing.write"
             case strip = "writing.strip"
+            /// The next of: an error and somebody who types; something on its way; no field; nothing.
+            case line = "writing.line"
+            /// The list goes, or another one comes.
+            case list = "writing.list"
 
             var image: String {
                 switch self {
                 case .middle: "arrow.up.to.line"
                 case .write: "pencil"
                 case .strip: "rectangle.topthird.inset.filled"
+                case .line: "text.bubble"
+                case .list: "list.bullet"
                 }
             }
         }
 
         func use(_ tool: Tool) {
             switch tool {
-            case .middle: goToTheMiddle()
+            case .middle:
+                goToTheMiddle()
+                change { $0.newest = ComposerValue.Newest(label: TrialWords.newest, count: 3) }
             case .write:
                 typed = "written. " + typed
                 page.field.write(typed, version: page.field.version + 1)
             case .strip: toggleStrip()
+            case .line: nextLine()
+            case .list: toggleList()
             }
         }
 
+        private func nextLine() {
+            state = (state + 1) % 4
+            change { value in
+                value.typing = state == 1 ? TrialWords.typing : nil
+                value.send = state == 2 ? .waits : .on
+                value.hasField = state != 3
+                switch state {
+                case 1: value.line = ComposerValue.Line(kind: .error, text: TrialWords.error)
+                case 2: value.line = ComposerValue.Line(kind: .waiting, text: TrialWords.waits)
+                case 3: value.line = ComposerValue.Line(kind: .note, text: TrialWords.note)
+                default: value.line = nil
+                }
+            }
+        }
+
+        private func toggleList() {
+            guard page.timeline == nil else { return page.show(nil) }
+            let list = TimelineController(drawing)
+            list.show(view)
+            list.view.addInteraction(UIContextMenuInteraction(delegate: self))
+            page.show(list)
+        }
+
         private func goToTheMiddle() {
-            guard let list = page.timeline.view as? UICollectionView else { return }
+            guard let list = page.timeline?.view as? UICollectionView else { return }
             for _ in 1...6 {
                 guard let place = list.layoutAttributesForItem(at: IndexPath(item: 200, section: 0)) else { return }
                 list.contentOffset.y = place.frame.minY - list.adjustedContentInset.top
@@ -238,9 +288,9 @@
                 strip.leadingAnchor.constraint(equalTo: page.view.leadingAnchor),
                 strip.trailingAnchor.constraint(equalTo: page.view.trailingAnchor), stripHeight,
             ])
-            page.topFits = { [weak self] fits in
+            page.stands = { [weak self] place in
                 guard let self else { return }
-                strip.isHidden = !fits || page.top == 0
+                strip.isHidden = !place.topFits || page.top == 0
             }
         }
 
@@ -256,7 +306,7 @@
         func contextMenuInteraction(
             _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
         ) -> UIContextMenuConfiguration? {
-            guard let list = page.timeline.view as? UICollectionView, let path = list.indexPathForItem(at: location),
+            guard let list = page.timeline?.view as? UICollectionView, let path = list.indexPathForItem(at: location),
                 path.item > 0
             else { return nil }
             held = path
@@ -279,7 +329,7 @@
         ) -> UITargetedPreview? { preview }
 
         private var preview: UITargetedPreview? {
-            guard let list = page.timeline.view as? UICollectionView, let cell = held.flatMap(list.cellForItem),
+            guard let list = page.timeline?.view as? UICollectionView, let cell = held.flatMap(list.cellForItem),
                 cell.window != nil
             else { return nil }
             return UITargetedPreview(view: cell)

@@ -59,7 +59,7 @@ class WritingWalkCase: XCTestCase {
         try await until("the page does not come to rest") {
             let frame = try? now
             if frame == nil || frame?.lines != last?.lines || frame?.writing?.composer != last?.writing?.composer
-                || frame?.movement != "none" || frame?.writing?.isUnderWay != false
+                || frame?.lines != nil && frame?.movement != "none" || frame?.writing?.isUnderWay != false
             {
                 (last, since) = (frame, Date())
             }

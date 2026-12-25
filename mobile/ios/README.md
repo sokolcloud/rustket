@@ -483,6 +483,23 @@ there are and what stays in place, the views only draw.
 - Known: while a phone is turned to landscape up to 198 points above the composer are empty, with the keyboard open
   415 in the first frame and then 94 (`WritingController`): UIKit moves the lines itself. At rest nothing is.
 
+The page on which one writes (`Rustket/Composer/`; so far only the trial shows it, `RUSTKET_UI_WRITING`):
+
+- `WritingController` owns the keyboard, the composer and, while there is one, the list: `show(_:)` takes a
+  `TimelineController` or nil, also while the keyboard moves. Field, text, cursor and keyboard know nothing of it.
+- `ComposerView` stands on the keyboard: hairline, who is typing, `composer.line`, the row. What stands in it is one
+  `ComposerValue` of words that are resolved already. Where the height is low the parts give way in this order: who is
+  typing, the list, what lies over the list, the line, and never field and buttons.
+- The buttons stand under the field at accessibility sizes, but not on a turned phone, where 100 points are left above the
+  keyboard. The place of the button that hides the keyboard is always kept.
+- Heights are asked for (`HostedView.size`), not waited for: a line that comes or goes moves the newest message in the
+  same frame.
+- The page tells its owner of itself (`stands`) after the layout, in a turn of its own.
+- If the keyboard moves by an animation that cannot be copied, the list follows by the frame, one frame late, and the
+  log says so once per page.
+- Known: at the largest text on a turned phone `composer.line` has no room above the keyboard. It is there again when the
+  keyboard is closed.
+
 What the walks find on the pages by its identifier:
 
 | Identifier | Where |
@@ -839,7 +856,8 @@ Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOp
 - `RUSTKET_UI_WRITING=uikit` or `=swiftui`, with `RUSTKET_UI_NO_CORE=1`: the list and the field over made messages,
   in a stack of UIKit or of SwiftUI (`WritingTrialWalk`). `RUSTKET_UI_FRAMES` then also tells where the composer and
   the keyboard are, and of the field numbers alone. `=plain`: a list and a field of the system's own, to see what of
-  the keyboard's movement is not ours.
+  the keyboard's movement is not ours. Buttons in its bar change what stands in the composer and take the list away
+  (`WritingComposerWalk`).
   `RUSTKET_UI_LETTERS=1`: its field corrects nothing. `RUSTKET_UI_ROOM_LEFT=<n>`: its field begins with a text that
   leaves room for n units. The walk needs the on-screen keyboard; after a boot the simulator hides it again until
   `simctl spawn <id> defaults write com.apple.keyboard.preferences AutomaticMinimizationEnabled -bool false`, and
