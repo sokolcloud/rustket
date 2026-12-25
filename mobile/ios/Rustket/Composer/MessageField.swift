@@ -67,6 +67,16 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
 
     var isBlank: Bool { FieldRules.isBlank(text) }
 
+    /// Gives up the keyboard just after this turn: the system then asks every page behind the field whether it takes
+    /// the keyboard, and SwiftUI, asked in the middle of its own update, goes round in a circle.
+    func closeKeyboard(then: @escaping @MainActor () -> Void = {}) {
+        guard isFirstResponder else { return then() }
+        Task { [weak self] in
+            self?.resignFirstResponder()
+            then()
+        }
+    }
+
     /// A write waits for the end of a word.
     var isHolding: Bool { held != nil }
 

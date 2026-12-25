@@ -55,6 +55,7 @@ final class RoomStage {
     let window: UIWindow
     private(set) var recorder: TimelineRecorder?
     private var revision: UInt64 = 10
+    private let start = Date()
 
     init(
         _ language: TextLanguage = .en, rooms: [RoomRow] = [Records.row(RoomStage.rid), Records.row("random")],
@@ -105,6 +106,7 @@ final class RoomStage {
         if window.windowScene?.interfaceOrientation.isLandscape == true { try await turn(.portrait) }
         window.leave()
         await app.close()
+        try checkNoCircle(since: start)
     }
 
     /// Opens the page; its room answers with what the test publishes.

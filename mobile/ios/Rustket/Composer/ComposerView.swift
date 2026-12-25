@@ -123,8 +123,10 @@ final class ComposerView: UIView {
         field.maySend = value.hasField && value.send == .on
         if value.hasField != field.isEditable {
             // Before it can be written in again too: whoever has chosen some of it has asked for no keyboard.
-            field.resignFirstResponder()
-            field.isEditable = value.hasField
+            field.closeKeyboard { [weak self] in
+                guard let self else { return }
+                field.isEditable = value.hasField
+            }
         }
         field.accessibilityIdentifier = value.hasField ? "composer.field" : "composer.kept"
         let waits = value.send == .waits

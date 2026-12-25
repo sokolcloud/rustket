@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import OSLog
 import RustketCore
 import UIKit
 import XCTest
@@ -51,6 +52,15 @@ extension UIWindow {
         isHidden = true
         windowScene = nil
     }
+}
+
+/// SwiftUI has gone round in a circle: a view asked it for something in the middle of its own update. Then something on
+/// the page is drawn as it was before, and only the log tells.
+func checkNoCircle(since start: Date, file: StaticString = #filePath, line: UInt = #line) throws {
+    let store = try OSLogStore(scope: .currentProcessIdentifier)
+    let told = NSPredicate(format: "composedMessage BEGINSWITH %@", "Cycle detected")
+    let circles = try store.getEntries(at: store.position(date: start), matching: told).filter { $0.date >= start }
+    XCTAssertEqual(circles.count, 0, "SwiftUI went round in a circle", file: file, line: line)
 }
 
 struct TimedOut: Error, CustomStringConvertible {

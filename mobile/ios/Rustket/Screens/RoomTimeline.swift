@@ -129,7 +129,7 @@ final class RoomKeeper {
         let isNewError = value.line?.kind == .error && value.line != page.composer.value.line
         page.show(value)
         // The person has sent and waits: the keyboard goes for the reason, once. The text is in the field again.
-        if isNewError, !page.place.lineFits { page.field.resignFirstResponder() }
+        if isNewError, !page.place.lineFits { page.field.closeKeyboard() }
     }
 
     private func typed(_ text: String, _ base: UInt64) {
