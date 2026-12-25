@@ -29,7 +29,7 @@ internal sealed interface End {
  * [old] versions let a file rest then too. What is known is kept by the file, not by who asked or at
  * which size, in memory only.
  *
- * [old]: Android 8.0 and 8.1, where the system shows a window for every crash: one picture at a
+ * [old]: Android 8.0 and 8.1, where the system tells nothing of an end: one picture at a
  * time, no second try after an end that nothing explains, and a rest that only a tap ends.
  */
 internal class DecoderPolicy(private val now: () -> Long, private val old: Boolean) {

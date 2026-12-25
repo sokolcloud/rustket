@@ -641,6 +641,8 @@ the gap shrinks as far as the whole row needs, to none, and the row's start is a
 also for a row taller than the list. The unread divider right above the row is part of that gap
 (`RevealPlace.rowTop`: from the list's height, the row's and the divider's). `NotLoaded` ("Couldn't find the message in the history") and `Gone` ("The
 message was deleted.") are a notice; `Cancelled`, `UnknownRoom` and `NotConnected` say nothing;
+a reveal asked for while the account is suspended, or cut by that, waits for the resume and is asked
+again, for 15 s in all (`Suspension`, `ShowRules.SUSPENDED_WAIT_MS`);
 another error its sentence, with Retry (the same reveal again) for the network's, a time-out's and
 the server's (`UserAction.Show`). A newer
 request replaces a running one and the older one's late answer is ignored. The request lives with
@@ -1225,8 +1227,10 @@ no push.
   place to tap whatever the process had before, until it is tapped; an avatar keeps its letter until the
   app is started anew or the same file is shown elsewhere.
 - Android 10 and older do not say why the process ended, so there a picture the decoder dies on stays a
-  place to tap instead of a file card. On Android 8.0 and 8.1 the system also shows its window
-  "Rustket has stopped" over the running app, once for such a picture and once more for each tap on it.
+  place to tap instead of a file card. Android 8.0 and 8.1 show the window "Rustket has stopped" for
+  every crash (later versions only for one that repeats), which the system learns from the program that a
+  crashing process starts: there the process may gain no privileges (`PR_SET_NO_NEW_PRIVS`), starts none
+  and ends without the window.
 - After four such ends within a minute pictures are decoded one by one for five minutes, after ten
   none for 30 s. While no process is to be had (also when it does not start: tried again after
   1, 5 and 30 s, on return to the app and at a tap; or when two in a row died before their first
@@ -2434,8 +2438,11 @@ helpers are in `ui/Common.kt`:
   while the room is open (`DividerRules`). Reading (`app/Reading`): the room is visible to the
   facade only while the screen is on top, the activity resumed, its window focused and no dialog
   over it (`RoomPresence`); the rows at least half on screen are reported once per appearance, only
-  from layouts made while visible, not during a fling (`VisibleRows`, `ShownReporter`,
-  `ReportGate`), each with the `viewing` of the snapshot the list was drawn from; when the view
+  from layouts made while visible and while the list rests or has gone slowly under a finger for
+  0.15 s (`VisibleRows`, `ShownReporter`, `SettledRule`, which judges each frame); where the list
+  passed messages that nobody saw, a room begins a new viewing first (`ReportGap`), so that the facade
+  does not take them for seen, and while the facade asks the server nothing is reported until it
+  has the answer. Each is reported with the `viewing` of the snapshot the list was drawn from; when the view
   drawn has another one (shown again, a reconnect, a new first unread message, the first page in place of saved
   rows), all rows on screen are reported again, and nothing else asks for that; a jump to the bottom (the button, an own message sent while scrolled up) starts a
   new viewing, so the rows it passed over are never counted as seen; reaching the top loads older

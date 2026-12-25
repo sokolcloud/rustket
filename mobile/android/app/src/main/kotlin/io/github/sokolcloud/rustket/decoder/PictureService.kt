@@ -5,6 +5,7 @@ import android.app.Service
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Binder
+import android.os.Build
 import android.os.IBinder
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
@@ -73,12 +74,14 @@ internal open class PictureService : Service() {
     @SuppressLint("DefaultUncaughtExceptionDelegation")
     override fun onBind(intent: Intent?): IBinder {
         Thread.setDefaultUncaughtExceptionHandler { _, _ -> end(Wire.MARK_EXCEPTION) }
+        dieQuietly()
         return door
     }
 
     private val door = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             if (code !in Wire.HELLO..Wire.CLOSE) return super.onTransact(code, data, reply, flags)
+            dieQuietly()
             guarded(failed = { reply?.cannot() }) {
                 when (code) {
                     Wire.HELLO -> hello(data, reply)
@@ -90,6 +93,16 @@ internal open class PictureService : Service() {
             }
             return true
         }
+    }
+
+    /**
+     * Android 8 shows its window "Rustket has stopped" for each crash a decoder dies of (later versions
+     * only for one that repeats). It learns of the crash from the program that a dying process starts for the
+     * record, and a process that may gain no privileges starts none. A thread's own setting, which
+     * the threads it makes take over; it gives nothing up that is used here.
+     */
+    private fun dieQuietly() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) Os.prctl(OsConstants.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
     }
 
     /** The platform's decoders throw for a merely broken file: that is an answer. Any other error ends the process. */

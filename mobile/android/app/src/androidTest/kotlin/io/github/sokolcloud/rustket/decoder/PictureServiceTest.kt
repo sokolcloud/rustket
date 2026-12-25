@@ -20,6 +20,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.sokolcloud.rustket.MainActivity
+import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.RustketApp
 import io.github.sokolcloud.rustket.acceptTermsForTest
 import io.github.sokolcloud.rustket.app.AttachmentNode
@@ -842,6 +843,22 @@ class PictureServiceTest {
         // On a busy device the system's crash report takes longer than the picture may: then its time was up.
         val why = decoder.link.lastEnd
         assertTrue("$why", why == End.Crashed || why == End.Unexplained || why is End.Blamed && card)
+    }
+
+    /** Android 8 puts its window "… has stopped" over the app for every crash it learns of. */
+    @Test
+    fun aCrashShowsNoWindowOnAndroid8() {
+        assumeTrue("later versions leave out a first crash", Build.VERSION.SDK_INT < Build.VERSION_CODES.P)
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        ended("die")
+        val until = SystemClock.uptimeMillis() + 5_000
+        while (SystemClock.uptimeMillis() < until) {
+            // The system's own window that names the app.
+            val window = automation.rootInActiveWindow?.takeIf { it.packageName == "android" }
+            val said = window?.findAccessibilityNodeInfosByText(app.getString(R.string.app_name)).orEmpty().map { it.text?.toString() }
+            assertEquals(emptyList<String?>(), said)
+            Thread.sleep(100)
+        }
     }
 
     @Test

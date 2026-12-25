@@ -25,7 +25,8 @@ internal class ObedientPictureService : PictureService() {
             val said = word(from)
             when (said.substringBefore(' ')) {
                 "die" -> {
-                    Process.sendSignal(Process.myPid(), 11)
+                    // This thread takes it, as one that a decoder dies on.
+                    Process.sendSignal(Process.myTid(), 11)
                     Thread.sleep(60_000)
                 }
                 "hang" -> while (true) Thread.sleep(1_000)
