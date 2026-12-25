@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.InputMode
@@ -383,6 +385,10 @@ fun SendFilesSheet(session: RoomSession, route: FileRoute?, question: Encryption
                     placeholder = { Text(hint) },
                     maxLines = 4,
                     readOnly = fieldReadOnly(state.sending),
+                    colors = TextFieldDefaults.colors(
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                    ),
                     shape = MaterialTheme.shapes.large,
                     modifier = Modifier.fillMaxWidth().focusRequester(message).readerStop(messageStop).ctrlEnter { if (agreed == null) sheet.send() }.tabLeaves().fieldHint(value.text, hint),
                 )

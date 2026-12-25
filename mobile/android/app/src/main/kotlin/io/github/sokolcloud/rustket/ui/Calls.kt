@@ -205,7 +205,7 @@ private fun CardFooter(serverId: String, button: CallButton, card: CardModel, wh
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         maxLines = 1,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
     ) {
         val label = tr(CallRules.label(button))
         // Several calls may stand in a room.

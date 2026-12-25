@@ -646,6 +646,8 @@ private fun AccountAction(core: AppCore, entry: AccountEntry, me: Me?) {
     IconButton(
         onClick = { gate.open { core.openAccountScreen(serverId) } },
         modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = label },
+        // A round one cuts the corner with the presence dot.
+        shape = MaterialTheme.shapes.small,
     ) {
         OwnAvatar(serverId, me, 32.dp, core.clock)
     }

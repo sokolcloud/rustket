@@ -334,7 +334,13 @@ pub(crate) fn hit(
         line(&one_line_source(m, SOURCE_CHARS), MAX_LINE)
     };
     let files = match &m.files {
-        Some(f) if !f.is_empty() => f.len(),
+        // The server lists its thumbnail of a picture right behind it.
+        Some(f) if !f.is_empty() => {
+            let thumbs = f
+                .windows(2)
+                .filter(|w| w[1].name.strip_prefix("thumb-") == Some(w[0].name.as_str()));
+            f.len() - thumbs.count()
+        }
         _ => usize::from(m.file.is_some()),
     };
     SearchHit {

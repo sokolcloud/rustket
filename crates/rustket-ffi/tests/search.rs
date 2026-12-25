@@ -172,7 +172,7 @@ fn hits_are_bounded() {
     assert!(!huge.contains('\n'));
 }
 
-/// Files are counted and the edited mark is carried.
+/// Files are counted, the server's thumbnail of one is not, and the edited mark is carried.
 #[test]
 fn files_and_edits() {
     if proxied() {
@@ -187,15 +187,22 @@ fn files_and_edits() {
     two["file"] = json!({"_id": "f1", "name": "a.png", "type": "image/png", "size": 1});
     let mut one = message(MAIN, "one-file", T0, ("u-bob", "bob"), "caption");
     one["file"] = json!({"_id": "f3", "name": "c.txt", "type": "text/plain", "size": 1});
+    let mut picture = message(MAIN, "picture", T0, ("u-bob", "bob"), "");
+    picture["files"] = json!([
+        {"_id": "f4", "name": "d.png", "type": "image/png", "size": 9},
+        {"_id": "f5", "name": "thumb-d.png", "type": "image/png", "size": 1}
+    ]);
+    picture["file"] = picture["files"][0].clone();
     let mut edited = message(MAIN, "edited", T0, ("u-bob", "bob"), "changed");
     edited["editedAt"] = json!(iso(T0 + 1000));
     edited["editedBy"] = json!({"_id": "u-bob", "username": "bob"});
-    route.push(page_of(vec![two, one, edited]));
+    route.push(page_of(vec![two, one, picture, edited]));
     let page = search(&room, "x", 0).unwrap();
     let by = |id: &str| page.hits.iter().find(|h| h.message_id == id).unwrap();
     assert_eq!(by("two-files").files, 2);
     assert_eq!(by("two-files").text, "");
     assert_eq!(by("one-file").files, 1);
+    assert_eq!(by("picture").files, 1, "the thumbnail counted");
     assert!(by("edited").edited);
     assert!(!by("one-file").edited);
 }
