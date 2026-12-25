@@ -342,10 +342,12 @@ fn pieces_of_a_paragraph_are_read_together() {
     let link = |text, address| Piece {
         text,
         address: Some(address),
+        spoiler: 0,
     };
     let plain = |text| Piece {
         text,
         address: None,
+        spoiler: 0,
     };
     let evil = "https://evil.example/";
     let named = |pieces: &[Piece<'_>]| {
@@ -576,6 +578,7 @@ fn line(line: &str, wanted: &[&str]) {
         .map(|(text, address)| Piece {
             text,
             address: address.as_deref(),
+            spoiler: 0,
         });
     let hints = hosts_to_name(&pieces.collect::<Vec<_>>(), &Home::default());
     let hosts: Vec<&str> = hints.iter().map(|h| h.host.as_str()).collect();
@@ -712,10 +715,12 @@ fn a_long_label_has_its_host_before_it() {
             Piece {
                 text: "a ",
                 address: None,
+                spoiler: 0,
             },
             Piece {
                 text: label,
                 address: Some(REAL),
+                spoiler: 0,
             },
         ];
         let hint = hosts_to_name(&pieces, &Home::default()).pop().unwrap();
@@ -753,11 +758,14 @@ fn made_up_lines_are_read() {
                 (text, (next(3) > 0).then_some(address))
             })
             .collect();
+        let spoilers: Vec<usize> = texts.iter().map(|_| next(4)).collect();
         let pieces: Vec<Piece<'_>> = texts
             .iter()
-            .map(|(text, address)| Piece {
+            .enumerate()
+            .map(|(i, (text, address))| Piece {
                 text,
                 address: *address,
+                spoiler: spoilers[i],
             })
             .collect();
         for h in hosts_to_name(&pieces, &Home::default()) {
@@ -902,6 +910,7 @@ fn a_styled_part_of_a_word_is_read() {
         let pieces = pieces.iter().map(|(text, address)| Piece {
             text,
             address: *address,
+            spoiler: 0,
         });
         let hints = hosts_to_name(&pieces.collect::<Vec<_>>(), &Home::default());
         hints.into_iter().map(|h| h.host).collect::<Vec<_>>()
@@ -938,13 +947,275 @@ fn a_long_word_is_read_once() {
         pieces.push(Piece {
             text: "a.com",
             address: (i % 2 == 0).then_some(evil),
+            spoiler: 0,
         });
         pieces.push(Piece {
             text: "b",
             address: None,
+            spoiler: 0,
         });
     }
     assert_eq!(hosts_to_name(&pieces, &Home::default()).len(), 10_000);
+}
+
+/// The hosts named beside the links of `parts` (text, address, spoiler), each
+/// with the piece it stands behind.
+fn beside(parts: &[(&str, Option<&str>, usize)]) -> Vec<(usize, String)> {
+    let pieces = parts.iter().map(|(text, address, spoiler)| Piece {
+        text,
+        address: *address,
+        spoiler: *spoiler,
+    });
+    let hints = hosts_to_name(&pieces.collect::<Vec<_>>(), &Home::default());
+    hints.into_iter().map(|h| (h.last, h.host)).collect()
+}
+
+/// A link is judged with the spoilers of its word covered and open.
+#[test]
+fn a_covered_spoiler_is_a_gap() {
+    let e = Some("https://evil.example");
+    let named = |at: &[usize]| -> Vec<(usize, String)> {
+        at.iter().map(|i| (*i, "evil.example".to_owned())).collect()
+    };
+    for (parts, at) in [
+        (vec![("github.com", e, 0), ("@bob", None, 1)], vec![0]),
+        (
+            vec![("github.", e, 0), ("com", None, 0), ("login", None, 1)],
+            vec![0],
+        ),
+        // The label ends where the spoiler starts.
+        (vec![("bank.example", e, 0), ("x", e, 1)], vec![0, 1]),
+        (vec![("bank", e, 0), ("x", e, 1)], vec![]),
+        // Only open it reads as a place.
+        (vec![("github", e, 0), (".com", None, 1)], vec![0]),
+        // Side by side: all covered, one open, both.
+        (
+            vec![("github.com", e, 0), ("a", None, 1), ("@bob", None, 2)],
+            vec![0],
+        ),
+        (vec![("github.com", e, 1), ("@bob", None, 2)], vec![0]),
+        (
+            vec![("github", e, 0), (".com", None, 1), ("@bob", None, 2)],
+            vec![0],
+        ),
+        (
+            vec![
+                ("x@", None, 1),
+                ("git", None, 2),
+                ("hub", e, 0),
+                (".com", None, 3),
+                ("@bob", None, 4),
+            ],
+            vec![2],
+        ),
+        // In the middle of a word.
+        (
+            vec![("github.com", e, 0), ("@", None, 1), ("bob", None, 0)],
+            vec![0],
+        ),
+        // One inside another.
+        (
+            vec![
+                ("github.com", e, 1),
+                ("@b", None, 2),
+                ("ob", None, 1),
+                (" x", None, 0),
+            ],
+            vec![0],
+        ),
+        // A label that is partly covered.
+        (vec![("github", e, 0), (".com", e, 1)], vec![0, 1]),
+        // Right-to-left letters, seen or covered.
+        (vec![("github.com", e, 0), ("@שלום", None, 1)], vec![0]),
+        (vec![("@שלום", None, 1), ("github.com", e, 0)], vec![1]),
+        // Words that are no place.
+        (vec![("docs", e, 0), ("@bob", None, 1)], vec![]),
+        (vec![("docs", e, 1), (".Then", None, 0)], vec![]),
+        (vec![("docs ", e, 0), ("github.com", None, 1)], vec![]),
+    ] {
+        assert_eq!(beside(&parts), named(&at), "{parts:?}");
+    }
+    let hebrew = Some("https://a.example/x");
+    let parts = [("a.example/x", hebrew, 0), (" שלום", None, 1)];
+    assert_eq!(beside(&parts), [(0, "a.example".to_owned())]);
+}
+
+/// What is covered is no part of the visible words, whatever it holds.
+#[test]
+fn a_covered_part_is_not_read_with_the_visible_ones() {
+    let e = Some("https://evil.example");
+    let evil = |i: usize| vec![(i, "evil.example".to_owned())];
+    // Only a sign that belongs to an address.
+    let parts = [("github.com", e, 0), ("://", None, 1)];
+    assert_eq!(beside(&parts), evil(0));
+    // The scheme of the next address ends under the spoiler.
+    let parts = [
+        ("github.com", None, 0),
+        ("://-", e, 0),
+        ("https", None, 0),
+        ("://", None, 1),
+    ];
+    assert_eq!(beside(&parts), evil(1));
+    let parts = [
+        ("github.com", None, 0),
+        ("://-", e, 0),
+        ("https", Some("https://github.com"), 0),
+        ("://", None, 1),
+    ];
+    assert_eq!(beside(&parts).first(), evil(1).first());
+    // Spaces that are read as nothing between two words, and a mark.
+    for gap in ["\u{205F}".repeat(6), "\u{93E}".to_owned()] {
+        let parts = [("github.com", e, 0), (&*gap, None, 1), ("@bob", None, 0)];
+        assert_eq!(beside(&parts), evil(0), "{gap:?}");
+    }
+    // Nothing drawn is no gap.
+    let parts = [("docs", e, 0), ("\u{200B}", None, 1), (".com", None, 0)];
+    assert_eq!(beside(&parts), evil(0));
+    // Nor does it count to the spoilers of a word that are read one by one.
+    let own = Some("https://github.com/login");
+    let mut parts = vec![("github.com", own, 0)];
+    parts.extend((1..=MAX_COVERED + 1).map(|i| ("\u{200B}", None, i)));
+    parts.push((",", None, 0));
+    assert_eq!(beside(&parts), []);
+    // Format characters that are drawn are one.
+    for sign in [
+        '\u{600}',
+        '\u{605}',
+        '\u{6DD}',
+        '\u{70F}',
+        '\u{890}',
+        '\u{891}',
+        '\u{8E2}',
+        '\u{FFF9}',
+        '\u{FFFB}',
+        '\u{110BD}',
+        '\u{110CD}',
+        '\u{13430}',
+        '\u{1343F}',
+    ] {
+        let sign = sign.to_string();
+        let parts = [("github.com", e, 0), (&*sign, None, 1), ("@bob", None, 0)];
+        assert_eq!(beside(&parts), evil(0), "{sign:?}");
+    }
+    // A mark on a covered letter.
+    let parts = [("שלום", None, 1), ("\u{301}1.2.3.4", e, 0)];
+    assert_eq!(beside(&parts), evil(1));
+}
+
+/// The parts of one label read together when their spoiler is open.
+#[test]
+fn a_label_parted_by_a_spoiler_is_read_whole() {
+    let e = Some("https://evil.example");
+    let parts = [("github.", e, 0), ("com", e, 1), ("s", None, 0)];
+    let evil = |i: usize| (i, "evil.example".to_owned());
+    assert_eq!(beside(&parts), [evil(0), evil(1)]);
+    // The parts of one spoiler open together: the last never stands alone
+    // beside a covered middle.
+    let own = Some("https://github.com");
+    let parts = [("https://github", own, 1), (".co", own, 2), ("m", own, 1)];
+    assert_eq!(beside(&parts), [(0, "github.com".to_owned())]);
+}
+
+/// An address after a comma counts by the path behind it.
+#[test]
+fn an_address_after_another_is_read_with_its_path() {
+    let (home, login) = (
+        Some("https://ours.example"),
+        Some("https://ours.example/login"),
+    );
+    let parts = [
+        ("https://ours.example", home, 0),
+        (",", None, 0),
+        ("vpn.bank.intra/login", login, 0),
+    ];
+    assert_eq!(beside(&parts), [(2, "ours.example".to_owned())]);
+    let parts = [
+        ("https://ours.example", login, 0),
+        (",git@host.intra/x", None, 0),
+    ];
+    assert_eq!(beside(&parts), []);
+}
+
+/// A link that opens what it says stands alone beside a spoiler too.
+#[test]
+fn an_honest_link_beside_a_spoiler_stands_alone() {
+    let own = Some("https://github.com/login");
+    for parts in [
+        vec![("github.com", own, 0), ("@bob", None, 1)],
+        vec![("github.com/login", own, 0), ("x", None, 1), ("y", None, 2)],
+        vec![("https://github.com/login", own, 1), ("x", None, 2)],
+        vec![("see", None, 1), ("https://github.com/login", own, 0)],
+        vec![("https://github.com", own, 0), ("/login", own, 1)],
+        vec![("看", None, 1), ("文档", own, 0), ("。", None, 2)],
+    ] {
+        assert_eq!(beside(&parts), [], "{parts:?}");
+    }
+    // More spoilers in a word than are read one by one.
+    let many = |sign: &'static str| {
+        let mut parts = vec![("文档", own, 0)];
+        parts.extend((1..20).map(|i| (sign, None, i)));
+        beside(&parts)
+    };
+    assert_eq!(many("看"), []);
+    assert_eq!(many("."), [(0, "github.com".to_owned())]);
+}
+
+/// Spoilers cost the length of the paragraph, in one word or in many.
+#[test]
+fn many_spoilers_are_read_in_linear_time() {
+    let e = Some("https://evil.example/x");
+    let read = |n: usize, parts: [&'static str; 3]| {
+        let pieces: Vec<_> = (0..n)
+            .map(|i| match i % 3 {
+                0 => (parts[0], e, 0),
+                1 => (parts[1], None, i),
+                _ => (parts[2], None, i),
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        let named = beside(&pieces).len();
+        (named, start.elapsed())
+    };
+    for parts in [
+        ["github.com", "@bob", "x "],
+        ["github.com", "@bob", "x"],
+        ["github.com", "@", "看"],
+        ["github.com", "\u{205F}", "x "],
+    ] {
+        let best = |n| (0..3).map(|_| read(n, parts)).min_by_key(|r| r.1).unwrap();
+        let (few, short) = best(10_000);
+        let (many, long) = best(80_000);
+        assert_eq!((few, many), (3334, 26_667), "{parts:?}");
+        // 8 times the pieces; the square would be 64 times.
+        assert!(long < short * 30, "{parts:?}: {short:?} {long:?}");
+    }
+    // One label that spoilers part all along the paragraph.
+    let best = |n: usize| {
+        let pieces: Vec<_> = (0..n).map(|i| ("a.bc ", e, i % 2)).collect();
+        let read = || {
+            let start = std::time::Instant::now();
+            assert_eq!(beside(&pieces), []);
+            start.elapsed()
+        };
+        (0..3).map(|_| read()).min().unwrap()
+    };
+    let (short, long) = (best(10_000), best(80_000));
+    assert!(long < short * 30, "{short:?} {long:?}");
+}
+
+/// The spoiler of a piece, also after pieces were taken back.
+#[test]
+fn covers_are_noted_by_piece() {
+    let mut covers = Covers::default();
+    assert_eq!(covers.at(3), 0);
+    assert_eq!(covers.set(1, 1), 0);
+    assert_eq!(covers.set(2, 2), 1);
+    assert_eq!(covers.set(4, 1), 2);
+    assert_eq!(covers.set(5, 0), 1);
+    let at = |c: &Covers| (0..6).map(|i| c.at(i)).collect::<Vec<_>>();
+    assert_eq!(at(&covers), [0, 1, 2, 2, 1, 0]);
+    covers.cut(1);
+    assert_eq!(at(&covers), [0; 6]);
 }
 
 /// Letters of two scripts in one name, and Latin ones that are drawn like

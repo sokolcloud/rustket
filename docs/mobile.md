@@ -1055,7 +1055,11 @@ the notice.
   `mobile/rules/row-texts.json`). A label that names its own host, and one that
   names no place, has none. What stands together without a space is read as one
   word, also over several links; the text before and after a space is not:
-  `[docs](https://b.example) (a.example)` stays as it was written. In a
+  `[docs](https://b.example) (a.example)` stays as it was written. A spoiler is
+  read covered (a gap in its word) and open, several in a word in every state
+  the desktop can show, and the host is named when one of these asks for it; a
+  label ends where a spoiler starts or ends, so the host of a visible link is
+  visible and that of a covered one is covered (`spoiler`). In a
   paragraph with right-to-left letters a label that is more than the bare host
   (a path, a port) names it too. A name with dots alone (`john.doe`) is a host
   only by a top-level domain that exists; letters of another script count as

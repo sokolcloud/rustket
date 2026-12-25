@@ -18,6 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer passed to Rocket.Chat's gateway, which cannot deliver it. The
   official apps' pushes are passed on as before.
 
+### Fixed
+
+- Desktop and Android apps: a link beside a spoiler names the host it opens
+  whether the spoiler is open or not, and the host stands on the same side of
+  the spoiler as its link.
+- Desktop app: links, mentions and emoji under a closed spoiler are covered
+  like the text around them, and a click on them opens the spoiler.
+
 ## [0.6.0] - 2026-12-25
 
 ### Added

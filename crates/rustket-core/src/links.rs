@@ -40,6 +40,9 @@ const LABEL_CHARS: usize = 120;
 const HOST_CHARS: usize = 100;
 /// Most characters of a named address (host and path); the host stays whole.
 const ADDRESS_CHARS: usize = 80;
+/// The most parts of a word under spoilers that are read in every state
+/// ([`Line::states`]).
+const MAX_COVERED: usize = 4;
 
 /// An address to open and what has to stand beside the words that open it.
 /// It is written ([`fmt::Display`]) as its address.
@@ -98,6 +101,7 @@ pub fn named_host(label: &str, address: &str, home: &Home) -> Option<String> {
     let label = Piece {
         text: label,
         address: Some(address),
+        spoiler: 0,
     };
     Some(hosts_to_name(&[label], home).pop()?.host)
 }
@@ -135,6 +139,40 @@ impl Home {
 pub struct Piece<'a> {
     pub text: &'a str,
     pub address: Option<&'a str>,
+    /// The innermost spoiler it lies under ([`Covers`]); 0: none.
+    pub spoiler: usize,
+}
+
+/// Which spoiler each piece of a paragraph lies under, noted while the pieces
+/// are made.
+#[derive(Debug, Default)]
+pub struct Covers {
+    /// From which piece on, and the spoiler.
+    from: Vec<(usize, usize)>,
+}
+
+impl Covers {
+    /// The pieces from `piece` on lie under `spoiler` (0: none). Returns the
+    /// one before, to go back to where this one ends.
+    pub fn set(&mut self, piece: usize, spoiler: usize) -> usize {
+        let before = self.from.last().map_or(0, |f| f.1);
+        let kept = self.from.partition_point(|f| f.0 < piece);
+        self.from.truncate(kept);
+        self.from.push((piece, spoiler));
+        before
+    }
+
+    /// The pieces from `piece` on were taken back.
+    pub fn cut(&mut self, piece: usize) {
+        let now = self.from.last().map_or(0, |f| f.1);
+        self.set(piece, now);
+    }
+
+    /// The spoiler `piece` lies under.
+    pub fn at(&self, piece: usize) -> usize {
+        let next = self.from.partition_point(|f| f.0 <= piece);
+        next.checked_sub(1).map_or(0, |i| self.from[i].1)
+    }
 }
 
 /// The host to name beside one link of a paragraph.
@@ -199,6 +237,11 @@ fn is_long<'a>(label: impl IntoIterator<Item = &'a str>) -> bool {
 /// reader, whatever it is made of: each link in it is held against what the
 /// whole word says.
 ///
+/// A spoiler nobody opened is a gap in its word. A link is held against its
+/// word with the spoilers in every state, open or not, and what reads most
+/// unlike its address counts. No label reaches into a spoiler or out of it, so
+/// a host stands on the side of its link.
+///
 /// A host in brackets that people write themselves (`[docs](…) (a.example)`)
 /// is text like any other and is not held against the link.
 pub fn hosts_to_name(pieces: &[Piece<'_>], home: &Home) -> Vec<Hint> {
@@ -236,29 +279,16 @@ pub fn hosts_to_name(pieces: &[Piece<'_>], home: &Home) -> Vec<Hint> {
         if in_word == 0 {
             continue;
         }
-        let addresses = line.addresses(word);
-        let mut first = 0;
-        for i in from..from + in_word {
-            let link = &line.links[i];
-            let Some((target, exact)) = &targets[i] else {
-                continue;
-            };
-            // One that ends where the link starts is a part of what the link
-            // reads as, unless another starts there.
-            while addresses.get(first).is_some_and(|a| {
-                let next = addresses.get(first + 1);
-                a.end < link.range.start
-                    || (a.end == link.range.start && next.is_some_and(|n| n.start < link.range.end))
-            }) {
-                first += 1;
+        let Some(states) = line.states(&word) else {
+            // More states than are read: named wherever one could read as an
+            // address.
+            if text[word].contains(['.', ':', '@']) {
+                reads[from..from + in_word].fill(Reads::Other);
             }
-            for a in &addresses[first..] {
-                if a.start >= link.range.end {
-                    break;
-                }
-                let r = line.reads(a, link, target, *exact, turned);
-                reads[i] = reads[i].max(r);
-            }
+            continue;
+        };
+        for state in states {
+            line.judge(state, from..from + in_word, &targets, turned, &mut reads);
         }
     }
     let named = line.links.iter().zip(&targets).zip(reads);
@@ -307,6 +337,18 @@ pub fn stand_beside<T>(spans: &mut Vec<T>, mut hints: Vec<(usize, T)>) {
     *spans = out;
 }
 
+/// Whether `c` leaves something on the line: also a format character (`Cf`)
+/// that is not `Default_Ignorable_Code_Point`, which [`is_unseen`] counts
+/// among the unseen. Those are the `Prepended_Concatenation_Mark` ones, the
+/// interlinear annotation signs and the Egyptian format controls.
+fn is_drawn_sign(c: char) -> bool {
+    !is_unseen(c)
+        || matches!(c,
+            '\u{0600}'..='\u{0605}' | '\u{06DD}' | '\u{070F}' | '\u{0890}' | '\u{0891}'
+            | '\u{08E2}' | '\u{FFF9}'..='\u{FFFB}' | '\u{110BD}' | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}')
+}
+
 fn has_scheme(text: &str) -> bool {
     ["http://", "https://"].iter().any(|s| {
         let start = text.as_bytes().get(..s.len());
@@ -331,6 +373,7 @@ impl<'a> Label<'a> {
             match out.last_mut() {
                 Some(l)
                     if l.last + 1 == i
+                        && pieces[l.last].spoiler == p.spoiler
                         && (std::ptr::eq(l.address, address) || l.address == address) =>
                 {
                     l.last = i;
@@ -350,6 +393,8 @@ impl<'a> Label<'a> {
 struct Linked<'a> {
     address: &'a str,
     range: Range<usize>,
+    /// Whether the label before goes on in it: they part at a spoiler's edge.
+    goes_on: bool,
 }
 
 /// A paragraph as it is read.
@@ -360,6 +405,9 @@ struct Line<'a> {
     anew: Vec<usize>,
     /// Where each piece starts.
     starts: &'a [usize],
+    /// Where a spoiler starts or ends, and which one (0: none) lies on what
+    /// follows.
+    covers: Vec<(usize, usize)>,
     home: &'a Home,
 }
 
@@ -390,9 +438,13 @@ impl<'a> Line<'a> {
         home: &'a Home,
     ) -> Self {
         let at = |piece: usize| starts.get(piece).copied().unwrap_or(text.len());
-        let links = labels.iter().map(|l| Linked {
+        let links = labels.iter().enumerate().map(|(i, l)| Linked {
             address: l.address,
             range: at(l.first)..at(l.last + 1),
+            goes_on: i.checked_sub(1).is_some_and(|before| {
+                let before = &labels[before];
+                before.last + 1 == l.first && before.address == l.address
+            }),
         });
         let mut anew = Vec::new();
         for (i, p) in pieces.iter().enumerate() {
@@ -400,12 +452,104 @@ impl<'a> Line<'a> {
                 anew.push(at(i));
             }
         }
+        let mut covers: Vec<(usize, usize)> = Vec::new();
+        for (i, p) in pieces.iter().enumerate() {
+            // A piece with nothing to draw is no gap; one of narrow spaces is,
+            // though it is read as nothing.
+            let is_drawn = || at(i) < at(i + 1) || p.text.chars().any(is_drawn_sign);
+            if covers.last().map_or(0, |c| c.1) != p.spoiler && is_drawn() {
+                covers.push((at(i), p.spoiler));
+            }
+        }
         Self {
             text,
             links: links.collect(),
             anew,
             starts,
+            covers,
             home,
+        }
+    }
+
+    /// What `word` is to the reader with its spoilers in every state: the
+    /// word, and each part of it between two that are covered. `None` when
+    /// more than [`MAX_COVERED`] parts lie under spoilers.
+    fn states(&self, word: &Range<usize>) -> Option<Vec<Range<usize>>> {
+        let mut out = vec![word.clone()];
+        let next = self.covers.partition_point(|c| c.0 <= word.start);
+        let inside = self.covers[next..].iter().take_while(|c| c.0 < word.end);
+        // Where each part starts, and its spoiler.
+        let first = next.checked_sub(1).map_or(0, |i| self.covers[i].1);
+        let mut parts = vec![(word.start, first)];
+        let mut covered = usize::from(first != 0);
+        for c in inside {
+            covered += usize::from(c.1 != 0);
+            if covered > MAX_COVERED {
+                return None;
+            }
+            parts.push(*c);
+        }
+        let n = parts.len();
+        let spoiler = |i: Option<usize>| i.and_then(|i| parts.get(i)).map(|p| p.1);
+        for first in 0..n {
+            let before = spoiler(first.checked_sub(1));
+            for last in first..n {
+                let after = spoiler(Some(last + 1));
+                // The parts of one spoiler open together.
+                let open = |s: usize| parts[first..=last].iter().any(|p| p.1 == s);
+                let shut = |s: Option<usize>| s.is_none_or(|s| s != 0 && !open(s));
+                if (first, last) == (0, n - 1) || !shut(before) || !shut(after) {
+                    continue;
+                }
+                let start = parts[first].0;
+                let end = parts.get(last + 1).map_or(word.end, |p| p.0);
+                // A mark belongs to the letter before it, which is covered.
+                let part = self.text[start..end].trim_start_matches(is_mark);
+                out.push(end - part.len()..end);
+            }
+        }
+        Some(out)
+    }
+
+    /// How each of `links` (all that `word` may hold a part of) reads in
+    /// `word`; the strongest stays in `reads`.
+    fn judge(
+        &self,
+        word: Range<usize>,
+        links: Range<usize>,
+        targets: &[Option<(Target, bool)>],
+        turned: bool,
+        reads: &mut [Reads],
+    ) {
+        let held = &self.links[links.clone()];
+        let from = links.start + held.partition_point(|l| l.range.end <= word.start);
+        let to = links.start + held.partition_point(|l| l.range.start < word.end);
+        if from >= to {
+            return;
+        }
+        let addresses = self.addresses(word);
+        let mut first = 0;
+        for i in from..to {
+            let link = &self.links[i];
+            let Some((target, exact)) = &targets[i] else {
+                continue;
+            };
+            // One that ends where the link starts is a part of what the link
+            // reads as, unless another starts there.
+            while addresses.get(first).is_some_and(|a| {
+                let next = addresses.get(first + 1);
+                a.end < link.range.start
+                    || (a.end == link.range.start && next.is_some_and(|n| n.start < link.range.end))
+            }) {
+                first += 1;
+            }
+            for a in &addresses[first..] {
+                if a.start >= link.range.end {
+                    break;
+                }
+                let r = self.reads(a, link, target, *exact, turned);
+                reads[i] = reads[i].max(r);
+            }
         }
     }
 
@@ -428,7 +572,10 @@ impl<'a> Line<'a> {
             if sign < at {
                 sign = find(at);
             }
-            let scheme = self.scheme_start(at, sign);
+            let scheme = match sign == word.end {
+                true => sign,
+                false => self.scheme_start(at, sign),
+            };
             let next = match self.bare(at..scheme, word.end, &mut out) {
                 Some(next) => Some(next),
                 None if sign == word.end => return out,
@@ -445,9 +592,6 @@ impl<'a> Line<'a> {
 
     /// Where the scheme before the `://` at `sign` begins.
     fn scheme_start(&self, from: usize, sign: usize) -> usize {
-        if !self.text[sign..].starts_with("://") {
-            return sign;
-        }
         let before = &self.text[from..sign];
         for s in ["https", "http"] {
             if let Some(start) = before.len().checked_sub(s.len())
@@ -464,17 +608,20 @@ impl<'a> Line<'a> {
 
     /// How far an address goes on from `from`, which is in its path or right
     /// after its host: to the end of the word, or to where another address
-    /// starts, or plain text in a script without spaces.
-    fn reach(&self, from: usize, end: usize) -> usize {
+    /// starts, or plain text in a script without spaces. `word`: the word's end.
+    fn reach(&self, from: usize, end: usize, word: usize) -> usize {
         let anew = self.anew.partition_point(|a| *a <= from);
-        let end = self.anew.get(anew).map_or(end, |a| end.min(*a));
+        // Its `://` may lie under a spoiler.
+        let anew = self.anew.get(anew);
+        let anew = anew.filter(|a| has_scheme(&self.text[**a..word.max(**a)]));
+        let end = anew.map_or(end, |a| end.min(*a));
         let mut last = ' ';
         for (i, c) in self.text[from..end].char_indices() {
             let at = from + i;
             let parts = !is_letter(last)
                 && "\",;|)<>«»“”„".contains(last)
                 && !matches!(c, ',' | ';' | '|' | ')')
-                && self.starts_address(at, end);
+                && self.starts_address(at, end, word);
             let foreign = is_unspaced(c) && last.is_ascii_alphanumeric();
             if parts || (foreign && self.link_at(at).is_none()) {
                 return at;
@@ -484,8 +631,9 @@ impl<'a> Line<'a> {
         end
     }
 
-    /// Whether a host, a mail address or a scheme stands at `at`.
-    fn starts_address(&self, at: usize, end: usize) -> bool {
+    /// Whether a host, a mail address or a scheme stands at `at`, before `end`
+    /// in a word up to `word`.
+    fn starts_address(&self, at: usize, end: usize, word: usize) -> bool {
         let rest = &self.text[at..end];
         if has_scheme(rest) {
             return true;
@@ -494,16 +642,17 @@ impl<'a> Line<'a> {
         let start = token.rfind('@').map_or(0, |i| i + 1);
         let host = token[start..].split(':').next().unwrap_or_default();
         let host = host.trim_end_matches(|c: char| !is_letter(c));
-        self.is_host(&(at + start..at + start + host.len()))
+        self.is_host(&(at + start..at + start + host.len()), word)
     }
 
-    /// Whether the name at `r` without a scheme reads as a host.
-    fn is_host(&self, r: &Range<usize>) -> bool {
+    /// Whether the name at `r`, in a word up to `end`, reads as a host without
+    /// a scheme.
+    fn is_host(&self, r: &Range<usize>, end: usize) -> bool {
         let name = &self.text[r.clone()];
         if self.is_known(name) {
             return true;
         }
-        let after = &self.text[r.end..];
+        let after = &self.text[r.end..end];
         is_host(name)
             && (after.starts_with('/')
                 || port_after(after).is_some()
@@ -524,7 +673,7 @@ impl<'a> Line<'a> {
         let from = from + slashes;
         let path = self.text[from..end].find(['/', '?', '#']);
         let before = path.map_or(end, |i| from + i);
-        let path = self.reach(from, before);
+        let path = self.reach(from, before, end);
         let has_path = path == before && path < end;
         let authority = &self.text[from..path];
         let (user, host) = match authority.rfind('@') {
@@ -545,7 +694,7 @@ impl<'a> Line<'a> {
         }
         let mut host = host..host + name.len();
         let end = match has_path {
-            true => self.reach(path, end),
+            true => self.reach(path, end, end),
             false => path,
         };
         if !has_path && let Some(link) = self.link_at(host.start) {
@@ -579,7 +728,7 @@ impl<'a> Line<'a> {
                 let domain = domain.split(':').next().unwrap_or(domain);
                 let host = start + user.len() + 1;
                 let host = host..host + domain.len();
-                if self.is_host(&host) && self.counts(&host, end) {
+                if self.is_host(&host, end) && self.counts(&host, end) {
                     let user = match user.rfind(':') {
                         Some(i) => start + i + 1,
                         None => {
@@ -631,7 +780,7 @@ impl<'a> Line<'a> {
             let to = text.trim_end_matches(|c: char| !is_letter(c)).len();
             r.start + from.min(to)..r.start + to
         };
-        if self.is_host(&run) && self.counts(&run, end) {
+        if self.is_host(&run, end) && self.counts(&run, end) {
             return vec![run];
         }
         let mut out = Vec::new();
@@ -642,13 +791,21 @@ impl<'a> Line<'a> {
             let part = match self.links.get(link) {
                 Some(l) if l.range.start <= at => {
                     link += 1;
-                    at..l.range.end.min(run.end).max(at)
+                    let mut to = l.range.end;
+                    while let Some(l) = self.links.get(link)
+                        && l.goes_on
+                        && l.range.start < run.end
+                    {
+                        to = l.range.end;
+                        link += 1;
+                    }
+                    at..to.min(run.end).max(at)
                 }
                 Some(l) if l.range.start < run.end => at..l.range.start,
                 _ => at..run.end,
             };
             let whole = trim(part.clone());
-            let is_host = whole != run && self.is_host(&whole);
+            let is_host = whole != run && self.is_host(&whole, end);
             if is_host {
                 out.push(whole);
             }
@@ -660,7 +817,7 @@ impl<'a> Line<'a> {
                 piece += usize::from(next < part.end);
                 let styled = trim(at..next);
                 at = next;
-                if !is_host && styled != run && self.is_host(&styled) {
+                if !is_host && styled != run && self.is_host(&styled, end) {
                     out.push(styled);
                 }
             }
@@ -693,8 +850,8 @@ impl<'a> Line<'a> {
     /// What follows a host at `at` without a space.
     fn path_after(&self, at: usize, end: usize) -> Range<usize> {
         match self.text[at..end].chars().next() {
-            Some('/' | '?' | '#') => at..self.reach(at, end),
-            Some(c) if !is_letter(c) && !".:-_%+".contains(c) => at..self.reach(at, end),
+            Some('/' | '?' | '#') => at..self.reach(at, end, end),
+            Some(c) if !is_letter(c) && !".:-_%+".contains(c) => at..self.reach(at, end, end),
             _ => at..at,
         }
     }
@@ -1495,11 +1652,7 @@ fn readable_pieces<'a>(pieces: impl Iterator<Item = &'a str>) -> (String, Vec<us
             }
             '\u{3000}'..='\u{3004}' | '\u{3008}'..='\u{3020}' | '\u{3030}' => ' ',
             // A line under or through a Latin letter leaves it readable.
-            c if last.is_none_or(|l: char| l.is_ascii())
-                && c.general_category_group() == GeneralCategoryGroup::Mark =>
-            {
-                continue;
-            }
+            c if last.is_none_or(|l: char| l.is_ascii()) && is_mark(c) => continue,
             c => c,
         };
         out.push(read);
@@ -1581,7 +1734,11 @@ fn colon(c: char) -> bool {
 
 /// What the names of a host are made of, whatever the script.
 fn is_letter(c: char) -> bool {
-    c.is_alphanumeric() || c.general_category_group() == GeneralCategoryGroup::Mark
+    c.is_alphanumeric() || is_mark(c)
+}
+
+fn is_mark(c: char) -> bool {
+    c.general_category_group() == GeneralCategoryGroup::Mark
 }
 
 /// What may close a sentence or a bracket after an address.

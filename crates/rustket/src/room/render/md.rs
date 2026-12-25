@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::i18n::t;
 use chrono::{DateTime, Local, TimeZone};
+use iced::advanced::text::Highlight;
 use iced::font::Style as FontStyle;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{Column, Row, button, column, container, image, row, scrollable, space, span};
@@ -37,7 +38,7 @@ use serde_json::Value;
 use super::fold::{BLOCK_COST, CELL_COST, Spent};
 use super::linkify::{find_links, safe_url};
 use super::{RenderCtx, RenderMsg, tokens};
-use rustket_core::links::{Hint, Home, Link, Piece, hosts_to_name, stand_beside};
+use rustket_core::links::{Covers, Hint, Home, Link, Piece, hosts_to_name, stand_beside};
 
 type El = Element<'static, RenderMsg>;
 type Sp = Span<'static, RenderMsg>;
@@ -55,6 +56,8 @@ pub(super) struct Cx<'r, 'a> {
     /// The indicator look: mention chips and highlight words follow it.
     look: IndicatorLook,
     spoiler: Cell<usize>,
+    /// The spoilers of the line being read: one more than their index.
+    covers: RefCell<Covers>,
     /// Index of the next code block (fold toggles).
     code: Cell<usize>,
     /// A dropped quote link left whitespace behind: trim the next text.
@@ -145,6 +148,7 @@ impl<'r, 'a> Cx<'r, 'a> {
             t: tokens(),
             look: indicator_look(),
             spoiler: Cell::new(0),
+            covers: RefCell::default(),
             code: Cell::new(0),
             trim_next: Cell::new(false),
             words: Default::default(),
@@ -419,6 +423,12 @@ impl<'r, 'a> Cx<'r, 'a> {
         self.rc
             .interactive
             .then(|| RenderMsg::ToggleSpoiler(self.mid.to_owned(), idx))
+    }
+
+    /// The index of `spoiler` (of [`Cx::covers`]) when it is covered.
+    fn covered(&self, spoiler: usize) -> Option<usize> {
+        let idx = spoiler.checked_sub(1)?;
+        (!self.spoiler_shown(idx)).then_some(idx)
     }
 
     fn next_spoiler(&self) -> usize {
@@ -755,8 +765,12 @@ const MAX_ROUNDS: usize = 8;
 /// ([`hosts_to_name`]), in the size of its label. The hosts are paid for from
 /// the budget of the row: without room for all of them the line ends earlier,
 /// so that no label stands without its host.
+///
+/// What lies under a covered spoiler is covered here, its links and their
+/// hosts too.
 fn name_hosts(spans: &mut Vec<Sp>, cx: &Cx<'_, '_>) {
-    let mut hints = hints_of(spans, cx);
+    let covers = cx.covers.take();
+    let mut hints = hints_of(spans, &covers, cx);
     let cost = |hints: &[Hint]| {
         hints
             .iter()
@@ -794,7 +808,7 @@ fn name_hosts(spans: &mut Vec<Sp>, cx: &Cx<'_, '_>) {
                     }
                 }
             }
-            hints = hints_of(spans, cx);
+            hints = hints_of(spans, &covers, cx);
             wanted = cost(&hints);
         }
         // What follows the line is left out.
@@ -806,10 +820,46 @@ fn name_hosts(spans: &mut Vec<Sp>, cx: &Cx<'_, '_>) {
     let hints = hints.into_iter().rev().map(|h| {
         let mut hint = span(h.text()).font(font_regular()).color(cx.t.text_hint);
         hint.size = spans[h.first].size;
+        if let Some(idx) = cx.covered(covers.at(h.last)) {
+            cover(&mut hint, idx, cx);
+        }
         (h.at(), hint)
     });
     let hints = hints.collect();
+    let mut last = (0, None);
+    for (i, s) in spans.iter_mut().enumerate() {
+        let spoiler = covers.at(i);
+        if spoiler != last.0 {
+            last = (spoiler, cx.covered(spoiler));
+        }
+        if let Some(idx) = last.1 {
+            cover(s, idx, cx);
+        }
+    }
     stand_beside(spans, hints);
+}
+
+/// Draws `s` as a part of the covered spoiler `idx`, which a click opens. A
+/// colour emoji takes no colour: a block stands for it.
+fn cover(s: &mut Sp, idx: usize, cx: &Cx<'_, '_>) {
+    // Dimmer in dark mode, where a light block would glare.
+    let cover = if cx.t.mode == rustket_ui::theme::Mode::Dark {
+        cx.t.border_strong
+    } else {
+        cx.t.text_secondary
+    };
+    let cover = spoiler_cover(cover, cx.t.surface_room);
+    if s.font == Some(EMOJI_FONT) {
+        s.text = "██".into();
+        s.font = Some(font_regular());
+    }
+    s.color = Some(cover);
+    s.highlight = Some(Highlight {
+        background: cover.into(),
+        border: border::rounded(0),
+    });
+    s.underline = false;
+    s.link = cx.spoiler_toggle(idx);
 }
 
 fn address(s: &Sp) -> Option<&str> {
@@ -819,12 +869,14 @@ fn address(s: &Sp) -> Option<&str> {
     }
 }
 
-fn hints_of(spans: &[Sp], cx: &Cx<'_, '_>) -> Vec<Hint> {
+fn hints_of(spans: &[Sp], covers: &Covers, cx: &Cx<'_, '_>) -> Vec<Hint> {
     let pieces: Vec<Piece<'_>> = spans
         .iter()
-        .map(|s| Piece {
+        .enumerate()
+        .map(|(i, s)| Piece {
             text: &s.text,
             address: address(s),
+            spoiler: covers.at(i),
         })
         .collect();
     hosts_to_name(&pieces, cx.home())
@@ -1197,21 +1249,15 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
                     ..fmt.clone()
                 }
             } else {
-                // Dimmer in dark mode, where a light block would glare.
-                let cover = if t.mode == rustket_ui::theme::Mode::Dark {
-                    t.border_strong
-                } else {
-                    t.text_secondary
-                };
-                let cover = spoiler_cover(cover, t.surface_room);
+                // Covered with its line ([`name_hosts`]).
                 Fmt {
-                    color: Some(cover),
-                    background: Some(cover),
                     link: cx.spoiler_toggle(idx),
                     ..fmt.clone()
                 }
             };
+            let outer = cx.covers.borrow_mut().set(out.len(), idx + 1);
             value.iter().for_each(|i| push_inline(out, i, &f, cx));
+            cx.covers.borrow_mut().set(out.len(), outer);
         }
         Inline::InlineCode {
             value: rocketchat::models::md::Plain { value },
@@ -1252,6 +1298,7 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
             let empty = out[before..].iter().all(|s| is_blank(&s.text));
             if empty {
                 out.truncate(before);
+                cx.covers.borrow_mut().cut(before);
                 push_text(out, &cx.shown(src), &f);
             }
         }
@@ -2741,6 +2788,144 @@ mod tests {
             ..Message::default()
         };
         copied(crate::room::render::message_body_with(&msg, &fx.rc()))
+    }
+
+    /// A line with spoilers as it is drawn: each span's text, what a click on
+    /// it does, and whether it is covered.
+    fn drawn_line(value: serde_json::Value, open: &[usize]) -> Vec<(String, &'static str, bool)> {
+        let mut fx = Fx::new();
+        for i in open {
+            fx.state.handle(&RenderMsg::ToggleSpoiler("m1".into(), *i));
+        }
+        let rc = fx.rc();
+        let cx = Cx::new(&rc, "m1", None);
+        let spans = inline_spans(&para(value), &cx);
+        let spans = spans.iter().map(|s| {
+            let does = match &s.link {
+                Some(RenderMsg::OpenUrl(_)) => "opens",
+                Some(RenderMsg::ToggleSpoiler(..)) => "shows",
+                _ => "",
+            };
+            let ground = s.highlight.map(|h| h.background);
+            let covered = s.color.is_some_and(|c| ground == Some(c.into()));
+            (s.text.to_string(), does, covered)
+        });
+        spans.collect()
+    }
+
+    /// A visible link has its host beside it, outside the spoiler, whatever
+    /// is covered; the host of a covered link is covered with it.
+    #[test]
+    fn a_host_stands_on_the_side_of_its_link() {
+        const E: &str = "https://evil.example/";
+        let link = |label: serde_json::Value| serde_json::json!({"type": "LINK", "value": {"src": plain(E), "label": label}});
+        let spoiler =
+            |inner: serde_json::Value| serde_json::json!({"type": "SPOILER", "value": inner});
+        let at = |text: &str, does: &'static str, covered| (text.to_owned(), does, covered);
+        let host = " (evil.example)";
+
+        let value = serde_json::json!([
+            link(serde_json::json!([plain("github.com")])),
+            spoiler(serde_json::json!([plain("@bob")])),
+        ]);
+        let visible = [at("github.com", "opens", false), at(host, "", false)];
+        let shown = drawn_line(value.clone(), &[]);
+        assert_eq!(shown[..2], visible);
+        assert_eq!(shown[2..], [at("@bob", "shows", true)]);
+        let shown = drawn_line(value, &[0]);
+        assert_eq!(shown[..2], visible);
+        assert_eq!(shown[2..], [at("@bob", "shows", false)]);
+
+        let value = serde_json::json!([
+            link(serde_json::json!([plain("bank.example")])),
+            spoiler(serde_json::json!([link(serde_json::json!([plain("x")]))])),
+        ]);
+        let shown = drawn_line(value, &[]);
+        let visible = [at("bank.example", "opens", false), at(host, "", false)];
+        assert_eq!(shown[..2], visible);
+        assert!(shown[2..].iter().all(|s| s.2), "{shown:?}");
+
+        let value = serde_json::json!([
+            plain("a "),
+            spoiler(serde_json::json!([link(serde_json::json!([plain(
+                "github.com"
+            )]))])),
+        ]);
+        assert_eq!(
+            drawn_line(value.clone(), &[]),
+            [
+                at("a ", "", false),
+                at("github.com", "shows", true),
+                at(host, "shows", true),
+            ]
+        );
+        assert_eq!(
+            drawn_line(value, &[0]),
+            [
+                at("a ", "", false),
+                at("github.com", "opens", false),
+                at(host, "", false),
+            ]
+        );
+
+        // What stands under the spoiler is no part of the visible name.
+        for (hidden, after) in [("://", " x"), ("\u{205F}\u{205F}", "@bob")] {
+            let value = serde_json::json!([
+                link(serde_json::json!([plain("github.com")])),
+                spoiler(serde_json::json!([plain(hidden)])),
+                plain(after),
+            ]);
+            for open in [&[][..], &[0]] {
+                let shown = drawn_line(value.clone(), open);
+                let visible = [at("github.com", "opens", false), at(host, "", false)];
+                assert_eq!(shown[..2], visible, "{hidden:?} {open:?}");
+            }
+        }
+
+        // The first of two spoilers alone.
+        let value = serde_json::json!([
+            spoiler(serde_json::json!([link(serde_json::json!([plain(
+                "github.com"
+            )]))])),
+            spoiler(serde_json::json!([plain("@bob")])),
+        ]);
+        assert_eq!(drawn_line(value, &[0])[1], at(host, "", false));
+
+        // A label that is partly covered.
+        let value = serde_json::json!([link(serde_json::json!([
+            plain("github.com"),
+            spoiler(serde_json::json!([plain("@bob")])),
+        ]))]);
+        let shown = drawn_line(value, &[]);
+        assert_eq!(
+            shown[..2],
+            [at("github.com", "opens", false), at(host, "", false)]
+        );
+        assert_eq!(shown[2..], [at("@bob", "shows", true)]);
+    }
+
+    /// Under a covered spoiler links, mentions and emoji are covered, and a
+    /// click on them opens it.
+    #[test]
+    fn a_covered_spoiler_covers_all_it_holds() {
+        let value = serde_json::json!([plain("a "), {"type": "SPOILER", "value": [
+            {"type": "LINK", "value": {"src": plain("https://a.example/"), "label": [plain("docs")]}},
+            {"type": "MENTION_USER", "value": plain("bob")},
+            {"type": "EMOJI", "value": null, "unicode": "🎉"},
+            plain("b 👍"),
+        ]}]);
+        let shown = drawn_line(value.clone(), &[]);
+        assert_eq!(shown[0], ("a ".to_owned(), "", false));
+        assert!(shown.len() > 5, "{shown:?}");
+        for (text, does, covered) in &shown[1..] {
+            assert_eq!((*does, *covered), ("shows", true), "{text}");
+            assert!(!text.contains(['🎉', '👍']), "{text}");
+        }
+        let shown = drawn_line(value, &[0]);
+        assert_eq!(shown[1], ("docs".to_owned(), "opens", false));
+        assert!(shown.iter().all(|s| !s.2), "{shown:?}");
+        let text: String = shown.iter().map(|s| s.0.as_str()).collect();
+        assert!(text.contains("🎉") && text.contains("👍"), "{text}");
     }
 
     /// Copied text of every `md` node: markdown rendered to plain text, emoji

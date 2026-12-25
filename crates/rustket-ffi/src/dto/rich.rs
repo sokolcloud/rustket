@@ -12,7 +12,7 @@ use rocketchat::ServerUrl;
 use rocketchat::models::Message;
 use rocketchat::models::md::{self, Block, Inline, ListItem};
 use rustket_core::emoji::{EmojiRegistry, ResolvedEmoji};
-use rustket_core::links::{Home, Piece, hosts_to_name, named_host, stand_beside};
+use rustket_core::links::{Covers, Home, Piece, hosts_to_name, stand_beside};
 
 use super::text::{
     MAX_ID_LEN, MAX_LABEL, cut_at, is_blank_text, is_direction_control, label, shown_label,
@@ -713,6 +713,9 @@ struct Walker<'a, 'c> {
     /// The shown name of each mentioned user name (the first entry of a
     /// name counts), a [`label`]; collected once.
     names: OnceCell<HashMap<&'a str, Option<String>>>,
+    /// The spoilers of the line being read, and how many the text had so far.
+    covers: RefCell<Covers>,
+    spoilers: Cell<usize>,
     /// What is left of the weight the result may have.
     meter: Meter,
     /// The mark that the text was cut is out.
@@ -731,6 +734,8 @@ impl<'a, 'c> Walker<'a, 'c> {
             quote_links: OnceCell::new(),
             home: OnceCell::new(),
             names: OnceCell::new(),
+            covers: RefCell::default(),
+            spoilers: Cell::new(0),
             meter: Meter::new(limit),
             marked: false,
         }
@@ -903,7 +908,8 @@ impl Walker<'_, '_> {
     }
 
     /// Runs `label`, which adds the label of a link to `link`, and takes the
-    /// weight of the host to name beside it. Without room for both the label
+    /// weight of the host to name beside it (one for each part that a spoiler
+    /// parts from the rest). Without room for both the label
     /// ends earlier and the text with it: a long label does not push the host
     /// out.
     fn linked(
@@ -917,14 +923,22 @@ impl Walker<'_, '_> {
         let Some(link) = link else {
             return;
         };
-        let own = out[before..]
+        let covers = self.covers.borrow();
+        let parts = out.iter().enumerate().skip(before);
+        let parts = parts.filter(|(_, s)| s.link.as_deref() == Some(link));
+        let parts = parts.map(|(i, s)| Piece {
+            text: &s.text,
+            address: Some(link),
+            spoiler: if s.spoiler { covers.at(i) } else { 0 },
+        });
+        let hosts = hosts_to_name(&parts.collect::<Vec<_>>(), self.home());
+        let weight: usize = hosts
             .iter()
-            .filter(|s| s.link.as_deref() == Some(link));
-        let shown: String = own.map(|s| s.text.as_str()).collect();
-        let Some(host) = named_host(&shown, link, self.home()) else {
+            .map(|h| span_weight(&host_span(&TextSpan::default(), h.text())))
+            .sum();
+        if weight == 0 {
             return;
-        };
-        let weight = span_weight(&host_span(&TextSpan::default(), format!(" ({host})")));
+        }
         let mut room = self.meter.left.get();
         if room < weight {
             if self.meter.cut.replace(true) {
@@ -959,11 +973,15 @@ impl Walker<'_, '_> {
     /// place ([`hosts_to_name`]). One that finds no room (its label reads so
     /// only with what stands beside it) opens nothing.
     fn name_hosts(&self, spans: &mut Vec<TextSpan>) {
+        let covers = self.covers.take();
         let pieces: Vec<Piece<'_>> = spans
             .iter()
-            .map(|s| Piece {
+            .enumerate()
+            .map(|(i, s)| Piece {
                 text: &s.text,
                 address: s.link.as_deref(),
+                // The mark of a cut text lies under none.
+                spoiler: if s.spoiler { covers.at(i) } else { 0 },
             })
             .collect();
         let named = hosts_to_name(&pieces, self.home());
@@ -1173,7 +1191,10 @@ impl Walker<'_, '_> {
                     spoiler: true,
                     ..style.clone()
                 };
+                self.spoilers.set(self.spoilers.get() + 1);
+                let outer = self.covers.borrow_mut().set(out.len(), self.spoilers.get());
                 self.nested(value, &s, out);
+                self.covers.borrow_mut().set(out.len(), outer);
             }
             Inline::InlineCode { value } => {
                 self.read_span(out, style, self.room(&value.value), true);
@@ -1294,6 +1315,7 @@ impl Walker<'_, '_> {
                 .credit
                 .set(self.meter.credit.get().saturating_sub(bytes));
             out.truncate(before);
+            self.covers.borrow_mut().cut(before);
             self.read_span(out, inner, self.room(src), false);
         }
     }
@@ -3100,6 +3122,126 @@ pub(crate) mod tests {
             linked(&label, Some("https://evil.example/x")),
         ];
         assert_eq!(spans, vec![p(named.to_vec())]);
+    }
+
+    /// The room of a label that a spoiler parts is for the hosts of its parts:
+    /// a full row has it with all of them or ends earlier.
+    #[test]
+    fn a_partly_covered_label_has_room_for_its_hosts() {
+        const E: &str = "https://evil.example/";
+        let covered = json!({"type": "SPOILER", "value": [plain("bank.example")]});
+        let label = json!([plain("github.com"), covered]);
+        let m = message(para(json!([plain("see "), link(E, label)])));
+        let whole = weight(&body(&m, MAX_TEXT_WEIGHT));
+        let mut both = 0;
+        for limit in MIN_WEIGHT..whole + 2 * MIN_WEIGHT {
+            let got = body(&m, limit);
+            assert!(weight(&got) <= limit, "{limit}");
+            let spans = got.blocks.first().map_or(&[][..], |b| &b.spans);
+            for (i, s) in spans.iter().enumerate() {
+                if ["github.com", "bank.example"].contains(&s.text.as_str()) {
+                    assert_eq!(s.link.as_deref(), Some(E), "{limit}");
+                    assert!(spans[i + 1].names_host, "{limit}");
+                }
+            }
+            both += usize::from(spans.iter().filter(|s| s.names_host).count() == 2);
+        }
+        assert!(both > 0);
+    }
+
+    /// A label in several styles has room for its host in a full row too.
+    #[test]
+    fn a_label_of_several_spans_has_room_for_its_host() {
+        const E: &str = "https://evil.example/";
+        let label = json!([{"type": "BOLD", "value": [plain("github.com")]}, plain("x")]);
+        let m = message(para(json!([plain("see "), link(E, label), plain(" then")])));
+        let whole = weight(&body(&m, MAX_TEXT_WEIGHT));
+        let mut shown = 0;
+        for limit in MIN_WEIGHT..whole + 2 * MIN_WEIGHT {
+            let got = body(&m, limit);
+            assert!(weight(&got) <= limit, "{limit}");
+            let spans = got.blocks.first().map_or(&[][..], |b| &b.spans);
+            for s in spans.iter().filter(|s| s.text == "github.com") {
+                assert_eq!(s.link.as_deref(), Some(E), "{limit}");
+                shown += 1;
+            }
+        }
+        assert!(shown > 0);
+    }
+
+    /// A visible link has its host outside the spoiler beside it, a covered
+    /// one has it inside.
+    #[test]
+    fn a_host_stands_on_the_side_of_its_link() {
+        const E: &str = "https://evil.example/";
+        let spoiler = |inner: Value| json!({"type": "SPOILER", "value": inner});
+        let link = |label: Value| link(E, label);
+        let under = |span: TextSpan| TextSpan {
+            spoiler: true,
+            ..span
+        };
+        let named = || host(" (evil.example)");
+        let line = |value: Value| render(para(value)).remove(0).spans;
+
+        let github = || linked("github.com", Some(E));
+        let covered = spoiler(json!([plain("@bob")]));
+        let wanted = [github(), named(), under(s("@bob"))];
+        let beside = json!([link(json!([plain("github.com")])), covered.clone()]);
+        assert_eq!(line(beside), wanted);
+        // Within the label.
+        let part = line(json!([link(json!([plain("github.com"), covered]))]));
+        assert_eq!(part[..2], wanted[..2]);
+        assert!(part[2..].iter().all(|s| s.spoiler), "{part:?}");
+        assert_eq!(
+            line(json!([
+                link(json!([plain("github.")])),
+                plain("com"),
+                spoiler(json!([plain("login")])),
+            ])),
+            [
+                linked("github.", Some(E)),
+                named(),
+                s("com"),
+                under(s("login"))
+            ]
+        );
+        assert_eq!(
+            line(json!([
+                link(json!([plain("bank.example")])),
+                spoiler(json!([link(json!([plain("x")]))])),
+            ]))[..2],
+            [linked("bank.example", Some(E)), named()]
+        );
+        // What stands under the spoiler is no part of the visible name.
+        for (hidden, after) in [("://", " x"), ("\u{205F}\u{205F}", "@bob")] {
+            let shown = line(json!([
+                link(json!([plain("github.com")])),
+                spoiler(json!([plain(hidden)])),
+                plain(after),
+            ]));
+            assert_eq!(shown[..2], wanted[..2], "{hidden:?}");
+        }
+        // Two spoilers, one of them opened on the desktop.
+        assert_eq!(
+            line(json!([
+                spoiler(json!([link(json!([plain("github.com")]))])),
+                spoiler(json!([plain("@bob")])),
+            ])),
+            [under(github()), under(named()), under(s("@bob"))]
+        );
+        // A blank label is taken back with its spoiler.
+        assert_eq!(
+            line(json!([
+                link(json!([spoiler(json!([plain(" ")]))])),
+                spoiler(json!([plain("x")]))
+            ])),
+            [linked(E, Some(E)), under(s("x"))]
+        );
+        // A whole block under one spoiler reads as without it.
+        let block = json!([{"type": "SPOILER_BLOCK", "value": para(json!([
+            link(json!([plain("docs")])), plain(".Then")
+        ]))}]);
+        assert_eq!(render(block)[0].spans.len(), 2);
     }
 
     /// A mention in a link's label opens the mention.
