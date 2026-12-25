@@ -2,6 +2,7 @@
 //! which came with whose token.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use iced::Task;
@@ -13,11 +14,25 @@ use tokio::sync::{Semaphore, mpsc};
 /// One request: the endpoint, then the user id and the token of its headers.
 pub type Seen = (String, String, String);
 
+const PLENTY: usize = 1_000;
+
+#[derive(Clone)]
+struct Gates {
+    logins: Arc<Semaphore>,
+    logouts: Arc<Semaphore>,
+    ended: Arc<AtomicUsize>,
+}
+
 pub struct LoginMock {
     pub url: ServerUrl,
     seen: mpsc::UnboundedReceiver<Seen>,
     /// A login is answered (as `U1` with token `T1`) with one of its permits.
     pub answers: Arc<Semaphore>,
+    /// A logout is answered with one of its permits: there are plenty unless
+    /// they are held ([`Self::hold_logouts`]).
+    pub logouts: Arc<Semaphore>,
+    /// How many logouts were answered.
+    pub ended: Arc<AtomicUsize>,
 }
 
 impl LoginMock {
@@ -26,17 +41,30 @@ impl LoginMock {
         let port = listener.local_addr().unwrap().port();
         let (tx, seen) = mpsc::unbounded_channel();
         let answers = Arc::new(Semaphore::new(0));
-        let gate = answers.clone();
+        let logouts = Arc::new(Semaphore::new(PLENTY));
+        let ended = Arc::new(AtomicUsize::new(0));
+        let gates = Gates {
+            logins: answers.clone(),
+            logouts: logouts.clone(),
+            ended: ended.clone(),
+        };
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(serve(stream, tx.clone(), gate.clone()));
+                tokio::spawn(serve(stream, tx.clone(), gates.clone()));
             }
         });
         Self {
             url: ServerUrl::parse(&format!("http://127.0.0.1:{port}")).unwrap(),
             seen,
             answers,
+            logouts,
+            ended,
         }
+    }
+
+    /// Answers logouts only with permits added from now on.
+    pub fn hold_logouts(&self) {
+        self.logouts.forget_permits(PLENTY);
     }
 
     /// The next login or logout to arrive.
@@ -54,11 +82,7 @@ impl LoginMock {
     }
 }
 
-async fn serve(
-    mut stream: tokio::net::TcpStream,
-    tx: mpsc::UnboundedSender<Seen>,
-    gate: Arc<Semaphore>,
-) {
+async fn serve(mut stream: tokio::net::TcpStream, tx: mpsc::UnboundedSender<Seen>, gates: Gates) {
     let mut req = Vec::new();
     let mut buf = [0u8; 4096];
     let head_end = loop {
@@ -96,10 +120,14 @@ async fn serve(
         ));
     }
     let body = if endpoint == "login" {
-        gate.acquire().await.unwrap().forget();
+        gates.logins.acquire().await.unwrap().forget();
         r#"{"status":"success","data":{"userId":"U1","authToken":"T1","me":{"_id":"U1","username":"u1"}}}"#
     } else {
         // As the server's logout.
+        if endpoint == "logout" {
+            gates.logouts.acquire().await.unwrap().forget();
+            gates.ended.fetch_add(1, Ordering::SeqCst);
+        }
         ""
     };
     let resp = format!(

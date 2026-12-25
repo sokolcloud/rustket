@@ -687,9 +687,15 @@ impl App {
     /// Quits without asking anything (after the admin check of `Go::Quit`,
     /// or once an update is installed and its relaunch is under way).
     pub(crate) fn quit_now(&mut self) -> Task<Message> {
-        self.flush_config();
-        crate::cache::on_quit(self);
+        self.before_exit();
         iced::exit()
+    }
+
+    /// The last work before the program ends; blocks for a short while.
+    pub(super) fn before_exit(&mut self) {
+        self.flush_config();
+        self.revocations.wait();
+        crate::cache::on_quit(self);
     }
 
     /// Realtime events for an open admin screen of `sid`.

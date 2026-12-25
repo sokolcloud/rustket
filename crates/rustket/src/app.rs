@@ -13,6 +13,7 @@ mod mention_groups;
 mod policy_state;
 mod quiet;
 pub(crate) mod reminders;
+pub(crate) mod revocations;
 mod rooms;
 mod search;
 mod secret_writes;
@@ -300,6 +301,8 @@ pub struct App {
     /// Logins obtained for a confirmation that is not answered yet
     /// ([`Self::sign_out_unconfirmed`]).
     unconfirmed: Vec<session::Unconfirmed>,
+    /// What quitting waits for ([`Self::before_exit`]).
+    pub(crate) revocations: revocations::Revocations,
     /// Servers removed in this run.
     former: Vec<answers::Former>,
     save_stamp: u64,
@@ -497,6 +500,7 @@ impl App {
             stamp: 0,
             confirm_queue: VecDeque::new(),
             unconfirmed: Vec::new(),
+            revocations: Default::default(),
             former: Vec::new(),
             save_stamp: 0,
             window_stamp: 0,
@@ -1300,8 +1304,7 @@ impl App {
                 if !self.may_leave(Message::CloseRequested(id)) {
                     return Task::none();
                 }
-                self.flush_config();
-                crate::cache::on_quit(self);
+                self.before_exit();
                 iced::window::close(id)
             }
             Message::FlushImages => Task::none(),

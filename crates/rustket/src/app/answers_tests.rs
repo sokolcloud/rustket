@@ -589,7 +589,7 @@ async fn every_place_marks_what_it_asks_for() {
 
 // --- tokens ------------------------------------------------------------------
 
-fn app_at(dir: &Path, url: &str) -> (App, ServerId) {
+pub(in crate::app) fn app_at(dir: &Path, url: &str) -> (App, ServerId) {
     app_of(dir, url, "U1", "T1")
 }
 
@@ -606,7 +606,7 @@ fn app_of(dir: &Path, url: &str, uid: &str, token: &str) -> (App, ServerId) {
     (app, sid)
 }
 
-fn token_made(sid: &ServerId, at: u64) -> Message {
+pub(in crate::app) fn token_made(sid: &ServerId, at: u64) -> Message {
     let op = Op::GenerateToken {
         name: "ci".into(),
         bypass: false,

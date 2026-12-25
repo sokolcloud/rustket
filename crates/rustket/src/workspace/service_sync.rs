@@ -3395,7 +3395,7 @@ pub(crate) mod tests {
     /// A local Rocket.Chat answering just enough for a session to start
     /// (as `tests/server_policy_flows.rs`): `/api/v1/me`, empty lists, and
     /// the DDP connect, login, subscriptions and method calls.
-    async fn session_server() -> rocketchat::ServerUrl {
+    pub(crate) async fn session_server() -> rocketchat::ServerUrl {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {

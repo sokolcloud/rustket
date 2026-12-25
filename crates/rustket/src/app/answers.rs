@@ -108,7 +108,8 @@ impl App {
         let Some((url, tls)) = place.filter(|_| !self.is_suspended(sid)) else {
             return Task::done(Message::TokenRevoked(name, server, false));
         };
-        Task::perform(login::revoke(url, tls, made), move |r| {
+        let revoke = self.revocations.track(login::revoke(url, tls, made));
+        Task::perform(revoke, move |r| {
             Message::TokenRevoked(name.clone(), server.clone(), r.is_ok())
         })
     }
@@ -155,4 +156,4 @@ impl App {
 
 #[cfg(test)]
 #[path = "answers_tests.rs"]
-mod tests;
+pub(super) mod tests;

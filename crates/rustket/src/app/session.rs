@@ -120,9 +120,8 @@ impl App {
         if used || self.is_suspended(sid) {
             return Task::none();
         }
-        Task::perform(login::sign_out_unused(url, tls, credentials), |()| {
-            Message::Noop
-        })
+        let sign_out = login::sign_out_unused(url, tls, credentials);
+        Task::perform(self.revocations.track(sign_out), |()| Message::Noop)
     }
 
     /// [`Self::sign_out_unused`] for a login of server `sid` that finished too
@@ -422,6 +421,8 @@ impl App {
             };
         };
         let asked = !l.http_confirmed();
+        // A poll that this starts may have to sign its login out again.
+        l.set_revocations(&self.revocations);
         let (task, out) = l.update(m);
         let confirmed = (asked && l.http_confirmed()).then(|| l.server.as_str().to_owned());
         let site = l.meta.as_ref().map(|meta| meta.site_name.clone());
@@ -667,7 +668,7 @@ impl App {
             (true, Some(h), _) => {
                 let sid = sid.clone();
                 Task::perform(
-                    async move {
+                    self.revocations.track(async move {
                         if agent.revoke(&h).await {
                             h.session().close().await;
                             return Ok(());
@@ -676,21 +677,21 @@ impl App {
                             .await
                             .map_err(|_| "timeout".to_owned())?
                             .map_err(|e| e.to_string())
-                    },
+                    }),
                     move |r| Message::LoggedOut(sid.clone(), r),
                 )
             }
             (true, None, Some(creds)) => {
                 let sid = sid.clone();
                 Task::perform(
-                    async move {
+                    self.revocations.track(async move {
                         let rest = RestClient::new(url, &tls).map_err(|e| e.to_string())?;
                         rest.set_credentials(Some(creds));
                         tokio::time::timeout(LOGOUT_TIMEOUT, rest.logout())
                             .await
                             .map_err(|_| "timeout".to_owned())?
                             .map_err(|e| e.to_string())
-                    },
+                    }),
                     move |r| Message::LoggedOut(sid.clone(), r),
                 )
             }

@@ -26,6 +26,7 @@ use rustket_ui::widget::{
     text, text_field,
 };
 
+use crate::app::revocations::Revocations;
 use crate::deeplink::{PendingKind, PendingLogin};
 use crate::error::{Failure, Res};
 use rustket_core::config::TokenKind;
@@ -324,6 +325,8 @@ pub struct Login {
     /// first. Says nothing about a server that is not [`insecure_url`].
     http_confirmed: bool,
     http_question: Option<HttpQuestion>,
+    /// Counts the sign-out of a login that a stopped poll made.
+    revocations: Revocations,
     last_request: Option<LoginRequest>,
     /// The request of [`Self::complete_unconfirmed`], for its 2FA round.
     link_request: Option<LoginRequest>,
@@ -368,6 +371,7 @@ impl Login {
                 rules: SignInRules::default(),
                 http_confirmed: false,
                 http_question: None,
+                revocations: Revocations::default(),
                 last_request: None,
                 link_request: None,
             },
@@ -424,6 +428,11 @@ impl Login {
             self.pat_token.clear();
         }
         self.rules = rules;
+    }
+
+    /// Where the sign-out of a login that comes too late is counted.
+    pub(crate) fn set_revocations(&mut self, revocations: &Revocations) {
+        self.revocations = revocations.clone();
     }
 
     pub fn http_confirmed(&self) -> bool {
@@ -739,6 +748,7 @@ impl Login {
             request.clone(),
             stopped,
             late_tx,
+            self.revocations.clone(),
         );
         if let Some(p) = self.pending.as_mut() {
             p.poll = Some(Poll {
@@ -1447,6 +1457,7 @@ async fn poll_login(
     request: LoginRequest,
     stop: watch::Receiver<bool>,
     late: oneshot::Sender<LoginResult>,
+    revocations: Revocations,
 ) -> Option<Res<LoginResult>> {
     let result =
         rustket_core::login::poll_login_until_stopped(&rest, &request, stop.clone()).await?;
@@ -1455,7 +1466,8 @@ async fn poll_login(
             if let Err(r) = late.send(r)
                 && !*stop.borrow()
             {
-                sign_out_unused(server, tls, r.credentials()).await;
+                let sign_out = sign_out_unused(server, tls, r.credentials());
+                revocations.track(sign_out).await;
             }
             None
         }
