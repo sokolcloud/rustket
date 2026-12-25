@@ -57,12 +57,20 @@ extension Walk {
         }
     }
 
-    /// The page under a finger from the screen's edge: back at the rooms, or let go of too early, and it stays.
+    /// The page under a finger from the screen's edge: back at the rooms, or let go of too early, and it stays. That
+    /// finger is slow all the way: at twice the usual speed it flings the page away, with a rest at its end or not, and
+    /// a slow machine can take the usual one for that.
     func swipeBack(whole: Bool = true) async throws {
         let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
         let to = app.coordinate(withNormalizedOffset: CGVector(dx: whole ? 0.95 : 0.3, dy: 0.5))
-        from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .default, thenHoldForDuration: whole ? 0 : 0.4)
-        guard whole else { return try await need(element("room.title"), "the page that stays") }
+        from.press(
+            forDuration: 0.05, thenDragTo: to, withVelocity: whole ? .default : 80,
+            thenHoldForDuration: whole ? 0 : 0.4)
+        guard whole else {
+            return try await need("the page went, though the finger let go too early") {
+                element("room.title").exists && !element("rooms.title").exists
+            }
+        }
         try await need("no way back to the rooms") {
             element("rooms.title").exists && !element("room.title").exists
         }
