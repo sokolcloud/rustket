@@ -42,6 +42,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the keyboard in landscape and, up to Android 9, over sheets.
 - Android app: search results name mentioned people by their full names, as the
   room does.
+- A file sent as it is no longer reaches a room that began to encrypt while it
+  was uploading, also while the app was in the background or reconnecting. It
+  stays unsent, and sending it again encrypts it.
+- When a server refuses every sign-in because of its own settings, Rustket says
+  so at once and asks you to tell the server's administrator, instead of only
+  "Connecting…".
+- Android app: a quick flick past unread messages no longer marks the room as
+  read, and the "Unread messages" line stays where your reading began.
+- Android app: a link to a message, opened right after you return to the app,
+  shows its message.
+- Android app: the reason under an unsent message or file says what happened
+  when it was sent, not that the server is unreachable now.
+- Android app: thread lists and the lines above thread replies name mentioned
+  people by their full names, as the room does.
+- Android app: an encrypted room whose key is missing says to wait for a member,
+  not to save your password.
+- Android app: with large fonts, a room's header, its encryption notice and the
+  question before signing out can be read in full.
+- Android app on Android 8: a picture that cannot be shown no longer brings up
+  "Rustket has stopped".
 
 ## [0.6.0] - 2026-12-25
 
