@@ -521,6 +521,7 @@ final class WritingTrialWalk: WritingWalkCase {
     func testKeys() async throws {
         try await open()
         try await openKeyboard()
+        try await change(to: english)
         field.typeText("one")
         app.keyboards.buttons["Return"].tap()
         field.typeText("two")
