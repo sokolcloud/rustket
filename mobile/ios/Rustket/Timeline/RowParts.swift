@@ -91,7 +91,6 @@ struct FailedParts: View, Unprinted {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
                 : AnyLayout(FlowLayout(spacing: 20, rowSpacing: 0))
             layout {
-                // Not by their places: a finger that is down on "Retry" would lift on "Discard" when "Retry" goes.
                 ForEach(line.actions, id: \.kind) { button($0) }
             }
             // The ring stands where they stood: no line moves for it.
@@ -112,6 +111,7 @@ struct FailedParts: View, Unprinted {
                 .contentShape(.rect)
         }
         .buttonStyle(.borderless)
+        .disabled(!action.isOn)
         .accessibilityIdentifier("row.\(id).\(action.kind)")
     }
 }

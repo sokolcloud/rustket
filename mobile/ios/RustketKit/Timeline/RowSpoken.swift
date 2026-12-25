@@ -119,7 +119,7 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             case .thread(let line): add([line.replies, line.lastReply, line.unread?.words])
             case .failed(let line):
                 add([line.text, line.reason])
-                failed = line.actions
+                failed = line.actions.filter(\.isOn)
             }
         }
 

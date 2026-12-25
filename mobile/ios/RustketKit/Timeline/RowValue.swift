@@ -166,6 +166,8 @@ public struct FailedAction: Equatable, Sendable, Unprinted {
 
     public let kind: Kind
     public let name: String
+    /// False: its button is grey and does nothing. It stays, or the one after it would come under a finger on its way.
+    public let isOn: Bool
 }
 
 public struct FailedLine: Equatable, Sendable, Unprinted {
@@ -174,7 +176,7 @@ public struct FailedLine: Equatable, Sendable, Unprinted {
     /// It has another symbol then.
     public let isMaybeSent: Bool
     public let reason: String
-    /// No "Retry" where nobody may write.
+    /// "Retry" is off where nobody may write.
     public let actions: [FailedAction]
     /// Said while a retry waits.
     let waits: String
@@ -468,11 +470,12 @@ private struct RowBuilding {
         guard case .failed(let error) = row.delivery else { return nil }
         let texts = context.texts
         let lines = SendFailure.lines(error, maybeSent: row.maybeSent, send: context.send)
-        let retry = FailedAction(kind: .retry, name: texts.resolve(L10n.room_timeline_retry))
-        let discard = FailedAction(kind: .discard, name: texts.resolve(L10n.room_timeline_discard))
+        let retry = FailedAction(
+            kind: .retry, name: texts.resolve(L10n.room_timeline_retry), isOn: context.line == .field)
+        let discard = FailedAction(kind: .discard, name: texts.resolve(L10n.room_timeline_discard), isOn: true)
         return FailedLine(
             text: texts.resolve(lines.text), isMaybeSent: row.maybeSent, reason: texts.resolve(lines.why),
-            actions: context.line == .field ? [retry, discard] : [discard],
+            actions: [retry, discard],
             waits: texts.resolve(L10n.mobile_room_sending))
     }
 

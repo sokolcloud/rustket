@@ -353,7 +353,7 @@ final class WritingFlowTests: WritingFlowTestCase {
     private func offers(_ kind: FailedAction.Kind, _ id: String) -> Bool {
         guard let item = room.view.item("m:\(id)"), case .message(let value) = item else { return false }
         for case .failed(let line) in value.face(startsGroup: true).parts {
-            return line.actions.contains { $0.kind == kind }
+            return line.actions.contains { $0.kind == kind && $0.isOn }
         }
         return false
     }

@@ -182,6 +182,7 @@ final class RowValueTests: XCTestCase {
             XCTAssertEqual(line?.isMaybeSent, true)
             XCTAssertEqual(failed(kind)?.isMaybeSent, false)
             XCTAssertEqual(line?.actions.map(\.kind), [.retry, .discard])
+            XCTAssertEqual(line?.actions.map(\.isOn), [true, true])
         }
         let row = R.row(delivery: .failed(error: ErrorInfo(kind: .network, reason: nil)), maybeSent: true)
         XCTAssertTrue(face(row).spoken.label.contains("may have been sent"))
@@ -196,7 +197,7 @@ final class RowValueTests: XCTestCase {
         XCTAssertEqual(failed(.network)?.actions.map(\.name), ["Retry", "Discard"])
     }
 
-    func testNoRetryWhereNobodyMayWrite() {
+    func testRetryIsOffWhereNobodyMayWrite() {
         let closed = [
             R.context(encrypted: true), R.context(send: .readOnly), R.context(send: .notJoined),
             R.context(send: .encryptionRequired(block: .roomUnknown)),
@@ -204,7 +205,9 @@ final class RowValueTests: XCTestCase {
         ]
         for context in closed {
             for maybe in [false, true] {
-                XCTAssertEqual(failed(.network, maybe: maybe, in: context)?.actions.map(\.kind), [.discard])
+                let actions = failed(.network, maybe: maybe, in: context)?.actions
+                XCTAssertEqual(actions?.map(\.kind), [.retry, .discard])
+                XCTAssertEqual(actions?.map(\.isOn), [false, true])
             }
         }
         XCTAssertNotEqual(R.context(), R.context(encrypted: true), "its rows are built anew")

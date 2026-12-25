@@ -54,6 +54,28 @@ final class FailedRowTests: RoomReadingTestCase {
         }
     }
 
+    /// Where "Retry" was "Discard" would lose a message for good.
+    func testTheButtonsStayWhereTheyAreWhenNobodyMayWrite() async throws {
+        stage = try await RoomStage()
+        for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+            var done: [FailedAction.Kind] = []
+            var frames: [[CGRect]] = []
+            for send in [SendAvailability.allowed, .readOnly] {
+                stage.window.traitOverrides.preferredContentSizeCategory = size
+                stage.window.rootViewController = UIHostingController(
+                    rootView: FailedParts(line: try line(send), id: "1", isRetrying: false) { done.append($0) }
+                        .frame(maxHeight: .infinity, alignment: .bottom))
+                try await waitUntil("the buttons") { Ear.element("row.1.discard", in: self.stage.window) != nil }
+                let buttons = [try element("row.1.retry"), try element("row.1.discard")].map(\.object)
+                frames.append(buttons.map(\.accessibilityFrame))
+                XCTAssertEqual(buttons[0].accessibilityTraits.contains(.notEnabled), send != .allowed)
+                if send != .allowed { for button in buttons { _ = button.accessibilityActivate() } }
+            }
+            XCTAssertEqual(frames[0], frames[1], size.rawValue)
+            XCTAssertEqual(done, [.discard])
+        }
+    }
+
     func testTheRingIsAsHighAsTheButtons() throws {
         for size in [DynamicTypeSize.large, .accessibility5] {
             for send in [SendAvailability.allowed, .readOnly] {

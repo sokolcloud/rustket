@@ -412,12 +412,11 @@ there are and what stays in place, the views only draw.
   accent as leaves every colour of the words 4.5:1. It fades, but not with Reduce Motion.
 - A covered spoiler is a bar as long as at most twenty letters; the row is 44 points high at least while one is covered.
 - **A message that did not go out** (`FailedParts`) says so and why, or that it may have been sent, with another symbol.
-  Below stand "Retry" and "Discard", each 44 points high and wide at least, at accessibility sizes under each other; "Retry"
-  only where there is a field. While a retry waits for its turn a ring stands in their place and no line moves. The rows
+  Below stand "Retry" and "Discard", each 44 points high and wide at least, at accessibility sizes under each other. Where
+  there is no field "Retry" is grey and stays: "Discard" never comes to its place, where a finger may be on its way. While a retry waits for its turn a ring stands in their place and no line moves. The rows
   ask for that themselves (`TimelineActs.isRetrying`, `RoomWriting.isRetrying`): it is no part of `RowValue`, and only the
   rows that failed are drawn anew. The Kit asks the room at the tap: one that lands after the message was sent does
   nothing.
-- Known: where "Retry" goes because the room can no longer be written in, "Discard" moves to its place.
 - **An open lock** beside the time, or at the end of the text in a row without a header, stands on a message that did not
   come encrypted in an encrypted room. The facade alone says which (`MessageRow.openLock`); the closed one is the key.
 - To VoiceOver a row is one element: `RowSpoken` is its label; "Retry" and "Discard", its links and quotes (the first 50),
@@ -598,8 +597,8 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
   else is "may have been sent" (`MessageRow.maybeSent`), and so is a call that ends without the core's own refusal
   (`SendFailure.isCertain`): its text comes back with that sentence, unless a new row of ours with these words is
   there. In doubt the text stands twice.
-- Nothing is sent by itself: each request follows a tap. "Retry" is offered only where there is a field, "Discard"
-  always (`FailedLine.actions`). A refused retry is told only of a row that is still failed.
+- Nothing is sent by itself: each request follows a tap. "Retry" is on only where there is a field, "Discard"
+  always (`FailedAction.isOn`). A refused retry is told only of a row that is still failed.
 - **One line for each room** (`OutLine`): a send or a retry starts only when no message of ours is on its way in the
   newest timeline, or two of them could overtake each other in the core. The place in the line is taken at the tap and
   given back when the row is known, so there is no gap before the first timeline that shows it. `SendCall` looks once
