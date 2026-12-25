@@ -369,11 +369,16 @@ final class FindWalk: WalkCase {
         try walk.openLink(to: "path=channel/design", of: first)
         try await walk.needPlace("design")
         try await walk.needRead(first, "demo-design")
-        try await walk.goBack()
+        // With the finger, which draws the rooms before the page has gone.
+        try await walk.swipeBack(whole: false)
+        try await walk.swipeBack()
         walk.site = first.address
         try await walk.needRoomsTitle()
         try walk.expectTop("section.favorites")
         try await walk.shoot("other-01-rooms", audited: true)
+        // The app knows that the page has gone: another one opens.
+        try await walk.openAccount()
+        try await walk.goBack()
         try await walk.expectOnlyRead(first, ["demo-design"])
         try await walk.expectNothingRead(second)
     }

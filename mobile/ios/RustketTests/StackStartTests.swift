@@ -1,0 +1,94 @@
+import RustketCore
+import SwiftUI
+import UIKit
+import XCTest
+
+@testable import RustketApp
+@testable import RustketKit
+
+/// The way back in a stack that begins with a page over its root, as after a link into a workspace that did not show:
+/// `Pages.isWay` must not take it for the old pages.
+@MainActor
+final class StackStartTests: XCTestCase {
+    @Observable final class Way {
+        var path: [Int]
+        init(_ path: [Int]) { self.path = path }
+    }
+
+    private struct Screen: View {
+        @Bindable var way: Way
+
+        var body: some View {
+            PageStack(path: $way.path) {
+                Text(verbatim: "Root")
+                    .navigationTitle(Text(verbatim: "Root"))
+                    .navigationDestination(for: Int.self) { Text(verbatim: "Page \($0)") }
+            }
+        }
+    }
+
+    private func stack(in controller: UIViewController?) -> UINavigationController? {
+        guard let controller else { return nil }
+        return controller as? UINavigationController ?? controller.children.lazy.compactMap { self.stack(in: $0) }.first
+    }
+
+    /// As a finger from the edge does it: the root is drawn under the page before SwiftUI tells of the way back.
+    private func drawRoot(_ pages: UINavigationController) async throws {
+        let root = try XCTUnwrap(pages.viewControllers.first)
+        pages.view.insertSubview(root.view, at: 0)
+        root.view.frame = pages.view.bounds
+        root.view.layoutIfNeeded()
+        try await waitUntil("the root is drawn") { !root.children.isEmpty }
+    }
+
+    func testBackFromAPageThatTheStackBeganWith() async throws {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        /// `next`: a page that takes the place of the first one, `rest` before the way back.
+        let ways: [(wait: Int, isDrawn: Bool, next: Int?, rest: Int)] = [
+            (100, false, nil, 0), (1500, false, nil, 0), (1500, true, nil, 0), (1500, true, 2, 1000),
+            (1500, true, 2, 50),
+        ]
+        for (number, (wait, isDrawn, next, rest)) in ways.enumerated() {
+            let way = Way([1])
+            let window = UIWindow(windowScene: try XCTUnwrap(scene))
+            defer { window.isHidden = true }
+            window.rootViewController = UIHostingController(rootView: Screen(way: way))
+            window.makeKeyAndVisible()
+            try await waitUntil("the page") { self.stack(in: window.rootViewController)?.viewControllers.count == 2 }
+            try await Task.sleep(for: .milliseconds(wait))
+            let pages = try XCTUnwrap(stack(in: window.rootViewController))
+            if let next {
+                way.path = [next]
+                try await Task.sleep(for: .milliseconds(rest))
+            }
+            if isDrawn { try await drawRoot(pages) }
+            pages.popViewController(animated: true)
+            try await waitUntil("the way back \(number)", timeout: 5) { way.path.isEmpty }
+            try await Task.sleep(for: .seconds(1))
+            XCTAssertEqual(pages.viewControllers.count, 1, "the page has come again")
+            XCTAssertEqual(way.path, [])
+        }
+    }
+
+    /// The same with the app's own screens.
+    func testBackFromARoomThatAWorkspaceBeganWith() async throws {
+        let stage = try await RoomStage(hasOther: true)
+        try await waitUntil("the rooms") { self.stack(in: stage.window.rootViewController) != nil }
+        try await Task.sleep(for: .milliseconds(700))
+        // In one turn, as `AppModel.apply` does it for a link into another workspace.
+        stage.app.select("b")
+        stage.app.open(.room(rid: RoomStage.rid))
+        try await waitUntil("its room") { stage.model?.phase == .open }
+        try await waitUntil("the page") { self.stack(in: stage.window.rootViewController)?.viewControllers.count == 2 }
+        try await Task.sleep(for: .seconds(1))
+        let pages = try XCTUnwrap(stack(in: stage.window.rootViewController))
+        try await drawRoot(pages)
+        pages.popViewController(animated: true)
+        let deadline = Date().addingTimeInterval(5)
+        while !stage.app.places.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(stage.app.places.count, 0, "the app still has the page")
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(pages.viewControllers.count, 1, "the page has come again")
+        try await stage.close()
+    }
+}

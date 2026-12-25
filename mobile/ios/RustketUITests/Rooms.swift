@@ -57,6 +57,17 @@ extension Walk {
         }
     }
 
+    /// The page under a finger from the screen's edge: back at the rooms, or let go of too early, and it stays.
+    func swipeBack(whole: Bool = true) async throws {
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+        let to = app.coordinate(withNormalizedOffset: CGVector(dx: whole ? 0.95 : 0.3, dy: 0.5))
+        from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .default, thenHoldForDuration: whole ? 0 : 0.4)
+        guard whole else { return try await need(element("room.title"), "the page that stays") }
+        try await need("no way back to the rooms") {
+            element("rooms.title").exists && !element("room.title").exists
+        }
+    }
+
     // What shows
 
     var rooms: RoomsShown {

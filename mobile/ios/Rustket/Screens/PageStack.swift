@@ -6,9 +6,15 @@ import SwiftUI
 /// the page of a tapped room would not come. So it is asked again here.
 struct PageStack<Place: Hashable & Sendable, Root: View>: View {
     @Binding var path: [Place]
-    @ViewBuilder let root: Root
+    let root: Root
 
-    @State private var pages = Pages<Place>()
+    @State private var pages: Pages<Place>
+
+    init(path: Binding<[Place]>, @ViewBuilder root: () -> Root) {
+        _path = path
+        self.root = root()
+        _pages = State(initialValue: Pages(path.wrappedValue))
+    }
 
     var body: some View {
         NavigationStack(
@@ -29,9 +35,18 @@ private final class Pages<Place: Hashable & Sendable> {
     /// For the moment in which SwiftUI goes back to them, so that the new ones are news once more.
     private(set) var old: [Place]?
 
+    /// In the root: it finds the stack once the root has been drawn.
     @ObservationIgnored weak var finder: UIViewController?
     /// The last ones that came.
-    @ObservationIgnored private var shown: [Place] = []
+    @ObservationIgnored private var shown: [Place]
+    /// Then the root is drawn only on the way back to it.
+    private let beganWithPages: Bool
+
+    /// The stack begins with these.
+    init(_ first: [Place]) {
+        shown = first
+        beganWithPages = !first.isEmpty
+    }
 
     /// Whether what SwiftUI tells is a way that a person has gone, and not the old pages while the new ones have not
     /// come: it tells them when they are asked for here, and when UIKit refuses a page of a stack that has just begun.
@@ -62,15 +77,19 @@ private final class Pages<Place: Hashable & Sendable> {
     private func haveCome(_ path: [Place]) async throws -> Bool {
         var quiet = 0
         while quiet < 10 {
-            guard let stack = finder?.navigationController else { return true }
-            if stack.viewControllers.count == path.count + 1 {
+            let stack = finder?.navigationController
+            // Of pages over an undrawn root nothing can be found out: a person who goes back must not be held.
+            if stack.map({ $0.viewControllers.count == path.count + 1 }) ?? beganWithPages {
                 shown = path
                 return true
             }
-            quiet = Self.isMoving(stack) ? 0 : quiet + 1
+            quiet = stack.map(Self.isMoving) == true ? 0 : quiet + 1
             try await Task.sleep(for: .milliseconds(30))
         }
-        return false
+        guard finder?.navigationController == nil else { return false }
+        // They came before the root was drawn for the first time.
+        shown = path
+        return true
     }
 
     private static func isMoving(_ stack: UINavigationController) -> Bool {
