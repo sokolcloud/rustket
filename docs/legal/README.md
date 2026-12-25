@@ -12,6 +12,7 @@ facade). The URLs must never move.
 | `privacy-policy.md` | https://sokolcloud.github.io/rustket/privacy/ |
 | `terms.md` | https://sokolcloud.github.io/rustket/terms/ |
 | `support.md` | https://sokolcloud.github.io/rustket/support/ |
+| `delete-account.md` | https://sokolcloud.github.io/rustket/delete-account/ |
 
 The in-app terms screen (`crates/rustket/src/screens/terms.rs`, the `legal.terms_*`
 strings) is the short form of `terms.md`. When the meaning of the terms changes, bump
