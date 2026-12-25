@@ -51,6 +51,45 @@ final class RoomWritingTests: WritingAppTestCase {
         try await waitUntil("said") { model.writing.said?.id != before }
     }
 
+    // The ring of a retry
+
+    /// Between the ring and what the rows say then its buttons are not there again, not for a moment.
+    func testTheRingStaysUntilTheRowsShowWhatBecameOfTheRetry() async throws {
+        let (model, room) = try await open(failed("old"))
+        model.draw(in: Records.setting())
+        func isFailed() -> Bool {
+            guard case .message(let row)? = model.view.item(TimelineLines.id(ofMessage: "old")) else { return false }
+            return row.face(startsGroup: true).failed != nil
+        }
+        func hasButtons() -> Bool { isFailed() && !model.writing.isRetrying("old") }
+        try await waitUntil("the row") { hasButtons() }
+        let gate = Gate()
+        room.onRetry { _ in await gate.pass() }
+        model.writing.retry("old")
+        XCTAssertFalse(hasButtons())
+        gate.open()
+        var looks = 0
+        try await waitUntil("it is on its way") {
+            looks += hasButtons() ? 1 : 0
+            return !isFailed()
+        }
+        XCTAssertEqual(looks, 0, "the buttons are back before it")
+        // It fails again, also before anybody has drawn that it was on its way.
+        try room.settle("old", Self.failure)
+        try await waitUntil("the buttons") { hasButtons() }
+        model.writing.retry("old")
+        try await waitUntil("tried") { room.snapshot().onItsWay == ["old"] }
+        try room.settle("old", Self.failure)
+        try await waitUntil("the buttons again") { hasButtons() }
+        // A retry that was not taken ends without another timeline.
+        room.onRetry { _ in throw FfiError.NotConnected }
+        model.writing.retry("old")
+        XCTAssertFalse(hasButtons())
+        try await waitUntil("refused") { hasButtons() }
+        XCTAssertEqual(try said(), SendFailure.text(FfiError.NotConnected, send: .allowed, isGone: false))
+        XCTAssertEqual(log.taken(), ["retry refused: notConnected"])
+    }
+
     // The question before readable text
 
     private static let asks = Records.header(send: .askUnencrypted(why: .roomOff, keyLocked: false))

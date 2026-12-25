@@ -6,8 +6,8 @@ import UniformTypeIdentifiers
 /// `write`.
 final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
     /// Told after each change by the person, with the version that the field was last written from. A word that is
-    /// still being composed is not in it.
-    var typed: ((_ text: String, _ base: UInt64) -> Void)?
+    /// still being composed is not in `text`; `withWord` is all that stands in the field then, else nil.
+    var typed: ((_ text: String, _ base: UInt64, _ withWord: String?) -> Void)?
     /// Told once the text has left the field.
     var sent: ((_ text: String, _ base: UInt64) -> Void)?
     /// Told each time that not all of what somebody put in had room: never cut in silence.
@@ -24,6 +24,7 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
     private(set) var version: UInt64 = 0
     /// What the owner knows of the text.
     private var told = ""
+    private var toldWithWord: String?
     /// All that stood there when no word was being composed last, and what of it the word now stands in place of.
     private var whole = ""
     private var place: Range<Int>?
@@ -120,7 +121,9 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
 
     private func tell() {
         var now: String = text
+        var withWord: String?
         if let marked = markedTextRange {
+            withWord = now
             let word = NSRange(
                 location: offset(from: beginningOfDocument, to: marked.start),
                 length: offset(from: marked.start, to: marked.end))
@@ -130,9 +133,9 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
         } else {
             (whole, place) = (now, nil)
         }
-        guard now != told else { return }
-        told = now
-        typed?(now, version)
+        guard now != told || withWord != toldWithWord else { return }
+        (told, toldWithWord) = (now, withWord)
+        typed?(now, version, withWord)
     }
 
     /// What is undone or done again had room before.

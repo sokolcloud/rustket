@@ -11,6 +11,7 @@ final class FakeField {
     private(set) var word: String?
     private(set) var version: UInt64 = 0
     private var told = ""
+    private var toldWithWord: String?
     private var held: (text: String, version: UInt64, told: String)?
     /// Each change of the model is written in the same turn, as the screen does it. False: only by `update()`.
     var isPrompt: Bool
@@ -41,7 +42,11 @@ final class FakeField {
         turn()
     }
 
-    func compose(_ letters: String) { word = (word ?? "") + letters }
+    func compose(_ letters: String) {
+        word = (word ?? "") + letters
+        tell()
+        turn()
+    }
 
     func choose(_ chosen: String? = nil) {
         text += chosen ?? word ?? ""
@@ -81,8 +86,9 @@ final class FakeField {
     }
 
     private func tell() {
-        guard text != told else { return }
-        told = text
-        model.typed(text, base: version)
+        let withWord = word.map { text + $0 }
+        guard text != told || withWord != toldWithWord else { return }
+        (told, toldWithWord) = (text, withWord)
+        model.typed(text, base: version, withWord: withWord)
     }
 }

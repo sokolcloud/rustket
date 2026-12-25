@@ -125,6 +125,8 @@ final class ComposerView: UIView {
             // Before it can be written in again too: whoever has chosen some of it has asked for no keyboard.
             field.closeKeyboard { [weak self] in
                 guard let self else { return }
+                // A word that is being composed ends with the writing, and the owner of the text hears of it.
+                if !value.hasField, field.markedTextRange != nil { field.unmarkText() }
                 field.isEditable = value.hasField
             }
         }

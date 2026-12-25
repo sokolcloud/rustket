@@ -30,10 +30,15 @@ final class OutLine {
     private var turns: [Turn] = []
     /// On their way in the newest timeline.
     private var sending: Set<String> = []
+    /// The retries that the core has taken, with the first timeline that shows it, until one is drawn in which the
+    /// message has failed all the same.
+    private var taken: [String: FailedSaid.At] = [:]
     /// It has been busy for a while.
     private(set) var isSlow = false
 
     @ObservationIgnored private var newest: (epoch: UInt64, version: UInt64)?
+    /// What a page of the room has drawn last.
+    @ObservationIgnored private var drawn: FailedSaid.At?
     @ObservationIgnored private var places = 0
     @ObservationIgnored private var exits: [Weak] = []
     @ObservationIgnored private var isDropped = false
@@ -61,6 +66,26 @@ final class OutLine {
     /// It waits for its turn, or its call is under way.
     func isRetrying(_ id: String) -> Bool { turns.contains { $0.retry == id } }
 
+    /// Of a row that is drawn as failed: a retry of it is under way, or the core has taken one and the row does not show
+    /// it yet.
+    func hasRing(_ id: String) -> Bool { isRetrying(id) || taken[id] != nil }
+
+    /// The core has taken a retry. `after`: the room once it had.
+    func took(_ id: String, after: TimelineSnapshot) {
+        let after = FailedSaid.At(after)
+        // Where nothing is drawn no row has a ring.
+        guard !isDropped, let drawn, !drawn.has(after) else { return }
+        taken[id] = after
+    }
+
+    /// A page shows this timeline now. A message that is on its way in it stays here: a row that is about to be drawn anew
+    /// must not have its buttons before that, and nobody asks for the others.
+    func drew(_ room: TimelineSnapshot) {
+        let now = FailedSaid.At(room)
+        drawn = now
+        for (id, after) in taken where now.has(after) && room.failed(id) != nil { taken[id] = nil }
+    }
+
     func isSending(_ id: String) -> Bool { sending.contains(id) }
 
     var onItsWay: Set<String> { sending }
@@ -78,7 +103,11 @@ final class OutLine {
         if !gone.isEmpty { turns.removeAll { $0.exit === exit } }
         exits.removeAll { $0.exit == nil || $0.exit === exit }
         // Nobody would hear of their end.
-        if exits.isEmpty, !sending.isEmpty { sending = [] }
+        if exits.isEmpty {
+            if !sending.isEmpty { sending = [] }
+            if !taken.isEmpty { taken = [:] }
+            drawn = nil
+        }
         for turn in gone { turn.go?.resume(throwing: FfiError.UnknownRoom) }
         changed()
     }
@@ -223,6 +252,7 @@ final class OutLine {
         let left = turns
         turns = []
         sending = []
+        taken = [:]
         for turn in left { turn.go?.resume(throwing: FfiError.UnknownRoom) }
         changed()
     }

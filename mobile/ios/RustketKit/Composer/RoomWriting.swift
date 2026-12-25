@@ -31,8 +31,9 @@ public final class RoomWriting {
         self.log = log
     }
 
-    /// "Retry" of a failed row was tapped and waits for its turn: a ring stands in place of its buttons.
-    public func isRetrying(_ id: String) -> Bool { line.isRetrying(id) }
+    /// Of a row that is drawn as failed: its "Retry" was tapped, and what became of that is not drawn yet. A ring stands
+    /// in place of its buttons.
+    public func isRetrying(_ id: String) -> Bool { line.hasRing(id) }
 
     public func retry(_ id: String) { exit?.retry(id) }
 
@@ -88,6 +89,9 @@ public final class RoomWriting {
         exit?.take(room)
         sayFailures()
     }
+
+    /// The page shows this timeline now.
+    func drew(_ room: TimelineSnapshot) { line.drew(room) }
 
     /// Whether the room is before the person's eyes may have changed.
     func refresh() { sayFailures() }

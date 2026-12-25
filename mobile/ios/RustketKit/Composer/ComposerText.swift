@@ -13,9 +13,15 @@ struct ComposerText: Unprinted {
         case front(String)
     }
 
-    /// The version that announced the newest field. What is told with an older one comes from a field before it, whose
-    /// text the new one has already. One that was never written tells 0, as the new one may.
+    /// The version that announced the newest field, or emptied it for good. What is told with an older one comes from a
+    /// field before it, whose text the new one has already. One that was never written tells 0, as the new one may.
     private var born: UInt64 = 0
+
+    /// All that stood in the newest field when it told last that a word is being composed there, and the version that it
+    /// told with. What the app does to the text goes by the text without the word.
+    private var composed: (whole: String, base: UInt64)?
+
+    var isComposing: Bool { composed != nil }
 
     /// By the version that brought them.
     private var changes: [(version: UInt64, change: Change)] = []
@@ -25,9 +31,13 @@ struct ComposerText: Unprinted {
         typed.isEmpty || taken.isEmpty ? taken + typed : taken + "\n" + typed
     }
 
-    /// The person changed the field. False: the text is what it was.
-    mutating func typed(_ told: String, base: UInt64) -> Bool {
-        guard !isOld(base), let new = resolved(told, base), new != text else { return false }
+    /// The person changed the field. `withWord`: all that stands in it, with a word that is still being composed; nil:
+    /// there is none. False: the text is what it was.
+    mutating func typed(_ told: String, base: UInt64, withWord: String? = nil) -> Bool {
+        guard !isOld(base) else { return false }
+        let new = resolved(told, base)
+        composed = withWord.map { ($0, base) }
+        guard let new, new != text else { return false }
         text = new
         // Its next write was made of another text.
         if base < version { version += 1 }
@@ -41,6 +51,7 @@ struct ComposerText: Unprinted {
         guard !isOld(base) else { return text }
         let whole = resolved(told, base) ?? text
         let goes = mayGo && whole == told
+        composed = nil
         version += 1
         // Of the field before nothing counts any more: it is empty.
         changes = [(version, .took(told, stillTold: nil))]
@@ -56,18 +67,22 @@ struct ComposerText: Unprinted {
         putInFront(taken, version)
     }
 
-    /// Another field, which is empty and was never written, shows the text from now on.
+    /// Another field, which is empty and was never written, shows the text from now on. A word that was being composed in
+    /// the one before belongs to it.
     mutating func fieldIsNew() {
-        let shown = text
-        (text, changes) = ("", [])
+        var shown = text
+        if let composed, let whole = resolved(composed.whole, composed.base) { shown = whole }
+        (text, changes, composed) = ("", [], nil)
         version += 1
         born = version
         putInFront(shown, version)
     }
 
+    /// What the field tells before it has been emptied counts no more.
     mutating func clear() {
-        (text, changes) = ("", [])
+        (text, changes, composed) = ("", [], nil)
         version += 1
+        born = version
     }
 
     private func isOld(_ base: UInt64) -> Bool { base != 0 && base < born }

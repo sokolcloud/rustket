@@ -133,7 +133,7 @@
                 self?.page.timeline?.go(to: ScrollTarget(number: (self?.number ?? 0) + 1_000_000, place: .newest))
                 self?.change { $0.newest = nil }
             }
-            page.field.typed = { [weak self] text, _ in self?.typed = text }
+            page.field.typed = { [weak self] text, _, _ in self?.typed = text }
             page.field.sent = { [weak self] text, _ in
                 guard let self else { return }
                 // The walk asks for it: the text itself is only in the new line.

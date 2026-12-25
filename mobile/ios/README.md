@@ -590,6 +590,11 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
   (`ComposerModel.fieldIsNew`), or the first key in it would take a kept text away; what an older field still tells or
   sends counts no more. `ComposerText` does to a text that was told with an older version what the app has done since:
   what came back stays in front, what went out is cut off.
+- **A word that is being composed** (Japanese, Pinyin, Hangul) is told with every change too, beside the text without it,
+  by which the app's writes are merged. A new field takes it into the text (`fieldIsNew`), as does the end of a field
+  without another one (`FieldLink.ends`); a text that came back and waits stands before it, on a line of its own. A
+  write into the field, a send and the end of the word forget it. Where the field can no longer be written in, the word
+  is ended first.
 - **A text is in one place that a person can reach.** At the tap the field has emptied itself, and the model keeps the
   text until the call has returned: then it is a row, or stands in front of what was typed since. What may not go out,
   and what nobody has seen as a whole, comes back at once and makes no call.
@@ -599,6 +604,11 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
   there. In doubt the text stands twice.
 - Nothing is sent by itself: each request follows a tap. "Retry" is on only where there is a field, "Discard"
   always (`FailedAction.isOn`). A refused retry is told only of a row that is still failed.
+- The ring of a retry stays until a timeline is drawn that shows what became of it (`OutLine.hasRing`), or until the
+  retry has ended without being taken: its buttons never come between ring and "Sending…".
+- After a "Discard" no other one takes a tap for 800 ms (`QuestionGate.delay`), by VoiceOver neither: the message before
+  comes to the place of the discarded one, its "Discard" under the finger. "Retry" does not wait.
+- Several messages that failed are told by ear by their numbers, "not sent" first and "may have been sent" apart.
 - **One line for each room** (`OutLine`): a send or a retry starts only when no message of ours is on its way in the
   newest timeline, or two of them could overtake each other in the core. The place in the line is taken at the tap and
   given back when the row is known, so there is no gap before the first timeline that shows it. `SendCall` looks once

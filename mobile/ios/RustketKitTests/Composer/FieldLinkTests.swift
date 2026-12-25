@@ -82,6 +82,32 @@ final class FieldLinkTests: XCTestCase {
         XCTAssertEqual(old.writes.all.count, count, "the old field is written to")
     }
 
+    func testTheComposedWordOfTheNewestFieldGoesOn() async {
+        let model = ComposerModel(log: { _ in })
+        let old = link(model)
+        old.link.typed("one ", base: model.version)
+        let version = model.version
+        old.link.typed("one ", base: version, withWord: "one にほんご")
+        XCTAssertEqual(model.version, version, "written into a word")
+        let new = link(model)
+        XCTAssertTrue(new.writes.last == "one にほんご")
+        old.link.typed("one ", base: model.version, withWord: "one にほんごx")
+        old.link.ends()
+        XCTAssertTrue(link(model).writes.last == "one にほんご", "an older field has said something")
+    }
+
+    /// No other field comes, as on the way back to the list.
+    func testAFieldThatEndsLeavesItsWord() async {
+        let model = ComposerModel(log: { _ in })
+        let (link, _) = link(model)
+        link.typed("one ", base: model.version, withWord: "one にほんご")
+        XCTAssertTrue(model.text == "one ")
+        link.ends()
+        XCTAssertTrue(model.text == "one にほんご")
+        link.typed("other", base: model.version)
+        XCTAssertTrue(model.text == "one にほんご", "it is still listened to")
+    }
+
     func testTheSameRefusalTwiceIsCountedTwice() async throws {
         let out = FakeOut()
         let model = composer(out)

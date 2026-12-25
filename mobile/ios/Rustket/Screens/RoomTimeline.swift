@@ -74,7 +74,7 @@ final class RoomKeeper {
         let field = page.field
         // In the same turn on both ways: a key between two turns would be lost.
         link = FieldLink(model.writing.composer) { [weak field] in field?.write($0, version: $1) }
-        field.typed = { [weak self] in self?.typed($0, $1) }
+        field.typed = { [weak self] in self?.typed($0, $1, $2) }
         field.sent = { [weak self] text, base in
             self?.cut = nil
             self?.link?.sent(text, base: base)
@@ -99,6 +99,7 @@ final class RoomKeeper {
     /// The page goes for good. What stands in its field is the model's.
     func goes() {
         page.timeline?.witness.goes()
+        link?.ends()
         link = nil
     }
 
@@ -132,8 +133,8 @@ final class RoomKeeper {
         if isNewError, !page.place.lineFits { page.field.closeKeyboard() }
     }
 
-    private func typed(_ text: String, _ base: UInt64) {
-        link?.typed(text, base: base)
+    private func typed(_ text: String, _ base: UInt64, _ withWord: String?) {
+        link?.typed(text, base: base, withWord: withWord)
         guard let cut, text.utf16.count < cut else { return }
         self.cut = nil
         show()

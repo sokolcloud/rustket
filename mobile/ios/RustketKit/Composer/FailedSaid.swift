@@ -10,6 +10,9 @@ struct FailedSaid: Unprinted {
         let version: UInt64
 
         init(_ room: TimelineSnapshot) { (epoch, version) = (room.epoch, room.version) }
+
+        /// Shows what `other` shows, or what came after it; so does another timeline.
+        func has(_ other: At) -> Bool { epoch != other.epoch || version >= other.version }
     }
 
     /// A retry that the core took: the timeline before it, and the first that shows its start or its end already.
@@ -37,7 +40,7 @@ struct FailedSaid: Unprinted {
             known = Dictionary(failed.map { ($0.id, now) }) { first, _ in first }
             return []
         }
-        let judged = retries.filter { $0.value.after.epoch != now.epoch || now.version >= $0.value.after.version }
+        let judged = retries.filter { now.has($0.value.after) }
         let new = failed.filter { row in
             guard let since = old[row.id] else { return true }
             // Failed before the retry and failed after it: again. One that was said since is not.
@@ -57,20 +60,31 @@ struct FailedSaid: Unprinted {
 /// Something about the messages of ours, to be said by VoiceOver once for each id.
 public struct WritingSaid: Equatable, Sendable, Unprinted {
     public let id: Int
-    private let text: LocalizedText
+    /// One after the other.
+    private let texts: [LocalizedText]
+    /// Of the last of them.
     private let why: LocalizedText?
 
-    init(id: Int, _ text: LocalizedText, why: LocalizedText? = nil) {
+    init(id: Int, _ texts: LocalizedText..., why: LocalizedText? = nil) {
+        self.init(id: id, texts, why: why)
+    }
+
+    private init(id: Int, _ texts: [LocalizedText], why: LocalizedText? = nil) {
         self.id = id
-        self.text = text
+        self.texts = texts
         self.why = why
     }
 
-    /// Of one row why it failed, of several their number.
+    /// Of one row why it failed, of several their number, those that may have been sent apart.
     init?(id: Int, failed rows: [MessageRow], send: SendAvailability) {
         guard let row = rows.first, case .failed(let error) = row.delivery else { return nil }
         guard rows.count == 1 else {
-            self.init(id: id, L10n.mobile_room_not_sent_count(count: "\(rows.count)"))
+            let unsure = rows.count(where: \.maybeSent)
+            let not = rows.count - unsure
+            var texts: [LocalizedText] = []
+            if not > 0 { texts.append(L10n.mobile_room_not_sent_count(count: "\(not)")) }
+            if unsure > 0 { texts.append(L10n.mobile_room_maybe_sent_count(count: "\(unsure)")) }
+            self.init(id: id, texts)
             return
         }
         let lines = SendFailure.lines(error, maybeSent: row.maybeSent, send: send)
@@ -78,7 +92,8 @@ public struct WritingSaid: Equatable, Sendable, Unprinted {
     }
 
     public func words(_ texts: Texts) -> String {
-        guard let why else { return texts.resolve(text) }
-        return SpokenRules.about(texts.resolve(text), texts.resolve(why))
+        let said = self.texts.map(texts.resolve).joined(separator: ", ")
+        guard let why else { return said }
+        return SpokenRules.about(said, texts.resolve(why))
     }
 }

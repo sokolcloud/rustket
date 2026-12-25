@@ -101,9 +101,15 @@ public final class ComposerModel {
 
     public func fieldIsNew() { content.fieldIsNew() }
 
-    /// The person changed the text of a field that was written last with the version `base`.
-    public func typed(_ text: String, base: UInt64) {
-        if content.typed(text, base: base) { error = nil }
+    /// The newest field goes, and none comes in its place: a word that was being composed there belongs to the text.
+    func fieldEnds() {
+        if content.isComposing { content.fieldIsNew() }
+    }
+
+    /// The person changed the text of a field that was written last with the version `base`. `withWord`: that text with
+    /// the word that is being composed; nil: there is none.
+    public func typed(_ text: String, base: UInt64, withWord: String? = nil) {
+        if content.typed(text, base: base, withWord: withWord) { error = nil }
         link?.tell()
     }
 

@@ -47,6 +47,36 @@ final class RowLooksTests: XCTestCase {
         XCTAssertEqual(done, ["retry \(row.id)", "discard \(row.id)"])
     }
 
+    /// The row before the discarded one stands where that stood, its "Discard" under the finger that taps once more.
+    func testASecondDiscardWaits() {
+        let acts = TimelineActs()
+        var now = ContinuousClock.now
+        acts.now = { now }
+        var done: [String] = []
+        acts.retry = { _ in done.append("retry") }
+        acts.discard = { done.append("discard \($0)") }
+        func tap(_ kind: FailedAction.Kind, _ id: String) {
+            let row = Records.message(
+                id, mine: true, delivery: .failed(error: ErrorInfo(kind: .network, reason: nil)))
+            let value = RowValue(row, in: TimelineDrawing.made().context())
+            // As a finger and as VoiceOver do it.
+            RowView(row: value, face: value.face(startsGroup: true), startsGroup: true, acts: acts).act(.failed(kind))
+        }
+        tap(.discard, "2")
+        now += .milliseconds(400)
+        tap(.discard, "1")
+        XCTAssertEqual(done, ["discard 2"], "the message before it is gone too")
+        tap(.retry, "1")
+        XCTAssertEqual(done, ["discard 2", "retry"], "only \"Discard\" waits")
+        now += .milliseconds(399)
+        tap(.discard, "1")
+        XCTAssertEqual(done.count, 2)
+        // A tap that was not taken makes nobody wait longer.
+        now += .milliseconds(1)
+        tap(.discard, "1")
+        XCTAssertEqual(done.last, "discard 1")
+    }
+
     /// Quiet, no part of the link, and in its own order between letters from right to left.
     func testAHostIsDrawnBesideItsLink() throws {
         let row = R.row(

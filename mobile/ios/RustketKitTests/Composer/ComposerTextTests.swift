@@ -148,10 +148,78 @@ final class ComposerTextTests: XCTestCase {
         XCTAssertTrue(text.text.isEmpty)
     }
 
+    // A word that is being composed when its field goes
+
+    func testANewFieldGetsTheComposedWordToo() {
+        for (before, whole) in [("", "にほんご"), ("one ", "one にほんご"), ("one  two", "one にほんご two")] {
+            var text = ComposerText()
+            text.fieldIsNew()
+            let field = text.version
+            _ = text.typed(before, base: field)
+            XCTAssertFalse(text.typed(before, base: field, withWord: whole), "the text is what it was")
+            XCTAssertTrue(text.text == before, "the merging goes by the text without it")
+            text.fieldIsNew()
+            XCTAssertTrue(text.text == whole)
+            // It is an ordinary text now, and the field before it says nothing more.
+            _ = text.typed(before, base: field, withWord: whole + "x")
+            XCTAssertTrue(text.text == whole)
+            text.fieldIsNew()
+            XCTAssertTrue(text.text == whole)
+        }
+    }
+
+    /// The refused text waits behind the word: it stands first.
+    func testARefusedTextStandsBeforeTheComposedWord() {
+        for isToldBefore in [true, false] {
+            var text = ComposerText()
+            text.fieldIsNew()
+            let field = text.version
+            _ = text.typed("first", base: field)
+            XCTAssertNil(text.sent("first", base: field, mayGo: true))
+            if isToldBefore { _ = text.typed("", base: field, withWord: "に") }
+            text.comesBack("first")
+            _ = text.typed("", base: field, withWord: "にほんご")
+            XCTAssertTrue(text.text == "first")
+            text.fieldIsNew()
+            XCTAssertTrue(text.text == "first\nにほんご")
+        }
+    }
+
+    func testAComposedWordIsForgottenOnceItHasEnded() {
+        for (end, left) in [
+            ("chosen", "one 日本語"), ("deleted", "one "), ("sent", ""), ("kept back", "one にほんご"),
+            ("written", "back\none "), ("dropped", ""), ("dropped, and a key after it", ""),
+        ] {
+            var text = ComposerText()
+            text.fieldIsNew()
+            let field = text.version
+            _ = text.typed("one ", base: field)
+            _ = text.typed("one ", base: field, withWord: "one にほんご")
+            switch end {
+            case "chosen": _ = text.typed(left, base: field)
+            case "deleted": _ = text.typed("one ", base: field)
+            case "sent": _ = text.sent("one にほんご", base: field, mayGo: true)
+            case "kept back": _ = text.sent("one にほんご", base: field, mayGo: false)
+            case "written":
+                text.comesBack("back")
+                _ = text.typed("back\none ", base: text.version)
+            case "dropped": text.clear()
+            default:
+                text.clear()
+                _ = text.typed("one ", base: field, withWord: "one にほんごx")
+            }
+            XCTAssertTrue(text.text == left, end)
+            text.fieldIsNew()
+            XCTAssertTrue(text.text == left, "\(end), in another field")
+        }
+    }
+
     func testNothingIsPrinted() {
         var text = ComposerText()
+        _ = text.typed("", base: 0, withWord: "secretsyllables")
         _ = text.typed("secretword", base: 0)
         _ = text.sent("secretword", base: 0, mayGo: false)
+        _ = text.typed("secretword", base: text.version, withWord: "secretwordsecretsyllables")
         var dumped = ""
         dump(text, to: &dumped)
         for printed in [dumped, "\(text)", String(reflecting: text)] { XCTAssertFalse(printed.contains("secret")) }

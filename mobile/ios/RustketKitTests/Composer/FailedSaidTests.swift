@@ -65,6 +65,13 @@ final class FailedSaidTests: XCTestCase {
             words(failed("a")), "Message not sent: Not connected to the server: the message was not sent.")
         XCTAssertEqual(words(failed("a", .timeout, maybe: true)), "This message may have been sent")
         XCTAssertEqual(words(failed("a"), failed("b")), "Messages not sent: 2")
+        // Whoever hears "not sent" writes it again.
+        XCTAssertEqual(
+            words(failed("a", .timeout, maybe: true), failed("b", .timeout, maybe: true)),
+            "Messages that may have been sent: 2")
+        XCTAssertEqual(
+            words(failed("a", .timeout, maybe: true), failed("b"), failed("c")),
+            "Messages not sent: 2, Messages that may have been sent: 1")
     }
 
     // In a room

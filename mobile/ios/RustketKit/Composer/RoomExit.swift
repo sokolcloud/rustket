@@ -99,6 +99,7 @@ final class RoomExit: RoomOut {
             guard let (before, after) = try await inTurn(place, { try await SendCall.retry(id, on: $0) }) else {
                 return
             }
+            line.took(id, after: after)
             saw(after, with: id)
             page?.retried(id, before, after)
         } catch {

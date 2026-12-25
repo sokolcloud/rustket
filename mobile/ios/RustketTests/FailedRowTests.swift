@@ -121,8 +121,11 @@ final class FailedRowTests: RoomReadingTestCase {
         try await open(Records.timeline(rows(0..<18) + [failed("18"), failed("19"), failed("20")]))
         var heard: [String] = []
         Say.heard = { heard += Ear.elements($0).map(\.id) }
+        var now = ContinuousClock.now
+        controller.drawing.acts.now = { now }
         for (id, next) in [("19", "row.20"), ("20", "row.18")] {
             heard = []
+            now += .seconds(1)
             try XCTUnwrap(element("row.\(id)").actions.first { $0.name == "Discard" }).act()
             try await waitUntil("it has gone") { Ear.element("row.\(id)", in: self.stage.window) == nil }
             try await waitUntil("VoiceOver is sent") { !heard.isEmpty }
@@ -132,6 +135,55 @@ final class FailedRowTests: RoomReadingTestCase {
         heard = []
         try await stage.publish(room.snapshot().with(rows: Array(room.snapshot().rows.dropLast())), in: room)
         XCTAssertEqual(heard, [])
+    }
+
+    /// Two failed one after the other: the one before comes to the place of the one that was discarded.
+    func testASecondTapOnDiscardLeavesTheMessageBefore() async throws {
+        try await open(Records.timeline(rows(0..<18) + [failed("18"), failed("19")]))
+        var now = ContinuousClock.now
+        controller.drawing.acts.now = { now }
+        func discard(_ id: String) throws {
+            try XCTUnwrap(element("row.\(id)").actions.first { $0.name == "Discard" }).act()
+        }
+        try discard("19")
+        try await waitUntil("it has gone") { Ear.element("row.19", in: self.stage.window) == nil }
+        try discard("18")
+        XCTAssertEqual(room.count("discard 18"), 0, "the message before it is discarded too")
+        now += QuestionGate.delay
+        try discard("18")
+        XCTAssertEqual(room.count("discard 18"), 1)
+    }
+
+    /// The ring gives way to "Sending…" alone.
+    func testNoButtonsBetweenTheRingAndItsEnd() async throws {
+        try await open(Records.timeline(rows(0..<20) + [failed("20")]))
+        let gate = Gate()
+        defer { gate.open() }
+        room.onRetry { _ in await gate.pass() }
+        try XCTUnwrap(element("row.20").actions.first { $0.name == "Retry" }).act()
+        try await waitUntil("the ring") { (try? self.element("row.20").actions.count) == 0 }
+        gate.open()
+        var seen = 0
+        let end = Date() + 10
+        while (stage.model?.view.item(TimelineLines.id(ofMessage: "20"))).map({ !Self.isPending($0) }) ?? true {
+            if Date() > end { return XCTFail("it never goes out") }
+            seen += try element("row.20").actions.isEmpty ? 0 : 1
+            await Task.yield()
+        }
+        // Until the page has drawn it too.
+        for _ in 0..<200 {
+            seen += try element("row.20").actions.isEmpty ? 0 : 1
+            await Task.yield()
+        }
+        try await stage.frames(5)
+        XCTAssertEqual(seen, 0, "the buttons are back for a moment")
+        XCTAssertEqual(try element("row.20").actions.count, 0)
+        try room.settle("20", Self.failure)
+        try await waitUntil("the buttons are back") { (try? self.element("row.20").actions.count) == 2 }
+    }
+
+    private static func isPending(_ item: TimelineItem) -> Bool {
+        if case .message(let row) = item { row.isPending } else { false }
     }
 
     /// It was sent while the finger was on its way.

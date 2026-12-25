@@ -323,7 +323,7 @@ final class ComposerModelTests: XCTestCase {
             var dice = Dice(state: seed)
             let out = FakeOut()
             let model = composer(out)
-            let field = FakeField(model, isPrompt: seed.isMultiple(of: 2))
+            var field = FakeField(model, isPrompt: seed.isMultiple(of: 2))
             var (typed, gone): (Set<Character>, [String]) = ([], [])
             var next: UInt32 = 0x4E00
             func key() -> String {
@@ -334,7 +334,7 @@ final class ComposerModelTests: XCTestCase {
             }
             var pending: Gate?
             for step in 0..<80 {
-                switch dice.roll(10) {
+                switch dice.roll(11) {
                 case 0...3: if field.word == nil { field.type(key()) } else { field.compose(key()) }
                 case 4: field.compose(key())
                 case 5: if field.word != nil { field.choose() }
@@ -343,6 +343,8 @@ final class ComposerModelTests: XCTestCase {
                     guard model.state == .taking, pending == nil else { break }
                     pending = hold(out, dice.roll(2) == 0 ? .MessageTooLong(max: 1) : nil)
                 case 8: field.update()
+                // Another page, whose field takes the place of the one before in the middle of a word too.
+                case 9: field = FakeField(model, isPrompt: field.isPrompt)
                 default:
                     guard let gate = pending else { break }
                     let sent = model.sent

@@ -17,15 +17,25 @@ final class TimelineActs {
     var retry: (String) -> Void = { _ in }
     /// Takes it away, by its id.
     var discard: (String) -> Void = { _ in }
-    /// Whether a retry of it waits for its turn. Asked while a row is drawn, which is drawn anew with the answer.
+    /// Whether a ring stands in place of its buttons. Asked while a failed row is drawn, which is drawn anew with the
+    /// answer.
     var isRetrying: (String) -> Bool = { _ in false }
 
+    /// For a test.
+    var now: () -> ContinuousClock.Instant = { .now }
+
     private var discarded: DiscardedLine?
+    /// When "Discard" was taken last. The message before stands in that one's place then, with its "Discard" under a
+    /// finger that taps once more.
+    private var discardedAt: ContinuousClock.Instant?
 
     func act(_ kind: FailedAction.Kind, on row: RowValue) {
         switch kind {
         case .retry: retry(row.id)
         case .discard:
+            let now = now()
+            if let discardedAt, now - discardedAt < QuestionGate.delay { return }
+            discardedAt = now
             discarded = DiscardedLine(row)
             discard(row.id)
         }

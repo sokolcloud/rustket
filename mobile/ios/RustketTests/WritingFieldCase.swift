@@ -18,7 +18,7 @@ class WritingFieldCase: WritingTestCase {
 
         init(_ field: MessageField) {
             self.field = field
-            field.typed = { [weak self] text, _ in self?.text = text }
+            field.typed = { [weak self] text, _, _ in self?.text = text }
             field.sent = { [weak self] text, _ in
                 guard let self else { return }
                 known.append(self.text)

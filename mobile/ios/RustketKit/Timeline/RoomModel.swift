@@ -394,6 +394,7 @@ public final class RoomModel {
         if self.content != content { self.content = content }
         drawTop(top(of: snapshot))
         draw(epoch: snapshot.epoch)
+        writing.drew(snapshot)
         build()
     }
 

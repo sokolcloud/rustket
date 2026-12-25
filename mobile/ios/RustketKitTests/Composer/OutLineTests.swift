@@ -107,6 +107,38 @@ final class OutLineTests: XCTestCase {
         XCTAssertEqual(handle.room.snapshot().rows.map(\.id), ["a"])
     }
 
+    /// The answer of the call and the drawing overtake each other.
+    func testTheRingOfARetryThatWasTaken() async {
+        func room(_ version: UInt64, _ rows: MessageRow..., epoch: UInt64 = 1) -> TimelineSnapshot {
+            Records.timeline(rows, epoch: epoch, version: version)
+        }
+        XCTAssertFalse(line.hasRing("a"))
+        line.drew(room(3, failed("a")))
+        line.took("a", after: room(5, sending("a")))
+        XCTAssertTrue(line.hasRing("a"))
+        line.drew(room(4, failed("a")))
+        XCTAssertTrue(line.hasRing("a"), "the old failure still")
+        line.drew(room(7, failed("a")))
+        XCTAssertFalse(line.hasRing("a"), "it has failed again")
+        // Drawn before the answer: nobody would take the ring away.
+        line.took("a", after: room(6, sending("a")))
+        XCTAssertFalse(line.hasRing("a"))
+        line.took("a", after: room(9, sending("a")))
+        line.drew(room(1, failed("a"), epoch: 2))
+        XCTAssertFalse(line.hasRing("a"), "another timeline")
+        // The room as it is opened later says all anew.
+        let handle = handle(failed("a"))
+        line.took("a", after: room(3, sending("a"), epoch: 2))
+        XCTAssertTrue(line.hasRing("a"))
+        handle.exit.close()
+        XCTAssertFalse(line.hasRing("a"))
+        line.drew(room(1, failed("a"), epoch: 2))
+        line.took("a", after: room(3, sending("a"), epoch: 2))
+        XCTAssertTrue(line.hasRing("a"))
+        line.drop()
+        XCTAssertFalse(line.hasRing("a"))
+    }
+
     func testARetryThatWaitsAsksTheLineWhenItsTurnComes() async throws {
         for header in [Records.header(encrypted: true), Records.header(send: .readOnly)] {
             try await setUp()

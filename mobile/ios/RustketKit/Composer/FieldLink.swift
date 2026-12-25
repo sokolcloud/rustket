@@ -17,14 +17,22 @@ public final class FieldLink {
 
     private var isNewest: Bool { model.link === self }
 
-    /// The person changed the text of the field, which was written last with the version `base`.
-    public func typed(_ text: String, base: UInt64) {
-        if isNewest { model.typed(text, base: base) }
+    /// The person changed the text of the field, which was written last with the version `base`. `withWord`: that text
+    /// with the word that is being composed; nil: there is none.
+    public func typed(_ text: String, base: UInt64, withWord: String? = nil) {
+        if isNewest { model.typed(text, base: base, withWord: withWord) }
     }
 
     /// The tap on "Send": the field has given its text away and is empty.
     public func sent(_ text: String, base: UInt64) {
         if isNewest { model.send(text, base: base) }
+    }
+
+    /// The field goes for good.
+    public func ends() {
+        guard isNewest else { return }
+        model.link = nil
+        model.fieldEnds()
     }
 
     func tell() { write(model.text, model.version) }
