@@ -11,6 +11,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::i18n::t;
 use futures::StreamExt;
+use futures::channel::oneshot;
 use futures::stream::BoxStream;
 use iced::widget::{column, container, image, progress_bar, row, text_input};
 use iced::{Alignment, Element, Length, Task};
@@ -250,7 +251,49 @@ fn finish(id: u64) -> Option<String> {
 pub fn orphan_result(msg: Message, ws: &mut rustket_core::Workspace) -> Option<Effect> {
     match msg {
         Message::Done(_, name, r) => done_effect(name, r, ws),
+        Message::Uploaded(q) => {
+            q.answer(ws);
+            None
+        }
         _ => None,
+    }
+}
+
+/// The question of a transfer whose file went to the server as it is: may it
+/// be confirmed, with its texts? Dropped unanswered, it may not.
+#[derive(Clone)]
+pub struct ConfirmPlain {
+    rid: String,
+    /// The person agreed that this file goes out readable from an encrypted
+    /// room.
+    readable: bool,
+    reply: Arc<Mutex<Option<ConfirmReply>>>,
+}
+
+/// Yes, or why not.
+type ConfirmReply = oneshot::Sender<Result<(), String>>;
+
+impl std::fmt::Debug for ConfirmPlain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConfirmPlain").finish_non_exhaustive()
+    }
+}
+
+impl ConfirmPlain {
+    /// Answers by the room as it is now, with why not.
+    fn answer(&self, ws: &rustket_core::Workspace) {
+        let reply = self
+            .reply
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(reply) = reply {
+            let _ = reply.send(crate::e2e::outgoing::confirm_plain(
+                ws,
+                &self.rid,
+                self.readable,
+            ));
+        }
     }
 }
 
@@ -314,6 +357,8 @@ pub enum Message {
     Close,
     /// Progress of a transfer (the registry is updated by the upload).
     Progress(u64, u64, u64),
+    /// The file of a transfer that goes as it is is at the server.
+    Uploaded(ConfirmPlain),
     /// A transfer finished (id, file name, result).
     Done(u64, String, Res<Box<rocketchat::models::Message>>),
     Cancel(u64),
@@ -510,6 +555,7 @@ impl Uploads {
                 };
                 let description = Some(d.description.trim().to_owned()).filter(|s| !s.is_empty());
                 let message = Some(text).filter(|s| !s.is_empty());
+                let readable = d.readable_ok;
                 if !d.advance() {
                     self.dialog = None;
                 }
@@ -524,6 +570,7 @@ impl Uploads {
                     description,
                     message,
                     e2e,
+                    readable,
                 )
                 .abortable();
                 // The task runs only once this update returns: registered
@@ -576,6 +623,10 @@ impl Uploads {
             }
             // Only redraws: the upload keeps the registry up to date.
             Message::Progress(..) => Action::none(),
+            Message::Uploaded(q) => {
+                q.answer(ctx.workspace);
+                Action::none()
+            }
             Message::Done(_, name, result) => match done_effect(name, result, ctx.workspace) {
                 Some(e) => Action::effect(e),
                 None => Action::none(),
@@ -933,6 +984,7 @@ fn start(
     description: Option<String>,
     message: Option<String>,
     e2e: Option<rustket_core::e2e::E2eManager>,
+    readable: bool,
 ) -> Task<Message> {
     let (tx, rx) = futures::channel::mpsc::unbounded::<(u64, u64)>();
     let last = Arc::new(AtomicU64::new(u64::MAX));
@@ -943,6 +995,7 @@ fn start(
             let _ = tx.unbounded_send((sent, total));
         }
     });
+    let (ask, asked) = oneshot::channel();
     let upload = async move {
         if let Some(mgr) = e2e {
             let data = match &file.source {
@@ -982,7 +1035,22 @@ fn start(
         req.msg = message;
         req.tmid = tmid;
         req.progress = Some(progress);
-        rest.upload_file(&rid, req).await
+        let room = rid.clone();
+        let may_confirm = async move {
+            let (reply, answer) = oneshot::channel();
+            let _ = ask.send(Message::Uploaded(ConfirmPlain {
+                rid: room,
+                readable,
+                reply: Arc::new(Mutex::new(Some(reply))),
+            }));
+            let not_now = |_| t!("room_composer.upload.not_connected").into_owned();
+            answer
+                .await
+                .map_err(not_now)
+                .and_then(|r| r)
+                .map_err(crate::e2e::outgoing::local_error)
+        };
+        rest.upload_file_asking(&rid, req, may_confirm).await
     };
     let progress_stream = rx.map(move |(s, t)| Message::Progress(id, s, t));
     let done = futures::stream::once(async move {
@@ -991,7 +1059,13 @@ fn start(
         Message::Done(id, name, r)
     });
 
-    Task::stream(futures::stream::select(progress_stream, done))
+    // Ends without an item where nothing is asked.
+    let asked = futures::stream::once(asked).filter_map(|q| async move { q.ok() });
+
+    Task::stream(futures::stream::select(
+        futures::stream::select(progress_stream, asked),
+        done,
+    ))
 }
 
 fn file_stream(file: tokio::fs::File) -> BoxStream<'static, std::io::Result<Bytes>> {
@@ -1348,6 +1422,150 @@ mod tests {
         );
         let view = up.dialog_view(&ws, "p", 0).unwrap();
         assert!(crate::tree_probe::key_captured(view, "none", enter));
+    }
+
+    /// A server that takes files and confirms them; the paths and bodies of
+    /// its requests.
+    fn file_server() -> (rocketchat::ServerUrl, Arc<Mutex<Vec<String>>>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let log = got.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (mut s, log) = (stream.unwrap(), log.clone());
+                std::thread::spawn(move || {
+                    let (mut got, mut buf) = (String::new(), [0; 4096]);
+                    loop {
+                        let whole = got.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                            let head = head.to_ascii_lowercase();
+                            let len = head.split("content-length:").nth(1);
+                            let len = len.map_or(0, |v| {
+                                v.lines().next().unwrap().trim().parse::<usize>().unwrap()
+                            });
+                            body.len() >= len
+                        });
+                        if whole {
+                            break;
+                        }
+                        match s.read(&mut buf) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => got.push_str(&String::from_utf8_lossy(&buf[..n])),
+                        }
+                    }
+                    let answer = if got.contains("rooms.mediaConfirm") {
+                        json!({"success": true, "message": {"_id": "m1", "rid": "g", "msg": "",
+                            "ts": "2026-01-01T00:00:00.000Z", "u": {"_id": "u", "username": "u"}}})
+                    } else {
+                        json!({"success": true, "file": {"_id": "f1", "url": "/file-upload/f1/x"}})
+                    }
+                    .to_string();
+                    log.lock().unwrap().push(got);
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                        answer.len()
+                    );
+                });
+            }
+        });
+        (rocketchat::ServerUrl::parse(&url).unwrap(), got)
+    }
+
+    /// A room that begins to encrypt while a file goes up gets neither the
+    /// file nor its caption; a room that stays as it was gets both. The
+    /// question is answered also where the composer is gone, and one nobody
+    /// answers is a no.
+    #[tokio::test]
+    async fn a_plain_file_asks_again_before_its_confirm() {
+        use rocketchat::models::Room;
+        use rustket_core::Change;
+        rust_i18n::set_locale("en");
+        let room = |encrypted| Room {
+            id: "g".into(),
+            encrypted: Some(encrypted),
+            ..Default::default()
+        };
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Then {
+            Nothing,
+            Encrypts,
+            Unanswered,
+        }
+        for then in [Then::Nothing, Then::Encrypts, Then::Unanswered] {
+            let (url, got) = file_server();
+            let mut ws = rustket_core::Workspace::new();
+            ws.apply_setting(
+                Change::Updated,
+                rocketchat::models::Setting {
+                    id: "E2E_Enable".into(),
+                    value: json!(true),
+                    ..Default::default()
+                },
+            );
+            ws.apply_room(Change::Inserted, room(false));
+            let rest =
+                RestClient::new(url, &rocketchat::TlsConfig::new().build().unwrap()).unwrap();
+            let file = load_bytes(
+                "a.txt".into(),
+                "text/plain".into(),
+                Arc::new(b"bytes".to_vec()),
+                &settings(&[]),
+            );
+            let id = NEXT_TRANSFER.fetch_add(1, Ordering::Relaxed);
+            let caption = Some("hedgewick".to_owned());
+            let task = start(
+                id,
+                rest,
+                "g".into(),
+                None,
+                file,
+                "a.txt".into(),
+                None,
+                caption,
+                None,
+                false,
+            );
+            let mut stream = iced_runtime::task::into_stream(task).unwrap();
+            let mut end = None;
+            while let Some(action) = stream.next().await {
+                let iced_runtime::Action::Output(m) = action else {
+                    continue;
+                };
+                match m {
+                    m @ Message::Uploaded(_) => {
+                        if then == Then::Encrypts {
+                            let (mgr, ..) =
+                                crate::e2e::shown::tests::ready_manager_with_key("g").await;
+                            ws.set_e2e(Some(mgr));
+                            ws.apply_room(Change::Updated, room(true));
+                        }
+                        if then != Then::Unanswered {
+                            assert!(orphan_result(m, &mut ws).is_none());
+                        }
+                    }
+                    Message::Done(_, _, r) => end = Some(r),
+                    _ => {}
+                }
+            }
+            let confirms = got
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.contains("rooms.mediaConfirm") || r.contains("hedgewick"))
+                .count();
+            match (then, end.unwrap()) {
+                (Then::Nothing, Ok(_)) => assert_eq!(confirms, 1),
+                (Then::Encrypts, Err(e)) => {
+                    assert_eq!(confirms, 0);
+                    assert_eq!(e.user_text(), t!("e2e.upload_encryption_changed"));
+                }
+                (Then::Unanswered, Err(_)) => assert_eq!(confirms, 0),
+                (then, r) => panic!("{then:?}: {r:?}"),
+            }
+        }
     }
 
     #[test]

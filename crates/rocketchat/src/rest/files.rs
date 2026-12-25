@@ -175,6 +175,19 @@ impl RestClient {
     /// (multipart field `file`) then `POST rooms.mediaConfirm/{rid}/{fileId}`.
     /// Returns the created message.
     pub async fn upload_file(&self, rid: &str, req: UploadRequest) -> Result<Message> {
+        self.upload_file_asking(rid, req, std::future::ready(Ok(())))
+            .await
+    }
+
+    /// [`Self::upload_file`] that waits for `may_confirm` once the file is at
+    /// the server: with an error nothing is posted, neither the file nor its
+    /// texts. The server deletes a file that is never confirmed after 24 h.
+    pub async fn upload_file_asking<E: From<Error>>(
+        &self,
+        rid: &str,
+        req: UploadRequest,
+        may_confirm: impl Future<Output = std::result::Result<(), E>>,
+    ) -> std::result::Result<Message, E> {
         let uploaded = self
             .upload_media(
                 rid,
@@ -184,14 +197,17 @@ impl RestClient {
                 req.progress,
             )
             .await?;
-        self.confirm_media(
-            rid,
-            &uploaded.id,
-            req.msg.as_deref(),
-            req.description.as_deref(),
-            req.tmid.as_deref(),
-        )
-        .await
+        may_confirm.await?;
+        let sent = self
+            .confirm_media(
+                rid,
+                &uploaded.id,
+                req.msg.as_deref(),
+                req.description.as_deref(),
+                req.tmid.as_deref(),
+            )
+            .await?;
+        Ok(sent)
     }
 
     /// Step 1: store the file (not yet visible in the room).

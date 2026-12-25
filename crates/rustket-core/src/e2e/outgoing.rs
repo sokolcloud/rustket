@@ -290,6 +290,27 @@ pub fn file_goes_readable(ws: &Workspace, rid: &str) -> bool {
         && matches!(upload_mode(ws, rid), UploadMode::Plain)
 }
 
+/// Whether a file that went to the server as it is may be confirmed, with its
+/// texts, now that it is there: `mode`, the upload mode of `rid` read again,
+/// is still [`UploadMode::Plain`]. `readable`: the person agreed that this
+/// file goes out readable although the room is encrypted; without it such a
+/// file is not confirmed ([`file_goes_readable`]). The yes holds while nothing
+/// but a running manager is missing (a suspension stopped it), where files
+/// were not encrypted or the person answered for a missing key.
+pub fn confirms_plain(ws: &Workspace, rid: &str, mode: &UploadMode, readable: bool) -> bool {
+    match mode {
+        UploadMode::Plain => readable || !file_goes_readable(ws, rid),
+        UploadMode::Refused(UploadRefusal::Blocked(Blocked::NoKey)) => {
+            let s = settings(ws);
+            readable
+                && s.allow_unencrypted
+                && (!s.encrypt_files || ws.encryption_memory().answered(rid, Why::NoKey))
+                && ws.e2e().is_none_or(|m| still_loading(m, rid))
+        }
+        _ => false,
+    }
+}
+
 /// Whether an upload to `rid` that [`upload_mode`] refuses as
 /// [`Blocked::NoKey`] may start with `key`, which it took when it was
 /// accepted: files go encrypted by the settings, and nothing but a running
@@ -1329,6 +1350,70 @@ mod tests {
             assert!(mgr.can_encrypt(rid));
         }
         mgr
+    }
+
+    /// Whether a file that went as it is may be confirmed: not once the room
+    /// encrypts files, asks first or would need a warning, unless the person
+    /// agreed to this file. Their yes outlives a stopped manager, but no key
+    /// that came and no setting that changed.
+    #[tokio::test]
+    async fn a_plain_file_is_confirmed_by_the_room_of_that_moment() {
+        let mgr = ready_manager().await;
+        let confirms =
+            |w: &Workspace, readable| confirms_plain(w, "r", &upload_mode(w, "r"), readable);
+        let files = |w: &mut Workspace, encrypted: bool| {
+            w.apply_setting(
+                Change::Updated,
+                Setting {
+                    id: "E2E_Enable_Encrypt_Files".into(),
+                    value: serde_json::json!(encrypted),
+                    ..Default::default()
+                },
+            );
+        };
+        let w = ws(Some((true, true)), RoomIs::Plain);
+        assert!(confirms(&w, false) && confirms(&w, true));
+        for allow in [false, true] {
+            for key in [Key::NoManager, Key::Locked, Key::Waiting, Key::Ready] {
+                let mut w = ws(Some((true, allow)), RoomIs::Encrypted);
+                set_key(&mut w, &mgr, key);
+                files(&mut w, true);
+                assert!(!confirms(&w, false), "{allow} {key:?}");
+                assert!(!confirms(&w, true), "{allow} {key:?}");
+            }
+        }
+        // The room was encrypted and is not now: the question first.
+        let mut w = ws(Some((true, true)), RoomIs::Plain);
+        w.encryption_memory_mut().note("r");
+        assert!(!confirms(&w, false) && !confirms(&w, true));
+        w.encryption_memory_mut().answer("r", Why::RoomOff);
+        assert!(confirms(&w, false));
+        // The server does not encrypt files: this file needs its own yes.
+        for (key, yes) in [
+            (Key::Ready, true),
+            (Key::NoManager, true),
+            (Key::Loading, true),
+            (Key::Locked, false),
+        ] {
+            let mut w = ws(Some((true, true)), RoomIs::Encrypted);
+            set_key(&mut w, &mgr, key);
+            files(&mut w, false);
+            assert!(!confirms(&w, false), "{key:?}");
+            assert_eq!(confirms(&w, true), yes, "{key:?}");
+        }
+        // The yes to a missing key.
+        for (key, yes) in [
+            (Key::Waiting, true),
+            (Key::NoManager, true),
+            (Key::Ready, false),
+        ] {
+            let mut w = ws(Some((true, true)), RoomIs::Encrypted);
+            set_key(&mut w, &mgr, key);
+            files(&mut w, true);
+            w.encryption_memory_mut().answer("r", Why::NoKey);
+            assert!(!confirms(&w, false), "{key:?}");
+            assert_eq!(confirms(&w, true), yes, "{key:?}");
+        }
     }
 
     /// The upload modes as the web decides them, refusals as kinds: blocked

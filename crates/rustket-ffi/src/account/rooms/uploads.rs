@@ -15,7 +15,8 @@
 //! (which stops the keys' manager) does not take it away; the running
 //! attempt owns it then. Whether it may go out is still decided at its start
 //! ([`room_checks`]), and the key of its confirm once the file is at the
-//! server ([`confirm_key`]).
+//! server ([`confirm_key`]). An upload that goes as it is asks once more at
+//! that point whether it still may ([`confirm_plain`]).
 //!
 //! Nothing of the user's file (path, name, type, text, description) reaches
 //! a log line, an error text or a `Debug` output.
@@ -30,7 +31,7 @@ use rocketchat::rest::{Bytes, ProgressFn, UploadRequest, UploadSource};
 use rustket_core::Workspace;
 use rustket_core::e2e::UploadSealer;
 use rustket_core::e2e::outgoing::{
-    self, Blocked, UploadMode, UploadRefusal, kept_key_serves, newer_key_known,
+    self, Blocked, UploadMode, UploadRefusal, confirms_plain, kept_key_serves, newer_key_known,
 };
 use rustket_core::files::{UploadBlock, direct_uploads_off, mime_for, upload_block};
 
@@ -172,6 +173,12 @@ pub(crate) enum Fail {
     Error(FfiError),
 }
 
+impl From<rocketchat::Error> for Fail {
+    fn from(e: rocketchat::Error) -> Self {
+        Self::Rc(e)
+    }
+}
+
 /// How a file goes out of a room now.
 enum UploadHow {
     Plain,
@@ -201,6 +208,14 @@ pub(crate) enum UpDone {
         attempt: u64,
         held: UploadSealer,
         reply: oneshot::Sender<Result<UploadSealer, FfiError>>,
+    },
+    /// The file of an upload that goes as it is is at the server: `reply`
+    /// says whether it may be confirmed.
+    UploadedPlain {
+        epoch: u64,
+        id: String,
+        attempt: u64,
+        reply: oneshot::Sender<Result<(), FfiError>>,
     },
     Ended {
         epoch: u64,
@@ -690,9 +705,16 @@ fn start(actor: &mut Actor, i: usize, rest: RestClient) {
     req.tmid = e.tmid.clone();
     req.progress = Some(progress(tx.clone(), epoch, id.clone(), attempt));
     let path = e.path.clone();
+    let may_confirm = ask_confirm_plain(tx.clone(), epoch, id.clone(), attempt);
     e.state = State::Uploading {
         sent: 0,
-        _task: spawn(tx, epoch, id, attempt, run(rest, rid, path, req)),
+        _task: spawn(
+            tx,
+            epoch,
+            id,
+            attempt,
+            run(rest, rid, path, req, may_confirm),
+        ),
     };
 }
 
@@ -769,6 +791,47 @@ fn confirm_key(actor: &Actor, i: usize, held: UploadSealer) -> Result<UploadSeal
     outgoing::confirm_key(&actor.ws, &e.rid, held, e.suspended).ok_or(FfiError::EncryptionRequired)
 }
 
+/// Asks the actor whether an upload that went as it is may be confirmed
+/// ([`confirm_plain`]).
+async fn ask_confirm_plain(
+    tx: tokio::sync::mpsc::UnboundedSender<Done>,
+    epoch: u64,
+    id: String,
+    attempt: u64,
+) -> Result<(), Fail> {
+    let (reply, answer) = oneshot::channel();
+    let _ = tx.send(Done::Room(RoomDone::Upload(UpDone::UploadedPlain {
+        epoch,
+        id,
+        attempt,
+        reply,
+    })));
+    answer
+        .await
+        .unwrap_or(Err(FfiError::AccountStopped))
+        .map_err(Fail::Error)
+}
+
+/// Whether running upload `i`, whose file went as it is, may be confirmed
+/// (`outgoing::confirms_plain`), else the refusal its start would give now. A
+/// room that encrypts files by now refuses too: a retry sends it encrypted.
+fn confirm_plain(actor: &Actor, i: usize) -> Result<(), FfiError> {
+    let e = &actor.rooms.uploads.entries[i];
+    let mode = crate::dto::encryption::upload_mode(&actor.ws, &e.rid);
+    if confirms_plain(&actor.ws, &e.rid, &mode, e.readable) {
+        return Ok(());
+    }
+    Err(match mode {
+        UploadMode::Plain => refused(Refusal::EncryptionChanged),
+        UploadMode::Refused(UploadRefusal::FilesMustBeEncrypted) => {
+            refused(Refusal::FilesMustBeEncrypted)
+        }
+        UploadMode::Encrypt(_) | UploadMode::Refused(UploadRefusal::Blocked(_)) => {
+            FfiError::EncryptionRequired
+        }
+    })
+}
+
 /// Runs `work` in the upload's task and posts its end, also after a panic:
 /// a row whose end never came would count as active for ever.
 fn spawn(
@@ -799,6 +862,7 @@ async fn run(
     rid: String,
     path: PathBuf,
     mut req: UploadRequest,
+    may_confirm: impl Future<Output = Result<(), Fail>>,
 ) -> Result<Message, Fail> {
     // Looked at again before it is opened (a start comes later than the
     // check, a retry reads the path again): opening a pipe would wait.
@@ -819,7 +883,7 @@ async fn run(
         stream: file_stream(file, len),
         len,
     };
-    rest.upload_file(&rid, req).await.map_err(Fail::Rc)
+    rest.upload_file_asking(&rid, req, may_confirm).await
 }
 
 /// The first `len` bytes of `file` in chunks of [`CHUNK`].
@@ -990,6 +1054,24 @@ pub(super) fn done(actor: &mut Actor, done: UpDone) {
                     .position(|e| e.id == id && e.attempt == attempt)
             {
                 let _ = reply.send(confirm_key(actor, i, held));
+            }
+        }
+        UpDone::UploadedPlain {
+            epoch,
+            id,
+            attempt,
+            reply,
+        } => {
+            // As above.
+            if epoch == actor.epoch
+                && let Some(i) = actor
+                    .rooms
+                    .uploads
+                    .entries
+                    .iter()
+                    .position(|e| e.id == id && e.attempt == attempt)
+            {
+                let _ = reply.send(confirm_plain(actor, i));
             }
         }
         UpDone::Ended {
@@ -1952,6 +2034,101 @@ mod tests {
         rooms_gone(&mut r.actor);
         assert_eq!(r.actor.shared.uploads_summary().active, 0);
         drop(r.rk);
+    }
+
+    /// The room changes while a file that goes as it is is on its way: once the
+    /// file is at the server nothing readable is confirmed that its start
+    /// would refuse by now, and a retry sends it encrypted. A yes to this file
+    /// holds, over a suspension too.
+    #[test]
+    fn a_plain_file_asks_again_before_its_confirm() {
+        use crate::ErrorKind as K;
+        use rustket_core::e2e::memory::Why;
+        if crate::tests::proxied() {
+            return;
+        }
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Then {
+            Nothing,
+            Encrypts,
+            WithoutFiles,
+            Suspended,
+        }
+        let allow = |r: &mut Ready| {
+            set(&mut r.actor, "E2E_Allow_Unencrypted_Messages", true);
+            set(&mut r.actor, "E2E_Enable_Encrypt_Files", false);
+        };
+        let running = |r: &mut Ready, path: &Path, readable: bool| {
+            let mut e = r.entry(path, None);
+            e.text = Some("hedgewick text".into());
+            e.readable = readable;
+            r.actor.rooms.uploads.entries.push(e);
+            pump(&mut r.actor);
+            assert!(matches!(r.only().state, State::Uploading { .. }));
+        };
+        for (then, want) in [
+            (Then::Nothing, None),
+            (Then::Encrypts, Some(K::EncryptionRequired)),
+            (
+                Then::WithoutFiles,
+                Some(K::Refused {
+                    refusal: Refusal::EncryptionChanged,
+                }),
+            ),
+        ] {
+            let mut r = ready();
+            let _rt = runtime::runtime().unwrap().enter();
+            let path = host_file("p.txt", b"plain bytes");
+            let key = r.key.clone();
+            // Encryption is off in the room and the person agreed to that.
+            let mut off = encrypted_room(&key.kid);
+            off.encrypted = Some(false);
+            r.actor.ws.apply_room(Change::Updated, off);
+            assert!(r.actor.ws.agree_to_readable(RID, Why::RoomOff));
+            running(&mut r, &path, false);
+            if then != Then::Nothing {
+                r.give_key(&key);
+            }
+            if then == Then::WithoutFiles {
+                allow(&mut r);
+            }
+            r.until_the_end();
+            assert_eq!(r.server.to("rooms.media/").len(), 1, "{then:?}");
+            let confirms = r.server.to("rooms.mediaconfirm");
+            let Some(want) = want else {
+                assert_eq!(confirms.len(), 1);
+                assert!(String::from_utf8_lossy(&confirms[0].2).contains("hedgewick text"));
+                drop(r.rk);
+                continue;
+            };
+            assert_eq!(r.failure(), Some(want), "{then:?}");
+            assert!(confirms.is_empty(), "{then:?}");
+            if then == Then::Encrypts {
+                run_op(&mut r.actor, RID, None, "upload-x", UploadOp::Retry).unwrap();
+                r.until_the_end();
+                assert!(r.actor.rooms.uploads.entries.is_empty());
+                let confirms = r.server.to("rooms.mediaconfirm");
+                assert_eq!(confirms.len(), 1);
+                let body: serde_json::Value = serde_json::from_slice(&confirms[0].2).unwrap();
+                assert_eq!(body["t"], "e2e");
+                assert!(!body.to_string().contains("hedgewick"));
+            }
+            drop(r.rk);
+        }
+        for then in [Then::Nothing, Then::Suspended] {
+            let mut r = ready();
+            let _rt = runtime::runtime().unwrap().enter();
+            let path = host_file("y.txt", b"plain bytes");
+            allow(&mut r);
+            running(&mut r, &path, true);
+            if then == Then::Suspended {
+                r.suspend();
+            }
+            r.until_the_end();
+            assert!(r.actor.rooms.uploads.entries.is_empty(), "{then:?}");
+            assert_eq!(r.server.to("rooms.mediaconfirm").len(), 1, "{then:?}");
+            drop(r.rk);
+        }
     }
 
     /// A start while suspended uses no connection of before: the network may

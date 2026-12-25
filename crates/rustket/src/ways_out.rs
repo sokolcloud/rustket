@@ -33,8 +33,11 @@ const CARRIES_TEXT: &[(&str, &[(&str, usize)])] = &[
     ("e2e_update_message", &[("rustket/src/e2e/outgoing.rs", 1)]),
     // `slash_commands_blocked` in `Composer::send`.
     ("commands_run", &[("rustket/src/uikit/commands.rs", 1)]),
-    // `upload_mode` and `file_goes_readable` at the dialog's button.
-    ("upload_file", &[("rustket/src/room/upload.rs", 1)]),
+    // `upload_mode` and `file_goes_readable` at the dialog's button, and
+    // `confirms_plain` once the file is at the server; `upload_file` does not
+    // ask again.
+    ("upload_file_asking", &[("rustket/src/room/upload.rs", 1)]),
+    ("upload_file", &[]),
     // The core's own of this name takes ciphertext only.
     ("upload_media", &[("rustket-core/src/e2e/files.rs", 1)]),
     ("upload_media_with_fields", &[]),

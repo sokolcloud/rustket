@@ -226,6 +226,21 @@ pub fn upload_mode(ws: &Workspace, rid: &str) -> UploadMode {
     }
 }
 
+/// Whether a file that went to the server as it is may be confirmed in `rid`
+/// now (`outgoing::confirms_plain`), else why not.
+pub fn confirm_plain(ws: &Workspace, rid: &str, readable: bool) -> Result<(), String> {
+    if outgoing::confirms_plain(ws, rid, &outgoing::upload_mode(ws, rid), readable) {
+        return Ok(());
+    }
+    Err(match upload_mode(ws, rid) {
+        UploadMode::Refused(why) => why,
+        // It would go out encrypted now, or only after a warning.
+        UploadMode::Encrypt(_) | UploadMode::Plain => {
+            t!("e2e.upload_encryption_changed").into_owned()
+        }
+    })
+}
+
 /// Size of an image as it is shown (for the encrypted attachment's dimensions).
 fn image_dimensions(mime: &str, data: &[u8]) -> Option<(u32, u32)> {
     if !mime.starts_with("image/") {

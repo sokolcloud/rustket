@@ -1473,7 +1473,8 @@ fn only_ciphertext(mock: &MockRc, words: &[&str]) {
         uploaded_plain(&m);
     }
     for c in mock.requests_to("POST", &confirm_path()) {
-        assert_eq!(c.json()["t"], "e2e");
+        let body: Value = serde_json::from_str(&c.body).unwrap();
+        assert_eq!(body["t"], "e2e");
     }
     let all = traffic(mock);
     for word in words {
@@ -1694,10 +1695,34 @@ fn file_encryption_switched_off_fails_a_sealed_waiting_file_while_suspended() {
     }
 }
 
+/// `n` files ended with the sentence of a room that encrypts.
+#[track_caller]
+fn stopped_before_the_confirm(rows: &[UploadRow], n: usize) {
+    assert_eq!(rows.len(), n, "{rows:?}");
+    for row in rows {
+        let UploadState::Failed { error } = &row.state else {
+            panic!("{row:?}");
+        };
+        assert_eq!(error.kind, ErrorKind::EncryptionRequired);
+    }
+}
+
+/// `n` files were confirmed, all of them encrypted.
+#[track_caller]
+fn only_encrypted_confirms(mock: &MockRc, n: usize) {
+    let confirms = mock.requests_to("POST", &confirm_path());
+    assert_eq!(confirms.len(), n);
+    for c in &confirms {
+        let body: Value = serde_json::from_str(&c.body).unwrap();
+        assert_eq!(body["t"], "e2e");
+    }
+}
+
 /// A file accepted plain waits; the room asks for encryption, then the app
 /// is suspended. It is never sent as it is: the suspension gave it the
 /// room's key, and it goes out encrypted. Seen red without `suspending`
 /// (the file failed) and with the start's decision left out (sent plain).
+/// The two that were on their way as they are get no confirm.
 #[test]
 fn a_plain_upload_never_goes_into_a_room_that_blocks_it_while_suspended() {
     if proxied() {
@@ -1726,7 +1751,8 @@ fn a_plain_upload_never_goes_into_a_room_that_blocks_it_while_suspended() {
     suspend(&r);
     gate.open();
     wait_active(&r, 0);
-    assert!(r.room.uploads().is_empty(), "{:?}", r.room.uploads());
+    stopped_before_the_confirm(&r.room.uploads(), 2);
+    only_encrypted_confirms(&mock, 1);
     let media = mock.requests_to("POST", &media_path());
     assert_eq!(media.len(), 3);
     assert_eq!(uploaded_plain(&media[2]), content("hedgewick-late", 5000));
@@ -1853,7 +1879,8 @@ fn a_file_accepted_encrypted_never_goes_out_plain() {
 /// The stricter decision wins the other way too: a file accepted while
 /// files go plain (the server keeps them unencrypted and allows unencrypted
 /// messages) waits; files go encrypted again before its start, and it goes
-/// out encrypted. The two that started plain go plain.
+/// out encrypted. The two that started plain are not confirmed: they fail, and
+/// a retry sends them encrypted.
 #[test]
 fn a_file_accepted_plain_goes_encrypted_when_the_room_asks_at_its_start() {
     if proxied() {
@@ -1885,12 +1912,25 @@ fn a_file_accepted_plain_goes_encrypted_when_the_room_asks_at_its_start() {
     r.obs
         .wait_timeline("files encrypted", |t| t.header.encryption.files_encrypted);
     gate.open();
-    r.obs.wait_uploads("all posted", <[UploadRow]>::is_empty);
+    r.obs.wait_uploads("the third posted, two stopped", |u| {
+        u.len() == 2
+            && u.iter()
+                .all(|x| matches!(x.state, UploadState::Failed { .. }))
+    });
+    let stopped = r.room.uploads();
+    stopped_before_the_confirm(&stopped, 2);
+    only_encrypted_confirms(&mock, 1);
     let media = mock.requests_to("POST", &media_path());
     assert_eq!(media.len(), 3);
     assert_eq!(uploaded_plain(&media[2]), content("hedgewick-late", 5000));
     let all = traffic(&mock);
     assert!(all.contains("plainword-one") && all.contains("w2.bin"));
+    for row in &stopped {
+        upload_op(&r.room, &row.id, true).unwrap();
+    }
+    r.obs.wait_uploads("all posted", <[UploadRow]>::is_empty);
+    only_encrypted_confirms(&mock, 3);
+    let all = traffic(&mock);
     for word in ["hedgewick", "w3-secret"] {
         assert!(!all.contains(word), "{word} in the traffic");
     }
