@@ -133,6 +133,7 @@ import io.github.sokolcloud.rustket.app.OnScreen
 import io.github.sokolcloud.rustket.app.OpenRoom
 import io.github.sokolcloud.rustket.app.QuoteBars
 import io.github.sokolcloud.rustket.app.QuoteDraft
+import io.github.sokolcloud.rustket.app.ListLook
 import io.github.sokolcloud.rustket.app.LoadMoreRules
 import io.github.sokolcloud.rustket.app.RevealPlace
 import io.github.sokolcloud.rustket.app.RoomPhase
@@ -143,7 +144,7 @@ import io.github.sokolcloud.rustket.app.RowRules
 import io.github.sokolcloud.rustket.app.Screen
 import io.github.sokolcloud.rustket.app.ScrollTarget
 import io.github.sokolcloud.rustket.app.SendText
-import io.github.sokolcloud.rustket.app.SettledRule
+import io.github.sokolcloud.rustket.app.SeenFrames
 import io.github.sokolcloud.rustket.app.StatusText
 import io.github.sokolcloud.rustket.app.SpokenRules
 import io.github.sokolcloud.rustket.app.SubmitRules
@@ -650,16 +651,12 @@ private fun Messages(
     // What is on screen, reported once the list rests or goes slowly under a finger: judged in
     // each frame while it may move, by what the frame before has drawn.
     val density = LocalDensity.current.density
-    val seen = remember(session, listState, density) { SeenRows(density) }
+    val seen = remember(session, listState, density) { SeenFrames(density) }
     LaunchedEffect(session, listState, seen) {
         while (true) {
             val moving = withFrameNanos { now ->
                 val drawn = currentView
-                val told = seen.look
-                val look = lookNow(listState, touching, drawn)
-                seen.next(now, look)
-                if (seen.settled && look != told) session.layout(rowsNow(listState, drawn), drawn.epoch, drawn.viewing)
-                !seen.settled || look.scrolling || look.touching
+                seen.next(now, lookNow(listState, touching, drawn)) { session.layout(rowsNow(listState, drawn), drawn.epoch, drawn.viewing) }
             }
             if (!moving) snapshotFlow { lookNow(listState, touching, currentView) }.first { it != seen.look }
         }
@@ -670,9 +667,7 @@ private fun Messages(
     LaunchedEffect(session, listState, view.viewing, relayout) {
         withFrameNanos {}
         withFrameNanos {}
-        if (seen.settled) {
-            session.layout(rowsNow(listState, currentView), currentView.epoch, currentView.viewing)
-        }
+        seen.again { session.layout(rowsNow(listState, currentView), currentView.epoch, currentView.viewing) }
     }
 
     val jumps = rememberCoroutineScope()
@@ -928,35 +923,9 @@ private fun Modifier.upForOlder(asks: () -> Boolean, load: () -> Unit): Modifier
     true
 }
 
-/** How the list stands in one frame, and the view it was drawn from. */
-private data class ListLook(
-    val lines: List<LaidOut>,
-    val start: Int,
-    val end: Int,
-    val scrolling: Boolean,
-    val touching: Boolean,
-    val pending: Set<String>,
-    val epoch: ULong,
-    val viewing: ULong,
-)
-
 private fun lookNow(state: LazyListState, touching: Boolean, view: TimelineView): ListLook {
     val info = state.layoutInfo
     return ListLook(linesNow(state), info.viewportStartOffset, info.viewportEndOffset, state.isScrollInProgress, touching, view.pending, view.epoch, view.viewing)
-}
-
-/** Whether the list has settled ([SettledRule]). */
-private class SeenRows(density: Float) {
-    private val rule = SettledRule(density)
-
-    /** The last frame that was settled: what it showed needs no second report. */
-    var look: ListLook? = null
-        private set
-    val settled: Boolean get() = look != null
-
-    fun next(timeNs: Long, now: ListLook) {
-        look = now.takeIf { rule.next(timeNs, now.lines, now.touching, now.scrolling) }
-    }
 }
 
 private fun linesNow(state: LazyListState): List<LaidOut> =

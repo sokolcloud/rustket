@@ -81,6 +81,10 @@ class FakeRoom : RoomHandle {
         calls += "visible:$visible"
     }
 
+    override fun renewViewing() {
+        calls += "renew"
+    }
+
     /** The viewing of each `shown:` call, in order. */
     val viewings = CopyOnWriteArrayList<ULong>()
 

@@ -697,48 +697,52 @@ internal fun LeaveDialog(
  * An encrypted room's body ([EncryptionRules.body]): the key (a clock while the keys are
  * awaited), the title and the line, and the action that opens the sheet or the save screen.
  * Alone (no rows yet) it stands in the middle; [compact] above the rows it is one strip (the
- * title, one line, the action), so that the rows keep the screen; at a larger font the action
- * goes under the text, which needs the width.
+ * title, one line, the action), so that the rows keep the screen; where the strip is too narrow
+ * for both, the action goes under the text ([LargeFont.keyActionUnder]).
  */
 @Composable
 fun EncryptedBodyView(core: AppCore, serverId: String, body: EncryptedRoomBody, modifier: Modifier = Modifier, compact: Boolean = false) {
     val opens = body.opens
     if (compact) {
         val scale = LocalDensity.current.fontScale
-        val under = LargeFont.wraps(scale)
+        val height = LocalWindowLayout.current.heightDp
         val action = @Composable { place: Modifier ->
             if (body.action != null && opens != null) {
                 TextButton(onClick = { core.openEncryption(serverId, opens) }, modifier = place.heightIn(min = 48.dp)) { Text(tr(body.action)) }
             }
         }
         Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = modifier) {
-            Column(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        if (opens == null) AppIcons.Pending else AppIcons.EncryptionKey,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f).padding(vertical = 4.dp).semantics(mergeDescendants = true) { heading() }) {
-                        Text(
-                            tr(body.title),
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = LargeFont.lines(scale),
-                            overflow = TextOverflow.Ellipsis,
+            ByWidth { width ->
+                val under = LargeFont.keyActionUnder(scale, width.value, height)
+                Column(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
+                    // Measured after the button under it, which is never cut.
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f, fill = false)) {
+                        Icon(
+                            if (opens == null) AppIcons.Pending else AppIcons.EncryptionKey,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
                         )
-                        Text(
-                            tr(body.text),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = LargeFont.keyLines(scale),
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f).padding(vertical = 4.dp).semantics(mergeDescendants = true) { heading() }) {
+                            Text(
+                                tr(body.title),
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = LargeFont.keyTitleLines(scale, height),
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                tr(body.text),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = LargeFont.keyLines(scale, height),
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (!under) action(Modifier)
                     }
-                    if (!under) action(Modifier)
+                    if (under) action(Modifier.align(Alignment.End))
                 }
-                if (under) action(Modifier.align(Alignment.End))
             }
         }
         return

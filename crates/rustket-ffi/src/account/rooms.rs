@@ -132,6 +132,9 @@ pub(crate) enum RoomCmd {
         handle: u64,
         visible: bool,
     },
+    RenewViewing {
+        handle: u64,
+    },
     Older {
         handle: u64,
         reply: Reply<bool>,
@@ -885,6 +888,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             Some(HandleOf::Thread { .. }) => threads::set_visible(actor, handle, visible),
             _ => set_visible(actor, handle, visible),
         },
+        RoomCmd::RenewViewing { handle } => renew_viewing(actor, handle),
         RoomCmd::Older { handle, reply } => match actor.rooms.handles.get(&handle) {
             Some(HandleOf::Thread { .. }) => threads::older(actor, handle, reply),
             _ => older(actor, handle, reply),
@@ -3492,6 +3496,27 @@ fn marked_read(actor: &mut Actor, rid: &str, read: u64, result: rocketchat::Resu
 /// seen since an earlier one and nothing came after it: other reports from
 /// before the room was hidden count no more.
 fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
+    show(actor, handle, visible, false);
+}
+
+/// `Room.renew_viewing`: visible `handle` hidden and shown again by a host
+/// whose user did not leave the room, so the divider stays where it is.
+fn renew_viewing(actor: &mut Actor, handle: u64) {
+    let rid = match actor.rooms.handles.get(&handle) {
+        Some(HandleOf::Room(rid)) => rid,
+        Some(HandleOf::Thread { .. }) => return threads::renew_viewing(actor, handle),
+        _ => return,
+    };
+    let room = actor.rooms.rooms.get(rid);
+    let h = room.and_then(|r| r.handles.get(&handle));
+    if h.is_some_and(|h| h.visible) {
+        show(actor, handle, false, true);
+        show(actor, handle, true, true);
+    }
+}
+
+/// [`set_visible`]; `renewed`: for [`renew_viewing`].
+fn show(actor: &mut Actor, handle: u64, visible: bool, renewed: bool) {
     let Some(HandleOf::Room(rid)) = actor.rooms.handles.get(&handle).cloned() else {
         return;
     };
@@ -3525,7 +3550,9 @@ fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
         // Shown again: a new viewing (rule B; reports of hidden handles
         // never count).
         new_viewing(actor, &rid);
-        move_divider(actor, &rid);
+        if !renewed {
+            move_divider(actor, &rid);
+        }
     } else {
         // Another handle shows the room already: what that one reported stays.
         // This one starts over (a jump hides and shows it), and its host has

@@ -1087,6 +1087,42 @@ fn a_room_without_its_key_waits_for_a_member_not_for_the_passphrase() {
     room.detach();
 }
 
+/// A new user's passphrase waits to be saved and the key made for a room could
+/// not be stored: the body says what the composer says, not to save the
+/// passphrase.
+#[test]
+fn a_room_whose_key_failed_waits_as_its_composer_says() {
+    use rustket_ffi::{EncryptedBody, EncryptionBlock, RoomKeyState, SendAvailability};
+    use support::rooms::{RoomRec, open};
+
+    if proxied() {
+        return;
+    }
+    let (mock, _rooms) = mock(false);
+    mock.route("POST", "/api/v1/e2e.setRoomKeyID", ok());
+    mock.route(
+        "POST",
+        "/api/v1/e2e.updateGroupKey",
+        Reply::json(500, json!({"success": false})),
+    );
+    let store = Arc::new(HostStore::default());
+    let s = signed_in(&mock, "e2e-key-failed", &store);
+    wait_encryption(&s.rec, "the new keys", Encryption::PassphraseToSave);
+    let obs = RoomRec::new();
+    let room = open(&s.account, ENC, &obs).unwrap();
+    let t = obs.wait_timeline("the room's key failed", |t| {
+        t.header.encryption.key == RoomKeyState::Failed
+    });
+    assert_eq!(t.header.encryption.body, Some(EncryptedBody::WaitingKeys));
+    assert_eq!(
+        t.header.send,
+        SendAvailability::EncryptionRequired {
+            block: EncryptionBlock::WaitingKeys
+        }
+    );
+    room.detach();
+}
+
 /// Messages outside the room's timeline are decrypted before their rows:
 /// a thread list's parent, the thread's replies, the pinned and starred
 /// pages, and a quote of a message found nowhere (fetched once). Seen red:

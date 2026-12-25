@@ -116,6 +116,8 @@ class RoomReadingTest {
         // Each layout names the viewing of the view it was drawn from.
         assertEquals(2, Regex("""session\.layout\((.*)\b(drawn|currentView)\.epoch, \2\.viewing\)""").findAll(screen).count())
         assertEquals(2, Regex("""session\.layout\(""").findAll(screen).count())
+        // And only what a list shows that has settled ([SeenFrames], SeenTest).
+        assertEquals(2, Regex("""seen\.(next|again)(\(.*\))? \{ session\.layout\(""").findAll(screen).count())
     }
 
     @Test

@@ -22,8 +22,10 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -57,6 +59,9 @@ class ShowCoreTest {
             }
             return room(rid).also { it.observer = observer }
         }
+
+        override suspend fun openThread(account: Account, rid: String, tmid: String, observer: RoomObserver): RoomHandle =
+            room("$rid/$tmid").also { it.observer = observer }
 
         override suspend fun createRoom(account: Account, room: NewRoom): String = throw AssertionError("no create")
 
@@ -151,6 +156,33 @@ class ShowCoreTest {
         assertEquals(10, targets.size)
         assertFalse(r5.calls.contains("detach"))
         assertEquals(OpenRoom(id, "R9"), core.nav.value.below.last().room)
+    }
+
+    /** A room's session and a thread's, each made with the suspension of their account. */
+    @Test
+    fun aMessageAskedForWhileTheAccountIsSuspendedIsShownAfterTheResume() = runBlocking<Unit> {
+        val id = signedIn()
+        val entry = core.accounts.value.single()
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        val a = onScreen(id, "A")
+        val answer: suspend (String, Long?) -> Reveal = { _, _ ->
+            if (entry.account.state().phase == AccountPhase.Suspended) throw FfiException.NotConnected() else Reveal.SHOWN
+        }
+        for ((fake, place) in listOf(room("A") to MessagePlace(null, 5), room("A/t") to MessagePlace("t", 5))) {
+            fake.revealAnswer = answer
+            core.toBackground()
+            entry.timed.await("suspended") { it.snapshot.phase == AccountPhase.Suspended }
+            core.showMessage(ShowRoom.Id(OpenRoom(id, "A")), "m", place).join()
+            val s = if (place.threadId == null) a else core.threadSession.await("the thread") { it != null }!!
+            s.phase.await("open") { it == RoomPhase.Open }
+            fake.publish(timeline(message("m", 5), message("n", 6)))
+            s.revealing.await("waits") { it }
+            // Without the wait it is asked and refused now, and given up.
+            withTimeoutOrNull(500) { s.revealing.first { !it } }
+            core.toForeground()
+            assertEquals(ScrollTarget.Row("m", newViewing = true), s.scroll.await("shown") { it != null }!!.target)
+            assertTrue(core.messages.value.isEmpty())
+        }
     }
 
     @Test

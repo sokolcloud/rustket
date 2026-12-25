@@ -110,13 +110,42 @@ class SeenTest {
         assertFalse("other lines altogether", next(LaidOut("m:z", 0, 100)))
     }
 
+    @Test
+    fun onlyWhatASettledListShowsIsReportedAndOnce() {
+        val frames = SeenFrames(density = 1f)
+        var at = 0L
+        var reports = 0
+        fun next(offset: Int, finger: Boolean = false, scrolling: Boolean = false, viewing: ULong = 1u): Boolean {
+            at += 16_666_667
+            val look = ListLook(listOf(LaidOut("m:a", offset, 100)), 0, 600, scrolling, finger, emptySet(), 1u, viewing)
+            return frames.next(at, look) { reports++ }
+        }
+        // A fling: judged frame by frame, nothing reported, neither when asked again.
+        for (i in 0..9) assertTrue(next(i * 50, scrolling = true))
+        frames.again { reports++ }
+        assertTrue(next(450))
+        assertEquals(0, reports)
+        // At rest: reported once, and the next frame matters only when something changes.
+        assertFalse(next(450))
+        assertFalse(next(450))
+        assertEquals(1, reports)
+        frames.again { reports++ }
+        assertEquals(2, reports)
+        // The same rows of another viewing.
+        assertFalse(next(450, viewing = 2u))
+        assertEquals(3, reports)
+        // A finger on it: every frame is judged, at once and once it has gone slowly for a while.
+        for (i in 1..20) assertTrue(next(450 + i, finger = true, scrolling = true, viewing = 2u))
+        assertTrue("$reports", reports > 4)
+    }
+
     /** A room of 100 messages of 60 dp in a list 600 dp high, at its end, on a screen of 60 frames a second. */
-    private inner class Phone(private val firstUnread: String?, private var reading: RoomReading) {
+    private inner class Phone(private var firstUnread: String?, private var reading: RoomReading) {
         private val density = 2.625f
-        private val rows: List<MessageRow> = (0 until 100).map { message("$it", 1_000L + it) }
+        private var rows: List<MessageRow> = (0 until 100).map { message("$it", 1_000L + it) }
         private var viewing: ULong = 1u
         private var renewals = 0
-        private val rule = SettledRule(density)
+        private val frames = SeenFrames(density)
         private var at = 0L
 
         /** How far the list is scrolled up, in dp. */
@@ -151,11 +180,21 @@ class SeenTest {
             answer()
         }
 
-        /** The facade's answer to a room hidden and shown: the snapshot of another viewing. */
+        /** A message comes that nobody has seen: the first unread, with another viewing. */
+        suspend fun comes() {
+            firstUnread = "${rows.size}"
+            rows = rows + message("${rows.size}", 1_000L + rows.size)
+            viewing++
+            reads(RoomReading.FIRST_UNREAD)
+        }
+
+        /** How often the app began a new viewing. */
+        val renewed: Int get() = room.calls.count { it == "renew" }
+
+        /** The facade's answer to that: the snapshot of another viewing. */
         private suspend fun answer() {
-            val hidden = room.calls.count { it == "visible:false" }
-            if (hidden == renewals) return
-            renewals = hidden
+            if (renewed == renewals) return
+            renewals = renewed
             viewing++
             room.publish(timeline())
             session.view.await("the new viewing") { it.viewing == viewing }
@@ -166,11 +205,12 @@ class SeenTest {
             at += 16_666_667
             up = (up + speed / 60).coerceIn(0.0, 100 * 60.0 - 600)
             // Laid out from the bottom, the newest first.
-            val lines = (0 until 100).map { LaidOut("m:${99 - it}", ((it * 60 - up) * density).roundToInt(), (60 * density).toInt()) }
+            val lines = rows.indices.map { LaidOut("m:${rows.lastIndex - it}", ((it * 60 - up) * density).roundToInt(), (60 * density).toInt()) }
                 .filter { it.offset + it.size > 0 && it.offset < 600 * density }
-            if (!rule.next(at, lines, finger, scrolling = finger || speed != 0.0)) return
             val view = session.view.value
-            session.layout(VisibleRows.of(lines, 0, (600 * density).toInt()) { false }, view.epoch, view.viewing)
+            val end = (600 * density).toInt()
+            val look = ListLook(lines, 0, end, scrolling = finger || speed != 0.0, finger, view.pending, view.epoch, view.viewing)
+            frames.next(at, look) { session.layout(VisibleRows.of(lines, 0, end) { false }, view.epoch, view.viewing) }
             answer()
         }
 
@@ -189,10 +229,10 @@ class SeenTest {
             rest()
         }
 
-        /** The messages that count as seen: all between those reported since the room was last hidden. */
+        /** The messages that count as seen: all between those reported since the viewing last began. */
         val seen: IntRange
             get() {
-                val ids = room.calls.drop(room.calls.lastIndexOf("visible:false") + 1)
+                val ids = room.calls.drop(room.calls.lastIndexOf("renew") + 1)
                     .filter { it.startsWith("shown:") }.map { it.removePrefix("shown:").toInt() }
                 return if (ids.isEmpty()) IntRange.EMPTY else ids.min()..ids.max()
             }
@@ -219,20 +259,44 @@ class SeenTest {
         p.open()
         repeat(4) { p.read(300) }
         assertTrue("${p.up}", p.up > 15 * 60)
-        assertEquals("one viewing", 0, p.room.calls.count { it == "visible:false" })
+        assertEquals("one viewing", 0, p.renewed)
         assertTrue("seen: ${p.seen}", 80 in p.seen && 99 in p.seen)
     }
 
     @Test
-    fun aRoomThatAsksTheServerIsHiddenOnlyOnceItHasTheAnswer() = runBlocking<Unit> {
+    fun aRoomThatAsksTheServerBeginsAViewingOnlyOnceItHasTheAnswer() = runBlocking<Unit> {
         val p = Phone(firstUnread = null, reading = RoomReading.ASKING_SERVER)
         p.open()
         p.fling()
-        assertEquals("the question goes on", 0, p.room.calls.count { it == "visible:false" })
+        assertEquals("the question goes on", 0, p.renewed)
         assertEquals("and nothing is reported meanwhile", 90..99, p.seen)
         p.reads(RoomReading.OLDER_MESSAGES)
-        assertEquals(1, p.room.calls.count { it == "visible:false" })
+        assertEquals(1, p.renewed)
         p.rest()
         assertFalse("seen: ${p.seen}", p.seen.isEmpty() || 80 in p.seen)
+    }
+
+    @Test
+    fun aRoomThatWaitsForNothingBeginsAViewingOnlyOnceSomethingComes() = runBlocking<Unit> {
+        val p = Phone(firstUnread = null, reading = RoomReading.NOT_WAITING)
+        p.open()
+        p.fling()
+        assertEquals(0, p.renewed)
+        assertTrue("what is on screen is reported all the same", "shown:${99 - (p.up / 60).toInt() - 3}" in p.room.calls)
+        // The core drops what it was told only when nothing of it reaches the new message: the app begins anew.
+        p.comes()
+        p.rest()
+        assertEquals(1, p.renewed)
+        assertFalse("seen: ${p.seen}", p.seen.isEmpty() || 100 in p.seen)
+    }
+
+    @Test
+    fun aRenewedViewingIsNoLeaving() = runBlocking<Unit> {
+        // The facade moves the divider of a room that was hidden (Room.renew_viewing does not).
+        val p = Phone(firstUnread = "80", reading = RoomReading.FIRST_UNREAD)
+        p.open()
+        p.fling()
+        assertEquals(1, p.renewed)
+        assertEquals(listOf("visible:true"), p.room.calls.filter { it.startsWith("visible:") })
     }
 }

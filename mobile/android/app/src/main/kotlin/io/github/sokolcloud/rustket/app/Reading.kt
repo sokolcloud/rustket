@@ -50,9 +50,10 @@ object VisibleRows {
  * the next snapshot reports where the jump landed.
  *
  * The facade takes all between two rows of one viewing for seen. So where a movement has passed a
- * message that nobody saw ([ReportGap]), the room is hidden and shown first too ([renew]), and
- * the rows are reported from the next snapshot. Not while the facade [asks] the server, whose
- * question that would end: until then nothing is reported.
+ * message that nobody saw ([ReportGap]), a new viewing begins first too ([renew]), and the rows
+ * are reported from the next snapshot. Not while the facade asks the server, whose question that
+ * would end: until then nothing is reported. And not in a room that waits for nothing: the facade
+ * starts over by itself when something comes there ([reads]).
  *
  * Only the list itself calls [layout], and only with rows that are settled on screen
  * ([SettledRule]). [layoutGone] when that list leaves the composition, so that the one that
@@ -69,17 +70,17 @@ class ShownReporter(private val renew: () -> Unit = {}, private val report: (id:
     private var over: ULong? = null
 
     /**
-     * What was reported since the room was last hidden, each with the turn in which it was so
+     * What was reported since the app last ended a viewing, each with the turn in which it was so
      * last. Kept when the number changes: the facade may have kept its own then or dropped it.
      */
     private val seen = HashMap<String, ReportGap.Told>()
 
-    /** Grows with each number since the room was last hidden. */
+    /** Grows with each number since the app last ended a viewing. */
     private var turn = 0
 
     /** A new viewing has to begin before anything is reported. */
     private var due = false
-    private var asks = false
+    private var reading = RoomReading.NOT_WAITING
 
     /**
      * The rows on screen now, drawn from a snapshot of [viewing]. [loaded]: the messages of the
@@ -97,7 +98,7 @@ class ShownReporter(private val renew: () -> Unit = {}, private val report: (id:
         if (due || rows.all { it in reported }) return
         if (loaded != null) {
             val shown = rows.mapTo(HashSet()) { it.id }
-            if (ReportGap.starts(seen, shown, turn, loaded)) {
+            if (reading != RoomReading.NOT_WAITING && ReportGap.starts(seen, shown, turn, loaded)) {
                 due = true
                 renewDue()
                 return
@@ -115,19 +116,19 @@ class ShownReporter(private val renew: () -> Unit = {}, private val report: (id:
         ended()
     }
 
-    /** Whether the facade is asking the server about the room ([RoomReading.ASKING_SERVER]). */
-    fun asks(asks: Boolean) {
-        this.asks = asks
+    /** What the room waits for ([TimelineSnapshot.reading]). */
+    fun reads(reading: RoomReading) {
+        this.reading = reading
         renewDue()
     }
 
     private fun renewDue() {
-        if (!due || asks || paused || !visible) return
+        if (!due || reading == RoomReading.ASKING_SERVER || paused || !visible) return
         ended()
         renew()
     }
 
-    /** The viewing ended by hiding the room. */
+    /** The viewing ended: the room was hidden, or a new one begins. */
     private fun ended() {
         over = viewing
         seen.clear()
@@ -230,6 +231,41 @@ class SettledRule(private val density: Float) {
 
         /** The speed is that of the last thirtieth of a second: a finger may move the list in every other frame only. */
         const val STRETCH_NS = 33_333_333L
+    }
+}
+
+/** How the list stands in one frame, and the view it was drawn from. */
+data class ListLook(
+    val lines: List<LaidOut>,
+    val start: Int,
+    val end: Int,
+    val scrolling: Boolean,
+    val touching: Boolean,
+    val pending: Set<String>,
+    val epoch: ULong,
+    val viewing: ULong,
+)
+
+/** The list's frames: what it shows is reported only once it has settled ([SettledRule]). */
+class SeenFrames(density: Float) {
+    private val rule = SettledRule(density)
+
+    /** The last frame, if it was settled: what it showed needs no second report. */
+    var look: ListLook? = null
+        private set
+
+    /** The frame at [timeNs] shows [now]; [report] is called when that counts and is new. Whether the next frame has to be judged too. */
+    fun next(timeNs: Long, now: ListLook, report: () -> Unit): Boolean {
+        val told = look
+        val settled = rule.next(timeNs, now.lines, now.touching, now.scrolling)
+        look = now.takeIf { settled }
+        if (settled && now != told) report()
+        return !settled || now.scrolling || now.touching
+    }
+
+    /** Reports once more what a list that has settled shows. */
+    fun again(report: () -> Unit) {
+        if (look != null) report()
     }
 }
 

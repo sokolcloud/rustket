@@ -203,10 +203,12 @@ pub enum EncryptedBody {
     /// `Account.encryption_unlock` first.
     EnterPassphrase,
     /// A generated passphrase waits to be saved
-    /// (`Account.encryption_passphrase`). Not while the room's key has not
-    /// arrived: saving does not bring it.
+    /// (`Account.encryption_passphrase`). Not while the room's key is
+    /// `WaitingKeys` or `Failed`: saving does not bring it.
     SavePassphrase,
-    /// The room's key has not arrived: another member has to share it.
+    /// The room's key has not arrived: another member has to share it. Also
+    /// while a passphrase waits to be saved, and then for a `Failed` key too,
+    /// as the composer's block says.
     WaitingKeys,
 }
 
@@ -379,7 +381,9 @@ pub(crate) fn room(ws: &Workspace, rid: &str) -> RoomEncryption {
         files_encrypted,
         body: status::body_state(ws, rid).map(|b| match b {
             BodyState::EnterPassword => EncryptedBody::EnterPassphrase,
-            BodyState::SavePassword if key == RoomKeyState::WaitingKeys => {
+            BodyState::SavePassword
+                if matches!(key, RoomKeyState::WaitingKeys | RoomKeyState::Failed) =>
+            {
                 EncryptedBody::WaitingKeys
             }
             BodyState::SavePassword => EncryptedBody::SavePassphrase,

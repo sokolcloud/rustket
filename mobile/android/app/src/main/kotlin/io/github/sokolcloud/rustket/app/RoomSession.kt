@@ -66,6 +66,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 interface RoomHandle {
     fun setVisible(visible: Boolean)
 
+    /** A new viewing of the visible room, which nobody left: its unread divider stays (`Room.renew_viewing`). */
+    fun renewViewing()
+
     /** Row [id] was on screen, drawn from a snapshot of [viewing] (`Room.message_shown`). */
     fun messageShown(id: String, viewing: ULong)
 
@@ -223,6 +226,8 @@ interface RoomHandle {
 
 class FfiRoomHandle(private val room: Room) : RoomHandle {
     override fun setVisible(visible: Boolean) = room.setVisible(visible)
+
+    override fun renewViewing() = room.renewViewing()
 
     override fun messageShown(id: String, viewing: ULong) = room.messageShown(id, viewing)
 
@@ -445,7 +450,7 @@ class RoomSession(
     @Volatile private var topOnScreen = false
     private var drawnDivider: String? = null
     private var list: ListMemory? = null
-    private val reporter = ShownReporter(renew = ::showAnew) { id, viewing -> handle?.messageShown(id, viewing) }
+    private val reporter = ShownReporter(renew = { handle?.renewViewing() }) { id, viewing -> handle?.messageShown(id, viewing) }
     private val trigger = PagingTrigger()
     private val phaseFlow = MutableStateFlow<RoomPhase>(RoomPhase.Opening)
     private val viewFlow = MutableStateFlow(TimelineView.EMPTY)
@@ -735,7 +740,7 @@ class RoomSession(
      * view of [next] replaces it, so that the end of a wait never takes a bar away early.
      */
     private fun noteReading(next: RoomReading, barShown: Boolean) {
-        reporter.asks(next == RoomReading.ASKING_SERVER)
+        reporter.reads(next)
         if (next == reading) return
         reading = next
         waitJob?.cancel()
@@ -948,18 +953,14 @@ class RoomSession(
         if (closed) return@synchronized
         // A jump ends a reply's focus: the list went to it, or the user went elsewhere.
         endFocus(restart = false)
-        showAnew()
+        if (applied) {
+            handle?.setVisible(false)
+            handle?.setVisible(true)
+        }
         val fresh = rows?.takeIf { epoch == this.epoch }
         onScreen = fresh?.mapTo(HashSet()) { it.id } ?: emptySet()
         reporter.restart(renewed = applied)
         noteFirstBelow()
-    }
-
-    /** Under [lock]: a visible room begins a new viewing; its number comes with the next snapshot. */
-    private fun showAnew() {
-        if (!applied) return
-        handle?.setVisible(false)
-        handle?.setVisible(true)
     }
 
     /**

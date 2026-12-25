@@ -247,6 +247,12 @@ fun BoundedRows(max: Dp, modifier: Modifier = Modifier, content: @Composable (si
     }
 }
 
+/** [content] with the width it is given (a pane, a window), for what stands beside or under each other by it. */
+@Composable
+fun ByWidth(content: @Composable (width: Dp) -> Unit) {
+    BoxWithConstraints { content(maxWidth) }
+}
+
 /**
  * A form field of a [ScreenColumn] that comes into view whole, its label and supporting text
  * included: the text field itself keeps only its inner line in view, which leaves an outlined

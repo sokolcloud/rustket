@@ -534,6 +534,12 @@ class AccessibilityTest {
         assertTrue(LargeFont.uploadButtonsUnder(1.3f, low))
         assertFalse(LargeFont.uploadButtonsUnder(1.15f, low))
         assertFalse(LargeFont.uploadButtonsUnder(2f, low - 1))
+        // An encrypted room's button stands under the text where both have no room beside each other, never in a low window.
+        assertEquals(listOf(false, false, true, true), listOf(1f, 1.15f, 1.3f, 2f).map { LargeFont.keyActionUnder(it, 411f, low) })
+        assertFalse("a tablet", LargeFont.keyActionUnder(2f, 800f, low))
+        assertFalse(LargeFont.keyActionUnder(2f, 411f, low - 1))
+        assertEquals(listOf(3, 6, 2, 1), listOf(LargeFont.keyLines(1f, low), LargeFont.keyLines(2f, low), LargeFont.keyLines(1.3f, low - 1), LargeFont.keyLines(2f, low - 1)))
+        assertEquals(listOf(1, 2, 1), listOf(LargeFont.keyTitleLines(1f, low), LargeFont.keyTitleLines(2f, low), LargeFont.keyTitleLines(2f, low - 1)))
         // A dialog's title scrolls with its text only where the text has no room under it.
         assertTrue(LargeFont.titleScrolls(1.3f, low - 1))
         assertFalse(LargeFont.titleScrolls(1.15f, low - 1))

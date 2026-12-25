@@ -1528,13 +1528,18 @@ the notice.
     divider, or jumps to it, is marked as soon as the first unread row is
     reported, the rows below the first screen included. A host can be
     stricter about a fast scroll: after a movement that passed rows without
-    showing them it begins a new viewing (`set_visible(false)`, then
-    `set_visible(true)`) before it reports, while `reading` is `FirstUnread`,
-    `OlderMessages` or `CatchingUp` (rows reported during a catch-up count
-    after it). The Android app does so (`ReportGap`), and the iPhone app is
-    to. For such a rule it keeps
-    what it reported since it last did that, across every other new
-    `viewing` (below).
+    showing them it begins a new viewing (`renew_viewing()`) before it
+    reports, while `reading` is `FirstUnread`, `OlderMessages` or
+    `CatchingUp` (rows reported during a catch-up count after it). Under
+    `AskingServer`, whose question a new viewing would end, it reports
+    nothing until the answer is in, and then begins one. Under `NotWaiting`
+    it reports without one, since a row with a call needs its report; what it
+    reported there counts for the next judgement. `renew_viewing()` is
+    `set_visible(false)` and `set_visible(true)` for a user who did not leave:
+    the unread divider stays where the reading began (the pair moves it to
+    what is unread now). The Android app does so (`ReportGap`), and the iPhone
+    app is to. For such a rule it keeps what it reported since it last did
+    that, across every other new `viewing` (below).
 
     The range starts over whenever it could bracket a first unread it
     never showed: when the room becomes visible again (reports of hidden
@@ -1614,15 +1619,15 @@ the notice.
     this layout, each with this number. What it forgets is only which rows
     need no second report. A host with a gap rule of its own (above) keeps
     what it needs for that: which rows it reported since it last hid and
-    showed this handle itself, and their times. A new number does not say
-    that the facade dropped the range: it keeps it when a second handle is
+    showed this handle or renewed its viewing itself, and their times. A new
+    number does not say that the facade dropped the range: it keeps it when a second handle is
     shown and when another message becomes the first unread that no report
     covers from both sides, and a row reported under the new number then
     widens the old range. So the host judges a movement by all it reported
     since its own last new viewing, not since the last number; where the
     facade had dropped the range that costs one more new viewing, no mark.
-    Only its own `set_visible(false)` and `set_visible(true)` empties that
-    memory. There is nothing else to watch:
+    Only its own `renew_viewing()`, or `set_visible(false)` and
+    `set_visible(true)`, empties that memory. There is nothing else to watch:
     not the account's `sync`, not the connection, not `saved_rows`, and no
     report is due by itself after `set_visible(true)`, whose viewing comes
     with the next snapshot. A second handle that becomes visible grows it
@@ -4308,8 +4313,9 @@ What a host reads:
   `Establishing`, `WaitingKeys`, `Ready`, `Failed`; `body`
   (`EncryptedBody`), when set, what the room's body shows above its rows:
   `EnterPassphrase`, `SavePassphrase` (the account's state says the rest),
-  `WaitingKeys`, also while a passphrase waits to be saved: only a member
-  can share the key, and the account's own banner asks for the saving.
+  `WaitingKeys`, also while a passphrase waits to be saved, for a `key` that
+  is `WaitingKeys` or `Failed`: only a member can share the key, or the
+  facade tries again, and the account's own banner asks for the saving.
 - The room list's preview, a thread list's row, a thread's title, a
   `tshow` row's excerpt and a `message_list` hit show a decrypted message's
   text, and the encrypted placeholder (`preview.encrypted`, an empty hit
@@ -6231,10 +6237,10 @@ encrypted with a key that never leaves the device.
   handler: requests run in spawned tasks that post their results back, so a
   slow server never holds up other calls on the account. Synchronous methods
   (`state`, `room_list`, `snapshot`, `set_observer`, `cancel_login`,
-  `set_visible`, `message_shown`, `detach`, …) never wait for the actor and
-  may be called from any thread, a callback included. Those that change
-  something (`cancel_login`, `set_visible`, `message_shown`, `discard`,
-  `set_room_filter`, and
+  `set_visible`, `renew_viewing`, `message_shown`, `detach`, …) never wait
+  for the actor and may be called from any thread, a callback included. Those that change
+  something (`cancel_login`, `set_visible`, `renew_viewing`,
+  `message_shown`, `discard`, `set_room_filter`, and
   `reconnect` on a running account) only queue a command: their effect
   shows in a later snapshot, not when they return.
 - **The answer follows the state.** Except for `AccountStopped`: when an
@@ -8303,8 +8309,8 @@ it shows counts as seen (`SettledRule`):
 (`ReportGap`), since the facade takes all between two reported rows for seen:
 
 - `loaded`: the timeline's messages, oldest first; `told`: for each `viewing`
-  since the room was last hidden the messages last reported in it, the last one
-  being now; `shown`: those on screen. All are ranges of numbers, each number a
+  since the app last hid the room or renewed its viewing the messages last
+  reported in it, the last one being now; `shown`: those on screen. All are ranges of numbers, each number a
   message's id and its time.
 - `begins`: a loaded message lies between two others that were both reported
   later than it. What is gone from the timeline stood among those of its time.

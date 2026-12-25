@@ -1287,6 +1287,18 @@ pub(super) fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
     }
 }
 
+/// `Room.renew_viewing` on a thread handle: a visible one hidden and shown.
+pub(super) fn renew_viewing(actor: &mut Actor, handle: u64) {
+    let visible = thread_of(actor, handle)
+        .and_then(|(rid, tmid)| thread_mut(actor, &rid, &tmid))
+        .and_then(|t| t.handles.get(&handle))
+        .is_some_and(|h| h.visible);
+    if visible {
+        set_visible(actor, handle, false);
+        set_visible(actor, handle, true);
+    }
+}
+
 /// The position of thread row `id` that a report counts: a sent reply
 /// the thread shows (not pending, not ephemeral), or the parent. `None` for
 /// anything else.

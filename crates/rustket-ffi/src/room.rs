@@ -335,11 +335,24 @@ impl Room {
         });
     }
 
+    /// Begins a new viewing of a visible room whose user did not leave it:
+    /// what was reported (`message_shown`) counts no more, as after
+    /// `set_visible(false)` and `set_visible(true)`, but the unread divider
+    /// stays where it is. For a host's gap rule (the guide: Rooms, Marking
+    /// read). The new number comes with the next snapshot. Nothing on a
+    /// hidden handle.
+    pub fn renew_viewing(&self) {
+        self.post(RoomCmd::RenewViewing {
+            handle: self.handle,
+        });
+    }
+
     /// Reports that message `message_id` (a row's `id`) is on screen in this
     /// handle's list. Report every row as it becomes visible, in any order
-    /// (Compose: the list's visible items; iOS: the frames of the list's rows
-    /// while it is settled or under a finger, never `onAppear`, which also
-    /// runs for rows made ahead of the screen).
+    /// (Compose: the list's visible items; iOS: the frames of the list's rows,
+    /// never `onAppear`, which also runs for rows made ahead of the screen),
+    /// while the list is at rest or has gone slowly with a finger for a moment
+    /// (the guide's `seen.json`, Rule tables).
     ///
     /// `viewing` is the one of the snapshot the row was laid out from
     /// (`TimelineSnapshot.viewing`, not of the newest one received): a report

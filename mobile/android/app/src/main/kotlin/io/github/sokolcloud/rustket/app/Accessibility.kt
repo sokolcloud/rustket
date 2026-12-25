@@ -586,8 +586,21 @@ object LargeFont {
     /** The lines of the connection strip's sentence. */
     fun stripLines(scale: Float): Int = if (wraps(scale)) 4 else 2
 
-    /** The lines of the sentence above an encrypted room's messages: the longest is whole, but for a long name in it. */
-    fun keyLines(scale: Float): Int = if (wraps(scale)) 6 else 3
+    /** The lines of the title above an encrypted room's messages. */
+    fun keyTitleLines(scale: Float, windowHeightDp: Int): Int = if (windowHeightDp < QuoteBars.LOW_WINDOW_DP) 1 else lines(scale)
+
+    /** The lines of the sentence under it: the longest is whole, but for a long name in it; a low window keeps its height for a message. */
+    fun keyLines(scale: Float, windowHeightDp: Int): Int = when {
+        windowHeightDp < QuoteBars.LOW_WINDOW_DP -> if (scale >= 1.5f) 1 else 2
+        wraps(scale) -> 6
+        else -> 3
+    }
+
+    /** Whether the button of that strip, [widthDp] wide, stands under its text: beside it the text would have too little width. */
+    fun keyActionUnder(scale: Float, widthDp: Float, windowHeightDp: Int): Boolean =
+        windowHeightDp >= QuoteBars.LOW_WINDOW_DP && widthDp / scale < KEY_BESIDE_DP
+
+    private const val KEY_BESIDE_DP = 340f
 
     /** Whether a failed upload's buttons stand under its text; a low window has no height for that. */
     fun uploadButtonsUnder(scale: Float, windowHeightDp: Int): Boolean = scale >= 1.3f && windowHeightDp >= QuoteBars.LOW_WINDOW_DP

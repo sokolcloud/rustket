@@ -309,6 +309,44 @@ fn shown_again_waits_for_what_came_while_hidden() {
     wait_reads(&s.mock, MAIN, 2);
 }
 
+/// A host that begins a new viewing for a user who did not leave: the divider
+/// stays where the reading began, the number grows and what was reported
+/// before counts no more. A room hidden and shown gets the divider anew. Seen
+/// to catch: `renew_viewing` moving the divider, and keeping the number.
+#[test]
+fn a_renewed_viewing_keeps_the_divider() {
+    if proxied() {
+        return;
+    }
+    let s = setup_b("read-b-renew");
+    let (room, obs) = opened(&s, MAIN);
+    // Not on a hidden handle.
+    room.renew_viewing();
+    let first = mid(MAIN, 119);
+    let at = |t: &TimelineSnapshot| t.unread_divider_id.clone();
+    room.set_visible(true);
+    shown(&room, mid(MAIN, 119));
+    wait_reads(&s.mock, MAIN, 1);
+    read_upto(&s.mock, MAIN, T0 + 119_000, T0 + 500_000);
+    new_message(&s, MAIN, "m-new", T0 + 600_000, T0 + 119_000);
+    let t = obs.wait_timeline("the new message", |t| {
+        t.first_unread_id.as_deref() == Some("m-new")
+    });
+    assert_eq!(at(&t).as_deref(), Some(first.as_str()));
+
+    room.renew_viewing();
+    let renewed = obs.wait_timeline("a new viewing", |n| n.viewing > t.viewing);
+    assert_eq!(at(&renewed).as_deref(), Some(first.as_str()));
+    room.message_shown("m-new".into(), t.viewing);
+    no_more_reads(&s.mock, &room, MAIN, 1);
+
+    room.set_visible(false);
+    room.set_visible(true);
+    obs.wait_timeline("the divider above the new message", |t| {
+        at(t).as_deref() == Some("m-new")
+    });
+}
+
 /// A message that came while the app was suspended: after the resume the
 /// visible room is brought up to date but not marked until the message is
 /// reported. Seen to catch: `on_reconnect`'s mark not gated.
