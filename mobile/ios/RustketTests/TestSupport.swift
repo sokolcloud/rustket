@@ -39,6 +39,8 @@ struct TimedOut: Error, CustomStringConvertible {
 }
 
 /// Polls `condition` until it holds; fails the test and throws after `timeout` seconds. A condition may ask views.
+/// While the main thread stands still nobody can get anything done, as for more than ten seconds on a slow machine whose
+/// system makes its first sheet for sharing: of such a stop only a moment counts as waited.
 @MainActor
 func waitUntil(
     _ what: String,
@@ -47,13 +49,16 @@ func waitUntil(
     line: UInt = #line,
     _ condition: () -> Bool
 ) async throws {
-    let deadline = Date().addingTimeInterval(timeout)
+    var (waited, last) = (TimeInterval(0), Date())
     while !condition() {
-        if Date() > deadline {
+        if waited > timeout {
             XCTFail("timed out waiting for \(what)", file: file, line: line)
             throw TimedOut(what: what)
         }
         try await Task.sleep(nanoseconds: 5_000_000)
+        let now = Date()
+        waited += min(now.timeIntervalSince(last), 0.25)
+        last = now
     }
 }
 

@@ -34,7 +34,7 @@ final class RoomCoveredTests: RoomReadingTestCase {
         sheet.view = words
         sheet.sheetPresentationController?.detents = [.medium()]
         let alert = UIAlertController(title: "words", message: nil, preferredStyle: .alert)
-        let share = UIActivityViewController(activityItems: [URL(fileURLWithPath: "/")], applicationActivities: nil)
+        let share = UIActivityViewController(activityItems: ["words"], applicationActivities: nil)
         let pop = UIViewController()
         pop.modalPresentationStyle = .popover
         for (what, over) in [("a sheet", sheet), ("an alert", alert), ("sharing", share), ("a popover", pop)] {
