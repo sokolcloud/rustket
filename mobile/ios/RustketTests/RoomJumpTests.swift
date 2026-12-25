@@ -58,17 +58,23 @@ final class RoomJumpTests: RoomReadingTestCase {
         }
     }
 
-    /// So high below the upper edge that is not free, which is another one on each phone.
+    /// So high between the bars, which are others on each phone, and the field.
     private func openLow(_ height: CGFloat) async throws {
         let low = Records.timeline(rows(0..<100, lines: 0), divider: "50", reading: .firstUnread, first: "50")
         try await open(low, .accessibilityMedium)
-        stage.window.frame.size.height = stage.window.safeAreaInsets.top + height
-        try await rest()
+        let page = try XCTUnwrap(stage.page)
+        // The home indicator can keep its place or lose it with the window's height.
+        for _ in 1...2 {
+            let room =
+                page.view.keyboardLayoutGuide.layoutFrame.minY - page.view.safeAreaInsets.top - page.place.least
+            stage.window.frame.size.height += height - room
+            try await rest()
+        }
     }
 
     /// The bar has just room. When it goes, the typing line has: the free area is a higher and another one.
     func testTheBarThatGoesLeavesTheMessageWhole() async throws {
-        try await openLow(253)
+        try await openLow(199)
         let before = try stage.now().free
         try await tap("bar.jump")
         try await waitUntil("the message") { self.toldEver.contains("50") }
@@ -152,7 +158,7 @@ final class RoomJumpTests: RoomReadingTestCase {
 
     /// Where a quarter of the list is less than the line above the first unread message.
     func testTheLineAboveIsSeenInALowList() async throws {
-        try await openLow(238)
+        try await openLow(184)
         try XCTUnwrap(stage.model).reading.jumpToFirstUnread()
         try await waitUntil("the message") { self.toldEver.contains("50") }
         try await rest()

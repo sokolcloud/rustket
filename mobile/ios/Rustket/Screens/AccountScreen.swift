@@ -34,6 +34,10 @@ struct AccountScreen: View {
             ConnectionCard(account: account)
             if app.showsSecretsInMemory { SecretsInMemoryLine() }
             ReadRuleChoice(rule: app.readRule)
+            Text(verbatim: texts.resolve(L10n.mobile_room_only_reading))
+                .font(.footnote)
+                .foregroundStyle(Color(.secondaryText))
+                .accessibilityIdentifier("home.missing")
             VStack(spacing: 12) {
                 LogoutButton(app: app, account: account)
                 SecondaryButton(label: L10n.status_menu_remove_server, role: .destructive) {

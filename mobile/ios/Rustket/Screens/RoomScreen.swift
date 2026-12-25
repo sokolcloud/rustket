@@ -45,10 +45,8 @@ struct RoomPage: View, Unprinted {
     @State private var stripHeight: CGFloat = 0
     @State private var barHeight: CGFloat = 0
     @State private var noteHeight: CGFloat = 0
-    @State private var slotHeight: CGFloat = 0
-    /// The line at the lower end. A value of its own: nothing of the screen's edge is in it.
-    @State private var endHeight: CGFloat = 0
-    @State private var newestHeight: CGFloat = 0
+    /// As the page tells it, after its layout.
+    @State private var composer = ComposerPlace(height: 0, topFits: true)
 
     /// What the rows are made with. Another one makes them all anew.
     private struct Look: Equatable {
@@ -65,55 +63,40 @@ struct RoomPage: View, Unprinted {
         let formats = RoomFormats(texts.language, zone: RowClock.zone, phone: RowClock.region)
         let place = RoomArea(model)
         let note = place == .list ? EncryptionNote(model.header) : nil
-        let reason = RoomEnd.reason(model.header)
-        // At large text these two are the list's last line: they would leave it no room.
-        let end =
-            isLarge
-            ? RoomEnd(note: note, reason: reason, hasLocked: model.hasLocked, isShort: true)
-            : RoomEnd(reason: reason, hasLocked: model.hasLocked)
+        let end = isLarge ? RoomEnd.of(model, note: note) : nil
         let hasStrip = account.strip.isShown
-        let below = isLarge ? 0 : endHeight
         // Nothing is read, and nothing can be marked, in a room that is only looked at.
         let bar = place == .list && model.header?.send != .notJoined ? model.reading.bar : nil
         // The first one is the last to go where there is little room.
         let optional = [
             hasStrip ? stripHeight : 0, bar == nil ? 0 : barHeight, note != nil && !isLarge ? noteHeight : 0,
-            slotHeight,
         ]
         GeometryReader { area in
-            let column = LayoutRules.roomColumn(total: area.size.height, bottom: below, optional: optional, row: row)
-            let heights = zip(optional, column.shown).map { $1 ? $0 : 0 }
-            let (top, bottom) = (heights[0] + heights[1] + heights[2], below + heights[3])
+            let column = LayoutRules.roomColumn(
+                total: area.size.height, bottom: composer.least, optional: optional, row: row)
+            let shown = column.shown.map { $0 && composer.topFits }
+            let top = zip(optional, column.shown).reduce(0) { $0 + ($1.1 ? $1.0 : 0) }
             let message = lowerBars?.message ?? 0
             ZStack {
-                messages(
-                    place, end: isLarge && !end.isEmpty ? end : nil, formats: formats, top: top,
-                    bottom: bottom + message,
-                    isShown: column.list > 0
-                )
-                // Read between the lines above them and those below, which lie over them on screen.
-                .accessibilitySortPriority(2)
-                // The short messages stand above the lines at the lower end.
+                messages(place, end: end, formats: formats, isLarge: isLarge, top: top, bottom: message)
+                    .ignoresSafeArea()
+                    .accessibilitySortPriority(1)
+                if place != .list {
+                    // Over the page and never over the composer, whose touches it would take.
+                    WithoutMessages(end: end, top: composer.topFits ? top : 0, bottom: message) { instead(place) }
+                        .background { if model.content == .empty { EmptyRoomWitness(reading: model.reading) } }
+                        .padding(.bottom, composer.height)
+                        .accessibilitySortPriority(2)
+                }
+                // The short messages stand above the composer.
                 Color.clear
                     .hasLowerBar("\(account.id)/\(model.rid)")
-                    .padding(.bottom, bottom)
+                    .padding(.bottom, composer.height)
                     .allowsHitTesting(false)
-                if place == .list, let words = model.reading.toNewest {
-                    NewestButton(words: words, count: model.reading.below) { [reading = model.reading] in
-                        reading.goToNewest()
-                    }
-                    .padding(.vertical, 4)
-                    // Neither over what stands above the messages nor over a short message.
-                    .optionalLine(isShown: column.list - message >= newestHeight, height: $newestHeight)
-                    .padding(.trailing, 12)
-                    .padding(.bottom, bottom + message)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                    .accessibilitySortPriority(1)
-                }
                 VStack(spacing: 0) {
                     if hasStrip {
                         StripOverRooms(account: account, savedRows: model.savedRows)
-                            .optionalLine(isShown: column.shown[0], height: $stripHeight)
+                            .optionalLine(isShown: shown[0], height: $stripHeight)
                             .accessibilitySortPriority(5)
                     }
                     if let bar {
@@ -123,29 +106,15 @@ struct RoomPage: View, Unprinted {
                             reading.markRead()
                         }
                         // Not before the list knows how much of it is covered.
-                        .optionalLine(isShown: column.shown[1] && barHeight > 0, height: $barHeight)
+                        .optionalLine(isShown: shown[1] && barHeight > 0, height: $barHeight)
                         .accessibilitySortPriority(4)
                     }
                     if let note, !isLarge {
                         EncryptionStrip(note: note)
-                            .optionalLine(isShown: column.shown[2], height: $noteHeight)
+                            .optionalLine(isShown: shown[2], height: $noteHeight)
                             .accessibilitySortPriority(3)
                     }
                     Spacer(minLength: 0)
-                    VStack(spacing: 0) {
-                        TypingSlot(sentence: model.phase == .open ? model.typing : nil)
-                            .optionalLine(isShown: column.shown[3], height: $slotHeight)
-                        if !isLarge {
-                            RoomEndLine(end: end)
-                                .overlay(alignment: .top) { Divider() }
-                                .onGeometryChange(for: CGFloat.self) {
-                                    $0.size.height
-                                } action: {
-                                    endHeight = $0
-                                }
-                        }
-                    }
-                    .background(Color(.systemBackground), ignoresSafeAreaEdges: [.bottom, .horizontal])
                 }
             }
         }
@@ -156,6 +125,15 @@ struct RoomPage: View, Unprinted {
         .navigationTitle(Text(verbatim: name))
         .onChange(of: model.failures) {
             if phase == .active, let sentence = model.lastFailure { Say.sentence(sentence, in: texts) }
+        }
+        .onChange(of: model.writing.composer.failures) {
+            if phase == .active, let error = model.writing.composer.error { Say.sentence(error, in: texts) }
+        }
+        .onChange(of: model.writing.said) { _, said in
+            if let said { Say.words(said.words(texts), in: texts) }
+        }
+        .onChange(of: model.writing.composer.sent) {
+            if model.reading.toNewest != nil { model.reading.goToNewest() }
         }
         .onChange(of: look(formats), initial: true) { _, look in draw(look) }
         .onChange(of: model.reading.said) { _, said in
@@ -173,34 +151,35 @@ struct RoomPage: View, Unprinted {
     /// Nothing until it is known.
     private var name: String { RoomFacts(account, model)?.name ?? String() }
 
-    @ViewBuilder
     private func messages(
-        _ place: RoomArea, end: RoomEnd?, formats: RoomFormats, top: CGFloat, bottom: CGFloat, isShown: Bool
+        _ place: RoomArea, end: RoomEnd?, formats: RoomFormats, isLarge: Bool, top: CGFloat, bottom: CGFloat
     ) -> some View {
-        if place == .list {
-            RoomTimeline(
-                model: model, view: model.view,
-                drawing: TimelineDrawing(texts: texts, formats: formats, avatars: avatars, acts: acts), end: end,
-                top: top, bottom: bottom, isShown: isShown, target: model.reading.target,
-                lit: model.reading.lit
-            ) { [app, openURL, opener, weak model] link in
-                // Not the page: the list keeps this, and the page's state keeps the list's acts.
-                guard let model else { return }
-                Task {
-                    // Not when another tap came meanwhile, nor when the page has gone.
-                    guard await app.follow(link: link.absoluteString, in: model) else { return }
-                    opener.open(link, { openURL($0, completion: $1) }) {
-                        app.messages.post(L10n.mobile_room_no_app_for_link)
-                    }
+        let list =
+            place == .list
+            ? RoomTimeline.List(view: model.view, end: end, target: model.reading.target, lit: model.reading.lit)
+            : nil
+        return RoomTimeline(
+            model: model, list: list,
+            drawing: TimelineDrawing(texts: texts, formats: formats, avatars: avatars, acts: acts),
+            value: ComposerValue(model, isLarge: isLarge, hasList: list != nil, in: texts),
+            tooLong: texts.resolve(L10n.room_composer_cannot_send_too_long), top: top, bottom: bottom
+        ) { [place = $composer] in
+            place.wrappedValue = $0
+        } say: { [texts] in
+            Say.sentence($0, in: texts)
+        } open: { [app, openURL, opener, weak model] link in
+            // Not the page: the list keeps this, and the page's state keeps the list's acts.
+            guard let model else { return }
+            Task {
+                // Not when another tap came meanwhile, nor when the page has gone.
+                guard await app.follow(link: link.absoluteString, in: model) else { return }
+                opener.open(link, { openURL($0, completion: $1) }) {
+                    app.messages.post(L10n.mobile_room_no_app_for_link)
                 }
-            } goToQuoted: { [app, weak model] quoted, message in
-                guard let model else { return }
-                Task { await app.follow(quote: quoted, of: message, in: model) }
             }
-            .ignoresSafeArea()
-        } else {
-            WithoutMessages(end: end, top: top, bottom: bottom) { instead(place) }
-                .background { if model.content == .empty { EmptyRoomWitness(reading: model.reading) } }
+        } goToQuoted: { [app, weak model] quoted, message in
+            guard let model else { return }
+            Task { await app.follow(quote: quoted, of: message, in: model) }
         }
     }
 

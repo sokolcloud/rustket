@@ -96,22 +96,6 @@ final class RoomScreenTests: XCTestCase {
         XCTAssertEqual(RoomArea(.open, .lines, note, hasMessages: true), .list)
     }
 
-    func testWhyNothingCanBeWritten() {
-        XCTAssertNil(RoomEnd.reason(nil))
-        XCTAssertNil(RoomEnd.reason(Records.header()))
-        XCTAssertNil(RoomEnd.reason(Records.header().with(send: .encryptionRequired(block: .settingsUnknown))))
-        XCTAssertNil(RoomEnd.reason(Records.header().with(send: .askUnencrypted(why: .roomOff, keyLocked: false))))
-        let reasons: [(SendAvailability, LocalizedText)] = [
-            (.notJoined, L10n.room_composer_block_not_subscribed), (.archived, L10n.room_composer_block_archived),
-            (.muted, L10n.room_composer_block_muted), (.readOnly, L10n.room_composer_block_read_only),
-            (.youBlocked, L10n.room_composer_block_you_blocked),
-            (.blockedByPartner, L10n.room_composer_block_blocked),
-        ]
-        for (send, sentence) in reasons {
-            XCTAssertEqual(RoomEnd.reason(Records.header().with(send: send)), sentence)
-        }
-    }
-
     func testThePageShowsTheListOnlyWhereThereAreMessages() async throws {
         stage = try await RoomStage()
         let room = try await stage.open()
@@ -396,7 +380,7 @@ final class RoomScreenTests: XCTestCase {
             RoomScreen(app: stage.app, account: account, rid: secret),
             RoomFacts(account, model), note, RoomArea.locked(note), RoomArea.failed(sentence),
             RoomEnd(note: note, reason: sentence), RoomEndLine(end: RoomEnd(note: note, reason: sentence)),
-            TypingSlot(sentence: sentence), EncryptionStrip(note: note), EncryptionPanel(note: note), stage.controller,
+            TypingWords(words: secret), EncryptionStrip(note: note), EncryptionPanel(note: note), stage.controller,
         ]
         for (number, one) in shown.enumerated() {
             var printed = ""

@@ -55,6 +55,7 @@ struct TimelineShown {
     private static let lone = ["timeline.top", "divider"]
     private static let above = [
         "timeline.state", "room.typing", "room.bottom", "bar.unread", "button.newest",
+        "composer.line", "composer.field",
     ]
 
     private static func isLine(_ id: String) -> Bool {

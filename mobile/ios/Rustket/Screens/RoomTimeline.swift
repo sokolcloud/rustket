@@ -1,53 +1,153 @@
+import RustketCore
 import RustketKit
 import SwiftUI
+import os
 
-/// The list of a room's messages on its page.
+/// The page of a room below its bar: the list of its messages, while there is one, and the composer. What stands above
+/// the messages, or in their place, lies over it.
 struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
+    /// What the list shows.
+    struct List: Unprinted {
+        let view: RustketKit.TimelineView
+        /// The list's last line; nil: there is none.
+        let end: RoomEnd?
+        /// Of the model's reading.
+        let target: RustketKit.ScrollTarget?
+        /// The line that is lit.
+        let lit: String?
+    }
+
     /// Another one needs another identity.
     let model: RoomModel
-    let view: RustketKit.TimelineView
+    /// Nil: there are no messages to show.
+    let list: List?
     let drawing: TimelineDrawing
-    /// The list's last line; nil: it stands below the list.
-    let end: RoomEnd?
-    /// How much of the list lies under other things.
+    let value: ComposerValue
+    /// The line over the field when not all of what was put in had room.
+    let tooLong: String
+    /// What lies over the page's upper end and over the composer.
     let top: CGFloat
     let bottom: CGFloat
-    /// There is room for it.
-    let isShown: Bool
-    /// Of the model's reading.
-    let target: RustketKit.ScrollTarget?
-    /// The line that is lit.
-    let lit: String?
+    let stands: (ComposerPlace) -> Void
+    /// Tells a sentence by ear.
+    let say: @MainActor (LocalizedText) -> Void
     let open: @MainActor (URL) -> Void
     let goToQuoted: @MainActor (_ quoted: String, _ message: String) -> Void
 
-    func makeUIViewController(context: Context) -> TimelineController {
+    func makeCoordinator() -> RoomKeeper { RoomKeeper(model) }
+
+    func makeUIViewController(context: Context) -> WritingController {
+        let acts = drawing.acts
+        acts.loadOlder = { [weak model] in model?.loadOlder() }
+        acts.show = { [weak model] in model?.showAnyway($0) }
+        acts.uncover = { [weak model] in model?.openSpoilers(of: $0) }
+        acts.retry = { [weak model] in model?.writing.retry($0) }
+        acts.discard = { [weak model] in model?.writing.discard($0) }
+        acts.open = open
+        acts.goToQuoted = goToQuoted
+        context.coordinator.update(self)
+        return context.coordinator.page
+    }
+
+    func updateUIViewController(_ page: WritingController, context: Context) { context.coordinator.update(self) }
+
+    static func dismantleUIViewController(_ page: WritingController, coordinator: RoomKeeper) { coordinator.goes() }
+}
+
+/// Holds the page of one model: makes the list and lets it go, and stands between the field and the room's composer.
+@MainActor
+final class RoomKeeper {
+    let page = WritingController()
+    private weak var model: RoomModel?
+    private var link: FieldLink?
+    private var value = ComposerValue()
+    private var tooLong = String()
+    private var say: @MainActor (LocalizedText) -> Void = { _ in }
+    /// So long was the text, in UTF-16 units, when something had no room in it. The line stays until it is shorter.
+    private var cut: Int?
+
+    init(_ model: RoomModel) {
+        self.model = model
+        page.loadViewIfNeeded()
+        page.isTopOptional = true
+        let field = page.field
+        // In the same turn on both ways: a key between two turns would be lost.
+        link = FieldLink(model.writing.composer) { [weak field] in field?.write($0, version: $1) }
+        field.typed = { [weak self] in self?.typed($0, $1) }
+        field.sent = { [weak self] text, base in
+            self?.cut = nil
+            self?.link?.sent(text, base: base)
+        }
+        field.wasCut = { [weak self] in self?.wasCut() }
+        page.toNewest = { [weak model] in model?.reading.goToNewest() }
+        page.agreed = { [weak model] in model?.writing.agree($0) }
+        page.gate.seen = { [weak self] in
+            if case .question(let why) = ComposerLine.of(self?.model?.header) { self?.say(ComposerLine.text(of: why)) }
+        }
+        page.log = { Logger(subsystem: LogForwarder.subsystem, category: "app").info("\($0, privacy: .public)") }
+    }
+
+    func update(_ new: RoomTimeline) {
+        (value, tooLong, say) = (new.value, new.tooLong, new.say)
+        page.stands = new.stands
+        page.cover(top: new.top, bottom: new.bottom)
+        show(new.list, new.drawing)
+        show()
+    }
+
+    /// The page goes for good. What stands in its field is the model's.
+    func goes() {
+        page.timeline?.witness.goes()
+        link = nil
+    }
+
+    // The list
+
+    private func show(_ list: RoomTimeline.List?, _ drawing: TimelineDrawing) {
+        guard let list, let model else { return page.show(nil) }
+        let controller = page.timeline ?? made(drawing, model)
+        controller.show(list.view, drawing, end: list.end)
+        page.show(controller)
+        controller.go(to: list.target)
+        controller.lit = list.lit
+    }
+
+    private func made(_ drawing: TimelineDrawing, _ model: RoomModel) -> TimelineController {
         let controller = TimelineController(drawing, place: model.place)
         controller.witness.reading = model.reading
         controller.topShown = { [weak model] in model?.topReached($0) }
         controller.leaves = { [weak model] in model?.keep($0, epoch: $1) }
-        drawing.acts.loadOlder = { [weak model] in model?.loadOlder() }
-        drawing.acts.show = { [weak model] in model?.showAnyway($0) }
-        drawing.acts.uncover = { [weak model] in model?.openSpoilers(of: $0) }
-        drawing.acts.open = open
-        drawing.acts.goToQuoted = goToQuoted
-        update(controller)
         return controller
     }
 
-    func updateUIViewController(_ controller: TimelineController, context: Context) { update(controller) }
+    // The composer
 
-    static func dismantleUIViewController(_ controller: TimelineController, coordinator: ()) {
-        controller.witness.goes()
+    private func show() {
+        var value = value
+        if cut != nil, value.hasField { value.line = ComposerValue.Line(kind: .note, text: tooLong) }
+        let isNewError = value.line?.kind == .error && value.line != page.composer.value.line
+        page.show(value)
+        // The person has sent and waits: the keyboard goes for the reason, once. The text is in the field again.
+        if isNewError, !page.place.lineFits { page.field.resignFirstResponder() }
     }
 
-    private func update(_ controller: TimelineController) {
-        controller.isCovered = !isShown
-        controller.show(view, drawing, end: end)
-        controller.cover(top: top, bottom: bottom)
-        controller.go(to: target)
-        controller.lit = lit
+    private func typed(_ text: String, _ base: UInt64) {
+        link?.typed(text, base: base)
+        guard let cut, text.utf16.count < cut else { return }
+        self.cut = nil
+        show()
     }
+
+    private func wasCut() {
+        cut = page.field.textStorage.length
+        show()
+        say(L10n.room_composer_cannot_send_too_long)
+    }
+}
+
+extension RoomKeeper: CustomReflectable {
+    /// `dump` would print what was typed.
+    nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
 }
 
 /// Tells the reading that a room without messages is open: one that is unread all the same, as a new group is, would

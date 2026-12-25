@@ -20,6 +20,8 @@ private enum ViewSourceRules {
     static let core = "Rustket/App/CoreFactory.swift"
     /// The only file that tells a room's reading what was seen: another one could mark what nobody saw.
     static let witness = "Rustket/Timeline/TimelineWitness.swift"
+    /// The only file with a field of UIKit, and the only one that may open the keyboard. The trial's pages are not looked at.
+    static let field = "Rustket/Composer/MessageField.swift"
     /// The only file with a font that does not grow: an avatar's letter fills a picture of a fixed size.
     static let avatar = "Rustket/Screens/Avatar.swift"
 
@@ -106,6 +108,12 @@ private enum ViewSourceRules {
                 #/\.\s*(?:laidOut|listChanged|listGone|moves|moved)\(|\bRoomLayout\(|\bListOnScreen\(/#,
                 "a room's reading told outside TimelineWitness.swift")
         }
+        if file != field, !file.hasPrefix("Rustket/Debug/") {
+            forbid(#/\bUITextView\b|\bUITextField\b/#, "a field outside MessageField.swift")
+            forbid(#/\bbecomeFirstResponder\b/#, "the keyboard opened without a tap")
+        }
+        // Asked for once, it gives the field the old text system for good.
+        forbid(#/\.\s*layoutManager\b/#, "the old text system")
         for limit in places(#/\blineLimit\(|\blines\s*:/#)
         where SwiftText.argument(in: code, of: limit).contains(#/(?:^|\W)1(?!\w|\.\.)|\.\.<2(?!\w)/#) {
             report(limit, "a limit of one line")
@@ -587,6 +595,16 @@ final class ViewSourcesTests: XCTestCase {
             XCTAssertEqual(lines(call, file: "Rustket/Timeline/TimelineWitness.swift"), [], call)
         }
         XCTAssertEqual(lines("reading.goToNewest()\nreading.markRead()\ncontroller.witness.goes()"), [])
+    }
+
+    func testOnlyOneFileHasAFieldOfUIKit() {
+        for source in ["let field = UITextView()", "a.field.becomeFirstResponder()", "class A: UITextField {}"] {
+            XCTAssertEqual(lines(source).count, 1, source)
+            XCTAssertEqual(lines(source, file: "Rustket/Composer/MessageField.swift"), [], source)
+        }
+        let old = "field.layoutManager.glyphRange(for: a)"
+        XCTAssertEqual(lines(old, file: "Rustket/Composer/MessageField.swift").count, 1)
+        XCTAssertEqual(lines("field.resignFirstResponder()\nfield.textLayoutManager?.usageBounds"), [])
     }
 
     func testNoTextIsHeldToOneLine() {

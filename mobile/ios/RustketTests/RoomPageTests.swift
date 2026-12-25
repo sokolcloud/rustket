@@ -342,10 +342,10 @@ final class RoomPageTests: XCTestCase {
             stage = try await RoomStage(size: size)
             let sentence = stage.shown.texts.resolve(L10n.mobile_room_encryption_later)
             let room = try await stage.open(Records.timeline(rows(0..<3)))
-            XCTAssertFalse(element("room.bottom")?.label.contains(sentence) ?? false)
+            XCTAssertNil(element("composer.line"))
             let locked = R.row(.encrypted(reason: .locked)).named("3", atMs: 3000)
             try await stage.publish(Records.timeline(rows(0..<3) + [locked]), in: room)
-            try await waitUntil("the sentence") { self.element("room.bottom")?.label.contains(sentence) ?? false }
+            try await waitUntil("the sentence") { self.element("composer.line")?.label == sentence }
             try await stage.close()
             stage = nil
         }

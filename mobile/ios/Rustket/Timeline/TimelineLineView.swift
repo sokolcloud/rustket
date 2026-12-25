@@ -13,6 +13,10 @@ final class TimelineActs {
     var open: (URL) -> Void = { _ in }
     /// Goes to a quoted message; both by their ids: it, and the one that quotes it.
     var goToQuoted: (_ quoted: String, _ message: String) -> Void = { _, _ in }
+    /// Sends a message that failed once more, by its id.
+    var retry: (String) -> Void = { _ in }
+    /// Takes a message that failed away, by its id.
+    var discard: (String) -> Void = { _ in }
 }
 
 /// What the lines of a timeline are drawn with. Another one draws them all anew.
@@ -89,10 +93,13 @@ private struct TopLine: View {
                         .comesAtOnce()
                 }
             case .start:
-                Text(verbatim: texts.resolve(L10n.room_timeline_start_of_conversation))
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(Color(.secondaryText))
-                    .comesAtOnce()
+                VStack(spacing: 4) {
+                    Text(verbatim: texts.resolve(L10n.room_timeline_start_of_conversation))
+                    Text(verbatim: texts.resolve(L10n.mobile_room_only_reading)).font(.footnote)
+                }
+                .multilineTextAlignment(.center)
+                .foregroundStyle(Color(.secondaryText))
+                .comesAtOnce()
             }
         }
         .font(.subheadline)

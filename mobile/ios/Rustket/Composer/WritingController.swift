@@ -1,3 +1,4 @@
+import RustketCore
 import RustketKit
 import UIKit
 
@@ -15,6 +16,8 @@ final class WritingController: UIViewController {
 
     /// What lies over the upper end of the list, below the bars.
     private(set) var top: CGFloat = 0
+    /// Of a room: its owner leaves the list a row in any case, and what it knows can be a turn old.
+    var isTopOptional = false
     /// What lies over its lower end, above the composer.
     private var bottom: CGFloat = 0
 
@@ -25,6 +28,12 @@ final class WritingController: UIViewController {
     private var isTelling = false
     /// What lies over the list has to give way where field and button have no room beside it.
     var isTopShown: Bool { composer.topFits }
+
+    /// The button under the question was tapped, in time.
+    var agreed: (UnencryptedReason) -> Void = { _ in }
+    /// Of the question in the field's place.
+    private(set) lazy var gate = QuestionGate { [weak self] in self?.isInSight ?? false }
+    private var hasAppeared = false
 
     /// The button to the newest message was tapped.
     var toNewest: () -> Void = {}
@@ -94,6 +103,11 @@ final class WritingController: UIViewController {
         newest.isHidden = true
         if let timeline { putIn(timeline) }
         field.changed = { [weak self] in self?.fieldChanged() }
+        composer.answerTouched = { [weak self] in self?.gate.touched() }
+        composer.answered = { [weak self] why in
+            guard let self, gate.accepts() else { return }
+            agreed(why)
+        }
         // In SwiftUI, after a turn, only the composer is laid out with its last width.
         field.widthChanged = { [weak self] in self?.view.setNeedsLayout() }
         NSLayoutConstraint.activate([
@@ -126,6 +140,25 @@ final class WritingController: UIViewController {
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
             self.view.setNeedsLayout()
         }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        hasAppeared = true
+        gate.look()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        hasAppeared = false
+        gate.look()
+    }
+
+    /// The question can be read, with nothing over it.
+    private var isInSight: Bool {
+        guard hasAppeared, !isTurning, transitionCoordinator == nil, composer.lineFits, let window = view.window
+        else { return false }
+        return window.isKeyWindow && window.windowScene?.activationState == .foregroundActive && !isPresentedOver
     }
 
     // The list
@@ -198,6 +231,7 @@ final class WritingController: UIViewController {
                 NewestLook(label: new.label, count: new.count) { [weak self] in self?.toNewest() })
         }
         layOut()
+        gate.asks(value.question != nil)
     }
 
     private func fieldChanged() {
@@ -258,7 +292,9 @@ final class WritingController: UIViewController {
     private func fit() -> Bool {
         composer.isKeyboardUp = isKeyboardUp
         let isOther = composer.fit(
-            ComposerView.Room(height: keyboardTop - view.safeAreaInsets.top, top: top, list: leastList))
+            ComposerView.Room(
+                height: keyboardTop - view.safeAreaInsets.top, top: top,
+                list: leastList + (isTopOptional ? bottom : 0), isTopOptional: isTopOptional))
         return fitNewest() || isOther
     }
 
@@ -292,7 +328,10 @@ final class WritingController: UIViewController {
         }
     }
 
-    private var place: ComposerPlace { ComposerPlace(height: composer.fitted, topFits: isTopShown) }
+    var place: ComposerPlace {
+        ComposerPlace(
+            height: composer.fitted, topFits: isTopShown, least: composer.least, lineFits: composer.lineFits)
+    }
 
     /// What else lies over the list's ends. This page alone tells the list what is covered: it adds the composer and
     /// the keyboard. The same numbers again move nothing.

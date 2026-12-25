@@ -86,9 +86,22 @@ final class RoomStage {
         window.makeKeyAndVisible()
     }
 
+    /// Whether a page is on its way.
+    private var isSliding: Bool {
+        var left = [window.rootViewController].compactMap { $0 }
+        while let next = left.popLast() {
+            if next.transitionCoordinator != nil { return true }
+            left += next.children + [next.presentedViewController].compactMap { $0 }
+        }
+        return false
+    }
+
     func close() async throws {
         recorder?.stop()
         recorder = nil
+        // The keyboard goes with a page that slides. Without a window for the way's end it would never move again, in no
+        // test of this process.
+        try await waitUntil("no page on its way") { !self.isSliding }
         if window.windowScene?.interfaceOrientation.isLandscape == true { try await turn(.portrait) }
         window.rootViewController = nil
         window.isHidden = true
@@ -153,6 +166,14 @@ final class RoomStage {
 
     /// Nil: there is no list on the page.
     var controller: TimelineController? { Self.find(window) }
+
+    /// The newest page of a room, with its list or without.
+    var page: WritingController? {
+        func all(_ controller: UIViewController) -> [WritingController] {
+            (controller as? WritingController).map { [$0] } ?? controller.children.flatMap(all)
+        }
+        return window.rootViewController.map(all)?.last
+    }
 
     private static func find(_ view: UIView) -> TimelineController? {
         if view is UICollectionView, view.accessibilityIdentifier == "timeline" {

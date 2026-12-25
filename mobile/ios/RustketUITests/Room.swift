@@ -31,8 +31,15 @@ extension Walk {
             (try? frame.messages.isEmpty) == false || element("timeline.state").exists
                 || button("timeline.retry").exists
         }
-        // At the largest text it is the list's last line, and only where it has a reason to say.
-        if !isLargest { try await need(element("room.bottom"), "room.bottom") }
+        // At the largest text the reason is the list's last line.
+        if !isLargest { try await needComposer() }
+    }
+
+    /// The field, or why there is none.
+    func needComposer() async throws {
+        try await need("neither a field nor why there is none") {
+            element("composer.field").exists || element("room.bottom").exists
+        }
     }
 
     // What shows

@@ -66,15 +66,7 @@ final class TimelineWitness {
     /// The coordinator of a turn is told to the page alone.
     var isInTransition: Bool { isTurning || controller?.transitionCoordinator != nil }
 
-    /// A sheet, an alert or a menu, over the list or over whatever holds it.
-    private var isPresentedOver: Bool {
-        var next: UIViewController? = controller
-        while let holder = next {
-            if holder.presentedViewController != nil { return true }
-            next = holder.parent
-        }
-        return controller?.viewIfLoaded?.window?.rootViewController?.presentedViewController != nil
-    }
+    private var isPresentedOver: Bool { controller?.isPresentedOver ?? false }
 
     /// `changed`: called when the list is, or is no longer, before the person's eyes without a layout.
     func appeared(_ changed: @escaping @MainActor () -> Void) {

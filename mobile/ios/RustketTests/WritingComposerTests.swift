@@ -516,7 +516,8 @@ final class WritingComposerTests: WritingTestCase {
         change { page.show(value { $0.line = line() }) }
         XCTAssertEqual(heard, [])
         try await frames(5)
-        XCTAssertEqual(heard, [ComposerPlace(height: composer.bounds.height, topFits: true)])
+        XCTAssertEqual(heard, [ComposerPlace(height: composer.bounds.height, topFits: true, least: composer.least)])
+        XCTAssertLessThan(composer.least, composer.bounds.height, "who is typing gives way")
         change { page.show(value { $0.line = line(.waiting) }) }
         change { page.view.setNeedsLayout() }
         change { page.show(value { $0.line = line() }) }

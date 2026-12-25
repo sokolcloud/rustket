@@ -71,28 +71,23 @@ struct EncryptionNote: Equatable, Unprinted {
     fileprivate var symbol: String { waits ? "clock" : "key" }
 }
 
-/// What stands below the messages.
+/// What stands below the messages at large text, as the list's last line: under the list it would leave it no room.
 struct RoomEnd: Equatable, Unprinted {
     var note: EncryptionNote?
+    /// Why nothing can be written here.
     var reason: LocalizedText?
     var hasLocked = false
-    /// Without what this version does: in the largest text that would fill the screen.
-    var isShort = false
 
-    var hasWords: Bool { reason != nil || hasLocked || !isShort }
-    var isEmpty: Bool { note == nil && !hasWords }
+    var hasWords: Bool { reason != nil || hasLocked }
 
-    /// Why nothing can be written here.
-    static func reason(_ header: RoomHeader?) -> LocalizedText? {
-        switch header?.send {
-        case .notJoined: return L10n.room_composer_block_not_subscribed
-        case .archived: return L10n.room_composer_block_archived
-        case .muted: return L10n.room_composer_block_muted
-        case .readOnly: return L10n.room_composer_block_read_only
-        case .youBlocked: return L10n.room_composer_block_you_blocked
-        case .blockedByPartner: return L10n.room_composer_block_blocked
-        case .allowed, .encryptionRequired, .askUnencrypted, nil: return nil
+    /// Nil: there is nothing to say.
+    @MainActor
+    static func of(_ model: RoomModel, note: EncryptionNote?) -> RoomEnd? {
+        var end = RoomEnd(note: note)
+        if case .closed(let reason) = ComposerLine.of(model.header) {
+            (end.reason, end.hasLocked) = (reason, model.hasLocked)
         }
+        return end == RoomEnd() ? nil : end
     }
 }
 
@@ -110,13 +105,11 @@ struct RoomEndLine: View, Unprinted {
                     if let reason = end.reason {
                         Text(verbatim: texts.resolve(reason)).comesAtOnce()
                     }
-                    Group {
-                        if end.hasLocked {
-                            Text(verbatim: texts.resolve(L10n.mobile_room_encryption_later)).comesAtOnce()
-                        }
-                        if !end.isShort { Text(verbatim: texts.resolve(L10n.mobile_room_only_reading)) }
+                    if end.hasLocked {
+                        Text(verbatim: texts.resolve(L10n.mobile_room_encryption_later))
+                            .foregroundStyle(Color(.secondaryText))
+                            .comesAtOnce()
                     }
-                    .foregroundStyle(Color(.secondaryText))
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
@@ -131,14 +124,6 @@ struct RoomEndLine: View, Unprinted {
 }
 
 /// Says who is typing. As high without anybody: no row moves for it.
-struct TypingSlot: View, Unprinted {
-    let sentence: LocalizedText?
-
-    @Environment(\.texts) private var texts
-
-    var body: some View { TypingWords(words: sentence.map(texts.resolve)) }
-}
-
 struct TypingWords: View, Unprinted {
     let words: String?
 
@@ -240,6 +225,7 @@ struct WithoutMessages<Content: View>: View, Unprinted {
             .contentMargins(.top, top, for: .scrollContent)
             .contentMargins(.bottom, bottom, for: .scrollContent)
             .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 }

@@ -2412,7 +2412,7 @@ public enum L10n {
     /// This test version cannot show messages yet. Nothing is marked as read.
     public static let mobile_room_not_yet = LocalizedText(key: "mobile.room.not_yet", args: [])
 
-    /// This test version only shows messages. Writing, joining, threads, files and calls come later.
+    /// This test version cannot join rooms, open threads, send files or make calls yet.
     public static let mobile_room_only_reading = LocalizedText(key: "mobile.room.only_reading", args: [])
 
     /// Couldn't open the room: %{error}

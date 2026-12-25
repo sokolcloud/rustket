@@ -35,7 +35,7 @@ final class RoomsWalk: WalkCase {
         try await walk.need(walk.element("room.title"), "room.title")
         XCTAssertEqual(walk.element("room.title").label, "design")
         XCTAssertEqual(walk.element("room.title").value as? String, try walk.words("create_room.kind_channel"))
-        try await walk.need(walk.element("room.bottom"), "room.bottom")
+        try await walk.needComposer()
         try await walk.need(walk.element("timeline"), "timeline")
         try await walk.shoot("list-room")
         try await walk.goBack()

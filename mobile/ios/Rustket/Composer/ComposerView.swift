@@ -1,8 +1,10 @@
+import RustketCore
 import RustketKit
 import UIKit
 
 /// All that rides on the keyboard, from top to bottom: a hairline, who is typing, `composer.line`, and the row of field
-/// and buttons. It decides itself how high each part is; its owner gives it the room.
+/// and buttons, or in their place a question: what was typed, its words and its button. It decides itself how high each
+/// part is; its owner gives it the room.
 final class ComposerView: UIView {
     /// What is between the bars and the keyboard.
     struct Room {
@@ -11,6 +13,8 @@ final class ComposerView: UIView {
         let top: CGFloat
         /// Less than this is no list: the typing line gives way to it.
         let list: CGFloat
+        /// What lies over the list goes before the list does.
+        var isTopOptional = false
     }
 
     let field = MessageField()
@@ -27,6 +31,10 @@ final class ComposerView: UIView {
 
     private let typing = HostedView()
     private let line = HostedLine()
+    private let answer = HostedView()
+    /// A finger came down on the button under the question, and it was tapped.
+    var answerTouched: () -> Void = {}
+    var answered: (UnencryptedReason) -> Void = { _ in }
     /// The field's name in the empty field.
     private let prompt = UILabel()
     /// It has its size with it: the button draws a symbol without one larger, and forgets what it was told of its size.
@@ -41,6 +49,8 @@ final class ComposerView: UIView {
         var line: CGFloat = 0
         /// 0: there is no row.
         var field: CGFloat = 0
+        /// The button under a question.
+        var answer: CGFloat = 0
         var isStacked = false
     }
 
@@ -51,7 +61,7 @@ final class ComposerView: UIView {
     init() {
         super.init(frame: .zero)
         height.isActive = true
-        for part in [typing, line, field, prompt, hideButton, sendButton, hairline] { addSubview(part) }
+        for part in [typing, line, answer, field, prompt, hideButton, sendButton, hairline] { addSubview(part) }
         sendButton.accessibilityIdentifier = "composer.send"
         sendButton.addAction(UIAction { [weak self] _ in self?.field.send() }, for: .primaryActionTriggered)
         sendButton.addSubview(ring)
@@ -88,8 +98,19 @@ final class ComposerView: UIView {
         value = new
         if new.typing != old.typing { typing.show(TypingWords(words: new.typing)) }
         if new.line != old.line { line.show(ComposerLineView(line: new.line)) }
+        if new.question != old.question { showAnswer() }
         if new.words != old.words || new.send != old.send || new.hasField != old.hasField { showRow() }
         if new.hasField != old.hasField { look() }
+    }
+
+    private func showAnswer() {
+        let question = value.question
+        answer.show(
+            QuestionButton(question: question) { [weak self] in
+                self?.answerTouched()
+            } act: { [weak self] in
+                if let question { self?.answered(question.why) }
+            })
     }
 
     private func showRow() {
@@ -151,7 +172,7 @@ final class ComposerView: UIView {
             && traitCollection.verticalSizeClass != .compact
     }
 
-    private var hasRow: Bool { value.hasField || !field.isBlank }
+    private var hasRow: Bool { value.hasField || value.keepsPlace || !field.isBlank }
 
     /// A text without a field stands under the words of the line.
     private var fieldSide: CGFloat {
@@ -170,27 +191,51 @@ final class ComposerView: UIView {
     /// As high as it is to be; its frame gets there with the next layout.
     var fitted: CGFloat { height.constant }
 
-    /// The row goes first, then the line, then what lies over the list, then the list, then who is typing.
-    /// True: something has another height than before.
+    /// What gives way to nothing: the row or the answer to the question, and the line. `lineFits`: it is shown.
+    private(set) var least: CGFloat = 0
+    var lineFits: Bool { value.line == nil || heights.line > 0 }
+
+    /// The row goes first, then the line, then what lies over the list, then the list, then a line that gives way, then
+    /// who is typing. True: something has another height than before.
     func fit(_ room: Room) -> Bool {
         guard bounds.width > 0 else { return false }
         var new = Heights(isStacked: isStacked)
         let rest = rest(new.isStacked)
-        let least = hasRow ? max(Self.button, field.leastHeight) + rest : 0
-        if value.line != nil {
+        let asks = value.question != nil
+        if asks { new.answer = answer.size(width: bounds.width).height.rounded(.up) }
+        let hasRow = hasRow
+        let row = hasRow ? max(Self.button, field.leastHeight) + rest : 0
+        // What was typed gives way to the question and its answer.
+        var least = asks ? new.answer : row
+        let givesWay = value.line?.givesWay == true
+        if value.line != nil, !givesWay {
             let whole = line.height(width: bounds.width)
             let given = min(whole, room.height - least)
             // The rest of a long one can be scrolled to, but not in a strip where nothing can be read.
             if given >= min(whole, Self.button) { new.line = given }
         }
-        topFits = room.height - room.top >= least + new.line
-        let left = room.height - (topFits ? room.top : 0) - new.line
-        if hasRow { new.field = max(Self.button, field.height(width: fieldWidth(new.isStacked), room: left)) }
+        least += new.line
+        self.least = least
+        topFits = room.height - room.top >= least
+        if room.isTopOptional, topFits, room.height - room.top - least < room.list {
+            // Whether the list is covered must not hang on this: the bar over it comes and goes with the list.
+            topFits = room.height - least < room.list
+        }
+        var left = room.height - (topFits ? room.top : 0) - new.line - new.answer
+        if hasRow, !asks || left >= row {
+            new.field = max(Self.button, field.height(width: fieldWidth(new.isStacked), room: left))
+            left -= new.field + rest
+        }
+        if givesWay {
+            let whole = line.height(width: bounds.width)
+            if left - whole >= room.list { new.line = whole }
+            left -= new.line
+        }
         let slot = typing.size(width: bounds.width).height.rounded(.up)
-        if left - (hasRow ? new.field + rest : 0) - slot >= room.list { new.typing = slot }
+        if left - slot >= room.list { new.typing = slot }
         guard new != heights else { return false }
         heights = new
-        height.constant = new.typing + new.line + (hasRow ? new.field + rest : 0)
+        height.constant = new.typing + new.line + new.answer + (new.field > 0 ? new.field + rest : 0)
         setNeedsLayout()
         return true
     }
@@ -199,13 +244,17 @@ final class ComposerView: UIView {
         super.layoutSubviews()
         let (width, size) = (bounds.width, Self.button)
         typing.frame = CGRect(x: 0, y: 0, width: width, height: heights.typing)
-        line.frame = CGRect(x: 0, y: heights.typing, width: width, height: heights.line)
         (typing.isHidden, line.isHidden) = (heights.typing == 0, heights.line == 0)
-        let isGone = heights.field == 0
+        answer.isHidden = heights.answer == 0
+        // Under a question's typed text, over a field.
+        let under = value.question != nil && heights.field > 0 ? heights.field + rest(false) : 0
+        line.frame = CGRect(x: 0, y: heights.typing + under, width: width, height: heights.line)
+        answer.frame = CGRect(x: 0, y: line.frame.maxY, width: width, height: heights.answer)
+        let isGone = heights.field == 0 || value.keepsPlace && field.isBlank
         (field.isHidden, sendButton.isHidden) = (isGone, isGone || !value.hasField)
         hideButton.isHidden = !(isKeyboardUp && value.hasField)
         guard !isGone else { return }
-        let top = heights.typing + heights.line + Self.gap
+        let top = heights.typing + (value.question == nil ? heights.line : 0) + Self.gap
         let beside = value.hasField && !heights.isStacked ? size + Self.gap : 0
         field.frame = CGRect(
             x: fieldSide + beside, y: top, width: fieldWidth(heights.isStacked), height: heights.field)
@@ -225,7 +274,10 @@ final class ComposerView: UIView {
 
     /// In the order in which they are read; what is not there is left out.
     override var accessibilityElements: [Any]? {
-        get { [typing, line, field, hideButton, sendButton].filter { !$0.isHidden } }
+        get {
+            let parts = value.question == nil ? [typing, line, field] : [typing, field, line, answer]
+            return (parts + [hideButton, sendButton]).filter { !$0.isHidden }
+        }
         set {}
     }
 }

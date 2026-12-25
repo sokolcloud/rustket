@@ -30,8 +30,8 @@ final class RoomWalk: WalkCase {
             walk.element("timeline.top").staticTexts[try walk.words("room_timeline.start_of_conversation")].exists,
             "not the start of the conversation")
         XCTAssertTrue(
-            walk.element("room.bottom").label.contains(try walk.words("mobile.room.only_reading")),
-            "the last line does not say what is missing")
+            walk.element("timeline.top").staticTexts[try walk.words("mobile.room.only_reading")].exists,
+            "the start does not say what is missing")
         try await walk.shoot("quiet-01")
         try await walk.goBack()
         XCTAssertEqual(try walk.rooms.lines, before, "the list after the room")

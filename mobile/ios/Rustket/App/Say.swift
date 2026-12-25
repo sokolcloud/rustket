@@ -11,6 +11,8 @@ enum Say {
         static var heard: ((UIView) -> Void)?
         /// The sentences.
         static var said: ((LocalizedText) -> Void)?
+        /// What was made of several texts.
+        static var told: ((String) -> Void)?
     #endif
 
     /// Another screen has taken the place of the last one, without a navigation push that VoiceOver
@@ -34,6 +36,19 @@ enum Say {
         #if DEBUG
             said?(text)
         #endif
+        announce(sentence, in: texts)
+    }
+
+    /// The same for words that were made of several texts, as why a message did not go out.
+    static func words(_ words: String, in texts: Texts) {
+        guard let words = SpokenRules.said(words) else { return }
+        #if DEBUG
+            told?(words)
+        #endif
+        announce(words, in: texts)
+    }
+
+    private static func announce(_ sentence: String, in texts: Texts) {
         let spoken = NSAttributedString(
             string: sentence,
             attributes: [

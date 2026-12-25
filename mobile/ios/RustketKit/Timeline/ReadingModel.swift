@@ -502,7 +502,7 @@ public final class ReadingModel {
                 goWhenDrawn(TimelineLines.id(ofMessage: sought.message))
             } else {
                 self.sought = nil
-                around.tell(L10n.mobile_room_only_reading)
+                around.tell(L10n.mobile_room_in_thread_later)
             }
         case .none(let sentence):
             self.sought = nil

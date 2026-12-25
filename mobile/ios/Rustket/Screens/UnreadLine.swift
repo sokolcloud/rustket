@@ -84,19 +84,9 @@ struct UnreadLine: View, Unprinted {
 }
 
 /// The way to the newest message, over the messages. On a ground of its own: they can have any colour.
-struct NewestButton: View, Unprinted {
-    let words: LocalizedText
-    /// How many wait there; 0: none that is new.
-    let count: Int
-    let act: () -> Void
-
-    @Environment(\.texts) private var texts
-
-    var body: some View { NewestLook(label: texts.resolve(words), count: count, act: act) }
-}
-
 struct NewestLook: View, Unprinted {
     let label: String
+    /// How many wait there; 0: none that is new.
     let count: Int
     let act: () -> Void
 

@@ -318,7 +318,7 @@ final class MessageSeekTests: XCTestCase {
         room.onLocate { _ in MessagePlace(threadId: "m-1", tsMs: 2000) }
         reading.show("reply")
         try await waitUntil("the end") { !messages.isEmpty }
-        XCTAssertEqual(messages, [L10n.mobile_room_only_reading])
+        XCTAssertEqual(messages, [L10n.mobile_room_in_thread_later])
         XCTAssertFalse(reading.isSeeking)
         XCTAssertNil(reading.target)
         // One that was sent to the room too, and is loaded.

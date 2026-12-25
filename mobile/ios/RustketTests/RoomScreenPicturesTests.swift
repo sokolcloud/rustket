@@ -63,6 +63,78 @@ final class RoomScreenPicturesTests: XCTestCase {
         }
     }
 
+    /// What stands in the composer. The keyboard is a window of its own: its place is empty here.
+    func testComposer() async throws {
+        guard let folder = ProcessInfo.processInfo.environment["RUSTKET_ROW_PICTURES"], !folder.isEmpty else {
+            throw XCTSkip("no folder for the pictures")
+        }
+        for look in looks {
+            let pictures = try await composer(look)
+            let data = try XCTUnwrap(sheet(pictures).pngData())
+            try data.write(to: URL(fileURLWithPath: folder).appendingPathComponent("composer-\(look.name).png"))
+        }
+    }
+
+    private func composer(_ look: Look) async throws -> [UIImage] {
+        stage = try await RoomStage(
+            look.language, rooms: [Records.row(RoomStage.rid, name: look.room)], size: look.size, style: look.style)
+        var pictures: [UIImage] = []
+        func shoot() async throws {
+            try await Task.sleep(for: .seconds(1))
+            pictures.append(stage.picture())
+        }
+        // At the largest text there is no list beside the keyboard.
+        func publish(_ timeline: TimelineSnapshot, in room: FakeRoom) async throws {
+            try room.publish(timeline)
+            try await waitUntil("the header") { self.stage.model?.header == timeline.header }
+        }
+        func timeline(_ send: SendAvailability = .allowed, sending: SendEncryption = .off, locked: Bool = false)
+            -> TimelineSnapshot
+        {
+            let rows = (0..<12).map { number in
+                RowRecords.row(
+                    locked && number == 11 ? .encrypted(reason: .locked) : RowRecords.plain(look.words),
+                    author: RowRecords.author(look.person)
+                ).named("\(number)", atMs: RowRecords.at + Int64(number) * 60_000, followsPrevious: number % 3 != 0)
+            }
+            return Records.timeline(rows, version: 9).with(
+                header: Records.header(look.room, send: send, sending: sending))
+        }
+        let room = try await stage.open(Records.timeline(name: look.room))
+        try await shoot()
+        let page = try XCTUnwrap(stage.page)
+        page.field.becomeFirstResponder()
+        try await shoot()
+        try await publish(timeline(locked: true), in: room)
+        try await shoot()
+        room.onSend { _ in throw FfiError.MessageTooLong(max: 5000) }
+        page.field.insertText(look.words)
+        page.sendButton.sendActions(for: .primaryActionTriggered)
+        try await shoot()
+        let gate = Gate()
+        room.onSend { _ in await gate.pass() }
+        page.field.insertText(".")
+        page.sendButton.sendActions(for: .primaryActionTriggered)
+        page.field.insertText(look.words)
+        try await Task.sleep(for: .seconds(2))
+        try await shoot()
+        gate.open()
+        try await waitUntil("sent") { room.snapshot().rows.count == 13 }
+        try await publish(timeline(.askUnencrypted(why: .roomOff, keyLocked: false)), in: room)
+        try await shoot()
+        try await stage.turn(.landscapeRight)
+        try await shoot()
+        try await stage.turn(.portrait)
+        try await publish(timeline(.readOnly, locked: true), in: room)
+        try await shoot()
+        page.field.write("", version: page.field.version + 1)
+        try await publish(timeline(sending: .agreed), in: room)
+        try await shoot()
+        try await stage.close()
+        stage = nil
+        return pictures
+    }
+
     private func reading(_ look: Look) async throws -> [UIImage] {
         let row = Records.row(
             RoomStage.rid, name: look.room, kind: .direct,

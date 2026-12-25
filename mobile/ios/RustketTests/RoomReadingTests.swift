@@ -31,7 +31,7 @@ final class RoomReadingTests: RoomReadingTestCase {
         XCTAssertFalse(room.calls.contains { $0.hasPrefix("late") })
     }
 
-    /// The strip and the bar lie over the first lines, the typing line and the line at the end over the last ones.
+    /// The strip and the bar lie over the first lines, the composer over the last ones.
     func testNothingUnderTheBarsIsTold() async throws {
         stage = try await RoomStage()
         try stage.connect(.offline)
@@ -39,7 +39,8 @@ final class RoomReadingTests: RoomReadingTestCase {
         try await rest()
         try await expectTold("under the bars")
         let bar = try XCTUnwrap(Ear.element("bar.read", in: stage.window), "no bar").object.accessibilityFrame
-        let bottom = try XCTUnwrap(Ear.element("room.bottom", in: stage.window)).object.accessibilityFrame
+        let composer = try XCTUnwrap(stage.page).composer
+        let bottom = composer.convert(composer.bounds, to: nil)
         XCTAssertNotNil(Ear.element("strip.0", in: stage.window))
         let lines = try stage.now().lines
         for id in told {

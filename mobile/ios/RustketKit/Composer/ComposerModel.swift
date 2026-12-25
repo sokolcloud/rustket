@@ -33,7 +33,8 @@ protocol RoomOut: AnyObject {
 /// does not get there stands in front of what was typed since.
 ///
 /// The field owns the text while somebody types and tells of each change. Whoever owns the field writes `text` with
-/// `version` into it, in the same turn in which `version` grew, and calls `fieldIsNew()` first for each new field.
+/// `version` into it, in the same turn in which `version` grew, and calls `fieldIsNew()` first for each new field:
+/// `FieldLink` does both.
 @MainActor
 @Observable
 public final class ComposerModel {
@@ -47,6 +48,8 @@ public final class ComposerModel {
 
     /// Why the last message came back. It stays until the text is another one.
     public private(set) var error: LocalizedText?
+    /// Grows with each `error`: the same sentence twice is two of them.
+    public private(set) var failures = 0
     /// Grows with each message that is in the timeline now: the list goes to its end.
     public private(set) var sent = 0
 
@@ -54,6 +57,8 @@ public final class ComposerModel {
     private var isTaking = false
     private var out: (any RoomOut)?
 
+    /// The newest field.
+    @ObservationIgnored weak var link: FieldLink?
     /// The message that was taken, until the call has returned.
     @ObservationIgnored private(set) var inFlight: String?
     /// Another one after each send and after `drop()`: the answer to an older one counts no more.
@@ -99,11 +104,13 @@ public final class ComposerModel {
     /// The person changed the text of a field that was written last with the version `base`.
     public func typed(_ text: String, base: UInt64) {
         if content.typed(text, base: base) { error = nil }
+        link?.tell()
     }
 
     /// The tap on "Send". The field has given its text away and is empty. What may not go out now, or was not seen as a
     /// whole, is written into it again.
     public func send(_ text: String, base: UInt64) {
+        defer { link?.tell() }
         let (old, room) = (content.text, out?.snapshot())
         let mayGo = state == .ready && !FieldRules.isBlank(text) && ComposerLine.of(room?.header) == .field
         if let back = content.sent(text, base: base, mayGo: mayGo) {
@@ -144,12 +151,13 @@ public final class ComposerModel {
     }
 
     private func failed(_ error: any Error, _ text: String, _ out: any RoomOut, _ known: Set<String>) -> OutEnd {
+        defer { link?.tell() }
         if error is NotWritable {
             content.comesBack(text)
             return .cameBack(isCertain: true)
         }
         if error is TooLate {
-            self.error = L10n.room_timeline_not_sent
+            says(L10n.room_timeline_not_sent)
             content.comesBack(text)
             return .cameBack(isCertain: true)
         }
@@ -158,15 +166,20 @@ public final class ComposerModel {
         if isCertain, Self.isSaidByLine(error, room.header) {
             self.error = nil
         } else if isCertain {
-            self.error = SendFailure.text(error, send: room.header.send, isGone: out.isGone)
+            says(SendFailure.text(error, send: room.header.send, isGone: out.isGone))
         } else if let row = room.rows.first(where: { !known.contains($0.id) && Self.isMade($0, of: text) }) {
             sent += 1
             return .gone(row: row.id)
         } else {
-            self.error = L10n.mobile_composer_came_back_unsure
+            says(L10n.mobile_composer_came_back_unsure)
         }
         content.comesBack(text)
         return .cameBack(isCertain: isCertain)
+    }
+
+    private func says(_ sentence: LocalizedText) {
+        error = sentence
+        failures += 1
     }
 
     /// What the encryption asks for stands in place of the field, as the question does. Over the field, which is there
@@ -193,6 +206,7 @@ public final class ComposerModel {
         error = nil
         out = nil
         content.clear()
+        link?.tell()
     }
 }
 

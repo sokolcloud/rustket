@@ -439,11 +439,18 @@ there are and what stays in place, the views only draw.
   that goes in the same frame would stay on screen (`ViewSourcesTests` holds it).
 - Known: scrolling ends the way to a message of the room on screen, not the one to another room that the server is
   still asked for.
-- The list reaches behind the bars. What lies over it is told to it in points without the screen's edges: the strip
-  and the note on encryption above; the typing line, the line at the end and a short message below.
-- `LayoutRules.roomColumn` divides the height. The strip, the bar over unread messages, the note and the typing line
-  are shown only while the list keeps 44 points times the text's scale, the first of them with the first right to
-  the room; with less than that there is no list at all, and nothing counts as read.
+- `RoomTimeline` is the one representable: list and composer are one page of UIKit, `WritingController`, made once for a
+  model, whatever stands in the place of the messages. In an empty room somebody writes the first one, and keeps the
+  keyboard when the list comes. `RoomKeeper` holds the page, makes the list where `RoomArea` is `.list`, lets it go where
+  it is not, and stands between the field and the model.
+- What stands above the messages is SwiftUI and lies over the page: strip, bar, note, and what stands in place of the
+  messages, which ends where the composer begins and takes no touch of it. The page is told the height of the lines above and
+  of a short message (`cover`), adds composer and keyboard itself, and tells of itself after its layout (`ComposerPlace`).
+- `LayoutRules.roomColumn` divides what the composer leaves (`ComposerPlace.least`). The strip, the bar over unread
+  messages and the note are shown only while the list keeps 44 points times the text's scale, the first of them with the
+  first right to the room; with less than that there is no list at all, and nothing counts as read. The page hides
+  the lines too where they would cover the list (`isTopOptional`): the bar over unread messages is there only while the list
+  is, and a list that is covered by the bar would come and go within one layout, for ever.
 - A line without room keeps its place in the page, without height or opacity: VoiceOver does not meet it. A UI test
   finds it in its tree all the same, with a frame over the messages, so a walk goes by the picture there.
 - The bar and the button to the newest message lie over the list, and no line moves for them. One thing does:
@@ -458,11 +465,13 @@ there are and what stays in place, the views only draw.
   (`RoomArea`, `.locked`), since nothing of it is seen.
 - The typing line has its height also when nobody types, one line, or two at accessibility sizes on an upright
   phone: no row moves for it. It is not announced.
-- The line at the end says why nothing can be written, that encrypted messages cannot be unlocked yet when one
-  is there, and what this version does. At accessibility sizes it is the list's last line, without what this version
-  does and with the note on encryption, which nobody would see above the oldest message.
-- VoiceOver reads the strip, the bar, the note, the messages, the button to the newest, who is typing, the line at the
-  end and a short message, in this order (`accessibilitySortPriority`): on screen the others lie over the list.
+- `room.bottom` stands in place of the field and says why nothing can be written (`ComposerLine.closed`), and that
+  encrypted messages cannot be unlocked yet when one is there. At accessibility sizes it is the list's last line, with the
+  note on encryption, which nobody would see above the oldest message. Beside a field the locked messages are the last choice
+  of `composer.line`, and give way before the list does.
+- What this version cannot do stands at the start of the conversation and in "My account".
+- VoiceOver reads the strip, the bar, the note, the messages, the button to the newest, the composer from top to bottom and a
+  short message, in this order (`accessibilitySortPriority`): on screen the others lie over the list.
 - Over saved messages the strip says so while the workspace is not online, as Android does; without a time, since the
   room does not know it.
 - A room that is gone keeps its messages until its page has slid away. The short message says it.
@@ -483,13 +492,27 @@ there are and what stays in place, the views only draw.
 - Known: while a phone is turned to landscape up to 198 points above the composer are empty, with the keyboard open
   415 in the first frame and then 94 (`WritingController`): UIKit moves the lines itself. At rest nothing is.
 
-The page on which one writes (`Rustket/Composer/`; so far only the trial shows it, `RUSTKET_UI_WRITING`):
+The page on which one writes (`Rustket/Composer/`; a room shows it, and the trial, `RUSTKET_UI_WRITING`):
 
 - `WritingController` owns the keyboard, the composer and, while there is one, the list: `show(_:)` takes a
   `TimelineController` or nil, also while the keyboard moves. Field, text, cursor and keyboard know nothing of it.
 - `ComposerView` stands on the keyboard: hairline, who is typing, `composer.line`, the row. What stands in it is one
-  `ComposerValue` of words that are resolved already. Where the height is low the parts give way in this order: who is
-  typing, the list, what lies over the list, the line, and never field and buttons.
+  `ComposerValue` of words that are resolved already; for a room `RoomComposer.swift` makes it. Where the height is low the
+  parts give way in this order: who is typing, a line that says so of itself (`givesWay`), the list, what lies over the
+  list, the line, and never field and buttons.
+- No view keeps a text. `FieldLink` writes the model's text into the field and hears of each change, in the same turn; of
+  two pages of a room, one sliding away, it does so for the newer one alone.
+- Without a field its place holds nothing, or a question: what was typed, the question, one button. A text that stood in the
+  field can still be read, chosen and copied (`composer.kept`). When there is a field again the keyboard stays closed. Before
+  the header is known the place is kept empty: the page does not jump when it comes.
+- The button under the question takes no tap in its first 800 ms before the person's eyes, nor in the 800 ms after a sheet,
+  a menu, an alert, another page or the way out of the app stood over it (`QuestionGate`): a tap that was meant for "Send"
+  is not the yes. A finger that comes down meanwhile makes it wait again. The same holds for VoiceOver's double tap. Known:
+  the button looks the same while it waits.
+- An error that has no room above the keyboard closes it, once, when it comes: the person has sent and waits, and the text is
+  in the field again. A wait or a note closes nothing. VoiceOver hears each error (`ComposerModel.failures`).
+- What has no room in the field (`FieldRules.most`) is cut, and `composer.line` and VoiceOver say so each time, with
+  `room_composer_cannot_send_too_long`: no text says it better yet.
 - The buttons stand under the field at accessibility sizes, but not on a turned phone, where 100 points are left above the
   keyboard. The place of the button that hides the keyboard is always kept.
 - Heights are asked for (`HostedView.size`), not waited for: a line that comes or goes moves the newest message in the
@@ -497,8 +520,6 @@ The page on which one writes (`Rustket/Composer/`; so far only the trial shows i
 - The page tells its owner of itself (`stands`) after the layout, in a turn of its own.
 - If the keyboard moves by an animation that cannot be copied, the list follows by the frame, one frame late, and the
   log says so once per page.
-- Known: at the largest text on a turned phone `composer.line` has no room above the keyboard. It is there again when the
-  keyboard is closed.
 
 What the walks find on the pages by its identifier:
 
@@ -520,14 +541,19 @@ What the walks find on the pages by its identifier:
 | `readrule.seen`, `readrule.open` | the two choices of "Mark rooms as read" in "My account" |
 | `button.newest` | the way to the newest message; its label: how many are new |
 | `room.typing` | who is typing; not there while nobody is |
-| `room.bottom` | the line at the end, below the list or its last line |
+| `room.bottom` | why nothing can be written, in place of the field; at accessibility sizes the list's last line |
+| `composer.field`, `composer.send`, `composer.keyboard` | the row; the last one hides the keyboard and is there with it |
+| `composer.line` | an error, a wait or a note over the field |
+| `composer.kept` | what was typed, where there is no field |
+| `composer.question`, `composer.agree` | the question in place of the field, and its button |
+| `home.missing` | in "My account": what this version cannot do |
 
 `room.title`, `room.opening`, `room.typing` and `room.bottom` begin like the row of a room: a walk that looks for
 rows by `room.` does so on the page of the rooms.
 
 ### Writing in a room
 
-In `RustketKit/Composer/`. No page shows it yet. `RoomModel.writing` is what a page needs of it: the room's composer,
+In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page needs of it: the room's composer,
 "Retry" and "Discard" of a row, and what VoiceOver says.
 
 - **Whether one may write** is decided by `ComposerLine.of` alone, with the newest header, in this order: the person's
@@ -577,8 +603,9 @@ In `RustketKit/Composer/`. No page shows it yet. `RoomModel.writing` is what a p
   room's own word. Not when its page was open and has said that the room is gone, and not at the end of a session.
 - Known: a person who is removed from a room at the moment of the tap may read "Open the room to try again": for a moment
   the core refuses the message as in a room where they may not write, and says only then that the room is gone.
-- `SendingTime` is the system's time in the background, one for each busy line; the app implements it. Each start asks for
-  it, but not after the system took it back, until the next tap or the return to the app.
+- `SendingTime` is the system's time in the background, one for each busy line. `App/SystemTime.swift` implements it with a
+  background task for each start, apart from that of the suspension; a task ends once, also when iOS takes it back. Each
+  start asks for it, but not after the system took it back, until the next tap or the return to the app.
 - `Composers.drop()` and `LeftRooms.drop()` take all away at once: at the tap on "Sign out", when a session ends, when a
   workspace is removed, and in `AppModel.close()`. A removal that fails takes nothing.
 - `mobile/rules/composer.json` holds what the apps share. `ComposerTable` reads the lists `back` and `failure`; the others
