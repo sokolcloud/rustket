@@ -109,8 +109,8 @@ pub struct RoomEncryption {
     pub key: RoomKeyState,
     /// What the room's body shows instead of its messages, when anything:
     /// an encrypted room on a server that does not allow unencrypted
-    /// messages, while the account's keys are locked, a generated
-    /// passphrase waits to be saved, or the room's key has not arrived.
+    /// messages, while the account's keys are locked, the room's key has
+    /// not arrived, or a generated passphrase waits to be saved.
     pub body: Option<EncryptedBody>,
     /// What happens to a text sent here now: say "messages you send here
     /// are encrypted" (`Encrypted`) or "are not encrypted" (`NotEncrypted`:
@@ -203,9 +203,10 @@ pub enum EncryptedBody {
     /// `Account.encryption_unlock` first.
     EnterPassphrase,
     /// A generated passphrase waits to be saved
-    /// (`Account.encryption_passphrase`).
+    /// (`Account.encryption_passphrase`). Not while the room's key has not
+    /// arrived: saving does not bring it.
     SavePassphrase,
-    /// The room's key has not arrived.
+    /// The room's key has not arrived: another member has to share it.
     WaitingKeys,
 }
 
@@ -378,6 +379,9 @@ pub(crate) fn room(ws: &Workspace, rid: &str) -> RoomEncryption {
         files_encrypted,
         body: status::body_state(ws, rid).map(|b| match b {
             BodyState::EnterPassword => EncryptedBody::EnterPassphrase,
+            BodyState::SavePassword if key == RoomKeyState::WaitingKeys => {
+                EncryptedBody::WaitingKeys
+            }
             BodyState::SavePassword => EncryptedBody::SavePassphrase,
             BodyState::WaitingKeys => EncryptedBody::WaitingKeys,
         }),

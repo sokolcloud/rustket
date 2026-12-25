@@ -855,8 +855,9 @@ fn real_payloads_make_list_rows() {
 
 // --- fix round (review L2 to L6, X8 to X10) ----------------------------------
 
-/// Catches (L2): list rows that keep the author's name of the real-names
-/// preference they were built under.
+/// Catches (L2): list rows that keep the author's name, or that of a user
+/// mentioned in the preview, of the real-names preference they were built
+/// under.
 #[test]
 fn list_rows_follow_real_names() {
     if proxied() {
@@ -865,6 +866,10 @@ fn list_rows_follow_real_names() {
     let (s, _t) = thread_setup("tl-real-names");
     let mut p = message(THREADS, "p1", T0 + 200_000, (BOB, "bob"), "parent p1");
     p["u"]["name"] = json!("Bob Builder");
+    p["md"] = json!([{"type": "PARAGRAPH", "value": [
+        {"type": "MENTION_USER", "value": {"type": "PLAIN_TEXT", "value": "nadia"}},
+        {"type": "PLAIN_TEXT", "value": " parent p1"}]}]);
+    p["mentions"] = json!([{"_id": "u-nadia", "username": "nadia", "name": "Nadia Ali"}]);
     p["tcount"] = json!(1);
     p["tlm"] = json!(iso(T0 + 201_000));
     p["replies"] = json!([BOB]);
@@ -890,9 +895,15 @@ fn list_rows_follow_real_names() {
         });
         let now = row(&rt, "p1").unwrap().author.name.clone();
         assert!(["bob", "Bob Builder"].contains(&now.as_str()), "{now}");
-        list_obs.wait_list("the list row with the other name", |l| {
+        let l = list_obs.wait_list("the list row with the other name", |l| {
             list_row(l, "p1").author.name == now
         });
+        let preview = if now == "bob" {
+            "@nadia parent p1"
+        } else {
+            "@Nadia Ali parent p1"
+        };
+        assert_eq!(preview_text(list_row(&l, "p1")), preview);
     }
 }
 

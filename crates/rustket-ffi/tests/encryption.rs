@@ -1037,6 +1037,56 @@ fn a_room_key_arriving_later_turns_waiting_rows_into_text() {
     room.detach();
 }
 
+/// A new user's passphrase waits to be saved: a room whose key has not
+/// arrived says that another member has to share it, as its composer does.
+/// The passphrase has its say once the key is there.
+#[test]
+fn a_room_without_its_key_waits_for_a_member_not_for_the_passphrase() {
+    use rustket_ffi::{EncryptedBody, EncryptionBlock, RoomKeyState, SendAvailability};
+    use support::rooms::{RoomRec, open};
+
+    if proxied() {
+        return;
+    }
+    let (mock, _rooms) = mock(false);
+    keyed(&mock, false, json!({}));
+    let store = Arc::new(HostStore::default());
+    let s = signed_in(&mock, "e2e-two-waits", &store);
+    wait_encryption(&s.rec, "the new keys", Encryption::PassphraseToSave);
+    let obs = RoomRec::new();
+    let room = open(&s.account, ENC, &obs).unwrap();
+    let t = obs.wait_timeline("the room waits for its key", |t| {
+        t.header.encryption.key == RoomKeyState::WaitingKeys
+    });
+    assert_eq!(t.header.encryption.body, Some(EncryptedBody::WaitingKeys));
+    assert_eq!(
+        t.header.send,
+        SendAvailability::EncryptionRequired {
+            block: EncryptionBlock::WaitingKeys
+        }
+    );
+
+    // A member shares the key, wrapped for the key pair made here.
+    let uploads = mock.requests_to("POST", "/api/v1/e2e.setUserPublicAndPrivateKeys");
+    let public = uploads[0].json()["public_key"].as_str().unwrap().to_owned();
+    let mut sub = support::rooms::sub_event(ENC);
+    let member = rocketchat::e2e::UserPublicKey::from_jwk_str(&public).unwrap();
+    sub["E2EKey"] = json!(room_key().wrap_for(&member).unwrap());
+    mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/subscriptions-changed"),
+        json!(["updated", sub]),
+    );
+    let t = obs.wait_timeline("the room's key", |t| {
+        t.header.encryption.key == RoomKeyState::Ready
+    });
+    assert_eq!(
+        t.header.encryption.body,
+        Some(EncryptedBody::SavePassphrase)
+    );
+    room.detach();
+}
+
 /// Messages outside the room's timeline are decrypted before their rows:
 /// a thread list's parent, the thread's replies, the pinned and starred
 /// pages, and a quote of a message found nowhere (fetched once). Seen red:

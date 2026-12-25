@@ -110,9 +110,9 @@ pub struct ThreadListRow {
 }
 
 /// The row of parent `m`, without its unread mark (added at each publish).
-/// `real_names` as the workspace resolves it: it names the author only (the
-/// preview names nobody: no `preview.author`, a system text is the
-/// message's own); an encrypted parent `shown` has not decrypted is the
+/// `real_names` as the workspace resolves it: it names the author and the
+/// users mentioned in the preview (which names nobody else: no
+/// `preview.author`, a system text is the message's own); an encrypted parent `shown` has not decrypted is the
 /// encrypted placeholder. Linear in `m`: its preview reads at most
 /// [`PREVIEW_SOURCE_CHARS`] of its text, its followers one pass over
 /// `replies`.
@@ -129,7 +129,7 @@ pub(crate) fn list_row(
     p.author = None;
     if p.kind == CorePreview::Text {
         p.text = Some(line(
-            &super::search::one_line_source(m, PREVIEW_SOURCE_CHARS, false),
+            &super::search::one_line_source(m, PREVIEW_SOURCE_CHARS, real_names),
             PREVIEW_CHARS,
         ));
     }

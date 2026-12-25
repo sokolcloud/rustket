@@ -21,6 +21,7 @@ use rustket_core::indicators::ThreadMarks;
 
 use super::*;
 use crate::dto::encryption;
+use crate::dto::room_list::RoomPreview;
 use crate::dto::text::MAX_LINE;
 use crate::dto::thread_list::{self as tl, MAX_LIST_THREADS, ThreadListRow, ThreadListSnapshot};
 use crate::dto::timeline::{ThreadMark, author_of};
@@ -64,11 +65,14 @@ struct Entry {
     stamp: Option<i64>,
     /// The core kept only part of the parent's followers.
     cut: bool,
-    /// The row, its author named as without real names.
+    /// The row, its author and the users it mentions named as without real
+    /// names.
     row: ThreadListRow,
     /// The author's name with real names, when it differs from the row's
     /// (bounded as the row's); picked at each publish.
     real_name: Option<String>,
+    /// The preview with real names, when it differs from the row's.
+    real_preview: Option<RoomPreview>,
     /// The parent as the server sent it, while it is encrypted and not
     /// decrypted: read again when it may decrypt ([`reread`]).
     undecrypted: Option<Box<Message>>,
@@ -80,6 +84,9 @@ impl Entry {
         let mut row = self.row.clone();
         if real_names && let Some(n) = &self.real_name {
             row.author.name.clone_from(n);
+        }
+        if real_names && let Some(p) = &self.real_preview {
+            row.preview.clone_from(p);
         }
         row
     }
@@ -105,17 +112,22 @@ fn not_older(new: Option<i64>, old: Option<i64>) -> bool {
 }
 
 /// The entry of parent `m` (processed by `shown`; `raw`: the server's copy
-/// of it): its row with both of its author's names (the preview names
-/// nobody, see [`tl::list_row`]), so that a change of the real-names
-/// preference needs no copy of the parent.
+/// of it): its row with both of its author's names and, where it mentions
+/// somebody, both previews (see [`tl::list_row`]), so that a change of the
+/// real-names preference needs no copy of the parent.
 fn entry(ws: &Workspace, url: &ServerUrl, shown: &Shown, m: &Message, raw: &Message) -> Entry {
     let row = tl::list_row(ws, url, m, false, shown);
     let real = author_of(m, ws, url, true).name;
+    let mentions = m.mentions.as_ref().is_some_and(|x| !x.is_empty());
+    let real_preview = mentions
+        .then(|| tl::list_row(ws, url, m, true, shown).preview)
+        .filter(|p| *p != row.preview);
     let waits = m.is_encrypted() && !shown::is_stub(m) && !encryption::readable(shown, m);
     Entry {
         stamp: stamp(m),
         cut: m.bounded.replies_total.is_some(),
         real_name: (real != row.author.name).then_some(real),
+        real_preview,
         row,
         undecrypted: waits.then(|| Box::new(raw.clone())),
     }
@@ -389,6 +401,7 @@ pub(super) fn changed(actor: &mut Actor, rid: &str, changes: &Changes) {
                 cut: e.cut,
                 row: e.row.clone(),
                 real_name: e.real_name.clone(),
+                real_preview: e.real_preview.clone(),
                 undecrypted: e.undecrypted.clone(),
             };
             l.dirty = true;
@@ -436,7 +449,7 @@ pub(super) fn followed(
     }
 }
 
-/// Publishes the lists of `room` whose rows, state, unread marks or authors'
+/// Publishes the lists of `room` whose rows, state, unread marks or shown
 /// names (`real_names` as the workspace resolves it) changed. The marks come
 /// from one pass over the subscription's thread lists per room
 /// ([`ThreadMarks`]), only when a list needs them.

@@ -710,11 +710,18 @@ pub(crate) struct TimelineInput<'a> {
     pub calls: &'a CallCards,
 }
 
-/// The `in_thread` excerpts of a room's `tshow` rows by parent id, each
-/// with the parent's `_updatedAt` (ms) it was made from (`None`: made for
-/// one snapshot only). Kept by the open room between snapshots, so that an
-/// excerpt is made once per parent version, not once per row per publish.
-pub(crate) type Excerpts = HashMap<String, (Option<i64>, String)>;
+/// The `in_thread` excerpts of a room's `tshow` rows by parent id. Kept by
+/// the open room between snapshots, so that an excerpt is made once per
+/// parent version and real-names setting, not once per row per publish.
+pub(crate) type Excerpts = HashMap<String, Excerpt>;
+
+/// One parent's excerpt and what it was made from.
+pub(crate) struct Excerpt {
+    /// The parent's `_updatedAt` (ms); `None`: made for one snapshot only.
+    stamp: Option<i64>,
+    real_names: bool,
+    text: String,
+}
 
 /// Characters of a parent's plain text an excerpt reads.
 const EXCERPT_SOURCE_CHARS: usize = 2048;
@@ -723,13 +730,14 @@ const EXCERPT_SOURCE_CHARS: usize = 2048;
 const EXCERPT_CHARS: usize = 120;
 
 /// The excerpts the `tshow` rows of `items` need, taken from `old` where
-/// the parent's `_updatedAt` is unchanged and it is not encrypted (it may
-/// have been decrypted since), made otherwise. Holds only the parents these
-/// rows name.
+/// the parent's `_updatedAt` and `real_names` are unchanged and it is not
+/// encrypted (it may have been decrypted since), made otherwise. Holds only
+/// the parents these rows name.
 fn excerpts(
     ws: &Workspace,
     shown: &Shown,
     rid: &str,
+    real_names: bool,
     items: &[&TimelineItem],
     mut old: Excerpts,
 ) -> Excerpts {
@@ -753,13 +761,29 @@ fn excerpts(
         // An ignored or blocked author's words stay hidden here as in their
         // own row. Without a stamp: made again once they are shown.
         if author_mark(ws, rid, parent).is_some() {
-            out.insert(tmid.to_owned(), (None, String::new()));
+            let none = Excerpt {
+                stamp: None,
+                real_names,
+                text: String::new(),
+            };
+            out.insert(tmid.to_owned(), none);
             continue;
         }
         let stamp = parent.updated_at.map(|d| d.timestamp_millis());
         let entry = match old.remove(tmid) {
-            Some(e) if stamp.is_some() && e.0 == stamp && !parent.is_encrypted() => e,
-            _ => (stamp, excerpt(shown, parent)),
+            Some(e)
+                if stamp.is_some()
+                    && e.stamp == stamp
+                    && e.real_names == real_names
+                    && !parent.is_encrypted() =>
+            {
+                e
+            }
+            _ => Excerpt {
+                stamp,
+                real_names,
+                text: excerpt(shown, parent, real_names),
+            },
         };
         out.insert(tmid.to_owned(), entry);
     }
@@ -768,12 +792,12 @@ fn excerpts(
 
 /// A parent's text on one line for a `tshow` row: empty when it shows no
 /// text (removed, a system message, undecrypted).
-fn excerpt(shown: &Shown, parent: &Message) -> String {
+fn excerpt(shown: &Shown, parent: &Message, real_names: bool) -> String {
     if !shows_text(shown, parent) {
         return String::new();
     }
     line(
-        &super::search::one_line_source(parent, EXCERPT_SOURCE_CHARS, false),
+        &super::search::one_line_source(parent, EXCERPT_SOURCE_CHARS, real_names),
         EXCERPT_CHARS,
     )
 }
@@ -789,7 +813,14 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>, kept: &mut Excerpts) -> Option
     let items: Vec<&TimelineItem> = t.iter().filter(|i| shown(&i.message)).collect();
     let threads_on = ws.settings().threads_enabled();
     *kept = if threads_on {
-        excerpts(ws, input.shown, input.rid, &items, std::mem::take(kept))
+        excerpts(
+            ws,
+            input.shown,
+            input.rid,
+            real_names,
+            &items,
+            std::mem::take(kept),
+        )
     } else {
         Excerpts::new()
     };
@@ -1351,7 +1382,12 @@ fn row_of(
     let tmid = m.tmid.as_deref().filter(|t| t.len() <= MAX_ID_LEN);
     let in_thread = tmid
         .filter(|_| cx.room_view && cx.threads_on && m.tshow == Some(true))
-        .map(|t| cx.excerpts.get(t).map(|e| e.1.clone()).unwrap_or_default());
+        .map(|t| {
+            cx.excerpts
+                .get(t)
+                .map(|e| e.text.clone())
+                .unwrap_or_default()
+        });
     let failed = matches!(state, DeliveryState::Failed { .. })
         .then(|| cx.failed.get(&m.id))
         .flatten();
@@ -1931,6 +1967,36 @@ mod tests {
         }
     }
 
+    /// An excerpt names a mentioned user as the row does, and follows a
+    /// change of the setting.
+    #[test]
+    fn excerpts_name_users_as_the_rows_do() {
+        let mut ws = workspace(Some(room_json()), Some(sub_json()));
+        ws.open_room("r");
+        let parent = json!({"msg": "@nadia hello", "tcount": 1,
+            "md": [{"type": "PARAGRAPH", "value": [
+                {"type": "MENTION_USER", "value": {"type": "PLAIN_TEXT", "value": "nadia"}},
+                {"type": "PLAIN_TEXT", "value": " hello"}]}],
+            "mentions": [{"_id": "u-nadia", "username": "nadia", "name": "Nadia Ali"}]});
+        ws.apply_message(msg("p", 0, "alice", parent));
+        ws.apply_message(msg("r1", 100, "bob", json!({"tmid": "p", "tshow": true})));
+        let mut kept = Excerpts::new();
+        for (real_names, said) in [
+            (true, "@Nadia Ali hello"),
+            (false, "@nadia hello"),
+            (true, "@Nadia Ali hello"),
+        ] {
+            let sn = Snap {
+                excerpts: std::mem::take(&mut kept).into(),
+                real_names: Some(real_names),
+                ..Snap::new(&ws)
+            };
+            let s = sn.take().unwrap();
+            assert_eq!(row(&s, "r1").in_thread.as_deref(), Some(said));
+            kept = sn.excerpts.into_inner();
+        }
+    }
+
     /// A `tshow` row's excerpt of a parent that quotes a message starts
     /// without the quote's link, as a search hit does.
     #[test]
@@ -1949,7 +2015,7 @@ mod tests {
                 "attachments": [{"message_link": link, "text": "quoted"}],
             }),
         );
-        assert_eq!(excerpt(&Shown::new(), &parent), "hello");
+        assert_eq!(excerpt(&Shown::new(), &parent, false), "hello");
     }
     #[test]
     fn rows_by_message_kind() {
@@ -4109,7 +4175,7 @@ mod tests {
         keys.sort();
         assert_eq!(keys, ["e", "p"]);
         // A kept excerpt of the same parent version is taken as it is.
-        kept.get_mut("p").unwrap().1 = "kept".into();
+        kept.get_mut("p").unwrap().text = "kept".into();
         let sn = Snap {
             excerpts: kept.into(),
             ..Snap::new(&ws)
