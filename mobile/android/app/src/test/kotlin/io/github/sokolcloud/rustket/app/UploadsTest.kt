@@ -307,7 +307,7 @@ class UploadsTest {
         assertNull(lines[2].progress)
         assertEquals(FileProblem.TooLarge(250), lines[3].failed)
         assertEquals(UploadText.unreadable(), lines[4].failed)
-        assertEquals(FileProblem.Said(text("errors.network")), lines[5].failed)
+        assertEquals(FileProblem.Said(text("errors.send_network")), lines[5].failed)
         // Without the header's limit: the plain sentence.
         assertEquals(
             FileProblem.Said(text("mobile.refusal.file_too_large")),

@@ -74,6 +74,7 @@ pub fn user_text(e: &rocketchat::Error) -> String {
             Some("error-login-blocked-for-user") | Some("error-login-blocked-for-ip") => {
                 t!("errors.login_blocked").into_owned()
             }
+            Some(rocketchat::SIGN_INS_REFUSED) => t!("errors.sign_ins_refused").into_owned(),
             _ => t!("errors.unauthorized").into_owned(),
         },
         E::TwoFactorInvalid(_) => t!("errors.two_factor_invalid").into_owned(),
@@ -162,6 +163,7 @@ pub fn connect_text(f: &rocketchat::ConnectFailure) -> String {
         K::Network => t!("errors.network").into_owned(),
         K::Timeout => t!("errors.timeout").into_owned(),
         K::RateLimited => t!("errors.rate_limited").into_owned(),
+        K::SignInsRefused => t!("errors.sign_ins_refused").into_owned(),
         // A server down behind its proxy; not the proxy's configuration.
         K::HttpStatus(status) if status >= 500 => {
             t!("errors.websocket_unavailable", status = status).into_owned()
@@ -172,16 +174,19 @@ pub fn connect_text(f: &rocketchat::ConnectFailure) -> String {
 }
 
 /// The reason shown with the reconnecting state: from the second failed
-/// attempt on, so that a one-off failure does not flash an error.
+/// attempt on, so that a one-off failure does not flash an error; one that
+/// does not pass by itself at once.
 pub fn reconnect_reason(
     attempt: u32,
     reason: Option<&rocketchat::ConnectFailure>,
 ) -> Option<String> {
-    reason.filter(|_| attempt >= 2).map(connect_text)
+    reason
+        .filter(|f| attempt >= 2 || f.is_standing())
+        .map(connect_text)
 }
 
 /// The reconnecting strip's text, with the reason of the failed start from
-/// the second attempt on ([`reconnect_reason`]).
+/// the second attempt on, or at once ([`reconnect_reason`]).
 pub fn reconnecting_text(attempt: u32, reason: Option<&rocketchat::ConnectFailure>) -> String {
     match reconnect_reason(attempt, reason) {
         Some(error) => t!(
@@ -340,6 +345,13 @@ mod tests {
         let shown = reconnect_reason(2, Some(&down)).unwrap();
         assert_eq!(shown, t!("errors.websocket_unavailable", status = 502));
         assert!(shown.contains("502"), "{shown}");
+        // What does not pass by itself is said at once, with whom to turn to.
+        let shut = ConnectFailure::of(&Error::Method(Box::new(rocketchat::MethodError {
+            error: Some(rocketchat::SIGN_INS_REFUSED.into()),
+            ..Default::default()
+        })));
+        let shown = reconnecting_text(1, Some(&shut));
+        assert!(shown.contains("administrator"), "{shown}");
         for f in [&handshake, &refused] {
             let text = reconnecting_text(3, Some(f));
             assert!(text.contains(&connect_text(f)), "{text}");

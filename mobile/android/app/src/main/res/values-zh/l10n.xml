@@ -263,6 +263,10 @@
     <string name="errors_network">无法访问服务器。</string>
     <string name="errors_not_rocketchat">这似乎不是 Rocket.Chat 服务器。</string>
     <string name="errors_rate_limited">请求过多，请稍候。</string>
+    <string name="errors_send_network">发送时无法访问服务器。</string>
+    <string name="errors_send_rate_limited">发送时请求过多。</string>
+    <string name="errors_send_unavailable">发送时服务器暂时不可用（HTTP %1$s）。</string>
+    <string name="errors_sign_ins_refused">由于服务器自身的设置，服务器拒绝所有登录。请告知服务器管理员。</string>
     <string name="errors_timeout">服务器未及时响应。</string>
     <string name="errors_two_factor_invalid">验证码无效。</string>
     <string name="errors_unauthorized">用户名或密码错误。</string>

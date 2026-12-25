@@ -265,7 +265,7 @@ class RoomTimelineTest {
         assertNull(RowTexts.placeholder(plain("x")))
         listOf(text("e2e.msg_locked"), text("room_render.sys.rm")).forEach(::assertResolvable)
         val failed = RowTexts.failed(Delivery.Failed(ErrorInfo(ErrorKind.Network, "dns")))
-        assertEquals(listOf(text("room_timeline.not_sent"), text("errors.network")), failed)
+        assertEquals(listOf(text("room_timeline.not_sent"), text("errors.send_network")), failed)
         failed.forEach(::assertResolvable)
         assertTrue(RowTexts.failed(Delivery.Sending).isEmpty())
     }

@@ -241,6 +241,9 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
 - Step 1: `POST /api/v1/rooms.media/{rid}`, multipart field `file`. It returns
   `{file: {_id, url: "/file-upload/<id>/<name>"}}`, and the file is not yet visible in the room.
 - Step 2: `POST /api/v1/rooms.mediaConfirm/{rid}/{fileId}` with JSON `{msg?, description?, tmid?}`.
+  A file without step 2 is never posted: the server keeps it with `expiresAt` 24 h ahead and a
+  job deletes it after that. So the client asks once more before step 2 of a file sent as it is
+  whether the room still takes it so.
   It returns `{message}` with `file`, `files[]` and `attachments[]`:
   - images get `image_url`, `image_type`, `image_size`, `image_dimensions`, `image_preview`
     (a base64 JPEG thumbnail) and `image_alt` (= description);
@@ -643,6 +646,10 @@ test cannot trigger without changing global server state).
   `User-Agent: Rustket/<version>`.
 - Login after every (re)connect: method `login` with `[{"resume": token}]` →
   `{id, token, tokenExpires, type: "resume"}`. The session checks `id` against its user id.
+- Since 8.9.2 the server answers every such login with `error-invalid-login-attempt` when it cannot
+  tell the caller's address: `HTTP_FORWARDED_COUNT` is not the number of proxies that write
+  `X-Forwarded-For` (REST still works). The token stays valid, so the session keeps trying, the
+  state says that the administrator has to act, and a warning in the log names the setting.
   A rejected token answers `error: 401` (`User not found`) or `403`.
 - Stream subscriptions: `sub` name `stream-<name>`, params `[eventName, {"useCollection": false, "args": []}]`
   (what the web client sends). Events arrive as `changed` with

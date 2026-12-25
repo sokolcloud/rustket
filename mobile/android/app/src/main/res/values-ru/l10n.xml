@@ -263,6 +263,10 @@
     <string name="errors_network">Сервер недоступен.</string>
     <string name="errors_not_rocketchat">Это не похоже на сервер Rocket.Chat.</string>
     <string name="errors_rate_limited">Слишком много запросов. Подождите немного.</string>
+    <string name="errors_send_network">Не удалось связаться с сервером.</string>
+    <string name="errors_send_rate_limited">Было слишком много запросов.</string>
+    <string name="errors_send_unavailable">Сервер был временно недоступен (HTTP %1$s).</string>
+    <string name="errors_sign_ins_refused">Сервер отклоняет любой вход из-за собственных настроек. Сообщите об этом администратору сервера.</string>
     <string name="errors_timeout">Сервер не ответил вовремя.</string>
     <string name="errors_two_factor_invalid">Неверный код.</string>
     <string name="errors_unauthorized">Неверное имя пользователя или пароль.</string>

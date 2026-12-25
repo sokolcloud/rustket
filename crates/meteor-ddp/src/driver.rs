@@ -305,11 +305,18 @@ impl Driver {
                     attempt = attempt.saturating_add(1);
                     let retry_in = self.config.backoff.delay(attempt);
                     let reason = sanitize_reason(&reason);
+                    let hook_code = match &error {
+                        ConnectError::Hook(e) => {
+                            e.server_error().map(|e| sanitize_reason(&e.code()))
+                        }
+                        _ => None,
+                    };
                     info!(%reason, attempt, ?retry_in, "DDP connection lost; reconnecting");
                     self.set_state(ConnectionState::Reconnecting {
                         attempt,
                         retry_in,
                         reason,
+                        hook_code,
                     });
                     match self.offline(tokio::time::sleep(retry_in)).await {
                         Offline::Close => break,

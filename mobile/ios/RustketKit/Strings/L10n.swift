@@ -823,6 +823,20 @@ public enum L10n {
     /// Too many requests. Wait a moment.
     public static let errors_rate_limited = LocalizedText(key: "errors.rate_limited", args: [])
 
+    /// The server could not be reached.
+    public static let errors_send_network = LocalizedText(key: "errors.send_network", args: [])
+
+    /// There were too many requests.
+    public static let errors_send_rate_limited = LocalizedText(key: "errors.send_rate_limited", args: [])
+
+    /// The server was temporarily unavailable (HTTP %{status}).
+    public static func errors_send_unavailable(status: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "errors.send_unavailable", args: [TextArg(name: "status", value: status.textValue)])
+    }
+
+    /// The server refuses every sign-in because of its own settings. Please tell the server's administrator.
+    public static let errors_sign_ins_refused = LocalizedText(key: "errors.sign_ins_refused", args: [])
+
     /// The server did not answer in time.
     public static let errors_timeout = LocalizedText(key: "errors.timeout", args: [])
 

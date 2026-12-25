@@ -36,6 +36,11 @@ public enum Sentences {
         case .unknownRoom: return L10n.mobile_room_closed_gone
         // Not of a message; their sentences speak of an address or the sign-in.
         case .notSignedIn, .noLoginInProgress, .twoFactorInvalid, .invalidUrl: return L10n.mobile_error_internal
+        case .network, .rateLimited: return info.unsentText()
+        case .server:
+            let sentence = info.unsentText()
+            // The general one gives the core's English reason.
+            return sentence == text(info) ? inRoom(info) : sentence
         default: return inRoom(info)
         }
     }

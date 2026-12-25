@@ -1070,6 +1070,54 @@ fn reconnecting_says_why_the_session_cannot_start() {
     assert_eq!(last.connection, Connection::Online);
 }
 
+/// A server that refuses every sign-in over the live connection says so from
+/// the first refusal on, whether the session starts or reconnects; nobody is
+/// signed out, and the reason is gone once a sign-in succeeds.
+#[test]
+fn a_server_that_refuses_every_sign_in_is_named_until_it_takes_one() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (_rk, account, _dirs) = account_on(&mock, "sign-ins-refused");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    let reasons = |s: &AccountSnapshot| match &s.connection {
+        Connection::Reconnecting {
+            reason: Some(r), ..
+        } => Some(r.kind.clone()),
+        _ => None,
+    };
+    let refused = ErrorKind::Unauthorized {
+        rejection: AuthRejection::SignInsRefused,
+    };
+    mock.refuse_sign_ins(true);
+    assert_eq!(login(&account, "alice", "pw"), Ok(LoginOutcome::SignedIn));
+    for running in [false, true] {
+        let from = if running {
+            let from = rec.seen.lock().unwrap().states.len();
+            mock.refuse_sign_ins(true);
+            mock.kill();
+            from
+        } else {
+            0
+        };
+        let why = rec.wait("a refused sign-in", |s| {
+            s.states[from..].iter().find_map(reasons)
+        });
+        assert_eq!(why, refused, "running: {running}");
+        assert_eq!(account.state().phase, AccountPhase::SignedIn);
+        let from = rec.seen.lock().unwrap().states.len();
+        mock.refuse_sign_ins(false);
+        account.reconnect();
+        rec.wait("online", |s| {
+            s.states[from..].iter().find(|x| online(x)).cloned()
+        });
+        let last = rec.seen.lock().unwrap().states.last().cloned().unwrap();
+        assert_eq!(last.connection, Connection::Online);
+    }
+}
+
 // --- the token in the secret store ---------------------------------------------
 
 #[test]

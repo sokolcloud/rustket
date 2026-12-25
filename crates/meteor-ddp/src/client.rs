@@ -37,6 +37,9 @@ pub enum ConnectionState {
         retry_in: Duration,
         /// Why the previous connection ended.
         reason: String,
+        /// The code of the server's error with which the `on_connected` hook
+        /// failed, when that is why (escaped and capped).
+        hook_code: Option<String>,
     },
     /// Terminal failure (hook reported a fatal error, or the server rejected the
     /// protocol version). No reconnects happen until [`DdpClient::reconnect_now`].

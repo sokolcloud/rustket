@@ -44,6 +44,7 @@ class TextsTest {
         ErrorKind.RateLimited(null), ErrorKind.Unauthorized(AuthRejection.INVALID_CREDENTIALS),
         ErrorKind.Unauthorized(AuthRejection.LOGIN_BLOCKED),
         ErrorKind.Unauthorized(AuthRejection.TWO_FACTOR_ATTEMPTS_EXCEEDED),
+        ErrorKind.Unauthorized(AuthRejection.SIGN_INS_REFUSED),
         ErrorKind.Unauthorized(AuthRejection.OTHER), ErrorKind.TwoFactorInvalid, ErrorKind.Server,
         ErrorKind.NoLoginInProgress, ErrorKind.NotSignedIn, ErrorKind.NotConnected, ErrorKind.UnknownServer,
         ErrorKind.UnknownRoom, ErrorKind.ServerExists("s1"), ErrorKind.EncryptionRequired,
@@ -78,6 +79,7 @@ class TextsTest {
     fun specificSentences() {
         assertEquals("errors.unauthorized", key(ErrorKind.Unauthorized(AuthRejection.INVALID_CREDENTIALS)))
         assertEquals("errors.login_blocked", key(ErrorKind.Unauthorized(AuthRejection.LOGIN_BLOCKED)))
+        assertEquals("errors.sign_ins_refused", key(ErrorKind.Unauthorized(AuthRejection.SIGN_INS_REFUSED)))
         assertEquals("mobile.error.two_factor_attempts", key(ErrorKind.Unauthorized(AuthRejection.TWO_FACTOR_ATTEMPTS_EXCEEDED)))
         assertEquals("errors.two_factor_invalid", key(ErrorKind.TwoFactorInvalid))
         assertEquals("errors.not_rocketchat", key(ErrorKind.NotRocketChat))

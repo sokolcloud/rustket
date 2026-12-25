@@ -387,6 +387,11 @@ pub enum AuthRejection {
     /// allows a single wrong code answers `TwoFactorAttemptsExceeded` again,
     /// and the mail it sent does not show in the prompt.
     TwoFactorAttemptsExceeded,
+    /// The server refuses every sign-in over the live connection, whoever it
+    /// is (`error-invalid-login-attempt`: it cannot tell the caller's address).
+    /// Its administrator has to set it right; the token stays and the
+    /// connection is tried again.
+    SignInsRefused,
     /// Another refusal (for example a request that needs a session).
     Other,
 }
@@ -405,6 +410,7 @@ impl AuthRejection {
                 Self::LoginBlocked
             }
             Some(TOTP_MAX_ATTEMPTS) => Self::TwoFactorAttemptsExceeded,
+            Some(rocketchat::SIGN_INS_REFUSED) => Self::SignInsRefused,
             None => Self::InvalidCredentials,
             Some(c)
                 if c.eq_ignore_ascii_case("unauthorized")
@@ -588,6 +594,9 @@ impl From<&rocketchat::ConnectFailure> for ErrorInfo {
             K::Timeout => FfiError::Timeout,
             K::RateLimited => FfiError::RateLimited {
                 retry_after_ms: None,
+            },
+            K::SignInsRefused => FfiError::Unauthorized {
+                rejection: AuthRejection::SignInsRefused,
             },
             // A WebSocket handshake answered with an HTTP status: the
             // server (or its proxy) refused the connection.
@@ -920,6 +929,16 @@ mod tests {
         assert_eq!(
             info.reason.as_deref(),
             Some("WebSocket handshake answered with HTTP 404")
+        );
+        let shut = rocketchat::ConnectFailure::of(&E::Method(Box::new(rocketchat::MethodError {
+            error: Some(rocketchat::SIGN_INS_REFUSED.into()),
+            ..Default::default()
+        })));
+        assert_eq!(
+            ErrorInfo::from(&shut).kind,
+            ErrorKind::Unauthorized {
+                rejection: AuthRejection::SignInsRefused
+            }
         );
     }
 

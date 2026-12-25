@@ -76,6 +76,10 @@ errors.certificate
 errors.timeout
 errors.rate_limited
 errors.network
+errors.send_network
+errors.send_unavailable
+errors.send_rate_limited
+errors.sign_ins_refused
 errors.not_rocketchat
 connection.connecting
 connection.reconnecting

@@ -348,9 +348,14 @@ class RoomReplyTest {
     fun aServerErrorInTheRoomIsThePlainSentence() = runBlocking<Unit> {
         val fixed = ErrorInfo(ErrorKind.Server, "the server failed (HTTP 502)")
         val plain = text("mobile.error.server_generic")
-        assertEquals(plain, SendText.failure(fixed))
         assertEquals(plain, ErrorText.room(fixed))
-        assertEquals(listOf(text("room_timeline.not_sent"), plain), RowTexts.failed(Delivery.Failed(fixed)))
+        // The row stays when the server is back: it says how it was.
+        val was = text("errors.send_unavailable", "status" to "502")
+        assertResolvable(was)
+        assertEquals(was, SendText.failure(fixed))
+        assertEquals(listOf(text("room_timeline.not_sent"), was), RowTexts.failed(Delivery.Failed(fixed)))
+        val other = ErrorInfo(ErrorKind.Server, "the server refused")
+        assertEquals(plain, SendText.failure(other))
         // Other kinds keep their own sentences.
         assertEquals(text("errors.network"), ErrorText.room(ErrorInfo(ErrorKind.Network, null)))
         // The account has no connection: not the sentence about the sign-in options.

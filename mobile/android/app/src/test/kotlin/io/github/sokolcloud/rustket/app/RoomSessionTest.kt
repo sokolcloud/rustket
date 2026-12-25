@@ -1174,7 +1174,7 @@ class RoomSessionTest {
             SendText.failure(ErrorInfo(ErrorKind.InvalidArgument, "x"), quoting = true),
         )
         assertResolvable(SendText.failure(ErrorInfo(ErrorKind.MessageTooLong(5000u), null)))
-        assertEquals(text("errors.network"), SendText.failure(ErrorInfo(ErrorKind.Network, null)))
+        assertEquals(text("errors.send_network"), SendText.failure(ErrorInfo(ErrorKind.Network, null)))
     }
 
     @Test
@@ -1211,7 +1211,7 @@ class RoomSessionTest {
     fun aFailedRowHasItsLinesAndASentOrPendingRowNone() {
         // The failed row's lines (and its buttons) belong to Delivery.Failed only.
         val failed = RowTexts.failed(Delivery.Failed(ErrorInfo(ErrorKind.Network, null)))
-        assertEquals(listOf(text("room_timeline.not_sent"), text("errors.network")), failed)
+        assertEquals(listOf(text("room_timeline.not_sent"), text("errors.send_network")), failed)
         assertTrue(RowTexts.failed(Delivery.Sent).isEmpty())
         assertTrue(RowTexts.failed(Delivery.Sending).isEmpty())
         assertTrue(RetryRules.stillFailed(timeline(message("f", 1, delivery = Delivery.Failed(ErrorInfo(ErrorKind.Network, null)))), "f"))

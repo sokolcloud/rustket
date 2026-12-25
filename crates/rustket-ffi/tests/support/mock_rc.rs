@@ -388,6 +388,9 @@ struct State {
     methods: HashMap<String, MethodHandler>,
     /// DDP methods that are logged and never answered.
     unanswered: Vec<String>,
+    /// Every `login` method is refused for the caller's address
+    /// (`HTTP_FORWARDED_COUNT`); REST works.
+    sign_ins_refused: bool,
     refuse: bool,
     /// [`MockRc::shut`]: a DDP socket that was still being made is dropped.
     shut: bool,
@@ -505,6 +508,7 @@ impl MockRc {
                 settings: default_settings(),
                 methods: HashMap::new(),
                 unanswered: Vec::new(),
+                sign_ins_refused: false,
                 refuse: false,
                 shut: false,
                 no_websocket: false,
@@ -760,6 +764,12 @@ impl MockRc {
     /// The DDP method `name` is logged and never answered.
     pub fn never_answer(&self, name: &str) {
         self.shared.lock().unanswered.push(name.to_owned());
+    }
+
+    /// Whether every sign-in over the live connection is refused, as by a
+    /// server that cannot tell the caller's address.
+    pub fn refuse_sign_ins(&self, refuse: bool) {
+        self.shared.lock().sign_ins_refused = refuse;
     }
 
     /// Sends `frame` on every live DDP socket.
@@ -1491,6 +1501,13 @@ fn reply_to(server: &Shared, idx: usize, v: &Value) -> Option<Value> {
     match v["msg"].as_str().unwrap_or_default() {
         "connect" => Some(json!({"msg": "connected", "session": format!("s{idx}")})),
         "ping" => Some(json!({"msg": "pong", "id": id})),
+        "method" if v["method"] == "login" && st.sign_ins_refused => Some(json!({
+            "msg": "result", "id": id,
+            "error": {"isClientSafe": true, "error": "error-invalid-login-attempt",
+                      "reason": "Invalid login attempt",
+                      "message": "Invalid login attempt [error-invalid-login-attempt]",
+                      "errorType": "Meteor.Error"}
+        })),
         "method" if v["method"] == "login" => {
             let token = v["params"][0]["resume"].as_str().unwrap_or_default();
             if st.accepts(token) {

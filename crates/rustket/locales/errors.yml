@@ -5,6 +5,12 @@ errors.login_blocked:
   es: "Demasiados intentos fallidos. Inténtalo de nuevo más tarde."
   th: "พยายามเข้าสู่ระบบไม่สำเร็จหลายครั้งเกินไป โปรดลองอีกครั้งภายหลัง"
   zh: "失败次数过多，请稍后再试。"
+errors.sign_ins_refused:
+  en: "The server refuses every sign-in because of its own settings. Please tell the server's administrator."
+  ru: "Сервер отклоняет любой вход из-за собственных настроек. Сообщите об этом администратору сервера."
+  es: "El servidor rechaza todos los inicios de sesión por su propia configuración. Avisa al administrador del servidor."
+  th: "เซิร์ฟเวอร์ปฏิเสธการเข้าสู่ระบบทุกครั้งเนื่องจากการตั้งค่าของเซิร์ฟเวอร์เอง โปรดแจ้งผู้ดูแลเซิร์ฟเวอร์"
+  zh: "由于服务器自身的设置，服务器拒绝所有登录。请告知服务器管理员。"
 errors.unauthorized:
   en: "Wrong username or password."
   ru: "Неверное имя пользователя или пароль."

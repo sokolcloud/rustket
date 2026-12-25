@@ -17,7 +17,7 @@ pub mod session;
 pub mod tls;
 pub mod uikit;
 
-pub use connect_failure::{ConnectFailure, ConnectFailureKind};
+pub use connect_failure::{ConnectFailure, ConnectFailureKind, SIGN_INS_REFUSED};
 pub use date::RcDate;
 pub use error::{
     Error, LastOwnerRooms, MethodError, Result, TlsFailure, TwoFactorChallenge, TwoFactorMethod,

@@ -91,7 +91,7 @@ Errors: `FfiError` (`Internal`, `InvalidArgument`, `Unsupported`,
 `NotInitialized`, `InvalidUrl`, `Network`, `Timeout`, `Certificate { host }`,
 `Tls`, `NotRocketChat`, `RateLimited { retry_after_ms }`,
 `Unauthorized { rejection }` with `AuthRejection` `InvalidCredentials`,
-`LoginBlocked`, `TwoFactorAttemptsExceeded` or `Other`, `TwoFactorInvalid`,
+`LoginBlocked`, `TwoFactorAttemptsExceeded`, `SignInsRefused` or `Other`, `TwoFactorInvalid`,
 `Server`, `NoLoginInProgress`, `NotSignedIn`, `NotConnected`,
 `UnknownServer`, `UnknownRoom`, `ServerExists { server_id }`,
 `EncryptionRequired`, `MessageTooLong { max }`, `Cancelled`,
@@ -99,7 +99,9 @@ Errors: `FfiError` (`Internal`, `InvalidArgument`, `Unsupported`,
 `Storage { failure }` with `StorageFailure` `Full`, `Denied` or `Other`) and `HostSecretStoreError`
 (`Unavailable`, `Failure`). Inside records the same error travels as
 `ErrorInfo { kind, reason }`, `ErrorKind` being the variants without their
-text; `FfiError.info()` makes one, `ErrorInfo.text()` is its sentence and
+text; `FfiError.info()` makes one, `ErrorInfo.text()` is its sentence
+(`ErrorInfo.unsent_text()` that of a message or file that was not sent: its row
+stays when the server is back, so what passes is said as it was) and
 `worth_telling()` is false for a cancel (Sentences of errors and of the
 connection, under Localisation). `transient()` is true for a failure that may pass by itself:
 `Network`, `Timeout`, `Server`, `RateLimited`; an account link that failed so
@@ -346,9 +348,14 @@ retry_in_ms, reason }` or `Failed { error }` (the session could not start;
 session failed: `Network` (unreachable), `Timeout`, `Server` (the server or
 its proxy refused; a WebSocket handshake answered with an HTTP status reads
 "WebSocket handshake answered with HTTP 404"), `RateLimited`, or `Internal`
-for anything else; `None` while a running session reconnects. The desktop
-shows it from the second attempt on, so that a one-off failure does not
-flash an error; a screen can do the same, with the attempt count, the
+for anything else; `None` while a running session reconnects. One reason is
+given in both cases: `Unauthorized { SignInsRefused }`, the server refuses
+every sign-in over the live connection (`error-invalid-login-attempt`; it cannot
+tell the caller's address, `docs/protocol.md`). Only its administrator can
+cure that; the token stays, the attempts go on, and the reason is gone with the
+first that succeeds. The desktop shows a reason from the second attempt on, so
+that a one-off failure does not flash an error, and `SignInsRefused` from the
+first; a screen can do the same, with the attempt count, the
 countdown and the retry button as before. Choose the screen from `phase` and the
 connection banner from `connection`. `Connection.line`, `SyncStatus.line` and
 `SignedOutReason.text()` give the sentences by these rules (Sentences of errors
@@ -4549,7 +4556,12 @@ between the host's reading and its call is caught by `FileOptions.readable`
 (default false), which a host passes only from the button "Send
 unencrypted": without it a file that would go out readable by the same rule
 (`outgoing::file_goes_readable`) is `Refused { EncryptionChanged }` when it is
-accepted, at its start and at a retry, its texts with it. The yes stays with
+accepted, at its start and at a retry, its texts with it. A file that goes as it
+is is decided on once more when its bytes are at the server, before
+`rooms.mediaConfirm` posts it with its texts (`uploads::confirm_plain`): in a room
+that encrypts files by then, or asks first, nothing is confirmed and the upload fails
+with `EncryptionRequired` (a retry goes encrypted) or, where it would go out readable
+unasked, `Refused { EncryptionChanged }`. The yes stays with
 the upload: a retry of an agreed file goes on, one that was not agreed to is
 discarded and sent anew from the confirmation. `Room.write_unencrypted` agrees
 for the files its question stopped (`UploadRow.asks`), and after a yes to a

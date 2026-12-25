@@ -263,6 +263,10 @@
     <string name="errors_network">No se puede acceder al servidor.</string>
     <string name="errors_not_rocketchat">Esto no parece un servidor de Rocket.Chat.</string>
     <string name="errors_rate_limited">Demasiadas solicitudes. Espera un momento.</string>
+    <string name="errors_send_network">No se pudo acceder al servidor.</string>
+    <string name="errors_send_rate_limited">Había demasiadas solicitudes.</string>
+    <string name="errors_send_unavailable">El servidor no estaba disponible temporalmente (HTTP %1$s).</string>
+    <string name="errors_sign_ins_refused">El servidor rechaza todos los inicios de sesión por su propia configuración. Avisa al administrador del servidor.</string>
     <string name="errors_timeout">El servidor no respondió a tiempo.</string>
     <string name="errors_two_factor_invalid">Código no válido.</string>
     <string name="errors_unauthorized">Nombre de usuario o contraseña incorrectos.</string>

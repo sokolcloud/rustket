@@ -65,7 +65,7 @@ object SendText {
             // A command is not run with quotes: removing them is what lets it run.
             is ErrorKind.Refused ->
                 if (kind.refusal == Refusal.COMMAND_NOT_SENT && quoting) text("mobile.composer.command_with_quotes") else ErrorText.refusal(kind.refusal, send)
-            else -> ErrorText.room(error)
+            else -> ErrorText.passed(error) ?: ErrorText.room(error)
         }
 
     /**

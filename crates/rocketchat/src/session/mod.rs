@@ -752,7 +752,17 @@ impl Core {
             }
             e
         };
-        let result = result.map_err(|e| fatal(HookError::from(e)))?;
+        let result = result.map_err(HookError::from);
+        if let Err(e) = &result
+            && e.server_error()
+                .is_some_and(|e| e.is(crate::connect_failure::SIGN_INS_REFUSED))
+        {
+            tracing::warn!(
+                "the server refuses every sign-in over the live connection: it cannot tell the \
+                 caller's address (its HTTP_FORWARDED_COUNT does not match its proxies)"
+            );
+        }
+        let result = result.map_err(fatal)?;
         let id = result.get("id").and_then(Value::as_str);
         if id != Some(self.credentials.user_id.as_str()) {
             return Err(fatal(HookError::fatal(

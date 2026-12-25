@@ -117,6 +117,13 @@ final class RowValueTests: XCTestCase {
         XCTAssertEqual([other.id, String(other.revision), String(other.atMs)], ["m", "7", String(R.at)])
     }
 
+    /// The row stays when the server is back: it says how it was.
+    func testAServerThatWasNotThereIsToldAsItWas() {
+        let error = ErrorInfo(kind: .server, reason: "the server failed (HTTP 502)")
+        XCTAssertEqual(Sentences.notSent(error, send: .allowed), L10n.errors_send_unavailable(status: "502"))
+        XCTAssertEqual(Sentences.inRoom(error), L10n.mobile_error_server_generic)
+    }
+
     /// Android's `SendText.failure`, but for what speaks of the sign-in there.
     func testWhyAMessageWasNotSent() {
         func why(_ kind: ErrorKind, _ send: SendAvailability = .allowed) -> String? {
@@ -125,7 +132,8 @@ final class RowValueTests: XCTestCase {
             return line.reason
         }
         let cases: [(ErrorKind, SendAvailability, LocalizedText)] = [
-            (.server, .allowed, L10n.mobile_error_server_generic), (.network, .allowed, L10n.errors_network),
+            (.server, .allowed, L10n.mobile_error_server_generic), (.network, .allowed, L10n.errors_send_network),
+            (.rateLimited(retryAfterMs: 5000), .allowed, L10n.errors_send_rate_limited),
             (.timeout, .allowed, L10n.errors_timeout), (.tls, .allowed, L10n.mobile_error_tls),
             (.internal, .allowed, L10n.mobile_error_internal), (.invalidUrl, .allowed, L10n.mobile_error_internal),
             (.messageTooLong(max: 5000), .allowed, L10n.room_composer_too_long(count: 5000)),

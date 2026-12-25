@@ -263,6 +263,10 @@
     <string name="errors_network">The server is unreachable.</string>
     <string name="errors_not_rocketchat">This does not look like a Rocket.Chat server.</string>
     <string name="errors_rate_limited">Too many requests. Wait a moment.</string>
+    <string name="errors_send_network">The server could not be reached.</string>
+    <string name="errors_send_rate_limited">There were too many requests.</string>
+    <string name="errors_send_unavailable">The server was temporarily unavailable (HTTP %1$s).</string>
+    <string name="errors_sign_ins_refused">The server refuses every sign-in because of its own settings. Please tell the server\'s administrator.</string>
     <string name="errors_timeout">The server did not answer in time.</string>
     <string name="errors_two_factor_invalid">Invalid code.</string>
     <string name="errors_unauthorized">Wrong username or password.</string>

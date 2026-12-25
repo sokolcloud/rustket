@@ -91,6 +91,7 @@ object ErrorText {
                 AuthRejection.INVALID_CREDENTIALS -> text("errors.unauthorized")
                 AuthRejection.LOGIN_BLOCKED -> text("errors.login_blocked")
                 AuthRejection.TWO_FACTOR_ATTEMPTS_EXCEEDED -> text("mobile.error.two_factor_attempts")
+                AuthRejection.SIGN_INS_REFUSED -> text("errors.sign_ins_refused")
                 AuthRejection.OTHER -> text("mobile.error.unauthorized_other")
             }
             ErrorKind.TwoFactorInvalid -> text("errors.two_factor_invalid")
@@ -112,6 +113,23 @@ object ErrorText {
             -> text("mobile.error.internal")
         }
     }
+
+    /**
+     * [info] as why a message or a file was not sent (the facade's `ErrorInfo.unsent_text`): its row
+     * stays when the server is back, so what passes is said of then; every other error as [of].
+     */
+    fun unsent(info: ErrorInfo): LocalizedText = passed(info) ?: of(info)
+
+    /** The sentence of a failure that passes, as it was; null for any other. */
+    fun passed(info: ErrorInfo): LocalizedText? = when (info.kind) {
+        ErrorKind.Network -> text("errors.send_network")
+        is ErrorKind.RateLimited -> text("errors.send_rate_limited")
+        // The status in the facade's own fixed text.
+        ErrorKind.Server -> info.reason?.let(UNAVAILABLE::find)?.let { text("errors.send_unavailable", "status" to it.groupValues[1]) }
+        else -> null
+    }
+
+    private val UNAVAILABLE = Regex("""\(HTTP (5[0-9]{2})\)\z""")
 
     /**
      * [info] of an action in a signed-in workspace (a send, a page, "mark read"): a server error is
@@ -283,8 +301,9 @@ object StatusText {
         connection is Connection.Reconnecting -> {
             val attempt = connection.attempt.toString()
             // The reason from the second attempt on, as the desktop: a one-off failure does
-            // not flash an error (docs/mobile.md, "Account state").
-            val line = connection.reason?.takeIf { connection.attempt >= 2u }?.let {
+            // not flash an error (docs/mobile.md, "Account state"). One that does not pass by
+            // itself at once.
+            val line = connection.reason?.takeIf { connection.attempt >= 2u || standing(it) }?.let {
                 text("connection.reconnecting_reason", "error" to ErrorText.of(it), "attempt" to attempt)
             } ?: text("connection.reconnecting", "attempt" to attempt)
             StatusLine(line, nextAttempt(connection.retryInMs, elapsedMs), retry = true)
@@ -303,6 +322,8 @@ object StatusText {
             nextAttempt(sync.retryInMs, elapsedMs),
         )
     }
+
+    private fun standing(reason: ErrorInfo): Boolean = reason.kind == ErrorKind.Unauthorized(AuthRejection.SIGN_INS_REFUSED)
 
     private fun nextAttempt(retryInMs: ULong?, elapsedMs: Long): LocalizedText? {
         val seconds = Countdown.secondsLeft(retryInMs ?: return null, elapsedMs)

@@ -1742,6 +1742,55 @@ async fn a_return_renews_the_anonymous_clients() {
     session.close().await;
 }
 
+/// A server that refuses every sign-in is tried again, and the state says why
+/// from the first refusal on, at the start of a session and in a running one;
+/// nobody is signed out, and once it lets the session in the reason is gone.
+#[tokio::test]
+async fn a_server_that_refuses_every_sign_in_is_named() {
+    use rocketchat::{ConnectFailure, ConnectFailureKind};
+    let refuse = |_: usize| {
+        json!({"error": {"isClientSafe": true, "error": "error-invalid-login-attempt",
+            "reason": "Invalid login attempt",
+            "message": "Invalid login attempt [error-invalid-login-attempt]",
+            "errorType": "Meteor.Error"}})
+    };
+    let mock = Mock::start().await;
+    mock.set_login(refuse);
+    let e = start_with(&mock, options()).await.unwrap_err();
+    assert_eq!(
+        ConnectFailure::of(&e).kind,
+        ConnectFailureKind::SignInsRefused
+    );
+
+    mock.set_login(login_ok);
+    let (session, mut events) = start(&mock).await;
+    mock.set_login(refuse);
+    mock.kill();
+    // The first is the loss itself.
+    for refused in [false, true, true] {
+        let e = expect(&mut events, |e| {
+            matches!(
+                e,
+                SessionEvent::Connection(ConnectionState::Reconnecting { .. })
+            )
+        })
+        .await;
+        let SessionEvent::Connection(ConnectionState::Reconnecting { failure, .. }) = e else {
+            unreachable!();
+        };
+        assert_eq!(
+            failure.map(|f| f.kind),
+            refused.then_some(ConnectFailureKind::SignInsRefused)
+        );
+    }
+    mock.set_login(login_ok);
+    expect(&mut events, |e| {
+        matches!(e, SessionEvent::Connection(ConnectionState::Connected))
+    })
+    .await;
+    session.close().await;
+}
+
 /// What ends the realtime connection mostly ended the REST client's too: a
 /// loss, and a reconnect asked for, give the client new ones.
 #[tokio::test]

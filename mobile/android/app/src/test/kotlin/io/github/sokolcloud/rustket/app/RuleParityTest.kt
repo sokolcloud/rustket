@@ -33,7 +33,10 @@ class RuleParityTest {
 
     // A real reason holds no control character (`log_safe` escapes them); on those the two
     // languages do not agree what a blank is.
-    private val reasons = listOf(null, "", "   ", "\t\n", "\u00a0", "why", " why ")
+    private val reasons = listOf(
+        null, "", "   ", "\t\n", "\u00a0", "why", " why ", "the server failed (HTTP 500)", "the server failed (HTTP 503)",
+        "(HTTP 404)", "(HTTP 50)", "(HTTP 5x3)", "(HTTP 503) ", "(HTTP 503)\n", "HTTP 503)",
+    )
 
     private val waits: List<ULong?> = listOf(
         null, 0u, 1u, 999u, 1_000u, 1_001u, 119_000u, 119_001u, 120_000u, 120_001u, 86_400_000u,
@@ -83,6 +86,7 @@ class RuleParityTest {
             for (reason in reasons) {
                 val info = ErrorInfo(kind, reason)
                 assertEquals("$info", ErrorText.of(info), info.text())
+                assertEquals("$info", ErrorText.unsent(info), info.unsentText())
                 assertEquals("$info", ErrorText.worthTelling(info), info.worthTelling())
                 assertEquals("$info", ErrorText.transient(info), info.transient())
             }

@@ -40,7 +40,8 @@ impl Connection {
     /// since the state arrived, by a monotonic clock (`retry_in_ms` counts
     /// from then); a negative one counts as 0. The reason of a lost connection
     /// is given from the second attempt on: a failure that passes at once
-    /// flashes no error.
+    /// flashes no error. That the server refuses every sign-in is said at
+    /// once.
     pub fn line(&self, suspended: bool, elapsed_ms: i64) -> StatusLine {
         let key = LocalizedText::new;
         if suspended {
@@ -56,7 +57,7 @@ impl Connection {
                 reason,
             } => {
                 let number = attempt.to_string();
-                let text = match reason.as_ref().filter(|_| *attempt >= 2) {
+                let text = match reason.as_ref().filter(|r| *attempt >= 2 || standing(r)) {
                     Some(reason) => key("connection.reconnecting_reason")
                         .text("attempt", number)
                         .localized("error", reason.text()),
@@ -113,6 +114,16 @@ impl SignedOutReason {
     }
 }
 
+/// Whether the failure does not pass by itself.
+fn standing(reason: &ErrorInfo) -> bool {
+    matches!(
+        reason.kind,
+        ErrorKind::Unauthorized {
+            rejection: AuthRejection::SignInsRefused
+        }
+    )
+}
+
 /// The whole seconds left of `retry_in_ms` after `elapsed_ms`, rounded up;
 /// `None` once it has passed.
 fn next_attempt(retry_in_ms: u64, elapsed_ms: i64) -> Option<LocalizedText> {
@@ -165,6 +176,7 @@ impl ErrorInfo {
                 AuthRejection::InvalidCredentials => "errors.unauthorized",
                 AuthRejection::LoginBlocked => "errors.login_blocked",
                 AuthRejection::TwoFactorAttemptsExceeded => "mobile.error.two_factor_attempts",
+                AuthRejection::SignInsRefused => "errors.sign_ins_refused",
                 AuthRejection::Other => "mobile.error.unauthorized_other",
             }),
             ErrorKind::TwoFactorInvalid => key("errors.two_factor_invalid"),
@@ -191,6 +203,22 @@ impl ErrorInfo {
             | ErrorKind::UnknownRoom
             | ErrorKind::EncryptionRequired
             | ErrorKind::MessageTooLong { .. } => key("mobile.error.internal"),
+        }
+    }
+
+    /// The sentence of a message or a file that was not sent. Its row stays
+    /// when the server is back, so what passes is said of then; every other
+    /// error as [`Self::text`].
+    pub fn unsent_text(&self) -> LocalizedText {
+        let key = LocalizedText::new;
+        match &self.kind {
+            ErrorKind::Network => key("errors.send_network"),
+            ErrorKind::RateLimited { .. } => key("errors.send_rate_limited"),
+            ErrorKind::Server => match self.reason.as_deref().and_then(unavailable) {
+                Some(status) => key("errors.send_unavailable").text("status", status),
+                None => self.text(),
+            },
+            _ => self.text(),
         }
     }
 
@@ -234,6 +262,14 @@ impl ErrorInfo {
             | ErrorKind::CleartextNotAllowed => false,
         }
     }
+}
+
+/// The HTTP status in `FfiError::of_action`'s fixed text about a server that
+/// failed ("… (HTTP 503)").
+fn unavailable(reason: &str) -> Option<&str> {
+    let status = reason.strip_suffix(')')?.rsplit_once("(HTTP ")?.1;
+    let is_status = status.len() == 3 && status.bytes().all(|b| b.is_ascii_digit());
+    (is_status && status.starts_with('5')).then_some(status)
 }
 
 /// A wait under two minutes in seconds, a longer one in minutes, both rounded
@@ -323,7 +359,7 @@ mod tests {
     }
 
     fn rejections() -> impl IntoIterator<Item = AuthRejection> {
-        all!(AuthRejection: InvalidCredentials, LoginBlocked, TwoFactorAttemptsExceeded, Other)
+        all!(AuthRejection: InvalidCredentials, LoginBlocked, TwoFactorAttemptsExceeded, SignInsRefused, Other)
     }
 
     fn failures() -> impl IntoIterator<Item = StorageFailure> {
@@ -758,6 +794,64 @@ mod tests {
                     .localized("error", LocalizedText::new("errors.timeout"))
             };
             assert_eq!(line.text, wanted);
+        }
+    }
+
+    /// It does not pass by itself, and says whom to turn to.
+    #[test]
+    fn that_every_sign_in_is_refused_is_said_at_once() {
+        let refused = unauthorized(AuthRejection::SignInsRefused);
+        for attempt in 0..4 {
+            assert_eq!(
+                reconnecting(attempt, None, Some(refused.clone()))
+                    .line(false, 0)
+                    .text,
+                LocalizedText::new("connection.reconnecting_reason")
+                    .text("attempt", attempt.to_string())
+                    .localized("error", LocalizedText::new("errors.sign_ins_refused"))
+            );
+        }
+    }
+
+    /// The row of what was not sent stays when the server is back: a failure
+    /// that passes is told as it was, any other as ever.
+    #[test]
+    fn what_was_not_sent_says_how_it_was() {
+        let exported = rustket_l10n::load(&rustket_l10n::repo_root()).unwrap();
+        let of_action = |status| {
+            ErrorInfo::from(&FfiError::of_action(&rocketchat::Error::Status {
+                status,
+                body: String::new(),
+            }))
+        };
+        for (error, wanted) in [
+            (
+                info(ErrorKind::Network),
+                LocalizedText::new("errors.send_network"),
+            ),
+            (
+                info(limited(Some(5_000))),
+                LocalizedText::new("errors.send_rate_limited"),
+            ),
+            (
+                of_action(503),
+                LocalizedText::new("errors.send_unavailable").text("status", "503"),
+            ),
+            (
+                of_action(500),
+                LocalizedText::new("errors.send_unavailable").text("status", "500"),
+            ),
+        ] {
+            assert_eq!(error.unsent_text(), wanted);
+            assert_exported(&exported, &wanted);
+        }
+        for error in kinds().into_iter().map(info).chain([of_action(400)]) {
+            if !matches!(
+                error.kind,
+                ErrorKind::Network | ErrorKind::RateLimited { .. }
+            ) {
+                assert_eq!(error.unsent_text(), error.text());
+            }
         }
     }
 

@@ -592,7 +592,9 @@ pub enum Connection {
     /// `reason`: why the last attempt to start the session failed (for
     /// example `Server` with "WebSocket handshake answered with HTTP 404"
     /// when a proxy passes only REST); `None` while a running session
-    /// reconnects.
+    /// reconnects, but where the server refuses every sign-in
+    /// (`Unauthorized` with `AuthRejection::SignInsRefused`), which either
+    /// kind of attempt says.
     Reconnecting {
         attempt: u32,
         retry_in_ms: Option<u64>,

@@ -18,11 +18,20 @@ pub enum ConnectFailureKind {
     HttpStatus(u16),
     /// The server asked to slow down.
     RateLimited,
+    /// The server refuses every sign-in over the live connection
+    /// (`error-invalid-login-attempt`). Since 8.9.2 it does so where it
+    /// cannot tell the caller's address, as behind a proxy with a wrong
+    /// `HTTP_FORWARDED_COUNT`: only its administrator can change that. The
+    /// token stays valid.
+    SignInsRefused,
     /// The server answered the login or a subscription with an error.
     Server,
     /// Anything else: an unexpected answer, a rejected login, TLS.
     Other,
 }
+
+/// The server's code for [`ConnectFailureKind::SignInsRefused`].
+pub const SIGN_INS_REFUSED: &str = "error-invalid-login-attempt";
 
 /// Why an attempt to connect failed: its kind and a short English text for
 /// logs. The text is fixed per kind and error variant, with at most an HTTP
@@ -40,6 +49,23 @@ impl ConnectFailure {
             kind,
             text: text.into(),
         }
+    }
+
+    /// The failure behind the code of a refused login, where the code alone
+    /// tells it.
+    pub(crate) fn of_login_code(code: &str) -> Option<Self> {
+        (code == SIGN_INS_REFUSED).then(|| {
+            Self::new(
+                ConnectFailureKind::SignInsRefused,
+                "the server refuses every sign-in (HTTP_FORWARDED_COUNT)",
+            )
+        })
+    }
+
+    /// Whether it does not pass by itself, so that it is said after the first
+    /// failed attempt already.
+    pub fn is_standing(&self) -> bool {
+        self.kind == ConnectFailureKind::SignInsRefused
     }
 
     /// The failure that `e`, an error of [`crate::Session::start`],
@@ -60,7 +86,12 @@ impl ConnectFailure {
                 format!("WebSocket handshake answered with HTTP {status}"),
             ),
             Error::RateLimited { .. } => Self::new(K::RateLimited, "rate limited"),
-            Error::Api { .. } | Error::Method(_) => Self::new(K::Server, "server error"),
+            Error::Method(m) => m
+                .code()
+                .as_deref()
+                .and_then(Self::of_login_code)
+                .unwrap_or_else(|| Self::new(K::Server, "server error")),
+            Error::Api { .. } => Self::new(K::Server, "server error"),
             Error::Unauthorized { .. } => Self::new(K::Other, "unauthorized"),
             Error::TwoFactorRequired(_) | Error::TwoFactorInvalid(_) => {
                 Self::new(K::Other, "two-factor authentication required")
@@ -135,6 +166,13 @@ mod tests {
             (server.kind, server.text.as_str()),
             (K::Server, "server error")
         );
+        let refused = of(Error::Method(Box::new(crate::MethodError {
+            error: Some(SIGN_INS_REFUSED.into()),
+            reason: Some(SECRET.into()),
+            ..Default::default()
+        })));
+        assert_eq!(refused.kind, K::SignInsRefused);
+        assert!(refused.is_standing() && !server.is_standing());
         for e in [
             Error::Protocol(format!(
                 "login failed: https://user:pass@example.org {SECRET}"

@@ -263,6 +263,10 @@
     <string name="errors_network">ติดต่อเซิร์ฟเวอร์ไม่ได้</string>
     <string name="errors_not_rocketchat">ดูเหมือนว่านี่ไม่ใช่เซิร์ฟเวอร์ Rocket.Chat</string>
     <string name="errors_rate_limited">มีคำขอมากเกินไป โปรดรอสักครู่</string>
+    <string name="errors_send_network">ขณะส่งติดต่อเซิร์ฟเวอร์ไม่ได้</string>
+    <string name="errors_send_rate_limited">ขณะส่งมีคำขอมากเกินไป</string>
+    <string name="errors_send_unavailable">ขณะส่งเซิร์ฟเวอร์ไม่พร้อมใช้งานชั่วคราว (HTTP %1$s)</string>
+    <string name="errors_sign_ins_refused">เซิร์ฟเวอร์ปฏิเสธการเข้าสู่ระบบทุกครั้งเนื่องจากการตั้งค่าของเซิร์ฟเวอร์เอง โปรดแจ้งผู้ดูแลเซิร์ฟเวอร์</string>
     <string name="errors_timeout">เซิร์ฟเวอร์ไม่ตอบสนองภายในเวลาที่กำหนด</string>
     <string name="errors_two_factor_invalid">รหัสไม่ถูกต้อง</string>
     <string name="errors_unauthorized">ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง</string>

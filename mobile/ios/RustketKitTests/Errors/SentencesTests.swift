@@ -24,6 +24,7 @@ final class SentencesTests: XCTestCase {
         (.RateLimited(retryAfterMs: 120_000), "mobile.error.rate_limited_minutes"),
         (.Unauthorized(rejection: .invalidCredentials), "errors.unauthorized"),
         (.Unauthorized(rejection: .loginBlocked), "errors.login_blocked"),
+        (.Unauthorized(rejection: .signInsRefused), "errors.sign_ins_refused"),
         (.Unauthorized(rejection: .twoFactorAttemptsExceeded), "mobile.error.two_factor_attempts"),
         (.Unauthorized(rejection: .other), "mobile.error.unauthorized_other"),
         (.TwoFactorInvalid, "errors.two_factor_invalid"),
