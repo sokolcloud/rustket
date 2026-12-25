@@ -95,3 +95,21 @@ errors.response_too_large:
   es: "La respuesta del servidor es demasiado grande para cargarla."
   th: "การตอบกลับของเซิร์ฟเวอร์ใหญ่เกินกว่าจะโหลดได้"
   zh: "服务器的响应过大，无法加载。"
+errors.send_network:
+  en: "The server could not be reached."
+  ru: "Не удалось связаться с сервером."
+  es: "No se pudo acceder al servidor."
+  th: "ขณะส่งติดต่อเซิร์ฟเวอร์ไม่ได้"
+  zh: "发送时无法访问服务器。"
+errors.send_unavailable:
+  en: "The server was temporarily unavailable (HTTP %{status})."
+  ru: "Сервер был временно недоступен (HTTP %{status})."
+  es: "El servidor no estaba disponible temporalmente (HTTP %{status})."
+  th: "ขณะส่งเซิร์ฟเวอร์ไม่พร้อมใช้งานชั่วคราว (HTTP %{status})"
+  zh: "发送时服务器暂时不可用（HTTP %{status}）。"
+errors.send_rate_limited:
+  en: "There were too many requests."
+  ru: "Было слишком много запросов."
+  es: "Había demasiadas solicitudes."
+  th: "ขณะส่งมีคำขอมากเกินไป"
+  zh: "发送时请求过多。"

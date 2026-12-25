@@ -60,6 +60,12 @@ pub fn acted(r: Res<()>) -> Res<()> {
     }
 }
 
+/// The server was not reached, or the connection broke while the answer's
+/// body was read.
+fn is_network(e: &rocketchat::Error) -> bool {
+    matches!(e, rocketchat::Error::Http(h) if e.is_transient() || h.is_body() || h.is_decode())
+}
+
 /// Maps a protocol error to a short localised sentence.
 pub fn user_text(e: &rocketchat::Error) -> String {
     use rocketchat::Error as E;
@@ -80,10 +86,7 @@ pub fn user_text(e: &rocketchat::Error) -> String {
         E::RateLimited { .. } => t!("errors.rate_limited").into_owned(),
         E::Url(m) => t!("errors.bad_url", reason = m).into_owned(),
         E::Destination => t!("errors.bad_url", reason = e).into_owned(),
-        // Also a connection that broke while the answer's body was read.
-        E::Http(h) if e.is_transient() || h.is_body() || h.is_decode() => {
-            t!("errors.network").into_owned()
-        }
+        E::Http(_) if is_network(e) => t!("errors.network").into_owned(),
         E::Status { status: 404, .. } => t!("errors.not_rocketchat").into_owned(),
         E::Status { status, .. } => status_text(*status),
         E::BodyTooLarge => t!("errors.response_too_large").into_owned(),
@@ -108,13 +111,18 @@ fn status_text(status: u16) -> String {
 
 /// Why `chat.sendMessage` failed, as a sentence for the message's row: the
 /// server's bare codes (`validateRoomMessagePermissionsAsync`) in words, no
-/// other error's own text.
+/// other error's own text. The row stays, so what passes is said of then.
 pub fn send_text(e: &rocketchat::Error) -> String {
     use rocketchat::Error as E;
     match e {
         E::Unauthorized { .. } if e.is_not_logged_in() => t!("app.session_expired").into_owned(),
         E::Unauthorized { .. } => status_text(401),
+        E::Status { status, .. } if *status >= 500 => {
+            t!("errors.send_unavailable", status = status).into_owned()
+        }
         E::Status { status, .. } => status_text(*status),
+        E::RateLimited { .. } => t!("errors.send_rate_limited").into_owned(),
+        E::Http(_) if is_network(e) => t!("errors.send_network").into_owned(),
         E::Api {
             message,
             error,
@@ -265,6 +273,18 @@ mod tests {
         assert_eq!(code("Something else."), "Something else.");
     }
 
+    /// The row of an unsent message stays when the server is back: its reason
+    /// says how it was, not how it is.
+    #[test]
+    fn a_passing_failure_is_told_of_then() {
+        let of = |status| send_text(&Error::from_response(status, None, b"<html>"));
+        assert_eq!(
+            of(502),
+            "The server was temporarily unavailable (HTTP 502)."
+        );
+        assert_eq!(of(429), "There were too many requests.");
+    }
+
     /// A connection that breaks while the answer is read is the network's
     /// failure, not reqwest's text with the request's address.
     #[test]
@@ -289,6 +309,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(e, Error::Http(_)) && !e.is_transient(), "{e:?}");
         assert_eq!(user_text(&e), t!("errors.network"));
+        assert_eq!(send_text(&e), "The server could not be reached.");
     }
 
     /// The reason shows from the second failed attempt on; a refused
