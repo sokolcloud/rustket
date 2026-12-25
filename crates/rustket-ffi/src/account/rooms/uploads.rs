@@ -16,7 +16,8 @@
 //! attempt owns it then. Whether it may go out is still decided at its start
 //! ([`room_checks`]), and the key of its confirm once the file is at the
 //! server ([`confirm_key`]). An upload that goes as it is asks once more at
-//! that point whether it still may ([`confirm_plain`]).
+//! that point whether it still may ([`confirm_plain`]); where no live session
+//! keeps the room current, its task reads the room from the server first.
 //!
 //! Nothing of the user's file (path, name, type, text, description) reaches
 //! a log line, an error text or a `Debug` output.
@@ -210,12 +211,14 @@ pub(crate) enum UpDone {
         reply: oneshot::Sender<Result<UploadSealer, FfiError>>,
     },
     /// The file of an upload that goes as it is is at the server: `reply`
-    /// says whether it may be confirmed.
+    /// says whether it may be confirmed. `server`: whether the room is
+    /// encrypted, once the upload read it ([`PlainConfirm::ReadRoom`]).
     UploadedPlain {
         epoch: u64,
         id: String,
         attempt: u64,
-        reply: oneshot::Sender<Result<(), FfiError>>,
+        server: Option<bool>,
+        reply: oneshot::Sender<Result<PlainConfirm, FfiError>>,
     },
     Ended {
         epoch: u64,
@@ -223,6 +226,14 @@ pub(crate) enum UpDone {
         attempt: u64,
         result: Box<Result<Message, Fail>>,
     },
+}
+
+/// What an upload whose file went as it is does next.
+pub(crate) enum PlainConfirm {
+    Confirm,
+    /// The room may have changed unseen: the upload reads it over this client
+    /// and asks again with what the server says.
+    ReadRoom(RestClient),
 }
 
 fn refused(refusal: Refusal) -> FfiError {
@@ -705,7 +716,7 @@ fn start(actor: &mut Actor, i: usize, rest: RestClient) {
     req.tmid = e.tmid.clone();
     req.progress = Some(progress(tx.clone(), epoch, id.clone(), attempt));
     let path = e.path.clone();
-    let may_confirm = ask_confirm_plain(tx.clone(), epoch, id.clone(), attempt);
+    let may_confirm = ask_confirm_plain(tx.clone(), epoch, rid.clone(), id.clone(), attempt);
     e.state = State::Uploading {
         sent: 0,
         _task: spawn(
@@ -792,43 +803,62 @@ fn confirm_key(actor: &Actor, i: usize, held: UploadSealer) -> Result<UploadSeal
 }
 
 /// Asks the actor whether an upload that went as it is may be confirmed
-/// ([`confirm_plain`]).
+/// ([`confirm_plain`]), reading its room from the server when told to. A room
+/// that cannot be read fails the upload as a failed confirm does.
 async fn ask_confirm_plain(
     tx: tokio::sync::mpsc::UnboundedSender<Done>,
     epoch: u64,
+    rid: String,
     id: String,
     attempt: u64,
 ) -> Result<(), Fail> {
-    let (reply, answer) = oneshot::channel();
-    let _ = tx.send(Done::Room(RoomDone::Upload(UpDone::UploadedPlain {
-        epoch,
-        id,
-        attempt,
-        reply,
-    })));
-    answer
-        .await
-        .unwrap_or(Err(FfiError::AccountStopped))
-        .map_err(Fail::Error)
+    let mut server = None;
+    loop {
+        let (reply, answer) = oneshot::channel();
+        let _ = tx.send(Done::Room(RoomDone::Upload(UpDone::UploadedPlain {
+            epoch,
+            id: id.clone(),
+            attempt,
+            server,
+            reply,
+        })));
+        let next = answer
+            .await
+            .unwrap_or(Err(FfiError::AccountStopped))
+            .map_err(Fail::Error)?;
+        match next {
+            PlainConfirm::Confirm => return Ok(()),
+            PlainConfirm::ReadRoom(rest) => {
+                server = Some(rest.rooms_info(&rid).await?.encrypted == Some(true));
+            }
+        }
+    }
 }
 
 /// Whether running upload `i`, whose file went as it is, may be confirmed
 /// (`outgoing::confirms_plain`), else the refusal its start would give now. A
 /// room that encrypts files by now refuses too: a retry sends it encrypted.
-fn confirm_plain(actor: &Actor, i: usize) -> Result<(), FfiError> {
+/// Without a session that keeps the room current (suspended, reconnecting, not
+/// caught up yet) a yes waits for the room as the server has it; what that
+/// says (`server`) serves this decision only, the workspace learns the room by
+/// its next sync.
+fn confirm_plain(actor: &Actor, i: usize, server: Option<bool>) -> Result<PlainConfirm, FfiError> {
     let e = &actor.rooms.uploads.entries[i];
     let mode = crate::dto::encryption::upload_mode(&actor.ws, &e.rid);
-    if confirms_plain(&actor.ws, &e.rid, &mode, e.readable) {
-        return Ok(());
+    if confirms_plain(&actor.ws, &e.rid, &mode, e.readable, server) {
+        let live = actor.ws.rooms_are_live() && !is_catching_up(actor);
+        return if live || server.is_some() {
+            Ok(PlainConfirm::Confirm)
+        } else {
+            asset_client(actor).map(PlainConfirm::ReadRoom)
+        };
     }
     Err(match mode {
-        UploadMode::Plain => refused(Refusal::EncryptionChanged),
+        UploadMode::Plain | UploadMode::Encrypt(_) => refused(Refusal::EncryptionChanged),
         UploadMode::Refused(UploadRefusal::FilesMustBeEncrypted) => {
             refused(Refusal::FilesMustBeEncrypted)
         }
-        UploadMode::Encrypt(_) | UploadMode::Refused(UploadRefusal::Blocked(_)) => {
-            FfiError::EncryptionRequired
-        }
+        UploadMode::Refused(UploadRefusal::Blocked(_)) => FfiError::EncryptionRequired,
     })
 }
 
@@ -1060,6 +1090,7 @@ pub(super) fn done(actor: &mut Actor, done: UpDone) {
             epoch,
             id,
             attempt,
+            server,
             reply,
         } => {
             // As above.
@@ -1071,7 +1102,7 @@ pub(super) fn done(actor: &mut Actor, done: UpDone) {
                     .iter()
                     .position(|e| e.id == id && e.attempt == attempt)
             {
-                let _ = reply.send(confirm_plain(actor, i));
+                let _ = reply.send(confirm_plain(actor, i, server));
             }
         }
         UpDone::Ended {
@@ -1289,11 +1320,13 @@ mod tests {
     type Got = (usize, String, Vec<u8>);
 
     /// A server that keeps its connections open: it takes files and confirms
-    /// them, and gives the keys of `keys`.
+    /// them, says whether the room is encrypted (`room`; refuses to without
+    /// it), and gives the keys of `keys`.
     #[derive(Clone)]
     struct Server {
         url: String,
         got: Arc<Mutex<Vec<Got>>>,
+        room: Arc<Mutex<Option<bool>>>,
     }
 
     impl Server {
@@ -1302,13 +1335,16 @@ mod tests {
             let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
             let got = Arc::new(Mutex::new(Vec::new()));
             let log = got.clone();
+            let room = Arc::new(Mutex::new(None));
+            let says = room.clone();
             std::thread::spawn(move || {
                 for (n, stream) in listener.incoming().enumerate() {
                     let (stream, log, keys) = (stream.unwrap(), log.clone(), keys.clone());
-                    std::thread::spawn(move || serve(n, stream, &log, &keys));
+                    let says = says.clone();
+                    std::thread::spawn(move || serve(n, stream, &log, &says, &keys));
                 }
             });
-            Self { url, got }
+            Self { url, got, room }
         }
 
         fn got(&self) -> MutexGuard<'_, Vec<Got>> {
@@ -1321,7 +1357,13 @@ mod tests {
         }
     }
 
-    fn serve(n: usize, mut stream: std::net::TcpStream, log: &Mutex<Vec<Got>>, keys: &str) {
+    fn serve(
+        n: usize,
+        mut stream: std::net::TcpStream,
+        log: &Mutex<Vec<Got>>,
+        room: &Mutex<Option<bool>>,
+        keys: &str,
+    ) {
         use std::io::{Read as _, Write as _};
         let (mut got, mut buf) = (Vec::new(), [0; 4096]);
         loop {
@@ -1336,7 +1378,19 @@ mod tests {
                     let body = got[end + 4..end + 4 + len].to_vec();
                     got.drain(..end + 4 + len);
                     let path = head.split(' ').nth(1).unwrap().to_owned();
-                    let answer = if path.contains("rooms.mediaconfirm") {
+                    let mut status = "200 OK";
+                    let answer = if path.contains("rooms.info") {
+                        match *room.lock().unwrap() {
+                            Some(encrypted) => serde_json::json!({"success": true,
+                                "room": {"_id": RID, "t": "p", "encrypted": encrypted}}),
+                            None => {
+                                status = "400 Bad Request";
+                                serde_json::json!({"success": false, "error": "not-allowed",
+                                    "errorType": "Not Allowed"})
+                            }
+                        }
+                        .to_string()
+                    } else if path.contains("rooms.mediaconfirm") {
                         serde_json::json!({"success": true, "message": {
                             "_id": "m1", "rid": RID, "msg": "", "ts": "2026-01-01T00:00:00.000Z",
                             "u": {"_id": "u1", "username": "ann"}}})
@@ -1349,7 +1403,7 @@ mod tests {
                     log.lock().unwrap().push((n, path, body));
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
                         answer.len()
                     );
                     continue;
@@ -1412,6 +1466,7 @@ mod tests {
         actor.credentials = Some(credentials);
         actor.phase = crate::dto::account::AccountPhase::SignedIn;
         actor.rest = Some(rest.clone());
+        actor.ws.apply_connection(ConnectionState::Connected);
         set(&mut actor, "E2E_Enable", true);
         let store = Arc::new(MemoryStore::new());
         store
@@ -2066,15 +2121,13 @@ mod tests {
             pump(&mut r.actor);
             assert!(matches!(r.only().state, State::Uploading { .. }));
         };
+        let changed = K::Refused {
+            refusal: Refusal::EncryptionChanged,
+        };
         for (then, want) in [
             (Then::Nothing, None),
-            (Then::Encrypts, Some(K::EncryptionRequired)),
-            (
-                Then::WithoutFiles,
-                Some(K::Refused {
-                    refusal: Refusal::EncryptionChanged,
-                }),
-            ),
+            (Then::Encrypts, Some(changed.clone())),
+            (Then::WithoutFiles, Some(changed)),
         ] {
             let mut r = ready();
             let _rt = runtime::runtime().unwrap().enter();
@@ -2123,10 +2176,113 @@ mod tests {
             running(&mut r, &path, true);
             if then == Then::Suspended {
                 r.suspend();
+                *r.server.room.lock().unwrap() = Some(true);
             }
             r.until_the_end();
             assert!(r.actor.rooms.uploads.entries.is_empty(), "{then:?}");
             assert_eq!(r.server.to("rooms.mediaconfirm").len(), 1, "{then:?}");
+            drop(r.rk);
+        }
+    }
+
+    /// While no live session keeps the room current, a file that went as it is
+    /// is confirmed by the room as the server has it: not where that is
+    /// encrypted by now, nor where it cannot be read (a retry can still send
+    /// it). The room the account knows is never overruled towards readable, and
+    /// a live session asks nothing. Seen red without the read and without
+    /// `is_catching_up`.
+    #[test]
+    fn a_plain_file_is_confirmed_by_the_room_of_the_server_without_a_session() {
+        use crate::ErrorKind as K;
+        use rustket_core::e2e::memory::Why;
+        if crate::tests::proxied() {
+            return;
+        }
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Link {
+            Live,
+            Suspended,
+            Reconnecting,
+            CatchingUp,
+            /// Suspended after the account learnt that the room encrypts.
+            Known,
+        }
+        const NO_FILE: Option<K> = Some(K::Refused {
+            refusal: Refusal::EncryptionChanged,
+        });
+        let server_error = Some(ErrorInfo::from(&FfiError::of_action(
+            &rocketchat::Error::Api {
+                status: 400,
+                error: Some("not-allowed".into()),
+                error_type: Some("Not Allowed".into()),
+                message: None,
+                details: None,
+            },
+        )))
+        .map(|e| e.kind);
+        for (link, room, reads, want) in [
+            (Link::Live, Some(true), 0, None),
+            (Link::Suspended, Some(true), 1, NO_FILE),
+            (Link::Suspended, Some(false), 1, None),
+            (Link::Suspended, None, 1, server_error),
+            (Link::Reconnecting, Some(true), 1, NO_FILE),
+            (Link::Reconnecting, Some(false), 1, None),
+            (Link::CatchingUp, Some(true), 1, NO_FILE),
+            (Link::CatchingUp, Some(false), 1, None),
+            (Link::Known, Some(false), 0, Some(K::EncryptionRequired)),
+        ] {
+            let case = format!("{link:?} {room:?}");
+            let mut r = ready();
+            let _rt = runtime::runtime().unwrap().enter();
+            let path = host_file("s.txt", b"plain bytes");
+            let key = r.key.clone();
+            set(&mut r.actor, "E2E_Allow_Unencrypted_Messages", true);
+            let mut off = encrypted_room(&key.kid);
+            off.encrypted = Some(false);
+            r.actor.ws.apply_room(Change::Updated, off);
+            assert!(r.actor.ws.agree_to_readable(RID, Why::RoomOff));
+            let mut e = r.entry(&path, None);
+            e.text = Some("hedgewick text".into());
+            r.actor.rooms.uploads.entries.push(e);
+            pump(&mut r.actor);
+            assert!(matches!(r.only().state, State::Uploading { .. }));
+            *r.server.room.lock().unwrap() = room;
+            match link {
+                Link::Live => {}
+                Link::Suspended => r.suspend(),
+                Link::Reconnecting => {
+                    let state = ConnectionState::Reconnecting {
+                        attempt: 1,
+                        reason: None,
+                    };
+                    r.actor.ws.apply_connection(state);
+                }
+                Link::CatchingUp => start_catch_up(&mut r.actor),
+                Link::Known => {
+                    r.give_key(&key);
+                    r.suspend();
+                }
+            }
+            r.until_the_end();
+            assert_eq!(r.server.to("rooms.info").len(), reads, "{case}");
+            let confirms = r.server.to("rooms.mediaconfirm").len();
+            assert_eq!(confirms, usize::from(want.is_none()), "{case}");
+            if want.is_none() {
+                assert!(r.actor.rooms.uploads.entries.is_empty(), "{case}");
+            } else {
+                assert_eq!(r.failure(), want, "{case}");
+                for (_, path, body) in r.server.got().iter() {
+                    let body = String::from_utf8_lossy(body);
+                    assert!(!path.contains("hedgewick") && !body.contains("hedgewick"));
+                }
+            }
+            if room.is_none() {
+                *r.server.room.lock().unwrap() = Some(false);
+                run_op(&mut r.actor, RID, None, "upload-x", UploadOp::Retry).unwrap();
+                r.until_the_end();
+                assert!(r.actor.rooms.uploads.entries.is_empty(), "{case}");
+                assert_eq!(r.server.to("rooms.mediaconfirm").len(), 1);
+            }
             drop(r.rk);
         }
     }

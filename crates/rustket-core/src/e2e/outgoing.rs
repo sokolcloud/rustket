@@ -297,7 +297,21 @@ pub fn file_goes_readable(ws: &Workspace, rid: &str) -> bool {
 /// file is not confirmed ([`file_goes_readable`]). The yes holds while nothing
 /// but a running manager is missing (a suspension stopped it), where files
 /// were not encrypted or the person answered for a missing key.
-pub fn confirms_plain(ws: &Workspace, rid: &str, mode: &UploadMode, readable: bool) -> bool {
+///
+/// `server`: whether the room is encrypted by the server's own word of this
+/// moment, asked for where the workspace may be behind
+/// ([`Workspace::rooms_are_live`]). The stricter wins: it refuses a room the
+/// workspace does not know to be encrypted, and allows none.
+pub fn confirms_plain(
+    ws: &Workspace,
+    rid: &str,
+    mode: &UploadMode,
+    readable: bool,
+    server: Option<bool>,
+) -> bool {
+    if server == Some(true) && !room_encrypted(ws, rid) {
+        return false;
+    }
     match mode {
         UploadMode::Plain => readable || !file_goes_readable(ws, rid),
         UploadMode::Refused(UploadRefusal::Blocked(Blocked::NoKey)) => {
@@ -1359,8 +1373,10 @@ mod tests {
     #[tokio::test]
     async fn a_plain_file_is_confirmed_by_the_room_of_that_moment() {
         let mgr = ready_manager().await;
-        let confirms =
-            |w: &Workspace, readable| confirms_plain(w, "r", &upload_mode(w, "r"), readable);
+        let told = |w: &Workspace, readable, server| {
+            confirms_plain(w, "r", &upload_mode(w, "r"), readable, server)
+        };
+        let confirms = |w: &Workspace, readable| told(w, readable, None);
         let files = |w: &mut Workspace, encrypted: bool| {
             w.apply_setting(
                 Change::Updated,
@@ -1373,6 +1389,11 @@ mod tests {
         };
         let w = ws(Some((true, true)), RoomIs::Plain);
         assert!(confirms(&w, false) && confirms(&w, true));
+        // The server says that it is encrypted by now, or that it is not.
+        for readable in [false, true] {
+            assert!(!told(&w, readable, Some(true)));
+            assert!(told(&w, readable, Some(false)));
+        }
         for allow in [false, true] {
             for key in [Key::NoManager, Key::Locked, Key::Waiting, Key::Ready] {
                 let mut w = ws(Some((true, allow)), RoomIs::Encrypted);
@@ -1380,6 +1401,7 @@ mod tests {
                 files(&mut w, true);
                 assert!(!confirms(&w, false), "{allow} {key:?}");
                 assert!(!confirms(&w, true), "{allow} {key:?}");
+                assert!(!told(&w, true, Some(false)), "{allow} {key:?}");
             }
         }
         // The room was encrypted and is not now: the question first.
@@ -1400,6 +1422,8 @@ mod tests {
             files(&mut w, false);
             assert!(!confirms(&w, false), "{key:?}");
             assert_eq!(confirms(&w, true), yes, "{key:?}");
+            assert_eq!(told(&w, true, Some(true)), yes, "{key:?}");
+            assert!(!told(&w, false, Some(false)), "{key:?}");
         }
         // The yes to a missing key.
         for (key, yes) in [

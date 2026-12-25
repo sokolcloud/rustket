@@ -286,6 +286,13 @@ impl RoomsMock {
                 json!({"update": rooms(), "remove": [], "success": true}),
             ),
         );
+        mock.route_fn("GET", "/api/v1/rooms.info", |r| {
+            let rid = r.query_param("roomId").unwrap_or_default();
+            match rooms().into_iter().find(|r| r["_id"] == rid) {
+                Some(room) => Reply::json(200, json!({"room": room, "success": true})),
+                None => Reply::json(400, json!({"success": false, "error": "not-allowed"})),
+            }
+        });
         let s = state.clone();
         mock.route_fn("GET", "/api/v1/rooms.history", move |r| s.history_reply(r));
         let s = state.clone();

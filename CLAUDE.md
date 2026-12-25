@@ -176,7 +176,8 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
   encryption that fails fails the send, never a plain fallback. The typed text of an encrypted
   room is never written anywhere (no outbox, no saved pending row, no log or error text).
   A file likewise: only `e2e::outgoing::upload_mode` (the facade's `dto::encryption::upload_mode`),
-  read when the file is accepted, at its start and at each retry, the stricter decision winning:
+  read when the file is accepted, at its start and at each retry (for a file that goes as it is
+  once more before its confirm: `outgoing::confirms_plain`), the stricter decision winning:
   a file accepted (or once started) encrypted is sealed and goes out encrypted or fails, never
   plain; one accepted plain goes encrypted when its start finds the room asking for it. Where that
   decision refuses only for want of a running manager (`outgoing::kept_key_serves`), a waiting file

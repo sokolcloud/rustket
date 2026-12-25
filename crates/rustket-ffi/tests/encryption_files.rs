@@ -1695,15 +1695,15 @@ fn file_encryption_switched_off_fails_a_sealed_waiting_file_while_suspended() {
     }
 }
 
-/// `n` files ended with the sentence of a room that encrypts.
+/// `n` files ended with `kind`.
 #[track_caller]
-fn stopped_before_the_confirm(rows: &[UploadRow], n: usize) {
+fn stopped_before_the_confirm(rows: &[UploadRow], n: usize, kind: &ErrorKind) {
     assert_eq!(rows.len(), n, "{rows:?}");
     for row in rows {
         let UploadState::Failed { error } = &row.state else {
             panic!("{row:?}");
         };
-        assert_eq!(error.kind, ErrorKind::EncryptionRequired);
+        assert_eq!(&error.kind, kind);
     }
 }
 
@@ -1751,7 +1751,7 @@ fn a_plain_upload_never_goes_into_a_room_that_blocks_it_while_suspended() {
     suspend(&r);
     gate.open();
     wait_active(&r, 0);
-    stopped_before_the_confirm(&r.room.uploads(), 2);
+    stopped_before_the_confirm(&r.room.uploads(), 2, &ErrorKind::EncryptionRequired);
     only_encrypted_confirms(&mock, 1);
     let media = mock.requests_to("POST", &media_path());
     assert_eq!(media.len(), 3);
@@ -1918,7 +1918,10 @@ fn a_file_accepted_plain_goes_encrypted_when_the_room_asks_at_its_start() {
                 .all(|x| matches!(x.state, UploadState::Failed { .. }))
     });
     let stopped = r.room.uploads();
-    stopped_before_the_confirm(&stopped, 2);
+    let changed = ErrorKind::Refused {
+        refusal: Refusal::EncryptionChanged,
+    };
+    stopped_before_the_confirm(&stopped, 2, &changed);
     only_encrypted_confirms(&mock, 1);
     let media = mock.requests_to("POST", &media_path());
     assert_eq!(media.len(), 3);

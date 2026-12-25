@@ -187,6 +187,12 @@ impl Workspace {
         self.catch_up.arrived == self.catch_up.link
     }
 
+    /// A live connection keeps the rooms current, and what was missed before
+    /// it has arrived. Otherwise a room may have changed unseen.
+    pub fn rooms_are_live(&self) -> bool {
+        *self.connection() == super::ConnectionState::Connected && self.is_up_to_date()
+    }
+
     fn catch_up_sign(&mut self, missing: bool) {
         self.catch_up.generation += 1;
         self.catch_up.missing = missing;
@@ -358,6 +364,26 @@ mod tests {
         assert_eq!(ws.connection_number(), last);
         reconnected(&mut ws, true);
         assert_ne!(ws.connection_number(), last);
+    }
+
+    /// Rooms are live once what the connection missed has arrived, and only
+    /// while it lasts.
+    #[test]
+    fn rooms_are_live_after_the_sync_of_a_connection() {
+        use super::super::ConnectionState as C;
+        let mut ws = Workspace::new();
+        assert!(!ws.rooms_are_live());
+        ws.session_ready();
+        ws.apply_connection(C::Connected);
+        assert!(!ws.rooms_are_live());
+        ws.note_sync_started();
+        ws.note_sync_arrived();
+        assert!(ws.rooms_are_live());
+        ws.apply_connection(C::Disconnected);
+        assert!(!ws.rooms_are_live(), "suspended");
+        ws.apply_connection(C::Connected);
+        ws.connection_lost();
+        assert!(!ws.rooms_are_live());
     }
 
     /// The bulk unset of `messagesRead` moves `_updatedAt`, so a sync from a

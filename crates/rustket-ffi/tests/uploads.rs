@@ -1500,6 +1500,63 @@ fn plain_uploads_finish_while_suspended() {
     assert_eq!(s.mock.ddp_connections(), connections, "a session started");
 }
 
+/// A room that begins to encrypt while the app is suspended, unseen by the
+/// account, gets no file sent as it is, where the server allows readable
+/// messages too; one that stays plain gets it. The room is read once per file,
+/// and with a live session not at all. Seen red without the read.
+#[test]
+fn a_room_that_encrypts_during_a_suspension_gets_no_plain_file() {
+    if proxied() {
+        return;
+    }
+    let s = setup("up-away-encrypts");
+    s.mock.set_setting("E2E_Enable", json!(true));
+    s.mock
+        .set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
+    let up = Up::install(&s.mock, &[MAIN, QUIET]);
+    let reads = |rid: &str| {
+        let all = s.mock.requests_to("GET", "/api/v1/rooms.info");
+        all.iter()
+            .filter(|r| r.query_param("roomId").as_deref() == Some(rid))
+            .count()
+    };
+    let (room, obs) = open_main(&s);
+    let quiet = open(&s.account, QUIET, &RoomRec::new()).unwrap();
+    let path = host_file("n.txt", 100);
+    plain(&room, &path).unwrap();
+    wait_active(&s, 0);
+    assert_eq!((confirms(&s, MAIN).len(), reads(MAIN)), (1, 0));
+    let gates = [up.hold(), up.hold()];
+    let options = FileOptions {
+        text: Some("hedgewick text".into()),
+        ..Default::default()
+    };
+    let id = send_file(&room, file(&path, "n.txt"), options).unwrap();
+    plain(&quiet, &path).unwrap();
+    wait_until("both at the server", || {
+        medias(&s, MAIN) + medias(&s, QUIET) == 3
+    });
+    suspend(&s);
+    s.mock.route_fn("GET", "/api/v1/rooms.info", |r| {
+        let rid = r.query_param("roomId").unwrap();
+        let encrypted = rid == MAIN;
+        Reply::json(
+            200,
+            json!({"room": {"_id": rid, "t": "c", "encrypted": encrypted}, "success": true}),
+        )
+    });
+    gates.iter().for_each(Gate::open);
+    wait_active(&s, 0);
+    let changed = ErrorKind::Refused {
+        refusal: Refusal::EncryptionChanged,
+    };
+    obs.wait_uploads("failed", |u| failed_kind(u, &id) == Some(changed.clone()));
+    assert_eq!((confirms(&s, MAIN).len(), reads(MAIN)), (1, 1));
+    assert_eq!((confirms(&s, QUIET).len(), reads(QUIET)), (1, 1));
+    let sent = s.mock.requests();
+    assert!(sent.iter().all(|r| !r.body.contains("hedgewick")));
+}
+
 /// The summary names no file: not its name, path, text or description, also
 /// after a failure.
 #[test]

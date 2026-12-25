@@ -226,11 +226,30 @@ pub fn upload_mode(ws: &Workspace, rid: &str) -> UploadMode {
     }
 }
 
+/// What a file that went to the server as it is does next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlainConfirm {
+    Confirm,
+    /// The room may have changed unseen: it is read from the server first,
+    /// and the question asked again with what that says.
+    ReadRoom,
+}
+
 /// Whether a file that went to the server as it is may be confirmed in `rid`
-/// now (`outgoing::confirms_plain`), else why not.
-pub fn confirm_plain(ws: &Workspace, rid: &str, readable: bool) -> Result<(), String> {
-    if outgoing::confirms_plain(ws, rid, &outgoing::upload_mode(ws, rid), readable) {
-        return Ok(());
+/// now (`outgoing::confirms_plain`), else why not. `server`: whether the room
+/// is encrypted as the server just said ([`PlainConfirm::ReadRoom`]).
+pub fn confirm_plain(
+    ws: &Workspace,
+    rid: &str,
+    readable: bool,
+    server: Option<bool>,
+) -> Result<PlainConfirm, String> {
+    if outgoing::confirms_plain(ws, rid, &outgoing::upload_mode(ws, rid), readable, server) {
+        return Ok(if server.is_none() && !ws.rooms_are_live() {
+            PlainConfirm::ReadRoom
+        } else {
+            PlainConfirm::Confirm
+        });
     }
     Err(match upload_mode(ws, rid) {
         UploadMode::Refused(why) => why,

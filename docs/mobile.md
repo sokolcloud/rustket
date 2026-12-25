@@ -4559,9 +4559,14 @@ unencrypted": without it a file that would go out readable by the same rule
 accepted, at its start and at a retry, its texts with it. A file that goes as it
 is is decided on once more when its bytes are at the server, before
 `rooms.mediaConfirm` posts it with its texts (`uploads::confirm_plain`): in a room
-that encrypts files by then, or asks first, nothing is confirmed and the upload fails
-with `EncryptionRequired` (a retry goes encrypted) or, where it would go out readable
-unasked, `Refused { EncryptionChanged }`. The yes stays with
+that encrypts files by then (a retry goes encrypted), or where it would go out
+readable unasked, nothing is confirmed and the upload fails
+`Refused { EncryptionChanged }`; in one that is blocked or asks first,
+`EncryptionRequired`. While no live session keeps the room current (suspended,
+reconnecting, not caught up yet) the upload first reads the room (`rooms.info`), and
+one the server says is encrypted by then refuses the file the same way
+(`EncryptionChanged`), a retry too until the account has caught up; a room that cannot
+be read fails it as a failed confirm does. The yes stays with
 the upload: a retry of an agreed file goes on, one that was not agreed to is
 discarded and sent anew from the confirmation. `Room.write_unencrypted` agrees
 for the files its question stopped (`UploadRow.asks`), and after a yes to a
@@ -4737,7 +4742,7 @@ have no default branch that would hide one. `Refusal`, with the sentence each wa
 | `EditUnreadable` | `edit`, `edit_source`: the encrypted message is not decrypted on this device | the desktop's "This encrypted message cannot be edited here" |
 | `EditUnavailable` | `edit`, `edit_source`: the room's key is not usable for an edit; `edit` of a message that was shown decrypted when its edit began and is not any more | the desktop's "Encrypted messages can't be edited until the room's encryption key is available" |
 | `EditStartUnknown` | `edit` of a message that is not shown decrypted, whose beginning is not known (the app was restarted under it), in a room that was encrypted | "The app was restarted during this edit. Copy your text, cancel, and edit the message again." |
-| `EncryptionChanged` | `Room.write_unencrypted`: the question the person answered is not the open one any more; `send_file`, `retry_upload`, an upload's start: the file would go out readable in an encrypted room and `FileOptions.readable` was not set | "The encryption has just changed. Look at what the room says now." |
+| `EncryptionChanged` | `Room.write_unencrypted`: the question the person answered is not the open one any more; `send_file`, `retry_upload`, an upload's start: the file would go out readable in an encrypted room and `FileOptions.readable` was not set; before the confirm of a file that went as it is: the room encrypts by then (`retry_upload` sends it encrypted) | "The encryption has just changed. Look at what the room says now." |
 | `EditPlaintextRefused` | `edit`, `edit_source`: a plaintext message in an encrypted room where new messages do not go out unencrypted | the desktop's "This message was sent unencrypted and cannot be edited in an encrypted room" |
 | `FileHashMismatch` | `download`, `fetch_asset`: a decrypted encrypted file does not match its hash; nothing kept | the desktop's "The decrypted file does not match its checksum" |
 | `FileKeyMissing` | `download`, `fetch_asset`: an encrypted file's address whose key this account does not hold; no request | the desktop's "The key of this encrypted file is not available" |

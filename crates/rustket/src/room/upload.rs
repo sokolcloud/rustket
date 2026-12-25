@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use crate::e2e::outgoing::PlainConfirm;
 use crate::i18n::t;
 use futures::StreamExt;
 use futures::channel::oneshot;
@@ -267,11 +268,13 @@ pub struct ConfirmPlain {
     /// The person agreed that this file goes out readable from an encrypted
     /// room.
     readable: bool,
+    /// Whether the room is encrypted, once it was read from the server.
+    server: Option<bool>,
     reply: Arc<Mutex<Option<ConfirmReply>>>,
 }
 
-/// Yes, or why not.
-type ConfirmReply = oneshot::Sender<Result<(), String>>;
+/// Yes (or the room is to be read first), or why not.
+type ConfirmReply = oneshot::Sender<Result<PlainConfirm, String>>;
 
 impl std::fmt::Debug for ConfirmPlain {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -292,6 +295,7 @@ impl ConfirmPlain {
                 ws,
                 &self.rid,
                 self.readable,
+                self.server,
             ));
         }
     }
@@ -995,7 +999,7 @@ fn start(
             let _ = tx.unbounded_send((sent, total));
         }
     });
-    let (ask, asked) = oneshot::channel();
+    let (ask, asked) = futures::channel::mpsc::unbounded();
     let upload = async move {
         if let Some(mgr) = e2e {
             let data = match &file.source {
@@ -1035,20 +1039,31 @@ fn start(
         req.msg = message;
         req.tmid = tmid;
         req.progress = Some(progress);
-        let room = rid.clone();
+        let (room, reader) = (rid.clone(), rest.clone());
         let may_confirm = async move {
-            let (reply, answer) = oneshot::channel();
-            let _ = ask.send(Message::Uploaded(ConfirmPlain {
-                rid: room,
-                readable,
-                reply: Arc::new(Mutex::new(Some(reply))),
-            }));
-            let not_now = |_| t!("room_composer.upload.not_connected").into_owned();
-            answer
-                .await
-                .map_err(not_now)
-                .and_then(|r| r)
-                .map_err(crate::e2e::outgoing::local_error)
+            let mut server = None;
+            loop {
+                let (reply, answer) = oneshot::channel();
+                let _ = ask.unbounded_send(Message::Uploaded(ConfirmPlain {
+                    rid: room.clone(),
+                    readable,
+                    server,
+                    reply: Arc::new(Mutex::new(Some(reply))),
+                }));
+                let not_now = |_| t!("room_composer.upload.not_connected").into_owned();
+                let next = answer
+                    .await
+                    .map_err(not_now)
+                    .and_then(|r| r)
+                    .map_err(crate::e2e::outgoing::local_error)?;
+                match next {
+                    PlainConfirm::Confirm => return Ok(()),
+                    PlainConfirm::ReadRoom => {
+                        let read = reader.rooms_info(&room).await?;
+                        server = Some(read.encrypted == Some(true));
+                    }
+                }
+            }
         };
         rest.upload_file_asking(&rid, req, may_confirm).await
     };
@@ -1058,9 +1073,6 @@ fn start(
         let name = finish(id).unwrap_or_default();
         Message::Done(id, name, r)
     });
-
-    // Ends without an item where nothing is asked.
-    let asked = futures::stream::once(asked).filter_map(|q| async move { q.ok() });
 
     Task::stream(futures::stream::select(
         futures::stream::select(progress_stream, asked),
@@ -1424,9 +1436,10 @@ mod tests {
         assert!(crate::tree_probe::key_captured(view, "none", enter));
     }
 
-    /// A server that takes files and confirms them; the paths and bodies of
-    /// its requests.
-    fn file_server() -> (rocketchat::ServerUrl, Arc<Mutex<Vec<String>>>) {
+    /// A server that takes files and confirms them, and says whether the room
+    /// is encrypted (refused without `encrypted`); the paths and bodies of its
+    /// requests.
+    fn file_server(encrypted: Option<bool>) -> (rocketchat::ServerUrl, Arc<Mutex<Vec<String>>>) {
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1454,7 +1467,14 @@ mod tests {
                             Ok(n) => got.push_str(&String::from_utf8_lossy(&buf[..n])),
                         }
                     }
-                    let answer = if got.contains("rooms.mediaConfirm") {
+                    let mut status = "200 OK";
+                    let answer = if got.contains("rooms.info") {
+                        if encrypted.is_none() {
+                            status = "400 Bad Request";
+                        }
+                        json!({"success": encrypted.is_some(),
+                            "room": {"_id": "g", "t": "c", "encrypted": encrypted}})
+                    } else if got.contains("rooms.mediaConfirm") {
                         json!({"success": true, "message": {"_id": "m1", "rid": "g", "msg": "",
                             "ts": "2026-01-01T00:00:00.000Z", "u": {"_id": "u", "username": "u"}}})
                     } else {
@@ -1464,7 +1484,7 @@ mod tests {
                     log.lock().unwrap().push(got);
                     let _ = write!(
                         s,
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
                          Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
                         answer.len()
                     );
@@ -1477,11 +1497,14 @@ mod tests {
     /// A room that begins to encrypt while a file goes up gets neither the
     /// file nor its caption; a room that stays as it was gets both. The
     /// question is answered also where the composer is gone, and one nobody
-    /// answers is a no.
+    /// answers is a no. Without a live connection the room is read from the
+    /// server first: one that is encrypted there, or cannot be read, gets
+    /// nothing.
     #[tokio::test]
     async fn a_plain_file_asks_again_before_its_confirm() {
         use rocketchat::models::Room;
         use rustket_core::Change;
+        use rustket_core::workspace::ConnectionState;
         rust_i18n::set_locale("en");
         let room = |encrypted| Room {
             id: "g".into(),
@@ -1493,9 +1516,21 @@ mod tests {
             Nothing,
             Encrypts,
             Unanswered,
+            /// The connection is gone; what the server says of the room.
+            Offline(Option<bool>),
         }
-        for then in [Then::Nothing, Then::Encrypts, Then::Unanswered] {
-            let (url, got) = file_server();
+        for then in [
+            Then::Nothing,
+            Then::Encrypts,
+            Then::Unanswered,
+            Then::Offline(Some(false)),
+            Then::Offline(Some(true)),
+            Then::Offline(None),
+        ] {
+            let (url, got) = file_server(match then {
+                Then::Offline(encrypted) => encrypted,
+                _ => Some(true),
+            });
             let mut ws = rustket_core::Workspace::new();
             ws.apply_setting(
                 Change::Updated,
@@ -1506,6 +1541,7 @@ mod tests {
                 },
             );
             ws.apply_room(Change::Inserted, room(false));
+            ws.apply_connection(ConnectionState::Connected);
             let rest =
                 RestClient::new(url, &rocketchat::TlsConfig::new().build().unwrap()).unwrap();
             let file = load_bytes(
@@ -1542,6 +1578,9 @@ mod tests {
                             ws.set_e2e(Some(mgr));
                             ws.apply_room(Change::Updated, room(true));
                         }
+                        if matches!(then, Then::Offline(_)) {
+                            ws.apply_connection(ConnectionState::Disconnected);
+                        }
                         if then != Then::Unanswered {
                             assert!(orphan_result(m, &mut ws).is_none());
                         }
@@ -1556,9 +1595,18 @@ mod tests {
                 .iter()
                 .filter(|r| r.contains("rooms.mediaConfirm") || r.contains("hedgewick"))
                 .count();
+            let reads = got
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.contains("rooms.info"))
+                .count();
+            let offline = matches!(then, Then::Offline(_));
+            assert_eq!(reads, usize::from(offline), "{then:?}");
             match (then, end.unwrap()) {
-                (Then::Nothing, Ok(_)) => assert_eq!(confirms, 1),
-                (Then::Encrypts, Err(e)) => {
+                (Then::Nothing | Then::Offline(Some(false)), Ok(_)) => assert_eq!(confirms, 1),
+                (Then::Offline(None), Err(_)) => assert_eq!(confirms, 0),
+                (Then::Encrypts | Then::Offline(Some(true)), Err(e)) => {
                     assert_eq!(confirms, 0);
                     assert_eq!(e.user_text(), t!("e2e.upload_encryption_changed"));
                 }

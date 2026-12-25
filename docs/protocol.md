@@ -241,14 +241,16 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
 - Step 1: `POST /api/v1/rooms.media/{rid}`, multipart field `file`. It returns
   `{file: {_id, url: "/file-upload/<id>/<name>"}}`, and the file is not yet visible in the room.
 - Step 2: `POST /api/v1/rooms.mediaConfirm/{rid}/{fileId}` with JSON `{msg?, description?, tmid?}`.
-  A file without step 2 is never posted: the server keeps it with `expiresAt` 24 h ahead and a
-  job deletes it after that. So the client asks once more before step 2 of a file sent as it is
-  whether the room still takes it so.
   It returns `{message}` with `file`, `files[]` and `attachments[]`:
   - images get `image_url`, `image_type`, `image_size`, `image_dimensions`, `image_preview`
     (a base64 JPEG thumbnail) and `image_alt` (= description);
   - other files get `type: "file"`, `format` and `descriptionMd`;
   - `title_link_download: true`.
+
+  A file without step 2 is never posted: the server keeps it with `expiresAt` 24 h ahead and a
+  job deletes it after that. So the client asks once more before step 2 of a file sent as it is
+  whether the room still takes it so, by `GET rooms.info?roomId=` (`room.encrypted`) when no live
+  session keeps the room current.
 - `/file-upload/...` without auth → 403. It works with the `X-User-Id` / `X-Auth-Token` headers,
   with `rc_uid` / `rc_token` cookies, or with `?rc_uid=&rc_token=` query params. The client sends the
   headers, and only to its own server.
