@@ -540,9 +540,10 @@ async fn live_same_id_twice() {
                 error_type: None,
                 message: None,
                 ..
-            } => assert_eq!(
-                text,
-                "Cannot read properties of undefined (reading 'starred')"
+            } => assert!(
+                // 'starred' on 8.9.1, 'u' on 8.9.3
+                text.starts_with("Cannot read properties of undefined (reading '"),
+                "{text}"
             ),
             e => panic!("{e:?}"),
         }

@@ -1352,8 +1352,8 @@ the notice.
     `Network`: saved rooms do not know yet whether one was encrypted since.
   - A retry sends the same id, and the server keeps one message per id: it
     refuses the second one with a 400 that has no code (`Cannot read
-    properties of undefined (reading 'starred')` on 8.9.1), also with another
-    text. So when a retry of a message that may have arrived is refused (HTTP
+    properties of undefined (reading 'starred')` on 8.9.1, `'u'` on 8.9.3), also
+    with another text. So when a retry of a message that may have arrived is refused (HTTP
     4xx in its JSON, not 401 or 429, or a filter's page with a 4xx, not a
     proxy's 408), the send's task asks `chat.getMessage` once more, for at most 10
     s; the row is `Sending` until then. Found with this id, in this room, by
