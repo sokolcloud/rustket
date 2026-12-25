@@ -320,6 +320,7 @@
     <string name="mobile_account_open">Mi cuenta: %1$s</string>
     <string name="mobile_account_restoring">Restaurando tu sesión…</string>
     <string name="mobile_account_set_status">Establecer un estado</string>
+    <string name="mobile_account_sign_out">Cerrar sesión</string>
     <string name="mobile_account_signing_out">Cerrando sesión…</string>
     <string name="mobile_account_waiting_secrets">Ahora no se puede leer la sesión guardada. La aplicación lo intentará de nuevo cuando vuelvas a ella; también puedes reintentarlo ahora.</string>
     <string name="mobile_add_server_https_only">Solo HTTPS: la aplicación no se conecta a servidores http://.</string>
@@ -537,8 +538,13 @@
     <string name="mobile_join_busy">Uniéndose…</string>
     <string name="mobile_join_cannot_read">Solo los miembros pueden leer esta sala.</string>
     <string name="mobile_join_to_read">Únete a esta sala para leer sus mensajes.</string>
-    <string name="mobile_leave_unsent">Los borradores y los mensajes no enviados de este espacio de trabajo se eliminarán de este dispositivo.</string>
-    <string name="mobile_leave_unsent_title">¿Eliminar los borradores y los mensajes no enviados?</string>
+    <string name="mobile_leave_drafts">los borradores</string>
+    <string name="mobile_leave_files">los archivos no enviados</string>
+    <string name="mobile_leave_messages">los mensajes no enviados</string>
+    <string name="mobile_leave_three">%1$s, %2$s y %3$s</string>
+    <string name="mobile_leave_two">%1$s y %2$s</string>
+    <string name="mobile_leave_unsent">Se eliminarán de este dispositivo %1$s de este espacio de trabajo.</string>
+    <string name="mobile_leave_unsent_title">¿Eliminar %1$s?</string>
     <string name="mobile_link_auth_error">El navegador informó de un error de inicio de sesión: «%1$s»</string>
     <string name="mobile_link_browser_login_failed">No se pudo completar el inicio de sesión desde el navegador: %1$s Empieza de nuevo.</string>
     <string name="mobile_link_room_not_found">Esta sala no está en tu lista: puede que no seas miembro.</string>

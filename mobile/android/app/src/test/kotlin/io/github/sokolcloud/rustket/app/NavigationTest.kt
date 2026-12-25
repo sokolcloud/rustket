@@ -81,6 +81,31 @@ class NavigationTest {
         assertEquals("b", ScreenRules.selected(NavState(selected = "b"), two))
         assertEquals("a", ScreenRules.selected(NavState(selected = "gone"), two))
         assertNull(ScreenRules.selected(NavState(selected = "gone"), emptyList()))
+        // Until one is chosen: the start's, while it exists.
+        assertEquals("b", ScreenRules.selected(NavState(atStart = "b"), two))
+        assertEquals("b", ScreenRules.selected(NavState(selected = "gone", atStart = "b"), two))
+        assertEquals("a", ScreenRules.selected(NavState(selected = "a", atStart = "b"), two))
+        assertEquals("a", ScreenRules.selected(NavState(atStart = "gone"), two))
+    }
+
+    /** The one last in use, but one that is signed in (or about to be) before one that is not. */
+    @Test
+    fun theAccountAStartShows() {
+        val out = AccountPhase.SignedOut(null)
+        for (up in listOf(AccountPhase.SignedIn, AccountPhase.Suspended, AccountPhase.Restoring, AccountPhase.WaitingForSecrets)) {
+            val accounts = listOf("a" to out, "b" to up, "c" to up)
+            assertEquals("c", ScreenRules.startAccount("c", accounts))
+            // The last one is signed out.
+            assertEquals("b", ScreenRules.startAccount("a", accounts))
+            assertEquals("a", ScreenRules.startAccount("b", listOf("a" to up, "b" to out)))
+            assertEquals("b", ScreenRules.startAccount(null, accounts))
+            assertEquals("b", ScreenRules.startAccount("gone", accounts))
+        }
+        val allOut = listOf("a" to out, "b" to out)
+        assertEquals("b", ScreenRules.startAccount("b", allOut))
+        assertEquals("a", ScreenRules.startAccount("gone", allOut))
+        assertEquals("a", ScreenRules.startAccount(null, allOut))
+        assertNull(ScreenRules.startAccount("a", emptyList()))
     }
 
     @Test

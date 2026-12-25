@@ -69,7 +69,19 @@ class StartCoreTest {
         route("GET", "/api/v1/rooms.nameExists", RestStub.Reply.json(200, """{"exists":false,"success":true}"""))
     }.also { stubs += it }
 
-    private fun core(r: Rustket) = AppCore(r, debug = false, clock = { System.nanoTime() / 1_000_000 }, log = {}, searchPauseMs = 20, startCalls = calls)
+    /** What the app keeps of the account in use, over a [core] made again. */
+    private val last = object : LastAccount {
+        @Volatile var id: String? = null
+
+        override fun get(): String? = id
+
+        override fun set(serverId: String) {
+            id = serverId
+        }
+    }
+
+    private fun core(r: Rustket) =
+        AppCore(r, debug = false, clock = { System.nanoTime() / 1_000_000 }, log = {}, searchPauseMs = 20, startCalls = calls, lastAccount = last)
 
     @Before
     fun assume() {
@@ -108,6 +120,52 @@ class StartCoreTest {
         val entry = core.accounts.value.single()
         signIn(entry)
         return entry
+    }
+
+    /** Another start of the app over the same accounts, before anything is chosen: the account it shows. */
+    private suspend fun startAgain(saved: SavedNav? = null): String? {
+        core = core(rustkets.single())
+        core.launch()
+        core.lifecycle.state.await("started") { it == StartState.Started }
+        saved?.let(core::restoreNav)
+        return ScreenRules.selected(core.nav.value, core.accounts.value.map { it.serverId })
+    }
+
+    @Test
+    fun aStartShowsTheAccountInUseThenOneThatIsSignedIn() = runBlocking<Unit> {
+        // The first is signed in and out again, the second is signed in and in use.
+        val first = signedIn()
+        core.logout(first.serverId)
+        first.timed.await("signed out") { it.snapshot.phase is AccountPhase.SignedOut }
+        core.probe(stub().url).use { core.addServer(it) }
+        val second = core.accounts.value.first { it.serverId != first.serverId }
+        signIn(second)
+        waitUntil("kept") { last.id == second.serverId }
+        assertEquals(second.serverId, startAgain())
+        // Nothing kept (an earlier version of the app).
+        last.id = null
+        assertEquals(second.serverId, startAgain())
+        // The first, signed out, was looked at last.
+        core.select(first.serverId)
+        waitUntil("kept") { last.id == first.serverId }
+        assertEquals(second.serverId, startAgain())
+        // What the activity saved goes before it, also once the accounts are there.
+        assertEquals(first.serverId, startAgain(SavedNav(first.serverId, null, null)))
+    }
+
+    @Test
+    fun aStartLeavesTheAccountInUseOnceItIsSignedOut() = runBlocking<Unit> {
+        val first = signedIn()
+        core.probe(stub().url).use { core.addServer(it) }
+        val second = core.accounts.value.first { it.serverId != first.serverId }
+        signIn(second)
+        waitUntil("kept") { last.id == second.serverId }
+        // Both are signed in: the one in use.
+        assertEquals(second.serverId, startAgain())
+        core.logout(second.serverId)
+        core.accounts.value.first { it.serverId == second.serverId }.timed.await("signed out") { it.snapshot.phase is AccountPhase.SignedOut }
+        assertEquals(second.serverId, last.id)
+        assertEquals(first.serverId, startAgain())
     }
 
     private fun room(rid: String) = FakeRoom().apply { roomId = rid }

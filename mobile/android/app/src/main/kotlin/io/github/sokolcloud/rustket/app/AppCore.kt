@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -267,6 +268,21 @@ interface AvatarEvents {
     }
 }
 
+/** The server id of the account last chosen, kept over the process's end. */
+interface LastAccount {
+    fun get(): String?
+
+    fun set(serverId: String)
+
+    companion object {
+        val NONE = object : LastAccount {
+            override fun get(): String? = null
+
+            override fun set(serverId: String) = Unit
+        }
+    }
+}
+
 /** What a message's action button does. */
 sealed interface UserAction {
     /** Opens room [rid] of account [serverId], or its thread [tmid] over it. */
@@ -362,6 +378,8 @@ class AppCore(
     ageCalls: AgeCalls = AgeCalls.NONE,
     /** How long the push token's start ([awaitAgeCheck]) and [tellCutUploads] wait for the first answer of the age check. */
     private val ageWaitMs: Long = AGE_WAIT_MS,
+    /** Which account was in use when an earlier process ended. */
+    private val lastAccount: LastAccount = LastAccount.NONE,
 ) {
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e ->
@@ -446,7 +464,7 @@ class AppCore(
     private val leaveGuard = LeaveGuard(
         scope,
         pending = { id -> entry(id)?.encryptionCalls?.pending() ?: false },
-        unsent = ::hasUnsent,
+        unsent = ::unsentOf,
         logout = ::logout,
         log = log,
         shown = { id -> navFlow.value.selected == id },
@@ -748,6 +766,7 @@ class AppCore(
             }
         }
         scope.launch { roomRequestFlow.collectLatest { it?.let { request -> resolve(request) } } }
+        scope.launch { navFlow.map { it.selected }.distinctUntilChanged().filterNotNull().collect(lastAccount::set) }
         scope.launch {
             // A held call's address that nothing took in time goes with a sentence; one taken, replaced or dropped ends the wait.
             callOpenFlow.collectLatest { open ->
@@ -1070,7 +1089,7 @@ class AppCore(
      * once, only while nothing has changed the navigation since the start.
      */
     fun restoreNav(saved: SavedNav) = updateNav {
-        if (it != NavState()) return@updateNav it
+        if (it != NavState(atStart = it.atStart)) return@updateNav it
         val restored = saved.applyTo(it)
         // The list's filter and search text come back with it.
         restored.threadList?.let { list -> listStart = list to (saved.listQuery ?: ThreadQuery()) }
@@ -2341,16 +2360,21 @@ class AppCore(
     }
 
     /**
-     * Whether a sign-out or the removal of [serverId] deletes something typed or picked. What is being
+     * What a sign-out or the removal of [serverId] deletes of what was typed or picked. What is being
      * typed in the rooms and the thread still open reaches the facade first. The drafts kept here
-     * count too: those of a session the server ended are only here, as every message edit is.
+     * count too: those of a session the server ended are only here, as every message edit is (a draft
+     * to the person who wrote it).
      */
-    private suspend fun hasUnsent(serverId: String): Boolean {
-        val entry = entry(serverId) ?: return false
+    private suspend fun unsentOf(serverId: String): UnsentKinds {
+        val entry = entry(serverId) ?: return UnsentKinds.NONE
         val open = synchronized(keptSessions) { keptSessions.values.toList() } + listOfNotNull(sessionFlow.value, threadSessionFlow.value)
         open.filter { it.key.serverId == serverId }.forEach(RoomSession::tellDraft)
         val u = startCalls.unsent(entry.account)
-        return u.messages + u.drafts + u.files > 0u || draftsHeld(serverId) > 0 || editsHeld(serverId)
+        return UnsentKinds(
+            drafts = u.drafts > 0u || draftsHeld(serverId) > 0 || editsHeld(serverId),
+            messages = u.messages > 0u,
+            files = u.files > 0u,
+        )
     }
 
     private fun dropDrafts(serverId: String) = synchronized(composers) {
@@ -2955,6 +2979,11 @@ class AppCore(
             current[info.serverId] ?: open(info, opened[info.serverId])
         }
         val gone = current.values.filter { old -> next.none { it === old } }
+        // Before the accounts show: the start's own, on the first call.
+        if (current.isEmpty() && next.isNotEmpty() && navFlow.value.atStart == null) {
+            val start = ScreenRules.startAccount(lastAccount.get(), next.map { it.serverId to it.timedFlow.value.snapshot.phase })
+            navFlow.update { it.copy(atStart = start) }
+        }
         accountsFlow.value = next
         // A removed server may have been the last one signed in.
         pushTokens.accountsChanged()

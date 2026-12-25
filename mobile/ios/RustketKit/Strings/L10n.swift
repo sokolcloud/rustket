@@ -1010,6 +1010,9 @@ public enum L10n {
     /// Set a status
     public static let mobile_account_set_status = LocalizedText(key: "mobile.account.set_status", args: [])
 
+    /// Sign out
+    public static let mobile_account_sign_out = LocalizedText(key: "mobile.account.sign_out", args: [])
+
     /// Signing out…
     public static let mobile_account_signing_out = LocalizedText(key: "mobile.account.signing_out", args: [])
 
@@ -1695,11 +1698,34 @@ public enum L10n {
     /// Join this room to read its messages.
     public static let mobile_join_to_read = LocalizedText(key: "mobile.join.to_read", args: [])
 
-    /// Drafts and unsent messages of this workspace will be deleted from this device.
-    public static let mobile_leave_unsent = LocalizedText(key: "mobile.leave.unsent", args: [])
+    /// drafts
+    public static let mobile_leave_drafts = LocalizedText(key: "mobile.leave.drafts", args: [])
 
-    /// Delete drafts and unsent messages?
-    public static let mobile_leave_unsent_title = LocalizedText(key: "mobile.leave.unsent_title", args: [])
+    /// unsent files
+    public static let mobile_leave_files = LocalizedText(key: "mobile.leave.files", args: [])
+
+    /// unsent messages
+    public static let mobile_leave_messages = LocalizedText(key: "mobile.leave.messages", args: [])
+
+    /// %{first}, %{second} and %{third}
+    public static func mobile_leave_three(first: some TextArgument, second: some TextArgument, third: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.leave.three", args: [TextArg(name: "first", value: first.textValue), TextArg(name: "second", value: second.textValue), TextArg(name: "third", value: third.textValue)])
+    }
+
+    /// %{first} and %{second}
+    public static func mobile_leave_two(first: some TextArgument, second: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.leave.two", args: [TextArg(name: "first", value: first.textValue), TextArg(name: "second", value: second.textValue)])
+    }
+
+    /// This workspace's %{what} will be deleted from this device.
+    public static func mobile_leave_unsent(what: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.leave.unsent", args: [TextArg(name: "what", value: what.textValue)])
+    }
+
+    /// Delete %{what}?
+    public static func mobile_leave_unsent_title(what: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.leave.unsent_title", args: [TextArg(name: "what", value: what.textValue)])
+    }
 
     /// The browser reported a sign-in error: “%{error}”
     public static func mobile_link_auth_error(error: some TextArgument) -> LocalizedText {

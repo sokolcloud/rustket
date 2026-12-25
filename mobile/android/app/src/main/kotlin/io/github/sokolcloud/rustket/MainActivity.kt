@@ -25,7 +25,10 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -35,11 +38,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -59,6 +65,7 @@ import io.github.sokolcloud.rustket.app.FormFields
 import io.github.sokolcloud.rustket.app.LanguageRules
 import io.github.sokolcloud.rustket.app.LinkGate
 import io.github.sokolcloud.rustket.app.NewKind
+import io.github.sokolcloud.rustket.app.OldAndroidRules
 import io.github.sokolcloud.rustket.app.OpenNew
 import io.github.sokolcloud.rustket.app.OpenRoom
 import io.github.sokolcloud.rustket.app.OpenPanels
@@ -124,6 +131,9 @@ class MainActivity : ComponentActivity() {
     /** What [applyBars] set last. */
     private var barsDark = false
 
+    /** The navigation bar is black whatever the look ([OldAndroidRules.blackBar]). */
+    private var blackBar = false
+
     /**
      * The system bars' icons and grounds: dark icons over a light screen, light ones over a dark
      * one, whatever the system's mode. The only place that sets them.
@@ -132,8 +142,55 @@ class MainActivity : ComponentActivity() {
         barsDark = dark
         enableEdgeToEdge(
             statusBarStyle = if (dark) SystemBarStyle.dark(TRANSPARENT) else SystemBarStyle.light(TRANSPARENT, TRANSPARENT),
-            navigationBarStyle = if (dark) SystemBarStyle.dark(DARK_SCRIM) else SystemBarStyle.light(LIGHT_SCRIM, DARK_SCRIM),
+            navigationBarStyle = when {
+                blackBar -> SystemBarStyle.dark(BLACK)
+                dark -> SystemBarStyle.dark(DARK_SCRIM)
+                else -> SystemBarStyle.light(LIGHT_SCRIM, DARK_SCRIM)
+            },
         )
+    }
+
+    /** Before Android 9: keeps [blackBar] as the keyboard and the bar's side ask for it. */
+    @Composable
+    private fun BlackBarUnderKeyboard() {
+        val density = LocalDensity.current
+        val direction = LocalLayoutDirection.current
+        val ime = WindowInsets.ime
+        val bars = WindowInsets.navigationBars
+        val black by remember(density, direction, ime, bars) {
+            derivedStateOf {
+                OldAndroidRules.blackBar(
+                    Build.VERSION.SDK_INT,
+                    keyboard = ime.getBottom(density) > 0,
+                    side = bars.getLeft(density, direction) > 0 || bars.getRight(density, direction) > 0,
+                )
+            }
+        }
+        DisposableEffect(black) {
+            if (black != blackBar) {
+                blackBar = black
+                applyBars(barsDark)
+            }
+            onDispose {}
+        }
+    }
+
+    /**
+     * Before Android 9 a window without a focus gives it to the first view that takes one, in touch
+     * mode too, each time it comes to the front: the message field, whose keyboard then opened by
+     * itself. The content takes it instead, with no word to a screen reader. Not for the keyboard's
+     * own mode, where the focus goes to the first control as before.
+     */
+    private fun contentTakesFocus() {
+        if (!OldAndroidRules.contentTakesFocus(Build.VERSION.SDK_INT)) return
+        val content = findViewById<View>(android.R.id.content)
+        fun take(touch: Boolean) {
+            content.isFocusable = touch
+            content.isFocusableInTouchMode = touch
+        }
+        content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        take(content.isInTouchMode)
+        content.viewTreeObserver.addOnTouchModeChangeListener(::take)
     }
 
     /**
@@ -161,6 +218,7 @@ class MainActivity : ComponentActivity() {
         keepBars()
         super.onCreate(savedInstanceState)
         if (movedToOwnTask()) return
+        contentTakesFocus()
         removeOtherTasks()
         // After the process was killed in the background: back to the screen the user left.
         savedInstanceState?.let { state ->
@@ -219,6 +277,7 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
             val blackBars = remember(dark) { { black: Boolean -> applyBars(dark || black) } }
+            if (OldAndroidRules.buttonsTurnWhite(Build.VERSION.SDK_INT)) BlackBarUnderKeyboard()
             NotificationPermission(core)
             RustketTheme(darkTheme = dark) {
                 ProvideClock(settings.clock) {
@@ -680,6 +739,7 @@ private const val KEY_PROFILE = "nav.profile"
 
 // The system bars: transparent, with enableEdgeToEdge's own scrims behind a three-button bar.
 private const val TRANSPARENT = android.graphics.Color.TRANSPARENT
+private const val BLACK = android.graphics.Color.BLACK
 private val LIGHT_SCRIM = android.graphics.Color.argb(0xe6, 0xFF, 0xFF, 0xFF)
 private val DARK_SCRIM = android.graphics.Color.argb(0x80, 0x1b, 0x1b, 0x1b)
 private const val KEY_BELOW = "nav.below"

@@ -535,7 +535,10 @@ nobody took (the screen left while it opened) is detached; leaving while the cal
 it. Back from the room returns to the list, its search or the directory as they were; a room
 opened from inside another room (a mention, a link) goes over it instead (Showing a message). A rotation
 keeps the open; after a process death an open under way and a preview are not restored (the room
-list shows), a room of the account is restored as before (`AppCore.savedNav`).
+list shows), a room of the account is restored as before (`AppCore.savedNav`). A start without a saved
+state shows the account last in use (its server id, kept in the preferences file `navigation`: `LastAccount`)
+while it is not signed out, else the first that is not; with all signed out the last one, else the first
+(`ScreenRules.startAccount`).
 
 A preview (a room the user has not joined: the header's `send` is `NotJoined`) shows its
 timeline where the server lets non-members read it, otherwise "Join this room to read its
@@ -1671,7 +1674,8 @@ would go out unencrypted too.
   while the state is `PassphraseToSave`, a signed-out account's removal says to cancel and sign
   in to see it, otherwise a sentence that claims no more than the ask knows; the removal then
   shows its own confirmation, as before. Drafts, unsent messages or files that would go: a sign-out
-  asks "Delete drafts and unsent messages?" ("Sign out anyway", Cancel), or says it in the password's
+  asks "Delete drafts and unsent files?" ("Sign out anyway", Cancel), naming only the kinds that are there
+  (`UnsentKinds`; all three after a failed or slow ask), or says it in the password's
   warning when that shows; a removal says it in its confirmation. What is being typed in an open room
   or thread goes to the facade before the ask, and the drafts the app keeps after a session the
   server ended and a changed edit of a sent message, waiting in its room or thread, count too. Nothing to lose: the sign-out goes on at once.
@@ -2025,7 +2029,8 @@ it is from the window's sides (`sheetSides`).
   opened over; another workspace's screens stay). "Add server" there asks too. Each pane takes
   its own side's system insets (the list consumes the end side, the screen the start side, so
   every bar inside pads only its own side); the keyboard pads both. The snackbar is the screen pane's (one host in both modes, so
-  it never covers the list's "+"); the sheets and the dialogs are the window's.
+  it never covers the list's "+") and stands above a room's composer or what is in its place (`ComposerEdge`,
+  `SheetRules.noticeLift`); the sheets and the dialogs are the window's.
 - **The list is visible** (`listVisible`): the list is on screen as the screen (one pane) or as
   the start pane (two). The list's "+" button and its sheets follow it: the preferences, "new",
   a room's long-press sheet and its Leave and Hide questions close whenever the list is not on
@@ -2053,10 +2058,14 @@ it is from the window's sides (`sheetSides`).
   keyboard opens or the window changes. On the server address, the sign-in fields (user name, password,
   two-factor code), the new room's name and topic and the room settings' text fields.
 
+- **Android 8** (`OldAndroidRules`): the window's content takes the focus that the system would give the
+  message field, with its keyboard, each time the window comes to the front; and while the keyboard is up with
+  the three buttons at a side the bar is black, since the system then draws them white. From 9 on neither.
 - **Bottom sheets** (`ui/Sheets`): the content of each has `sheetSides()` in place of
   `navigationBarsPadding()`. A sheet stands in the middle of the window, at most 640 dp wide: turned, it is
   clear of the three buttons and of the cut-out on a usual phone, and as wide as the window on a small one.
-  Only what lies over the sheet is kept free (`SheetRules.side`); the bottom is Material's. A sheet whose
+  Only what lies over the sheet is kept free (`SheetRules.side`); the bottom is Material's, and before Android 10 `sheetSides()` gives the
+  three buttons there the sheet's colour as their ground. A sheet whose
   `confirmValueChange` may refuse to close has `SheetStays` for that time: under the back gesture Material
   draws the sheet smaller and does not take that back when the closing is refused.
 - **What a screen saves** (`rememberSaveable`) goes by its place in the composition, and a `Scaffold`
@@ -2249,7 +2258,7 @@ helpers are in `ui/Common.kt`:
   (`RowRules.badgeKindText`); a section says whether it is expanded.
 - `Progress` is silent; `live` only where it takes the place of the button just tapped and no title
   says it (opening a room again). A live region over several texts
-  merges them (`mergeDescendants`), or what are stops of their own inside it is not said. "Log out" keeps its place and says "Signing out…".
+  merges them (`mergeDescendants`), or what are stops of their own inside it is not said. "Sign out" keeps its place and says "Signing out…".
 - A notice with an action stays until it is dismissed for a screen reader or the keyboard's input mode
   (`SheetRules.noticeStays`).
 - Sign-in: why a try failed stands directly above the button of the form it is about and comes into view

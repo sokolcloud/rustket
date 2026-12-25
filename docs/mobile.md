@@ -2673,8 +2673,8 @@ next section.
   `message_id`, `thread_id` (the thread of a reply, `None` for a message of
   the room's own timeline), `ts_ms`, `author` (as the timeline names the
   sender, with its avatar address and `is_me`), `text` (the message's text
-  as plain text on one line, markup not rendered, at most 1,000
-  characters with `…` when cut; empty for a file alone and for an encrypted
+  as plain text on one line, markup not rendered, a mentioned user named
+  as the timeline does, at most 1,000 characters with `…` when cut; empty for a file alone and for an encrypted
   message; the blank-labelled links to its own quotes that a quoting
   message starts with are left out by the timeline's rule, so a message
   that is only quotes has an empty text; a thread list row's and a `tshow`

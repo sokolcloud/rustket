@@ -127,7 +127,7 @@ private fun LogoutButton(core: AppCore, serverId: String, signingOut: Boolean) {
     val leave by core.leave.collectAsStateWithLifecycle()
     // Not disabled under its question either: the keyboard's focus comes back to it.
     SubmitButton(
-        label = str(R.string.status_menu_logout),
+        label = str(R.string.mobile_account_sign_out),
         busyLabel = str(R.string.mobile_account_signing_out),
         busy = signingOut,
         enabled = true,

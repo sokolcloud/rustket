@@ -655,7 +655,7 @@ internal fun LeaveDialog(
                                 Text(str(R.string.e2e_banner_save_password_action))
                             }
                         }
-                        if (a.saysUnsent) Text(str(R.string.mobile_leave_unsent), style = MaterialTheme.typography.bodyLarge)
+                        if (a.saysUnsent) Text(tr(a.unsent.sentence()), style = MaterialTheme.typography.bodyLarge)
                     }
                 },
                 confirmButton = {
@@ -668,11 +668,11 @@ internal fun LeaveDialog(
         }
         LeaveStep.UNSENT -> AlertDialog(
             onDismissRequest = onCancel,
-            title = { Text(str(R.string.mobile_leave_unsent_title)) },
+            title = { Text(tr(a.unsent.title())) },
             text = {
                 DialogText {
                     Text(label, style = MaterialTheme.typography.titleSmall, maxLines = 2)
-                    Text(str(R.string.mobile_leave_unsent), style = MaterialTheme.typography.bodyLarge)
+                    Text(tr(a.unsent.sentence()), style = MaterialTheme.typography.bodyLarge)
                 }
             },
             confirmButton = {
@@ -684,7 +684,7 @@ internal fun LeaveDialog(
         )
         LeaveStep.CONFIRM -> RemoveServerDialog(
             label,
-            unsent = a.saysUnsent,
+            unsent = a.unsent.takeIf { a.saysUnsent },
             onConfirm = onRemove,
             onDismiss = onCancel,
         )

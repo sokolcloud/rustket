@@ -36,7 +36,10 @@ class LeaveGuardTest {
     @After
     fun stop() = scope.cancel()
 
-    @Volatile private var typed: suspend () -> Boolean = { false }
+    /** Each kind alone: what the ask holds is what the facade told. */
+    private val file = UnsentKinds(drafts = false, messages = false, files = true)
+
+    @Volatile private var typed: suspend () -> UnsentKinds = { UnsentKinds.NONE }
 
     private fun guard(askMs: Long = 10_000) = LeaveGuard(
         scope,
@@ -110,7 +113,7 @@ class LeaveGuardTest {
 
     @Test
     fun aSlowAskCountsAsAWaitingPassphrase() = runBlocking<Unit> {
-        val g = LeaveGuard(scope, pending = { _ -> awaitCancellation() }, unsent = { false }, logout = { logouts += it }, log = {}, askMs = 50)
+        val g = LeaveGuard(scope, pending = { _ -> awaitCancellation() }, unsent = { UnsentKinds.NONE }, logout = { logouts += it }, log = {}, askMs = 50)
         g.ask("s1", Leave.LOGOUT)
         g.state.await("warning") { it?.step == LeaveStep.WARNING }
         assertTrue(logouts.isEmpty())
@@ -119,14 +122,15 @@ class LeaveGuardTest {
     /** What was typed × the passphrase × what is left: at most one question before the removal's own. */
     @Test
     fun whatWasTypedIsAskedAboutOnce() = runBlocking<Unit> {
-        val answers = listOf<Triple<String, Boolean, suspend () -> Boolean>>(
-            Triple("some", true) { true },
-            Triple("none", false) { false },
-            Triple("failed", true) { throw FfiException.Internal("x") },
-            Triple("slow", true) { awaitCancellation() },
+        val answers = listOf<Triple<String, UnsentKinds, suspend () -> UnsentKinds>>(
+            Triple("some", file) { file },
+            Triple("none", UnsentKinds.NONE) { UnsentKinds.NONE },
+            Triple("failed", UnsentKinds.UNKNOWN) { throw FfiException.Internal("x") },
+            Triple("slow", UnsentKinds.UNKNOWN) { awaitCancellation() },
         )
-        for ((what, unsent, says) in answers) for (waits in listOf(true, false)) for (leave in Leave.entries) {
+        for ((what, kinds, says) in answers) for (waits in listOf(true, false)) for (leave in Leave.entries) {
             val case = "$what, passphrase $waits, $leave"
+            val unsent = kinds.any
             typed = says
             answer = { waits }
             logouts.clear()
@@ -148,6 +152,7 @@ class LeaveGuardTest {
             assertTrue(case, logouts.isEmpty())
             // Before a removal the password's warning leaves it to the confirmation.
             assertEquals(case, unsent && !(waits && leave == Leave.REMOVE), first.saysUnsent)
+            assertEquals(case, kinds, first.unsent)
             if (first.step != LeaveStep.CONFIRM) g.goOn()
             if (leave == Leave.LOGOUT) {
                 assertNull(case, g.state.value)
@@ -169,7 +174,7 @@ class LeaveGuardTest {
         val g = LeaveGuard(
             scope,
             pending = { _ -> passphraseAsked.complete(Unit); typedAsked.await(); false },
-            unsent = { _ -> typedAsked.complete(Unit); passphraseAsked.await(); false },
+            unsent = { _ -> typedAsked.complete(Unit); passphraseAsked.await(); UnsentKinds.NONE },
             logout = { logouts += it },
             log = {},
         )
@@ -234,14 +239,14 @@ class LeaveGuardTest {
         // Nor is its question about what was typed asked.
         onScreen = { true }
         val late = CompletableDeferred<Unit>()
-        typed = { late.await(); true }
+        typed = { late.await(); file }
         g.ask("s1", Leave.LOGOUT)
         onScreen = { it != "s1" }
         late.complete(Unit)
         waitUntil("answered") { g.answersSeen == 2 }
         assertNull(g.state.value)
         assertTrue(logouts.isEmpty())
-        typed = { false }
+        typed = { UnsentKinds.NONE }
         // The navigation's own cancel: an ask, warning or confirmation of an account left goes.
         onScreen = { true }
         answer = { true }

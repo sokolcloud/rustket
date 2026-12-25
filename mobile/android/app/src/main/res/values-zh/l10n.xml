@@ -320,6 +320,7 @@
     <string name="mobile_account_open">我的账户：%1$s</string>
     <string name="mobile_account_restoring">正在恢复登录…</string>
     <string name="mobile_account_set_status">设置状态</string>
+    <string name="mobile_account_sign_out">退出登录</string>
     <string name="mobile_account_signing_out">正在退出登录…</string>
     <string name="mobile_account_waiting_secrets">目前无法读取已保存的登录。你返回应用时会再次尝试，也可以现在重试。</string>
     <string name="mobile_add_server_https_only">仅限 HTTPS：应用不连接 http:// 服务器。</string>
@@ -525,8 +526,13 @@
     <string name="mobile_join_busy">正在加入…</string>
     <string name="mobile_join_cannot_read">只有成员可以阅读该聊天室。</string>
     <string name="mobile_join_to_read">加入该聊天室以阅读消息。</string>
-    <string name="mobile_leave_unsent">此工作区的草稿和未发送的消息将从此设备上删除。</string>
-    <string name="mobile_leave_unsent_title">要删除草稿和未发送的消息吗？</string>
+    <string name="mobile_leave_drafts">草稿</string>
+    <string name="mobile_leave_files">未发送的文件</string>
+    <string name="mobile_leave_messages">未发送的消息</string>
+    <string name="mobile_leave_three">%1$s、%2$s和%3$s</string>
+    <string name="mobile_leave_two">%1$s和%2$s</string>
+    <string name="mobile_leave_unsent">此工作区的%1$s将从此设备上删除。</string>
+    <string name="mobile_leave_unsent_title">要删除%1$s吗？</string>
     <string name="mobile_link_auth_error">浏览器报告登录错误：“%1$s”</string>
     <string name="mobile_link_browser_login_failed">无法完成来自浏览器的登录：%1$s请重新开始。</string>
     <string name="mobile_link_room_not_found">此聊天室不在你的列表中：你可能不是其成员。</string>

@@ -495,7 +495,7 @@ private fun RoomColumn(
             { Column(Modifier.fillMaxWidth()) { bar() } },
             { Box(Modifier.fillMaxSize()) { timeline() } },
             { Box(Modifier.boundedTo(Widths.Chat)) { typing() } },
-            { Column(Modifier.boundedTo(Widths.Chat)) { composer() } },
+            { Column(Modifier.boundedTo(Widths.Chat).tellsComposerEdge()) { composer() } },
         ),
         modifier = modifier,
     ) { slots, constraints ->

@@ -3,6 +3,7 @@ package io.github.sokolcloud.rustket
 import android.app.Activity
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
@@ -12,10 +13,12 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import android.webkit.MimeTypeMap
+import androidx.core.content.edit
 import io.github.sokolcloud.rustket.age.PlayAge
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.AvatarEvents
 import io.github.sokolcloud.rustket.app.ForegroundTracker
+import io.github.sokolcloud.rustket.app.LastAccount
 import io.github.sokolcloud.rustket.app.LastStarted
 import io.github.sokolcloud.rustket.app.NetworkReporter
 import io.github.sokolcloud.rustket.app.PictureErrors
@@ -36,6 +39,19 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+
+/** [LastAccount] in a private preferences file: the server's id alone. */
+private class SavedLastAccount(context: Context) : LastAccount {
+    private val store = context.getSharedPreferences("navigation", Context.MODE_PRIVATE)
+
+    override fun get(): String? = store.getString(KEY, null)
+
+    override fun set(serverId: String) = store.edit { putString(KEY, serverId) }
+
+    private companion object {
+        const val KEY = "last_account"
+    }
+}
 
 class RustketApp : Application() {
     /** The process-wide core. */
@@ -132,6 +148,7 @@ class RustketApp : Application() {
             pushCalls = PushCalls.of(rustket, packageName),
             uploadHold = UploadNotices.of(this) { core.appSettings.value.language },
             ageCalls = PlayAge(this, startedActivity::get),
+            lastAccount = SavedLastAccount(this),
         )
         core.launch()
         trackForeground()

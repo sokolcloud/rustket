@@ -295,7 +295,56 @@ class LayoutTest {
         assertTrue(shell.contains("Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))"))
         // One snackbar host, the main pane's, in both modes.
         assertEquals(1, Regex("""SnackbarHost\(""").findAll(shell).count())
-        assertTrue(shell.contains("snackbarHost = { SnackbarHost(snackbar, modifier = Modifier.imePadding()) }"))
+        // It stands above the keyboard and above a room's composer, which tells its height.
+        assertTrue(shell.contains("snackbarHost = { SnackbarHost(snackbar, modifier = Modifier.aboveComposer(composerEdge)) }"))
+        assertTrue(shell.contains("LocalComposerEdge provides composerEdge"))
+        assertTrue(ui("RoomScreen.kt").contains("{ Column(Modifier.boundedTo(Widths.Chat).tellsComposerEdge()) { composer() } },"))
+        val edge = ui("ComposerEdge.kt")
+        assertTrue(edge.contains(".imePadding().layout {"))
+        // The Scaffold has taken the bar at the bottom from the constraints already.
+        assertTrue(edge.contains("val room = constraints.maxHeight - bars.getTop(this)\n"))
+        assertFalse(edge.contains("getBottom"))
+    }
+
+    /** A notice stands on the composer's upper edge, and whole on the screen where the composer leaves no room for it. */
+    @Test
+    fun aNoticeIsLiftedOverTheComposer() {
+        assertEquals(170, SheetRules.noticeLift(composer = 170, notice = 150, room = 1700))
+        assertEquals(0, SheetRules.noticeLift(composer = 0, notice = 150, room = 1700))
+        assertEquals(0, SheetRules.noticeLift(composer = 170, notice = 0, room = 1700))
+        // At 200 % in a low window over the keyboard.
+        assertEquals(50, SheetRules.noticeLift(composer = 280, notice = 250, room = 300))
+        assertEquals(0, SheetRules.noticeLift(composer = 280, notice = 350, room = 300))
+    }
+
+    /** What the app does itself on old systems, and leaves to the newer ones. */
+    @Test
+    fun oldSystemsGetWhatTheNewerOnesDo() {
+        for (sdk in listOf(26, 27)) {
+            assertTrue(OldAndroidRules.contentTakesFocus(sdk))
+            assertTrue(OldAndroidRules.blackBar(sdk, keyboard = true, side = true))
+            assertFalse(OldAndroidRules.blackBar(sdk, keyboard = false, side = true))
+            assertFalse(OldAndroidRules.blackBar(sdk, keyboard = true, side = false))
+        }
+        for (sdk in 28..37) {
+            assertFalse(OldAndroidRules.contentTakesFocus(sdk))
+            assertFalse(OldAndroidRules.blackBar(sdk, keyboard = true, side = true))
+        }
+        assertTrue(OldAndroidRules.sheetNeedsGround(28, bottom = true))
+        assertFalse(OldAndroidRules.sheetNeedsGround(28, bottom = false))
+        assertFalse(OldAndroidRules.sheetNeedsGround(29, bottom = true))
+        // Every sheet's content has the ground: AccessibilityGuardTest finds `sheetSides` in each.
+        assertTrue(Regex("""fun Modifier\.sheetSides\(\): Modifier \{\s+ButtonsGround\(\)""").containsMatchIn(ui("Sheets.kt")))
+        assertTrue(Regex("""if \(movedToOwnTask\(\)\) return\s+contentTakesFocus\(\)""").containsMatchIn(ui("../MainActivity.kt")))
+        assertTrue(ui("../MainActivity.kt").contains("if (OldAndroidRules.buttonsTurnWhite(Build.VERSION.SDK_INT)) BlackBarUnderKeyboard()"))
+    }
+
+    /** Lines no other test runs: the account in use is kept on the device, and the button says "Sign out". */
+    @Test
+    fun theAppKeepsTheLastAccountAndNamesTheSignOut() {
+        assertTrue(ui("../RustketApp.kt").contains("lastAccount = SavedLastAccount(this),"))
+        val button = ui("HomeScreen.kt").substringAfter("private fun LogoutButton(").substringBefore("\n}\n")
+        assertTrue(button.contains("label = str(R.string.mobile_account_sign_out),"))
     }
 
     @Test

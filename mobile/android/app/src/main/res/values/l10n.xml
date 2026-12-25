@@ -320,6 +320,7 @@
     <string name="mobile_account_open">My account: %1$s</string>
     <string name="mobile_account_restoring">Restoring your sign-in…</string>
     <string name="mobile_account_set_status">Set a status</string>
+    <string name="mobile_account_sign_out">Sign out</string>
     <string name="mobile_account_signing_out">Signing out…</string>
     <string name="mobile_account_waiting_secrets">The saved sign-in cannot be read right now. The app tries again when you return to it; you can also retry now.</string>
     <string name="mobile_add_server_https_only">HTTPS only: the app does not connect to http:// servers.</string>
@@ -531,8 +532,13 @@
     <string name="mobile_join_busy">Joining…</string>
     <string name="mobile_join_cannot_read">Only members can read this room.</string>
     <string name="mobile_join_to_read">Join this room to read its messages.</string>
-    <string name="mobile_leave_unsent">Drafts and unsent messages of this workspace will be deleted from this device.</string>
-    <string name="mobile_leave_unsent_title">Delete drafts and unsent messages?</string>
+    <string name="mobile_leave_drafts">drafts</string>
+    <string name="mobile_leave_files">unsent files</string>
+    <string name="mobile_leave_messages">unsent messages</string>
+    <string name="mobile_leave_three">%1$s, %2$s and %3$s</string>
+    <string name="mobile_leave_two">%1$s and %2$s</string>
+    <string name="mobile_leave_unsent">This workspace\'s %1$s will be deleted from this device.</string>
+    <string name="mobile_leave_unsent_title">Delete %1$s?</string>
     <string name="mobile_link_auth_error">The browser reported a sign-in error: “%1$s”</string>
     <string name="mobile_link_browser_login_failed">The sign-in from the browser could not be completed: %1$s Start it again.</string>
     <string name="mobile_link_room_not_found">This room is not in your list: you may not be a member of it.</string>

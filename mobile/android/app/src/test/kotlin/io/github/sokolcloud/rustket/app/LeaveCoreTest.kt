@@ -134,6 +134,8 @@ class LeaveCoreTest {
             answer = { one }
             core.askLogout(entry.serverId)
             waitUntil("asked about $one") { core.leave.value?.step == LeaveStep.UNSENT }
+            // And that kind alone is named.
+            assertEquals(UnsentKinds(drafts = one.drafts > 0u, messages = one.messages > 0u, files = one.files > 0u), core.leave.value?.unsent)
             core.cancelLeave()
             core.leave.await("closed") { it == null }
         }
@@ -172,6 +174,7 @@ class LeaveCoreTest {
         core.askRemove(entry.serverId)
         val ask = core.leave.await("the confirmation") { it?.step == LeaveStep.CONFIRM }!!
         assertTrue(ask.saysUnsent)
+        assertEquals(UnsentKinds(drafts = true, messages = false, files = false), ask.unsent)
     }
 
     private fun copy(name: String, at: Long) = File(outgoing, name).also { d ->

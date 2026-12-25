@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -179,6 +178,7 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
         val beside = screen.takeIf { LayoutRules.listOpensAsk(twoPanes, it) }
         val listGate = remember(beside, core) { ListGate(beside, core::holdsLeave) }
         val snackbar = remember { SnackbarHostState() }
+        val composerEdge = remember { ComposerEdge() }
         // Under the sheet that starts a call a message would be used up unseen.
         val calling = entry?.let { e -> key(e) { e.calls.sheet.collectAsStateWithLifecycle().value.open } } == true
         Messages(core, snackbar, hold = calling)
@@ -239,7 +239,7 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
         // place as it was when it was made, and what its screens save goes by that: one made before the first
         // account was there (a server just added) saved the typed user name where the turned activity did not look.
         key("frame") { CompositionLocalProvider(LocalWindowLayout provides window) {
-            CompositionLocalProvider(LocalLastRoom provides lastRoom, LocalLastMedia provides lastMedia, LocalBackStop provides backStop) { Box(Modifier.fillMaxSize()) {
+            CompositionLocalProvider(LocalLastRoom provides lastRoom, LocalLastMedia provides lastMedia, LocalBackStop provides backStop, LocalComposerEdge provides composerEdge) { Box(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxSize()) {
                     // The list pane's place is always here, empty in one pane, so that the
                     // screen's pane keeps its place (and its state) when the panes change.
@@ -290,9 +290,9 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
                         floatingActionButton = {
                             if (!twoPanes && listVisible && newOffered) NewButton(onNew)
                         },
-                        // Above the keyboard, where a sentence can be read; in two panes in the
+                        // Above the keyboard and a room's composer, where a sentence can be read; in two panes in the
                         // screen's pane, clear of the list's "+".
-                        snackbarHost = { SnackbarHost(snackbar, modifier = Modifier.imePadding()) },
+                        snackbarHost = { SnackbarHost(snackbar, modifier = Modifier.aboveComposer(composerEdge)) },
                     ) { padding ->
                         // The room is covered by a dialog of the app (it is not visible then).
                         val warningShown = core.warning.collectAsStateWithLifecycle().value != null

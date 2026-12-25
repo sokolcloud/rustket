@@ -868,11 +868,42 @@ enum class Leave { LOGOUT, REMOVE }
  */
 enum class LeaveStep { ASKING, WARNING, UNSENT, CONFIRM }
 
-/** [unsent]: drafts, unsent messages or files may go with it. */
-data class LeaveAsk(val serverId: String, val leave: Leave, val step: LeaveStep, val id: Long, val unsent: Boolean = false) {
+/** What goes with an account that is left: drafts, messages and files that did not go out. */
+data class UnsentKinds(val drafts: Boolean, val messages: Boolean, val files: Boolean) {
+    val any: Boolean get() = drafts || messages || files
+
+    /** "drafts and unsent files": the kinds there are. */
+    private fun what(): LocalizedText {
+        val kinds = listOfNotNull(
+            text("mobile.leave.drafts").takeIf { drafts },
+            text("mobile.leave.messages").takeIf { messages },
+            text("mobile.leave.files").takeIf { files },
+        )
+        return when (kinds.size) {
+            3 -> text("mobile.leave.three", "first" to kinds[0], "second" to kinds[1], "third" to kinds[2])
+            2 -> text("mobile.leave.two", "first" to kinds[0], "second" to kinds[1])
+            else -> kinds.single()
+        }
+    }
+
+    /** The question's title, and the sentence that they go; only while there are [any]. */
+    fun title(): LocalizedText = text("mobile.leave.unsent_title", "what" to what())
+
+    fun sentence(): LocalizedText = text("mobile.leave.unsent", "what" to what())
+
+    companion object {
+        val NONE = UnsentKinds(drafts = false, messages = false, files = false)
+
+        /** Not known: each may be there. */
+        val UNKNOWN = UnsentKinds(drafts = true, messages = true, files = true)
+    }
+}
+
+/** [unsent]: what may go with it. */
+data class LeaveAsk(val serverId: String, val leave: Leave, val step: LeaveStep, val id: Long, val unsent: UnsentKinds = UnsentKinds.NONE) {
     /** Whether the dialog of this step says that they go: one dialog of a removal, its confirmation. */
     val saysUnsent: Boolean
-        get() = unsent && (step == LeaveStep.UNSENT || step == LeaveStep.CONFIRM || step == LeaveStep.WARNING && leave == Leave.LOGOUT)
+        get() = unsent.any && (step == LeaveStep.UNSENT || step == LeaveStep.CONFIRM || step == LeaveStep.WARNING && leave == Leave.LOGOUT)
 }
 
 /**
@@ -887,7 +918,7 @@ data class LeaveAsk(val serverId: String, val leave: Leave, val step: LeaveStep,
 class LeaveGuard(
     private val scope: CoroutineScope,
     private val pending: suspend (String) -> Boolean,
-    private val unsent: suspend (String) -> Boolean,
+    private val unsent: suspend (String) -> UnsentKinds,
     private val logout: (String) -> Unit,
     private val log: (String) -> Unit,
     private val askMs: Long = EncryptionRules.PENDING_ASK_MS,
@@ -912,8 +943,8 @@ class LeaveGuard(
         }
         scope.launch {
             val (waits, typed) = coroutineScope {
-                val waits = async { yes("encryption pending") { pending(serverId) } }
-                val typed = async { yes("unsent") { unsent(serverId) } }
+                val waits = async { answer("encryption pending", true) { pending(serverId) } }
+                val typed = async { answer("unsent", UnsentKinds.UNKNOWN) { unsent(serverId) } }
                 waits.await() to typed.await()
             }
             val signOut = synchronized(lock) {
@@ -934,8 +965,8 @@ class LeaveGuard(
                         flow.value = s.copy(step = LeaveStep.CONFIRM, unsent = typed)
                         false
                     }
-                    typed -> {
-                        flow.value = s.copy(step = LeaveStep.UNSENT, unsent = true)
+                    typed.any -> {
+                        flow.value = s.copy(step = LeaveStep.UNSENT, unsent = typed)
                         false
                     }
                     else -> {
@@ -948,14 +979,14 @@ class LeaveGuard(
         }
     }
 
-    /** What [ask] answers within [askMs]; a failed or slow one counts as a yes. */
-    private suspend fun yes(what: String, ask: suspend () -> Boolean): Boolean = try {
-        withTimeoutOrNull(askMs) { ask() } ?: true.also { log("$what ask timed out") }
+    /** What [ask] answers within [askMs]; [unknown] after a failed or slow one. */
+    private suspend fun <T : Any> answer(what: String, unknown: T, ask: suspend () -> T): T = try {
+        withTimeoutOrNull(askMs) { ask() } ?: unknown.also { log("$what ask timed out") }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         log("$what ask failed: ${e.javaClass.simpleName}")
-        true
+        unknown
     }
 
     /** "Sign out anyway" / "Remove anyway" of either question: the sign-out goes on, the removal shows its confirmation. */

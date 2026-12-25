@@ -320,6 +320,7 @@
     <string name="mobile_account_open">Мой аккаунт: %1$s</string>
     <string name="mobile_account_restoring">Восстановление сеанса…</string>
     <string name="mobile_account_set_status">Установить статус</string>
+    <string name="mobile_account_sign_out">Выйти</string>
     <string name="mobile_account_signing_out">Выход из аккаунта…</string>
     <string name="mobile_account_waiting_secrets">Сохранённый вход сейчас не удаётся прочитать. Приложение попробует ещё раз, когда вы к нему вернётесь; можно повторить и сейчас.</string>
     <string name="mobile_add_server_https_only">Только HTTPS: приложение не подключается к серверам по http://.</string>
@@ -543,8 +544,13 @@
     <string name="mobile_join_busy">Присоединение…</string>
     <string name="mobile_join_cannot_read">Читать эту комнату могут только участники.</string>
     <string name="mobile_join_to_read">Присоединитесь к комнате, чтобы читать сообщения.</string>
-    <string name="mobile_leave_unsent">Черновики и неотправленные сообщения этого рабочего пространства будут удалены с этого устройства.</string>
-    <string name="mobile_leave_unsent_title">Удалить черновики и неотправленные сообщения?</string>
+    <string name="mobile_leave_drafts">черновики</string>
+    <string name="mobile_leave_files">неотправленные файлы</string>
+    <string name="mobile_leave_messages">неотправленные сообщения</string>
+    <string name="mobile_leave_three">%1$s, %2$s и %3$s</string>
+    <string name="mobile_leave_two">%1$s и %2$s</string>
+    <string name="mobile_leave_unsent">С этого устройства будут удалены %1$s этого рабочего пространства.</string>
+    <string name="mobile_leave_unsent_title">Удалить %1$s?</string>
     <string name="mobile_link_auth_error">Браузер сообщил об ошибке входа: «%1$s»</string>
     <string name="mobile_link_browser_login_failed">Не удалось завершить вход через браузер: %1$s Начните вход заново.</string>
     <string name="mobile_link_room_not_found">Этой комнаты нет в вашем списке: возможно, вы в ней не состоите.</string>

@@ -598,8 +598,29 @@ object SheetRules {
     /** Whether a notice stays until it is dismissed: one with an [action], for a person who needs time to reach it. */
     fun noticeStays(action: Boolean, touchExploration: Boolean, keyboard: Boolean): Boolean = action && (touchExploration || keyboard)
 
+    /**
+     * How far (px) a notice of [notice] px is lifted from the lower edge so that it stands above the
+     * composer of [composer] px: no further than [room] px, the height there is, lets it stay whole.
+     */
+    fun noticeLift(composer: Int, notice: Int, room: Int): Int = if (notice == 0) 0 else composer.coerceAtMost(room - notice).coerceAtLeast(0)
+
     /** Whether a sheet's buttons scroll with the rest instead of staying on screen: where the keyboard leaves no height for both. */
     fun buttonsScroll(windowHeightDp: Int, keyboard: Boolean): Boolean = keyboard && windowHeightDp < QuoteBars.LOW_WINDOW_DP
+}
+
+/** What the systems before the newer ones leave to the app: the window's focus and the ground of the system's buttons. */
+object OldAndroidRules {
+    /** Below 9 a window without a focus gives it to its first view that takes one, in touch mode too. */
+    fun contentTakesFocus(sdk: Int): Boolean = sdk < 28
+
+    /** Below 9 the system may draw its buttons white while the keyboard is up, whatever the window asked for. */
+    fun buttonsTurnWhite(sdk: Int): Boolean = sdk < 28
+
+    /** Whether the bar is black under them: the [keyboard] brings a ground of its own, but not to a bar at the [side]. */
+    fun blackBar(sdk: Int, keyboard: Boolean, side: Boolean): Boolean = buttonsTurnWhite(sdk) && keyboard && side
+
+    /** Below 10 the system puts no ground of its own behind the buttons over a sheet; one at the bottom ([bottom]) needs one. */
+    fun sheetNeedsGround(sdk: Int, bottom: Boolean): Boolean = sdk < 29 && bottom
 }
 
 /** Which of Material's forms of its date and time pickers stands on screen: the calendar and the clock, or the typed ones. */

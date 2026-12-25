@@ -194,7 +194,7 @@ class KeyResetTest {
         val link = function(dialogs, "fun WarningDialog(")
         assertTrue(link.contains("text = { DialogText { Text(tr(warning.body)) } },"))
         val remove = function(dialogs, "fun RemoveServerDialog(")
-        assertTrue(remove.contains("text = {\n            DialogText {\n                Text(str(R.string.app_remove_body, label))\n                if (unsent) Text(str(R.string.mobile_leave_unsent))"))
+        assertTrue(remove.contains("text = {\n            DialogText {\n                Text(str(R.string.app_remove_body, label))\n                if (unsent != null) Text(tr(unsent.sentence()))"))
         // No other text slot of these dialogs holds a paragraph outside it.
         for (code in listOf(warning, confirm, leave, signIn, link, remove)) assertFalse(Regex("""text = \{\s*(Column|Text)\(""").containsMatchIn(code))
     }

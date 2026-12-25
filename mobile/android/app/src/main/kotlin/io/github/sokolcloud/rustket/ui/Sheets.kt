@@ -1,19 +1,27 @@
 package io.github.sokolcloud.rustket.ui
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
+import androidx.compose.ui.window.DialogWindowProvider
+import io.github.sokolcloud.rustket.app.OldAndroidRules
 import io.github.sokolcloud.rustket.app.SheetRules
 
 /**
@@ -56,10 +64,12 @@ fun SheetStays(stays: Boolean) = BackHandler(enabled = stays) {}
 
 /**
  * On a sheet's content: clear of what covers the sheet at its sides, three buttons or the cut-out of a turned
- * phone ([SheetRules.side]). The bottom is Material's (`BottomSheetDefaults.modalWindowInsets`).
+ * phone ([SheetRules.side]). The bottom is Material's (`BottomSheetDefaults.modalWindowInsets`); what scrolls
+ * under the buttons there has their ground over it ([ButtonsGround]).
  */
 @Composable
 fun Modifier.sheetSides(): Modifier {
+    ButtonsGround()
     val insets = WindowInsets.safeDrawing
     val window = LocalWindowInfo.current
     return layout { measurable, constraints ->
@@ -68,6 +78,24 @@ fun Modifier.sheetSides(): Modifier {
         val right = SheetRules.side(insets.getRight(this, layoutDirection), window.containerSize.width, sheet)
         val content = measurable.measure(constraints.offset(horizontal = -(left + right)))
         layout(content.width + left + right, content.height) { content.place(left, 0) }
+    }
+}
+
+/**
+ * Before Android 10: the sheet's colour behind the system's buttons at the lower edge, on the sheet's
+ * own window. From 10 on the system draws a ground there itself.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ButtonsGround() {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    val bottom = WindowInsets.navigationBars.getBottom(LocalDensity.current) > 0
+    if (!OldAndroidRules.sheetNeedsGround(Build.VERSION.SDK_INT, bottom)) return
+    val ground = BottomSheetDefaults.ContainerColor.copy(alpha = 0.9f).toArgb()
+    SideEffect {
+        // Without effect only from Android 15 on.
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = ground
     }
 }
 

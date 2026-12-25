@@ -7,6 +7,7 @@ import io.github.sokolcloud.rustket.ffi.Encryption
 import io.github.sokolcloud.rustket.ffi.EncryptionBlock
 import io.github.sokolcloud.rustket.ffi.EncryptionFailure
 import io.github.sokolcloud.rustket.ffi.FfiException
+import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.RoomEncryption
@@ -287,6 +288,31 @@ class EncryptionRulesTest {
         }
         listOf("e2e.sign_out_warning_title", "e2e.sign_out_warning_hint", "e2e.cancel", "e2e.later", "e2e.insecure_server", "e2e.account_title")
             .forEach { assertResolvable(text(it)) }
+    }
+
+    /** Before an account is left: the question names the kinds that are there and no other. */
+    @Test
+    fun theQuestionNamesWhatGoes() {
+        val d = text("mobile.leave.drafts")
+        val m = text("mobile.leave.messages")
+        val f = text("mobile.leave.files")
+        val two = { a: LocalizedText, b: LocalizedText -> text("mobile.leave.two", "first" to a, "second" to b) }
+        val cases = mapOf(
+            UnsentKinds(drafts = true, messages = false, files = false) to d,
+            UnsentKinds(drafts = false, messages = true, files = false) to m,
+            UnsentKinds(drafts = false, messages = false, files = true) to f,
+            UnsentKinds(drafts = true, messages = true, files = false) to two(d, m),
+            UnsentKinds(drafts = true, messages = false, files = true) to two(d, f),
+            UnsentKinds(drafts = false, messages = true, files = true) to two(m, f),
+            UnsentKinds.UNKNOWN to text("mobile.leave.three", "first" to d, "second" to m, "third" to f),
+        )
+        for ((kinds, what) in cases) {
+            assertEquals(text("mobile.leave.unsent_title", "what" to what), kinds.title())
+            assertEquals(text("mobile.leave.unsent", "what" to what), kinds.sentence())
+            assertResolvable(kinds.title())
+            assertResolvable(kinds.sentence())
+        }
+        assertFalse(UnsentKinds.NONE.any)
     }
 
     @Test

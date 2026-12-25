@@ -89,6 +89,8 @@ data class SavedLayer(val room: OpenRoom, val panels: OpenPanels? = null, val se
 /** What the user chose to look at; the screen itself follows from this and the core's state. */
 data class NavState(
     val selected: String? = null,
+    /** The account shown until one is chosen ([ScreenRules.startAccount], set once at the start). Not saved. */
+    val atStart: String? = null,
     val addServer: AddServerRequest? = null,
     val diagnostics: Boolean = false,
     /** The room on screen, over the room list of its account. */
@@ -674,9 +676,20 @@ object ScreenRules {
         return id == room.serverId && nav.addServer == null && !nav.diagnostics && nav.accountScreen != id && nav.room == room
     }
 
-    /** The account on screen: the chosen one while it exists, else the first. */
+    /** The account on screen: the chosen one while it exists, else the start's, else the first. */
     fun selected(nav: NavState, accounts: List<String>): String? =
-        nav.selected?.takeIf { it in accounts } ?: accounts.firstOrNull()
+        nav.selected?.takeIf { it in accounts } ?: nav.atStart?.takeIf { it in accounts } ?: accounts.firstOrNull()
+
+    /**
+     * The account a start shows: the one last in use ([last]) while it is not signed out (one being
+     * restored counts as signed in), else the first that is not, else, with all of them signed out,
+     * the last one while it exists, else the first. [accounts]: the configured ones in order with
+     * their phases.
+     */
+    fun startAccount(last: String?, accounts: List<Pair<String, AccountPhase>>): String? {
+        val usable = accounts.filter { it.second !is AccountPhase.SignedOut }.ifEmpty { accounts }
+        return (usable.firstOrNull { it.first == last } ?: usable.firstOrNull())?.first
+    }
 
     /** The entry of [selected] among [accounts] ([id] gives an entry's server id). */
     fun <T> selectedEntry(nav: NavState, accounts: List<T>, id: (T) -> String): T? {
@@ -877,7 +890,7 @@ object RestoreRules {
     const val LOGOUT_AFTER_MS = 3_000L
 
     /**
-     * Whether the restoring screen offers "Log out". A sign-out while restoring revokes nothing
+     * Whether the restoring screen offers "Sign out". A sign-out while restoring revokes nothing
      * (the token is not known yet), and a restore normally takes milliseconds: the way out is
      * offered only once the restore has been on screen for [LOGOUT_AFTER_MS].
      */

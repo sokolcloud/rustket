@@ -320,6 +320,7 @@
     <string name="mobile_account_open">บัญชีของฉัน: %1$s</string>
     <string name="mobile_account_restoring">กำลังกู้คืนการลงชื่อเข้าใช้…</string>
     <string name="mobile_account_set_status">ตั้งสถานะ</string>
+    <string name="mobile_account_sign_out">ออกจากระบบ</string>
     <string name="mobile_account_signing_out">กำลังออกจากระบบ…</string>
     <string name="mobile_account_waiting_secrets">ขณะนี้ไม่สามารถอ่านการลงชื่อเข้าใช้ที่บันทึกไว้ได้ แอปจะลองอีกครั้งเมื่อคุณกลับมา หรือจะลองอีกครั้งตอนนี้ก็ได้</string>
     <string name="mobile_add_server_https_only">HTTPS เท่านั้น: แอปไม่เชื่อมต่อกับเซิร์ฟเวอร์ http://</string>
@@ -525,8 +526,13 @@
     <string name="mobile_join_busy">กำลังเข้าร่วม…</string>
     <string name="mobile_join_cannot_read">เฉพาะสมาชิกเท่านั้นที่อ่านห้องนี้ได้</string>
     <string name="mobile_join_to_read">เข้าร่วมห้องนี้เพื่ออ่านข้อความ</string>
-    <string name="mobile_leave_unsent">ฉบับร่างและข้อความที่ยังไม่ได้ส่งของเวิร์กสเปซนี้จะถูกลบออกจากอุปกรณ์นี้</string>
-    <string name="mobile_leave_unsent_title">ลบฉบับร่างและข้อความที่ยังไม่ได้ส่งหรือไม่</string>
+    <string name="mobile_leave_drafts">ฉบับร่าง</string>
+    <string name="mobile_leave_files">ไฟล์ที่ยังไม่ได้ส่ง</string>
+    <string name="mobile_leave_messages">ข้อความที่ยังไม่ได้ส่ง</string>
+    <string name="mobile_leave_three">%1$s %2$s และ%3$s</string>
+    <string name="mobile_leave_two">%1$sและ%2$s</string>
+    <string name="mobile_leave_unsent">%1$sของเวิร์กสเปซนี้จะถูกลบออกจากอุปกรณ์นี้</string>
+    <string name="mobile_leave_unsent_title">ลบ%1$sหรือไม่</string>
     <string name="mobile_link_auth_error">เบราว์เซอร์แจ้งข้อผิดพลาดในการลงชื่อเข้าใช้: “%1$s”</string>
     <string name="mobile_link_browser_login_failed">ไม่สามารถลงชื่อเข้าใช้จากเบราว์เซอร์ให้เสร็จได้: %1$s โปรดเริ่มใหม่</string>
     <string name="mobile_link_room_not_found">ห้องนี้ไม่อยู่ในรายการของคุณ: คุณอาจไม่ได้เป็นสมาชิก</string>

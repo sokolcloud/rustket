@@ -32,6 +32,7 @@ import io.github.sokolcloud.rustket.app.AccountEntry
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.ConfirmGate
 import io.github.sokolcloud.rustket.app.LinkRoute
+import io.github.sokolcloud.rustket.app.UnsentKinds
 import io.github.sokolcloud.rustket.ffi.AccountConfirmation
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -131,16 +132,16 @@ fun ConfirmDialog(core: AppCore, entry: AccountEntry, confirmation: AccountConfi
     )
 }
 
-/** [unsent]: what was typed for it goes too. */
+/** [unsent]: what was typed and picked for it goes too. */
 @Composable
-fun RemoveServerDialog(label: String, unsent: Boolean, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+fun RemoveServerDialog(label: String, unsent: UnsentKinds?, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(str(R.string.app_remove_title)) },
         text = {
             DialogText {
                 Text(str(R.string.app_remove_body, label))
-                if (unsent) Text(str(R.string.mobile_leave_unsent))
+                if (unsent != null) Text(tr(unsent.sentence()))
             }
         },
         confirmButton = { TextButton(onClick = onConfirm) { Text(str(R.string.app_remove_confirm)) } },

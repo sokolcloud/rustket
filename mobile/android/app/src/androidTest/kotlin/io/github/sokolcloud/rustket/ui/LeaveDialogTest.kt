@@ -15,6 +15,8 @@ import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.Leave
 import io.github.sokolcloud.rustket.app.LeaveAsk
 import io.github.sokolcloud.rustket.app.LeaveStep
+import io.github.sokolcloud.rustket.app.UnsentKinds
+import io.github.sokolcloud.rustket.l10n.textResolver
 import java.io.File
 import java.util.Locale
 import org.junit.Assert.assertEquals
@@ -35,10 +37,11 @@ class LeaveDialogTest {
     @Test
     fun theSentenceAndTheButtonsCanBeReached() {
         val out = File(instrumentation.targetContext.getExternalFilesDir(null), "leave").apply { deleteRecursively(); mkdirs() }
+        val unsent = UnsentKinds.UNKNOWN
         val asks = listOf(
-            "sign-out" to LeaveAsk("s1", Leave.LOGOUT, LeaveStep.UNSENT, 1, unsent = true),
-            "password" to LeaveAsk("s1", Leave.LOGOUT, LeaveStep.WARNING, 1, unsent = true),
-            "removal" to LeaveAsk("s1", Leave.REMOVE, LeaveStep.CONFIRM, 1, unsent = true),
+            "sign-out" to LeaveAsk("s1", Leave.LOGOUT, LeaveStep.UNSENT, 1, unsent = unsent),
+            "password" to LeaveAsk("s1", Leave.LOGOUT, LeaveStep.WARNING, 1, unsent = unsent),
+            "removal" to LeaveAsk("s1", Leave.REMOVE, LeaveStep.CONFIRM, 1, unsent = unsent),
         )
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             // The resources can outlive this activity in the process: the next class gets them as they were.
@@ -48,6 +51,7 @@ class LeaveDialogTest {
                 for (language in listOf("en", "ru")) for (font in listOf(1f, 2f)) for ((what, ask) in asks) {
                     val name = "$what-$language-${(font * 100).toInt()}"
                     lateinit var texts: Resources
+                    lateinit var sentence: String
                     scenario.onActivity { activity ->
                         // A dialog is a window of its own: it takes the language and the font from the activity.
                         val configuration = Configuration(activity.resources.configuration).apply {
@@ -56,7 +60,9 @@ class LeaveDialogTest {
                         }
                         @Suppress("DEPRECATION")
                         activity.resources.updateConfiguration(configuration, activity.resources.displayMetrics)
-                        texts = activity.createConfigurationContext(configuration).resources
+                        val configured = activity.createConfigurationContext(configuration)
+                        texts = configured.resources
+                        sentence = textResolver(configured).resolve(unsent.sentence())
                         activity.setContent {
                             key(name) {
                                 RustketTheme(darkTheme = false) {
@@ -72,7 +78,7 @@ class LeaveDialogTest {
                     val buttons = listOf(if (removal) R.string.app_remove_confirm else R.string.e2e_sign_out_anyway, if (removal) R.string.app_cancel else R.string.e2e_cancel)
                     for (button in buttons) assertTrue("$name: a button", waitFor { shown(texts.getString(button)) })
                     picture(File(out, "$name-top.png"))
-                    assertTrue("$name: the sentence", reach(texts.getString(R.string.mobile_leave_unsent)))
+                    assertTrue("$name: the sentence", reach(sentence))
                     while (scroll()) Thread.sleep(300)
                     picture(File(out, "$name-end.png"))
                 }

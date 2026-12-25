@@ -461,6 +461,12 @@ mobile.account.restoring:
   es: "Restaurando tu sesión…"
   th: "กำลังกู้คืนการลงชื่อเข้าใช้…"
   zh: "正在恢复登录…"
+mobile.account.sign_out:
+  en: "Sign out"
+  ru: "Выйти"
+  es: "Cerrar sesión"
+  th: "ออกจากระบบ"
+  zh: "退出登录"
 mobile.account.signing_out:
   en: "Signing out…"
   ru: "Выход из аккаунта…"
@@ -875,17 +881,48 @@ mobile.e2e.remove_unsure:
   zh: "此工作区的端到端加密密码可能尚未保存，且现在无法显示。移除此工作区时它将从此设备上删除，没有它，重新添加工作区并登录后将无法读取加密消息。"
 # Before a sign-out or a removal that deletes what was typed.
 mobile.leave.unsent_title:
-  en: "Delete drafts and unsent messages?"
-  ru: "Удалить черновики и неотправленные сообщения?"
-  es: "¿Eliminar los borradores y los mensajes no enviados?"
-  th: "ลบฉบับร่างและข้อความที่ยังไม่ได้ส่งหรือไม่"
-  zh: "要删除草稿和未发送的消息吗？"
+  en: "Delete %{what}?"
+  ru: "Удалить %{what}?"
+  es: "¿Eliminar %{what}?"
+  th: "ลบ%{what}หรือไม่"
+  zh: "要删除%{what}吗？"
 mobile.leave.unsent:
-  en: "Drafts and unsent messages of this workspace will be deleted from this device."
-  ru: "Черновики и неотправленные сообщения этого рабочего пространства будут удалены с этого устройства."
-  es: "Los borradores y los mensajes no enviados de este espacio de trabajo se eliminarán de este dispositivo."
-  th: "ฉบับร่างและข้อความที่ยังไม่ได้ส่งของเวิร์กสเปซนี้จะถูกลบออกจากอุปกรณ์นี้"
-  zh: "此工作区的草稿和未发送的消息将从此设备上删除。"
+  en: "This workspace's %{what} will be deleted from this device."
+  ru: "С этого устройства будут удалены %{what} этого рабочего пространства."
+  es: "Se eliminarán de este dispositivo %{what} de este espacio de trabajo."
+  th: "%{what}ของเวิร์กสเปซนี้จะถูกลบออกจากอุปกรณ์นี้"
+  zh: "此工作区的%{what}将从此设备上删除。"
+# What the two above name, one to three of them, always in this order.
+mobile.leave.drafts:
+  en: "drafts"
+  ru: "черновики"
+  es: "los borradores"
+  th: "ฉบับร่าง"
+  zh: "草稿"
+mobile.leave.messages:
+  en: "unsent messages"
+  ru: "неотправленные сообщения"
+  es: "los mensajes no enviados"
+  th: "ข้อความที่ยังไม่ได้ส่ง"
+  zh: "未发送的消息"
+mobile.leave.files:
+  en: "unsent files"
+  ru: "неотправленные файлы"
+  es: "los archivos no enviados"
+  th: "ไฟล์ที่ยังไม่ได้ส่ง"
+  zh: "未发送的文件"
+mobile.leave.two:
+  en: "%{first} and %{second}"
+  ru: "%{first} и %{second}"
+  es: "%{first} y %{second}"
+  th: "%{first}และ%{second}"
+  zh: "%{first}和%{second}"
+mobile.leave.three:
+  en: "%{first}, %{second} and %{third}"
+  ru: "%{first}, %{second} и %{third}"
+  es: "%{first}, %{second} y %{third}"
+  th: "%{first} %{second} และ%{third}"
+  zh: "%{first}、%{second}和%{third}"
 mobile.refusal.command_not_sent:
   en: "Commands cannot be sent as a message."
   ru: "Команды нельзя отправлять как сообщение."
