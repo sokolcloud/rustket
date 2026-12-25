@@ -4,6 +4,7 @@
 
 use rustket_ffi::{
     AttachmentContent, Delivery, MessageRow, Refusal, Room, SendAvailability, SendOptions,
+    UnencryptedReason,
 };
 
 use super::reading::{NOON, Raw, date, ids, list};
@@ -1056,10 +1057,17 @@ fn the_app_hears_when_a_room_closes_for_writing() {
     let encrypted = || o.room.snapshot().header.encryption.encrypted;
     p.state(id, "demo-quiet", "encrypted=1");
     wait("the encryption", encrypted);
-    // Off on the server: only the app's own rule stands in the way.
-    assert_eq!(o.room.snapshot().header.send, SendAvailability::Allowed);
+    // Nothing readable goes into a room that is or was encrypted before the
+    // person has agreed to it.
+    let ask = |why| SendAvailability::AskUnencrypted {
+        why,
+        key_locked: false,
+    };
+    let off = ask(UnencryptedReason::ServerOff);
+    assert_eq!(o.room.snapshot().header.send, off);
     p.state(id, "demo-quiet", "encrypted=0");
     wait("the end of the encryption", || !encrypted());
+    o.wait_send("was encrypted", &ask(UnencryptedReason::RoomOff));
 
     let priya = o.app.open("demo-dm-priya");
     for (state, send) in [
