@@ -64,6 +64,7 @@ work="$build/walks-$$"
 mkdir -p "$work"
 mock_pid=
 simulator=
+running=
 appearance=
 text_size=
 
@@ -120,12 +121,13 @@ finish() {
         stop_programs KILL
         wait
     } 2>/dev/null
-    rm -rf "$work"
+    rm -rf "$work" ${running:+"$running"}
 }
 trap finish EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# A signal cuts off what runs in the simulator: its file stays for the next run (boot_simulator).
+trap 'running=; exit 129' HUP
+trap 'running=; exit 130' INT
+trap 'running=; exit 143' TERM
 
 # Runs a function that ends in exec and waits for it. In the foreground bash would answer a signal
 # only after the program has ended. With job control on (set -m) the program leads a process group
@@ -220,9 +222,19 @@ pick_simulator() {
     fi
 }
 
+# Boots the simulator. With $1 = afresh it is shut down before, and so it is when the last run on it was cut off:
+# what that run had started in there may still be at work. A run ended by a signal leaves its file `running`.
 boot_simulator() {
     pick_simulator
     echo "==> Simulator $simulator"
+    local file="$build/walks-running-$simulator"
+    if [ "${1:-}" != afresh ] && [ -z "$running" ] && [ -e "$file" ]; then
+        echo "==> The last run on it was cut off: it is booted afresh"
+        set -- afresh
+    fi
+    [ "${1:-}" != afresh ] || run simctl shutdown "$simulator" || true
+    running="$file"
+    : >"$running"
     # -b boots it when it is shut down.
     run simctl bootstatus "$simulator" -b >"$build/walks-boot.log" 2>&1 || {
         tail -n 20 "$build/walks-boot.log" >&2
@@ -336,12 +348,13 @@ take_look() {
 }
 
 # Whether the last run of the pass $1 ended before any test began, because the system did not start the program
-# that holds the tests, or that program waited in vain for the simulator's accessibility. The app is not started
-# then either, so this tells nothing about it.
+# that holds the tests, or that program waited in vain for the simulator's accessibility, or it hung before it
+# answered to Xcode. The app is not started then either, so this tells nothing about it.
 runner_did_not_start() {
     local log="$build/walks-$1.log"
-    ! grep -q "^Test Case '" "$log" &&
-        grep -qE 'Failed to install or launch the test runner|The test runner failed to initialize for UI testing' "$log"
+    local reasons='Failed to install or launch the test runner|The test runner failed to initialize for UI testing'
+    reasons="$reasons|The test runner hung before establishing connection"
+    ! grep -q "^Test Case '" "$log" && grep -qE "$reasons" "$log"
 }
 
 pass() {
@@ -411,8 +424,7 @@ pass() {
             echo "==> $name: a second start, the test runner did not start"
             echo "$name | a second start | the test runner did not start" >>"$folder/audit.txt"
             mv "$build/walks-$name.log" "$build/walks-$name-first.log"
-            run simctl shutdown "$simulator" || true
-            boot_simulator
+            boot_simulator afresh
             if take_look "$look" "$size" && run_tests "$name" "${only[@]}"; then code=0; fi
         fi
         # Pictures and checks of another look are worth nothing.
