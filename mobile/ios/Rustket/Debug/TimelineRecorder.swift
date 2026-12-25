@@ -64,7 +64,7 @@
             let insets = list.adjustedContentInset
             let free = (place.minY + insets.top)...max(place.minY + insets.top, place.maxY - insets.bottom)
             var lines: [String: ClosedRange<CGFloat>] = [:]
-            for cell in list.visibleCells where !cell.isHidden {
+            for cell in list.visibleCells where !cell.isHidden && !list.isHidden {
                 guard let path = list.indexPath(for: cell), let line = controller.line(path.item),
                     let layer = cell.layer.presentation()
                 else { continue }

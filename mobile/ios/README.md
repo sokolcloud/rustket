@@ -480,6 +480,8 @@ there are and what stays in place, the views only draw.
   `RevealPlace.showsNewestAtEnd`). A list that shows the newest message at its end goes on doing so whatever comes or
   grows (`FollowRules.follows`). Whoever scrolls on to the list's end stays there and has the button again.
 - Known: the last line is below the screen then, and nothing says so but the scroll indicator.
+- Known: while a phone is turned to landscape up to 198 points above the composer are empty, with the keyboard open
+  415 in the first frame and then 94 (`WritingController`): UIKit moves the lines itself. At rest nothing is.
 
 What the walks find on the pages by its identifier:
 
@@ -834,6 +836,14 @@ Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOp
   of the Mac's.
 - `RUSTKET_UI_TOUCHES=<file>`: writes a line for each finger that comes down in a window of the app: its place, in
   points.
+- `RUSTKET_UI_WRITING=uikit` or `=swiftui`, with `RUSTKET_UI_NO_CORE=1`: the list and the field over made messages,
+  in a stack of UIKit or of SwiftUI (`WritingTrialWalk`). `RUSTKET_UI_FRAMES` then also tells where the composer and
+  the keyboard are, and of the field numbers alone. `=plain`: a list and a field of the system's own, to see what of
+  the keyboard's movement is not ours.
+  `RUSTKET_UI_LETTERS=1`: its field corrects nothing. `RUSTKET_UI_ROOM_LEFT=<n>`: its field begins with a text that
+  leaves room for n units. The walk needs the on-screen keyboard; after a boot the simulator hides it again until
+  `simctl spawn <id> defaults write com.apple.keyboard.preferences AutomaticMinimizationEnabled -bool false`, and
+  `HardwareKeyboardLastSeen` the same.
 - `RUSTKET_UI_MEMORY=1`: the rooms and "My account" say that the keychain cannot be used; nothing else
   changes.
 

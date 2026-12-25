@@ -1,0 +1,269 @@
+import RustketKit
+import UIKit
+import UniformTypeIdentifiers
+
+/// The field in which a message is written. It owns the text while somebody types; the app writes only through
+/// `write`.
+final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
+    /// Told after each change by the person, with the version that the field was last written from. A word that is
+    /// still being composed is not in it.
+    var typed: ((_ text: String, _ base: UInt64) -> Void)?
+    /// Told once the text has left the field.
+    var sent: ((_ text: String, _ base: UInt64) -> Void)?
+    /// Told each time that not all of what somebody put in had room: never cut in silence.
+    var wasCut: (() -> Void)?
+    /// Something in the field is another than before, whoever has changed it.
+    var changed: (() -> Void)?
+    /// Its text has other lines now.
+    var widthChanged: (() -> Void)?
+
+    /// Of the last write that is in the field.
+    private(set) var version: UInt64 = 0
+    /// What the owner knows of the text.
+    private var told = ""
+    /// All that stood there when no word was being composed last, and what of it the word now stands in place of.
+    private var whole = ""
+    private var place: Range<Int>?
+    /// A write that waits until a word is composed, and what the owner knew then.
+    private var held: (text: String, version: UInt64, told: String)?
+    private var isPutting = false
+    private var width: CGFloat = 0
+
+    init() {
+        // TextKit 2, until somebody asks for the layout manager.
+        super.init(frame: .zero, textContainer: nil)
+        font = .preferredFont(forTextStyle: .body)
+        adjustsFontForContentSizeCategory = true
+        textColor = .label
+        backgroundColor = .clear
+        textContainerInset = UIEdgeInsets(top: 8, left: 4, bottom: 8, right: 4)
+        contentInsetAdjustmentBehavior = .never
+        smartQuotesType = .no
+        smartDashesType = .no
+        inlinePredictionType = .no
+        if #available(iOS 18.0, *) {
+            writingToolsBehavior = .none
+            supportsAdaptiveImageGlyph = false
+        }
+        allowsEditingTextAttributes = false
+        // No page of the web alone: it is read by a browser's engine, which loads what the page names.
+        let accepted = UIPasteConfiguration(forAccepting: NSString.self)
+        accepted.addAcceptableTypeIdentifiers([UTType.rtf.identifier])
+        pasteConfiguration = accepted
+        accessibilityIdentifier = "composer.field"
+        delegate = self
+        pasteDelegate = self
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    var isBlank: Bool { FieldRules.isBlank(text) }
+
+    /// A write waits for the end of a word.
+    var isHolding: Bool { held != nil }
+
+    // The app writes
+
+    /// The whole text, made of what was told last, and in the same turn of the main actor: a key that came between
+    /// would be taken away, and nothing here can notice. The same or an older version writes nothing. While a word is
+    /// composed it waits.
+    func write(_ text: String, version: UInt64) {
+        guard version > max(self.version, held?.version ?? 0) else { return }
+        held = (text, version, told)
+        release()
+    }
+
+    private func release() {
+        guard markedTextRange == nil, let held else { return }
+        self.held = nil
+        let now: String = text
+        version = held.version
+        let new = FieldRules.merged(write: held.text, told: held.told, now: now)
+        put(new)
+        told = held.text
+        tell()
+    }
+
+    /// `end`: where the cursor goes; nil: it keeps its distance from the end.
+    private func put(_ new: String, end: Int? = nil) {
+        isPutting = true
+        let (old, length) = (selectedRange, textStorage.length)
+        text = new
+        let chosen = FieldRules.selection(
+            old.location..<old.location + old.length, length: length, newLength: textStorage.length)
+        selectedRange = end.map { NSRange(location: $0, length: 0) } ?? NSRange(chosen)
+        // Shaking the phone must not bring back a text that has gone.
+        undoManager?.removeAllActions()
+        isPutting = false
+        changed?()
+    }
+
+    // The person writes
+
+    private func tell() {
+        var now: String = text
+        if let marked = markedTextRange {
+            let word = NSRange(
+                location: offset(from: beginningOfDocument, to: marked.start),
+                length: offset(from: marked.start, to: marked.end))
+            let end = whole.utf16.count - (textStorage.length - NSMaxRange(word))
+            place = word.location <= end ? word.location..<end : nil
+            now = (now as NSString).replacingCharacters(in: word, with: "")
+        } else {
+            (whole, place) = (now, nil)
+        }
+        guard now != told else { return }
+        told = now
+        typed?(now, version)
+    }
+
+    /// What is undone or done again had room before.
+    private var isBounded: Bool {
+        markedTextRange == nil && undoManager?.isUndoing != true && undoManager?.isRedoing != true
+    }
+
+    /// Asked for keys and corrections: what has no room does not go in at all, for a part of a correction would spoil the
+    /// word that stands there. Nor may a letter of Hangul be taken away behind its keyboard's back: the next one would
+    /// join, and so replace, whatever stands there then. A word that is composed is let through, and cut when it is
+    /// chosen.
+    func textView(
+        _ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String
+    ) -> Bool {
+        let left = isBounded ? FieldRules.cut(text, replacing: range.length, in: textStorage.length) : nil
+        guard left != nil else { return true }
+        wasCut?()
+        return false
+    }
+
+    /// What came in without being asked for, above all a word that was composed.
+    private func keepBound() {
+        guard isBounded, let left = FieldRules.cut(text, from: whole, at: place) else { return }
+        put(left.text, end: left.end)
+        wasCut?()
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        guard !isPutting else { return }
+        keepBound()
+        if held != nil, markedTextRange == nil { return release() }
+        tell()
+        changed?()
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        // iOS 27.3 has told of it as a change by now, and nothing is left to do.
+        guard !isPutting else { return }
+        keepBound()
+        if held != nil { release() } else { tell() }
+    }
+
+    /// In one turn: what the field holds goes, and the field is empty. The keyboard takes the tap on "Send" for the end
+    /// of the word, as in every app: a correction it offers comes as an ordinary change, directly before this. So the
+    /// text is read once, here, and the owner has been told the same.
+    ///
+    /// Nobody has seen a text that still waited to be written, or one that loses the end of its last word: then it is
+    /// only written, or cut.
+    func send() {
+        let isComposed = markedTextRange != nil
+        let isOther = isHolding || isComposed && FieldRules.cut(text, from: whole, at: place) != nil
+        if isComposed { unmarkText() }
+        release()
+        guard !isOther, !isBlank else { return }
+        let text: String = text
+        put("")
+        (told, whole, place) = ("", "", nil)
+        sent?(text, version)
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard markedTextRange == nil else { return super.keyCommands }
+        let send = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(sendByKey))
+        send.wantsPriorityOverSystemBehavior = true
+        return (super.keyCommands ?? []) + [send]
+    }
+
+    @objc private func sendByKey() {
+        guard markedTextRange == nil else { return }
+        send()
+    }
+
+    // Only plain text goes in
+
+    func textPasteConfigurationSupporting(
+        _ textPasteConfigurationSupporting: any UITextPasteConfigurationSupporting, transform item: any UITextPasteItem
+    ) {
+        let put: @Sendable (String?) -> Void = { text in
+            if let text { item.setResult(string: text) } else { item.setNoResult() }
+        }
+        let (provider, styled) = (item.itemProvider, UTType.rtf.identifier)
+        if provider.canLoadObject(ofClass: NSString.self) {
+            provider.loadObject(ofClass: NSString.self) { text, _ in put(text as? String) }
+        } else if provider.hasItemConformingToTypeIdentifier(styled) {
+            provider.loadDataRepresentation(forTypeIdentifier: styled) { data, _ in
+                let words = data.flatMap {
+                    try? NSAttributedString(
+                        data: $0, options: [.documentType: NSAttributedString.DocumentType.rtf],
+                        documentAttributes: nil)
+                }
+                // Without the signs that stand for pictures.
+                put(words?.string.replacingOccurrences(of: "\u{FFFC}", with: ""))
+            }
+        } else {
+            item.setNoResult()
+        }
+    }
+
+    func textPasteConfigurationSupporting(
+        _ textPasteConfigurationSupporting: any UITextPasteConfigurationSupporting,
+        shouldAnimatePasteOf attributedString: NSAttributedString, to textRange: UITextRange
+    ) -> Bool { false }
+
+    /// Cut here and not by `shouldChangeTextIn`: a paste that is refused there leaves an undo behind, and to undo it ends
+    /// the app (NSRangeException; iOS 27.3, any text view). A key that is refused leaves none.
+    func textPasteConfigurationSupporting(
+        _ textPasteConfigurationSupporting: any UITextPasteConfigurationSupporting,
+        performPasteOf attributedString: NSAttributedString, to textRange: UITextRange
+    ) -> UITextRange {
+        let (text, old) = (attributedString.string, offset(from: textRange.start, to: textRange.end))
+        // The letters of a word that is composed go, as in any text view.
+        let going = markedTextRange.map { offset(from: $0.start, to: $0.end) } ?? 0
+        let left = FieldRules.cut(text, replacing: old, in: textStorage.length - going)
+        selectedTextRange = textRange
+        // After `replace` the next key would take twice as long.
+        if left?.isEmpty != true { insertText(left ?? text) }
+        if left != nil { wasCut?() }
+        return selectedTextRange ?? textRange
+    }
+
+    // Its height
+
+    private var line: CGFloat { (font?.lineHeight ?? 0).rounded(.up) }
+    private var edges: CGFloat { textContainerInset.top + textContainerInset.bottom }
+
+    /// Of one whole line.
+    var leastHeight: CGFloat { line + edges }
+
+    /// `room`: what is left between the upper bar and the keyboard.
+    func height(width: CGFloat, room: CGFloat) -> CGFloat {
+        let isLong = textStorage.length > FieldRules.measured
+        let content = isLong ? nil : sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        return FieldRules.height(content: content, line: line, edges: edges, room: room).rounded(.up)
+    }
+
+    /// All of the text is to be seen: it stands at its beginning, wherever it was scrolled to before the field grew.
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if width != bounds.width {
+            width = bounds.width
+            widthChanged?()
+        }
+        if !isTracking, contentSize.height <= bounds.height + 1, contentOffset.y != 0 { contentOffset.y = 0 }
+    }
+}
+
+extension MessageField: CustomReflectable {
+    /// `dump` would print what was typed.
+    nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
+}

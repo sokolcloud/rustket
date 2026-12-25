@@ -34,6 +34,8 @@ final class TimelineWitness {
     #if DEBUG
         /// For a test: whether each frame was settled.
         var heard: ((Bool) -> Void)?
+        /// All that the reading is told of a frame.
+        var looked: ((RoomLayout) -> Void)?
     #endif
 
     /// The phone is being turned: the lines are still on their way on screen.
@@ -42,7 +44,7 @@ final class TimelineWitness {
     private var rule = SettledRule()
     /// A line that was on screen in the last frame, and where it began in the content.
     private var mark: (id: String, top: CGFloat)?
-    private var told: ListOnScreen?
+    private(set) var told: ListOnScreen?
     private var watch: Task<Void, Never>?
     /// The number of a movement by the app whose end was not told yet.
     private var running: Int?
@@ -137,10 +139,12 @@ final class TimelineWitness {
         #endif
         let place = place
         told = place
-        reading?.laidOut(
-            RoomLayout(
-                number: look.number, viewing: look.viewing, standing: look.standing, isSettled: isSettled, list: place)
-        )
+        let layout = RoomLayout(
+            number: look.number, viewing: look.viewing, standing: look.standing, isSettled: isSettled, list: place)
+        #if DEBUG
+            looked?(layout)
+        #endif
+        reading?.laidOut(layout)
         return isSettled
     }
 

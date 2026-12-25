@@ -15,7 +15,15 @@ struct RootView: View {
             case .failed(let sentence):
                 StartFailedScreen(title: .localized(text: sentence)) { launch.retry() }
             case .withoutCore:
-                Color(.systemBackground)
+                #if DEBUG
+                    if let host = LaunchOptions.current.writing {
+                        WritingTrial(host: host)
+                    } else {
+                        Color(.systemBackground)
+                    }
+                #else
+                    Color(.systemBackground)
+                #endif
             }
         }
         .environment(\.texts, launch.texts)

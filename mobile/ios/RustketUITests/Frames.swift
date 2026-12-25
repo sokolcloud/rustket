@@ -12,6 +12,23 @@ final class FrameLog {
             let bottom: CGFloat
         }
 
+        /// The field under the list and the keyboard, as `FrameFile` writes them.
+        struct Writing: Decodable {
+            let composer: [CGFloat]
+            let hole: CGFloat
+            let isUnderWay: Bool
+            let keyboard: CGFloat
+            let isFirstResponder: Bool
+            let length: Int
+            let selected: [Int]
+            let marked: [Int]?
+            let isActive: Bool
+            let isInKeyWindow: Bool
+            let hasAppeared: Bool
+            let isInTransition: Bool
+            let isPresentedOver: Bool
+        }
+
         /// The place among all frames; those that look like the one before are left out.
         let number: Int
         let time: Double
@@ -22,9 +39,11 @@ final class FrameLog {
         private let bounds: [CGFloat]
         /// Nil: no list was on screen.
         let lines: [Line]?
+        /// Nil: the page has no field.
+        let writing: Writing?
 
         private enum CodingKeys: String, CodingKey {
-            case number, time, movement, finger, isActive, lines
+            case number, time, movement, finger, isActive, lines, writing
             case bounds = "free"
         }
 

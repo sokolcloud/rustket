@@ -27,6 +27,13 @@
         let frames: URL?
         /// `RUSTKET_UI_TOUCHES`: a file that gets the place of every finger that comes down, by `TouchFile`.
         let touches: URL?
+        /// `RUSTKET_UI_WRITING`: `uikit` or `swiftui`, with `RUSTKET_UI_NO_CORE`: the list and the field over made
+        /// messages in place of the app; or `plain`: `WritingPlainPage`.
+        let writing: WritingTrial.Host?
+        /// `RUSTKET_UI_LETTERS`: the field of that page corrects nothing, as when the person has switched it off.
+        let onlyLetters: Bool
+        /// `RUSTKET_UI_ROOM_LEFT`: the field of that page begins with a text that leaves room for so many units.
+        let roomLeft: Int?
 
         init(_ environment: [String: String]) {
             let name = environment["RUSTKET_UI_STATE"].map { $0.filter { $0.isLetter || $0.isNumber || $0 == "-" } }
@@ -45,6 +52,9 @@
             tellsBackground = environment["RUSTKET_UI_BACKGROUND"] == "1"
             frames = environment["RUSTKET_UI_FRAMES"].map { URL(fileURLWithPath: $0) }
             touches = environment["RUSTKET_UI_TOUCHES"].map { URL(fileURLWithPath: $0) }
+            writing = environment["RUSTKET_UI_WRITING"].flatMap(WritingTrial.Host.init)
+            onlyLetters = environment["RUSTKET_UI_LETTERS"] == "1"
+            roomLeft = environment["RUSTKET_UI_ROOM_LEFT"].flatMap { Int($0) }
         }
 
         @MainActor

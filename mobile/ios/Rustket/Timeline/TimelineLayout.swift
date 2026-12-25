@@ -55,6 +55,23 @@ final class TimelineLayout: UICollectionViewLayout {
         table.lines(from: upper - lead, to: lower - lead)
     }
 
+    /// How these lines stand, seen from the upper place; at least one message is among them, the next one or the last.
+    func standing(from upper: CGFloat, to lower: CGFloat) -> [TimelineStanding.Line] {
+        var shown = lines(from: upper, to: lower)
+        let all = table.lines
+        if !shown.isEmpty, !all[shown].contains(where: \.isMessage) {
+            if let next = all[shown.upperBound...].firstIndex(where: \.isMessage) {
+                shown = shown.lowerBound..<next + 1
+            } else if let last = all[..<shown.lowerBound].lastIndex(where: \.isMessage) {
+                shown = last..<shown.upperBound
+            }
+        }
+        return shown.map { index in
+            let frame = frame(index)
+            return TimelineStanding.Line(all[index], top: frame.minY - upper, bottom: frame.maxY - upper)
+        }
+    }
+
     override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
         lines(from: rect.minY, to: rect.maxY).compactMap {
             layoutAttributesForItem(at: IndexPath(item: $0, section: 0))

@@ -1,4 +1,5 @@
 #if DEBUG
+    @testable import RustketKit
     import UIKit
 
     /// What the list of an open room shows, frame by frame, in a file for the walks: a line of JSON for each frame
@@ -14,6 +15,26 @@
                 let bottom: Double
             }
 
+            struct Writing: Encodable, Equatable {
+                /// From top to bottom.
+                let composer: [Double]
+                let hole: Double
+                let isUnderWay: Bool
+                /// Where the page has the keyboard's upper edge.
+                let keyboard: Double
+                let isFirstResponder: Bool
+                /// Of the field, in UTF-16 units: how long its text is, what is selected, the word being composed.
+                let length: Int
+                let selected: [Int]
+                let marked: [Int]?
+                /// The parts of `RoomOnScreen`.
+                let isActive: Bool
+                let isInKeyWindow: Bool
+                let hasAppeared: Bool
+                let isInTransition: Bool
+                let isPresentedOver: Bool
+            }
+
             /// The place of the frame among all, those left out too.
             var number: Int
             var time: Double
@@ -25,10 +46,12 @@
             var free = [0.0, 0.0]
             /// From top to bottom; nil while no list is on screen.
             var lines: [Line]?
+            /// Nil: there is no field under the list.
+            var writing: Writing?
 
             func looks(like other: Entry) -> Bool {
                 lines == other.lines && free == other.free && offset == other.offset && movement == other.movement
-                    && finger == other.finger && isActive == other.isActive
+                    && finger == other.finger && isActive == other.isActive && writing == other.writing
             }
         }
 
@@ -37,6 +60,7 @@
 
         private let file: FileHandle
         private var recorder: TimelineRecorder?
+        private var pageRecorder: WritingRecorder?
         private var number = 0
         private var last: Entry?
 
@@ -50,16 +74,27 @@
         /// From now on the frames are those of this list, also while it is off the screen.
         func follow(_ controller: TimelineController) {
             recorder?.stop()
+            pageRecorder?.stop()
+            if let page = controller.parent as? WritingController {
+                let recorder = WritingRecorder(page)
+                recorder.tells = { [weak self, weak page] frame, time in
+                    self?.write(frame?.list, frame.flatMap { frame in page.map { Self.writing($0, frame) } }, at: time)
+                }
+                recorder.start()
+                pageRecorder = recorder
+                return
+            }
             let recorder = TimelineRecorder(controller)
             recorder.tells = { [weak self] in self?.write($0, at: $1) }
             recorder.start()
             self.recorder = recorder
         }
 
-        private func write(_ frame: TimelineRecorder.Frame?, at time: CFTimeInterval) {
+        private func write(_ frame: TimelineRecorder.Frame?, _ writing: Entry.Writing? = nil, at time: CFTimeInterval) {
             number += 1
             var entry = Entry(number: number, time: time)
             entry.isActive = UIApplication.shared.applicationState == .active
+            entry.writing = writing
             if let frame {
                 entry.offset = Self.short(frame.offset)
                 entry.movement = String(describing: frame.movement)
@@ -74,6 +109,26 @@
             last = entry
             guard let line = try? JSONEncoder().encode(entry) else { return }
             try? file.write(contentsOf: line + Data("\n".utf8))
+        }
+
+        private static func writing(_ page: WritingController, _ frame: WritingRecorder.Frame) -> Entry.Writing {
+            let field = page.field
+            let place = page.timeline.witness.told
+            return Entry.Writing(
+                composer: [short(frame.composer.lowerBound), short(frame.composer.upperBound)], hole: short(frame.hole),
+                isUnderWay: frame.isUnderWay,
+                keyboard: short(page.view.convert(page.view.keyboardLayoutGuide.layoutFrame, to: nil).minY),
+                isFirstResponder: field.isFirstResponder, length: field.textStorage.length,
+                selected: [field.selectedRange.location, field.selectedRange.length],
+                marked: field.markedTextRange.map {
+                    [
+                        field.offset(from: field.beginningOfDocument, to: $0.start),
+                        field.offset(from: $0.start, to: $0.end),
+                    ]
+                },
+                isActive: page.view.window?.windowScene?.activationState == .foregroundActive,
+                isInKeyWindow: place?.isInKeyWindow ?? false, hasAppeared: place?.hasAppeared ?? false,
+                isInTransition: place?.isInTransition ?? false, isPresentedOver: place?.isPresentedOver ?? false)
         }
 
         private static func short(_ length: CGFloat) -> Double { (length * 1000).rounded() / 1000 }

@@ -61,6 +61,10 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     /// How often a line was drawn into a cell: what the list costs, on any phone.
     private(set) var cellsDrawn = 0
     private(set) var movement = Movement.none { didSet { watch() } }
+    /// What covers the list's lower end is still on its way on screen, and the list with it.
+    var isUnderWay: () -> Bool = { false }
+    /// The list has gone where its reading wanted it, at once or when the finger was lifted.
+    var hasGone: () -> Void = {}
 
     /// The list or the text has another size, and the lines get their heights only in the layouts that follow:
     /// how they stood before.
@@ -232,20 +236,29 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
 
     /// How much of the list's ends what lies over it covers. The lines do not move for it, but the newest one, when it
     /// was to be seen, and one that the list has gone to (the bar goes by that) are not covered.
-    func cover(top: CGFloat, bottom: CGFloat) {
+    /// `lift`: so much higher than its place all of the list stood on screen until now, and does no longer. Tells how
+    /// far the line that is held, or the newest one, has moved in the list by this, downwards.
+    @discardableResult
+    func cover(top: CGFloat, bottom: CGFloat, lift: CGFloat = 0) -> CGFloat {
         loadViewIfNeeded()
-        guard top != list.contentInset.top || bottom != list.contentInset.bottom else { return }
+        guard top != list.contentInset.top || bottom != list.contentInset.bottom || lift != 0 else { return 0 }
         let old = self.old
-        let hold = isPlaced ? TimelineAnchor.hold(old.standing, new: layout.table.lines) : nil
+        var hold = isPlaced ? TimelineAnchor.hold(old.standing, new: layout.table.lines) : nil
+        var mark = newestMessage
+        if !old.follows, case .line(let id, let edge, let at) = hold {
+            hold = .line(id: id, edge: edge, at: at - lift)
+            mark = layout.table.index(of: id)
+        }
+        let place = mark.map { layout.frame($0).maxY - list.contentOffset.y }
         let pull = pull
         let went = went.flatMap { abs($0.offset - list.contentOffset.y) < 0.5 ? $0.line : nil }
         isPutting = true
-        list.contentInset = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
-        list.verticalScrollIndicatorInsets = list.contentInset
-        lastInsets = list.adjustedContentInset
-        layout.invalidateLayout()
-        isPutting = false
         UIView.performWithoutAnimation {
+            list.contentInset = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+            list.verticalScrollIndicatorInsets = list.contentInset
+            lastInsets = list.adjustedContentInset
+            layout.invalidateLayout()
+            isPutting = false
             if resized != nil {
                 putResized()
             } else if old.follows {
@@ -257,7 +270,10 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
             }
         }
         watch()
+        return mark.map { layout.frame($0).maxY - list.contentOffset.y - (place ?? 0) } ?? 0
     }
+
+    var followsNewest: Bool { old.follows }
 
     /// The bars of the system have another height, or a message has come at the lower end.
     func scrollViewDidChangeAdjustedContentInset(_ scrollView: UIScrollView) {
@@ -291,22 +307,8 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     private var standing: TimelineStanding {
         guard isPlaced else { return TimelineStanding(lines: [], free: free, isAtBottom: true) }
         let offset = list.contentOffset.y
-        var shown = layout.lines(from: offset, to: offset + list.bounds.height)
-        let all = layout.table.lines
-        if !shown.isEmpty, !all[shown].contains(where: \.isMessage) {
-            if let next = all[shown.upperBound...].firstIndex(where: \.isMessage) {
-                shown = shown.lowerBound..<next + 1
-            } else if let last = all[..<shown.lowerBound].lastIndex(where: \.isMessage) {
-                shown = last..<shown.upperBound
-            }
-        }
-        let lines = shown.map { index in
-            let frame = layout.frame(index)
-            return TimelineStanding.Line(
-                layout.table.lines[index], top: frame.minY - offset, bottom: frame.maxY - offset)
-        }
         return TimelineStanding(
-            lines: lines, free: free,
+            lines: layout.standing(from: offset, to: offset + list.bounds.height), free: free,
             isAtBottom: movement == .none && TimelineAnchor.isAtBottom(offset, in: room))
     }
 
@@ -380,11 +382,8 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         if witness.finger() != nil, movement != .finger { return }
         held = nil
         guard isPlaced, !isCovered, movement != .finger else { return }
-        var line: String?
-        switch place {
-        case .newest: line = layout.table.lines.last(where: \.isMessage)?.id
-        case .line(let id): line = layout.table.index(of: id) == nil ? nil : id
-        }
+        var line = newestMessage.map { layout.table.lines[$0].id }
+        if case .line(let id) = place { line = layout.table.index(of: id).map { _ in id } }
         guard let line else { return }
         UIView.performWithoutAnimation {
             // A fling would go on from there.
@@ -397,6 +396,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
             went = place == .newest ? nil : (line, list.contentOffset.y)
         }
         if let cell = cell(line) { Say.changed(cell) }
+        hasGone()
     }
 
     /// The line that it went to, whole again. None once it is gone, and under a finger.
@@ -438,7 +438,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
 
     /// The list shows the newest message at its end, with these insets or those it has: it goes on doing so. Not where
     /// somebody has gone further down, to read a high last line.
-    private func isAtNewest(_ insets: UIEdgeInsets? = nil) -> Bool {
+    func isAtNewest(_ insets: UIEdgeInsets? = nil) -> Bool {
         guard isPlaced, movement == .none, let newestMessage else { return false }
         let insets = insets ?? list.adjustedContentInset
         let (frame, offset) = (layout.frame(newestMessage), list.contentOffset.y)
@@ -473,7 +473,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         let isSettled = witness.sees(
             TimelineWitness.Look(
                 time: time, number: shown.number, viewing: shown.viewing, standing: standing, offset: offset,
-                isDrawn: isDrawn, isMovedByApp: movement == .app || resized != nil)
+                isDrawn: isDrawn, isMovedByApp: movement == .app || resized != nil || isUnderWay())
         ) { [layout] in layout.table.index(of: $0).map { layout.frame($0).minY } }
         return isSettled && !witness.isInTransition
     }
@@ -535,7 +535,8 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         // Nobody tells when a finger that has not moved the list is lifted.
         if !isTold, witness.finger() != nil { last.still = 0 }
         // A line that never gets its height must not keep this running.
-        if last.still >= (isTold ? 3 : 60), held == nil, movement == .none, !witness.isInTransition { stopWatching() }
+        let isMoving = movement != .none || witness.isInTransition || isUnderWay()
+        if last.still >= (isTold ? 3 : 60), held == nil, !isMoving { stopWatching() }
     }
 
     // The scroll
