@@ -44,7 +44,7 @@ services:
     logging: *logging
 
   rocketchat:
-    image: ${ROCKETCHAT_IMAGE:-rocketchat/rocket.chat:8.9.1}
+    image: ${ROCKETCHAT_IMAGE:-rocketchat/rocket.chat:8.9.3}
     restart: unless-stopped
     depends_on:
       mongo:

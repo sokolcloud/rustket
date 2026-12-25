@@ -25,7 +25,7 @@ services:
       MP_UI_BIND_ADDR: 127.0.0.1:8025
 
   rocketchat:
-    image: rocketchat/rocket.chat:8.9.1
+    image: rocketchat/rocket.chat:8.9.3
     network_mode: host
     depends_on:
       mongo:
@@ -36,6 +36,9 @@ services:
       PORT: "3000"
       BIND_IP: 127.0.0.1
       DEPLOY_METHOD: docker
+      # No proxy stands before it. Since 8.9.2 the server refuses every login over the
+      # WebSocket when it cannot tell the client's address, and unset means one proxy.
+      HTTP_FORWARDED_COUNT: "0"
       ADMIN_USERNAME: admin
       ADMIN_PASS: adminpass
       ADMIN_EMAIL: admin@rustket.local

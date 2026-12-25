@@ -186,7 +186,10 @@ run, `ACME_EMAIL` and `ACME_CA` play no part, and the A/AAAA, CAA, firewall and 
 IPv6 requirements above do not apply. Rocket.Chat keeps `HTTP_FORWARDED_COUNT=1`:
 Cloudflare appends the address that connected to it to `X-Forwarded-For`, and
 `cloudflared` adds no hop, so the last entry is the real client
-(`docker-compose.tunnel.yml`).
+(`docker-compose.tunnel.yml`). Since Rocket.Chat 8.9.2 the count has to be exact: when
+`X-Forwarded-For` has another number of entries, every login over the WebSocket is
+refused with `error-invalid-login-attempt` ("Rejected malformed login failure payload" in
+the server's log), while a login over REST still works.
 
 Requirements: Docker as above, `cloudflared` 2024 or later, a systemd user session with
 lingering on (`loginctl show-user "$USER" -p Linger` says `yes`, otherwise
@@ -402,7 +405,7 @@ Only between reviews, and only to the Rocket.Chat version the app is tested agai
    live tests run against that tag);
 2. take a backup, then `docker compose pull && docker compose up -d`;
 3. `./setup.sh --no-up` (settings can be renamed between versions; warnings name
-   them) and repeat the dry run.
+   them) and repeat the dry run, with a sign-in in the app and not only over REST.
 
 If the kit itself is newer than the one that set the server up, follow the next section
 instead of step 2: `up -d` alone can keep the old database network.
