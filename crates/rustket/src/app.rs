@@ -403,7 +403,7 @@ impl App {
         let mut locales =
             crate::locales::Locales::new(config_dir.as_deref().map(crate::locales::locales_dir));
         locales.reload(&config.ui.language);
-        let start_minimized = window::starts_minimized(&config, &policy);
+        let start_minimized = window::starts_minimized(&config, &policy, &flags.urls);
         let mut desktop = if flags.desktop {
             crate::desktop::Desktop::system(&rustket_core::config::UiPrefs {
                 start_minimized,

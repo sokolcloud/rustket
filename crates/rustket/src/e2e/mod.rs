@@ -1148,7 +1148,7 @@ pub(crate) mod tests {
         rx
     }
 
-    pub(crate) fn manager(url: &rocketchat::ServerUrl, store: Arc<dyn SecretStore>) -> E2eManager {
+    fn manager(url: &rocketchat::ServerUrl, store: Arc<dyn SecretStore>) -> E2eManager {
         let tls = crate::session::tls_for(&[]).unwrap();
         let rest = rocketchat::RestClient::new(url.clone(), &tls).unwrap();
         E2eManager::new(

@@ -1918,43 +1918,88 @@ fn hide_joins(env: &mut Env) {
     );
 }
 
-/// A page of hidden replies only shows nothing: the panel asks for the next
-/// one by itself, from the first page on, until a reply shows or the
-/// thread's start is reached.
-#[test]
-fn a_page_of_hidden_replies_asks_for_the_next() {
-    let mut env = Env::new(None);
-    hide_joins(&mut env);
-    env.ws.apply_message(parent(100));
-    let mut t = Thread::new("R1", "P");
-    let _ = t.activate(&mut env.ctx());
-    let loading = |env: &Env| env.ws.thread("P").unwrap().pagination.loading_before;
-    for (from, offset) in [(200, 0), (150, 50)] {
-        let answer = page(hidden(from, 50), offset, 150);
-        let _ = t.update(Msg::Page(t.ticket.unwrap(), Ok(answer)), &mut env.ctx());
-        assert!(loading(&env), "after {offset}");
+/// Draws `t` and lets it have what it asks for by itself, page after page of
+/// `pages`, until nothing more is on its way; how many it asked for.
+fn drawn_with(env: &mut Env, t: &mut Thread, pages: &[Vec<RcMessage>]) -> usize {
+    use iced::{Event, Size, mouse, window};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+    let total = pages.iter().map(Vec::len).sum::<usize>() as u64;
+    let mut renderer = crate::tree_probe::renderer();
+    let mut cache = Cache::default();
+    let (mut asked, mut idle) = (0, 0);
+    // A frame without a message or an answer changes nothing in the next.
+    while idle < 3 {
+        idle += 1;
+        let mut told = Vec::new();
+        {
+            let ctx = view_ctx(env);
+            let size = Size::new(420.0, 700.0);
+            let mut ui = UserInterface::build(t.view(&ctx), size, cache, &mut renderer);
+            let frame = Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
+            let clipboard = &mut iced::advanced::clipboard::Null;
+            let cursor = mouse::Cursor::Unavailable;
+            let _ = ui.update(&[frame], cursor, &mut renderer, clipboard, &mut told);
+            cache = ui.into_cache();
+        }
+        for m in told {
+            idle = 0;
+            let _ = t.update(m, &mut env.ctx());
+        }
+        if env.ws.thread("P").unwrap().pagination.loading_before {
+            idle = 0;
+            let offset = pages[..asked].iter().map(Vec::len).sum::<usize>() as u64;
+            let answer = page(pages[asked].clone(), offset, total);
+            asked += 1;
+            let _ = t.update(Msg::Page(t.ticket.unwrap(), Ok(answer)), &mut env.ctx());
+        }
     }
-    let shown = page(vec![message("r1", "bob", T0 + 1, Some("P"))], 100, 150);
-    let _ = t.update(Msg::Page(t.ticket.unwrap(), Ok(shown)), &mut env.ctx());
-    assert!(!loading(&env), "a reply is shown");
+    asked
 }
 
-/// A server whose thread never ends is not asked for ever.
+/// Pages of hidden replies only show nothing: the panel, whose top is in
+/// sight then, goes on to the replies it shows.
 #[test]
-fn hidden_replies_without_an_end_stop_by_themselves() {
-    let mut env = Env::new(None);
-    hide_joins(&mut env);
-    env.ws.apply_message(parent(100));
-    let mut t = Thread::new("R1", "P");
-    let _ = t.activate(&mut env.ctx());
-    let mut asked = 0;
-    while env.ws.thread("P").unwrap().pagination.loading_before {
-        asked += 1;
-        assert!(asked < 100);
-        let answer = page(hidden(1_000 - asked, 1), 0, 10_000);
-        let _ = t.update(Msg::Page(t.ticket.unwrap(), Ok(answer)), &mut env.ctx());
+fn pages_of_hidden_replies_lead_to_the_shown_ones() {
+    let shown = || {
+        (0..50)
+            .map(|i| message(&format!("r{i}"), "bob", T0 + 1 + i, Some("P")))
+            .collect::<Vec<_>>()
+    };
+    let few = vec![message("late", "bob", T0 + 900, Some("P"))];
+    let (a, b) = (hidden(200, 50), hidden(150, 50));
+    for (what, live, pages, want) in [
+        (
+            "from the first on",
+            false,
+            vec![a.clone(), b.clone(), shown(), shown()],
+            3,
+        ),
+        (
+            "under a live reply",
+            true,
+            vec![a.clone(), b.clone(), shown(), shown()],
+            3,
+        ),
+        (
+            "under a short page",
+            false,
+            vec![few, a, b, shown(), shown()],
+            4,
+        ),
+    ] {
+        let mut env = Env::new(None);
+        hide_joins(&mut env);
+        let total = pages.iter().map(Vec::len).sum::<usize>() as u64;
+        env.ws.apply_message(parent(total));
+        let mut t = Thread::new("R1", "P");
+        let _ = t.activate(&mut env.ctx());
+        if live {
+            env.ws
+                .apply_message(message("live", "bob", T0 + 1_000, Some("P")));
+        }
+        assert_eq!(drawn_with(&mut env, &mut t, &pages), want, "{what}");
+        assert!(env.ws.thread("P").unwrap().get("r49").is_some(), "{what}");
     }
-    assert_eq!(asked, 1 + i64::from(OWN_PAGES));
 }
 
 /// A first page that was refused is asked again on the next connection, also

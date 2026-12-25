@@ -647,7 +647,6 @@ impl Images {
         false
     }
 
-    /// Number of queued requests.
     /// Images that hold the picture of user `username`.
     #[cfg(test)]
     pub(crate) fn with_face(server_id: &ServerId, server: &ServerUrl, username: &str) -> Self {
@@ -662,6 +661,7 @@ impl Images {
         images
     }
 
+    /// Number of queued requests.
     #[cfg(test)]
     pub(crate) fn queued(&self) -> usize {
         self.wanted.borrow().len()

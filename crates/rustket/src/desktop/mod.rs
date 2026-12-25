@@ -651,6 +651,11 @@ impl Desktop {
             }
             return self.find_x11_window();
         }
+        // Windows: a maximized window is shown and given the focus for a
+        // moment while it is made hidden.
+        if focused && self.hidden && self.unseen.is_some() {
+            return Task::none();
+        }
         self.focused = focused;
         self.focus_question = None;
         if focused {
@@ -1019,6 +1024,25 @@ mod tests {
         assert!(!d.in_use());
         let _ = d.show_window();
         assert!(d.focus_answer().is_some());
+    }
+
+    /// A focus told of a window that started hidden and was not shown yet
+    /// does not count: it is shown when the tray goes away.
+    #[tokio::test]
+    async fn a_focus_before_the_first_show_does_not_count() {
+        let prefs = UiPrefs::default();
+        let (mut d, _) = Desktop::hidden_start(None, false, true);
+        let _ = d.update(Message::WindowMade);
+        let _ = d.on_focus_changed(true, &prefs);
+        assert!(d.hidden && !d.in_use());
+        let _ = d.update(Message::Tray(tray::Message::Ready(true)));
+        let _ = d.on_focus_changed(true, &prefs);
+        assert!(d.hidden && !d.in_use());
+        let (task, _) = d.update(Message::Tray(tray::Message::Ready(false)));
+        assert!(!d.hidden && task.units() > 0, "shown");
+        let _ = d.on_focus_changed(false, &prefs);
+        let _ = d.on_focus_changed(true, &prefs);
+        assert!(d.in_use());
     }
 
     /// Started minimized without a tray: the first click on a late icon shows

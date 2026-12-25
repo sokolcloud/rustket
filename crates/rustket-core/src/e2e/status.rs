@@ -40,14 +40,16 @@ pub fn banner(enabled: Option<bool>, state: &AccountE2eState, hidden: bool) -> O
 pub enum BodyState {
     SavePassword,
     EnterPassword,
-    /// The account is ready, the room key has not arrived.
+    /// The room key has not arrived.
     WaitingKeys,
 }
 
 /// What replaces the body of room `rid` instead of its messages: only for
 /// an encrypted room the user is a member of, on a server with E2E on that
 /// does not allow unencrypted messages, with the account locked, waiting
-/// for its passphrase to be saved, or ready without the room key.
+/// for its passphrase to be saved, or ready without the room key. A room
+/// without a usable key waits for a member also while the passphrase is to be
+/// saved: saving it brings no key.
 pub fn body_state(ws: &Workspace, rid: &str) -> Option<BodyState> {
     let s = outgoing::settings(ws);
     let encrypted = ws.room(rid).is_some_and(|e| e.is_encrypted());
@@ -56,7 +58,10 @@ pub fn body_state(ws: &Workspace, rid: &str) -> Option<BodyState> {
     }
     let mgr = ws.e2e()?;
     match mgr.account_state() {
-        AccountE2eState::SavePassword => Some(BodyState::SavePassword),
+        AccountE2eState::SavePassword => Some(match mgr.room_state(rid) {
+            RoomE2eState::WaitingKeys | RoomE2eState::Error(_) => BodyState::WaitingKeys,
+            _ => BodyState::SavePassword,
+        }),
         AccountE2eState::EnterPassword { .. } => Some(BodyState::EnterPassword),
         AccountE2eState::Ready if mgr.room_state(rid) == RoomE2eState::WaitingKeys => {
             Some(BodyState::WaitingKeys)
@@ -310,6 +315,21 @@ mod tests {
         let mut waiting = ws(true, true, false);
         waiting.set_e2e(Some(ready.clone()));
         assert_eq!(body_state(&waiting, "r"), Some(BodyState::WaitingKeys));
+
+        // The passphrase waits to be saved: that brings no key to a room
+        // that has none, or whose key failed.
+        ready.set_account_state(AccountE2eState::SavePassword);
+        for (state, shown) in [
+            (RoomE2eState::WaitingKeys, BodyState::WaitingKeys),
+            (RoomE2eState::Error("x".into()), BodyState::WaitingKeys),
+            (RoomE2eState::Establishing, BodyState::SavePassword),
+            (RoomE2eState::Ready, BodyState::SavePassword),
+        ] {
+            let mut rooms = crate::e2e::write(&ready.inner.summaries);
+            rooms.get_mut("r").unwrap().state = state.clone();
+            drop(rooms);
+            assert_eq!(body_state(&waiting, "r"), Some(shown), "{state:?}");
+        }
     }
 
     #[test]

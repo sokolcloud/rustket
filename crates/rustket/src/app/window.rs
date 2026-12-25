@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use iced::window::{self, Mode};
 use iced::{Point, Size, Task};
+use rocketchat::auth::parse_deep_link;
 use rustket_core::config::{AppConfig, CONFIG_FILE, WindowGeometry};
 use rustket_core::policy::Policy;
 
@@ -39,31 +40,34 @@ pub struct Opening {
 
 /// Whether the program starts minimized: into the tray where there is one.
 /// Pending terms and a blocked policy keep the window on screen: they block
-/// everything else that would tell the user Rustket is waiting.
-pub(super) fn starts_minimized(config: &AppConfig, policy: &Policy) -> bool {
+/// everything else that would tell the user Rustket is waiting. So does one of
+/// `links` that Rustket takes: the person clicked it and waits for its room.
+/// (macOS hands links over later, to the running program.)
+pub(super) fn starts_minimized(config: &AppConfig, policy: &Policy, links: &[String]) -> bool {
     policy.apply(&config.ui).start_minimized
+        && !links.iter().any(|l| parse_deep_link(l).is_some())
         && !crate::legal::terms_pending(config)
         && !policy.is_blocked()
 }
 
 /// The saved window, read without side effects like
 /// `titlebar::saved_system_title_bar`; any error yields the default.
-pub fn saved(dir: Option<&Path>, policy: &Policy) -> Opening {
+pub fn saved(dir: Option<&Path>, policy: &Policy, links: &[String]) -> Opening {
     let config = dir
         .and_then(|d| std::fs::read_to_string(d.join(CONFIG_FILE)).ok())
         .and_then(|text| AppConfig::parse(&text).ok())
         .unwrap_or_default();
-    opening(&config, policy, crate::desktop::wayland_session())
+    opening(&config, policy, links, crate::desktop::wayland_session())
 }
 
 /// `wayland`: a window cannot be hidden, it is minimized instead.
-fn opening(config: &AppConfig, policy: &Policy, wayland: bool) -> Opening {
+fn opening(config: &AppConfig, policy: &Policy, links: &[String], wayland: bool) -> Opening {
     let zoom = policy.apply(&config.ui).zoom;
     let g = config.window;
     Opening {
         size: g.map_or(DEFAULT_SIZE, |g| Plain::of(g, zoom).size),
         maximized: g.is_some_and(|g| g.maximized),
-        hidden: !wayland && starts_minimized(config, policy),
+        hidden: !wayland && starts_minimized(config, policy, links),
     }
 }
 
@@ -99,9 +103,10 @@ impl Kept {
     /// Runs `show` on a window that was not on screen yet and finishes it
     /// ([`Self::finish`]).
     pub fn show_first<T: Send + 'static>(self, show: Task<T>, x11: bool) -> Task<T> {
-        match self.maximized().filter(|_| x11) {
+        match self.maximized() {
+            _ if !x11 => show.chain(self.finish()),
             Some(plain) => plain.show_maximized(show),
-            None => show.chain(self.finish()),
+            None => self.plain.show_cut(show),
         }
     }
 
@@ -165,6 +170,42 @@ impl Plain {
             height.min(monitor.height * ROOM.height),
         );
         Some(Self { size, ..self }.at_least_min())
+    }
+
+    /// Runs `show` on a window that is cut to its monitor while it is hidden:
+    /// a window manager maximizes by itself one that is as large as the
+    /// monitor when it comes on screen. Until then the monitor is a guess: one
+    /// that came up on another gets the size that this one takes.
+    fn show_cut<T: Send + 'static>(self, show: Task<T>) -> Task<T> {
+        let mut show = Some(show);
+        window::latest()
+            .and_then(move |id| {
+                window::monitor_size(id).then(move |monitor| {
+                    let Some(plain) = monitor.and_then(|m| self.cut(m)) else {
+                        return Task::done(self);
+                    };
+                    window::resize(id, plain.size).chain(Task::done(plain))
+                })
+            })
+            .then(move |given| {
+                let show = show.take().unwrap_or_else(Task::none);
+                show.chain(window::latest().and_then(move |id| {
+                    window::monitor_size(id).then(move |monitor| {
+                        let plain = monitor.map_or(given, |m| self.cut(m).unwrap_or(self));
+                        if plain == given {
+                            return Task::none();
+                        }
+                        window::is_maximized(id).then(move |maximized| {
+                            let resize = window::resize(id, plain.size);
+                            if maximized {
+                                window::maximize(id, false).chain(resize)
+                            } else {
+                                resize
+                            }
+                        })
+                    })
+                }))
+            })
     }
 
     /// Runs `show` and maximizes the window, which goes back to this size. It
@@ -323,6 +364,8 @@ mod tests {
         size: Size,
         maximized: bool,
         monitor: Option<Size>,
+        /// The monitor it comes up on, where that is another one.
+        shown_on: Option<Size>,
         /// What it was asked to become, in order.
         asked: Vec<Asked>,
     }
@@ -346,6 +389,7 @@ mod tests {
                 size,
                 maximized,
                 monitor: Some(MONITOR),
+                shown_on: None,
                 asked: Vec::new(),
             }
         }
@@ -384,6 +428,7 @@ mod tests {
                         self.asked.push(if mode == Mode::Hidden {
                             Asked::Hidden
                         } else {
+                            self.monitor = self.shown_on.or(self.monitor);
                             Asked::Shown
                         });
                     }
@@ -428,7 +473,7 @@ mod tests {
     async fn the_size_of_the_window_is_kept() {
         let dir = tempfile::tempdir().unwrap();
         let policy = Policy::default();
-        let opens = || saved(Some(dir.path()), &policy);
+        let opens = || saved(Some(dir.path()), &policy, &[]);
         AppConfig::default().save(dir.path()).unwrap();
         let mut app = app(dir.path());
         assert_eq!(opens().size, DEFAULT_SIZE);
@@ -479,7 +524,7 @@ mod tests {
         c.window = Some(g);
         c.ui.zoom = 1.25;
         c.save(dir.path()).unwrap();
-        let opens = saved(Some(dir.path()), &Policy::default());
+        let opens = saved(Some(dir.path()), &Policy::default(), &[]);
         assert_eq!(opens.size, Size::new(1200.0, 840.0));
         // Never below what the title bar needs, which the zoom does not change.
         c.window = Some(WindowGeometry {
@@ -488,7 +533,7 @@ mod tests {
             ..g
         });
         c.save(dir.path()).unwrap();
-        let opens = saved(Some(dir.path()), &Policy::default());
+        let opens = saved(Some(dir.path()), &Policy::default(), &[]);
         assert_eq!(opens.size, Size::new(480.0 / 1.25, 400.0 / 1.25));
     }
 
@@ -647,14 +692,25 @@ mod tests {
             c
         };
         let policy = Policy::default();
-        assert!(opening(&config(true), &policy, false).hidden);
-        assert!(!opening(&config(true), &policy, true).hidden);
-        assert!(!opening(&config(false), &policy, false).hidden);
+        assert!(opening(&config(true), &policy, &[], false).hidden);
+        assert!(!opening(&config(true), &policy, &[], true).hidden);
+        assert!(!opening(&config(false), &policy, &[], false).hidden);
         let mut pending = config(true);
         pending.accepted_terms = Default::default();
-        assert!(!opening(&pending, &policy, false).hidden);
+        assert!(!opening(&pending, &policy, &[], false).hidden);
+        // Nor a start by a link: the person waits for its room.
+        let started_by = |link: &str| opening(&config(true), &policy, &[link.to_owned()], false);
+        for link in [
+            "rocketchat://room?host=chat.test&rid=R1&path=channel/general",
+            "https://go.rocket.chat/room?host=chat.test&rid=R1&path=channel/general",
+        ] {
+            assert!(!started_by(link).hidden, "{link}");
+        }
+        for other in ["", "notes.txt", "https://example.com/some/path"] {
+            assert!(started_by(other).hidden, "{other:?}");
+        }
         // Not a config that cannot be read either.
-        assert!(!saved(None, &policy).hidden);
+        assert!(!saved(None, &policy, &[]).hidden);
     }
 
     /// Runs `messages` and what they bring on `desktop`, whose window does
@@ -719,7 +775,8 @@ mod tests {
                 Some(kept(1000.0, true)),
                 vec![Asked::Shown, max(true)],
             ),
-            (true, Some(kept(3800.0, false)), vec![Asked::Shown, cut()]),
+            (true, Some(kept(3800.0, false)), vec![cut(), Asked::Shown]),
+            (false, Some(kept(3800.0, false)), vec![Asked::Shown, cut()]),
         ] {
             let ways = raised.iter().map(|w| (w, false));
             for (way, small) in ways.chain(minimized.iter().map(|w| (w, true))) {
@@ -733,6 +790,38 @@ mod tests {
                 assert_eq!(window.asked, asked, "{way:?} x11 {x11}");
                 assert!(!d.hidden, "{way:?}");
             }
+        }
+    }
+
+    /// The monitor of a hidden window is a guess: the size is cut to the one
+    /// it comes up on, and not cut where it fits.
+    #[tokio::test]
+    async fn a_window_is_cut_to_the_monitor_it_comes_up_on() {
+        let size = Size::new(2000.0, 900.0);
+        let kept = Kept {
+            plain: Plain { size, zoom: 1.0 },
+            maximized: false,
+        };
+        let cut = |m: Size| {
+            Size::new(
+                m.width * ROOM.width,
+                size.height.min(m.height * ROOM.height),
+            )
+        };
+        let small = Size::new(1280.0, 800.0);
+        for (shown_on, then) in [
+            (MONITOR, None),
+            (Size::new(2560.0, 1440.0), Some(size)),
+            (small, Some(cut(small))),
+        ] {
+            let mut window = Fake::new(Mode::Hidden, size, false);
+            window.shown_on = Some(shown_on);
+            let show = kept.show_first(crate::desktop::window::show(), true);
+            let _ = window.answer(show).await;
+            window.asked.dedup();
+            let mut asked = vec![Asked::Size(Size::new(1728.0, 900.0)), Asked::Shown];
+            asked.extend(then.map(Asked::Size));
+            assert_eq!(window.asked, asked, "{shown_on:?}");
         }
     }
 
@@ -827,7 +916,7 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&file).unwrap(), "kept");
             let _ = app.save_config();
             app.flush_config();
-            assert_eq!(saved(Some(&dir), &Policy::default()).size, size);
+            assert_eq!(saved(Some(&dir), &Policy::default(), &[]).size, size);
             assert_eq!(aside(&dir), ["kept"]);
         }
     }
@@ -845,7 +934,7 @@ mod tests {
         let accept = crate::screens::terms::Message::Accept;
         let _ = app.update(Message::Terms(accept));
         app.flush_config();
-        assert_eq!(saved(Some(dir.path()), &Policy::default()).size, size);
+        assert_eq!(saved(Some(dir.path()), &Policy::default(), &[]).size, size);
         assert!(!rustket_core::legal::terms_pending(
             &AppConfig::load(dir.path()).unwrap()
         ));
@@ -861,7 +950,7 @@ mod tests {
         let size = Size::new(1000.0, 700.0);
         resize(&mut app, Mode::Windowed, size, false).await;
         app.flush_config();
-        assert_eq!(saved(Some(dir.path()), &Policy::default()).size, size);
+        assert_eq!(saved(Some(dir.path()), &Policy::default(), &[]).size, size);
         assert_eq!(aside(dir.path()), ["not = [toml"]);
     }
 

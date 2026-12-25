@@ -202,7 +202,7 @@ fn main() -> iced::Result {
         rustket::workspace::titlebar::saved_system_title_bar(config_dir.as_deref());
     // macOS keeps the native frame and traffic lights in either layout.
     let decorations = system_title_bar || rustket::workspace::titlebar::NATIVE_FRAME;
-    let opening = rustket::app::window::saved(config_dir.as_deref(), &policy);
+    let opening = rustket::app::window::saved(config_dir.as_deref(), &policy, &urls);
     let flags = Flags {
         urls,
         listener,

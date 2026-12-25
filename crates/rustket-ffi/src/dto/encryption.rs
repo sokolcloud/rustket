@@ -381,11 +381,6 @@ pub(crate) fn room(ws: &Workspace, rid: &str) -> RoomEncryption {
         files_encrypted,
         body: status::body_state(ws, rid).map(|b| match b {
             BodyState::EnterPassword => EncryptedBody::EnterPassphrase,
-            BodyState::SavePassword
-                if matches!(key, RoomKeyState::WaitingKeys | RoomKeyState::Failed) =>
-            {
-                EncryptedBody::WaitingKeys
-            }
             BodyState::SavePassword => EncryptedBody::SavePassphrase,
             BodyState::WaitingKeys => EncryptedBody::WaitingKeys,
         }),

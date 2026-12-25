@@ -7,16 +7,17 @@
 
 use std::cell::RefCell;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, RwLock};
 
 use crate::i18n::t;
-use iced::widget::{button, column, container, keyed_column, row, scrollable, space, text_input};
+use iced::widget::{button, column, container, row, scrollable, space, text_input};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::ServerUrl;
 use rustket_core::emoji::{self, CategoryKind, EmojiCategory, ResolvedEmoji};
 use rustket_core::{Dirty, ServerId, Workspace};
 use rustket_ui::theme::{SPACE_1, SPACE_2, TEXT_CAPTION};
-use rustket_ui::widget::{TooltipPosition, emoji_text, text, tooltip};
+use rustket_ui::widget::{TooltipPosition, emoji_text, keyed_list, text, tooltip};
 use rustket_ui::{Icon, icon, style};
 
 use crate::images::{ImageRequest, Images};
@@ -89,8 +90,9 @@ pub enum Message {
     Pick(String),
     Tone(u8),
     ToggleTones,
-    /// The grid was scrolled to this offset.
-    Scrolled(f32),
+    /// The grid of this list ([`EmojiPicker::list`]) was scrolled to this
+    /// offset.
+    Scrolled(u64, f32),
     Close,
 }
 
@@ -110,18 +112,46 @@ struct Cell {
 
 type CacheKey = (Option<Tab>, u8, String, u64, Vec<String>);
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct EmojiPicker {
     pub query: String,
     tab: Option<Tab>,
     tones_open: bool,
+    /// Names what the grid lists, in all pickers. The grid's widget belongs
+    /// to it: another list begins at its top, as `offset` does.
+    list: u64,
     offset: f32,
     cache: RefCell<Option<(CacheKey, Arc<[Cell]>)>>,
 }
 
+/// The next [`EmojiPicker::list`].
+fn next_list() -> u64 {
+    static LISTS: AtomicU64 = AtomicU64::new(0);
+    LISTS.fetch_add(1, Ordering::Relaxed)
+}
+
+impl Default for EmojiPicker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl EmojiPicker {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            query: String::new(),
+            tab: None,
+            tones_open: false,
+            list: next_list(),
+            offset: 0.0,
+            cache: RefCell::default(),
+        }
+    }
+
+    /// Another list is shown from now on, from its top.
+    fn list_changed(&mut self) {
+        self.list = next_list();
+        self.offset = 0.0;
     }
 
     /// Focuses the search field.
@@ -131,10 +161,14 @@ impl EmojiPicker {
 
     pub fn update(&mut self, msg: Message) -> Option<Event> {
         match msg {
-            Message::Query(q) => self.query = q,
+            Message::Query(q) => {
+                self.query = q;
+                self.list_changed();
+            }
             Message::Tab(t) => {
                 self.tab = Some(t);
                 self.query.clear();
+                self.list_changed();
             }
             Message::Pick(key) => {
                 let key = apply_tone(&key, tone());
@@ -148,7 +182,11 @@ impl EmojiPicker {
                 self.tones_open = false;
             }
             Message::ToggleTones => self.tones_open = !self.tones_open,
-            Message::Scrolled(y) => self.offset = y,
+            Message::Scrolled(list, y) => {
+                if list == self.list {
+                    self.offset = y;
+                }
+            }
             Message::Close => return Some(Event::Close),
         }
         None
@@ -291,7 +329,7 @@ impl EmojiPicker {
         let rows = cells.len().div_ceil(COLUMNS);
         let built = built_rows(self.offset, rows);
         let gap = |rows: usize| space().height(Length::Fixed(CELL * rows as f32));
-        let mut grid = keyed_column([]).push(usize::MAX, gap(built.start));
+        let mut grid = keyed_list().push(usize::MAX, gap(built.start));
         if cells.is_empty() {
             grid = grid.push(
                 0,
@@ -376,6 +414,12 @@ impl EmojiPicker {
             }
             head = head.push(tones);
         }
+        let list = self.list;
+        let grid = scrollable(grid)
+            .spacing(SCROLLBAR_GAP)
+            .on_scroll(move |v| Message::Scrolled(list, v.absolute_offset().y))
+            .height(Length::Fixed(CELL * VISIBLE_ROWS as f32))
+            .style(style::scrollable);
         let body = column![head]
             .spacing(SPACE_1)
             .push(tabs)
@@ -384,13 +428,7 @@ impl EmojiPicker {
                     .size(TEXT_CAPTION)
                     .style(style::text_secondary),
             )
-            .push(
-                scrollable(grid)
-                    .spacing(SCROLLBAR_GAP)
-                    .on_scroll(|v| Message::Scrolled(v.absolute_offset().y))
-                    .height(Length::Fixed(CELL * VISIBLE_ROWS as f32))
-                    .style(style::scrollable),
-            );
+            .push(keyed_list().push(list, grid));
         container(body.padding(SPACE_2))
             .width(Length::Fixed(
                 CELL * COLUMNS as f32 + SPACE_2 * 2.0 + SCROLLBAR_WIDTH + SCROLLBAR_GAP,
@@ -505,7 +543,8 @@ mod tests {
     }
 
     /// Only the rows in sight are built, with a few around them: wherever the
-    /// grid stands it shows what a whole one would, and it is as high.
+    /// grid stands it shows what a whole one would, and it is as high. Another
+    /// list, or picker, in a grid that is scrolled begins at its top.
     #[test]
     fn the_grid_builds_the_rows_in_sight() {
         use iced::advanced::widget::{Id, Operation, operation::Scrollable};
@@ -517,6 +556,13 @@ mod tests {
             /// Its place, the height of what it holds, how far it is scrolled.
             at: Option<(Rectangle, f32, f32)>,
             texts: Vec<(String, Point)>,
+        }
+        enum Step {
+            /// The wheel turns by so much.
+            Down(f32),
+            Send(Message),
+            /// Another picker takes the place of this one.
+            Another,
         }
         impl Operation for Grid {
             fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
@@ -549,25 +595,38 @@ mod tests {
         let mut cache = Cache::default();
         let size = Size::new(400.0, 400.0);
         let mut seen = Vec::new();
-        let down = |y: f32| (None, -y);
-        for (first, by) in [
-            down(0.0),
-            down(50.0),
-            down(400.0),
-            down(1e6),
-            down(-90.0),
-            // Shorter than the place it stood at, then long again.
-            (Some(Message::Query("cat".into())), 0.0),
-            (Some(Message::Query(String::new())), 0.0),
-            down(-1e6),
+        let tab = |c| Step::Send(Message::Tab(Tab::Unicode(c)));
+        for step in [
+            Step::Down(0.0),
+            Step::Down(50.0),
+            Step::Down(400.0),
+            Step::Down(1e6),
+            Step::Down(-90.0),
+            Step::Send(Message::Query("cat".into())),
+            Step::Send(Message::Query(String::new())),
+            Step::Down(1e6),
+            tab(EmojiCategory::Objects),
+            Step::Down(1e6),
+            Step::Another,
+            Step::Down(-1e6),
         ] {
-            if let Some(m) = first {
-                p.update(m);
-            }
+            let turns: &[_] = match step {
+                Step::Down(y) => &[Some(-y), None, None],
+                // Its first frame has to be right.
+                Step::Send(m) => {
+                    p.update(m);
+                    &[]
+                }
+                Step::Another => {
+                    p = EmojiPicker::new();
+                    p.tab = Some(Tab::Unicode(EmojiCategory::People));
+                    &[]
+                }
+            };
             // The wheel turns, then a frame is drawn, then the next one.
             let redraw =
                 || Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
-            for turn in [Some(by), None, None] {
+            for turn in turns {
                 let mut told = Vec::new();
                 let view = p.view(&ws, &sid, &url, &images, None);
                 let mut ui = UserInterface::build(view, size, cache, &mut renderer);
@@ -612,10 +671,12 @@ mod tests {
                 assert!(drawn, "{} at {offset}", c.key);
             }
         }
-        assert!(
-            seen[1] > 0.0 && seen[3] > 1000.0 && seen[5] < 1000.0,
-            "{seen:?}"
-        );
-        assert_eq!(seen[7], 0.0);
+        let scrolled = [1, 2, 3, 4, 7, 9];
+        for (i, y) in seen.iter().enumerate() {
+            assert_eq!(*y > 0.0, scrolled.contains(&i), "{i}: {seen:?}");
+        }
+        // What the grid of an earlier list still tells moves nothing.
+        p.update(Message::Scrolled(u64::MAX, 900.0));
+        assert_eq!(p.offset, 0.0);
     }
 }
