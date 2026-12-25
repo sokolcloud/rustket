@@ -196,12 +196,13 @@ extension Walk {
     // Moving in the list
 
     /// Drags the list until the line is there and wholly seen, first down to the end, then up: a line that is
-    /// far away is not built and does not exist.
+    /// far away is not built and does not exist. On iOS 26 the list ends with the last line's lower margin under the
+    /// search field: that line counts when its middle, where a tap goes, is free.
     func reachRow(_ id: String, file: StaticString = #filePath, line: UInt = #line) async throws {
         for down in [true, false] {
             for _ in 0..<150 {
                 let row = element(id)
-                if row.exists, reach(row) { return }
+                if row.exists, reach(row) || isLastLine(row) { return }
                 let before = try rooms.lines
                 let free = free
                 drag(by: free.height * (down ? -0.7 : 0.7), in: free)
@@ -210,6 +211,12 @@ extension Walk {
         }
         XCTFail("\(id) is not in the list", file: file, line: line)
         throw Stuck(what: "no \(id)")
+    }
+
+    private func isLastLine(_ row: XCUIElement) -> Bool {
+        guard row.exists, (try? rooms.lines.last?.id) == row.identifier else { return false }
+        let (frame, free) = (row.frame, free)
+        return frame.minY >= free.minY && frame.midY < free.maxY && row.isHittable
     }
 
     func tapRow(_ id: String, file: StaticString = #filePath, line: UInt = #line) async throws {

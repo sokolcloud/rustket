@@ -68,18 +68,23 @@ struct ListMotion {
                     times[index] - times[last.range.lowerBound])
             }
             // The first step is in part the finger's.
+            var isDouble = false
             for index in 2..<steps.count {
                 let (old, new) = (steps[index - 1].by * way, steps[index].by * way)
                 verdict.flash = max(verdict.flash, -new)
-                guard steps[index - 2...index].allSatisfy(Self.isInTime) else { continue }
-                // One frame, two in one, or one after two in one.
+                // As many frames as in the step before, two in one, or one after two in one: after a long frame
+                // several steps in a row can hold two.
                 let one = old * Self.left
-                var off = [abs(new - one), abs(new - one * (1 + Self.left))]
-                if abs(old - steps[index - 2].by * way * Self.left) > 1 {
-                    off.append(abs(new - one * Self.left / (1 + Self.left)))
+                var ways = [(by: one, isDouble: isDouble), (by: one * (1 + Self.left), isDouble: true)]
+                if isDouble || abs(old - steps[index - 2].by * way * Self.left) > 1 {
+                    ways.append((by: one * Self.left / (1 + Self.left), isDouble: false))
                 }
-                if !ends.isDisjoint(with: index - 2...index) { off.append(max(new - one, 0)) }
-                verdict.flash = max(verdict.flash, off.min() ?? 0)
+                let offs = ways.map { (by: abs(new - $0.by), isDouble: $0.isDouble) }
+                guard var off = offs.min(by: { $0.by < $1.by }) else { continue }
+                isDouble = off.isDouble && off.by <= 1
+                guard steps[index - 2...index].allSatisfy(Self.isInTime) else { continue }
+                if !ends.isDisjoint(with: index - 2...index) { off.by = min(off.by, max(new - one, 0)) }
+                verdict.flash = max(verdict.flash, off.by)
             }
             return verdict
         }

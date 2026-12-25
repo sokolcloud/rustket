@@ -691,7 +691,9 @@ instead. Four more have a likely cause, not a proven one:
 
 The check of the contrast sometimes does not end (iOS 27, the largest text; the same screen passes in other
 runs, the cause is not known): after 15 seconds the audit runs without it, up to twice more, with a line that
-says so.
+says so. On a Mac under load the whole audit can stay without an answer, while the app goes on drawing: after 80
+seconds XCTest gives up, and the audit is asked for once more, with a line `audit` that says so. The second time it
+fails.
 A picture shows neither the dots of a password nor the keyboard while the cursor is in that field: iOS
 leaves them out, the tree has both. When a half-typed password makes iOS ask whether to save it, the
 walk answers "Not Now".

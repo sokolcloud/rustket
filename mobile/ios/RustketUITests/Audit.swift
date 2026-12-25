@@ -38,6 +38,7 @@ extension Walk {
         var issues: [Issue] = []
         var kinds = XCUIAccessibilityAuditType.all
         var bar: CGRect?
+        var isLate = false
         for attempt in 1...3 {
             issues = []
             do {
@@ -52,11 +53,19 @@ extension Walk {
                 }
                 break
             } catch {
+                let failure = error as NSError
                 // "Audit failed to complete in time": on iOS 27 the contrast sometimes does not end, in some runs
                 // and not in others. That kind is only noted anyway; the others must run.
-                if attempt < 3, (error as NSError).code == -56 {
+                if attempt < 3, failure.code == -56 {
                     kinds.remove(.contrast)
                     try note(name, "contrast", "not checked: the audit did not end")
+                    continue
+                }
+                // "Timed out while running accessibility audit", after 80 seconds: XCTest had no answer at all. On a
+                // Mac under load the app draws its frames all the while. Once only: an app that hangs has to fail.
+                if attempt < 3, !isLate, failure.domain == "com.apple.dt.XCTest.XCTFuture", failure.code == 1000 {
+                    isLate = true
+                    try note(name, "audit", "a second try: the first one had no answer in time")
                     continue
                 }
                 XCTFail("\(name): the audit did not run: \(error)", file: file, line: line)

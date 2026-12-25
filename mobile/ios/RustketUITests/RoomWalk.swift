@@ -89,6 +89,16 @@ final class RoomWalk: WalkCase {
         {
             XCTAssertLessThanOrEqual(try fling(hangs: hangs), 1, name)
         }
+        // One frame's way after the time of three, and then two in one twice, until the list is where it belongs.
+        for place in [12, 20, 45, 60, 70] {
+            let late = [place: 3.0, place + 1: 1, place + 2: 1]
+            let ways = [place + 1: 2.0, place + 2: 2]
+            XCTAssertLessThanOrEqual(try fling(hangs: ways, late: late), 1, "late at \(place)")
+            for by in [3.0, -3, 30, -30] {
+                let shifted = try fling(hangs: ways, late: late, shift: (place + 5, by), back: true)
+                XCTAssertGreaterThan(shifted, 1, "late at \(place), a frame after it: \(by)")
+            }
+        }
         for by in [3.0, -3, 30, -30] {
             for place in [3, 5, 8, 15, 20, 21, 30, 45, 75] {
                 XCTAssertGreaterThan(try fling(shift: (place, by)), 1, "\(place): \(by)")
@@ -131,13 +141,14 @@ final class RoomWalk: WalkCase {
     }
 
     /// The worst that the judge finds, 3,000 points a second at the beginning. `hangs`: how many frames long one is;
-    /// from the frame of `shift` on all are off by so much, or that one alone; before `page` the oldest message is
-    /// the first, and its upper end `room` points away at last. `turned`: the judge has to say that it met the end.
+    /// `late`: how many it took, where that is not the same; from the frame of `shift` on all are off by so much, or
+    /// that one alone; before `page` the oldest message is the first, and its upper end `room` points away at last.
+    /// `turned`: the judge has to say that it met the end.
     @MainActor
     private func fling(
-        hangs: [Int: Double] = [:], shift: (at: Int, by: Double) = (0, 0), back: Bool = false,
-        slowed: (at: Int, by: Double) = (0, 1), shrinks: Double = 0, page: Int? = nil, room: Double? = nil,
-        turned: Bool = false
+        hangs: [Int: Double] = [:], late: [Int: Double] = [:], shift: (at: Int, by: Double) = (0, 0),
+        back: Bool = false, slowed: (at: Int, by: Double) = (0, 1), shrinks: Double = 0, page: Int? = nil,
+        room: Double? = nil, turned: Bool = false
     ) throws -> Double {
         var (frames, time, place, speed) = ([FrameLog.Frame](), 0.0, 0.0, 3.0)
         for number in 0..<90 {
@@ -145,7 +156,7 @@ final class RoomWalk: WalkCase {
             let left = pow(0.998, long * 1000 / 60)
             place += speed / -log(0.998) * (1 - left)
             speed *= left * (number == slowed.at ? slowed.by : 1)
-            time += long
+            time += late[number] ?? long
             let isOff = back ? number == shift.at : number >= shift.at
             let bottom = ((place + (isOff ? shift.by : 0)) * 3).rounded() / 3
             let top = bottom - (number >= 30 ? 900 - shrinks : 900)
