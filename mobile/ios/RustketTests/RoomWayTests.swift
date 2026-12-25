@@ -178,20 +178,21 @@ final class RoomWayTests: RoomReadingTestCase {
 
     /// An edit makes the row anew.
     func testAnEditLeavesTheLight() async throws {
-        try await open(timeline())
+        // Its time does not pass: a slow machine needs longer to look.
+        try await open(timeline(), clock: ManualClock().model)
         try await goTo("100")
         XCTAssertEqual(try litLines(), ["m:100"])
         try await stage.publish(timeline(edited: "100", version: 2), in: room)
         try await waitUntil("the edit") {
             Ear.element("row.100", in: self.stage.window)?.label.contains("other words") ?? false
         }
-        XCTAssertEqual(try reading.lit, "m:100", "too late to look")
+        XCTAssertEqual(try reading.lit, "m:100")
         XCTAssertEqual(try litLines(), ["m:100"])
     }
 
     /// Cells go from line to line.
     func testNoOtherLineIsLitByTheSameCell() async throws {
-        try await open(timeline())
+        try await open(timeline(), clock: ManualClock().model)
         try await goTo("100")
         let cell = try XCTUnwrap(cell("m:100"))
         var others = 0
@@ -205,7 +206,7 @@ final class RoomWayTests: RoomReadingTestCase {
         }
         controller.scrollViewDidEndDecelerating(list)
         XCTAssertGreaterThan(others, 0, "the cell was not used again")
-        XCTAssertEqual(try reading.lit, "m:100", "too late to look")
+        XCTAssertEqual(try reading.lit, "m:100")
         XCTAssertEqual(try litLines(), [])
         list.contentOffset.y -= 3600
         try await stage.frames(5)

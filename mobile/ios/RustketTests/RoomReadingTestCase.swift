@@ -40,8 +40,10 @@ class RoomReadingTestCase: XCTestCase {
 
     func unread(_ numbers: Range<Int>) -> TimelineSnapshot { unread(rows(numbers)) }
 
-    func open(_ timeline: TimelineSnapshot, _ size: UIContentSizeCategory = .large) async throws {
-        stage = try await RoomStage(size: size)
+    func open(
+        _ timeline: TimelineSnapshot, _ size: UIContentSizeCategory = .large, clock: ModelClock = .system
+    ) async throws {
+        stage = try await RoomStage(size: size, clock: clock)
         room = try await stage.open(timeline)
         try await rest()
     }
