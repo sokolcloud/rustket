@@ -88,6 +88,11 @@ pub enum Message {
     SecretsReady(SecretsReady),
     SystemTheme(iced::theme::Mode),
     WindowFocused(bool),
+    WindowResized,
+    /// The window kept its size for a moment after the resize with this stamp.
+    WindowSettled(u64),
+    /// The window's size (in units of the zoom) and whether it is maximized.
+    WindowSeen(iced::Size, bool),
     Tick,
     AddServer(add_server::Message),
     /// The terms of use screen (`crate::screens::terms`).
@@ -437,6 +442,9 @@ impl Message {
             Self::SecretsReady(..)
             | Self::SystemTheme(..)
             | Self::WindowFocused(..)
+            | Self::WindowResized
+            | Self::WindowSettled(..)
+            | Self::WindowSeen(..)
             | Self::Tick
             | Self::AddServer(..)
             | Self::Terms(..)

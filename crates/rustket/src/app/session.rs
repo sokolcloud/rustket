@@ -550,7 +550,7 @@ impl App {
     ) -> Task<Message> {
         let mut tasks = Vec::new();
         if self.config.clear_secret_deletions(cleared) {
-            tasks.push(self.save_config());
+            tasks.push(self.save_config_unasked());
         }
         // After the clear: a purge queued behind this one reads what is left.
         tasks.push(self.secret_write_done());

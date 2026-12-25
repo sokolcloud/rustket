@@ -280,7 +280,7 @@ fn checked(
     let mut tasks = Vec::new();
     if out.record {
         app.ui_state.update_last_check = Some(now());
-        tasks.push(app.save_config());
+        tasks.push(app.save_config_unasked());
     }
     match out.notice {
         Some(Notice::UpToDate) => {
@@ -502,6 +502,26 @@ mod tests {
         assert!(subscription(&app).is_none());
         send(&mut app, Msg::Check(CheckOrigin::Manual));
         assert!(matches!(app.updater.phase, Phase::Idle));
+    }
+
+    /// The time of a check is not worth a config that was not read.
+    #[tokio::test]
+    async fn a_check_does_not_replace_a_config_that_was_not_read() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("later");
+        let (mut app, _) = App::new(Flags {
+            config_dir: Some(dir.clone()),
+            secrets: SecretsMode::Memory,
+            ..Flags::default()
+        });
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        std::fs::write(&file, "kept").unwrap();
+        assert!(app.updater.start_check(CheckOrigin::Tick));
+        send(&mut app, Msg::Checked(CheckOrigin::Tick, Ok(None)));
+        app.flush_config();
+        assert!(app.ui_state.update_last_check.is_some());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "kept");
     }
 
     #[tokio::test]

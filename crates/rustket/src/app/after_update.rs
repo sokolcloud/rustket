@@ -61,6 +61,7 @@ impl App {
     /// Applies pending workspace changes to derived views and fetches wanted images.
     pub(super) fn after_update(&mut self) -> Task<Message> {
         rustket_ui::widget::rest_spinners(self.desktop.hidden);
+        self.desktop.maximized = super::window::maximized(&self.config);
         let mut tasks = vec![self.sync_room_visibility()];
         tasks.push(self.server_policy_after_update());
         if images::set_disk_cap_mb(self.config.ui.image_cache_mb) {

@@ -225,6 +225,9 @@ pub struct Desktop {
     enabled: bool,
     /// The window is hidden to the tray.
     pub hidden: bool,
+    /// The window was maximized when it was last seen, or is saved so: the
+    /// size it goes back to.
+    pub maximized: Option<crate::app::window::Plain>,
     pub focused: bool,
     /// An X11 session: the focus is asked for ([`focus`]).
     x11: bool,
@@ -289,6 +292,7 @@ impl Desktop {
             sound: sound::Sound::system(),
             enabled: true,
             hidden: false,
+            maximized: None,
             focused: true,
             x11: cfg!(target_os = "linux") && !wayland_session(),
             x11_window: None,
@@ -471,9 +475,17 @@ impl Desktop {
 
     /// Shows and raises the window.
     pub fn show_window(&mut self) -> Task<Message> {
-        self.hidden = false;
+        let hidden = std::mem::take(&mut self.hidden);
         if !self.enabled {
             return Task::none();
+        }
+        // An X11 window manager forgets the state of a window that is hidden,
+        // and the size it goes back to.
+        if hidden
+            && self.x11
+            && let Some(plain) = self.maximized
+        {
+            return plain.show_maximized(window::show());
         }
         window::show()
     }

@@ -226,7 +226,7 @@ impl App {
         }
         tasks.push(self.arm_quiet_timer(next, now));
         if save {
-            tasks.push(self.save_config());
+            tasks.push(self.save_config_unasked());
         }
         Task::batch(tasks)
     }
@@ -381,7 +381,7 @@ impl App {
         if given_up {
             self.quiet.failures.remove(&sid);
         }
-        self.save_config()
+        self.save_config_unasked()
     }
 
     fn arm_quiet_timer(&mut self, next: Option<i64>, now: i64) -> Task<Message> {

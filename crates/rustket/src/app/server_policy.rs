@@ -153,7 +153,7 @@ impl App {
             }
         }
         if !added.is_empty() {
-            tasks.push(self.save_config());
+            tasks.push(self.save_config_unasked());
         }
         let sids: Vec<ServerId> = self.servers.keys().cloned().collect();
         let mut pins_later = Vec::new();
@@ -373,7 +373,7 @@ impl App {
         }
         entry.display_name.clone_from(&name);
         s.name = name;
-        self.save_config()
+        self.save_config_unasked()
     }
 
     /// After every update: the status menus offer "Remove workspace" only

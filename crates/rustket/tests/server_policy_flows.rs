@@ -206,6 +206,25 @@ fn managed_servers_are_added_once() {
     assert_eq!(a.config.servers.len(), 2, "a second start adds nothing");
 }
 
+/// Managed servers added without a person, at the start and at a refresh, do
+/// not replace a config that was not read.
+#[test]
+fn managed_servers_do_not_replace_a_config_that_was_not_read() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("later");
+    let managed = |url| policy(&[("ManagedServers", list(&[url]))]);
+    let mut a = app(&dir, managed("https://a.example"));
+    a.flush_config();
+    assert!(!dir.join("config.toml").exists());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.toml"), "kept").unwrap();
+    let _ = a.set_policy(managed("https://b.example"));
+    a.flush_config();
+    assert_eq!(a.config.servers.len(), 2);
+    let text = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+    assert_eq!(text, "kept");
+}
+
 /// An entry that differs only by case, default port or trailing slash is
 /// the managed server, used as it is.
 #[test]

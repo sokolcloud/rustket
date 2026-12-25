@@ -927,6 +927,7 @@ const SERVER_KEYS: &[&str] = &[
     "status_expiry",
     "e2e_kept_passphrases",
     "http_confirmed_url",
+    "encrypted_rooms_kept",
     "added_at",
     "sort_order",
 ];
@@ -1006,13 +1007,18 @@ impl AppConfig {
     /// Loads `dir/config.toml`. A missing file yields defaults; an unparsable one
     /// is renamed to `config.toml.broken-<ts>` and defaults are returned.
     pub fn load(dir: &Path) -> Result<Self, ConfigError> {
+        Ok(Self::load_existing(dir)?.unwrap_or_default())
+    }
+
+    /// Like [`Self::load`], `None` when there is no file.
+    pub fn load_existing(dir: &Path) -> Result<Option<Self>, ConfigError> {
         let path = dir.join(CONFIG_FILE);
         let text = match fs::read_to_string(&path) {
             Ok(t) => t,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-                Self::move_aside(&path, "not UTF-8")?;
-                return Ok(Self::default());
+                Self::move_aside(&path, "corrupted: not UTF-8")?;
+                return Ok(Some(Self::default()));
             }
             Err(e) => return Err(io_err(&path)(e)),
         };
@@ -1021,11 +1027,11 @@ impl AppConfig {
                 if dirty && let Err(e) = c.save(dir) {
                     tracing::warn!(error = %e, "config: cannot write back repaired server ids");
                 }
-                Ok(c)
+                Ok(Some(c))
             }
             Err(reason) => {
-                Self::move_aside(&path, &reason)?;
-                Ok(Self::default())
+                Self::move_aside(&path, &format!("corrupted: {reason}"))?;
+                Ok(Some(Self::default()))
             }
         }
     }
@@ -1194,13 +1200,25 @@ impl AppConfig {
         changed
     }
 
+    /// Renames a `dir/config.toml` that was never read, as [`Self::load`]
+    /// does with a broken one; nothing when there is none.
+    pub fn move_unread_aside(dir: &Path) -> Result<(), ConfigError> {
+        let path = dir.join(CONFIG_FILE);
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io_err(&path)(e)),
+            Ok(_) => Self::move_aside(&path, "it was not read at the start"),
+        }
+    }
+
     fn move_aside(path: &Path, reason: &str) -> Result<(), ConfigError> {
         let ts = chrono::Utc::now().timestamp();
         let mut broken = path.as_os_str().to_owned();
         broken.push(format!(".broken-{ts}"));
         let broken = PathBuf::from(broken);
-        tracing::warn!(path = %path.display(), moved_to = %broken.display(), %reason, "config file is corrupted; using defaults");
-        fs::rename(path, &broken).map_err(io_err(path))
+        fs::rename(path, &broken).map_err(io_err(path))?;
+        tracing::warn!(path = %path.display(), moved_to = %broken.display(), %reason, "config file moved aside");
+        Ok(())
     }
 
     /// Writes `dir/config.toml` atomically (temp file + rename, mode 0600),
@@ -1596,6 +1614,26 @@ mod tests {
         assert!(names[0].starts_with("config.toml.broken-"), "{names:?}");
     }
 
+    /// Whether there was a file is told apart from its content; a file moved
+    /// aside unread leaves its trace.
+    #[test]
+    fn a_missing_file_is_not_a_read_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = || AppConfig::load_existing(dir.path()).unwrap();
+        assert_eq!(load(), None);
+        AppConfig::move_unread_aside(dir.path()).unwrap();
+        assert!(AppConfig::never_saved(dir.path()));
+        for text in ["", "this is [not toml"] {
+            fs::write(dir.path().join(CONFIG_FILE), text).unwrap();
+            assert!(load().is_some(), "{text}");
+        }
+        assert_eq!(load(), None);
+        fs::write(dir.path().join(CONFIG_FILE), "").unwrap();
+        AppConfig::move_unread_aside(dir.path()).unwrap();
+        assert_eq!(load(), None);
+        assert!(!AppConfig::never_saved(dir.path()));
+    }
+
     #[test]
     fn wrong_types_fall_back_per_field() {
         let c = AppConfig::parse("servers = 5\nrecent_emoji = [1, \":joy:\"]").unwrap();
@@ -1765,6 +1803,7 @@ mod tests {
         );
         s.e2e_kept_passphrases = vec!["u".into()];
         s.http_confirmed_url = Some("http://a.example".into());
+        s.encrypted_rooms_kept = true;
         c.add_server(s);
         c.ensure_device_id();
         c.mark_secret_deletion("rustket:s:u");
@@ -1813,6 +1852,72 @@ mod tests {
             keys(t["servers"][0].as_table().unwrap()),
             sorted(SERVER_KEYS)
         );
+    }
+
+    /// The keys serde reads for `T` (its fields that are not skipped).
+    fn fields_of<'de, T: Deserialize<'de>>() -> Vec<&'static str> {
+        struct Ask<'a>(&'a mut Vec<&'static str>);
+        impl<'de> serde::Deserializer<'de> for Ask<'_> {
+            type Error = serde::de::value::Error;
+            fn deserialize_any<V: serde::de::Visitor<'de>>(
+                self,
+                _: V,
+            ) -> Result<V::Value, Self::Error> {
+                Err(serde::de::Error::custom("not a struct"))
+            }
+            fn deserialize_struct<V: serde::de::Visitor<'de>>(
+                self,
+                _: &'static str,
+                fields: &'static [&'static str],
+                _: V,
+            ) -> Result<V::Value, Self::Error> {
+                self.0.extend(fields);
+                Err(serde::de::Error::custom("fields read"))
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str
+                string bytes byte_buf option unit unit_struct newtype_struct
+                seq tuple tuple_struct map enum identifier ignored_any
+            }
+        }
+        let mut fields = Vec::new();
+        let _ = T::deserialize(Ask(&mut fields));
+        fields
+    }
+
+    /// Each list of known keys names every field of its struct, also one
+    /// that is written only when it is set.
+    #[test]
+    fn known_keys_are_the_fields_of_their_structs() {
+        for (what, mut fields, known) in [
+            ("config", fields_of::<AppConfig>(), APP_KEYS),
+            ("ui", fields_of::<UiPrefs>(), UI_KEYS),
+            ("server", fields_of::<ServerEntry>(), SERVER_KEYS),
+            ("window", fields_of::<WindowGeometry>(), WINDOW_KEYS),
+        ] {
+            let mut known = known.to_vec();
+            fields.sort_unstable();
+            known.sort_unstable();
+            assert!(!fields.is_empty(), "{what}");
+            assert_eq!(fields, known, "{what}");
+        }
+    }
+
+    /// A field written only when it is set goes from the file once it is
+    /// cleared, instead of coming back as an unknown key.
+    #[test]
+    fn a_cleared_server_flag_does_not_come_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = AppConfig::default();
+        let mut s = ServerEntry::new("https://a.example", "A");
+        s.encrypted_rooms_kept = true;
+        c.add_server(s);
+        c.save(dir.path()).unwrap();
+        let mut c = AppConfig::load(dir.path()).unwrap();
+        assert!(c.servers[0].encrypted_rooms_kept);
+        c.servers[0].encrypted_rooms_kept = false;
+        c.save(dir.path()).unwrap();
+        assert!(!AppConfig::load(dir.path()).unwrap().servers[0].encrypted_rooms_kept);
     }
 
     #[test]

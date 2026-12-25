@@ -24,6 +24,7 @@ mod subscription;
 mod sync;
 mod uikit;
 mod view;
+pub mod window;
 #[cfg(test)]
 pub(crate) use view::layered;
 
@@ -300,6 +301,8 @@ pub struct App {
     /// Servers removed in this run.
     former: Vec<answers::Former>,
     save_stamp: u64,
+    /// Counts the resizes of the window (`app::window`).
+    window_stamp: u64,
     pub desktop: crate::desktop::Desktop,
     /// The unread signals over all servers and the scheme, last given to
     /// `desktop` (Rocket.Chat's signal is zero under the Rustket scheme).
@@ -371,13 +374,14 @@ impl App {
                 .clone()
                 .or_else(|| AppConfig::default_dir().ok())
         };
-        let mut config = match &config_dir {
-            Some(dir) => AppConfig::load(dir).unwrap_or_else(|e| {
+        let read = config_dir.as_deref().and_then(|dir| {
+            AppConfig::load_existing(dir).unwrap_or_else(|e| {
                 tracing::warn!(error = %e, "config unreadable; using defaults");
-                AppConfig::default()
-            }),
-            None => AppConfig::default(),
-        };
+                None
+            })
+        });
+        let was_read = read.is_some();
+        let mut config = read.unwrap_or_default();
         if let Some(s) = flags.indicator_scheme {
             config.ui.indicator_scheme = s;
         }
@@ -399,7 +403,7 @@ impl App {
         let start_minimized = config.ui.start_minimized
             && !crate::legal::terms_pending(&config)
             && !policy.is_blocked();
-        let desktop = if flags.desktop {
+        let mut desktop = if flags.desktop {
             crate::desktop::Desktop::system(&rustket_core::config::UiPrefs {
                 start_minimized,
                 ..config.ui.clone()
@@ -407,11 +411,14 @@ impl App {
         } else {
             crate::desktop::Desktop::new()
         };
+        desktop.maximized = window::maximized(&config);
         // A window that starts hidden may never report losing the focus.
         let focused = !(flags.desktop && start_minimized);
         crate::room::emoji_picker::set_recent(&config.recent_emoji);
         let ui_state = config_dir.as_deref().map(UiState::load).unwrap_or_default();
-        let writer = config_dir.clone().and_then(ConfigWriter::spawn);
+        let writer = config_dir
+            .clone()
+            .and_then(|dir| ConfigWriter::spawn(dir, was_read));
         let kept_rooms = config_dir.as_deref().map(crate::e2e::kept::KeptRooms::new);
         let mut servers = BTreeMap::new();
         for entry in &config.servers {
@@ -488,6 +495,7 @@ impl App {
             unconfirmed: Vec::new(),
             former: Vec::new(),
             save_stamp: 0,
+            window_stamp: 0,
             desktop,
             last_unread: Default::default(),
             calls: crate::videoconf::Calls::default(),
@@ -505,7 +513,7 @@ impl App {
         };
         app.active = app.initial_active(app.config.active_server.clone());
         if added_servers {
-            let _ = app.save_config();
+            let _ = app.save_config_unasked();
         }
         let wanted = app.startup_token_reads();
         let mode = flags.secrets;
@@ -543,12 +551,13 @@ impl App {
         } else {
             Task::none()
         };
+        let window = app.open_as_saved();
         // Image disk cache cap (Settings → Storage).
         images::set_disk_cap_mb(app.config.ui.image_cache_mb);
         let trim = images::trim_task(app.images.disk_dir(), Message::Noop);
         (
             app,
-            Task::batch([open, theme, handler, media, maximized, trim]),
+            Task::batch([open, theme, handler, media, maximized, window, trim]),
         )
     }
 
@@ -700,6 +709,16 @@ impl App {
     pub(crate) fn save_config(&self) -> Task<Message> {
         if let Some(w) = &self.writer {
             w.save(self.config_to_save(), self.ui_state.clone());
+        }
+        Task::none()
+    }
+
+    /// [`Self::save_config`] for what runs without a person (a timer, the
+    /// start, the window, an answer of the server): it never replaces a file
+    /// that was not read (`crate::config_writer`).
+    pub(crate) fn save_config_unasked(&self) -> Task<Message> {
+        if let Some(w) = &self.writer {
+            w.save_unasked(self.config_to_save(), self.ui_state.clone());
         }
         Task::none()
     }
@@ -1257,6 +1276,9 @@ impl App {
                 }
                 Task::none()
             }
+            Message::WindowResized => self.on_window_resized(),
+            Message::WindowSettled(stamp) => self.on_window_settled(stamp),
+            Message::WindowSeen(size, maximized) => self.on_window_seen(size, maximized),
             Message::SaveDebounced(stamp) => {
                 if stamp == self.save_stamp {
                     return self.save_config();

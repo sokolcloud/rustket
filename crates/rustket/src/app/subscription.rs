@@ -189,6 +189,7 @@ impl App {
             _ => None,
         }));
         subs.push(window::close_requests().map(Message::CloseRequested));
+        subs.push(window::resize_events().map(|_| Message::WindowResized));
         if self.custom_chrome() {
             subs.push(
                 window::resize_events()

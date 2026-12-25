@@ -202,6 +202,7 @@ fn main() -> iced::Result {
         rustket::workspace::titlebar::saved_system_title_bar(config_dir.as_deref());
     // macOS keeps the native frame and traffic lights in either layout.
     let decorations = system_title_bar || rustket::workspace::titlebar::NATIVE_FRAME;
+    let opening = rustket::app::window::saved(config_dir.as_deref(), &policy);
     let flags = Flags {
         urls,
         listener,
@@ -222,12 +223,13 @@ fn main() -> iced::Result {
         .scale_factor(App::scale_factor)
         .window(iced::window::Settings {
             icon: rustket::desktop::icon::window_icon(),
+            size: opening.size,
+            maximized: opening.maximized,
             decorations,
             min_size: Some(rustket::workspace::titlebar::MIN_WINDOW_SIZE),
             platform_specific: platform_specific(),
             ..Default::default()
         })
-        .window_size((1280.0, 820.0))
         // Closing goes through `Message::CloseRequested` (flushes the config).
         .exit_on_close_request(false)
         .run()

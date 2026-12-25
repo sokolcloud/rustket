@@ -85,7 +85,7 @@ impl App {
             }
         }
         if save {
-            self.save_config()
+            self.save_config_unasked()
         } else {
             Task::none()
         }
