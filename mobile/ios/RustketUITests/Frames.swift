@@ -34,6 +34,21 @@ final class FrameLog {
 
         func line(_ id: String) -> Line? { lines?.first { $0.id == id } }
 
+        /// At least half of the message lies where nothing covers it, or as much as half of that place: what the
+        /// app takes for seen when the list is at rest or goes with the finger.
+        func shows(_ id: String) -> Bool {
+            guard let line = line(id), let free else { return false }
+            let (height, area) = (line.bottom - line.top, free.upperBound - free.lowerBound)
+            let inside = min(free.upperBound, line.bottom) - max(free.lowerBound, line.top)
+            return inside > 0 && (inside * 2 >= height || inside * 2 >= area)
+        }
+
+        /// Wholly where nothing covers it.
+        func showsWhole(_ id: String) -> Bool {
+            guard let line = line(id), let free else { return false }
+            return line.top >= free.lowerBound - 1 && line.bottom <= free.upperBound + 1
+        }
+
         var messages: [Line] { (lines ?? []).filter { $0.id.hasPrefix("m:") } }
 
         /// The first message that begins where nothing lies over the list.

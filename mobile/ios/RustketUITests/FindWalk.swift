@@ -1,8 +1,7 @@
 import XCTest
 
 /// Pass 11: finding a room, by the search, by the display's choices, by its picture and by a link. One
-/// sequence per test, each from a fresh start on a server of its own. In none of them the app asks the server
-/// to mark anything as read.
+/// sequence per test, each from a fresh start on a server of its own.
 final class FindWalk: WalkCase {
     /// What "le" finds in the scene `rooms`: by the names that show, and by the user names.
     private static let found = [
@@ -144,10 +143,12 @@ final class FindWalk: WalkCase {
         try await walk.openSearch()
         try await walk.search("le")
         try await walk.needLines(Self.found)
-        let lines = try walk.rooms.lines
+        let before = try walk.rooms.lines
         walk.element("room.demo-releases").tap()
         try await walk.needPlace("releases")
+        try await walk.needRead(server, "demo-releases")
         try await walk.goBack()
+        let lines = before.map { $0.id == "room.demo-releases" ? $0.asRead : $0 }
         try await walk.expectSearch("le", lines, after: "a room's page")
 
         try await walk.openDisplay()
@@ -163,7 +164,8 @@ final class FindWalk: WalkCase {
         try await walk.expectSearch("le", lines, after: "the background")
         try await walk.cancelSearch()
         try walk.expectTop("section.favorites")
-        try await walk.expectNothingRead(server, opened: true)
+        // Its one unread message stood on screen.
+        try await walk.expectOnlyRead(server, ["demo-releases"])
     }
 
     /// Before the first load there is nothing to search: neither "nothing found" nor "no conversations".
@@ -280,6 +282,8 @@ final class FindWalk: WalkCase {
         let (walk, server) = try await enter()
         try walk.openLink(to: "rid=demo-design", of: server)
         try await walk.needPlace("design")
+        // Not left before: a page that goes at once shows nobody its messages.
+        try await walk.needRead(server, "demo-design")
         // From one room's page to another's, by the name in the path.
         try walk.openLink(to: "path=direct/leo", of: server)
         try await walk.needPlace("Leo Fischer")
@@ -300,6 +304,7 @@ final class FindWalk: WalkCase {
         try walk.openLink(to: "path=channel/releases", of: server)
         try await walk.needNoDisplay()
         try await walk.needPlace("releases")
+        try await walk.needRead(server, "demo-releases", after: 1)
         try await walk.goBack()
 
         try await walk.openMenu()
@@ -321,7 +326,8 @@ final class FindWalk: WalkCase {
         try await walk.needPlace("design")
         try await walk.goBack()
         try walk.expectTop("section.favorites")
-        try await walk.expectNothingRead(server, opened: true)
+        // Each by its one unread message, which stood on screen; the others were read before.
+        try await walk.expectOnlyRead(server, ["demo-design", "demo-releases"])
     }
 
     /// A room that is not in the list: the search is left, and a message says so above the field.
@@ -362,12 +368,13 @@ final class FindWalk: WalkCase {
 
         try walk.openLink(to: "path=channel/design", of: first)
         try await walk.needPlace("design")
+        try await walk.needRead(first, "demo-design")
         try await walk.goBack()
         walk.site = first.address
         try await walk.needRoomsTitle()
         try walk.expectTop("section.favorites")
         try await walk.shoot("other-01-rooms", audited: true)
-        try await walk.expectNothingRead(first, opened: true)
+        try await walk.expectOnlyRead(first, ["demo-design"])
         try await walk.expectNothingRead(second)
     }
 

@@ -28,6 +28,8 @@ final class RoomsGalleryWalk: WalkCase {
         try await walk.needOnline()
         try await walk.shoot("account", to: walk.button("home.remove"))
         try await walk.goBack()
+        // Only two threads of the room are unread, and those stay so.
+        try await walk.expectOnlyRead(server, [])
 
         guard walk.pass.hasPrefix("10") else { return }
         try await walk.turn()

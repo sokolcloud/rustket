@@ -29,6 +29,22 @@ extension AppModel {
     /// still sliding away keeps the one it began with, which shows its last messages.
     public func room(_ rid: String) -> RoomModel? { openRooms.model(rid) }
 
+    /// The model of a room that came among `places`.
+    func opened(_ rid: String) -> RoomModel? {
+        guard !closed, let id = navigator.path?.server else { return nil }
+        return account(id)?.room(
+            rid, isInFront: { [weak self] in self?.roomInFront == rid },
+            onGone: { [weak self] in self?.leaveGoneRoom(rid, of: id) })
+    }
+
+    /// The room that is before the person's eyes as far as the app knows; nil: none. A sheet of a view is the
+    /// list's to know.
+    var roomInFront: String? {
+        guard !closed, case .home = screen else { return nil }
+        return FrontRules.room(
+            places, isActive: openRooms.isActive, isCovered: browser.isUp || leave.ask != nil || warning != nil)
+    }
+
     /// Whether the workspace's rooms are on top with nothing over them: a tap that comes late does nothing.
     public func showsRooms(of id: String) -> Bool {
         !closed && screen == .home(id: id) && places.isEmpty && !browser.isUp && leave.ask == nil && warning == nil

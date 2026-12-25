@@ -38,7 +38,7 @@ extension Walk {
     // What shows
 
     var timeline: TimelineShown {
-        get throws { TimelineShown(try app.snapshot()) }
+        get throws { TimelineShown(try app.snapshot(), free: frames?.last?.free) }
     }
 
     var isLargest: Bool { pass.hasSuffix("largest-th") }
@@ -81,7 +81,15 @@ extension Walk {
     // Moving in the list
 
     /// With momentum, to older messages.
-    func fling() { list.swipeDown(velocity: 6000) }
+    func fling() {
+        let (free, whole) = (free, list.frame)
+        // A swipe begins in the middle of the list, where at the largest text the bar over unread messages can lie.
+        guard !free.contains(CGPoint(x: whole.midX, y: whole.midY)) else { return list.swipeDown(velocity: 6000) }
+        let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: free.midX, dy: free.minY + 20)).press(
+            forDuration: 0, thenDragTo: origin.withOffset(CGVector(dx: free.midX, dy: free.maxY - 10)),
+            withVelocity: 6000, thenHoldForDuration: 0)
+    }
 
     /// Without momentum, by almost a screen; `older`: to what lies above.
     func scroll(older: Bool) {
@@ -141,6 +149,20 @@ extension Walk {
         try await need(button("timeline.retry"), "timeline.retry")
         // It is higher than the ring was.
         try await reachTop()
+    }
+
+    /// Taps "Retry" in the first line of the list. The button to the newest message can lie over its middle, and
+    /// after a faster drag the list would take it under the bar over unread messages.
+    func tapRetry() async throws {
+        let (retry, newest) = (button("timeline.retry"), button("button.newest"))
+        for _ in 0..<10 {
+            try await needRest()
+            let end = newest.exists ? min(newest.frame.minY, free.maxY) : free.maxY
+            let middle = retry.frame.midY
+            if middle > free.minY + 10, middle < end - 10 { return retry.tap() }
+            drag(by: middle < end - 10 ? 70 : -70, in: free, velocity: 60)
+        }
+        throw Stuck(what: "\"Retry\" cannot be brought to where nothing covers it")
     }
 
     // What every frame shows

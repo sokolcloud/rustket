@@ -202,7 +202,7 @@ final class RoomPagingTests: XCTestCase {
             for (step, error) in [nil, error, error].enumerated() {
                 try room.publish(
                     Records.timeline(
-                        rows, version: version + UInt64(step), more: true, loading: error == nil, error: error))
+                        rows, more: true, loading: error == nil, error: error, version: version + UInt64(step)))
             }
             throw FfiError.Server(reason: "HTTP 500")
         }
@@ -222,7 +222,7 @@ final class RoomPagingTests: XCTestCase {
         let error = ErrorInfo(kind: .server, reason: "HTTP 500")
         let sentence = Sentences.inRoom(error)
         func timeline(_ version: UInt64, _ error: ErrorInfo?) -> TimelineSnapshot {
-            Records.timeline([], version: version, more: true, loading: error == nil, loaded: false, error: error)
+            Records.timeline([], more: true, loading: error == nil, loaded: false, error: error, version: version)
         }
         for isRingLate in [false, true] {
             let gate = Gate()

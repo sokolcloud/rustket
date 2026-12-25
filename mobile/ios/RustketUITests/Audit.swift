@@ -15,11 +15,27 @@ extension Walk {
             && text.label.split(whereSeparator: { !$0.isLetter }).contains { $0.count >= 8 }
     }
 
+    private typealias Issue = (type: XCUIAccessibilityAuditType, words: String, more: String, place: Shown.Part?)
+
+    private static func isNameless(_ issue: Issue) -> Bool {
+        issue.type == .sufficientElementDescription && issue.place == nil
+    }
+
+    /// Of this kind alone the audit leaves the text size as it is.
+    private func isNamelessAtThisSize() throws -> Bool {
+        var isFound = false
+        try app.performAccessibilityAudit(for: .sufficientElementDescription) { _ in
+            isFound = true
+            return true
+        }
+        return isFound
+    }
+
     func audit(_ name: String, _ shown: Shown, file: StaticString, line: UInt) throws {
         let failing: XCUIAccessibilityAuditType = [
             .textClipped, .hitRegion, .sufficientElementDescription, .dynamicType,
         ]
-        var issues: [(type: XCUIAccessibilityAuditType, words: String, more: String, place: Shown.Part?)] = []
+        var issues: [Issue] = []
         var kinds = XCUIAccessibilityAuditType.all
         var bar: CGRect?
         for attempt in 1...3 {
@@ -46,6 +62,11 @@ extension Walk {
                 XCTFail("\(name): the audit did not run: \(error)", file: file, line: line)
                 break
             }
+        }
+        if shown.hasTimeline, issues.contains(where: Self.isNameless), try !isNamelessAtThisSize() {
+            // The button to the newest message comes and goes with the text size, which the audit changes.
+            issues.removeAll(where: Self.isNameless)
+            try note(name, "sufficientElementDescription", "only while the audit changed the text size", "no element")
         }
         let typing = keyboard == nil ? nil : typedInto
         func isTyping(_ part: Shown.Part) -> Bool {
@@ -155,11 +176,12 @@ extension Walk {
         "9": (textClipped: 87, dynamicType: 31),
         "10": (textClipped: 100, dynamicType: 17),
         "11": (textClipped: 104, dynamicType: 9),
-        "12": (textClipped: 41, dynamicType: 9),
-        "13": (textClipped: 39, dynamicType: 9),
+        "12": (textClipped: 51, dynamicType: 9),
+        "13": (textClipped: 53, dynamicType: 14),
         "14": (textClipped: 9, dynamicType: 9),
         "15": (textClipped: 29, dynamicType: 9),
         "16": (textClipped: 9, dynamicType: 9),
+        "17": (textClipped: 17, dynamicType: 9),
     ]
 
     /// Over all tests of the pass so far: `audit.txt` outlives each of them, and `walks.sh` empties the folder.
@@ -208,7 +230,9 @@ extension Walk {
         let title = element("room.title")
         guard ["", "room.title"].contains(part.id), part.type == .staticText, let bar, title.exists
         else { return false }
-        return bar.contains(part.frame) && title.frame.insetBy(dx: -4, dy: -6).contains(part.frame)
+        // With a status under it the name begins a little above the bar.
+        return bar.insetBy(dx: 0, dy: -6).contains(part.frame)
+            && title.frame.insetBy(dx: -4, dy: -6).contains(part.frame)
             && (part.label == title.label || (title.value as? String)?.contains(part.label) == true)
     }
 

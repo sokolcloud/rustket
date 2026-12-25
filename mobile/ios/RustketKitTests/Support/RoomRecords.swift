@@ -18,27 +18,28 @@ extension Records {
     /// `text` counts for the revision, as in the facade.
     static func message(
         _ id: String, at ms: Int64 = 0, revision: UInt64 = 1, text: String = "", body: MessageBody? = nil,
-        follows: Bool = false
+        follows: Bool = false, mine: Bool = false, delivery: Delivery = .sent
     ) -> MessageRow {
         MessageRow(
             id: id, revision: revision, tsMs: ms,
-            author: Author(userId: "u", username: "leo", name: "Leo", avatarUrl: nil, isMe: false),
+            author: Author(userId: "u", username: "leo", name: "Leo", avatarUrl: nil, isMe: mine),
             body: body ?? .system(text: L10n.mobile_text(text: text)), edited: false,
             thread: nil, tmid: nil, inThread: nil,
-            attachments: [], moreAttachments: 0, partHidden: false, reactions: [], moreReactions: 0, delivery: .sent,
+            attachments: [], moreAttachments: 0, partHidden: false, reactions: [], moreReactions: 0, delivery: delivery,
             ephemeral: false, followsPrevious: follows)
     }
 
     static func timeline(
-        _ rows: [MessageRow] = [], rid: String = "general", epoch: UInt64 = 1, version: UInt64 = 1,
-        name: String = "general", more: Bool = false, loading: Bool = false, loaded: Bool = true,
-        error: ErrorInfo? = nil,
-        divider: String? = nil, typing: LocalizedText? = nil, saved: Bool = false, body: EncryptedBody? = nil
+        _ rows: [MessageRow] = [], rid: String = "general", epoch: UInt64 = 1, name: String = "general",
+        more: Bool = false, loading: Bool = false, loaded: Bool = true, error: ErrorInfo? = nil,
+        divider: String? = nil, typing: LocalizedText? = nil, saved: Bool = false, body: EncryptedBody? = nil,
+        reading: RoomReading = .notWaiting, first: String? = nil, version: UInt64 = 1, viewing: UInt64 = 1
     ) -> TimelineSnapshot {
         TimelineSnapshot(
             rid: rid, epoch: epoch, version: version, header: header(name, body: body), rows: rows, hasMoreBefore: more,
             loadingBefore: loading, firstPageLoaded: loaded, historyError: error, unreadDividerId: divider,
-            typing: typing, reading: .notWaiting, firstUnreadId: nil, thread: nil, savedRows: saved)
+            typing: typing, reading: reading, firstUnreadId: first, thread: nil, savedRows: saved,
+            viewing: viewing)
     }
 
     /// The same timeline with somebody typing, so that a test sees when it is drawn.
@@ -46,7 +47,19 @@ extension Records {
         Records.timeline(
             timeline.rows, rid: timeline.rid, epoch: timeline.epoch, name: timeline.header.name,
             more: timeline.hasMoreBefore, loading: timeline.loadingBefore, loaded: timeline.firstPageLoaded,
-            error: timeline.historyError, divider: timeline.unreadDividerId, typing: typing, saved: timeline.savedRows)
+            error: timeline.historyError, divider: timeline.unreadDividerId, typing: typing, saved: timeline.savedRows,
+            reading: timeline.reading, first: timeline.firstUnreadId, version: timeline.version,
+            viewing: timeline.viewing)
+    }
+
+    static func numbered(_ timeline: TimelineSnapshot, _ viewing: UInt64) -> TimelineSnapshot {
+        TimelineSnapshot(
+            rid: timeline.rid, epoch: timeline.epoch, version: timeline.version, header: timeline.header,
+            rows: timeline.rows, hasMoreBefore: timeline.hasMoreBefore, loadingBefore: timeline.loadingBefore,
+            firstPageLoaded: timeline.firstPageLoaded, historyError: timeline.historyError,
+            unreadDividerId: timeline.unreadDividerId, typing: timeline.typing, reading: timeline.reading,
+            firstUnreadId: timeline.firstUnreadId, thread: timeline.thread, savedRows: timeline.savedRows,
+            viewing: viewing)
     }
 
     /// Of the same content as another one with the same number.

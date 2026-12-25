@@ -134,7 +134,7 @@ final class RowViewTests: XCTestCase {
                 let controller = TimelineController(drawing)
                 controller.show(
                     RustketKit.TimelineView(
-                        epoch: 1, number: 1,
+                        epoch: 1, number: 1, viewing: 1,
                         lines: ids.enumerated().map { TimelineLine(id: $1, atMs: Int64($0), startsGroup: true) },
                         items: Dictionary(
                             uniqueKeysWithValues: ids.map { ($0, .message(RowValue(row.named($0), in: context))) }),
@@ -163,7 +163,7 @@ final class RowViewTests: XCTestCase {
         let controller = TimelineController(drawing)
         controller.show(
             RustketKit.TimelineView(
-                epoch: 1, number: 1, lines: lines, items: items, top: (.more, false), tapped: nil))
+                epoch: 1, number: 1, viewing: 1, lines: lines, items: items, top: (.more, false), tapped: nil))
         window.traitOverrides.preferredContentSizeCategory = .large
         window.rootViewController = controller
         let list = try XCTUnwrap(controller.view as? UICollectionView)
@@ -196,7 +196,7 @@ final class RowViewTests: XCTestCase {
                 let line = TimelineLine(id: "m:m", atMs: 0, startsGroup: true)
                 controller.show(
                     RustketKit.TimelineView(
-                        epoch: 1, number: 1, lines: [line],
+                        epoch: 1, number: 1, viewing: 1, lines: [line],
                         items: ["m:m": .message(RowValue(row, in: drawing.context()))], top: (.more, false),
                         tapped: nil))
                 window.traitOverrides.preferredContentSizeCategory = size

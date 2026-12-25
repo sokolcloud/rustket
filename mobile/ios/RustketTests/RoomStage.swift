@@ -81,7 +81,8 @@ final class RoomStage {
         window.traitOverrides.preferredContentSizeCategory = size
         window.overrideUserInterfaceStyle = style
         window.rootViewController = UIHostingController(rootView: Root(app: app, shown: shown))
-        window.isHidden = false
+        // Of a window that is not the key one nothing counts as read.
+        window.makeKeyAndVisible()
     }
 
     func close() async throws {
@@ -169,6 +170,9 @@ final class RoomStage {
         try XCTUnwrap(TimelineRecorder.frame(of: try XCTUnwrap(controller)))
     }
 
+    /// Until UIKit has laid out what the test has changed by hand.
+    func pause() async throws { try await Task.sleep(for: .milliseconds(100)) }
+
     func turn(_ to: UIInterfaceOrientationMask) async throws {
         let scene = try XCTUnwrap(window.windowScene)
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: to)) { _ in XCTFail("the phone was not turned") }
@@ -195,7 +199,7 @@ extension TimelineSnapshot {
             rid: rid, epoch: epoch, version: version + 1, header: header ?? self.header, rows: rows ?? self.rows,
             hasMoreBefore: hasMoreBefore, loadingBefore: loadingBefore, firstPageLoaded: firstPageLoaded,
             historyError: historyError, unreadDividerId: unreadDividerId, typing: typing, reading: reading,
-            firstUnreadId: firstUnreadId, thread: thread, savedRows: savedRows)
+            firstUnreadId: firstUnreadId, thread: thread, savedRows: savedRows, viewing: viewing)
     }
 }
 

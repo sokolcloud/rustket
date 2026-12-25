@@ -19,7 +19,8 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
         self.real = real
     }
 
-    /// "beginSuspended", "start", "suspend", "resume", and of the rooms "open", "older", "detach", in order.
+    /// "beginSuspended", "start", "suspend", "resume", and of the rooms "open", "older", "visible",
+    /// "hidden", "shown <id>", "markRead", "detach", in order.
     var calls: [String] { lock.withLock { recorded } }
 
     func count(_ call: String) -> Int { calls.filter { $0 == call }.count }
@@ -171,6 +172,21 @@ private final class RecordingRoom: RoomCalls {
     func loadOlder() async throws -> Bool {
         record("older")
         return try await real.loadOlder()
+    }
+
+    func setVisible(_ visible: Bool) {
+        record(visible ? "visible" : "hidden")
+        real.setVisible(visible)
+    }
+
+    func messageShown(_ messageId: String, viewing: UInt64) {
+        record("shown \(messageId)")
+        real.messageShown(messageId, viewing: viewing)
+    }
+
+    func markRead(includeThreads: Bool) async throws {
+        record(includeThreads ? "markReadWithThreads" : "markRead")
+        try await real.markRead(includeThreads: includeThreads)
     }
 
     func detach() {

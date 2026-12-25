@@ -1,7 +1,6 @@
 import XCTest
 
-/// Pass 8: the rooms, one sequence per test, each from a fresh start on a server of its own. In none of them
-/// the app asks the server to mark anything as read.
+/// Pass 8: the rooms, one sequence per test, each from a fresh start on a server of its own.
 final class RoomsWalk: WalkCase {
     @MainActor
     override func setUp() async throws {
@@ -40,13 +39,17 @@ final class RoomsWalk: WalkCase {
         try await walk.need(walk.element("timeline"), "timeline")
         try await walk.shoot("list-room")
         try await walk.goBack()
-        XCTAssertEqual(try walk.rooms.lines, before, "the list after a room's page")
+        // The room was read there.
+        try await walk.needMark("demo-design", false)
+        let after = before.map { $0.id == "room.demo-design" ? $0.asRead : $0 }
+        XCTAssertEqual(try walk.rooms.lines, after, "the list after a room's page")
         try await walk.openAccount()
         try await walk.needOnline()
         try await walk.shoot("list-account")
         try await walk.goBack()
-        XCTAssertEqual(try walk.rooms.lines, before, "the list after \"My account\"")
-        try await walk.expectNothingRead(server, opened: true)
+        XCTAssertEqual(try walk.rooms.lines, after, "the list after \"My account\"")
+        // Its one unread message stood on screen.
+        try await walk.expectOnlyRead(server, ["demo-design"])
     }
 
     /// In the middle of 300 channels rooms go to the top from below and from above, and nothing on screen

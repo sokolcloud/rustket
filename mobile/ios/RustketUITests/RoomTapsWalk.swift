@@ -1,7 +1,7 @@
 import XCTest
 
 /// Pass 15: a room without its server and one that goes, and what a tap in a message does. Each test from a fresh
-/// start on a server of its own; in none of them the app asks the server to mark anything as read.
+/// start on a server of its own.
 final class RoomTapsWalk: WalkCase {
     @MainActor
     override func setUp() async throws {
@@ -41,7 +41,8 @@ final class RoomTapsWalk: WalkCase {
         walk.expectStill(try walk.seen(since: mark), after: "\"Retry\"", bottoms: [old], changed: moving)
         try await walk.needLiveRoom()
         try await walk.shoot("lost-03-page")
-        try await walk.expectNothingRead(server, opened: true)
+        // The first unread message is far above.
+        try await walk.expectOnlyRead(server, [])
     }
 
     /// Of a room that was never open nothing is saved: without the server its first page fails, and "Retry" brings
@@ -67,7 +68,8 @@ final class RoomTapsWalk: WalkCase {
         try await walk.needRest()
         try walk.expectAtBottom("m:demo-quiet-h005")
         try await walk.shoot("failed-02-open")
-        try await walk.expectNothingRead(server, opened: true)
+        // It was read before.
+        try await walk.expectOnlyRead(server, [])
     }
 
     /// A tap on a link leaves for the browser, with the link's address: the mock is asked for its page. The room is
@@ -85,7 +87,8 @@ final class RoomTapsWalk: WalkCase {
         }
         try await walk.needRest()
         walk.expectStill(try walk.seen(since: mark), after: "a link")
-        try await walk.expectNothingRead(server, opened: true)
+        // It was read before.
+        try await walk.expectOnlyRead(server, [])
     }
 
     /// A link that no app takes is answered with a sentence: the simulator has no mail.
@@ -98,7 +101,8 @@ final class RoomTapsWalk: WalkCase {
         try await walk.expectMessage("mobile.room.no_app_for_link")
         XCTAssertEqual(walk.app.state, .runningForeground, "a link without an app leaves the app")
         try await walk.shoot("links-02-no-app", audited: true)
-        try await walk.expectNothingRead(server, opened: true)
+        // It was read before.
+        try await walk.expectOnlyRead(server, [])
     }
 
     @MainActor
@@ -132,7 +136,8 @@ final class RoomTapsWalk: WalkCase {
             seen.first { $0.lines != nil && $0.free != seen[0].free }, "the sentence came after the messages had gone")
         XCTAssertFalse(walk.element("room.demo-quiet").exists, "the list still has the room")
         try await walk.shoot("gone-01", audited: true)
-        try await walk.expectNothingRead(server, opened: true)
+        // It was read before.
+        try await walk.expectOnlyRead(server, [])
     }
 
     /// Started without the server: the saved messages, and that they are saved; then the server's, with no empty
@@ -180,7 +185,8 @@ final class RoomTapsWalk: WalkCase {
         let saved = try walk.words("mobile.cache.saved")
         XCTAssertEqual(walk.strip.dropFirst().first, saved, "no line about the saved messages")
         try await walk.shoot("offline-03-saved-room", still: false)
-        try await walk.expectNothingRead(server, opened: true)
+        // Of the one that is unread the first such message is far above.
+        try await walk.expectOnlyRead(server, [])
     }
 
     /// What a spoiler and an ignored author's message hold is nowhere before the tap, and the tapped row stays.
@@ -204,7 +210,8 @@ final class RoomTapsWalk: WalkCase {
             walk, "demo-blocks-spoiler",
             covered: ["the gardener", "The key lies under the mat", "The lamp is broken"],
             says: "mobile.room.spoiler", at: { CGPoint(x: $0.maxX - 8, y: $0.maxY - 6) })
-        try await walk.expectNothingRead(server, opened: true)
+        // By the message that the walk sent, which stood on screen when the room was opened.
+        try await walk.expectOnlyRead(server, ["demo-blocks"])
     }
 
     private static let besideLink = "under the blue chair"

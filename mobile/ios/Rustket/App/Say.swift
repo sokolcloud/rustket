@@ -19,7 +19,8 @@ enum Say {
         AccessibilityNotification.ScreenChanged().post()
     }
 
-    /// What VoiceOver stands on has changed under its double tap: it stays there and reads it again.
+    /// What VoiceOver stands on has changed under its double tap, or the list has gone to it: VoiceOver stands there
+    /// and reads it.
     static func changed(_ place: UIView) {
         #if DEBUG
             heard?(place)

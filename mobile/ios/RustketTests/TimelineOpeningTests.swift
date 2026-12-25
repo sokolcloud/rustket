@@ -46,14 +46,15 @@ final class TimelineOpeningTests: XCTestCase {
         }
     }
 
-    /// The last line ends where the free area does, also after that has become smaller.
-    private func expectEnd(_ what: String, line: UInt = #line) async throws {
+    /// The last line, or the one of `id`, ends where the free area does, also after that has become smaller.
+    private func expectEnd(_ what: String, of id: String? = nil, line: UInt = #line) async throws {
         for inset in [0, 30, 0] as [CGFloat] {
             room.controller.additionalSafeAreaInsets.bottom = inset
             window.layoutIfNeeded()
             try await still()
             let frame = try XCTUnwrap(TimelineRecorder.frame(of: room.controller))
-            let end = try XCTUnwrap(frame.lines.values.map(\.upperBound).max())
+            let last = frame.lines.values.map(\.upperBound).max()
+            let end = try XCTUnwrap(id.map { frame.lines[$0]?.upperBound } ?? last, line: line)
             XCTAssertEqual(end, frame.free.upperBound, accuracy: 1, "\(what), inset \(inset)", line: line)
         }
     }
@@ -75,13 +76,17 @@ final class TimelineOpeningTests: XCTestCase {
         }
     }
 
-    /// At accessibility sizes the list has a line of its own at the end, here on a turned phone.
+    /// At accessibility sizes the list has a line of its own at the end. On a turned phone it leaves the newest
+    /// message too little room, and the list opens at the message's end.
     func testTheLineAtTheEndIsSeen() async throws {
-        room = MadeRoom(100_000..<100_040)
-        let end = RoomEnd(note: nil, reason: L10n.room_composer_block_read_only, hasLocked: true)
-        room.controller.show(room.view, room.drawing, end: end)
-        try await open(.accessibilityLarge, frame: CGRect(x: 0, y: 0, width: 760, height: 300))
-        try await expectEnd("the line at the end")
+        for (height, last) in [(CGFloat(500), true), (300, false)] {
+            room = MadeRoom(100_000..<100_040)
+            let end = RoomEnd(note: nil, reason: L10n.room_composer_block_read_only, hasLocked: true)
+            room.controller.show(room.view, room.drawing, end: end)
+            try await open(.accessibilityLarge, frame: CGRect(x: 0, y: 0, width: 760, height: height))
+            try await expectEnd("the line at the end, \(height) high", of: last ? nil : "m:100039")
+            close()
+        }
     }
 
     func testAnotherEpochOpensAtItsEndWhateverGoesOn() async throws {

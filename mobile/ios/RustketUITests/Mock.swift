@@ -22,7 +22,7 @@ struct Mock {
     }
 
     /// Whose answers `answer` sets, and how they come from then on. `ok` also lets go what is held.
-    enum Asked: String { case options, login, rooms, avatars, history }
+    enum Asked: String { case options, login, rooms, avatars, history, read, sync }
     enum How: String { case ok, hold, cut, error }
 
     /// The site name of the scene `demo` and of those of the sign-in, and the name of their user.
@@ -81,10 +81,15 @@ struct Mock {
         let query: String?
     }
 
-    private struct Reads: Decodable {
-        struct Read: Decodable { let rid: String }
-        let reads: [Read]
+    /// The app told the server that a room is read.
+    struct Read: Decodable {
+        let rid: String
+        let readThreads: Bool
+        /// When it came, by the Mac's clock, in milliseconds.
+        let atMs: Double
     }
+
+    private struct Reads: Decodable { let reads: [Read] }
 
     private struct Sent: Decodable { let id: String }
 
@@ -114,9 +119,9 @@ struct Mock {
         try JSONDecoder().decode([Asking].self, from: try await ask("GET", "requests?id=\(server.id)"))
     }
 
-    /// The rooms that the server marked as read because the app asked for it.
-    func reads(_ server: Server) async throws -> [String] {
-        try JSONDecoder().decode(Reads.self, from: try await ask("GET", "reads?id=\(server.id)")).reads.map(\.rid)
+    /// What the server marked as read because the app asked for it, in this order; not what it refused.
+    func reads(_ server: Server) async throws -> [Read] {
+        try JSONDecoder().decode(Reads.self, from: try await ask("GET", "reads?id=\(server.id)")).reads
     }
 
     func sockets(_ server: Server) async throws -> Sockets {

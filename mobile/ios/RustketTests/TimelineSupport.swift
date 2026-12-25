@@ -129,7 +129,7 @@ final class MadeRoom {
     func show(tapped: String? = nil) {
         let items = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, TimelineItem.message(value($0))) })
         view = RustketKit.TimelineView(
-            epoch: epoch, number: view.number + 1,
+            epoch: epoch, number: view.number + 1, viewing: 1,
             lines: [TimelineLine(id: TimelineLines.top, revision: topRevision, atMs: 0, isMessage: false)]
                 + rows.map(\.line),
             items: items, top: (top, false), tapped: tapped)

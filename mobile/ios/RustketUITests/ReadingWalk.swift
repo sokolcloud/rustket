@@ -1,0 +1,472 @@
+import XCTest
+
+/// Pass 17: what marks a room as read, and what does not. One sequence per test, each from a fresh start on a
+/// server of its own. Of every read but those of a room without anything to see, a frame that is earlier shows the
+/// message it is about.
+final class ReadingWalk: WalkCase {
+    private static let long = "demo-long"
+    private static let direct = "demo-dm-priya"
+    /// Read, and long enough to be scrolled.
+    private static let blocks = "demo-blocks"
+
+    @MainActor
+    override func setUp() async throws {
+        continueAfterFailure = true
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    // Opened
+
+    /// All that is unread stands on screen when the room opens.
+    @MainActor
+    func testOpened() async throws { try await opened(try Walk(self)) }
+
+    @MainActor
+    func testOpenedAnimated() async throws {
+        let walk = try Walk(self)
+        walk.isAnimated = true
+        try await opened(walk)
+    }
+
+    @MainActor
+    private func opened(_ walk: Walk) async throws {
+        let server = try await walk.enterReading()
+        try await walk.needMark("demo-short", true)
+        try await walk.openRoom("demo-short", "standup")
+        let read = try await walk.needRead(server, "demo-short")
+        try walk.expectSeen("m:demo-short-h009", before: read, since: 0)
+        try await walk.needNoBar()
+        try await walk.goBack()
+        try await walk.needMark("demo-short", false)
+        try await walk.expectOnlyRead(server, ["demo-short"])
+    }
+
+    /// The first unread message is far above: opening the room does not read it, the way there does.
+    @MainActor
+    func testJump() async throws { try await jump(try Walk(self)) }
+
+    @MainActor
+    func testJumpAnimated() async throws {
+        let walk = try Walk(self)
+        walk.isAnimated = true
+        try await jump(walk)
+    }
+
+    @MainActor
+    private func jump(_ walk: Walk) async throws {
+        let server = try await walk.enterReading()
+        try await walk.needMark(Self.long, true)
+        try await walk.openRoom(Self.long, "release-planning")
+        try await walk.needRest()
+        try walk.expectAtBottom(Walk.message(400))
+        let shown = try walk.frame.messages.compactMap { TimelineShown.number($0.id) }
+        XCTAssertGreaterThan(try XCTUnwrap(shown.min()), 280, "the first unread message is on screen")
+        // The server counts only mentions in a channel.
+        try await walk.needBar(nil)
+        try await walk.expectNoRead(server, after: 0, "opened at its end")
+        try await walk.shoot("jump-01-bar", audited: walk.isAnimated)
+
+        let mark = try await walk.needRest()
+        walk.button("bar.jump").tap()
+        let read = try await walk.needRead(server, Self.long)
+        try await walk.needRest()
+        let (first, divider) = (Walk.message(280), "unread:demo-long-h280")
+        try walk.expectSeen(first, before: read, since: mark)
+        let frame = try walk.frame
+        XCTAssertTrue(frame.showsWhole(first), "the first unread message is not wholly on screen")
+        XCTAssertTrue(frame.showsWhole(divider), "the line above it is not wholly on screen")
+        XCTAssertEqual(
+            try XCTUnwrap(frame.line(divider)).bottom, try XCTUnwrap(frame.line(first)).top, accuracy: 1,
+            "the line does not stand right above the message")
+        try await walk.needNoBar()
+        try await walk.shoot("jump-02-first", audited: walk.isAnimated)
+        try await walk.goBack()
+        try await walk.needMark(Self.long, false)
+        try await walk.expectOnlyRead(server, [Self.long])
+    }
+
+    // Moved by a finger
+
+    /// A fling goes past the first unread message, which is not read by that, nor by the way back to the end; the
+    /// button of the bar reads it.
+    @MainActor
+    func testFling() async throws {
+        let (walk, server) = try await flungPastFirst()
+        walk.button("button.newest").tap()
+        try await walk.needBar(30)
+        try await walk.needRest()
+        try walk.expectAtBottom(Walk.message(130, in: Self.direct))
+        try await walk.expectNoRead(server, after: 0, "from above the unread messages to the end")
+        try await walk.shoot("fling-01-bar")
+        walk.button("bar.read").tap()
+        try await walk.needRead(server, Self.direct)
+        try await walk.needNoBar()
+        try await walk.goBack()
+        try await walk.needMark(Self.direct, false)
+        try await walk.expectOnlyRead(server, [Self.direct])
+    }
+
+    /// The same fling, and then a finger brings the message on screen.
+    @MainActor
+    func testDragged() async throws {
+        let (walk, server) = try await flungPastFirst()
+        let mark = try await walk.needRest()
+        let first = Walk.message(101, in: Self.direct)
+        try await walk.bring(first, to: 60...400, older: false)
+        let read = try await walk.needRead(server, Self.direct)
+        try walk.expectSeen(first, before: read, since: mark, underFinger: true)
+        try await walk.needNoBar()
+        try await walk.expectOnlyRead(server, [Self.direct])
+    }
+
+    /// One hard fling from the end of the room, which ends above all that is unread.
+    @MainActor
+    private func flungPastFirst() async throws -> (Walk, Mock.Server) {
+        let walk = try Walk(self)
+        let server = try await walk.enterReading()
+        try await walk.openRoom(Self.direct, "Priya Raman")
+        let mark = try await walk.needRest()
+        try walk.expectAtBottom(Walk.message(130, in: Self.direct))
+        try await walk.needBar(30)
+        walk.fling()
+        try await walk.needRest()
+        let first = Walk.message(101, in: Self.direct)
+        let ends = try walk.frame.messages.compactMap { TimelineShown.number($0.id) }
+        guard let newest = ends.max(), newest < 101, try !walk.stood(first, since: mark) else {
+            throw Walk.Stuck(what: "the fling came to rest at \(ends), not above the unread messages")
+        }
+        XCTAssertTrue(
+            try walk.seen(since: mark).contains { $0.line(first) != nil }, "the first unread message did not pass by")
+        try await walk.expectNoRead(server, after: 0, "a fling past the first unread message", for: 5)
+        // It is below what is seen, where the button leads.
+        XCTAssertFalse(walk.element("bar.unread").exists, "a bar for what is below")
+        XCTAssertTrue(walk.button("button.newest").exists, "no way to the newest message")
+        return (walk, server)
+    }
+
+    // At the end of the list
+
+    /// A message that comes is read where the person stands at the end, and further up only once they go there. A
+    /// room that was left is not read.
+    @MainActor
+    func testArrivals() async throws {
+        let (walk, server) = try await atEnd(of: Self.blocks, "formatting")
+        var mark = try await walk.needRest()
+        let new = "m:\(try await walk.mock.message(server, in: Self.blocks, from: "leo", "One more thing"))"
+        var read = try await walk.needRead(server, Self.blocks)
+        try walk.expectSeen(new, before: read, since: mark)
+
+        try await scrollAway(walk, from: new)
+        let below = "m:\(try await walk.mock.message(server, in: Self.blocks, from: "leo", "And another"))"
+        try await walk.needNewest(1)
+        try await walk.expectNoRead(server, after: 1, "a message below what is seen")
+        XCTAssertFalse(walk.element("bar.unread").exists, "a bar for a message below")
+        try await walk.shoot("arrivals-01-button")
+        mark = try await walk.needRest()
+        walk.button("button.newest").tap()
+        read = try await walk.needRead(server, Self.blocks, after: 1)
+        try walk.expectSeen(below, before: read, since: mark)
+        try await walk.needRest()
+        try walk.expectAtBottom(below)
+        try await walk.need("the button stays at the end") { !walk.button("button.newest").exists }
+
+        try await walk.goBack()
+        try await walk.needMark(Self.blocks, false)
+        try await walk.mock.message(server, in: Self.blocks, from: "leo", "Nobody is there")
+        try await walk.needMark(Self.blocks, true)
+        try await walk.expectNoRead(server, after: 2, "a room that was left")
+        try await walk.expectOnlyRead(server, [Self.blocks, Self.blocks])
+    }
+
+    @MainActor
+    private func atEnd(of rid: String, _ name: String) async throws -> (Walk, Mock.Server) {
+        let walk = try Walk(self)
+        let server = try await walk.enterReading()
+        try await walk.openRoom(rid, name)
+        try await walk.needRest()
+        let frame = try walk.frame
+        try walk.expectAtBottom(try XCTUnwrap(frame.messages.last).id)
+        try await walk.expectNoRead(server, after: 0, "a room that was read before", for: 1)
+        return (walk, server)
+    }
+
+    /// Up until the line has left the screen.
+    @MainActor
+    private func scrollAway(_ walk: Walk, from line: String) async throws {
+        for _ in 0..<5 where try walk.frame.line(line) != nil {
+            walk.scroll(older: true)
+            try await walk.needRest()
+        }
+        XCTAssertNil(try walk.frame.line(line), "the end is still on screen")
+    }
+
+    // A lost connection
+
+    /// What was missed is read once it is seen, at the end of the room.
+    @MainActor
+    func testCut() async throws {
+        let (walk, server) = try await atEnd(of: "demo-quiet", "quiet-corner")
+        let mark = try await walk.needRest()
+        try await walk.loseServer(server)
+        try await walk.needCountdown(atLeast: 1)
+        let missed = "m:\(try await walk.mock.message(server, in: "demo-quiet", from: "ines", "You missed this"))"
+        try await walk.mock.refuse(server, false)
+        let read = try await walk.needRead(server, "demo-quiet")
+        try walk.expectSeen(missed, before: read, since: mark)
+        try await walk.needLiveRoom()
+        try await walk.expectOnlyRead(server, ["demo-quiet"])
+    }
+
+    /// While what was missed is still on its way another message comes, right below those that were seen before the
+    /// cut: seeing them all says nothing about the many between them, which come later and do not fit on screen.
+    @MainActor
+    func testCatchingUp() async throws {
+        let (walk, server) = try await atEnd(of: "demo-quiet", "quiet-corner")
+        try await walk.loseServer(server)
+        try await walk.needCountdown(atLeast: 1)
+        let missed = "m:\(try await walk.mock.message(server, in: "demo-quiet", from: "ines", "You missed this"))"
+        for _ in 1..<40 { try await walk.mock.message(server, in: "demo-quiet", from: "ines", "And this") }
+        try await walk.mock.answer(server, on: .sync, how: .hold)
+        try await walk.mock.refuse(server, false)
+        try await walk.needSockets(server, live: 1)
+        try await walk.needTyping(server, in: "demo-quiet", "leo")
+        let new = "m:\(try await walk.mock.message(server, in: "demo-quiet", from: "leo", "Something else"))"
+        try await walk.need("the new message is not shown") { (try? walk.frame.shows(new)) == true }
+        try await walk.needRest()
+        XCTAssertNil(try walk.frame.line(missed), "the missed messages are there already")
+        XCTAssertTrue(try walk.frame.shows("m:demo-quiet-h005"), "what was seen before is not on screen")
+        try await walk.expectNoRead(server, after: 0, "while the app catches up")
+
+        let mark = try await walk.needRest()
+        try await walk.mock.answer(server, on: .sync, how: .ok)
+        try await walk.needBar(nil)
+        try await walk.expectNoRead(server, after: 0, "the first missed message is above what is seen")
+        XCTAssertFalse(try walk.stood(missed, since: mark), "the first missed message is on screen")
+        try await walk.shoot("catching-up-bar", audited: true)
+        walk.button("bar.jump").tap()
+        let read = try await walk.needRead(server, "demo-quiet")
+        try walk.expectSeen(missed, before: read, since: mark)
+        try await walk.expectOnlyRead(server, ["demo-quiet"])
+    }
+
+    /// Further up what was missed waits below.
+    @MainActor
+    func testCutAbove() async throws {
+        let (walk, server) = try await atEnd(of: Self.blocks, "formatting")
+        try await scrollAway(walk, from: try XCTUnwrap(try walk.frame.messages.last).id)
+        try await walk.loseServer(server)
+        try await walk.needCountdown(atLeast: 1)
+        try await walk.mock.message(server, in: Self.blocks, from: "ines", "You missed this")
+        try await walk.mock.refuse(server, false)
+        try await walk.needLiveRoom()
+        try await walk.needNewest(1)
+        try await walk.expectNoRead(server, after: 0, "a missed message below what is seen")
+        try await walk.goBack()
+        try await walk.needMark(Self.blocks, true)
+        try await walk.expectOnlyRead(server, [])
+    }
+
+    // Something lies over the list
+
+    /// Notification Center covers the whole app, which the system then takes to the background.
+    @MainActor
+    func testUnderNotifications() async throws {
+        let (walk, server) = try await atEnd(of: "demo-quiet", "quiet-corner")
+        let mark = try await walk.needRest()
+        try await walk.need("Notification Center does not open") {
+            walk.pullDown(at: 0.3, to: 0.8)
+            return walk.app.state != .runningForeground
+        }
+        let new = "m:\(try await walk.mock.message(server, in: "demo-quiet", from: "leo", "Under it"))"
+        try await walk.expectNoRead(server, after: 0, "under Notification Center", for: 5)
+        XCTAssertNotEqual(walk.app.state, .runningForeground, "Notification Center closed by itself")
+        try await walk.shootSystem("notifications-01")
+        walk.pushUp()
+        try await walk.need("Notification Center stays") { walk.app.state == .runningForeground }
+        let read = try await walk.needRead(server, "demo-quiet")
+        try walk.expectSeen(new, before: read, since: mark)
+        try await walk.expectOnlyRead(server, ["demo-quiet"])
+    }
+
+    /// A finger holds Notification Center over the upper part of the app, which goes on: its connection lives, and
+    /// the list shows what comes.
+    @MainActor
+    func testUnderHeldNotifications() async throws {
+        let (walk, server) = try await atEnd(of: "demo-quiet", "quiet-corner")
+        let (mark, mock) = (try await walk.needRest(), walk.mock)
+        // The finger keeps the test's own thread.
+        let meanwhile = Task.detached { () -> (id: String, live: [Int], reads: [Int]) in
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            let id = try await mock.message(server, in: "demo-quiet", from: "leo", "Under it")
+            var (live, reads): ([Int], [Int]) = ([], [])
+            for _ in 0..<10 {
+                try await Task.sleep(nanoseconds: 300_000_000)
+                live.append(try await mock.sockets(server).live)
+                reads.append(try await mock.reads(server).count)
+            }
+            return (id, live, reads)
+        }
+        let begin = Date()
+        walk.pullDown(at: 0.3, to: 0.45, holding: 8)
+        let held = Date().timeIntervalSince(begin)
+        let (id, live, reads) = try await meanwhile.value
+        XCTAssertGreaterThan(held, 7, "the finger was lifted too early")
+        XCTAssertEqual(live, Array(repeating: 1, count: 10), "the connections meanwhile")
+        XCTAssertEqual(reads, Array(repeating: 0, count: 10), "the reads meanwhile")
+        let read = try await walk.needRead(server, "demo-quiet")
+        try walk.expectSeen("m:\(id)", before: read, since: mark)
+        // Seconds before, not frames: it was there all the time that the finger held.
+        XCTAssertGreaterThan(try walk.sinceShown("m:\(id)", read, since: mark), 2, "the list did not show it")
+        try await walk.expectOnlyRead(server, ["demo-quiet"])
+    }
+
+    /// Control Center lies over the app and stays, and the app goes on under it.
+    @MainActor
+    func testUnderControls() async throws {
+        let (walk, server) = try await atEnd(of: "demo-quiet", "quiet-corner")
+        walk.pullDown(at: 0.93, to: 0.5)
+        try await covered(walk, server, "Control Center") {
+            let live = try await walk.mock.sockets(server).live
+            XCTAssertEqual(live, 1, "the connections under Control Center")
+            walk.pushUp()
+        }
+    }
+
+    /// The opened menu of a selected text.
+    @MainActor
+    func testUnderMenu() async throws {
+        let (walk, server) = try await atEnd(of: "demo-quiet", "quiet-corner")
+        try await openMenuOfText(walk)
+        try await covered(walk, server, "the menu of a text") {
+            // Beside it.
+            walk.app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()
+            try await walk.need("the menu stays") { !walk.button("Look Up").exists }
+        }
+    }
+
+    /// The sheet that shares it.
+    @MainActor
+    func testUnderSheet() async throws {
+        let (walk, server) = try await atEnd(of: "demo-quiet", "quiet-corner")
+        try await openMenuOfText(walk)
+        walk.button("Share…").tap()
+        let sheet = walk.app.cells["shareCell"].firstMatch
+        try await walk.need("no sheet to share the text") { sheet.exists }
+        try await covered(walk, server, "the sheet that shares a text") {
+            // Above it.
+            walk.app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+            try await walk.need("the sheet stays") { !sheet.exists }
+        }
+    }
+
+    /// By the system's words, which are English in this pass.
+    @MainActor
+    private func openMenuOfText(_ walk: Walk) async throws {
+        let row = walk.element("row.demo-quiet-h004").frame
+        walk.app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: 110, dy: row.maxY - 14)).press(forDuration: 1.2)
+        let more = walk.button("Next Page")
+        try await walk.need("no menu of the selected text") { more.exists && more.isHittable }
+        more.tap()
+        try await walk.need("the menu does not open") { walk.button("Share…").exists }
+    }
+
+    /// A message comes meanwhile: the list shows it, and it is read only once `uncover` has done its work.
+    @MainActor
+    private func covered(
+        _ walk: Walk, _ server: Mock.Server, _ what: String, uncover: () async throws -> Void
+    ) async throws {
+        let mark = walk.frames?.mark ?? 0
+        let new = "m:\(try await walk.mock.message(server, in: "demo-quiet", from: "leo", "Under it"))"
+        try await walk.need("the message is not shown under \(what)") { (try? walk.frame.shows(new)) == true }
+        try await walk.expectNoRead(server, after: 0, "under \(what)")
+        try await walk.shootSystem("\(walk.method)")
+        try await walk.expectNoRead(server, after: 0, "under \(what)", for: 0)
+        try await uncover()
+        let read = try await walk.needRead(server, "demo-quiet")
+        try walk.expectSeen(new, before: read, since: mark)
+        try await walk.expectOnlyRead(server, ["demo-quiet"])
+    }
+
+    // Nothing that one could see
+
+    /// Rooms that are read by opening them, since no message of theirs says where to begin, and two that stay as
+    /// they are.
+    @MainActor
+    func testNothingToSee() async throws {
+        let walk = try Walk(self)
+        let server = try await walk.enterReading()
+        // Read before, and without a message.
+        try await walk.openRoom("demo-empty", "new-room")
+        try await walk.goBack()
+        // Only two of its threads are unread, and they stay so.
+        try await walk.needMark("demo-threads", true)
+        try await walk.openRoom("demo-threads", "roadmap")
+        try await walk.needRest()
+        // Longer than the app waits before it asks the server why a room is unread.
+        try await walk.expectNoRead(server, after: 0, "a room with unread threads alone", for: 6)
+        XCTAssertFalse(walk.element("bar.unread").exists, "a bar for threads")
+        try await walk.goBack()
+        try await walk.needMark("demo-threads", true)
+
+        // Nobody of the account was ever there.
+        try await walk.needMark("demo-invited", true)
+        try await walk.openRoom("demo-invited", "offsite")
+        try await walk.needRead(server, "demo-invited")
+        try await walk.goBack()
+        try await walk.needMark("demo-invited", false)
+
+        // The room hides what is new. The app may ask twice.
+        try await walk.needMark("demo-hidden", true)
+        try await walk.openRoom("demo-hidden", "arrivals")
+        let times = try await walk.needReads(server, after: 1).count
+        try await walk.goBack()
+        try await walk.needMark("demo-hidden", false)
+        try await walk.expectOnlyRead(server, ["demo-invited"] + Array(repeating: "demo-hidden", count: times))
+    }
+
+    /// An invitation: a room without a message that is unread all the same.
+    @MainActor
+    func testInvitation() async throws {
+        let walk = try Walk(self)
+        let server = try await walk.enterRooms("rooms", state: Walk.freshState())
+        try await walk.needLiveRooms()
+        try await walk.needMark("demo-offsite", true)
+        try await walk.openRoom("demo-offsite", "offsite")
+        XCTAssertFalse(walk.element("timeline").exists, "a list without messages")
+        try await walk.needRead(server, "demo-offsite")
+        try await walk.goBack()
+        try await walk.needMark("demo-offsite", false)
+        try await walk.expectOnlyRead(server, ["demo-offsite"])
+    }
+
+    // The server refuses
+
+    /// The app says that the room is still unread, and does it later.
+    @MainActor
+    func testRefused() async throws {
+        let walk = try Walk(self)
+        let server = try await walk.enterReading()
+        try await walk.openRoom(Self.long, "release-planning")
+        try await walk.needBar(nil)
+        try await walk.mock.answer(server, on: .read, how: .error)
+        walk.button("bar.read").tap()
+        try await walk.need(walk.element("message.text"), "message.text")
+        let beginning = try walk.beginning("mobile.room.mark_read_failed")
+        XCTAssertTrue(walk.element("message.text").label.hasPrefix(beginning), "another message")
+        try await walk.shoot("refused-01-message", audited: true)
+        try await walk.needMessageToGo()
+        // The person has done with it: the bar does not come back, and the list still has the mark.
+        XCTAssertFalse(walk.element("bar.unread").exists, "the bar over the messages after \"Mark as read\"")
+        try await walk.mock.answer(server, on: .read, how: .ok)
+        try await walk.expectNoRead(server, after: 0, "nothing has changed", for: 5)
+        // A new connection brings it about.
+        try await walk.mock.kill(server)
+        try await walk.needRead(server, Self.long)
+        try await walk.goBack()
+        try await walk.needMark(Self.long, false)
+        try await walk.expectOnlyRead(server, [Self.long])
+    }
+
+    override func tearDown() { Walk.end() }
+}

@@ -43,6 +43,9 @@ final class Phone {
         try await waitUntil("started, it is \(startWord), log \(log.lines)") { app.lifecycle.state == .started }
     }
 
+    /// The setting "mark rooms as read when they are opened", for which the app has no switch.
+    func marksOnOpen(_ on: Bool) { rustket?.setMarkReadOnOpen(on: on) }
+
     /// Ends the app of a signed-in account so that a second core may take the directories: two on
     /// them at once would write over each other.
     func stop() async throws {

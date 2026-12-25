@@ -14,11 +14,16 @@ struct TimelineShown {
     private(set) var lines: [Line] = []
     /// What is wrong with a line's elements or with the places of what lies over the list.
     private(set) var faults: [String] = []
-    /// The bar, the strip's lines, the note on encryption, who is typing, the last line.
+    /// The bar, the strip's lines, the bar over unread messages, the note on encryption, the button to the newest
+    /// message, who is typing, the last line.
     private var over: [(id: String, frame: CGRect)] = []
 
-    init(_ snapshot: any XCUIElementSnapshot) {
+    /// `free`: what the app says is covered by nothing.
+    init(_ snapshot: any XCUIElementSnapshot, free: ClosedRange<CGFloat>?) {
         add(snapshot, inList: false)
+        // Where the bar over unread messages has no room it is not drawn. VoiceOver does not have it then either, but
+        // a snapshot does.
+        if let free { over.removeAll { $0.id == "bar.unread" && $0.frame.maxY > free.lowerBound + 1 } }
         for (line, next) in zip(lines, lines.dropFirst()) where next.frame.minY < line.frame.maxY - 1 {
             faults.append("\(next.id) stands over or above \(line.id)")
         }
@@ -46,7 +51,9 @@ struct TimelineShown {
     }
 
     private static let lone = ["timeline.top", "divider"]
-    private static let above = ["timeline.state", "room.typing", "room.bottom"]
+    private static let above = [
+        "timeline.state", "room.typing", "room.bottom", "bar.unread", "button.newest",
+    ]
 
     private static func isLine(_ id: String) -> Bool {
         id.hasPrefix("row.") || id.hasPrefix("day.") || lone.contains(id)

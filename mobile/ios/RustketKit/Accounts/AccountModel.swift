@@ -122,10 +122,16 @@ public final class AccountModel: Identifiable {
         return try await tracker.run { try await calls.fetchAsset(address) }
     }
 
-    /// Opens a room of this workspace. Whoever asks closes the model; `onGone`: the room is not there any more.
-    func room(_ rid: String, onGone: @escaping @MainActor () -> Void) -> RoomModel? {
+    /// Opens a room of this workspace. Whoever asks closes the model; `isInFront`: the room's page is on top of
+    /// everything; `onGone`: the room is not there any more.
+    func room(
+        _ rid: String, isInFront: @escaping @MainActor () -> Bool, onGone: @escaping @MainActor () -> Void
+    ) -> RoomModel? {
         guard let calls else { return nil }
-        return RoomModel(rid: rid, account: calls, tracker: tracker, onGone: onGone, log: log)
+        let around = RoomSurroundings(
+            clock: clock, isInFront: isInFront,
+            row: { [rooms] in if case .shown(let row) = rooms.place(rid) { row } else { nil } }, tell: tell)
+        return RoomModel(rid: rid, account: calls, tracker: tracker, around: around, onGone: onGone, log: log)
     }
 
     /// The app came to the front or went to the background.

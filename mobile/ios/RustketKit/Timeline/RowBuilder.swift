@@ -38,9 +38,11 @@ actor RowBuilder {
             next[row.id] = known ?? RowValue(row, in: context)
         }
         rows = next
-        return TimelineLines.of(
+        var lines = TimelineLines.of(
             snapshot.rows, divider: divider, zone: setting.zone, now: setting.now(),
             look: TimelineLine.look(ofRows: generation), values: next)
+        lines.loaded = LoadedRows(snapshot.rows)
+        return lines
     }
 }
 

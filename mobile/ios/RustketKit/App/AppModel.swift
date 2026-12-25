@@ -19,12 +19,10 @@ public final class AppModel {
     public private(set) var accounts: [AccountModel] = []
     public internal(set) var navigator = Navigator() {
         didSet {
+            defer { openRooms.refresh() }
             guard oldValue.path != navigator.path else { return }
             if let old = oldValue.path { account(old.server)?.rooms.open(nil) }
-            openRooms.follow(navigator.path) { rid in
-                guard !closed, let id = navigator.path?.server else { return nil }
-                return account(id)?.room(rid) { [weak self] in self?.leaveGoneRoom(rid, of: id) }
-            }
+            openRooms.follow(navigator.path, make: opened)
         }
     }
     let openRooms = OpenRooms()
@@ -134,6 +132,7 @@ public final class AppModel {
             onSettled: { owner.app?.settle() },
             log: log)
         owner.app = self
+        openRooms.follow { owner.app?.roomInFront }
         pictures?.connect { server, address in
             guard let account = owner.app?.account(server) else { throw FfiError.AccountStopped }
             return try await account.fetchAsset(address)
@@ -173,8 +172,13 @@ public final class AppModel {
     public func scene(_ phase: SceneTracker.Phase) -> Task<Void, Never>? {
         guard !closed else { return nil }
         let move = scenes.take(phase)
-        // After the move, which the core gets first.
-        defer { browser.scene(active: phase == .active) }
+        // Hidden before the core is suspended, shown after it goes on.
+        if phase != .active { openRooms.scene(isActive: false) }
+        defer {
+            // After the move, which the core gets first.
+            browser.scene(active: phase == .active)
+            if phase == .active { openRooms.scene(isActive: true) }
+        }
         guard let move else { return nil }
         for account in accounts {
             account.scene(inFront: move == .foreground)

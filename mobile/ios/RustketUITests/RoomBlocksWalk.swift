@@ -46,7 +46,17 @@ final class RoomBlocksWalk: WalkCase {
         let seen = Set(try walk.seen(since: mark).flatMap(\.messages).map(\.id))
         let missing = Mock.blocks.filter { !seen.contains("m:demo-blocks-\($0)") }
         XCTAssertEqual(missing, [], "never on screen")
-        try await walk.expectNothingRead(server, opened: true)
+        // It was read before.
+        try await walk.expectOnlyRead(server, [])
+    }
+
+    /// Pass 16: the bar over unread messages and the button to the newest.
+    @MainActor
+    func testUnread() async throws {
+        let walk = try Walk(self)
+        try XCTSkipUnless(walk.isLargest, "only at the largest text: pass 13 has them in RoomGalleryWalk")
+        let server = try await walk.enterReading()
+        try await walk.shootUnread(server)
     }
 
     override func tearDown() { Walk.end() }

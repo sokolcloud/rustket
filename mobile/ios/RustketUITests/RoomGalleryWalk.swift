@@ -28,7 +28,8 @@ final class RoomGalleryWalk: WalkCase {
             }
             try await walk.goBack()
         }
-        try await walk.expectNothingRead(server, opened: true)
+        // All of them were read before.
+        try await walk.expectOnlyRead(server, [])
     }
 
     /// Encryption is on, and the person has no key.
@@ -38,8 +39,17 @@ final class RoomGalleryWalk: WalkCase {
         let server = try await walk.enterReading("new-keys")
         try await walk.openRoom("demo-platform-team", "platform-team")
         try await walk.needRest()
+        if walk.isLargest {
+            // The note under the newest message would leave it no room at the list's end.
+            let frame = try walk.frame
+            let (newest, free) = (try XCTUnwrap(frame.messages.last), try XCTUnwrap(frame.free))
+            XCTAssertLessThanOrEqual(newest.bottom, free.upperBound + 1, "the newest message ends below")
+            XCTAssertGreaterThan(newest.bottom, free.lowerBound, "the newest message ends above")
+            XCTAssertFalse(walk.button("button.newest").exists, "a way to where the list is")
+        }
         try await walk.shoot("locked", to: walk.lastLine)
-        try await walk.expectNothingRead(server, opened: true)
+        // It was read before.
+        try await walk.expectOnlyRead(server, [])
     }
 
     /// The ring before the first messages and above the oldest, a page that failed, somebody who types.
@@ -68,13 +78,22 @@ final class RoomGalleryWalk: WalkCase {
         try await walk.shoot("loading-03-failed", still: false)
         try await walk.reachTop()
         try await walk.mock.answer(server, on: .history, how: .hold)
-        retry.tap()
+        try await walk.tapRetry()
         try await walk.need("no ring after \"Retry\"") { !retry.exists }
         try await walk.shoot("loading-04-page", audited: true, still: false)
         XCTAssertFalse(retry.exists, "the picture shows another state")
         try await walk.mock.answer(server, on: .history, how: .ok)
         try await walk.need("\"Retry\" brings nothing") { (try? walk.frame.line(Walk.message(350))) != nil }
-        try await walk.expectNothingRead(server, opened: true)
+        // The first unread message is far above.
+        try await walk.expectOnlyRead(server, [])
+    }
+
+    /// The bar over unread messages and the button to the newest.
+    @MainActor
+    func testUnread() async throws {
+        let walk = try Walk(self)
+        let server = try await walk.enterReading()
+        try await walk.shootUnread(server, turned: walk.isLargest)
     }
 
     /// The app gives a page up after 60 seconds, and the audit may take as long: a server for each of the two rings,
@@ -87,6 +106,8 @@ final class RoomGalleryWalk: WalkCase {
         try await walk.tapRow("room.demo-long")
         try await walk.need(walk.element("room.opening"), "room.opening")
         try walk.auditAlone("ring-first")
+        // Nothing of the room came.
+        try await walk.expectOnlyRead(server, [])
 
         server = try await walk.enterReading()
         try await walk.openRoom("demo-long", "release-planning")
@@ -94,6 +115,8 @@ final class RoomGalleryWalk: WalkCase {
         try await walk.reachTop()
         try await walk.needRing()
         try walk.auditAlone("ring-above")
+        // The first unread message is far above.
+        try await walk.expectOnlyRead(server, [])
     }
 
     /// The strip over messages, whose newest one stays in view.
@@ -107,7 +130,8 @@ final class RoomGalleryWalk: WalkCase {
         try await walk.needRest()
         try walk.expectAtBottom(Walk.message(400))
         try await walk.shoot("strip", still: false)
-        try await walk.expectNothingRead(server, opened: true)
+        // The first unread message is far above.
+        try await walk.expectOnlyRead(server, [])
     }
 
     /// Pass 14: messages and a room without any on a turned phone.
@@ -124,7 +148,8 @@ final class RoomGalleryWalk: WalkCase {
             try await walk.turn(to: .portrait)
             try await walk.goBack()
         }
-        try await walk.expectNothingRead(server, opened: true)
+        // Both were read before.
+        try await walk.expectOnlyRead(server, [])
     }
 
     /// The line has its place before somebody types: nothing moves for it.

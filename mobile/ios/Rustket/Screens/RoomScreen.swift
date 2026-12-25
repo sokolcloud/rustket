@@ -45,10 +45,12 @@ struct RoomPage: View, Unprinted {
     /// Grows when the phone may say dates and times in another way.
     @State private var changes = 0
     @State private var stripHeight: CGFloat = 0
+    @State private var barHeight: CGFloat = 0
     @State private var noteHeight: CGFloat = 0
     @State private var slotHeight: CGFloat = 0
     /// The line at the lower end. A value of its own: nothing of the screen's edge is in it.
     @State private var endHeight: CGFloat = 0
+    @State private var newestHeight: CGFloat = 0
 
     /// What the rows are made with. Another one makes them all anew.
     private struct Look: Equatable {
@@ -73,39 +75,67 @@ struct RoomPage: View, Unprinted {
             : RoomEnd(reason: reason, hasLocked: model.hasLocked)
         let hasStrip = account.strip.isShown
         let below = isLarge ? 0 : endHeight
-        let optional = [hasStrip ? stripHeight : 0, note != nil && !isLarge ? noteHeight : 0, slotHeight]
+        let bar = place == .list ? model.reading.bar : nil
+        // The first one is the last to go where there is little room.
+        let optional = [
+            hasStrip ? stripHeight : 0, bar == nil ? 0 : barHeight, note != nil && !isLarge ? noteHeight : 0,
+            slotHeight,
+        ]
         GeometryReader { area in
             let column = LayoutRules.roomColumn(total: area.size.height, bottom: below, optional: optional, row: row)
             let heights = zip(optional, column.shown).map { $1 ? $0 : 0 }
-            let (top, bottom) = (heights[0] + heights[1], below + heights[2])
+            let (top, bottom) = (heights[0] + heights[1] + heights[2], below + heights[3])
+            let message = lowerBars?.message ?? 0
             ZStack {
                 messages(
                     place, end: isLarge && !end.isEmpty ? end : nil, formats: formats, top: top,
-                    bottom: bottom + (lowerBars?.message ?? 0),
+                    bottom: bottom + message,
                     isShown: column.list > 0
                 )
                 // Read between the lines above them and those below, which lie over them on screen.
-                .accessibilitySortPriority(1)
+                .accessibilitySortPriority(2)
                 // The short messages stand above the lines at the lower end.
                 Color.clear
                     .hasLowerBar("\(account.id)/\(model.rid)")
                     .padding(.bottom, bottom)
                     .allowsHitTesting(false)
+                if place == .list, let words = model.reading.toNewest {
+                    NewestButton(words: words, count: model.reading.below) { [reading = model.reading] in
+                        reading.goToNewest()
+                    }
+                    .padding(.vertical, 4)
+                    // Neither over what stands above the messages nor over a short message.
+                    .optionalLine(isShown: column.list - message >= newestHeight, height: $newestHeight)
+                    .padding(.trailing, 12)
+                    .padding(.bottom, bottom + message)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .accessibilitySortPriority(1)
+                }
                 VStack(spacing: 0) {
                     if hasStrip {
                         StripOverRooms(account: account, savedRows: model.savedRows)
                             .optionalLine(isShown: column.shown[0], height: $stripHeight)
-                            .accessibilitySortPriority(3)
+                            .accessibilitySortPriority(5)
+                    }
+                    if let bar {
+                        UnreadLine(bar: bar, isJumping: model.reading.isJumping) { [reading = model.reading] in
+                            reading.jumpToFirstUnread()
+                        } read: { [reading = model.reading] in
+                            reading.markRead()
+                        }
+                        // Not before the list knows how much of it is covered.
+                        .optionalLine(isShown: column.shown[1] && barHeight > 0, height: $barHeight)
+                        .accessibilitySortPriority(4)
                     }
                     if let note, !isLarge {
                         EncryptionStrip(note: note)
-                            .optionalLine(isShown: column.shown[1], height: $noteHeight)
-                            .accessibilitySortPriority(2)
+                            .optionalLine(isShown: column.shown[2], height: $noteHeight)
+                            .accessibilitySortPriority(3)
                     }
                     Spacer(minLength: 0)
                     VStack(spacing: 0) {
                         TypingSlot(sentence: model.phase == .open ? model.typing : nil)
-                            .optionalLine(isShown: column.shown[2], height: $slotHeight)
+                            .optionalLine(isShown: column.shown[3], height: $slotHeight)
                         if !isLarge {
                             RoomEndLine(end: end)
                                 .overlay(alignment: .top) { Divider() }
@@ -129,6 +159,9 @@ struct RoomPage: View, Unprinted {
             if phase == .active, let sentence = model.lastFailure { Say.sentence(sentence, in: texts) }
         }
         .onChange(of: look(formats), initial: true) { _, look in draw(look) }
+        .onChange(of: model.reading.said) { _, said in
+            if let said { Say.sentence(said.text, in: texts) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             changes += 1
         }
@@ -149,7 +182,7 @@ struct RoomPage: View, Unprinted {
             RoomTimeline(
                 model: model, view: model.view,
                 drawing: TimelineDrawing(texts: texts, formats: formats, avatars: avatars, acts: acts), end: end,
-                top: top, bottom: bottom, isShown: isShown
+                top: top, bottom: bottom, isShown: isShown, target: model.reading.target
             ) { [openURL, refused] url in
                 // Not the page: the list keeps this, and the page's state keeps the list's acts.
                 openURL(url) { if !$0 { refused() } }
@@ -157,6 +190,7 @@ struct RoomPage: View, Unprinted {
             .ignoresSafeArea()
         } else {
             WithoutMessages(end: end, top: top, bottom: bottom) { instead(place) }
+                .background { if model.content == .empty { EmptyRoomWitness(reading: model.reading) } }
         }
     }
 
@@ -221,8 +255,9 @@ extension View {
                 height.wrappedValue = $0
             }
             .frame(height: isShown ? nil : 0, alignment: .top)
-            // VoiceOver does not see it then either. `accessibilityHidden(false)` would make an element of a line
-            // without words.
+            // VoiceOver does not meet it then either. A UI test still finds it in its tree, with a frame over the
+            // messages, and would with `accessibilityHidden(true)` too; `accessibilityHidden(false)` would make an
+            // element of a line without words.
             .opacity(isShown ? 1 : 0)
             .allowsHitTesting(isShown)
             .comesAtOnce()

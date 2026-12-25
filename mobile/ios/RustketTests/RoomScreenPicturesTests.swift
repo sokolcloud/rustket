@@ -51,6 +51,59 @@ final class RoomScreenPicturesTests: XCTestCase {
         }
     }
 
+    /// The bar of the unread messages and the button to the newest one, with what else can stand there.
+    func testReading() async throws {
+        guard let folder = ProcessInfo.processInfo.environment["RUSTKET_ROW_PICTURES"], !folder.isEmpty else {
+            throw XCTSkip("no folder for the pictures")
+        }
+        for look in looks {
+            let pictures = try await reading(look)
+            let data = try XCTUnwrap(sheet(pictures).pngData())
+            try data.write(to: URL(fileURLWithPath: folder).appendingPathComponent("reading-\(look.name).png"))
+        }
+    }
+
+    private func reading(_ look: Look) async throws -> [UIImage] {
+        let row = Records.row(
+            RoomStage.rid, name: look.room, kind: .direct,
+            indicator: Indicator(count: 1234, variant: nil, dot: false, highlighted: false, marked: false))
+        stage = try await RoomStage(look.language, rooms: [row], size: look.size, style: look.style)
+        var pictures: [UIImage] = []
+        func shoot() async throws {
+            try await Task.sleep(for: .seconds(1))
+            pictures.append(stage.picture())
+        }
+        func timeline(_ count: Int, _ version: UInt64, body: EncryptedBody? = nil) -> TimelineSnapshot {
+            let rows = (0..<count).map { number in
+                RowRecords.row(RowRecords.plain(look.words), author: RowRecords.author(look.person))
+                    .named("\(number)", atMs: RowRecords.at + Int64(number) * 60_000, followsPrevious: number % 3 != 0)
+            }
+            return Records.timeline(
+                rows, name: look.room, body: body, reading: .firstUnread, first: "2", version: version)
+        }
+        let room = try await stage.open(timeline(80, 1))
+        try await shoot()
+        let list = try XCTUnwrap(stage.controller)
+        let scroll = try XCTUnwrap(list.view as? UICollectionView)
+        scroll.contentOffset.y -= 900
+        try await stage.publish(timeline(83, 2), in: room)
+        try await shoot()
+        stage.app.messages.post(L10n.mobile_room_no_app_for_link)
+        try stage.connect(.offline)
+        try await shoot()
+        try await stage.turn(.landscapeRight)
+        try await shoot()
+        stage.app.messages.close(try XCTUnwrap(stage.app.messages.current).id)
+        try stage.connect(.online)
+        try await stage.publish(timeline(83, 3, body: .waitingKeys), in: room)
+        try await shoot()
+        try await stage.turn(.portrait)
+        try await shoot()
+        try await stage.close()
+        stage = nil
+        return pictures
+    }
+
     private func pictures(_ look: Look) async throws -> [UIImage] {
         let row = Records.row(
             RoomStage.rid, name: look.room, kind: .private, marks: [.favorite, .encrypted], status: .online)

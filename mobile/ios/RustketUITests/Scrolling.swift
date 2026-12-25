@@ -44,14 +44,14 @@ extension Walk {
         return isShown(element)
     }
 
-    /// Without momentum: the finger rests before it is lifted.
-    func drag(by distance: CGFloat, in free: CGRect) {
+    /// The finger rests before it is lifted, but a list runs on for half a second of its speed all the same.
+    func drag(by distance: CGFloat, in free: CGRect, velocity: XCUIGestureVelocity = .default) {
         let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
         let x = free.width / 2
         let start = free.midY - distance / 2
         origin.withOffset(CGVector(dx: x, dy: start)).press(
             forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: x, dy: start + distance)),
-            withVelocity: .default, thenHoldForDuration: 0.2)
+            withVelocity: velocity, thenHoldForDuration: 0.2)
     }
 
     /// Scrolls to the button and taps it.

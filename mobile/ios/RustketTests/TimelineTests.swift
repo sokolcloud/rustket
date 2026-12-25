@@ -204,9 +204,11 @@ final class TimelineTests: XCTestCase {
     func testTenPagesOnTheWayUp() async throws {
         for step in [-60, -110] {
             try await open(100_000..<100_050)
+            // Into the tenth page, also where a narrow phone makes the lines higher.
+            let frames = 84_000 / -step
             var pages = 0
             var seen: [String] = []
-            try await scroll(.finger, by: CGFloat(step), frames: step == -60 ? 1300 : 750) { _ in
+            try await scroll(.finger, by: CGFloat(step), frames: frames) { _ in
                 if pages < 10, self.list.contentOffset.y < 1200 {
                     pages += 1
                     self.room.page()

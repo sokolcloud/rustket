@@ -57,13 +57,20 @@ protocol AccountCalls: AnyObject, Sendable {
     func openRoom(_ rid: String, observer: any RoomObserver) async throws -> any RoomCalls
 }
 
-/// An open room, to be read. Nothing here can mark it as read.
+/// An open room. What the person has seen is told by `ShownReporter` alone: it marks the room as read.
 protocol RoomCalls: AnyObject, Sendable {
     func rid() -> String
     /// As last published; copies every row.
     func snapshot() -> TimelineSnapshot
     /// False at the start and while a page is loading. True also when all that came is hidden.
     func loadOlder() async throws -> Bool
+    /// Queued, as `messageShown`. By itself `true` already marks some rooms as read.
+    func setVisible(_ visible: Bool)
+    /// All between the oldest and the newest message told of since `setVisible(true)` counts as seen. `viewing`: of
+    /// the timeline whose lines are laid out; with another number than the core's own it counts nothing.
+    func messageShown(_ messageId: String, viewing: UInt64)
+    /// From then on the room waits for nothing, also when this throws.
+    func markRead(includeThreads: Bool) async throws
     /// No callback begins afterwards.
     func detach()
 }

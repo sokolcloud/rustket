@@ -166,9 +166,9 @@ jobs:
       matrix:
         include:
           - part: tests, signing in
-            passes: ' 1 2 3 4 5 6 7 '
+            passes: ' 1 2 3 4 5 6 7 17 '
             pictures: ios-pictures-1
-            minutes: 325
+            minutes: 360
           - part: rooms
             passes: ' 8 9 10 11 '
             pictures: ios-pictures-2
@@ -481,6 +481,13 @@ jobs:
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
           exec mobile/ios/walks.sh pass 16
+      - name: Walk 17 (what marks a room as read; light, English)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 17 ') }}
+        timeout-minutes: 45
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 17
       # What the pinned Xcode and its simulator do, for whoever has another one at hand: nothing
       # here fails the job.
       - name: Facts about this Xcode

@@ -1,8 +1,7 @@
 import XCTest
 
-/// Pass 12: a room and its messages, one sequence per test, each from a fresh start on a server of its own. In
-/// none of them the app asks the server to mark anything as read. What stays in its place is looked at in every
-/// frame that the app draws.
+/// Pass 12: a room and its messages, one sequence per test, each from a fresh start on a server of its own. What
+/// stays in its place is looked at in every frame that the app draws.
 final class RoomWalk: WalkCase {
     private static let long = "demo-long"
 
@@ -45,7 +44,8 @@ final class RoomWalk: WalkCase {
         try await walk.shoot("direct-01")
         try await walk.goBack()
         XCTAssertEqual(try walk.rooms.lines, further, "the list after the second room")
-        try await walk.expectNothingRead(server, opened: true)
+        // The first room was read before, and in the second the first unread message is far above.
+        try await walk.expectOnlyRead(server, [])
     }
 
     /// The first page above comes while the list rests with its oldest message on screen, the next ones under
@@ -75,7 +75,7 @@ final class RoomWalk: WalkCase {
         try await walk.shoot("pages-02-page")
         try await walk.needRest()
         try await flingPages(walk, since: beginning, to: 151)
-        try await walk.expectNothingRead(server, opened: true)
+        try await walk.expectOnlyRead(server, try readByFlings(walk, since: beginning))
     }
 
     /// The judge of the flings, on frames made up by UIKit's rule: one that hangs, draws one late and then two in
@@ -175,7 +175,16 @@ final class RoomWalk: WalkCase {
         try await walk.openRoom(Self.long, "release-planning")
         let mark = try await walk.needRest()
         try await flingPages(walk, since: mark, to: 201)
-        try await walk.expectNothingRead(server, opened: true)
+        try await walk.expectOnlyRead(server, try readByFlings(walk, since: mark))
+    }
+
+    /// The flings go past the first unread message, and it is as it is whether one of them ends with it on screen:
+    /// then, and only then, the room is read.
+    @MainActor
+    private func readByFlings(_ walk: Walk, since mark: Int) throws -> [String] {
+        let isSeen = try walk.stood(Walk.message(280), since: mark)
+        try walk.note("read", walk.method, isSeen ? "a fling ended at the first unread message" : "none did")
+        return isSeen ? [Self.long] : []
     }
 
     @MainActor
@@ -242,7 +251,8 @@ final class RoomWalk: WalkCase {
             try walk.seen(since: mark), after: "the uppermost message was deleted", bottoms: [stays],
             changed: Set(gone).union((frame.lines ?? []).map(\.id).filter { !$0.hasPrefix("m:") }))
         try await walk.shoot("live-03-deleted")
-        try await walk.expectNothingRead(server, opened: true)
+        // What came is not the first unread message, which is far above.
+        try await walk.expectOnlyRead(server, [])
     }
 
     /// Few messages stand at the lower end, and stay there under the strip.
@@ -264,7 +274,8 @@ final class RoomWalk: WalkCase {
         walk.expectStill(try walk.seen(since: mark), after: "the strip came")
         try walk.expectAtBottom("m:demo-quiet-h005")
         try await walk.shoot("short-01-strip", still: false)
-        try await walk.expectNothingRead(server, opened: true)
+        // It was read before.
+        try await walk.expectOnlyRead(server, [])
     }
 
     /// In the middle of the history: the home screen and back, a turn and back.
@@ -293,11 +304,15 @@ final class RoomWalk: WalkCase {
             let frame = try walk.frame
             let (line, free) = (try XCTUnwrap(frame.line(row)), try XCTUnwrap(frame.free))
             XCTAssertTrue(free.contains(line.top + 1), "the message is not in its place after a turn")
-            if orientation.isLandscape { try await walk.shoot("background-02-turned") }
         }
         let away = try walk.seen(since: mark).first { $0.line(row) == nil }
         XCTAssertNil(away, "the message left the screen on the way")
-        try await walk.expectNothingRead(server, opened: true)
+        // Only now: the audit goes through the sizes of the text, which is not a part of a turn.
+        try await walk.turn(to: .landscapeLeft)
+        try await walk.shoot("background-02-turned")
+        try await walk.turn(to: .portrait)
+        // The first unread message is far above.
+        try await walk.expectOnlyRead(server, [])
     }
 
     /// A page of nothing but messages that were deleted while it was loading shows nothing: the next one comes in its
@@ -325,7 +340,8 @@ final class RoomWalk: WalkCase {
         let moving = Set((before.lines ?? []).map(\.id).filter { !$0.hasPrefix("m:") })
         walk.expectStill(try walk.seen(since: mark), after: "an empty page", bottoms: [old], changed: moving)
         try await walk.shoot("empty-page")
-        try await walk.expectNothingRead(server, opened: true)
+        // The first unread message is far above.
+        try await walk.expectOnlyRead(server, [])
     }
 
     override func tearDown() { Walk.end() }

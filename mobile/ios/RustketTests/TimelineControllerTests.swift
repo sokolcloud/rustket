@@ -77,6 +77,20 @@ final class TimelineControllerTests: XCTestCase {
             try XCTUnwrap(frame.lines["end"]).upperBound, frame.free.upperBound, accuracy: 1, "the list left its end")
     }
 
+    /// The newest message is on screen to its end, and a tap opens it.
+    func testATappedLineAtTheEndKeepsItsPlace() async throws {
+        try await open()
+        toTheEnd()
+        try await still()
+        let id = try XCTUnwrap(room.rows.last).id
+        let top = try XCTUnwrap(TimelineRecorder.frame(of: room.controller)?.lines[id]).lowerBound
+        room.toggle(id)
+        try await still()
+        let now = try XCTUnwrap(TimelineRecorder.frame(of: room.controller)?.lines[id]).lowerBound
+        XCTAssertEqual(now, top, accuracy: 1)
+        XCTAssertGreaterThan(try end(), 10)
+    }
+
     /// Apple's audit of the text sizes goes back to a place from before, behind the end of lines that are lower now.
     func testAListThatIsScrolledPastItsEndComesBack() async throws {
         try await open()

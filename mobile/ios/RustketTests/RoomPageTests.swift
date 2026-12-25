@@ -231,8 +231,8 @@ final class RoomPageTests: XCTestCase {
             func timeline(loading: Bool = false, typing: LocalizedText? = nil) -> TimelineSnapshot {
                 version += 2
                 let timeline = Records.timeline(
-                    rows, version: version, more: true, loading: loading, loaded: loaded,
-                    error: loading ? nil : failure)
+                    rows, more: true, loading: loading, loaded: loaded, error: loading ? nil : failure,
+                    version: version)
                 return typing.map { timeline.with(typing: $0) } ?? timeline
             }
             let room = try await stage.open()

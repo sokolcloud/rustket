@@ -3,10 +3,14 @@ import RustketCore
 
 @testable import RustketKit
 
-/// The lists `lines` and `top` of `mobile/rules/reading.json`, read as strictly as the room list's.
+/// The lists of `mobile/rules/reading.json` but for `opens`, read as strictly as the room list's.
 struct TimelineTable: Decodable {
     let lines: [LinesCase]
     let top: [TopCase]
+    let visible: [VisibleCase]
+    let bar: [BarCase]
+    let jump: [JumpCase]
+    let below: [BelowCase]
 
     static func read() throws -> TimelineTable {
         // <repo>/mobile/ios/RustketKitTests/Support/TimelineTable.swift
@@ -23,6 +27,10 @@ struct TimelineTable: Decodable {
         let members = try decoder.members(Member.self)
         lines = try members.decode([LinesCase].self, forKey: .lines)
         top = try members.decode([TopCase].self, forKey: .top)
+        visible = try members.decode([VisibleCase].self, forKey: .visible)
+        bar = try members.decode([BarCase].self, forKey: .bar)
+        jump = try members.decode([JumpCase].self, forKey: .jump)
+        below = try members.decode([BelowCase].self, forKey: .below)
     }
 }
 

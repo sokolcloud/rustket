@@ -135,5 +135,13 @@ final class FacadeRoom: RoomCalls {
 
     func loadOlder() async throws -> Bool { try await room.loadOlder() }
 
+    func setVisible(_ visible: Bool) { room.setVisible(visible: visible) }
+
+    func messageShown(_ messageId: String, viewing: UInt64) {
+        room.messageShown(messageId: messageId, viewing: viewing)
+    }
+
+    func markRead(includeThreads: Bool) async throws { try await room.markRead(includeThreads: includeThreads) }
+
     func detach() { room.detach() }
 }

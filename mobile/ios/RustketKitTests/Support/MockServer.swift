@@ -33,10 +33,15 @@ final class MockServer: Sendable {
 
     private struct Sent: Decodable { let id: String }
 
-    private struct Reads: Decodable {
-        struct Read: Decodable { let rid: String }
-        let reads: [Read]
+    /// A room that the app has marked as read.
+    struct Read: Decodable, Sendable {
+        let rid: String
+        let readThreads: Bool
+        /// The newest message of the room at that time.
+        let newest: String?
     }
+
+    private struct Reads: Decodable { let reads: [Read] }
 
     let url: String
     /// What a web page of the server would open the app with after a sign-in there. Never printed.
@@ -97,9 +102,11 @@ final class MockServer: Sendable {
     /// As `revoke`, and the live sessions are told that the server ended them: only once the app is online.
     func forceLogout() async throws { let _: Nothing = try await ask("POST", "force-logout") }
 
-    enum Asked: String { case options, login, code, mail, me, rooms, avatars, history, read, sync }
+    enum Asked: String { case options, login, code, mail, me, rooms, avatars, history, read, sync, info, message }
     enum Answer: String {
         case ok, hold, cut, error
+        /// The next request only: it is asked to come again after 2 s.
+        case limit
         case notFound = "not-found"
     }
 
@@ -131,13 +138,18 @@ final class MockServer: Sendable {
     }
 
     /// The rooms that the app has marked as read, in order.
-    func reads() async throws -> [String] {
+    func reads() async throws -> [Read] {
         let list: Reads = try await ask("GET", "reads")
-        return list.reads.map(\.rid)
+        return list.reads
     }
 
     /// Read on another device.
     func read(_ rid: String) async throws { try await rooms("read", ["rid": rid]) }
+
+    /// Marked unread on another device, from this message on.
+    func markUnread(from message: String, in rid: String) async throws {
+        try await rooms("unread", ["rid": rid, "id": message])
+    }
 
     func remove(_ rid: String) async throws { try await rooms("remove", ["rid": rid]) }
 

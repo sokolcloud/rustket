@@ -96,9 +96,11 @@ struct DayRules {
 
 enum DividerRules {
     /// The message that the divider is drawn above. The core names none any more when the room is shown again
-    /// with nothing new: the line stays where it was drawn in the same timeline.
-    static func drawn(_ named: String?, before: String?, sameEpoch: Bool) -> String? {
-        named ?? (sameEpoch ? before : nil)
+    /// with nothing new: the line stays where it was drawn in the same timeline. `stays`: the app has shown the
+    /// room anew by itself, and what the core names since is no line for the person, who never left.
+    static func drawn(_ named: String?, before: String?, sameEpoch: Bool, stays: Bool = false) -> String? {
+        let before = sameEpoch ? before : nil
+        return stays ? before ?? named : named ?? before
     }
 }
 
@@ -110,10 +112,15 @@ struct TimelineLines: Sendable, Unprinted {
     /// The id of a message's line. No other line's id begins like it, whatever a server calls its messages.
     static func id(ofMessage id: String) -> String { "m:\(id)" }
 
+    /// Of the line of a message.
+    static func message(ofLine id: String) -> String { String(id.dropFirst(2)) }
+
     let lines: [TimelineLine]
     let items: [String: TimelineItem]
     /// A message waits for the person's password or for the room's key.
     var hasLocked = false
+    /// The messages alone, for the reading.
+    var loaded = LoadedRows.none
 
     /// The first line is the top's; what it shows is not known here. `values`: the rows by message id. `look`:
     /// of every line, another one when all of them look different. The core names no message twice;
@@ -164,12 +171,16 @@ struct TimelineLines: Sendable, Unprinted {
 
 /// A room's timeline as the list draws it: a line never comes without what it shows.
 public struct TimelineView: Sendable, Unprinted {
-    static let empty = TimelineView(epoch: 0, number: 0, lines: [], items: [:], top: (.more, false), tapped: nil)
+    static let empty = TimelineView(
+        epoch: 0, number: 0, viewing: 0, lines: [], items: [:], top: (.more, false), tapped: nil)
 
     /// Another one: another timeline. Nothing kept of a line counts any more, and the list begins at its end.
     public let epoch: UInt64
     /// Grows with every change that the list has to take; 0 before the first.
     public let number: Int
+    /// `TimelineSnapshot.viewing` of the timeline that these lines were made of. With another one the lines are another
+    /// `TimelineView`, also when they look the same: the list has to tell of them once more.
+    public let viewing: UInt64
     /// Oldest first; their ids differ from each other. The first is the top's, once there is any.
     public let lines: [TimelineLine]
     /// The line that a tap has opened with this change.
@@ -178,11 +189,12 @@ public struct TimelineView: Sendable, Unprinted {
     private let top: (state: TopState, offersOlder: Bool)
 
     init(
-        epoch: UInt64, number: Int, lines: [TimelineLine], items: [String: TimelineItem],
+        epoch: UInt64, number: Int, viewing: UInt64, lines: [TimelineLine], items: [String: TimelineItem],
         top: (state: TopState, offersOlder: Bool), tapped: String?
     ) {
         self.epoch = epoch
         self.number = number
+        self.viewing = viewing
         self.lines = lines
         self.items = items
         self.top = top

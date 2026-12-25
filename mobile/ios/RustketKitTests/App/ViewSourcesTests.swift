@@ -18,6 +18,8 @@ private enum ViewSourceRules {
     static let panels = "Rustket/Screens/BrowserPanels.swift"
     /// The only file that cleans the keychain at the first start.
     static let core = "Rustket/App/CoreFactory.swift"
+    /// The only file that tells a room's reading what was seen: another one could mark what nobody saw.
+    static let witness = "Rustket/Timeline/TimelineWitness.swift"
     /// The only file with a font that does not grow: an avatar's letter fills a picture of a fixed size.
     static let avatar = "Rustket/Screens/Avatar.swift"
 
@@ -95,6 +97,11 @@ private enum ViewSourceRules {
         if file != announcer {
             forbid(
                 #/\bAccessibilityNotification\b|\bUIAccessibility\s*\.\s*post\b/#, "a notification outside Say.swift")
+        }
+        if file != witness {
+            forbid(
+                #/\.\s*(?:laidOut|listChanged|listGone|moves|moved)\(|\bRoomLayout\(|\bListOnScreen\(/#,
+                "a room's reading told outside TimelineWitness.swift")
         }
         for limit in places(#/\blineLimit\(|\blines\s*:/#)
         where SwiftText.argument(in: code, of: limit).contains(#/(?:^|\W)1(?!\w|\.\.)|\.\.<2(?!\w)/#) {
@@ -563,6 +570,17 @@ final class ViewSourcesTests: XCTestCase {
             XCTAssertEqual(lines(source, file: "Rustket/Screens/Say.swift").count, 1)
         }
         XCTAssertEqual(lines("UIAccessibility.isVoiceOverRunning"), [])
+    }
+
+    func testOnlyOneFileTellsWhatWasSeen() {
+        for call in [
+            "reading.laidOut(layout)", "model.reading\n    .listChanged(place)", "a.listGone()", "let n = a.moves()",
+            "reading?.moved(3)", "ListOnScreen(isInKeyWindow: true)", "RoomLayout(number: 1)",
+        ] {
+            XCTAssertEqual(lines(call).count, 1, call)
+            XCTAssertEqual(lines(call, file: "Rustket/Timeline/TimelineWitness.swift"), [], call)
+        }
+        XCTAssertEqual(lines("reading.goToNewest()\nreading.markRead()\ncontroller.witness.goes()"), [])
     }
 
     func testNoTextIsHeldToOneLine() {

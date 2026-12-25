@@ -87,6 +87,13 @@ final class TimelineLayout: UICollectionViewLayout {
 
     private func pixels(_ height: CGFloat) -> CGFloat { (height * scale).rounded(.up) / scale }
 
+    /// The line is as high as it was thought to be.
+    func confirms(_ index: Int, _ height: CGFloat) -> Bool {
+        guard pixels(height) == table.height(index) else { return false }
+        table.measured(index, table.height(index))
+        return true
+    }
+
     override func shouldInvalidateLayout(
         forPreferredLayoutAttributes preferred: UICollectionViewLayoutAttributes,
         withOriginalAttributes original: UICollectionViewLayoutAttributes

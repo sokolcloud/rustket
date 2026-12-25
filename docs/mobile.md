@@ -1537,9 +1537,12 @@ the notice.
     reported there counts for the next judgement. `renew_viewing()` is
     `set_visible(false)` and `set_visible(true)` for a user who did not leave:
     the unread divider stays where the reading began (the pair moves it to
-    what is unread now). The Android app does so (`ReportGap`), and the iPhone
-    app is to. For such a rule it keeps what it reported since it last did
-    that, across every other new `viewing` (below).
+    what is unread now). The Android app does so (`ReportGap`). The iPhone
+    app has the rule too, but still uses the pair, and under `NotWaiting` it
+    reports no more after such a movement until something waits: it shows no
+    call cards yet, so nothing on its screen needs the report. For such a
+    rule a host keeps what it reported since it last began a viewing itself,
+    across every other new `viewing` (below).
 
     The range starts over whenever it could bracket a first unread it
     never showed: when the room becomes visible again (reports of hidden
@@ -1623,11 +1626,15 @@ the notice.
     number does not say that the facade dropped the range: it keeps it when a second handle is
     shown and when another message becomes the first unread that no report
     covers from both sides, and a row reported under the new number then
-    widens the old range. So the host judges a movement by all it reported
-    since its own last new viewing, not since the last number; where the
-    facade had dropped the range that costs one more new viewing, no mark.
-    Only its own `renew_viewing()`, or `set_visible(false)` and
-    `set_visible(true)`, empties that memory. There is nothing else to watch:
+    widens the old range. Nor does the host learn when it was dropped, as
+    after a "mark unread" elsewhere: rows reported before that would then
+    hide what a movement passed. So a row counts by the last number it was
+    reported with, and a movement has passed a message when it lies between
+    two others that both have a higher number than it (one never reported
+    has none, the rows now on screen have the present one). That holds
+    whether the range was kept or dropped. Only the host's own
+    `renew_viewing()`, or `set_visible(false)` and `set_visible(true)`,
+    empties that memory. There is nothing else to watch:
     not the account's `sync`, not the connection, not `saved_rows`, and no
     report is due by itself after `set_visible(true)`, whose viewing comes
     with the next snapshot. A second handle that becomes visible grows it
@@ -6918,9 +6925,9 @@ weekly and by hand; the same log and annotations):
   code or links for the device (the clippy above writes empty files for the C
   code): such a break shows on `main`, or earlier in a device build on a Mac.
 - **Three Macs** share the walks (the matrix of the job `app`): the tests and
-  the passes 1 to 7 on one, the rooms with the passes 8 to 11 on the second, a
-  room with 12 to 16 on the third. A new pass gets a step, its number in one of
-  the three lists and room under that part's limit.
+  the passes 1 to 7 and 17 on one, the rooms with the passes 8 to 11 on the
+  second, a room with 12 to 16 on the third, whose time is full. A new pass gets
+  a step, its number in one of the three lists and room under that part's limit.
 - The artifacts `ios-pictures-1`, `-2` and `-3` (14 days, uploaded also after a
   failure): the walks' pictures and trees, where the lines of a room stood in
   each frame (ids and numbers), `test.log`, `sizes.txt` (the library, the app, the
