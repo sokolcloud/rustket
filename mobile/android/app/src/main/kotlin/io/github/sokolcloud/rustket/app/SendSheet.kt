@@ -178,9 +178,12 @@ class SendSheet(
         if (!kept && copy != null) delete(copy.dir)
     }
 
-    /** The message field holds [text] (not while a send is under way: the field is read-only then). */
+    /**
+     * The message field holds [text] (not while a send is under way: the field is read-only then;
+     * nor once the sheet is closed: its field writes a last time as it leaves).
+     */
     fun setText(text: String) = synchronized(lock) {
-        if (!flow.value.sending) flow.value = flow.value.copy(text = text, textProblem = null)
+        if (flow.value.open && !flow.value.sending) flow.value = flow.value.copy(text = text, textProblem = null)
     }
 
     /** The remove button of item [key]: its copy (or its copying) goes. Not while it is being sent. */

@@ -285,6 +285,30 @@ class SendSheetTest {
         assertEquals(3, root.listFiles()!!.size)
     }
 
+    /** A field that leaves with the sheet writes its text once more (the keyboard ends its underlined word). */
+    @Test
+    fun aClosedSheetTakesNoText() {
+        val s = sheet()
+        s.add(listOf(Item("a.pdf")), null)
+        ready(s, 1)
+        s.setText("two pictures")
+        s.send()
+        runBlocking { s.state.await("sent") { !it.open && !it.sending } }
+        s.setText("two pictures")
+        assertEquals("", s.state.value.text)
+        s.add(listOf(Item("b.pdf")), null)
+        ready(s, 1)
+        s.setText("never mind")
+        s.dismiss()
+        s.setText("never mind")
+        assertEquals("", s.state.value.text)
+        s.add(listOf(Item("c.pdf")), null)
+        ready(s, 1)
+        assertEquals("", s.state.value.text)
+        s.setText("this one")
+        assertEquals("this one", s.state.value.text)
+    }
+
     @Test
     fun aRefusedFileStaysWithItsSentenceTheOthersGoAndTheTextGoesWithTheFirstTaken() {
         val s = sheet()
