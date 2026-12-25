@@ -11,6 +11,7 @@ PRODUCTION COMPANY LIMITED.
 - [Support](support/)
 - [Privacy policy](privacy/)
 - [Terms of use](terms/)
+- [Delete your account or your data](delete-account/)
 - [Source code](https://github.com/sokolcloud/rustket)
 
 Rocket.Chat is a trademark of Rocket.Chat Technologies Corp. Rustket is an independent
