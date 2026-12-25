@@ -43,6 +43,7 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
         acts.uncover = { [weak model] in model?.openSpoilers(of: $0) }
         acts.retry = { [weak model] in model?.writing.retry($0) }
         acts.discard = { [weak model] in model?.writing.discard($0) }
+        acts.isRetrying = { [weak model] in model?.writing.isRetrying($0) ?? false }
         acts.open = open
         acts.goToQuoted = goToQuoted
         context.coordinator.update(self)

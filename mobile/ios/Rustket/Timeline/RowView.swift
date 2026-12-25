@@ -14,18 +14,20 @@ struct RowView: View, Unprinted {
     @ScaledMetric(relativeTo: .body) private var air: CGFloat = 2
 
     var body: some View {
+        let spoken = face.spoken(isRetrying: isRetrying)
         drawn
             .contentShape(.accessibility, .rect)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: face.spoken.label))
+            .accessibilityLabel(Text(verbatim: spoken.label))
             // Without it a double tap would be a finger's tap in the middle of the row, on whatever quote or link is
             // there.
-            .accessibilityAction { if let shows = face.spoken.shows { act(shows) } }
+            .accessibilityAction { if let shows = spoken.shows { act(shows) } }
             // The action brings it, and most rows do nothing.
             .accessibilityRemoveTraits(.isButton)
             .accessibilityActions {
-                ForEach(face.spoken.actions.indices, id: \.self) { index in
-                    let action = face.spoken.actions[index]
+                // SwiftUI hands them to VoiceOver from the last to the first (seen on iOS 27.3).
+                ForEach(spoken.actions.indices.reversed(), id: \.self) { index in
+                    let action = spoken.actions[index]
                     Button {
                         act(action.kind)
                     } label: {
@@ -75,12 +77,16 @@ struct RowView: View, Unprinted {
     /// It has a spoiler that nobody has opened.
     private var isCovered: Bool { face.spoken.actions.contains { $0.kind == .uncover } }
 
+    /// Only a message that did not go out asks: the others are not drawn anew with the answer.
+    private var isRetrying: Bool { face.failed != nil && acts.isRetrying(row.id) }
+
     func act(_ kind: RowAction.Kind) {
         switch kind {
         case .open(let link): acts.open(link)
         case .goToQuoted(let id): acts.goToQuoted(id, row.id)
         case .show: acts.show(row.id)
         case .uncover: acts.uncover(row.id)
+        case .failed(let kind): acts.act(kind, on: row)
         }
     }
 
@@ -108,14 +114,22 @@ struct RowView: View, Unprinted {
             if avatar, case .header(let header) = parts[index] {
                 HStack(alignment: .top, spacing: 12) {
                     AuthorAvatar(author: header.author, isPending: row.isPending)
-                    PartView(part: parts[index], show: { acts.show(row.id) }).whole()
+                    part(parts[index]).whole()
                 }
             } else {
-                PartView(part: parts[index], show: { acts.show(row.id) })
+                part(parts[index])
             }
         }
         // A part that comes later: why a message was not sent, reactions, a preview.
         .comesAtOnce()
+    }
+
+    @ViewBuilder private func part(_ part: RowPart) -> some View {
+        if case .failed(let line) = part {
+            FailedParts(line: line, id: row.id, isRetrying: isRetrying) { acts.act($0, on: row) }
+        } else {
+            PartView(part: part, show: { acts.show(row.id) })
+        }
     }
 }
 

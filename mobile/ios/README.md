@@ -114,6 +114,9 @@ Rules:
 - Known: the notice that the secrets of a removed workspace could not be deleted yet is lost, since its
   account is closed with the removal. The core remembers the deletion and tries again; only the
   sentence is missing, on Android too.
+- When the server has ended the session, the sign-in page says below the reason how many unsent messages and drafts went
+  with it (`LoginRules.lost`, the title's value by ear), as Android does; the drafts are those that the core knew, since
+  this app keeps none for the next sign-in. Nothing where nothing went.
 - Known: the picture that iOS keeps for the app switcher can show a user name or a code that stands in
   its field, never a password.
 - `Messages` holds what belongs to no screen, one at a time: 10 seconds each while the app is in front.
@@ -408,8 +411,19 @@ there are and what stays in place, the views only draw.
   and never by the cell, so that nothing moves and a row made anew stays lit. `TimelineCell.strength` is as much
   accent as leaves every colour of the words 4.5:1. It fades, but not with Reduce Motion.
 - A covered spoiler is a bar as long as at most twenty letters; the row is 44 points high at least while one is covered.
-- To VoiceOver a row is one element: `RowSpoken` is its label, its links and quotes (the first 50), "show" and the spoilers are
-  its actions. After one that changes the row the cursor stays and the new label is read (`Say.changed`). Days, and
+- **A message that did not go out** (`FailedParts`) says so and why, or that it may have been sent, with another symbol.
+  Below stand "Retry" and "Discard", each 44 points high and wide at least, at accessibility sizes under each other; "Retry"
+  only where there is a field. While a retry waits for its turn a ring stands in their place and no line moves. The rows
+  ask for that themselves (`TimelineActs.isRetrying`, `RoomWriting.isRetrying`): it is no part of `RowValue`, and only the
+  rows that failed are drawn anew. The Kit asks the room at the tap: one that lands after the message was sent does
+  nothing.
+- Known: where "Retry" goes because the room can no longer be written in, "Discard" moves to its place.
+- **An open lock** beside the time, or at the end of the text in a row without a header, stands on a message that did not
+  come encrypted in an encrypted room. The facade alone says which (`MessageRow.openLock`); the closed one is the key.
+- To VoiceOver a row is one element: `RowSpoken` is its label; "Retry" and "Discard", its links and quotes (the first 50),
+  "show" and the spoilers are its actions, in this order. While a retry waits the first two are none, and the label ends
+  with "Sending…". After "Discard" the cursor goes to the next message, else to the one above (`DiscardedLine`), once the
+  list has let go of the line; never to the field, whose keyboard would open. After one that changes the row the cursor stays and the new label is read (`Say.changed`). Days, and
   the line above the first unread message, are headings.
 - At accessibility sizes the avatar stands beside the name alone, and the text has the row's whole width.
 - `TimelineView` and `ScrollTarget` are also names of SwiftUI: a file that imports both writes
@@ -474,6 +488,9 @@ there are and what stays in place, the views only draw.
   short message, in this order (`accessibilitySortPriority`): on screen the others lie over the list.
 - Over saved messages the strip says so while the workspace is not online, as Android does; without a time, since the
   room does not know it.
+- The key beside the room's name follows the room's own header (`encryption.marked`, `RowRules.marks`), not the list,
+  which calls a room encrypted also while it asks before readable text and after a yes to it. Until the header is there
+  the list's row says it. The other marks are always the list's.
 - A room that is gone keeps its messages until its page has slid away. The short message says it.
 - VoiceOver hears once why the room was not opened or a page did not come, while the app is in front, and again when
   it fails again: the page goes by `RoomModel.failures`, not by the cell of the top line.
@@ -536,6 +553,7 @@ What the walks find on the pages by its identifier:
 | `timeline` | the list |
 | `timeline.top`, `timeline.older` | its first line, and "Load older messages" in it |
 | `day.<yyyy-MM-dd>`, `divider`, `row.<message id>` | its other lines |
+| `row.<message id>.retry`, `row.<message id>.discard` | the buttons of a message that did not go out, within its row; a UI test still finds them under the ring: the end of the row's label tells |
 | `bar.unread` | the bar over unread messages, with `bar.jump` (not always there) and `bar.read` |
 | `way` | the thin line while a link or a quote is followed |
 | `readrule.seen`, `readrule.open` | the two choices of "Mark rooms as read" in "My account" |

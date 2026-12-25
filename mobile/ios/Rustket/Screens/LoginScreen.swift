@@ -14,7 +14,7 @@ struct LoginScreen: View {
     @State private var user = ""
     /// Where VoiceOver is sent.
     @AccessibilityFocusState private var stop: LoginStop?
-    /// The reason goes with the title only until VoiceOver is sent there once more.
+    /// The reason, and what went with the session, go with the title only until VoiceOver is sent there once more.
     @State private var saysReason = true
 
     private var model: LoginModel { account.login }
@@ -22,6 +22,12 @@ struct LoginScreen: View {
     /// Why the server signed the account out.
     private var reason: LocalizedText? {
         if case .signedOut(let reason) = account.state.phase { reason?.text() } else { nil }
+    }
+
+    /// What went with the session that the server ended.
+    private var lost: LocalizedText? {
+        guard case .signedOut = account.state.phase else { return nil }
+        return LoginRules.lost(account.state.login?.lost)
     }
 
     var body: some View {
@@ -43,6 +49,12 @@ struct LoginScreen: View {
         }
     }
 
+    private var notices: [(id: String, words: String)] {
+        [("login.notice", reason), ("login.lost", lost)].compactMap { id, text in
+            text.map { (id, texts.resolve($0)) }
+        }
+    }
+
     private var head: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 8) {
@@ -50,7 +62,7 @@ struct LoginScreen: View {
                     ScreenTitle(title: title)
                         // VoiceOver lands here: it is heard without looking for its line.
                         .accessibilityValue(
-                            Text(verbatim: saysReason ? reason.map(texts.resolve) ?? String() : String())
+                            Text(verbatim: saysReason ? notices.map(\.words).joined(separator: "\n") : String())
                         )
                         .accessibilityIdentifier("login.title")
                         .accessibilityFocused($stop, equals: .title)
@@ -60,10 +72,14 @@ struct LoginScreen: View {
                     .accessibilityIdentifier("login.address")
             }
             .id(LoginPart.stop(.title))
-            if let reason {
-                SymbolLine(symbol: "info.circle.fill", text: texts.resolve(reason), color: .primary)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("login.notice")
+            if !notices.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(notices, id: \.id) { notice in
+                        SymbolLine(symbol: "info.circle.fill", text: notice.words, color: .primary)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier(notice.id)
+                    }
+                }
             }
             if app.lifecycle.secretsInMemory { SecretsInMemoryLine() }
         }

@@ -166,6 +166,11 @@ final class RowPicturesTests: XCTestCase {
             R.row(R.plain(w.short), author: author, inThread: w.long),
             R.row(R.plain(w.long), author: author, edited: true, delivery: .sending),
             R.row(R.plain(w.short), author: author, delivery: .failed(error: Self.offline)).following,
+            R.row(R.plain(w.long), author: author, delivery: .failed(error: Self.offline), maybeSent: true),
+            R.row(R.plain(w.short), author: author, delivery: .failed(error: Self.offline)).named("waits"),
+            R.row(R.plain(w.long), author: author, edited: true, openLock: true),
+            R.row(R.plain(w.short), author: author, openLock: true).following,
+            R.row(R.plain(w.long), author: author, openLock: true).following,
             R.row(.encrypted(reason: .locked), author: author),
             R.row(.encrypted(reason: .noKey), author: author).following,
             R.row(.removed, author: author),
@@ -220,8 +225,8 @@ final class RowPicturesTests: XCTestCase {
             for one in drawn {
                 // Around the words of a button there is room for a finger.
                 guard case .message(let row) = one.item,
-                    row.face(startsGroup: true, showsAnyway: false, showsSpoilers: false).spoken.actions
-                        .allSatisfy({ $0.kind != .show })
+                    case let face = row.face(startsGroup: true, showsAnyway: false, showsSpoilers: false),
+                    face.failed == nil, face.spoken.actions.allSatisfy({ $0.kind != .show })
                 else { continue }
                 let image = try XCTUnwrap(self.picture(one, drawing, in: window).cgImage)
                 XCTAssertLessThan(
@@ -266,7 +271,9 @@ final class RowPicturesTests: XCTestCase {
         for look in looks {
             window.overrideUserInterfaceStyle = look.style
             window.traitOverrides.preferredContentSizeCategory = look.size
-            let drawing = TimelineDrawing.made(look.language)
+            let acts = TimelineActs()
+            acts.isRetrying = { $0 == "waits" }
+            let drawing = TimelineDrawing.made(look.language, acts: acts)
             let context = drawing.context()
             let sheets = [
                 ("1-texts", lines(texts(look.words), context)),

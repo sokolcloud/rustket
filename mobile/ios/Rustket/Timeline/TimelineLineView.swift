@@ -15,8 +15,28 @@ final class TimelineActs {
     var goToQuoted: (_ quoted: String, _ message: String) -> Void = { _, _ in }
     /// Sends a message that failed once more, by its id.
     var retry: (String) -> Void = { _ in }
-    /// Takes a message that failed away, by its id.
+    /// Takes it away, by its id.
     var discard: (String) -> Void = { _ in }
+    /// Whether a retry of it waits for its turn. Asked while a row is drawn, which is drawn anew with the answer.
+    var isRetrying: (String) -> Bool = { _ in false }
+
+    private var discarded: DiscardedLine?
+
+    func act(_ kind: FailedAction.Kind, on row: RowValue) {
+        switch kind {
+        case .retry: retry(row.id)
+        case .discard:
+            discarded = DiscardedLine(row)
+            discard(row.id)
+        }
+    }
+
+    /// Where VoiceOver goes with these lines, since the message that it stood on was discarded.
+    func stop(from old: [TimelineLine]?, to new: [TimelineLine]) -> String? {
+        guard let next = discarded?.next(from: old ?? [], to: new), next != .notYet else { return nil }
+        discarded = nil
+        if case .line(let id) = next { return id } else { return nil }
+    }
 }
 
 /// What the lines of a timeline are drawn with. Another one draws them all anew.

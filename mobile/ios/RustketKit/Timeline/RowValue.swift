@@ -92,6 +92,8 @@ public struct MessageMark: Equatable, Sendable, Unprinted {
     public enum Kind: Hashable, CaseIterable, Sendable {
         /// A key.
         case encrypted
+        /// An open lock: the message did not come encrypted, in a room that is.
+        case readable
         /// Its `words` are drawn.
         case edited
         /// A clock.
@@ -100,6 +102,9 @@ public struct MessageMark: Equatable, Sendable, Unprinted {
 
     public let kind: Kind
     public let words: String
+
+    /// Whether the message is encrypted or not: the one mark that stands at the end of a text.
+    var isLock: Bool { kind == .encrypted || kind == .readable }
 }
 
 public struct RowHeader: Equatable, Sendable, Unprinted {
@@ -166,9 +171,13 @@ public struct FailedAction: Equatable, Sendable, Unprinted {
 public struct FailedLine: Equatable, Sendable, Unprinted {
     /// That it was not sent, or that nobody knows it.
     public let text: String
+    /// It has another symbol then.
+    public let isMaybeSent: Bool
     public let reason: String
     /// No "Retry" where nobody may write.
     public let actions: [FailedAction]
+    /// Said while a retry waits.
+    let waits: String
 }
 
 /// What a row is made of, each drawn below the one before it.
@@ -201,6 +210,19 @@ public struct RowFace: Equatable, Sendable, Unprinted {
     /// From top to bottom.
     public let parts: [RowPart]
     public let spoken: RowSpoken
+
+    /// Of a message that did not go out.
+    public var failed: FailedLine? {
+        parts.lazy.compactMap { part -> FailedLine? in
+            if case .failed(let line) = part { return line } else { return nil }
+        }.first
+    }
+
+    /// What is heard. `isRetrying`: a ring stands in place of the buttons, and they are no actions either.
+    public func spoken(isRetrying: Bool) -> RowSpoken {
+        guard isRetrying, let failed else { return spoken }
+        return spoken.waiting(failed.waits)
+    }
 }
 
 /// Everything a row shows and says, ready to be drawn; no facade type in it.
@@ -307,6 +329,7 @@ private struct RowBuilding {
     private static func marks(_ row: MessageRow, _ texts: Texts) -> [MessageMark] {
         let marks: [(MessageMark.Kind, Bool, LocalizedText)] = [
             (.encrypted, row.encrypted != nil, L10n.e2e_encrypted_message),
+            (.readable, row.openLock, L10n.e2e_msg_not_encrypted),
             (.edited, row.edited, L10n.room_render_edited),
             (.sending, row.delivery == .sending, L10n.mobile_room_sending),
             (.sending, isWaiting(row), L10n.mobile_room_waiting),
@@ -339,16 +362,16 @@ private struct RowBuilding {
             following: RowFace(parts: parts(content, header: nil), spoken: spoken))
     }
 
-    /// Without a `header` its marks stand below the text, the key at the text's end.
+    /// Without a `header` its marks stand below the text, the key or the lock at the text's end.
     private func parts(_ content: RowContent, header: RowHeader?) -> [RowPart] {
         var parts: [RowPart] = []
         var marks = header == nil ? self.header.marks : []
         if let text = content.inThread { parts.append(.inThread(text)) }
         if let header { parts.append(.header(header)) }
         if let blocks = content.blocks, RichRules.hasContent(blocks) {
-            let key = marks.first { $0.kind == .encrypted }
-            marks.removeAll { $0.kind == .encrypted }
-            parts.append(.text(RowText(blocks: blocks, mark: key)))
+            let lock = marks.first(where: \.isLock)
+            marks.removeAll(where: \.isLock)
+            parts.append(.text(RowText(blocks: blocks, mark: lock)))
         }
         parts += content.instead + content.notes
         if !marks.isEmpty { parts.append(.marks(marks)) }
@@ -448,8 +471,9 @@ private struct RowBuilding {
         let retry = FailedAction(kind: .retry, name: texts.resolve(L10n.room_timeline_retry))
         let discard = FailedAction(kind: .discard, name: texts.resolve(L10n.room_timeline_discard))
         return FailedLine(
-            text: texts.resolve(lines.text), reason: texts.resolve(lines.why),
-            actions: context.line == .field ? [retry, discard] : [discard])
+            text: texts.resolve(lines.text), isMaybeSent: row.maybeSent, reason: texts.resolve(lines.why),
+            actions: context.line == .field ? [retry, discard] : [discard],
+            waits: texts.resolve(L10n.mobile_room_sending))
     }
 
     private static func text(_ reason: EncryptedReason, isExplained: Bool) -> LocalizedText {

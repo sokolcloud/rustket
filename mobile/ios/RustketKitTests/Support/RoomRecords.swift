@@ -6,7 +6,7 @@ import RustketCore
 extension Records {
     static func header(
         _ name: String = "general", body: EncryptedBody? = nil, send: SendAvailability = .allowed,
-        join: JoinOffer? = nil, encrypted: Bool = false, sending: SendEncryption = .off
+        join: JoinOffer? = nil, encrypted: Bool = false, sending: SendEncryption = .off, marked: Bool = false
     ) -> RoomHeader {
         RoomHeader(
             name: name, kind: .channel, avatarUrl: "", topic: nil, send: send, canReact: true, dmStatus: nil,
@@ -15,7 +15,7 @@ extension Records {
             encryption: RoomEncryption(
                 encrypted: encrypted || body != nil, key: .off, body: body, sending: sending, canToggle: false,
                 canResetKey: false,
-                filesEncrypted: false),
+                filesEncrypted: false, marked: marked),
             videoCall: nil)
     }
 

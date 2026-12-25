@@ -44,13 +44,14 @@ enum RowRecords {
         thread: ThreadSummary? = nil, inThread: String? = nil, attachments: [Attachment] = [],
         moreAttachments: UInt32 = 0, partHidden: Bool = false, reactions: [ReactionStub] = [],
         moreReactions: UInt32 = 0, delivery: Delivery = .sent, encrypted: EncryptedMark? = nil,
-        collapsed: Collapsed? = nil, call: VideoCallCard? = nil, maybeSent: Bool = false
+        collapsed: Collapsed? = nil, call: VideoCallCard? = nil, maybeSent: Bool = false,
+        openLock: Bool = false
     ) -> MessageRow {
         MessageRow(
             id: "m", revision: 7, tsMs: atMs, author: author, body: body, edited: edited, thread: thread, tmid: nil,
             inThread: inThread, attachments: attachments, moreAttachments: moreAttachments, partHidden: partHidden,
             reactions: reactions, moreReactions: moreReactions, delivery: delivery, ephemeral: false,
-            encrypted: encrypted, collapsed: collapsed, call: call, maybeSent: maybeSent)
+            encrypted: encrypted, collapsed: collapsed, call: call, maybeSent: maybeSent, openLock: openLock)
     }
 
     static func plain(_ text: String) -> MessageBody { rich(block(.paragraph, span(text))) }

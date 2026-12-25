@@ -58,6 +58,26 @@ final class RowValueTests: XCTestCase {
         XCTAssertEqual(self.face(R.row(), starts: false).names, ["text"])
     }
 
+    /// As Android's `EncryptionQuestionTest`: the facade alone says which row has it.
+    func testAnOpenLockStandsWhereTheKeyWould() throws {
+        let row = R.row(edited: true, openLock: true)
+        guard case .header(let header)? = face(row).parts.first else { return XCTFail("no header") }
+        XCTAssertEqual(header.marks.map(\.kind), [.readable, .edited])
+        XCTAssertEqual(header.marks.first?.words, "Not encrypted")
+        XCTAssertEqual(face(row).spoken.label, "Bob, 10:30, Not encrypted, (edited)\nhello")
+        let following = face(row, starts: false)
+        guard case .text(let text)? = following.parts.first else { return XCTFail("no text") }
+        XCTAssertEqual(text.mark?.kind, .readable)
+        XCTAssertEqual(following.names, ["text", "marks"])
+        XCTAssertEqual(following.spoken, face(row).spoken)
+        let picture = R.row(R.plain(""), attachments: [R.image()], openLock: true)
+        XCTAssertEqual(face(picture, starts: false).names, ["marks", "attachments"])
+        guard case .header(let none)? = face(R.row(), R.context(encrypted: true)).parts.first else {
+            return XCTFail("no header")
+        }
+        XCTAssertEqual(none.marks, [], "the room decides instead of the row")
+    }
+
     func testAPlaceholderSaysWhy() {
         func placeholder(_ body: MessageBody, _ context: RowContext = R.context()) -> RowPart? {
             face(R.row(body), context).parts.last
@@ -159,6 +179,8 @@ final class RowValueTests: XCTestCase {
             let line = failed(kind, maybe: true)
             XCTAssertEqual(line?.text, Texts.english.resolve(L10n.mobile_room_maybe_sent))
             XCTAssertEqual(line?.reason, Texts.english.resolve(L10n.mobile_room_maybe_sent_why))
+            XCTAssertEqual(line?.isMaybeSent, true)
+            XCTAssertEqual(failed(kind)?.isMaybeSent, false)
             XCTAssertEqual(line?.actions.map(\.kind), [.retry, .discard])
         }
         let row = R.row(delivery: .failed(error: ErrorInfo(kind: .network, reason: nil)), maybeSent: true)

@@ -89,6 +89,13 @@ public enum RowRules {
         }
     }
 
+    /// Beside the name of an open room: what the list says of it, but the key by the room's own header, which has none
+    /// while the question before readable text is open and after a yes to it. `header`: nil until it is there.
+    public static func marks(_ listed: [RowMark], header: RoomHeader?) -> [RowMark] {
+        guard let header else { return listed }
+        return RowMark.allCases.filter { $0 == .encrypted ? header.encryption.marked : listed.contains($0) }
+    }
+
     /// `time`: when the room was last active, as it is shown.
     public static func spoken(_ row: RoomRow, _ look: RowLook, time: String?, texts: Texts) -> Spoken {
         var label = [look.presence.map(presenceText), kindText(look.kind)].compactMap { $0 }.map(texts.resolve)

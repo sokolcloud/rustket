@@ -211,7 +211,8 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
                 put(hold, pull: pull)
             }
         }
-        if let tapped, let cell = cell(tapped) { Say.changed(cell) }
+        let stop = tapped ?? self.drawing.acts.stop(from: old?.lines, to: lines)
+        if let stop, let cell = cell(stop) { Say.changed(cell) }
         tellTop()
         watch()
     }

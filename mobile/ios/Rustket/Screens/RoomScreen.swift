@@ -253,7 +253,8 @@ extension View {
     }
 }
 
-/// What the bar says of a room: its own header, before that the room list's row.
+/// What the bar says of a room: its own header, before that the room list's row. The marks but the key are always the
+/// row's.
 struct RoomFacts: Unprinted {
     let name: String
     let kind: KindIcon
@@ -265,7 +266,7 @@ struct RoomFacts: Unprinted {
         var listed: RoomRow?
         if case .shown(let row) = account.rooms.place(model.rid) { listed = row }
         let look = listed.map { RowRules.look($0, presence: account.showsPresence) }
-        marks = look?.marks ?? []
+        marks = RowRules.marks(look?.marks ?? [], header: model.header)
         if let header = model.header {
             name = header.name
             kind = RowRules.kind(header.kind)

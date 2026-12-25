@@ -11,6 +11,8 @@ public struct RowAction: Equatable, Sendable, Unprinted {
         case show
         /// Shows the row's spoilers.
         case uncover
+        /// Of a message that did not go out.
+        case failed(FailedAction.Kind)
     }
 
     public let name: String
@@ -38,6 +40,15 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
         for part in parts { words.add(part) }
         label = words.lines.joined(separator: "\n")
         actions = words.actions
+    }
+
+    private init(label: String, actions: [RowAction]) { (self.label, self.actions) = (label, actions) }
+
+    /// While a retry waits for its turn.
+    func waiting(_ words: String) -> RowSpoken {
+        RowSpoken(
+            label: "\(label)\n\(words)",
+            actions: actions.filter { if case .failed = $0.kind { false } else { true } })
     }
 
     /// A link or a quote before its name is settled.
@@ -72,12 +83,15 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
         private var links: [Way] = []
         private var shows: String?
         private var isCovered = false
+        private var failed: [FailedAction] = []
 
         init(texts: Texts) { self.texts = texts }
 
         var actions: [RowAction] {
             // While something is covered a tap anywhere shows it, on a quote too.
-            Way.named(links.filter { !isCovered || !$0.isQuote })
+            let ways = Way.named(links.filter { !isCovered || !$0.isQuote })
+            // First what the person has to decide.
+            return failed.map { RowAction(name: $0.name, kind: .failed($0.kind)) } + ways
                 + (shows.map { [RowAction(name: $0, kind: .show)] } ?? [])
                 + (isCovered ? [RowAction(name: spoiler, kind: .uncover)] : [])
         }
@@ -103,7 +117,9 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             case .attachments(let nodes): for node in nodes { add(node) }
             case .reactions(let reactions): add(reactions.chips.map(reaction) + [reactions.more])
             case .thread(let line): add([line.replies, line.lastReply, line.unread?.words])
-            case .failed(let line): add([line.text, line.reason])
+            case .failed(let line):
+                add([line.text, line.reason])
+                failed = line.actions
             }
         }
 

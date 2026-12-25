@@ -76,6 +76,23 @@ final class LoginRulesTests: XCTestCase {
         XCTAssertTrue(LoginRules.locked(Records.login(busy: true), model.login))
     }
 
+    /// As Android's `aLostSessionsLineNamesOnlyWhatWent`.
+    func testALostSessionsLineNamesOnlyWhatWent() {
+        func lost(_ messages: UInt32, _ drafts: UInt32) -> LocalizedText? {
+            LoginRules.lost(LostUnsent(messages: messages, drafts: drafts))
+        }
+        XCTAssertNil(LoginRules.lost(nil))
+        XCTAssertNil(lost(0, 0))
+        let words = [(2, 1), (5, 0), (0, 3)].map { lost($0, $1).map(Texts.english.resolve) }
+        XCTAssertEqual(
+            words,
+            [
+                "Deleted with the ended session: 2 unsent messages, 1 draft.",
+                "Deleted with the ended session: 5 unsent messages.", "Deleted with the ended session: 3 drafts.",
+            ])
+        assertResolvable([lost(1, 1), lost(1, 0), lost(0, 1)].compactMap { $0 })
+    }
+
     func testARestoreOffersToSignOutAfterThreeSeconds() {
         XCTAssertEqual(RestoreRules.logoutAfter, .milliseconds(3000))
     }

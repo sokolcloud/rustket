@@ -67,6 +67,24 @@ final class RowRulesTests: XCTestCase {
         XCTAssertEqual(marks([.waiting, .draft]), [.waiting])
     }
 
+    /// The list says "encrypted" also of a room into which readable text goes: its header knows better.
+    func testTheKeyOfAnOpenRoomIsItsHeaders() {
+        let listed = [RowMark.favorite, .encrypted, .invited]
+        XCTAssertEqual(RowRules.marks(listed, header: nil), listed)
+        XCTAssertEqual(RowRules.marks(listed, header: Records.header(encrypted: true, marked: true)), listed)
+        for header in [
+            Records.header(send: .askUnencrypted(why: .noKey, keyLocked: false), encrypted: true),
+            Records.header(encrypted: true, sending: .agreed), Records.header(),
+        ] {
+            XCTAssertEqual(RowRules.marks(listed, header: header), [.favorite, .invited])
+        }
+        // Encrypted since the list was told, or not in the list at all; in the order of the list.
+        XCTAssertEqual(
+            RowRules.marks([.invited, .draft], header: Records.header(encrypted: true, marked: true)),
+            [.draft, .encrypted, .invited])
+        XCTAssertEqual(RowRules.marks([], header: Records.header(marked: true)), [.encrypted])
+    }
+
     func testEveryKindHasItsSymbol() {
         let kinds: [(RoomKind, KindIcon)] = [
             (.channel, .channel), (.private, .privateGroup), (.direct, .direct), (.groupDirect, .groupDirect),

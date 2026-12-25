@@ -81,6 +81,32 @@ final class RowSpokenTests: XCTestCase {
 
     // MARK: Actions
 
+    /// First, before anything of the message; also of one that nobody has shown yet. While a retry waits there is no
+    /// button, and none is offered.
+    func testWhatCanBeDoneWithAFailedMessageIsOffered() {
+        let failure = Delivery.failed(error: ErrorInfo(kind: .network, reason: nil))
+        let body = R.rich(R.block(.paragraph, R.span("the plan", link: "https://a.example/1")))
+        func face(_ row: MessageRow, _ context: RowContext = R.context()) -> RowFace {
+            RowValue(row, in: context).face(startsGroup: false)
+        }
+        let row = face(R.row(body, delivery: failure))
+        XCTAssertEqual(row.spoken.actions.map(\.name), ["Retry", "Discard", "Link: the plan"])
+        XCTAssertEqual(row.spoken.actions.prefix(2).map(\.kind), [.failed(.retry), .failed(.discard)])
+        XCTAssertNil(row.spoken.shows, "a double tap would do it")
+        let closed = face(R.row(body, delivery: failure), R.context(send: .readOnly))
+        XCTAssertEqual(closed.spoken.actions.map(\.name), ["Discard", "Link: the plan"])
+        let hidden = face(R.row(body, delivery: failure, collapsed: .ignoredAuthor))
+        XCTAssertEqual(hidden.spoken.actions.map(\.kind), [.failed(.retry), .failed(.discard), .show])
+
+        XCTAssertEqual(row.spoken(isRetrying: false), row.spoken)
+        let waits = row.spoken(isRetrying: true)
+        XCTAssertEqual(waits.actions.map(\.name), ["Link: the plan"])
+        XCTAssertEqual(waits.label, row.spoken.label + "\nSending…")
+        // Of a row that has none of it any more nothing is said.
+        let sent = face(R.row(body))
+        XCTAssertEqual(sent.spoken(isRetrying: true), sent.spoken)
+    }
+
     func testLinksAreActionsWithTheirWordsAndTheTrueHostWhereItIsShown() {
         let row = R.row(
             R.rich(

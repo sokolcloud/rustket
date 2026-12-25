@@ -61,13 +61,58 @@ struct PartView: View, Unprinted {
             ReactionsView(reactions: reactions)
         case .thread(let line):
             ThreadParts(line: line)
-        case .failed(let line):
+        // `RowView` draws it with its buttons.
+        case .failed: EmptyView()
+        }
+    }
+}
+
+/// That a message did not go out, or that nobody knows it, and what can be done.
+struct FailedParts: View, Unprinted {
+    let line: FailedLine
+    /// The message's.
+    let id: String
+    let isRetrying: Bool
+    let act: @MainActor (FailedAction.Kind) -> Void
+
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
-                SymbolLine(symbol: "exclamationmark.circle.fill", text: line.text, color: Color(.errorText))
+                SymbolLine(
+                    symbol: line.isMaybeSent ? "questionmark.circle.fill" : "exclamationmark.circle.fill",
+                    text: line.text, color: Color(.errorText))
                 Text(verbatim: line.reason).foregroundStyle(Color(.secondaryText))
             }
             .font(.footnote)
+            let layout =
+                textSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                : AnyLayout(FlowLayout(spacing: 20, rowSpacing: 0))
+            layout {
+                // Not by their places: a finger that is down on "Retry" would lift on "Discard" when "Retry" goes.
+                ForEach(line.actions, id: \.kind) { button($0) }
+            }
+            // The ring stands where they stood: no line moves for it.
+            .opacity(isRetrying ? 0 : 1)
+            .allowsHitTesting(!isRetrying)
+            .overlay(alignment: .leading) { if isRetrying { ProgressView().comesAtOnce() } }
         }
+    }
+
+    private func button(_ action: FailedAction) -> some View {
+        Button {
+            act(action.kind)
+        } label: {
+            Text(verbatim: action.name)
+                .font(.subheadline.weight(.semibold))
+                .multilineTextAlignment(.leading)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("row.\(id).\(action.kind)")
     }
 }
 
@@ -125,6 +170,7 @@ private struct MarkView: View, Unprinted {
         Group {
             switch mark.kind {
             case .encrypted: Image(systemName: "key").imageScale(.small)
+            case .readable: Image(systemName: "lock.open").imageScale(.small)
             case .edited: Text(verbatim: mark.words)
             case .sending: Image(systemName: "clock").imageScale(.small)
             }

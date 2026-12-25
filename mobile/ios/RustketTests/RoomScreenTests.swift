@@ -354,12 +354,18 @@ final class RoomScreenTests: XCTestCase {
         XCTAssertEqual(before.marks, [.favorite, .encrypted])
         gate.open()
         try await waitUntil("the room is open") { model.phase == .open }
-        let header = Records.header("Leo B").with(kind: .direct, dmStatus: .away)
+        let header = Records.header("Leo B", encrypted: true, marked: true).with(kind: .direct, dmStatus: .away)
         try await stage.publish(
             Records.timeline(rows(0..<3)).with(header: header), in: try XCTUnwrap(stage.account.opened.last))
         let after = try XCTUnwrap(RoomFacts(account, model))
         XCTAssertTrue(after.name == "Leo B" && after.kind == .direct && after.presence == .away)
         XCTAssertEqual(after.marks, [.favorite, .encrypted])
+        // Readable text goes into it, whatever the list says.
+        let agreed = Records.header("Leo B", encrypted: true, sending: .agreed).with(kind: .direct, dmStatus: .away)
+        try await stage.publish(
+            Records.timeline(rows(0..<3), version: 5).with(header: agreed), in: try XCTUnwrap(stage.account.opened.last)
+        )
+        XCTAssertEqual(RoomFacts(account, model)?.marks, [.favorite])
         // What was known of people is old now.
         try stage.connect(.offline)
         try await waitUntil("the strip", timeout: 5) { account.strip.isShown }

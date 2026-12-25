@@ -17,11 +17,12 @@ enum Records {
 
     static func login(
         options: LoginOptions? = Records.options, error: ErrorInfo? = nil, busy: Bool = false,
-        prompt: TwoFactorPrompt? = nil, browser: BrowserCompletion? = nil, confirmation: AccountConfirmation? = nil
+        prompt: TwoFactorPrompt? = nil, browser: BrowserCompletion? = nil, confirmation: AccountConfirmation? = nil,
+        lost: LostUnsent? = nil
     ) -> LoginScreen {
         LoginScreen(
             siteName: "Chat", options: options, optionsError: error, busy: busy, twoFactor: prompt, browser: browser,
-            confirmation: confirmation)
+            confirmation: confirmation, lost: lost)
     }
 
     /// The address of a browser sign-in; its token is invented.

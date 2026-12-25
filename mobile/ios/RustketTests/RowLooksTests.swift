@@ -34,6 +34,19 @@ final class RowLooksTests: XCTestCase {
             "\(done.count) acts, not the three of the row")
     }
 
+    func testTheActionsOfAFailedMessage() {
+        let row = R.row(delivery: .failed(error: ErrorInfo(kind: .network, reason: nil)))
+        let acts = TimelineActs()
+        var done: [String] = []
+        acts.retry = { done.append("retry \($0)") }
+        acts.discard = { done.append("discard \($0)") }
+        let value = RowValue(row, in: TimelineDrawing.made().context())
+        let face = value.face(startsGroup: true)
+        let view = RowView(row: value, face: face, startsGroup: true, acts: acts)
+        for action in face.spoken.actions { view.act(action.kind) }
+        XCTAssertEqual(done, ["retry \(row.id)", "discard \(row.id)"])
+    }
+
     /// Quiet, no part of the link, and in its own order between letters from right to left.
     func testAHostIsDrawnBesideItsLink() throws {
         let row = R.row(
