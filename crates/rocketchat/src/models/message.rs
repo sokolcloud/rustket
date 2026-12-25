@@ -466,15 +466,17 @@ impl Message {
 
     /// [`Message::plain_text_prefix`] without the links of the `md` tree
     /// that `skip` names (by target and label); a message without a usable
-    /// tree is its `msg` as there.
+    /// tree is its `msg` as there. `names`: the tree's mentioned users as
+    /// they are shown.
     pub fn plain_text_prefix_without(
         &self,
         max_chars: usize,
         skip: &super::md::SkipLink<'_>,
+        names: Option<&super::md::MentionNames<'_>>,
     ) -> String {
         match &self.md {
             Some(md) if !md.is_empty() => {
-                super::md::to_plain_text_prefix_without(md, max_chars, skip)
+                super::md::to_plain_text_prefix_without(md, max_chars, skip, names)
             }
             _ => self.plain_text_prefix(max_chars),
         }

@@ -129,7 +129,7 @@ pub(crate) fn list_row(
     p.author = None;
     if p.kind == CorePreview::Text {
         p.text = Some(line(
-            &super::search::one_line_source(m, PREVIEW_SOURCE_CHARS),
+            &super::search::one_line_source(m, PREVIEW_SOURCE_CHARS, false),
             PREVIEW_CHARS,
         ));
     }

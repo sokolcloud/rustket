@@ -710,8 +710,7 @@ struct Walker<'a, 'c> {
     quote_links: OnceCell<HashSet<&'a str>>,
     /// The hosts of the account's server.
     home: OnceCell<Home>,
-    /// The shown name of each mentioned user name (the first entry of a
-    /// name counts), a [`label`]; collected once.
+    /// [`mention_names`], collected once.
     names: OnceCell<HashMap<&'a str, Option<String>>>,
     /// The spoilers of the line being read, and how many the text had so far.
     covers: RefCell<Covers>,
@@ -720,6 +719,25 @@ struct Walker<'a, 'c> {
     meter: Meter,
     /// The mark that the text was cut is out.
     marked: bool,
+}
+
+/// The shown name of each user name of `mentions` (the first entry of a name
+/// counts), a [`label`]; `None` for one without a name.
+pub(super) fn mention_names(
+    mentions: &[rocketchat::models::Mention],
+) -> HashMap<&str, Option<String>> {
+    let mut names = HashMap::new();
+    for x in mentions {
+        if let Some(u) = x.username.as_deref() {
+            names.entry(u).or_insert_with(|| {
+                x.name
+                    .as_deref()
+                    .map(|n| label(n, MAX_LABEL))
+                    .filter(|n| !n.is_empty())
+            });
+        }
+    }
+    names
 }
 
 impl<'a, 'c> Walker<'a, 'c> {
@@ -1362,20 +1380,9 @@ impl Walker<'_, '_> {
         };
         let resolved = (kind == MentionKind::User && self.cx.real_names)
             .then(|| {
-                let names = self.names.get_or_init(|| {
-                    let mut names = HashMap::new();
-                    for x in self.source.mentions {
-                        if let Some(u) = x.username.as_deref() {
-                            names.entry(u).or_insert_with(|| {
-                                x.name
-                                    .as_deref()
-                                    .map(|n| label(n, MAX_LABEL))
-                                    .filter(|n| !n.is_empty())
-                            });
-                        }
-                    }
-                    names
-                });
+                let names = self
+                    .names
+                    .get_or_init(|| mention_names(self.source.mentions));
                 names.get(name).and_then(Option::as_deref)
             })
             .flatten();

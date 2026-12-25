@@ -17,7 +17,7 @@ use rustket_core::e2e::shown::Shown;
 use rustket_core::room_list::RoomListItem;
 
 use super::find::RoomTarget;
-use super::rich::{is_quote_link, quote_links_of, without_quote_lines};
+use super::rich::{is_quote_link, mention_names, quote_links_of, without_quote_lines};
 use super::room_list::{RoomKind, avatar_url};
 use super::text::{MAX_ID_LEN, MAX_LABEL, MAX_LINE, label, line};
 use super::timeline::{Author, author_of, shown_filter, ts_ms};
@@ -60,6 +60,7 @@ pub struct SearchHit {
     /// As the timeline names the sender.
     pub author: Author,
     /// The message's text as plain text on one line (markup not rendered,
+    /// a mentioned user named as the timeline does,
     /// white space collapsed, bidi controls removed), at most 1,000
     /// characters (a cut one ends with `…`). Empty for a message without
     /// text (a file alone) or one that is encrypted.
@@ -331,7 +332,7 @@ pub(crate) fn hit(
     let text = if !readable {
         String::new()
     } else {
-        line(&one_line_source(m, SOURCE_CHARS), MAX_LINE)
+        line(&one_line_source(m, SOURCE_CHARS, real_names), MAX_LINE)
     };
     let files = match &m.files {
         // The server lists its thumbnail of a picture right behind it.
@@ -361,8 +362,9 @@ pub(crate) fn hit(
 /// leaves out of its text (`rich::is_quote_link`: a blank-labelled link to
 /// one of the message's quotes). Without a usable tree, the raw text's
 /// first `max_chars` characters without their leading `[ ](link)` lines
-/// (`rich::without_quote_lines`).
-pub(crate) fn one_line_source(m: &Message, max_chars: usize) -> String {
+/// (`rich::without_quote_lines`). `real_names`: the mentions of the tree
+/// name their users as the timeline does.
+pub(crate) fn one_line_source(m: &Message, max_chars: usize, real_names: bool) -> String {
     if !matches!(&m.md, Some(md) if !md.is_empty()) {
         let read = match m.msg.char_indices().nth(max_chars) {
             Some((cut, _)) => &m.msg[..cut],
@@ -377,7 +379,14 @@ pub(crate) fn one_line_source(m: &Message, max_chars: usize) -> String {
             links.get_or_init(|| quote_links_of(attachments))
         })
     };
-    m.plain_text_prefix_without(max_chars, &skip)
+    let names = real_names.then(|| {
+        let mut names = mention_names(m.mentions.as_deref().unwrap_or_default());
+        // These two are no users.
+        names.remove("all");
+        names.remove("here");
+        names
+    });
+    m.plain_text_prefix_without(max_chars, &skip, names.as_ref())
 }
 
 /// The next page's offset after a page asked at `offset` for which the

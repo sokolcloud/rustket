@@ -773,7 +773,7 @@ fn excerpt(shown: &Shown, parent: &Message) -> String {
         return String::new();
     }
     line(
-        &super::search::one_line_source(parent, EXCERPT_SOURCE_CHARS),
+        &super::search::one_line_source(parent, EXCERPT_SOURCE_CHARS, false),
         EXCERPT_CHARS,
     )
 }

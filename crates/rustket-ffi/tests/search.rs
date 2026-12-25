@@ -511,3 +511,41 @@ fn quote_lines_are_left_out_of_a_text_without_a_tree() {
     assert_eq!(text("r-only"), "");
     assert_eq!(text("r-later"), format!("hello [ ]({quote})"));
 }
+
+/// A hit names a mentioned user as the timeline does: by the real name where
+/// those are shown (a label, however long), else by the user name; everybody,
+/// a user without a name and a room stay as written.
+#[test]
+fn mentions_are_named_as_in_the_timeline() {
+    if proxied() {
+        return;
+    }
+    let (s, route, room, _obs) = setup_search("search-mentions", MAIN);
+    let mention = |kind: &str, name: &str| json!({"type": kind, "value": {"type": "PLAIN_TEXT", "value": name}});
+    let plain = |t: &str| json!({"type": "PLAIN_TEXT", "value": t});
+    let mut m = message(MAIN, "m-1", T0, ("u-bob", "bob"), "raw");
+    m["md"] = json!([{"type": "PARAGRAPH", "value": [
+        mention("MENTION_USER", "nadia"), plain(" "), mention("MENTION_USER", "all"), plain(" "),
+        mention("MENTION_USER", "omar"), plain(" "), mention("MENTION_CHANNEL", "nadia"),
+    ]}]);
+    m["mentions"] = json!([
+        {"_id": "u-nadia", "username": "nadia", "name": "Nadia Ali"},
+        {"_id": "all", "username": "all", "name": "Everybody"},
+        {"_id": "u-omar", "username": "omar"},
+    ]);
+    let mut long = message(MAIN, "m-2", T0, ("u-bob", "bob"), "raw");
+    long["md"] = json!([{"type": "PARAGRAPH", "value": [mention("MENTION_USER", "nadia")]}]);
+    long["mentions"] = json!([{"_id": "u-nadia", "username": "nadia", "name": "x".repeat(5_000)}]);
+    let texts = |real_names: bool| {
+        let mut prefs = s.rk.room_list_prefs();
+        prefs.real_names = Some(real_names);
+        s.rk.set_room_list_prefs(prefs);
+        route.push(page_of(vec![m.clone(), long.clone()]));
+        let page = search(&room, "x", 0).unwrap();
+        page.hits.into_iter().map(|h| h.text).collect::<Vec<_>>()
+    };
+    assert_eq!(texts(false), ["@nadia @all @omar #nadia", "@nadia"]);
+    let named = texts(true);
+    assert_eq!(named[0], "@Nadia Ali @all @omar #nadia");
+    assert!(named[1].starts_with("@xxx") && named[1].chars().count() <= 301);
+}

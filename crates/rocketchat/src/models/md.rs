@@ -458,10 +458,16 @@ struct TextOut<'a> {
     /// Write the address of a link or an image after its label, where the
     /// label does not name it.
     targets: bool,
+    /// The names shown for mentioned users.
+    names: Option<&'a MentionNames<'a>>,
 }
 
 /// Whether a link (its target, its label) is left out of the plain text.
 pub type SkipLink<'a> = dyn Fn(&str, &[Inline]) -> bool + 'a;
+
+/// The names shown for mentioned user names; `None`, or no entry: the user
+/// name itself.
+pub type MentionNames<'a> = std::collections::HashMap<&'a str, Option<String>>;
 
 impl<'a> TextOut<'a> {
     fn all(out: &'a mut String) -> Self {
@@ -473,6 +479,7 @@ impl<'a> TextOut<'a> {
             no_quotes: false,
             drop_space: false,
             targets: false,
+            names: None,
         }
     }
 
@@ -603,8 +610,11 @@ fn write_inline(i: &Inline, o: &mut TextOut<'_>) {
             o.push_target(before, &value.src.value);
         }
         Inline::MentionUser { value } => {
+            let name = o
+                .names
+                .and_then(|names| names.get(value.value.as_str())?.as_deref());
             o.push('@');
-            o.push_str(&value.value);
+            o.push_str(name.unwrap_or(&value.value));
         }
         Inline::MentionChannel { value } => {
             o.push('#');
@@ -780,17 +790,20 @@ pub fn to_plain_text_prefix_with_targets(root: &[Block], max_chars: usize) -> St
 }
 
 /// [`to_plain_text_prefix`] without the links `skip` names (it is asked
-/// with each link's target and label before the label is written).
+/// with each link's target and label before the label is written), its
+/// mentioned users by `names`.
 pub fn to_plain_text_prefix_without(
     root: &[Block],
     max_chars: usize,
     skip: &SkipLink<'_>,
+    names: Option<&MentionNames<'_>>,
 ) -> String {
     let mut out = String::new();
     write_root(
         root,
         &mut TextOut {
             skip: Some(skip),
+            names,
             ..TextOut::first(&mut out, max_chars)
         },
     );
@@ -1217,9 +1230,12 @@ mod tests {
             asked.set(asked.get() + 1);
             src == "q" && label.iter().all(|i| !has_text(i))
         };
-        assert_eq!(to_plain_text_prefix_without(&root, 100, &skip), " a o\nsee");
+        assert_eq!(
+            to_plain_text_prefix_without(&root, 100, &skip, None),
+            " a o\nsee"
+        );
         assert_eq!(asked.get(), 3);
-        assert_eq!(to_plain_text_prefix_without(&root, 2, &skip), " a");
+        assert_eq!(to_plain_text_prefix_without(&root, 2, &skip, None), " a");
     }
 
     /// A preview's text leaves out blank links to a message, wherever they
