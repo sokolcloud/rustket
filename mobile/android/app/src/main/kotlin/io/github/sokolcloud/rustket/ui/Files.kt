@@ -232,7 +232,9 @@ fun FileActionsHost(core: AppCore, content: @Composable () -> Unit) {
     val made = remember(context, core, launcher) { FileHost(context, core, launcher::launch) { noApp = it } }
     holder[0] = made
     CompositionLocalProvider(LocalFileHost provides made) { content() }
-    noApp?.let { ref ->
+    val age by core.age.collectAsStateWithLifecycle()
+    // Nothing over the screen of the closed app.
+    noApp?.takeIf { age.closed == null }?.let { ref ->
         AlertDialog(
             onDismissRequest = { noApp = null },
             text = { DialogText { Text(str(R.string.mobile_files_no_app)) } },

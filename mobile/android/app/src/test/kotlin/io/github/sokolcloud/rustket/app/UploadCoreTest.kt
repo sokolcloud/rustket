@@ -167,6 +167,33 @@ class UploadCoreTest {
         core.uploads.accountGone(beside)
     }
 
+    /**
+     * The age check closes the app while [session]'s sheet hands over the first of two files: that
+     * one is sent, not withdrawn, and the second stays in the sheet until the app is open.
+     */
+    private suspend fun closingStopsTheSheet(core: AppCore, session: RoomSession) {
+        session.phase.await("open") { it == RoomPhase.Open }
+        session.sheet.add(listOf(Item("a.pdf"), Item("b.pdf")), null)
+        session.sheet.state.await("staged") { s -> s.items.size == 2 && s.items.all { it.copy != null } }
+        val checked = CompletableDeferred<Unit>()
+        room.calls.clear()
+        room.fileAnswer = { name, _ ->
+            checked.await()
+            "up-$name"
+        }
+        session.sheet.send()
+        waitUntil("being checked") { "file:a.pdf|null" in room.calls }
+        core.uploads.close()
+        checked.complete(Unit)
+        val left = session.sheet.state.await("ended") { !it.sending }
+        assertEquals(1, left.items.size)
+        assertFalse(room.calls.any { it == "file:b.pdf|null" || it.startsWith("cancel upload") })
+        core.uploads.open()
+        session.sheet.send()
+        waitUntil("the second") { "file:b.pdf|null" in room.calls }
+        session.sheet.state.await("all went") { !it.open }
+    }
+
     @Test
     fun aCancelReachesTheSheetsOfARoomAndAThread() = runBlocking<Unit> {
         stub.route("POST", "/api/v1/login", RestStub.Reply.fixture(200, "login_success.json"))
@@ -179,9 +206,10 @@ class UploadCoreTest {
         entry.timed.await("signed in") { it.snapshot.phase == AccountPhase.SignedIn }
         core.openTarget(id, AppTarget.Room("R"), "R")
         val session = core.session.await("the room") { it?.key == OpenRoom(id, "R") }!!
-        session.phase.await("open") { it == RoomPhase.Open }
+        closingStopsTheSheet(core, session)
         core.openThread(OpenRoom(id, "R"), "t1")
         val thread = core.threadSession.await("the thread") { it?.thread?.id == "t1" }!!
+        closingStopsTheSheet(core, thread)
         cancelReachesTheSheet(core, id, thread) { core.back(Screen.Thread(id, "R", "t1")) }
         cancelReachesTheSheet(core, id, session) { core.back(Screen.Room(id, "R")) }
     }

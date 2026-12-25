@@ -132,7 +132,8 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
         val entry = ScreenRules.selectedEntry(nav, accounts) { it.serverId }
         val timed: TimedSnapshot? = entry?.let { e -> key(e) { e.timed.collectAsStateWithLifecycle().value } }
         val terms by core.terms.collectAsStateWithLifecycle()
-        val screen = ScreenRules.decide(start, nav, ids, timed?.snapshot?.phase, core.debug, terms = terms.pending)
+        val age by core.age.collectAsStateWithLifecycle()
+        val screen = ScreenRules.decide(start, nav, ids, timed?.snapshot?.phase, core.debug, terms = terms.pending, age = age.closed)
         BackHandler(enabled = ScreenRules.back(nav, screen) != null) { core.backFrom(screen) }
         // The account screen keeps its place while the notices or the diagnostics are in front
         // (and across rotation); opened again, it starts at the top.
@@ -142,6 +143,11 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
 
         if (screen == Screen.Diagnostics) {
             diagnostics()
+            return@run
+        }
+        // The closed app's screen fills the window alone; the app's messages wait until it is open again.
+        if (screen is Screen.AgeClosed) {
+            AgeWindow(core, screen.why)
             return@run
         }
         // The terms fill the window alone: no list, no bar with the workspaces, no sheet or
@@ -738,7 +744,7 @@ private fun Body(
         is Screen.Viewer -> screen.media.serverId
         is Screen.Video -> screen.media.serverId
         is Screen.Failed -> screen.serverId
-        Screen.Starting, is Screen.StartFailed, is Screen.AddServer, Screen.Diagnostics, Screen.Terms -> null
+        Screen.Starting, is Screen.StartFailed, is Screen.AddServer, Screen.Diagnostics, Screen.Terms, is Screen.AgeClosed -> null
     }
     key(account) { Screens(core, screen, entry, timed, roomState, covered, accountScroll, settingsScroll, listState, newButton, padding, onRemove) }
 }
@@ -798,7 +804,7 @@ private fun Screens(
         is Screen.Viewer -> key(screen.media) { ViewerScreen(core, screen, padding) }
         is Screen.Video -> key(screen.media) { VideoScreen(core, screen, padding) }
         // Drawn by the shell alone (Shell).
-        Screen.Diagnostics, Screen.Terms -> Unit
+        Screen.Diagnostics, Screen.Terms, is Screen.AgeClosed -> Unit
     }
 }
 

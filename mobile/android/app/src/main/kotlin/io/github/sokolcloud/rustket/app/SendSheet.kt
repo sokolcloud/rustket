@@ -87,6 +87,8 @@ class SendSheet(
     private val cancels: () -> Int = { 0 },
     /** Cancels upload [id], accepted after such a cancel had taken the others. */
     private val withdraw: suspend (id: String) -> Unit = {},
+    /** The app is closed by the age check ([UploadKeeper.closed]): the files not handed over stay in the sheet. */
+    private val appClosed: () -> Boolean = { false },
 ) {
     private val lock = Any()
     private val flow = MutableStateFlow(SheetState())
@@ -213,7 +215,7 @@ class SendSheet(
                 var message: String? = flow.value.text.takeIf { it.isNotBlank() }
                 val keys = flow.value.items.filter { it.copy != null }.map { it.key }
                 for (key in keys) {
-                    if (cancels() != began) break
+                    if (cancels() != began || appClosed()) break
                     val copy = synchronized(lock) {
                         if (closed) return@launch
                         val item = flow.value.items.firstOrNull { it.key == key } ?: return@synchronized null

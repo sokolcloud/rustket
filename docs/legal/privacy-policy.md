@@ -60,6 +60,11 @@ in Rustket deletes its sign-in token.
   privacy policy.
 - To the websites that images and link previews in messages come from, when
   Rustket shows them; those sites see your IP address.
+- To Google Play, only in the Android app installed from there: Rustket asks
+  it whether the law where you are requires an age check and, only if it
+  does, for the age range of the person who uses the device. It uses the
+  range only to decide whether the app may open, keeps it in memory only and
+  sends it to nobody.
 - Builds downloaded outside the Mac App Store can check GitHub for new
   versions when automatic update checks are on; GitHub sees only your IP
   address, the app version and the operating system. The Mac App Store

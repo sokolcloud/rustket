@@ -12,9 +12,11 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import android.webkit.MimeTypeMap
+import io.github.sokolcloud.rustket.age.PlayAge
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.AvatarEvents
 import io.github.sokolcloud.rustket.app.ForegroundTracker
+import io.github.sokolcloud.rustket.app.LastStarted
 import io.github.sokolcloud.rustket.app.NetworkReporter
 import io.github.sokolcloud.rustket.app.PictureErrors
 import io.github.sokolcloud.rustket.app.PictureLoader
@@ -51,6 +53,9 @@ class RustketApp : Application() {
     /** Avatars, message pictures and custom emoji, loaded through each account. */
     lateinit var pictures: PictureLoader<Picture>
         private set
+
+    /** The app's own activity while it is started, for the age check. */
+    private val startedActivity = LastStarted<Activity>()
 
     /** The app's settings as shown, for an activity being made; null before [onCreate]. */
     fun appSettingsOrNull(): AppSettings? = if (::core.isInitialized) core.appSettings.value else null
@@ -126,6 +131,7 @@ class RustketApp : Application() {
             push = push,
             pushCalls = PushCalls.of(rustket, packageName),
             uploadHold = UploadNotices.of(this) { core.appSettings.value.language },
+            ageCalls = PlayAge(this, startedActivity::get),
         )
         core.launch()
         trackForeground()
@@ -176,10 +182,16 @@ class RustketApp : Application() {
             },
         )
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
-            override fun onActivityStarted(activity: Activity) = tracker.activityStarted()
+            override fun onActivityStarted(activity: Activity) {
+                // First: the move to the foreground may ask for it. Not a library's own activity.
+                if (activity is MainActivity) startedActivity.started(activity)
+                tracker.activityStarted()
+            }
 
-            override fun onActivityStopped(activity: Activity) =
+            override fun onActivityStopped(activity: Activity) {
+                startedActivity.stopped(activity)
                 tracker.activityStopped(activity.isChangingConfigurations)
+            }
 
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
 

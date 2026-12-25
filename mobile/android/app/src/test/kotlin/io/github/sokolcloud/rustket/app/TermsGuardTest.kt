@@ -108,7 +108,7 @@ class TermsGuardTest {
                     "        if (!fromOutside(\"notification tap\")) return\n",
             ),
         )
-        assertTrue(core.contains("if (TermsRules.takesFromOutside(termsModel.pending)) return true"))
+        assertTrue(core.contains("if (TermsRules.takesFromOutside(pending) && !ageModel.closed) return true"))
         // The facade's link call has one caller: behind the check.
         var count = 0
         file(main).walk().filter { it.isFile && it.extension == "kt" }.forEach { f ->
@@ -120,8 +120,8 @@ class TermsGuardTest {
     @Test
     fun theResumeAsksTheRule() {
         val core = source("${main}app/AppCore.kt")
-        assertTrue(core.contains("termsPending = { termsModel.pending },"))
-        assertTrue(core.contains("accepted = { lifecycle.termsAccepted() },"))
+        assertTrue(core.contains("gated = { termsModel.pending || ageModel.closed },"))
+        assertTrue(core.contains("accepted = { lifecycle.released() },"))
         val lifecycle = source("${main}app/Lifecycle.kt")
         // The only resume of the driver follows the hold's answer.
         assertEquals(1, Regex("""core\.resumeAll\(\)""").findAll(lifecycle).count())

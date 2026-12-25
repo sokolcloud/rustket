@@ -7645,7 +7645,10 @@ pieces and the emulator's debug hook):
   to the foreground and when Firebase reports a new one; not on a device
   without Google Play services, where no push could arrive). While no account
   is signed in and one is still being restored, nothing is asked, and nothing
-  is deleted unless the switch is off or the system blocks notifications. The
+  is deleted unless the switch is off or the system blocks notifications. In an
+  installation from Google Play the start waits up to 10 s for the first answer
+  of the age check, and an app it closes counts as switched off
+  (`mobile/android/README.md`, Age check). The
   messages' titles and texts
   pass through Firebase on their way from the gateway, unless the server sends
   ids only (`message-id-only`). A token no longer wanted (the last account

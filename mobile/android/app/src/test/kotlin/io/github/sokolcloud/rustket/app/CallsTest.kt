@@ -1178,7 +1178,7 @@ class CallsTest {
         assertTrue(open.indexOf("Toast.makeText") < open.indexOf("startActivity("))
         // Taken only while resumed.
         val activity = source("MainActivity.kt")
-        val taken = "core.callOpen.filterNotNull().collect { open -> core.takeCall(open)?.let { openCall(core, it) } }"
+        val taken = "core.callOpen.filterNotNull().collect { open -> core.awaitAgeOpen(); core.takeCall(open)?.let { openCall(core, it) } }"
         assertTrue(activity.contains("repeatOnLifecycle(Lifecycle.State.RESUMED) {\n                $taken"))
         assertEquals(1, Regex("""\bcallOpen\b""").findAll(activity).count())
     }

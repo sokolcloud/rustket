@@ -207,6 +207,7 @@ object SpokenRules {
             is Screen.Video -> screen.media.name?.let(::said) ?: resolve(text("preview.video"))
             is Screen.Failed -> resolve(failed(screen.error))
             Screen.Terms -> resolve(text("legal.terms_title"))
+            is Screen.AgeClosed -> resolve(AgeTexts.title(screen.why))
             Screen.Diagnostics -> null
         }?.let(::said)
     }

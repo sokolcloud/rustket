@@ -494,6 +494,9 @@ dependencies {
     // comes with messaging; named for the delete of the installation ID.
     implementation(libs.firebase.messaging)
     implementation(libs.firebase.installations)
+    // The age check of an installation from Google Play (../README.md, Age check): only
+    // age/PlayAge.kt names it.
+    implementation(libs.play.age.signals)
     // The AAR carries libjnidispatch.so for Android ABIs; unit tests use the plain jar with
     // the host's libjnidispatch.
     implementation(libs.jna) { artifact { type = "aar" } }

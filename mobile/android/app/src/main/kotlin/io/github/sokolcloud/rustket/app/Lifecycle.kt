@@ -98,17 +98,18 @@ sealed interface StartState {
  * Runs `start()` once, then the moves to the background and back strictly in order, one at a
  * time, on [scope] (never the main thread): `suspend()` on the way out; `resume()` and
  * `secretsStatus()` on the way back. A move reported before `start()` finished waits for it.
- * While [termsPending] the way back resumes nothing ([TermsRules]): the core stays suspended
- * until [termsAccepted], which resumes it if an activity is started then.
+ * While [gated] (the terms are pending, or the age check closed the app) the way back resumes
+ * nothing: the core stays suspended until [released], which resumes it if an activity is started
+ * then. [closed] suspends a core that runs with an activity started.
  */
 class LifecycleDriver(
     private val core: CoreLifecycle,
     private val scope: CoroutineScope,
     private val describe: (Throwable) -> LocalizedText,
     private val log: (String) -> Unit = {},
-    private val termsPending: () -> Boolean = { false },
+    private val gated: () -> Boolean = { false },
 ) {
-    private enum class Move { BACKGROUND, FOREGROUND, ACCEPTED }
+    private enum class Move { BACKGROUND, FOREGROUND, CLOSED, RELEASED }
 
     private val moves = Channel<Move>(Channel.UNLIMITED)
     private val retries = Channel<Unit>(Channel.CONFLATED)
@@ -140,15 +141,20 @@ class LifecycleDriver(
             stateFlow.value = StartState.Started
             secrets()
             // Only this loop reads and writes it.
-            var hold = TermsHold()
+            var hold = ResumeHold()
             for (move in moves) {
                 val (next, resumes) = when (move) {
                     Move.BACKGROUND -> {
                         guarded("suspend") { core.suspendAll() }
                         hold.background() to false
                     }
-                    Move.FOREGROUND -> hold.foreground(termsPending())
-                    Move.ACCEPTED -> hold.accepted(termsPending())
+                    Move.FOREGROUND -> hold.foreground(gated())
+                    Move.CLOSED -> {
+                        val (held, suspends) = hold.closed(gated())
+                        if (suspends) guarded("suspend") { core.suspendAll() }
+                        held to false
+                    }
+                    Move.RELEASED -> hold.released(gated())
                 }
                 hold = next
                 if (resumes) {
@@ -188,30 +194,43 @@ class LifecycleDriver(
     }
 
     /**
-     * The terms were accepted: a move to the foreground they held back resumes now, in order
-     * with the other moves; with no activity started, the next one's start resumes.
+     * The terms were accepted, or the age check opened the app: what was held back resumes now,
+     * in order with the other moves, unless the other of the two still holds it; with no activity
+     * started, the next one's start resumes.
      */
-    fun termsAccepted() {
-        moves.trySend(Move.ACCEPTED)
+    fun released() {
+        moves.trySend(Move.RELEASED)
+    }
+
+    /** The age check closed the app: a core that runs is suspended, in order with the other moves. */
+    fun closed() {
+        moves.trySend(Move.CLOSED)
     }
 }
 
 /**
- * Whether the way back to the foreground resumes the core while the terms may be pending
- * (decision of mobile/android/README.md, "Terms of use"): [foreground] says whether an activity
- * is started, [held] whether its start resumed nothing because the terms were pending.
+ * Whether the way back to the foreground resumes the core while something may hold it: the terms
+ * or the age check (mobile/android/README.md, "Terms of use" and "Age check"), one hold for both.
+ * [foreground] says whether an activity is started, [held] whether the core is suspended although
+ * one is.
  */
-data class TermsHold(val foreground: Boolean = false, val held: Boolean = false) {
-    /** An activity started: resumes unless the terms are pending, which holds it. */
-    fun foreground(pending: Boolean): Pair<TermsHold, Boolean> =
-        TermsHold(foreground = true, held = pending) to TermsRules.resumes(pending)
+data class ResumeHold(val foreground: Boolean = false, val held: Boolean = false) {
+    /** An activity started: resumes unless [gated], which holds it. */
+    fun foreground(gated: Boolean): Pair<ResumeHold, Boolean> =
+        ResumeHold(foreground = true, held = gated) to !gated
 
     /** The last activity stopped: `suspend()` as always, nothing held any more. */
-    fun background(): TermsHold = TermsHold()
+    fun background(): ResumeHold = ResumeHold()
 
-    /** The terms were accepted: resumes only a start they held back, once. */
-    fun accepted(pending: Boolean): Pair<TermsHold, Boolean> {
-        val resumes = foreground && held && TermsRules.resumes(pending)
+    /** The app was closed: suspends (the second value) a core that runs, once. */
+    fun closed(gated: Boolean): Pair<ResumeHold, Boolean> {
+        val suspends = foreground && !held && gated
+        return (if (suspends) copy(held = true) else this) to suspends
+    }
+
+    /** One of the two let go: resumes only what is held, once. */
+    fun released(gated: Boolean): Pair<ResumeHold, Boolean> {
+        val resumes = foreground && held && !gated
         return (if (resumes) copy(held = false) else this) to resumes
     }
 }
@@ -219,13 +238,10 @@ data class TermsHold(val foreground: Boolean = false, val held: Boolean = false)
 /**
  * The app's gate of the terms of use (mobile/android/README.md, "Terms of use"): while they are
  * pending the terms screen is the only screen ([ScreenRules.decide]), the core stays suspended
- * ([TermsHold]) and nothing that comes from outside the app (a `rocketchat://` link, a
+ * ([ResumeHold]) and nothing that comes from outside the app (a `rocketchat://` link, a
  * notification's tap) reaches the facade ([AppCore.fromOutside]): it is dropped, not kept.
  */
 object TermsRules {
-    /** Whether a start of an activity (or an acceptance) may resume the core. */
-    fun resumes(pending: Boolean): Boolean = !pending
-
     /** Whether something from outside the app may be handed to the facade now. */
     fun takesFromOutside(pending: Boolean): Boolean = !pending
 }

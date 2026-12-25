@@ -705,6 +705,8 @@ class AccessibilityTest {
         Screen.Video(media.copy(kind = MediaKind.VIDEO, name = "b.mp4")) to "b.mp4",
         Screen.Failed("S", ErrorInfo(ErrorKind.Internal, "x")) to "mobile.account.failed",
         Screen.Terms to "legal.terms_title",
+        Screen.AgeClosed(AgeReason.ADULTS) to "mobile.age.adults_title",
+        Screen.AgeClosed(AgeReason.CONFIRM) to "mobile.age.confirm_title",
     ) + NewKind.entries.map { Screen.New("S", it) to NewRules.title(it).key } +
         PanelKind.entries.map { Screen.Panel("S", "R", it) to DetailsRules.listTitle(it)!!.key }
 

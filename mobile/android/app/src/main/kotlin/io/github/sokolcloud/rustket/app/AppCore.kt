@@ -51,11 +51,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -358,6 +358,10 @@ class AppCore(
     private val callHandedMs: Long = CallRules.HANDED_MS,
     /** Keeps the process while files are sent, and says what failed meanwhile ([UploadKeeper]). */
     val uploadHold: UploadHold = UploadHold.NONE,
+    /** The store's calls of the age check (tests answer them). */
+    ageCalls: AgeCalls = AgeCalls.NONE,
+    /** How long the push token's start ([awaitAgeCheck]) and [tellCutUploads] wait for the first answer of the age check. */
+    private val ageWaitMs: Long = AGE_WAIT_MS,
 ) {
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e ->
@@ -474,12 +478,46 @@ class AppCore(
         termsCalls,
         scope,
         started = { lifecycle.state.first { it == StartState.Started } },
-        accepted = { lifecycle.termsAccepted() },
+        accepted = { lifecycle.released() },
         log = log,
     )
 
     /** The terms screen's state; while [TermsState.pending] it is the only screen ([ScreenRules.decide]). */
     val terms: StateFlow<TermsState> = termsModel.state
+
+    /** The age check of an installation from the store (mobile/android/README.md, "Age check"). */
+    private val ageModel = AgeModel(ageCalls, scope, clock, ::ageChanged, log)
+
+    /** The age check's state; while [AgeState.closed] its screen is the only one ([ScreenRules.decide]). */
+    val age: StateFlow<AgeState> = ageModel.state
+
+    /** "Check again" on the closed app's screen. */
+    fun checkAge() = ageModel.again()
+
+    /** Waits until the age check does not close the app. */
+    suspend fun awaitAgeOpen() {
+        age.first { it.closed == null }
+    }
+
+    /**
+     * The age check [closed] the app or opened it ([age] says so already). Closed: the core is
+     * suspended, no further file is accepted, no sound plays, no notification stays and no device token is
+     * wanted (the conditions of [pushTokens] read [age]); what is on the device stays there.
+     */
+    private fun ageChanged(closed: Boolean) {
+        if (closed) {
+            // First, as a switch-off: a process that ends in between clears at its next start.
+            if (push.configured) push.prefs.markClear()
+            lifecycle.closed()
+            uploads.close()
+            audio?.stop()
+            pushCancels.all()
+        } else {
+            lifecycle.released()
+            uploads.open()
+        }
+        pushTokens.check()
+    }
 
     /** The public pages: the terms of use, the privacy policy, support (the facade's addresses). */
     val legalLinks: LegalLinks = io.github.sokolcloud.rustket.ffi.legalLinks()
@@ -489,14 +527,15 @@ class AppCore(
 
     /**
      * The one check in front of everything that comes from outside the app (a `rocketchat://`
-     * link, a notification's tap): false while the terms are pending, and the caller then
-     * drops it (not kept for later: a link can carry a credential). [what] names the entry in
-     * the log, nothing of its content.
+     * link, a notification's tap): false while the terms are pending or the app is closed by the
+     * age check (which no log line says), and the caller then drops it (not kept for later: a link
+     * can carry a credential). [what] names the entry in the log, nothing of its content.
      */
     fun fromOutside(what: String): Boolean {
-        if (TermsRules.takesFromOutside(termsModel.pending)) return true
+        val pending = termsModel.pending
+        if (TermsRules.takesFromOutside(pending) && !ageModel.closed) return true
         outsideDropped.incrementAndGet()
-        log("$what dropped: the terms are pending")
+        if (pending) log("$what dropped: the terms are pending")
         return false
     }
 
@@ -535,7 +574,7 @@ class AppCore(
             text("mobile.app.start_failed", "error" to error)
         },
         log = log,
-        termsPending = { termsModel.pending },
+        gated = { termsModel.pending || ageModel.closed },
     )
 
     /**
@@ -564,7 +603,8 @@ class AppCore(
     private val pushTokens = PushTokens(
         scope,
         push.configured,
-        push::allowed,
+        // Closed by the age check is as switched off; the person's switch stays as it is.
+        { !ageModel.closed && push.allowed() },
         ::someoneSignedIn,
         push::messaging,
         pushCalls,
@@ -582,7 +622,7 @@ class AppCore(
     val pushConfigured: Boolean get() = push.configured
 
     /** Asks for the notification permission: the activity takes each while it is started. */
-    val permissionAsks: Flow<Unit> = permissionAskChannel.receiveAsFlow()
+    val permissionAsks: Flow<Unit> = whileOpen(permissionAskChannel)
 
     val accounts: StateFlow<List<AccountEntry>> = accountsFlow.asStateFlow()
     val nav: StateFlow<NavState> = navFlow.asStateFlow()
@@ -665,7 +705,21 @@ class AppCore(
      * Browser-login URLs to open; the activity takes each once, while it is started, and opens
      * it only if [stillOpens] (it may have waited while the app was in the background).
      */
-    val browserOpens: Flow<BrowserOpen> = browserOpenChannel.receiveAsFlow()
+    val browserOpens: Flow<BrowserOpen> = whileOpen(browserOpenChannel)
+
+    /** What [channel] gives, held back while the app is closed by the age check: nothing opens over its screen. */
+    private fun <T> whileOpen(channel: Channel<T>): Flow<T> = flow {
+        for (item in channel) {
+            try {
+                awaitAgeOpen()
+            } catch (e: CancellationException) {
+                // The activity stopped meanwhile: for the next one that asks.
+                channel.trySend(item)
+                throw e
+            }
+            emit(item)
+        }
+    }
 
     fun launch() {
         lifecycle.launch()
@@ -674,6 +728,7 @@ class AppCore(
             // No Firebase call (a token, a delete) before the terms of use are accepted: until
             // `started` the token flow does nothing.
             terms.first { !it.pending }
+            awaitAgeCheck()
             pushTokens.started()
         }
         scope.launch {
@@ -775,6 +830,24 @@ class AppCore(
         }
     }
 
+    /**
+     * The end of the process's first age check, at most [ageWaitMs]: a closed app would make a
+     * token at each start only to delete it. Nothing to wait for in an installation from elsewhere
+     * or without an activity; the core may have started before the first one, which gets
+     * [ACTIVITY_WAIT_MS] to come. A clear that an earlier process did not finish may be a closed
+     * app's: while a token would be wanted, that activity is waited for however long it takes.
+     */
+    private suspend fun awaitAgeCheck() {
+        if (!ageModel.asks) return
+        if (push.prefs.clearPending() && appSettings.value.notifications && push.allowed() && someoneSignedIn() != false) {
+            foregroundFlow.first { it }
+        }
+        withTimeoutOrNull(ageWaitMs) {
+            withTimeoutOrNull(ACTIVITY_WAIT_MS) { foregroundFlow.first { it } } ?: return@withTimeoutOrNull
+            ageModel.firstCheck()
+        }
+    }
+
     /** From the connectivity callback (not the main thread); the core returns at once. */
     fun networkChanged(online: Boolean) = rustket.networkChanged(online)
 
@@ -786,11 +859,13 @@ class AppCore(
         pushCancels.notices()
         pushAllowedFlow.value = push.allowed()
         pushTokens.check()
+        ageModel.foreground()
     }
 
     /** The last activity stopped (not for a rotation): the app is in the background. */
     fun toBackground() {
         foregroundFlow.value = false
+        ageModel.background()
         uploads.toBackground()
         lifecycle.background()
     }
@@ -838,12 +913,14 @@ class AppCore(
         }
         val several = note?.accountId != null && severalAccounts(data)
         val shown = PushRules.decide(note, foregroundFlow.value, appSettings.value.notifications, several, at, now, sentMs.takeIf { it > 0 })
-        if (shown == null) {
+        if (shown == null || ageModel.closed) {
             log("push $n not shown (${note?.kind})")
             return
         }
         log("push $n shown (${note?.kind})")
         pushCancels.show(shown, push::show)
+        // Closed while it was posted: it may have come after the others were cancelled.
+        if (ageModel.closed) pushCancels.all()
     }
 
     /**
@@ -879,7 +956,7 @@ class AppCore(
 
     /** [notice] by the rules of [PushRules.notice]; none when nobody here gets pushes. */
     private fun showNotice(notice: PushNotice, at: Long, now: Long) {
-        val shown = PushRules.notice(notice, foregroundFlow.value, appSettings.value.notifications, termsModel.pending, at, now)
+        val shown = PushRules.notice(notice, foregroundFlow.value, appSettings.value.notifications, termsModel.pending || ageModel.closed, at, now)
             ?.takeIf { pushExpected() }
         log("push notice ${notice.name} ${if (shown == null) "not shown" else "shown"}")
         shown?.let { pushCancels.show(it, push::show) }
@@ -2042,6 +2119,7 @@ class AppCore(
             commandMark = commandMark(room),
             uploadCancels = uploads::cancels,
             cancelUploads = { uploads.cancelAgain(room.serverId) },
+            appClosed = uploads::closed,
         )
         // A room opened anew: its account's "signed out" may be said again.
         synchronized(signedOutSaid) { signedOutSaid.remove(room.serverId) }
@@ -2092,6 +2170,7 @@ class AppCore(
             commandMark = commandMark(room),
             uploadCancels = uploads::cancels,
             cancelUploads = { uploads.cancelAgain(room.serverId) },
+            appClosed = uploads::closed,
         )
         threadSessionFlow.value = session
         // A thread of a room opened from a target (a preview is in no list) opens over its room at once.
@@ -3138,10 +3217,13 @@ class AppCore(
 
     /**
      * Says once which files the end of an earlier process cut off ([UploadTexts.cut]). The answer
-     * takes them off the disk, so it is asked for only while the app is in front.
+     * takes them off the disk, so it is asked for only while the app is in front, and not while the
+     * age check keeps it closed: its screen shows no message.
      */
     private suspend fun tellCutUploads(entry: AccountEntry) {
         foregroundFlow.first { it }
+        if (ageModel.asks) withTimeoutOrNull(ageWaitMs) { ageModel.firstCheck() }
+        combine(foregroundFlow, age) { front, age -> front && age.closed == null }.first { it }
         val cut = try {
             startCalls.takeCutUploads(entry.account)
         } catch (e: CancellationException) {
@@ -3327,5 +3409,11 @@ class AppCore(
 
         /** How long a tapped notification waits for its room to arrive in the account's list. */
         const val PUSH_ROOM_WAIT_MS = 15_000L
+
+        /** How long the push token's start waits for the first answer of the age check. */
+        const val AGE_WAIT_MS = 10_000L
+
+        /** How long after the core's start the first activity of a process may still come. */
+        const val ACTIVITY_WAIT_MS = 2_000L
     }
 }

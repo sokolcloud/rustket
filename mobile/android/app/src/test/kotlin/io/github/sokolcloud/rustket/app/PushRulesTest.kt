@@ -203,7 +203,7 @@ class PushRulesTest {
                 val s = PushRules.notice(notice, foreground, on, pending, at = 7, now = 9)
                 assertEquals("$notice $foreground $on $pending", on && !foreground && !pending, s != null)
             }
-            val s = PushRules.notice(notice, foreground = false, on = true, termsPending = false, at = 7, now = 9)!!
+            val s = PushRules.notice(notice, foreground = false, on = true, held = false, at = 7, now = 9)!!
             assertEquals(notice.key, key(s.line))
             assertNull(s.title)
             assertNull("opens the app as it is", s.target)

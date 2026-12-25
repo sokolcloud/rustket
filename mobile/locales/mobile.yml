@@ -2925,6 +2925,74 @@ mobile.terms.save_failed:
   es: "No se pudo guardar tu aceptación en este dispositivo. Inténtalo de nuevo."
   th: "ไม่สามารถบันทึกการยอมรับของคุณบนอุปกรณ์นี้ได้ ลองอีกครั้ง"
   zh: "无法在此设备上保存你的同意。请重试。"
+# The age check of an installation from the app store (mobile/android/README.md, Age check): the
+# screens of the closed app. %{store} is the store's name.
+mobile.age.adults_title:
+  en: "Rustket is for adults"
+  ru: "Rustket — для взрослых"
+  es: "Rustket es para adultos"
+  th: "Rustket สำหรับผู้ใหญ่"
+  zh: "Rustket 面向成年人"
+mobile.age.adults_body:
+  en: "%{store} says that the person who uses this device is under 18. Rustket is offered to people of 18 and over, so it stays closed."
+  ru: "По данным %{store}, этим устройством пользуется человек младше 18 лет. Rustket предназначен для людей от 18 лет, поэтому приложение остаётся закрытым."
+  es: "%{store} indica que quien usa este dispositivo es menor de 18 años. Rustket se ofrece a personas de 18 años o más, por eso permanece cerrada."
+  th: "%{store} แจ้งว่าผู้ที่ใช้อุปกรณ์นี้อายุต่ำกว่า 18 ปี Rustket มีไว้สำหรับผู้ที่มีอายุ 18 ปีขึ้นไป แอปจึงยังปิดอยู่"
+  zh: "%{store} 显示此设备的使用者未满 18 岁。Rustket 面向 18 岁及以上的用户，因此应用保持关闭。"
+mobile.age.adults_wrong:
+  en: "If this is wrong, correct your age in %{store}, then check again."
+  ru: "Если это не так, исправьте возраст в %{store} и проверьте ещё раз."
+  es: "Si no es correcto, corrige tu edad en %{store} y vuelve a comprobarlo."
+  th: "หากไม่ถูกต้อง ให้แก้ไขอายุของคุณใน %{store} แล้วตรวจสอบอีกครั้ง"
+  zh: "如果信息有误，请在 %{store} 中更正你的年龄，然后重新检查。"
+mobile.age.confirm_title:
+  en: "Confirm your age"
+  ru: "Подтвердите возраст"
+  es: "Confirma tu edad"
+  th: "ยืนยันอายุของคุณ"
+  zh: "确认你的年龄"
+mobile.age.confirm_body:
+  en: "The law where you are asks apps to check how old the people are who use them, and %{store} does not know it yet. Open %{store}, follow its steps and come back."
+  ru: "По закону там, где вы находитесь, приложения должны проверять возраст пользователей, а в %{store} он пока не подтверждён. Откройте %{store}, выполните указания и вернитесь сюда."
+  es: "La ley del lugar donde estás pide a las aplicaciones que comprueben la edad de quienes las usan, y %{store} aún no la conoce. Abre %{store}, sigue sus pasos y vuelve."
+  th: "กฎหมายในพื้นที่ของคุณกำหนดให้แอปตรวจสอบอายุของผู้ใช้ และ %{store} ยังไม่ทราบอายุของคุณ เปิด %{store} ทำตามขั้นตอน แล้วกลับมาที่นี่"
+  zh: "你所在地区的法律要求应用检查用户的年龄，而 %{store} 尚不知道你的年龄。请打开 %{store}，按步骤操作后返回。"
+mobile.age.privacy:
+  en: "Rustket asks %{store} only for your age range and uses it only for this. It is not saved and not sent to anyone."
+  ru: "Rustket запрашивает у %{store} только ваш возрастной диапазон и использует его только для этого. Он не сохраняется и никому не отправляется."
+  es: "Rustket solo pide a %{store} tu rango de edad y solo lo usa para esto. No se guarda ni se envía a nadie."
+  th: "Rustket ขอเพียงช่วงอายุของคุณจาก %{store} และใช้เพื่อการนี้เท่านั้น ไม่มีการบันทึกและไม่ส่งให้ใคร"
+  zh: "Rustket 只向 %{store} 询问你的年龄段，并且只用于此目的。它不会被保存，也不会发送给任何人。"
+mobile.age.open_store:
+  en: "Open %{store}"
+  ru: "Открыть %{store}"
+  es: "Abrir %{store}"
+  th: "เปิด %{store}"
+  zh: "打开 %{store}"
+mobile.age.again:
+  en: "Check again"
+  ru: "Проверить ещё раз"
+  es: "Volver a comprobar"
+  th: "ตรวจสอบอีกครั้ง"
+  zh: "重新检查"
+mobile.age.checking:
+  en: "Checking…"
+  ru: "Проверка…"
+  es: "Comprobando…"
+  th: "กำลังตรวจสอบ…"
+  zh: "正在检查…"
+mobile.age.unchanged:
+  en: "Nothing has changed yet."
+  ru: "Пока ничего не изменилось."
+  es: "Aún no ha cambiado nada."
+  th: "ยังไม่มีอะไรเปลี่ยนแปลง"
+  zh: "目前没有变化。"
+mobile.age.failed:
+  en: "%{store} could not be asked. Check your connection and try again."
+  ru: "Не удалось обратиться к %{store}. Проверьте подключение и попробуйте ещё раз."
+  es: "No se pudo consultar a %{store}. Comprueba tu conexión e inténtalo de nuevo."
+  th: "ไม่สามารถสอบถาม %{store} ได้ ตรวจสอบการเชื่อมต่อแล้วลองอีกครั้ง"
+  zh: "无法询问 %{store}。请检查网络连接后重试。"
 mobile.delete.running:
   en: "Deleting your account…"
   ru: "Удаляем учётную запись…"

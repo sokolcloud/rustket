@@ -1881,7 +1881,8 @@ Terms of use). The gate is the app's:
 - **Suspended while pending.** `AppCore` reads `terms_pending()` when it is made (the facade's
   early read of the config, before the first decision about resuming) and again after an
   acceptance (`app/Terms.kt`, `TermsModel`). The core starts suspended (`begin_suspended`);
-  `LifecycleDriver` resumes it at an activity's start only when `TermsHold` allows
+  `LifecycleDriver` resumes it at an activity's start only when `ResumeHold` allows (one hold
+  for the terms and the age check, below)
   (`app/Lifecycle.kt`): while pending the start is held, the acceptance resumes it once if an
   activity is started, otherwise the next start does; every stop suspends as before. A
   signed-in account of an earlier version therefore neither connects nor shows the person online
@@ -1906,6 +1907,57 @@ Terms of use). The gate is the app's:
 
 The JVM tests run as a person who agreed: `HostLibrary.tempDirs()` writes an acceptance into the
 config; the terms' own tests (`TermsCoreTest`, `TermsPushTest`) pass `acceptTerms = false`.
+
+## Age check
+
+Laws of some places (US states among them) make an app store share a person's age range with
+apps, and make apps use it. Rustket is offered to people of 18 and over, so where Google Play must
+share the range the app asks for it and stays closed for a person under 18. Google's Play Age
+Signals library (`com.google.android.play:age-signals`) answers; `age/PlayAge.kt` is the only file
+that names it, `app/Age.kt` holds the rules (`AgeModel`, no Android class).
+
+- **Whom.** Only an installation from Google Play (the installing package is
+  `com.android.vending`). The APK from GitHub or another store makes no call into the library.
+  It is one build, without a flavour.
+- **What is asked.** `getApplicableAgeFeatures` first, everywhere. Only when it names
+  `MANDATORY_SHARING` the app goes on; elsewhere the app is open and nothing more is asked (Play
+  would show the person a question). Then `requestAgeSignalsAccess`: "shared" leads to
+  `checkAgeSignals`, "verification required" closes the app until the person has confirmed their
+  age in Google Play, any other answer leaves it open. A range whose upper end is under 18
+  (`ageUpper`) closes it; no upper end, or no range, leaves it open.
+- **When.** When the app comes to the foreground for the first time in a process; at a later
+  return when the app is closed, the last check failed or its answer is older than 24 hours; and
+  with "Check again". One check runs at a time. A process without an activity (a push, the upload
+  job) does not ask. Until the first answer the app works as always, except that the push token
+  and the message about files cut off by the end of an earlier process wait for it, at most 10 s.
+  If the app was ended before its token was deleted, a process without an activity (a push still
+  arriving, which it may show) makes no new token: that waits for the next opening.
+- **Failures** neither close nor open the app: the answer before stays. A call is waited for 15 s.
+  Errors that Google calls retryable are tried again after 2 and 8 s, in the foreground only;
+  others wait for the next return or "Check again".
+- **Closed** means: `Screen.AgeClosed` (`ui/AgeScreen.kt`) is the only screen, before the terms
+  too, with nothing over it; the core is suspended (`LifecycleDriver.closed`) until the app opens
+  and, if they are pending, the terms are accepted; links and notification taps are dropped
+  (`AppCore.fromOutside`); no upload job runs and an open sheet hands over no more files
+  (`UploadKeeper.close`), while a file already accepted is not cancelled: it goes on as long as the
+  system leaves the process alone, or waits in its room as failed, with Retry; one that the end of
+  the process cut off is told of once the app is open; the device token is deleted and
+  notifications go, as if the switch were off, which itself is not touched. Nobody is signed out;
+  unsent messages, drafts, settings and what was open are there when the app opens again.
+- **Not kept.** The answer is in memory only: not in preferences, the config, a saved state, the
+  core, a log line or a `toString()`; so a new process asks again. The one log line says that the
+  check failed and the name of Google's error constant.
+- **Trying it out.** Google Play answers only an app it installed: use the internal test track or a
+  licence tester's account. `AgeTest` and `AgeCoreTest` run the rules
+  with answers of their own, `PlayAgeTest` the mapping with Google's `FakeAgeSignalsManager`,
+  `AgeScreenTest` (instrumented) draws the two screens.
+- **In Play Console** the app's age ranges stay at the defaults, which end one range at 17: with
+  other ranges `ageUpper` could be 18 or more for a range that begins under 18, and the rule would
+  not close the app. "Restrict Minor Access" is ticked there, so that Play itself does not offer
+  the app to minors.
+
+The library brings two activities of its own into the manifest (`AgeSharingConsentWrapperActivity`
+and `PlayCoreDialogWrapperActivity`, neither exported) and no permission.
 
 ## Window sizes
 

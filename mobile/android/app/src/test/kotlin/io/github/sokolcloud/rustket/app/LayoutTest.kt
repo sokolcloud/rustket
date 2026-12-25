@@ -40,6 +40,7 @@ class LayoutTest {
         Screen.Failed("S", ErrorInfo(ErrorKind.Internal, "x")),
         Screen.Diagnostics,
         Screen.Terms,
+        Screen.AgeClosed(AgeReason.ADULTS),
     )
 
     private val beside = setOf(Screen.Home::class, Screen.Opening::class, Screen.Room::class, Screen.Thread::class, Screen.ThreadList::class, Screen.Search::class, Screen.Panel::class)
@@ -71,11 +72,12 @@ class LayoutTest {
         is Screen.Failed -> 22
         Screen.Diagnostics -> 23
         Screen.Terms -> 24
+        is Screen.AgeClosed -> 25
     }
 
     @Test
     fun everyKindIsListed() {
-        assertEquals((0..24).toList(), all.map(::kind))
+        assertEquals((0..25).toList(), all.map(::kind))
     }
 
     @Test

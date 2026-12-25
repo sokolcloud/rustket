@@ -1,11 +1,13 @@
 Google Play services (com.google.android.gms: play-services-base,
 play-services-basement, play-services-cloud-messaging, play-services-stats,
-play-services-tasks) and the Firebase modules firebase-iid-interop and
-firebase-measurement-connector are not open source. Google LLC distributes them
+play-services-tasks), the Firebase modules firebase-iid-interop and
+firebase-measurement-connector and the Play Age Signals library
+(com.google.android.play: age-signals) are not open source. Google LLC distributes them
 on its Maven repository under the license their POM files name, the "Android
 Software Development Kit License":
 
     https://developer.android.com/studio/terms.html
 
 The app includes them unmodified, as Google distributes them, for receiving
-push notifications through Firebase Cloud Messaging.
+push notifications through Firebase Cloud Messaging and for asking Google Play
+for the person's age range where the law requires it.

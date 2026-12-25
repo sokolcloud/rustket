@@ -329,6 +329,17 @@
     <string name="mobile_add_server_version">Version %1$s</string>
     <string name="mobile_add_server_version_unknown">The server does not report its version.</string>
     <string name="mobile_admin_not_connected">Not connected to the server: nothing was changed.</string>
+    <string name="mobile_age_adults_body">%1$s says that the person who uses this device is under 18. Rustket is offered to people of 18 and over, so it stays closed.</string>
+    <string name="mobile_age_adults_title">Rustket is for adults</string>
+    <string name="mobile_age_adults_wrong">If this is wrong, correct your age in %1$s, then check again.</string>
+    <string name="mobile_age_again">Check again</string>
+    <string name="mobile_age_checking">Checking…</string>
+    <string name="mobile_age_confirm_body">The law where you are asks apps to check how old the people are who use them, and %1$s does not know it yet. Open %1$s, follow its steps and come back.</string>
+    <string name="mobile_age_confirm_title">Confirm your age</string>
+    <string name="mobile_age_failed">%1$s could not be asked. Check your connection and try again.</string>
+    <string name="mobile_age_open_store">Open %1$s</string>
+    <string name="mobile_age_privacy">Rustket asks %1$s only for your age range and uses it only for this. It is not saved and not sent to anyone.</string>
+    <string name="mobile_age_unchanged">Nothing has changed yet.</string>
     <string name="mobile_app_start_failed">The app could not start: %1$s</string>
     <string name="mobile_app_starting">Starting…</string>
     <string name="mobile_app_settings_clock_device">As on this device</string>

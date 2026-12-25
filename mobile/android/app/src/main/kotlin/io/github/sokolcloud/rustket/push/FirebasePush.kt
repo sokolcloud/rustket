@@ -1,7 +1,6 @@
 package io.github.sokolcloud.rustket.push
 
 import android.content.Context
-import com.google.android.gms.tasks.Task
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.installations.FirebaseInstallations
@@ -9,9 +8,7 @@ import com.google.firebase.messaging.FirebaseMessaging
 import io.github.sokolcloud.rustket.BuildConfig
 import io.github.sokolcloud.rustket.app.PushConfig
 import io.github.sokolcloud.rustket.app.PushMessaging
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import kotlinx.coroutines.suspendCancellableCoroutine
+import io.github.sokolcloud.rustket.await
 
 /**
  * Firebase's token and installation calls, and Firebase's set-up: the one place that names
@@ -63,19 +60,6 @@ class FirebasePush(private val context: Context) : PushMessaging {
                 }
             }
             return true
-        }
-    }
-}
-
-/** A Play services task's result, without a coroutines adapter library. */
-private suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { cont ->
-    addOnCompleteListener { task ->
-        val error = task.exception
-        when {
-            error != null -> cont.resumeWithException(error)
-            // An ordinary failure, not a cancellation of the caller: the token flow goes on.
-            task.isCanceled -> cont.resumeWithException(java.io.IOException("Firebase task cancelled"))
-            else -> cont.resume(task.result)
         }
     }
 }

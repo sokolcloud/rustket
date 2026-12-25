@@ -1041,6 +1041,51 @@ public enum L10n {
     /// Not connected to the server: nothing was changed.
     public static let mobile_admin_not_connected = LocalizedText(key: "mobile.admin.not_connected", args: [])
 
+    /// %{store} says that the person who uses this device is under 18. Rustket is offered to people of 18 and over, so it stays closed.
+    public static func mobile_age_adults_body(store: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.age.adults_body", args: [TextArg(name: "store", value: store.textValue)])
+    }
+
+    /// Rustket is for adults
+    public static let mobile_age_adults_title = LocalizedText(key: "mobile.age.adults_title", args: [])
+
+    /// If this is wrong, correct your age in %{store}, then check again.
+    public static func mobile_age_adults_wrong(store: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.age.adults_wrong", args: [TextArg(name: "store", value: store.textValue)])
+    }
+
+    /// Check again
+    public static let mobile_age_again = LocalizedText(key: "mobile.age.again", args: [])
+
+    /// Checking…
+    public static let mobile_age_checking = LocalizedText(key: "mobile.age.checking", args: [])
+
+    /// The law where you are asks apps to check how old the people are who use them, and %{store} does not know it yet. Open %{store}, follow its steps and come back.
+    public static func mobile_age_confirm_body(store: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.age.confirm_body", args: [TextArg(name: "store", value: store.textValue)])
+    }
+
+    /// Confirm your age
+    public static let mobile_age_confirm_title = LocalizedText(key: "mobile.age.confirm_title", args: [])
+
+    /// %{store} could not be asked. Check your connection and try again.
+    public static func mobile_age_failed(store: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.age.failed", args: [TextArg(name: "store", value: store.textValue)])
+    }
+
+    /// Open %{store}
+    public static func mobile_age_open_store(store: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.age.open_store", args: [TextArg(name: "store", value: store.textValue)])
+    }
+
+    /// Rustket asks %{store} only for your age range and uses it only for this. It is not saved and not sent to anyone.
+    public static func mobile_age_privacy(store: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.age.privacy", args: [TextArg(name: "store", value: store.textValue)])
+    }
+
+    /// Nothing has changed yet.
+    public static let mobile_age_unchanged = LocalizedText(key: "mobile.age.unchanged", args: [])
+
     /// The app could not start: %{error}
     public static func mobile_app_start_failed(error: some TextArgument) -> LocalizedText {
         LocalizedText(key: "mobile.app.start_failed", args: [TextArg(name: "error", value: error.textValue)])

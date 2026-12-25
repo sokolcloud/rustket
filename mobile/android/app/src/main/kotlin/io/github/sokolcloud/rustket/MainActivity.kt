@@ -207,7 +207,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             // A joined call's address, resumed only as above; it is taken once and not kept.
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                core.callOpen.filterNotNull().collect { open -> core.takeCall(open)?.let { openCall(core, it) } }
+                core.callOpen.filterNotNull().collect { open -> core.awaitAgeOpen(); core.takeCall(open)?.let { openCall(core, it) } }
             }
         }
         setContent {

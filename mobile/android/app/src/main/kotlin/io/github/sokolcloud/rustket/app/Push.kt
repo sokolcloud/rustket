@@ -653,11 +653,11 @@ object PushRules {
 
     /**
      * [notice] as a notification that opens the app as it is, or null: notifications [on] off, the
-     * terms of use pending, or the app in the [foreground]. A second one of a kind changes nothing
+     * terms of use pending or the app closed ([held]), or the app in the [foreground]. A second one of a kind changes nothing
      * while the first is shown (its line's id is the tag).
      */
-    fun notice(notice: PushNotice, foreground: Boolean, on: Boolean, termsPending: Boolean, at: Long, now: Long): PushShown? {
-        if (!on || termsPending || foreground) return null
+    fun notice(notice: PushNotice, foreground: Boolean, on: Boolean, held: Boolean, at: Long, now: Long): PushShown? {
+        if (!on || held || foreground) return null
         return PushShown(null, PushChannel.MESSAGES, notice.tag, null, PushText.Localized(text(notice.key)), null, null, at, now, notice.tag)
     }
 

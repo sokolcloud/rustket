@@ -364,6 +364,14 @@ sealed interface Screen {
      * never beside the room list, before every other screen but the start's.
      */
     data object Terms : Screen
+
+    /**
+     * The age check closed the app ([AgeModel]), for [why]: a screen of the whole window, before
+     * the terms and every other screen but the start's.
+     */
+    data class AgeClosed(val why: AgeReason) : Screen {
+        override fun toString(): String = "AgeClosed"
+    }
 }
 
 object ScreenRules {
@@ -679,7 +687,8 @@ object ScreenRules {
     /**
      * The screen for [nav], the configured [accounts] (ids, in order) and the phase of the
      * selected account ([phase], null while its state is not known yet); [Screen.Terms] while
-     * [terms] (the terms of use are pending) once the core has started.
+     * [terms] (the terms of use are pending) once the core has started, and before them
+     * [Screen.AgeClosed] while the app is closed for [age].
      */
     fun decide(
         start: StartState,
@@ -688,12 +697,14 @@ object ScreenRules {
         phase: AccountPhase?,
         debug: Boolean,
         terms: Boolean = false,
+        age: AgeReason? = null,
     ): Screen {
         when (start) {
             StartState.Starting -> return Screen.Starting
             is StartState.Failed -> return Screen.StartFailed(start.error)
             StartState.Started -> Unit
         }
+        if (age != null) return Screen.AgeClosed(age)
         // While the terms are pending ([terms]) nothing else shows, whatever the navigation holds.
         if (terms) return Screen.Terms
         if (nav.diagnostics && debug) return Screen.Diagnostics
@@ -766,10 +777,10 @@ object ScreenRules {
         // Back to the app's settings when they are under the notices, else to the account screen.
         is Screen.Notices -> nav.copy(notices = null)
         is Screen.Viewer, is Screen.Video -> nav.copy(media = null)
-        // The account's own screens, the start and the terms: back leaves the app, as from a
+        // The account's own screens, the start, the terms and the closed app: back leaves the app, as from a
         // home screen.
         Screen.Starting, is Screen.StartFailed, is Screen.Restoring, is Screen.WaitingForSecrets,
-        is Screen.Login, is Screen.Home, is Screen.Failed, Screen.Terms,
+        is Screen.Login, is Screen.Home, is Screen.Failed, Screen.Terms, is Screen.AgeClosed,
         -> null
     }
 }

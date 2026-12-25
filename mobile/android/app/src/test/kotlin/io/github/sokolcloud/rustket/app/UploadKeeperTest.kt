@@ -118,6 +118,34 @@ class UploadKeeperTest {
         assertEquals(listOf("begin", "line 1 0"), hold.said)
     }
 
+    /** The app closed: the hold ends at once, none begins and nothing is said; what was accepted is not cancelled. */
+    @Test
+    fun aClosedAppHoldsNothingAndCancelsNothing() {
+        val a = source()
+        a.sends(1)
+        keeper.toForeground()
+        val cancels = keeper.cancels
+        keeper.close()
+        assertTrue(keeper.closed)
+        assertEquals(1, hold.count("end"))
+        assertFalse(keeper.held)
+        assertEquals(JobStart(run = false, sayMaybe = false), keeper.jobStarted(ownProcess = false))
+        a.sends(2)
+        keeper.toBackground()
+        a.fails("R1")
+        a.sends(0)
+        pass(5000)
+        assertEquals(1, hold.count("begin"))
+        assertFalse(hold.said.any { it.startsWith("failed") })
+        // Open again: as before.
+        keeper.toForeground()
+        keeper.open()
+        a.sends(1)
+        assertEquals(2, hold.count("begin"))
+        assertEquals(0, a.cancels)
+        assertEquals(cancels, keeper.cancels)
+    }
+
     @Test
     fun severalSendsShareOneHold() {
         val a = source()

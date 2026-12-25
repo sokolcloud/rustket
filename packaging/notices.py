@@ -97,9 +97,13 @@ ANDROID_NOTICES = "mobile/android/notices"
 ANDROID_TEXTS = {
     "Apache-2.0": ("Apache License 2.0", APACHE),
     "MPL-2.0": ("Mozilla Public License 2.0", "packaging/licenses/MPL-2.0.txt"),
-    # Google Play services and two Firebase modules: not open source, the terms are Google's.
+    # Google Play services, two Firebase modules and Play Age Signals: not open source, the terms are Google's.
     "LicenseRef-Android-SDK-License": (
         "Android Software Development Kit License", "mobile/android/notices/android-sdk-license.txt",
+    ),
+    # What the Play Age Signals library brings in: likewise.
+    "LicenseRef-Play-Core-SDK-Terms": (
+        "Play Core Software Development Kit Terms of Service", "mobile/android/notices/play-core-license.txt",
     ),
 }
 

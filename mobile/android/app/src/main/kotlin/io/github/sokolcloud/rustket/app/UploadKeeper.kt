@@ -113,6 +113,11 @@ class UploadKeeper(
     private var ends = 0
     private var visible = false
 
+    /** The app is closed ([close]): the process is not held, and a sheet hands over no more files ([SendSheet]). */
+    @Volatile
+    var closed = false
+        private set
+
     /** The system stopped the hold and may start it again later: nothing keeps the process now. */
     private var stopped = false
     private var shown: UploadShown? = null
@@ -161,6 +166,23 @@ class UploadKeeper(
         hold.clearFailed()
     }
 
+    /**
+     * The age check closed the app: until [open] nothing holds the process and no file is
+     * accepted. One accepted before is not cancelled, since its copy may be the only one: it goes
+     * on while the system leaves the process alone, or waits as failed in its room.
+     */
+    fun close() = synchronized(lock) {
+        closed = true
+        if (state != State.IDLE) finish()
+        hold.clearFailed()
+    }
+
+    /** The app is open again. */
+    fun open() = synchronized(lock) {
+        closed = false
+        if (state == State.IDLE && active() > 0) begin()
+    }
+
     /** The person's Cancel: every unfinished upload of every account, and the files a sheet has not handed over yet. */
     fun cancelAll() {
         val sources = synchronized(lock) {
@@ -193,7 +215,7 @@ class UploadKeeper(
     /** The system started the hold; [ownProcess]: this process asked for it. */
     fun jobStarted(ownProcess: Boolean): JobStart = synchronized(lock) {
         stopped = false
-        JobStart(run = state != State.IDLE, sayMaybe = !ownProcess)
+        JobStart(run = state != State.IDLE, sayMaybe = !ownProcess && !closed)
     }
 
     /**
@@ -233,7 +255,7 @@ class UploadKeeper(
     }
 
     private fun begin() {
-        if (!hold.begin()) return
+        if (closed || !hold.begin()) return
         state = State.HELD
         stopped = false
         shown = null
@@ -265,7 +287,7 @@ class UploadKeeper(
 
     private fun sayFailures() {
         readFailures()
-        if (visible || !unsaid) return
+        if (visible || closed || !unsaid) return
         unsaid = false
         hold.showFailed(UploadsFailed(failed, failedAt))
     }

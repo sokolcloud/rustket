@@ -426,6 +426,8 @@ class RoomSession(
     uploadCancels: () -> Int = { 0 },
     /** [UploadKeeper.cancelAgain] of the room's account, for a file accepted after such a cancel with the room closed. */
     private val cancelUploads: suspend () -> Unit = {},
+    /** [UploadKeeper.closed]: the sheet hands over no more files. */
+    appClosed: () -> Boolean = { false },
 ) {
     private val flows = opened?.flows ?: RoomFlows()
     private val lock = Any()
@@ -560,6 +562,7 @@ class RoomSession(
             }
             if (!withdrawn) cancelUploads()
         },
+        appClosed = appClosed,
     )
 
     /** What the composer suggests while the user types (`@`, `#`, `:`, `/`); ends with the session. */

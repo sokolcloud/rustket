@@ -157,6 +157,7 @@ import io.github.sokolcloud.rustket.app.SpokenRules
 import io.github.sokolcloud.rustket.app.TimelineItem
 import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.Delivery
+import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.MessageRow
 import java.time.LocalDate
@@ -556,9 +557,13 @@ private const val MARK_FADE_MS = 600
 
 /** Opens a link of the app's (a room's links, the privacy policy) in another app, or says there is none. */
 @Composable
-fun rememberLinkOpener(core: AppCore): LinkOpener {
+fun rememberLinkOpener(core: AppCore): LinkOpener = rememberLinksOut(remember(core) { { said: LocalizedText -> core.post(said) } })
+
+/** The same, for a screen that says it itself ([tell]). */
+@Composable
+fun rememberLinksOut(tell: (LocalizedText) -> Unit): LinkOpener {
     val context = LocalContext.current
-    return remember(context, core) {
+    return remember(context, tell) {
         LinkOpener(
             start = { url ->
                 try {
@@ -568,7 +573,7 @@ fun rememberLinkOpener(core: AppCore): LinkOpener {
                     false
                 }
             },
-            tell = core::post,
+            tell = tell,
         )
     }
 }
