@@ -91,6 +91,7 @@ import io.github.sokolcloud.rustket.app.EncryptionQuestion
 import io.github.sokolcloud.rustket.app.EncryptionRules
 import io.github.sokolcloud.rustket.app.KeyRules
 import io.github.sokolcloud.rustket.app.KeysModel
+import io.github.sokolcloud.rustket.app.LeaveAsk
 import io.github.sokolcloud.rustket.app.LeaveStep
 import io.github.sokolcloud.rustket.app.QuestionArming
 import io.github.sokolcloud.rustket.app.RoomSession
@@ -585,18 +586,43 @@ private fun SaveScreen(core: AppCore, model: EncryptionModel, insecure: Boolean)
  * the facade is asked, a progress over the screen naming the account (Cancel); the warning while
  * a passphrase may wait, naming the account ("Sign out anyway" / "Remove anyway", Cancel, and
  * "Show password" with the desktop's texts while the account's state can show it, a sentence
- * that claims no more otherwise); then the removal's own confirmation.
+ * that claims no more otherwise); the question about what was typed, naming the account; the
+ * removal's own confirmation.
  */
 @Composable
 fun LeaveDialogs(core: AppCore) {
     val ask by core.leave.collectAsStateWithLifecycle()
     val a = ask ?: return
     val entry = core.entry(a.serverId)
-    val label = entry?.let(core::label) ?: a.serverId
+    val snapshot = entry?.timed?.collectAsStateWithLifecycle()?.value?.snapshot
+    LeaveDialog(
+        a,
+        label = entry?.let(core::label) ?: a.serverId,
+        toSave = snapshot?.encryption == Encryption.PassphraseToSave,
+        signedOut = snapshot?.phase is AccountPhase.SignedOut,
+        onCancel = core::cancelLeave,
+        onSave = core::leaveToSave,
+        onAnyway = core::leaveAnyway,
+        onRemove = core::confirmRemove,
+    )
+}
+
+/** The dialog of [a]'s step, for the account called [label]. */
+@Composable
+internal fun LeaveDialog(
+    a: LeaveAsk,
+    label: String,
+    toSave: Boolean,
+    signedOut: Boolean,
+    onCancel: () -> Unit,
+    onSave: () -> Unit,
+    onAnyway: () -> Unit,
+    onRemove: () -> Unit,
+) {
     when (a.step) {
         // The ask (at most PENDING_ASK_MS): the account it is for, a progress, and Cancel; it holds the screen.
         LeaveStep.ASKING -> AlertDialog(
-            onDismissRequest = core::cancelLeave,
+            onDismissRequest = onCancel,
             title = { Text(label, maxLines = 2) },
             text = {
                 DialogText {
@@ -606,14 +632,11 @@ fun LeaveDialogs(core: AppCore) {
                 }
             },
             confirmButton = {},
-            dismissButton = { TextButton(onClick = core::cancelLeave) { Text(str(R.string.e2e_cancel)) } },
+            dismissButton = { TextButton(onClick = onCancel) { Text(str(R.string.e2e_cancel)) } },
         )
         LeaveStep.WARNING -> {
-            val snapshot = entry?.timed?.collectAsStateWithLifecycle()?.value?.snapshot
-            val toSave = snapshot?.encryption == Encryption.PassphraseToSave
-            val signedOut = snapshot?.phase is AccountPhase.SignedOut
             AlertDialog(
-                onDismissRequest = core::cancelLeave,
+                onDismissRequest = onCancel,
                 title = { Text(str(R.string.e2e_sign_out_warning_title)) },
                 text = {
                     DialogText {
@@ -628,24 +651,42 @@ fun LeaveDialogs(core: AppCore) {
                             )
                         }
                         if (toSave) {
-                            TextButton(onClick = core::leaveToSave, modifier = Modifier.heightIn(min = 48.dp)) {
+                            TextButton(onClick = onSave, modifier = Modifier.heightIn(min = 48.dp)) {
                                 Text(str(R.string.e2e_banner_save_password_action))
                             }
                         }
+                        if (a.saysUnsent) Text(str(R.string.mobile_leave_unsent), style = MaterialTheme.typography.bodyLarge)
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = core::leaveAnyway) {
+                    TextButton(onClick = onAnyway) {
                         Text(tr(EncryptionRules.leaveConfirm(a.leave)), color = MaterialTheme.colorScheme.error)
                     }
                 },
-                dismissButton = { TextButton(onClick = core::cancelLeave) { Text(str(R.string.e2e_cancel)) } },
+                dismissButton = { TextButton(onClick = onCancel) { Text(str(R.string.e2e_cancel)) } },
             )
         }
+        LeaveStep.UNSENT -> AlertDialog(
+            onDismissRequest = onCancel,
+            title = { Text(str(R.string.mobile_leave_unsent_title)) },
+            text = {
+                DialogText {
+                    Text(label, style = MaterialTheme.typography.titleSmall, maxLines = 2)
+                    Text(str(R.string.mobile_leave_unsent), style = MaterialTheme.typography.bodyLarge)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onAnyway) {
+                    Text(tr(EncryptionRules.leaveConfirm(a.leave)), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = onCancel) { Text(str(R.string.e2e_cancel)) } },
+        )
         LeaveStep.CONFIRM -> RemoveServerDialog(
             label,
-            onConfirm = core::confirmRemove,
-            onDismiss = core::cancelLeave,
+            unsent = a.saysUnsent,
+            onConfirm = onRemove,
+            onDismiss = onCancel,
         )
     }
 }

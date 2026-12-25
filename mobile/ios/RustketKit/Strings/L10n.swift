@@ -1695,7 +1695,7 @@ public enum L10n {
     /// Join this room to read its messages.
     public static let mobile_join_to_read = LocalizedText(key: "mobile.join.to_read", args: [])
 
-    /// Drafts and unsent messages of this workspace will be deleted from this phone.
+    /// Drafts and unsent messages of this workspace will be deleted from this device.
     public static let mobile_leave_unsent = LocalizedText(key: "mobile.leave.unsent", args: [])
 
     /// Delete drafts and unsent messages?

@@ -531,7 +531,7 @@
     <string name="mobile_join_busy">Joining…</string>
     <string name="mobile_join_cannot_read">Only members can read this room.</string>
     <string name="mobile_join_to_read">Join this room to read its messages.</string>
-    <string name="mobile_leave_unsent">Drafts and unsent messages of this workspace will be deleted from this phone.</string>
+    <string name="mobile_leave_unsent">Drafts and unsent messages of this workspace will be deleted from this device.</string>
     <string name="mobile_leave_unsent_title">Delete drafts and unsent messages?</string>
     <string name="mobile_link_auth_error">The browser reported a sign-in error: “%1$s”</string>
     <string name="mobile_link_browser_login_failed">The sign-in from the browser could not be completed: %1$s Start it again.</string>

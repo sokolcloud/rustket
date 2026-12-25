@@ -19,8 +19,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The ask before a sign-out or a server's removal: a generated passphrase waiting (true), none
- * (false), a failed or a slow ask (as true), one ask at a time, a cancelled ask's late answer
+ * The asks before a sign-out or a server's removal: a generated passphrase waiting (true), none
+ * (false), a failed or a slow ask (as true), the same of what was typed, one ask at a time, a cancelled ask's late answer
  * dropped, and what each warning's buttons lead to.
  */
 class LeaveGuardTest {
@@ -36,6 +36,8 @@ class LeaveGuardTest {
     @After
     fun stop() = scope.cancel()
 
+    @Volatile private var typed: suspend () -> Boolean = { false }
+
     private fun guard(askMs: Long = 10_000) = LeaveGuard(
         scope,
         pending = { id ->
@@ -48,6 +50,7 @@ class LeaveGuardTest {
                 answered.incrementAndGet()
             }
         },
+        unsent = { typed() },
         logout = { logouts += it },
         log = {},
         askMs = askMs,
@@ -107,10 +110,71 @@ class LeaveGuardTest {
 
     @Test
     fun aSlowAskCountsAsAWaitingPassphrase() = runBlocking<Unit> {
-        val g = LeaveGuard(scope, pending = { _ -> awaitCancellation() }, logout = { logouts += it }, log = {}, askMs = 50)
+        val g = LeaveGuard(scope, pending = { _ -> awaitCancellation() }, unsent = { false }, logout = { logouts += it }, log = {}, askMs = 50)
         g.ask("s1", Leave.LOGOUT)
         g.state.await("warning") { it?.step == LeaveStep.WARNING }
         assertTrue(logouts.isEmpty())
+    }
+
+    /** What was typed × the passphrase × what is left: at most one question before the removal's own. */
+    @Test
+    fun whatWasTypedIsAskedAboutOnce() = runBlocking<Unit> {
+        val answers = listOf<Triple<String, Boolean, suspend () -> Boolean>>(
+            Triple("some", true) { true },
+            Triple("none", false) { false },
+            Triple("failed", true) { throw FfiException.Internal("x") },
+            Triple("slow", true) { awaitCancellation() },
+        )
+        for ((what, unsent, says) in answers) for (waits in listOf(true, false)) for (leave in Leave.entries) {
+            val case = "$what, passphrase $waits, $leave"
+            typed = says
+            answer = { waits }
+            logouts.clear()
+            val g = guard(askMs = if (what == "slow") 100 else 10_000)
+            g.ask("s1", leave)
+            waitUntil("$case: answered") { g.answersSeen == 1 && (g.state.value != null || logouts.isNotEmpty()) }
+            val first = g.state.value
+            val expected = when {
+                waits -> LeaveStep.WARNING
+                leave == Leave.REMOVE -> LeaveStep.CONFIRM
+                unsent -> LeaveStep.UNSENT
+                else -> null
+            }
+            assertEquals(case, expected, first?.step)
+            if (first == null) {
+                assertEquals(case, listOf("s1"), logouts.toList())
+                continue
+            }
+            assertTrue(case, logouts.isEmpty())
+            // Before a removal the password's warning leaves it to the confirmation.
+            assertEquals(case, unsent && !(waits && leave == Leave.REMOVE), first.saysUnsent)
+            if (first.step != LeaveStep.CONFIRM) g.goOn()
+            if (leave == Leave.LOGOUT) {
+                assertNull(case, g.state.value)
+                assertEquals(case, listOf("s1"), logouts.toList())
+            } else {
+                assertEquals(case, LeaveStep.CONFIRM, g.state.value?.step)
+                assertEquals(case, unsent, g.state.value?.saysUnsent)
+                assertEquals(case, "s1", g.confirmed())
+                assertTrue(case, logouts.isEmpty())
+            }
+        }
+    }
+
+    /** Both are asked at once: each waits here until the other was asked. */
+    @Test
+    fun bothAreAskedAtOnce() = runBlocking<Unit> {
+        val passphraseAsked = CompletableDeferred<Unit>()
+        val typedAsked = CompletableDeferred<Unit>()
+        val g = LeaveGuard(
+            scope,
+            pending = { _ -> passphraseAsked.complete(Unit); typedAsked.await(); false },
+            unsent = { _ -> typedAsked.complete(Unit); passphraseAsked.await(); false },
+            logout = { logouts += it },
+            log = {},
+        )
+        g.ask("s1", Leave.LOGOUT)
+        waitUntil("signed out") { logouts.isNotEmpty() }
     }
 
     @Test
@@ -167,6 +231,17 @@ class LeaveGuardTest {
         waitUntil("answered") { g.answersSeen == 1 }
         assertNull(g.state.value)
         assertTrue(logouts.isEmpty())
+        // Nor is its question about what was typed asked.
+        onScreen = { true }
+        val late = CompletableDeferred<Unit>()
+        typed = { late.await(); true }
+        g.ask("s1", Leave.LOGOUT)
+        onScreen = { it != "s1" }
+        late.complete(Unit)
+        waitUntil("answered") { g.answersSeen == 2 }
+        assertNull(g.state.value)
+        assertTrue(logouts.isEmpty())
+        typed = { false }
         // The navigation's own cancel: an ask, warning or confirmation of an account left goes.
         onScreen = { true }
         answer = { true }

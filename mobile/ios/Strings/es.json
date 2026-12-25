@@ -507,7 +507,7 @@
     "mobile.join.busy": "Uniéndose…",
     "mobile.join.cannot_read": "Solo los miembros pueden leer esta sala.",
     "mobile.join.to_read": "Únete a esta sala para leer sus mensajes.",
-    "mobile.leave.unsent": "Los borradores y los mensajes no enviados de este espacio de trabajo se eliminarán de este teléfono.",
+    "mobile.leave.unsent": "Los borradores y los mensajes no enviados de este espacio de trabajo se eliminarán de este dispositivo.",
     "mobile.leave.unsent_title": "¿Eliminar los borradores y los mensajes no enviados?",
     "mobile.link.auth_error": "El navegador informó de un error de inicio de sesión: «%{error}»",
     "mobile.link.browser_login_failed": "No se pudo completar el inicio de sesión desde el navegador: %{error} Empieza de nuevo.",

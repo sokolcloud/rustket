@@ -9,12 +9,12 @@ use rustket_core::e2e::memory::Saved;
 use rustket_core::workspace::Change;
 
 use super::super::tests::{
-    end_batch, finish_open, live_actor, message, next_cache, signed_in, suspend_cmd,
+    end_batch, finish_open, live_actor, message, next_cache, signed_in, skip_to_cache, suspend_cmd,
     suspended_actor,
 };
 use super::super::{CacheDone, close, done, pass as cache_pass, purge};
 use super::*;
-use crate::account::actor::tests::app;
+use crate::account::actor::tests::{app, next_done};
 use crate::{AppShared, runtime};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -294,6 +294,128 @@ fn a_draft_waits_for_the_saved_data() {
     assert_eq!(actor.ws.draft("r1", None), Some("stored"));
     assert_eq!(actor.ws.draft("r2", None), Some("typed"));
     assert!(opened(&mut actor).is_none());
+}
+
+/// Asks for the numbers in a batch of its own.
+fn ask_unsent(actor: &mut Actor) -> oneshot::Receiver<Result<Unsent, FfiError>> {
+    let (tx, rx) = oneshot::channel();
+    {
+        let _rt = runtime::runtime().unwrap().enter();
+        rooms::handle(actor, RoomCmd::Unsent { reply: tx });
+    }
+    end_batch(actor);
+    rx
+}
+
+/// Asked while the saved data is still being read, the numbers come after
+/// that read and hold what it brought. Red without the wait (zeros).
+#[test]
+fn the_numbers_wait_for_the_saved_data() {
+    let (_rk, app, _listener) = app();
+    keeping(&app);
+    let mut actor = signed_in(&app, "unsent-count-early");
+    {
+        let (mut db, _) = CacheDb::open(&dir(&app, &actor), "u1").unwrap();
+        db.write(Batch {
+            outbox: Some(vec![OutboxEntry {
+                message: message("m-1"),
+                queued: false,
+                maybe_sent: false,
+                error: None,
+                send_at: None,
+                scheduled: false,
+                reactions: Vec::new(),
+            }]),
+            drafts: Some(vec![CachedDraft {
+                rid: "r1".to_owned(),
+                tmid: Some("t1".to_owned()),
+                text: "stored".to_owned(),
+            }]),
+            ..Batch::default()
+        })
+        .unwrap();
+    }
+    let mut asked = ask_unsent(&mut actor);
+    assert!(matches!(
+        asked.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    finish_open(&mut actor);
+    let told = loop {
+        if let Done::Room(d @ RoomDone::Unsent { .. }) = next_done(&mut actor) {
+            break d;
+        }
+    };
+    rooms::done(&mut actor, told);
+    end_batch(&mut actor);
+    assert_eq!(
+        asked.try_recv().unwrap(),
+        Ok(Unsent {
+            messages: 1,
+            drafts: 1,
+            files: 0
+        })
+    );
+}
+
+/// Zeros are told only when they are known: not of a saved account whose
+/// data cannot be read yet. Nobody signed in, or a host that keeps nothing:
+/// zeros. Red without the look at what was not read.
+#[test]
+fn what_was_not_read_is_no_zero() {
+    let (_rk, app, _listener) = app();
+    let mut actor = signed_in(&app, "unsent-count-phases");
+    actor.credentials = None;
+    for (phase, keeps, known) in [
+        (AccountPhase::SignedOut { reason: None }, true, true),
+        (AccountPhase::Restoring, true, false),
+        (AccountPhase::WaitingForSecrets, true, false),
+        (AccountPhase::WaitingForSecrets, false, true),
+    ] {
+        app.keep_unsent.store(keeps, Ordering::SeqCst);
+        actor.phase = phase.clone();
+        let told = ask_unsent(&mut actor).try_recv().unwrap();
+        let expected = if known {
+            Ok(Unsent::default())
+        } else {
+            Err(FfiError::Storage {
+                failure: StorageFailure::Other,
+            })
+        };
+        assert_eq!(told, expected, "{phase:?}, kept: {keeps}");
+    }
+}
+
+/// Saved data that could not be opened may hold something: an error, for who
+/// asked during the open and for who asks after it. Red when an open that
+/// failed counts as read.
+#[test]
+fn saved_data_that_cannot_be_opened_is_no_zero() {
+    let (_rk, app, _listener) = app();
+    keeping(&app);
+    let mut actor = signed_in(&app, "unsent-count-failed");
+    // A file where the account's directory belongs.
+    let dir = dir(&app, &actor);
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::fs::write(&dir, b"x").unwrap();
+    let mut asked = ask_unsent(&mut actor);
+    let opened = skip_to_cache(&mut actor);
+    assert!(matches!(opened, CacheDone::Opened { .. }));
+    done(&mut actor, opened);
+    end_batch(&mut actor);
+    assert!(actor.cache.cache.open_failed());
+    let told = loop {
+        if let Done::Room(d @ RoomDone::Unsent { .. }) = next_done(&mut actor) {
+            break d;
+        }
+    };
+    rooms::done(&mut actor, told);
+    end_batch(&mut actor);
+    let failed = Err(FfiError::Storage {
+        failure: StorageFailure::Other,
+    });
+    assert_eq!(asked.try_recv().unwrap(), failed);
+    assert_eq!(ask_unsent(&mut actor).try_recv().unwrap(), failed);
 }
 
 /// A session that ends while the saved data is still being read: what it

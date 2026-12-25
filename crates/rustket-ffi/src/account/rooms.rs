@@ -165,6 +165,10 @@ pub(crate) enum RoomCmd {
     TakeCutUploads {
         reply: Reply<Vec<crate::dto::upload::CutUpload>>,
     },
+    /// `Account.unsent`.
+    Unsent {
+        reply: Reply<crate::dto::account::Unsent>,
+    },
     /// `Room.send_file`. No `Debug`: the file and the texts are the user's.
     SendFile {
         handle: u64,
@@ -331,6 +335,10 @@ pub(crate) enum RoomCmd {
 pub(crate) enum RoomDone {
     /// `Room.draft` after the saved data was read.
     Draft { handle: u64, reply: Reply<String> },
+    /// `Account.unsent` after the saved data was read.
+    Unsent {
+        reply: Reply<crate::dto::account::Unsent>,
+    },
     Watched {
         generation: u64,
         rid: String,
@@ -918,6 +926,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
         } => uploads::op(actor, handle, &id, op, reply),
         RoomCmd::CancelUploads { reply } => uploads::cancel_all(actor, reply),
         RoomCmd::TakeCutUploads { reply } => unsent::take_cut(actor, reply),
+        RoomCmd::Unsent { reply } => unsent::ask(actor, reply),
         RoomCmd::Read {
             handle,
             threads,
@@ -1049,6 +1058,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
 pub(super) fn done(actor: &mut Actor, done: RoomDone) {
     match done {
         RoomDone::Draft { handle, reply } => draft(actor, handle, reply),
+        RoomDone::Unsent { reply } => unsent::tell(actor, reply),
         RoomDone::Watched {
             generation,
             rid,

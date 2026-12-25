@@ -26,15 +26,15 @@ use rustket_core::cache::{Batch, CachedDraft, Opened, OutboxEntry};
 use rustket_core::timeline::DeliveryState;
 use tokio::sync::oneshot;
 
-use super::super::actor::{Actor, Cmd, Reply};
-use super::super::rooms::{self, RoomCmd};
-use super::super::{Account, lifecycle};
+use super::super::actor::{Actor, Cmd, Done, Reply};
+use super::super::rooms::{self, RoomCmd, RoomDone};
+use super::super::{Account, lifecycle, signout};
 use super::HOLD_FIRST;
 use crate::Rustket;
-use crate::dto::account::{AccountNotice, AccountPhase, LostUnsent};
+use crate::dto::account::{AccountNotice, AccountPhase, LostUnsent, Unsent};
 use crate::dto::text::{MAX_ID_LEN, MAX_LABEL, label};
 use crate::dto::upload::CutUpload;
-use crate::error::FfiError;
+use crate::error::{FfiError, StorageFailure};
 
 /// Unsent messages kept on the disk (the newest).
 pub(in crate::account) const MAX_MESSAGES: usize = 500;
@@ -367,14 +367,53 @@ pub(super) fn after_pass(actor: &mut Actor) {
 
 // --- what goes --------------------------------------------------------------
 
+/// What of the workspace goes with a sign-out, encrypted rooms included.
+fn held(actor: &Actor) -> Unsent {
+    let ws = &actor.ws;
+    Unsent {
+        messages: count(ws.outbox_items().count()),
+        drafts: count(ws.drafts().len()),
+        files: count(rooms::unfinished_uploads(&actor.rooms).count()),
+    }
+}
+
+/// `Account.unsent`: at once, or after the saved data was read.
+pub(in crate::account) fn ask(actor: &mut Actor, reply: Reply<Unsent>) {
+    match opened(actor) {
+        None => tell(actor, reply),
+        opened => {
+            let tx = actor.done_tx.clone();
+            tokio::spawn(async move {
+                passed(opened).await;
+                let _ = tx.send(Done::Room(RoomDone::Unsent { reply }));
+            });
+        }
+    }
+}
+
+/// The numbers of now; an error while the disk may hold more than they say.
+pub(in crate::account) fn tell(actor: &mut Actor, reply: Reply<Unsent>) {
+    let c = &actor.cache;
+    let unread = (c.cache.open_failed() || !c.unsent.settled && !c.closed && !c.waiting)
+        && signout::has_user(actor)
+        && wanted(actor);
+    let told = if unread {
+        Err(FfiError::Storage {
+            failure: StorageFailure::Other,
+        })
+    } else {
+        Ok(held(actor))
+    };
+    rooms::answer(actor, reply, told);
+}
+
 /// The server ended the session of `uid`, whose workspace is about to go:
 /// counts what goes with it.
 pub(in crate::account) fn count_lost(actor: &mut Actor, uid: &str) {
-    let ws = &actor.ws;
-    let lost = LostUnsent {
-        messages: count(ws.outbox_items().count()),
-        drafts: count(ws.drafts().len()),
-    };
+    let Unsent {
+        messages, drafts, ..
+    } = held(actor);
+    let lost = LostUnsent { messages, drafts };
     let reading = !actor.cache.unsent.settled && actor.cache.in_flight && wanted(actor);
     let u = &mut actor.cache.unsent;
     u.lost = lost;
@@ -442,6 +481,19 @@ impl Account {
     pub async fn take_cut_uploads(&self) -> Result<Vec<CutUpload>, FfiError> {
         self.ask(|reply| Cmd::Room(RoomCmd::TakeCutUploads { reply }))
             .await
+    }
+
+    /// What `logout` or `Rustket.remove_server` would delete now, for a
+    /// question before it: messages on their way or failed, rooms and
+    /// threads with a draft, unfinished or failed uploads, those of
+    /// encrypted rooms too. In every phase; zeros when nobody is signed in.
+    /// While the saved data is still being read (after a start) it answers
+    /// after that read, at most 2 seconds later; `Storage` when it could not
+    /// be read by then or cannot be yet (`Restoring`, `WaitingForSecrets`, a
+    /// start in the background) or could not be opened: there may be some. It
+    /// changes nothing.
+    pub async fn unsent(&self) -> Result<Unsent, FfiError> {
+        self.ask(|reply| Cmd::Room(RoomCmd::Unsent { reply })).await
     }
 }
 

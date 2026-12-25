@@ -91,7 +91,7 @@ pub(super) fn done(_actor: &mut Actor, done: SignOutDone) {
 }
 
 /// Signed in, or a saved account restoring or waiting for its token.
-fn has_user(actor: &Actor) -> bool {
+pub(super) fn has_user(actor: &Actor) -> bool {
     actor.is_signed_in()
         || matches!(
             actor.phase,

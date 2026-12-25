@@ -86,6 +86,7 @@ class TallRowsTest {
         app.acceptTermsForTest()
         val place = CutPlace()
         val open = mutableStateOf(false)
+        val laidOut = CountDownLatch(1)
         val shown = CountDownLatch(1)
         val list = LazyListState()
         val cut = AtomicInteger()
@@ -106,13 +107,16 @@ class TallRowsTest {
                             Spacer(
                                 Modifier.fillMaxWidth().height(if (opened) 10_000.dp else 1_500.dp)
                                     .cutPlace(place, isCut = !opened)
-                                    .onSizeChanged { (if (opened) whole else cut).set(it.height) },
+                                    .onSizeChanged {
+                                        (if (opened) whole else cut).set(it.height)
+                                        if (!opened) laidOut.countDown()
+                                    },
                             )
                         }
                     }
                 }
             }
-            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            assertTrue("laid out", laidOut.await(60, TimeUnit.SECONDS))
             scenario.onActivity { open.value = true }
             assertTrue("shown", shown.await(60, TimeUnit.SECONDS))
             InstrumentationRegistry.getInstrumentation().waitForIdleSync()

@@ -13,6 +13,7 @@ import io.github.sokolcloud.rustket.ffi.NewRoom
 import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.RoomObserver
 import io.github.sokolcloud.rustket.ffi.RoomTarget
+import io.github.sokolcloud.rustket.ffi.Unsent
 import io.github.sokolcloud.rustket.ffi.UserCard
 import io.github.sokolcloud.rustket.ffi.UserRef
 import kotlin.coroutines.cancellation.CancellationException
@@ -207,6 +208,9 @@ interface StartCalls {
 
     /** The files that the end of an earlier process cut off, once (`Account.take_cut_uploads`). */
     suspend fun takeCutUploads(account: Account): List<CutUpload> = account.takeCutUploads()
+
+    /** What a sign-out would delete now (`Account.unsent`). */
+    suspend fun unsent(account: Account): Unsent = account.unsent()
 
     companion object {
         val FFI: StartCalls = object : StartCalls {

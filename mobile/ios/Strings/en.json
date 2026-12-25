@@ -507,7 +507,7 @@
     "mobile.join.busy": "Joining…",
     "mobile.join.cannot_read": "Only members can read this room.",
     "mobile.join.to_read": "Join this room to read its messages.",
-    "mobile.leave.unsent": "Drafts and unsent messages of this workspace will be deleted from this phone.",
+    "mobile.leave.unsent": "Drafts and unsent messages of this workspace will be deleted from this device.",
     "mobile.leave.unsent_title": "Delete drafts and unsent messages?",
     "mobile.link.auth_error": "The browser reported a sign-in error: “%{error}”",
     "mobile.link.browser_login_failed": "The sign-in from the browser could not be completed: %{error} Start it again.",

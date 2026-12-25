@@ -1015,7 +1015,7 @@ class AccessibilityGuardTest {
         assertTrue(ui("NoticesScreen.kt").contains(".keyScroll(list, ringGap = 0.dp) { list.layoutInfo.viewportSize.height }) {\n                    Selectable {"))
         val enc = ui("Encryption.kt")
         assertTrue(enc.contains("str(R.string.e2e_account_state_loading))"))
-        assertTrue(function(enc, "fun LeaveDialogs(").contains(Regex("""LeaveStep\.ASKING -> AlertDialog\([\s\S]*?DialogText \{\s+Text\(str\(R\.string\.mobile_details_busy\)\)\s+LoadingBar\(Modifier\.clearAndSetSemantics \{\}""")))
+        assertTrue(function(enc, "fun LeaveDialog(").contains(Regex("""LeaveStep\.ASKING -> AlertDialog\([\s\S]*?DialogText \{\s+Text\(str\(R\.string\.mobile_details_busy\)\)\s+LoadingBar\(Modifier\.clearAndSetSemantics \{\}""")))
         for (busy in listOf("mobile_e2e_changing_password", "mobile_e2e_checking_password", "mobile_settings_saving")) {
             assertTrue(busy, enc.contains("liveRegion = LiveRegionMode.Polite }) { Progress(str(R.string.$busy)) }"))
         }

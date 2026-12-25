@@ -20,6 +20,8 @@ import io.github.sokolcloud.rustket.ffi.UnencryptedReason
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -135,7 +137,7 @@ object EncryptionRules {
     /** The most UTF-16 code units the passphrase field takes. */
     const val MAX_PASSPHRASE = 1024
 
-    /** How long an ask of `encryption_pending_passphrase` may take: longer counts as a failed ask (as true). */
+    /** How long the asks before a sign-out or a removal may take ([LeaveGuard]): longer counts as a failed ask (as true). */
     const val PENDING_ASK_MS = 5_000L
 
     /**
@@ -860,21 +862,32 @@ class EncryptionModel(
 /** What the person leaves: sign out, or remove the server. */
 enum class Leave { LOGOUT, REMOVE }
 
-/** The ask's steps: the facade is asked, the warning shows, the removal's own confirmation shows. */
-enum class LeaveStep { ASKING, WARNING, CONFIRM }
+/**
+ * The ask's steps: the facade is asked, the password's warning shows, the question about what was
+ * typed shows (a sign-out without that warning), the removal's own confirmation shows.
+ */
+enum class LeaveStep { ASKING, WARNING, UNSENT, CONFIRM }
 
-data class LeaveAsk(val serverId: String, val leave: Leave, val step: LeaveStep, val id: Long)
+/** [unsent]: drafts, unsent messages or files may go with it. */
+data class LeaveAsk(val serverId: String, val leave: Leave, val step: LeaveStep, val id: Long, val unsent: Boolean = false) {
+    /** Whether the dialog of this step says that they go: one dialog of a removal, its confirmation. */
+    val saysUnsent: Boolean
+        get() = unsent && (step == LeaveStep.UNSENT || step == LeaveStep.CONFIRM || step == LeaveStep.WARNING && leave == Leave.LOGOUT)
+}
 
 /**
- * Before a sign-out or a server's removal: asks `encryption_pending_passphrase` and warns when a
- * generated passphrase still waits to be saved (a failed or slow ask counts as one). Without one
- * the sign-out goes on at once and the removal shows its own confirmation, as before. One ask at
- * a time; an answer for an ask that was cancelled or replaced is dropped, and so is one for an
- * account that is no longer the one on screen ([shown]).
+ * Before a sign-out or a server's removal: asks at once whether a generated passphrase still waits
+ * to be saved ([pending], `encryption_pending_passphrase`) and whether anything typed or picked
+ * would go ([unsent]); a failed or slow ask counts as a yes. The passphrase has its warning, which
+ * says the other too before a sign-out; without it a sign-out asks about what was typed, or goes on
+ * at once when there is nothing. The removal's own confirmation follows in any case and says it
+ * there. One ask at a time; an answer for an ask that was cancelled or replaced is dropped, and so
+ * is one for an account that is no longer the one on screen ([shown]).
  */
 class LeaveGuard(
     private val scope: CoroutineScope,
     private val pending: suspend (String) -> Boolean,
+    private val unsent: suspend (String) -> Boolean,
     private val logout: (String) -> Unit,
     private val log: (String) -> Unit,
     private val askMs: Long = EncryptionRules.PENDING_ASK_MS,
@@ -898,13 +911,10 @@ class LeaveGuard(
             flow.value = LeaveAsk(serverId, leave, LeaveStep.ASKING, id)
         }
         scope.launch {
-            val waits = try {
-                withTimeoutOrNull(askMs) { pending(serverId) } ?: true.also { log("encryption pending ask timed out") }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                log("encryption pending ask failed: ${e.javaClass.simpleName}")
-                true
+            val (waits, typed) = coroutineScope {
+                val waits = async { yes("encryption pending") { pending(serverId) } }
+                val typed = async { yes("unsent") { unsent(serverId) } }
+                waits.await() to typed.await()
             }
             val signOut = synchronized(lock) {
                 seen++
@@ -917,16 +927,20 @@ class LeaveGuard(
                 }
                 when {
                     waits -> {
-                        flow.value = s.copy(step = LeaveStep.WARNING)
+                        flow.value = s.copy(step = LeaveStep.WARNING, unsent = typed)
                         false
                     }
-                    leave == Leave.LOGOUT -> {
-                        flow.value = null
-                        true
+                    leave == Leave.REMOVE -> {
+                        flow.value = s.copy(step = LeaveStep.CONFIRM, unsent = typed)
+                        false
+                    }
+                    typed -> {
+                        flow.value = s.copy(step = LeaveStep.UNSENT, unsent = true)
+                        false
                     }
                     else -> {
-                        flow.value = s.copy(step = LeaveStep.CONFIRM)
-                        false
+                        flow.value = null
+                        true
                     }
                 }
             }
@@ -934,11 +948,21 @@ class LeaveGuard(
         }
     }
 
-    /** The warning's "Sign out anyway" / "Remove anyway": the sign-out goes on, the removal shows its confirmation. */
+    /** What [ask] answers within [askMs]; a failed or slow one counts as a yes. */
+    private suspend fun yes(what: String, ask: suspend () -> Boolean): Boolean = try {
+        withTimeoutOrNull(askMs) { ask() } ?: true.also { log("$what ask timed out") }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        log("$what ask failed: ${e.javaClass.simpleName}")
+        true
+    }
+
+    /** "Sign out anyway" / "Remove anyway" of either question: the sign-out goes on, the removal shows its confirmation. */
     fun goOn() {
         val s = synchronized(lock) {
             val s = flow.value ?: return
-            if (s.step != LeaveStep.WARNING) return
+            if (s.step != LeaveStep.WARNING && s.step != LeaveStep.UNSENT) return
             flow.value = if (s.leave == Leave.LOGOUT) null else s.copy(step = LeaveStep.CONFIRM)
             s
         }

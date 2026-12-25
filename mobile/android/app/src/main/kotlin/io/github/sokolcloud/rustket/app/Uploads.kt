@@ -389,6 +389,12 @@ object Staging {
         return removed
     }
 
+    /** Removes the directories [names] under [root], but those in [keep] (as in [sweep]). Returns how many went. */
+    fun sweepNamed(root: File, names: Set<String>, keep: Set<File>): Int {
+        val kept = keep.mapTo(HashSet()) { it.absoluteFile }
+        return names.map { File(root, it) }.count { it.absoluteFile !in kept && it.exists() && it.deleteRecursively() }
+    }
+
     const val DAY_MS = 24L * 60 * 60 * 1000
 }
 

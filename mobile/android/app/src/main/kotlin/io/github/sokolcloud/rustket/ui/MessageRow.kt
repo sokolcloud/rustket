@@ -1252,7 +1252,7 @@ private fun Failed(session: RoomSession, row: MessageRow, toRow: () -> Unit, toF
             Spacer(Modifier.width(4.dp))
             Text(tr(lines[0]), style = MaterialTheme.typography.labelMedium, color = error)
         }
-        Text(tr(lines[1]), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        lines.getOrNull(1)?.let { Text(tr(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         Row {
             TextButton(
                 onClick = {

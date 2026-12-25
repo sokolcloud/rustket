@@ -735,6 +735,17 @@ pub struct LostUnsent {
     pub drafts: u32,
 }
 
+/// What a sign-out would delete now (`Account.unsent`): numbers only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct Unsent {
+    /// Messages on their way or failed.
+    pub messages: u32,
+    /// Rooms and threads with a draft.
+    pub drafts: u32,
+    /// Uploads waiting, running or failed.
+    pub files: u32,
+}
+
 /// One-off events of an account, delivered in order and never coalesced.
 /// `SignedOut`: the server ended the session; `state()` shows it by then.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]

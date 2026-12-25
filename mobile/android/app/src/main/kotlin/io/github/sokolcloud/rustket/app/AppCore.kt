@@ -442,10 +442,11 @@ class AppCore(
     @Volatile private var listStart: Pair<OpenThreadList, ThreadQuery>? = null
     private val draftOwners = DraftOwners()
 
-    /** The ask before a sign-out or a server's removal while a generated passphrase waits ([LeaveGuard]). */
+    /** The questions before a sign-out or a server's removal ([LeaveGuard]). */
     private val leaveGuard = LeaveGuard(
         scope,
         pending = { id -> entry(id)?.encryptionCalls?.pending() ?: false },
+        unsent = ::hasUnsent,
         logout = ::logout,
         log = log,
         shown = { id -> navFlow.value.selected == id },
@@ -466,6 +467,9 @@ class AppCore(
 
     /** When this process made its core: a copy for an avatar older than that is an earlier process's. */
     private val bornAtMs = System.currentTimeMillis()
+
+    /** The outgoing directories there before this process made one: an earlier process's, whatever the clock says. */
+    private val leftBefore: Set<String> = outgoingDir?.list()?.toHashSet().orEmpty()
 
     /** Links handed to [handleLink] (for the instrumented tests). */
     internal val linksTaken = AtomicInteger()
@@ -2330,6 +2334,25 @@ class AppCore(
         all.count { it.state.value.draftText.isNotBlank() }
     }
 
+    /** Whether a room or thread of [serverId] keeps a changed message edit ([EditRules.keptOnLeave]), on screen or left. */
+    private fun editsHeld(serverId: String): Boolean = synchronized(composers) {
+        val all = composers.filterKeys { it.serverId == serverId }.values + threadComposers.filterKeys { it.serverId == serverId }.values
+        all.any { EditRules.keptOnLeave(it.state.value) }
+    }
+
+    /**
+     * Whether a sign-out or the removal of [serverId] deletes something typed or picked. What is being
+     * typed in the rooms and the thread still open reaches the facade first. The drafts kept here
+     * count too: those of a session the server ended are only here, as every message edit is.
+     */
+    private suspend fun hasUnsent(serverId: String): Boolean {
+        val entry = entry(serverId) ?: return false
+        val open = synchronized(keptSessions) { keptSessions.values.toList() } + listOfNotNull(sessionFlow.value, threadSessionFlow.value)
+        open.filter { it.key.serverId == serverId }.forEach(RoomSession::tellDraft)
+        val u = startCalls.unsent(entry.account)
+        return u.messages + u.drafts + u.files > 0u || draftsHeld(serverId) > 0 || editsHeld(serverId)
+    }
+
     private fun dropDrafts(serverId: String) = synchronized(composers) {
         draftOwners.forget(serverId)
         composers.keys.removeAll { it.serverId == serverId }
@@ -2624,6 +2647,20 @@ class AppCore(
         }
     }
 
+    /**
+     * An account signed out or was removed: every copy an earlier process left goes, whatever its
+     * age, but those an upload lists. One of this process stays: the camera or another account's
+     * sheet may hold it.
+     */
+    private fun sweepEarlier() {
+        val root = outgoingDir ?: return
+        val keep = accountsFlow.value.flatMapTo(HashSet()) { it.staged.dirs() }
+        scope.launch(Dispatchers.IO) {
+            val removed = Staging.sweepNamed(root, leftBefore, keep)
+            if (removed > 0) log("outgoing: $removed copies of an earlier process removed")
+        }
+    }
+
     /** The downloads of account [serverId]; null when it is not configured. */
     fun downloads(serverId: String): Downloads? = entry(serverId)?.downloads
 
@@ -2818,20 +2855,20 @@ class AppCore(
         }
     }
 
-    /** Sign out of [serverId], after the ask and the warning while a generated passphrase waits ([LeaveGuard]). */
+    /** Sign out of [serverId], after the asks and their question ([LeaveGuard]). */
     fun askLogout(serverId: String) {
         val entry = entry(serverId) ?: return
         if (entry.signingOutFlow.value) return
         leaveGuard.ask(serverId, Leave.LOGOUT)
     }
 
-    /** Remove [serverId], after the ask and the warning while a generated passphrase waits, then its confirmation. */
+    /** Remove [serverId], after the asks, the warning while a generated passphrase waits, then its confirmation. */
     fun askRemove(serverId: String) {
         if (entry(serverId) == null) return
         leaveGuard.ask(serverId, Leave.REMOVE)
     }
 
-    /** The warning's "Sign out anyway" / "Remove anyway". */
+    /** "Sign out anyway" / "Remove anyway" of the question on screen. */
     fun leaveAnyway() = leaveGuard.goOn()
 
     fun cancelLeave() = leaveGuard.cancel()
@@ -3082,6 +3119,7 @@ class AppCore(
         entry.profile.close()
         entry.downloads.drop()
         entry.staged.dropAll()
+        sweepEarlier()
         audio?.stopWhere { it.serverId == entry.serverId }
         updateNav {
             it.copy(
@@ -3188,6 +3226,7 @@ class AppCore(
         audio?.stopWhere { it.serverId == entry.serverId }
         // The facade dropped the account's uploads: their copies go.
         entry.staged.dropAll()
+        sweepEarlier()
     }
 
     private fun onNotice(entry: AccountEntry, notice: AccountNotice) {
@@ -3381,6 +3420,8 @@ class AppCore(
                 ErrorText.afterLogout(ErrorText.info(e))?.let(::post)
             } finally {
                 entry.signingOutFlow.value = false
+                // Also of an account that never came to its session ([signedOut] is not called then).
+                sweepEarlier()
             }
         }
     }

@@ -6,6 +6,7 @@ import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.MessageRow
+import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.RoomRow
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
@@ -263,19 +264,21 @@ object RowTexts {
         if (more == 0u) null else text("mobile.room.more_reactions", "count" to more.toString())
 
     /**
-     * A failed row's two lines: "not sent" and why ([send]: the room's header now; [encrypts]: what
-     * is sent there now goes out encrypted). A message accepted encrypted never goes out otherwise.
+     * A failed row's lines: "not sent" and why, or that alone when no reason is known, as after a
+     * restart ([send]: the room's header now; [encrypts]: what is sent there now goes out encrypted).
+     * A message accepted encrypted never goes out otherwise.
      * [maybe] (`MessageRow.maybe_sent`): the server may have it, so it is never said to be not sent.
      */
     fun failed(delivery: Delivery, send: SendAvailability? = null, encrypts: Boolean = true, maybe: Boolean = false): List<LocalizedText> = when (delivery) {
         is Delivery.Failed -> {
             val only = delivery.error.kind == ErrorKind.EncryptionRequired &&
                 (send is SendAvailability.AskUnencrypted || send == SendAvailability.Allowed && !encrypts)
-            listOf(
+            listOfNotNull(
                 text(if (maybe) "mobile.room.maybe_sent" else "room_timeline.not_sent"),
                 when {
                     only -> text("mobile.e2e.only_encrypted")
                     maybe -> text("mobile.room.maybe_sent_why")
+                    (delivery.error.kind as? ErrorKind.Refused)?.refusal == Refusal.NOT_SENT -> null
                     else -> SendText.failure(delivery.error, send)
                 },
             )

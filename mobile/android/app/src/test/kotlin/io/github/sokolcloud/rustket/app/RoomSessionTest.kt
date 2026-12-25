@@ -1224,7 +1224,8 @@ class RoomSessionTest {
     fun aFailedRowTheServerMayHaveSaysSo() {
         val delivery = Delivery.Failed(ErrorInfo(ErrorKind.Refused(Refusal.NOT_SENT), null))
         assertEquals(listOf(text("mobile.room.maybe_sent"), text("mobile.room.maybe_sent_why")), RowTexts.failed(delivery, maybe = true))
-        assertEquals(text("room_timeline.not_sent"), RowTexts.failed(delivery).first())
+        // Without a reason of its own it is said once.
+        assertEquals(listOf(text("room_timeline.not_sent")), RowTexts.failed(delivery))
         assertTrue(RowTexts.failed(Delivery.Sent, maybe = true).isEmpty())
         // Of one accepted encrypted, that it goes out only so comes first.
         assertEquals(
@@ -1233,6 +1234,8 @@ class RoomSessionTest {
         )
         for (t in RowTexts.failed(delivery, maybe = true)) assertResolvable(t)
         assertTrue(source("ui/MessageRow.kt").contains("RowTexts.failed(row.delivery, send, encrypts, row.maybeSent)"))
+        // The second line only where there is one.
+        assertTrue(source("ui/MessageRow.kt").contains("lines.getOrNull(1)?.let { Text(tr(it)"))
     }
 
     private fun source(path: String): String {

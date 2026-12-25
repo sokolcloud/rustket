@@ -183,7 +183,7 @@ class KeyResetTest {
         assertTrue(confirm.contains("text = {\n            DialogText(spacing = 0.dp) {\n                Text(tr(question))"))
         val enc = source("ui/Encryption.kt")
         assertTrue(enc.contains("text = { DialogText { Text(tr(EncryptionRules.savedConfirmBody())"))
-        val leave = function(enc, "fun LeaveDialogs(")
+        val leave = function(enc, "fun LeaveDialog(")
         assertTrue(leave.contains("text = {\n                    DialogText {\n"))
         // The "Sign in as …?" confirmation and the link's warning scroll the same way.
         val signIn = function(dialogs, "fun ConfirmDialog(")
@@ -194,7 +194,7 @@ class KeyResetTest {
         val link = function(dialogs, "fun WarningDialog(")
         assertTrue(link.contains("text = { DialogText { Text(tr(warning.body)) } },"))
         val remove = function(dialogs, "fun RemoveServerDialog(")
-        assertTrue(remove.contains("text = { DialogText { Text(str(R.string.app_remove_body, label)) } },"))
+        assertTrue(remove.contains("text = {\n            DialogText {\n                Text(str(R.string.app_remove_body, label))\n                if (unsent) Text(str(R.string.mobile_leave_unsent))"))
         // No other text slot of these dialogs holds a paragraph outside it.
         for (code in listOf(warning, confirm, leave, signIn, link, remove)) assertFalse(Regex("""text = \{\s*(Column|Text)\(""").containsMatchIn(code))
     }

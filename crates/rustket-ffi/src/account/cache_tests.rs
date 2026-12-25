@@ -670,7 +670,7 @@ fn resume_cmd(app: &AppShared, actor: &mut Actor) {
 /// The next cache result `actor` gets (at most [`WAIT`]); results of other
 /// work before it are dropped, the memory of encrypted rooms a cache waits for
 /// is taken.
-fn skip_to_cache(actor: &mut Actor) -> CacheDone {
+pub(in crate::account) fn skip_to_cache(actor: &mut Actor) -> CacheDone {
     loop {
         match next_done(actor) {
             Done::Cache(d) => return d,

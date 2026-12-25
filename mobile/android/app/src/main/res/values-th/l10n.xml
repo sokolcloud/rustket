@@ -525,7 +525,7 @@
     <string name="mobile_join_busy">กำลังเข้าร่วม…</string>
     <string name="mobile_join_cannot_read">เฉพาะสมาชิกเท่านั้นที่อ่านห้องนี้ได้</string>
     <string name="mobile_join_to_read">เข้าร่วมห้องนี้เพื่ออ่านข้อความ</string>
-    <string name="mobile_leave_unsent">ฉบับร่างและข้อความที่ยังไม่ได้ส่งของเวิร์กสเปซนี้จะถูกลบออกจากโทรศัพท์นี้</string>
+    <string name="mobile_leave_unsent">ฉบับร่างและข้อความที่ยังไม่ได้ส่งของเวิร์กสเปซนี้จะถูกลบออกจากอุปกรณ์นี้</string>
     <string name="mobile_leave_unsent_title">ลบฉบับร่างและข้อความที่ยังไม่ได้ส่งหรือไม่</string>
     <string name="mobile_link_auth_error">เบราว์เซอร์แจ้งข้อผิดพลาดในการลงชื่อเข้าใช้: “%1$s”</string>
     <string name="mobile_link_browser_login_failed">ไม่สามารถลงชื่อเข้าใช้จากเบราว์เซอร์ให้เสร็จได้: %1$s โปรดเริ่มใหม่</string>

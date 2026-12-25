@@ -2415,6 +2415,17 @@ is.
   messages, drafts }`) says how much went, until the next sign-in or the end
   of the process. A session that ends while the saved data is still being
   read brings the numbers of the disk a moment later.
+- `Account.unsent() -> Unsent { messages, drafts, files }`: what `logout` or
+  `Rustket.remove_server` would delete now, for the question before it, counted
+  where `lost` is: messages on their way or failed, rooms and threads with a
+  draft, uploads waiting, running or failed, those of encrypted rooms too. It
+  changes nothing and answers in every phase, zeros when nobody is signed in.
+  While the saved data is still being read it answers after that read, as
+  `draft()` does; `Storage` when that takes longer than 2 s or cannot begin yet
+  (`Restoring`, `WaitingForSecrets`, a start in the background) or when it
+  could not be opened (a full disk). A host takes an error or a slow answer for
+  "there may be some". The files that an earlier process left
+  (`take_cut_uploads`) are not among them: they are not continued.
 
 #### Finding and starting conversations
 

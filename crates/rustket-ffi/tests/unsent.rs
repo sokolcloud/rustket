@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use rustket_ffi::{
     Account, AccountNotice, AccountPhase, CutUpload, Delivery, ErrorKind, FfiError, FileOptions,
-    FileToSend, HostDirs, LostUnsent, Refusal, Reveal, Room, Rustket, SignedOutReason,
+    FileToSend, HostDirs, LostUnsent, Refusal, Reveal, Room, Rustket, SignedOutReason, Unsent,
+    UploadState,
 };
 use serde_json::{Value, json};
 use support::account::*;
@@ -948,6 +949,119 @@ fn a_session_the_server_ends_says_what_it_drops() {
     let s = r.account.state();
     assert_eq!(s.phase, AccountPhase::SignedOut { reason: None });
     assert_eq!(s.login.unwrap().lost, None);
+}
+
+fn unsent(r: &Run) -> Unsent {
+    let a = r.account.clone();
+    call("unsent", async move { a.unsent().await }).unwrap()
+}
+
+/// What a sign-out would delete, asked before it: a failed message and one on
+/// its way, the drafts of a room, of a thread and of an encrypted room, a
+/// failed upload. Asking changes nothing. The session's end tells the same
+/// numbers of messages and drafts, and then there is nothing more.
+#[test]
+fn what_a_sign_out_would_delete_is_counted() {
+    if proxied() {
+        return;
+    }
+    let w = world("unsent-count");
+    let _threads = ThreadRoutes::install(&w.mock, &w.rooms);
+    let r = w.run();
+    assert_eq!(unsent(&r), Unsent::default());
+    let (quiet, quiet_obs) = look_at(&r, QUIET);
+    let secret = open(&r.account, ENC, &RoomRec::new()).unwrap();
+    let thread = open_thread(&r.account, THREADS, &mid(THREADS, 0), &RoomRec::new()).unwrap();
+    // Counted at once: the call comes after what was typed before it.
+    quiet.set_draft("half a thought".to_owned());
+    assert_eq!(unsent(&r).drafts, 1);
+    thread.set_draft("half a reply".to_owned());
+    secret.set_draft("half a secret".to_owned());
+    assert_eq!(unsent(&r).drafts, 3);
+
+    let (other, obs) = look_at(&r, OTHER);
+    w.mock.route("POST", SEND, Reply::cut());
+    let failed = send(&other, "failed").unwrap();
+    obs.wait_timeline("failed", |t| {
+        row(t, &failed).is_some_and(|r| matches!(r.delivery, Delivery::Failed { .. }))
+    });
+    w.mock.route("POST", SEND, Reply::hang());
+    send(&other, "on its way").unwrap();
+    assert_eq!(unsent(&r).messages, 2);
+
+    w.mock.route(
+        "POST",
+        &format!("/api/v1/rooms.media/{QUIET}"),
+        Reply::json(400, json!({"success": false, "error": "error-not-allowed"})),
+    );
+    let path = Path::new(&dirs("unsent-count-files").cache_dir).join("report.pdf");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "x").unwrap();
+    let file = FileToSend {
+        path: path.to_string_lossy().into_owned(),
+        name: "report.pdf".to_owned(),
+        mime: None,
+        width: None,
+        height: None,
+    };
+    let up = quiet.clone();
+    call("send_file", async move {
+        up.send_file(file, FileOptions::default()).await
+    })
+    .unwrap();
+    quiet_obs.wait_uploads("failed", |u| {
+        u.iter()
+            .any(|u| matches!(u.state, UploadState::Failed { .. }))
+    });
+    let all = Unsent {
+        messages: 2,
+        drafts: 3,
+        files: 1,
+    };
+    assert_eq!(unsent(&r), all);
+    assert_eq!(unsent(&r), all);
+
+    w.mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/force_logout"),
+        json!([{}]),
+    );
+    let s = r
+        .rec
+        .wait_state("signed out", signed_out(SignedOutReason::ForceLogout));
+    assert_eq!(
+        s.login.unwrap().lost,
+        Some(LostUnsent {
+            messages: all.messages,
+            drafts: all.drafts
+        })
+    );
+    assert_eq!(unsent(&r), Unsent::default());
+}
+
+/// Asked right after a start, before anything was opened: what an earlier
+/// process left counts.
+#[test]
+fn what_an_earlier_process_left_is_counted() {
+    if proxied() {
+        return;
+    }
+    let mut w = world("unsent-count-kept");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    room.set_draft("kept-draft".to_owned());
+    wait_until("the draft on the disk", || w.on_disk("kept-draft"));
+    w.killed();
+    drop((room, r));
+    let r = run_with(&w.dirs, &w.store, true);
+    // Until the token is read there may be some.
+    r.rec.wait("signed in", |s| {
+        s.states
+            .last()
+            .filter(|s| s.phase == AccountPhase::SignedIn)
+            .map(|_| ())
+    });
+    assert_eq!(unsent(&r).drafts, 1);
 }
 
 /// Uploads the end of the process cut off are told once, with the room's name

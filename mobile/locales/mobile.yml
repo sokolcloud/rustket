@@ -881,11 +881,11 @@ mobile.leave.unsent_title:
   th: "ลบฉบับร่างและข้อความที่ยังไม่ได้ส่งหรือไม่"
   zh: "要删除草稿和未发送的消息吗？"
 mobile.leave.unsent:
-  en: "Drafts and unsent messages of this workspace will be deleted from this phone."
-  ru: "Черновики и неотправленные сообщения этого рабочего пространства будут удалены с этого телефона."
-  es: "Los borradores y los mensajes no enviados de este espacio de trabajo se eliminarán de este teléfono."
-  th: "ฉบับร่างและข้อความที่ยังไม่ได้ส่งของเวิร์กสเปซนี้จะถูกลบออกจากโทรศัพท์นี้"
-  zh: "此工作区的草稿和未发送的消息将从此手机上删除。"
+  en: "Drafts and unsent messages of this workspace will be deleted from this device."
+  ru: "Черновики и неотправленные сообщения этого рабочего пространства будут удалены с этого устройства."
+  es: "Los borradores y los mensajes no enviados de este espacio de trabajo se eliminarán de este dispositivo."
+  th: "ฉบับร่างและข้อความที่ยังไม่ได้ส่งของเวิร์กสเปซนี้จะถูกลบออกจากอุปกรณ์นี้"
+  zh: "此工作区的草稿和未发送的消息将从此设备上删除。"
 mobile.refusal.command_not_sent:
   en: "Commands cannot be sent as a message."
   ru: "Команды нельзя отправлять как сообщение."

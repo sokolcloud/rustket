@@ -882,6 +882,9 @@ class RoomSession(
         viewFlow.value = withBar(viewFlow.value, viewFlow.value.waitedLong)
     }
 
+    /** What is typed now goes to the core's draft, without waiting for a pause. */
+    fun tellDraft() = synchronized(lock) { flushDraft() }
+
     /** The room screen is on screen (on top, resumed, focused, uncovered) or not. Main thread. */
     fun screen(onScreen: Boolean) = synchronized(lock) {
         wanted = onScreen

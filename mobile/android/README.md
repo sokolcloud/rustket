@@ -408,8 +408,9 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   open and on return, dropped on close and in the background, the confirmation and its 10 s hold,
   each failure, an answer for an earlier visit, closed when the state leaves; both, and "Later",
   through `Loading`; no passphrase in a log line), `LeaveGuardTest` (true, false, a failed or slow
-  ask, one ask at a time, a cancelled ask's late answer, an answer for an account no longer on
-  screen), `EncryptionCoreTest` (the removal's ask, the app's moves, a late pass of the
+  ask, the same of what was typed for a sign-out and a removal, one ask at a time, a cancelled ask's late answer, an answer for an account no longer on
+  screen), `LeaveCoreTest` (what is being typed in the room and the thread told before the ask, the
+  copies of an earlier process gone after a sign-out and a removal), `EncryptionCoreTest` (the removal's ask, the app's moves, a late pass of the
   navigation), `EncryptedWritingTest` (the composer's mark per `sending`, no attach on
   `ENCRYPTED`, a file that could no longer be encrypted and a refused command's sentence, each
   new refusal of a send and an edit with the text kept, a failed encrypted row, the draft never on
@@ -438,7 +439,8 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   result of an Auth Tab (`SignInTabTest`: the test package stands in as the default browser,
   Android 10 and later, and the browser of before is put back), what "Save to phone" writes to
   (`SaveTargetTest`), quotes and cards taller than Compose lets a height be fixed and the place kept
-  after "Show more" (`TallRowsTest`), the real picture process (`PictureServiceTest`: its pixels
+  after "Show more" (`TallRowsTest`), the questions before a sign-out and a removal, with pictures
+  (`LeaveDialogTest`), the real picture process (`PictureServiceTest`: its pixels
   against a decode in the app, the viewer's and the send sheet's too, what it cannot reach, and that
   its crash, hang, memory or lie ends only itself; `ObedientPictureService` of the debug build does
   those on a word), a TLS handshake with a
@@ -1386,7 +1388,10 @@ Sending (`app/Uploads`, `app/SendSheet`, `ui/SendFiles`):
   its row has left the list of its room or thread (sent, cancelled, discarded, or gone with the
   room) and never before (a retry reads it again): a list from a handle opened after the send is
   complete, a copy sent through the open handle goes only after a list held it and a later one does
-  not. All of an account's copies go at a sign-out and when it is removed; a copy removed from the
+  not. All of an account's copies go at a sign-out and when it is removed, and with them every
+  directory that an earlier process left, whatever its age, but those an upload lists: what
+  was there when the core was made, whatever the clock says. One of this process stays (the camera or
+  another account's sheet may hold it); a copy removed from the
   sheet, or left in it when its screen is left, at once. At start, once the accounts are restored,
   the outgoing directories no upload lists that are older than a day are removed (a file that
   finished while its room was not open stays until then, or until that room opens again).
@@ -1659,13 +1664,17 @@ would go out unencrypted too.
   A failed encrypted row is gone after a restart (the core writes nothing of an encrypted room's
   texts). The draft of an encrypted room is in memory and, for the room on screen, in the
   activity's saved state, never written to disk by the app.
-- Signing out and removing a server ask `encryption_pending_passphrase` first (`LeaveGuard`, at
-  most five seconds, a progress naming the account meanwhile; a failed or slow ask counts as
-  true; an answer for an account no longer on screen is dropped): when true, a warning naming the
+- Signing out and removing a server ask `encryption_pending_passphrase` and `unsent` first, both at
+  once (`LeaveGuard`, at most five seconds, a progress naming the account meanwhile; a failed or slow
+  ask counts as true; an answer for an account no longer on screen is dropped): when true, a warning naming the
   account ("Sign out anyway" / "Remove anyway", Cancel): the desktop's texts with "Show password"
   while the state is `PassphraseToSave`, a signed-out account's removal says to cancel and sign
   in to see it, otherwise a sentence that claims no more than the ask knows; the removal then
-  shows its own confirmation, as before.
+  shows its own confirmation, as before. Drafts, unsent messages or files that would go: a sign-out
+  asks "Delete drafts and unsent messages?" ("Sign out anyway", Cancel), or says it in the password's
+  warning when that shows; a removal says it in its confirmation. What is being typed in an open room
+  or thread goes to the facade before the ask, and the drafts the app keeps after a session the
+  server ended and a changed edit of a sent message, waiting in its room or thread, count too. Nothing to lose: the sign-out goes on at once.
 
 ## Push notifications
 

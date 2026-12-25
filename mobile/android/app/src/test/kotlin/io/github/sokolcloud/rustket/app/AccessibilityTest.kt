@@ -22,6 +22,7 @@ import io.github.sokolcloud.rustket.ffi.PresenceStatus
 import io.github.sokolcloud.rustket.ffi.PushState
 import io.github.sokolcloud.rustket.ffi.PushStatus
 import io.github.sokolcloud.rustket.ffi.ReactionStub
+import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.ffi.TextValue
@@ -659,6 +660,9 @@ class AccessibilityTest {
         }
         val why = SendText.failure(ErrorInfo(ErrorKind.NotConnected, null), SendAvailability.Allowed).key
         assertEquals("room_timeline.not_sent: $why", SpokenRules.notSent(listOf(failed("a")), SendAvailability.Allowed, resolve))
+        // As after a restart: no reason is known, and it is not said twice.
+        val back = failed("r").copy(delivery = Delivery.Failed(ErrorInfo(ErrorKind.Refused(Refusal.NOT_SENT), null)))
+        assertEquals("room_timeline.not_sent", SpokenRules.notSent(listOf(back), SendAvailability.Allowed, resolve))
         assertEquals("mobile.room.not_sent_count/2", SpokenRules.notSent(listOf(failed("a"), failed("b")), null, resolve))
         // One that the server may have is never said to be not sent, alone or among others.
         val maybe = failed("m").copy(maybeSent = true)
