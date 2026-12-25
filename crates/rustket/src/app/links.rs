@@ -182,15 +182,16 @@ impl App {
         let rest = self.servers.get(sid)?.session.as_ref()?.rest().clone();
         let target = open::Target::Name(deeplink::percent_decode(name));
         let mid = deeplink::message_id_from_path(path);
-        let sid = sid.clone();
-        Some(Task::perform(open::resolve(rest, target), move |r| {
+        let s2 = sid.clone();
+        let task = Task::perform(open::resolve(rest, target), move |r| {
             Message::RoomLinkResolved(
-                sid.clone(),
+                s2.clone(),
                 mid.clone(),
                 fallback.clone(),
                 Box::new(r.map_err(Failure::from)),
             )
-        }))
+        });
+        Some(self.answers(sid, task))
     }
 
     // --- deep links ------------------------------------------------------------

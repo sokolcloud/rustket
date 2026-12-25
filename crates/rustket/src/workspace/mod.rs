@@ -125,8 +125,12 @@ pub struct ServerState {
     pins_allowed: bool,
     /// Set while logged in: the session subscription runs for these.
     pub credentials: Option<Credentials>,
-    /// Bumped to force a session restart with the same credentials.
+    /// Bumped to force a session restart with the same credentials, and by
+    /// every sign-in and sign-out.
     pub generation: u64,
+    /// The generation the current sign-in (or login screen) began with:
+    /// what was asked since belongs to it ([`Self::is_of_sign_in`]).
+    sign_in: u64,
     pub session: Option<SessionHandle>,
     pub workspace: Workspace,
     /// Shown instead of the workspace while logged out.
@@ -219,6 +223,7 @@ impl ServerState {
             pins_allowed,
             credentials: None,
             generation: 0,
+            sign_in: 0,
             session: None,
             workspace: Workspace::new(),
             login: None,
@@ -334,7 +339,7 @@ impl ServerState {
     /// generation so late results of the old session are discarded. Call
     /// [`Self::close_rooms`] first to stop the typing indicators.
     pub fn reset(&mut self) {
-        self.generation += 1;
+        self.new_sign_in();
         crate::room::upload::cancel_server(self.id.as_str());
         self.credentials = None;
         let _ = self.close_rooms();
@@ -343,6 +348,8 @@ impl ServerState {
         self.workspace = Workspace::new();
         self.uikit = crate::uikit::Local::default();
         self.sidebar = sidebar::Sidebar::default();
+        // A call of the old session that ends now ends nothing here.
+        self.status_menu = status_menu::StatusMenu::new();
         self.omni.reset(&self.id);
         self.threads.reset();
         self.flags.reset();
@@ -499,9 +506,29 @@ impl ServerState {
         r
     }
 
-    /// Whether a result tagged with `epoch` belongs to the current session.
+    /// What was asked before belongs to nobody any more.
+    pub fn new_sign_in(&mut self) {
+        self.generation += 1;
+        self.sign_in = self.generation;
+    }
+
+    /// Whether a result tagged with `epoch` belongs to the account signed in
+    /// now. A session started anew for the same sign-in (Retry) keeps the
+    /// answers of the one before, as a reconnect does.
     pub fn is_current(&self, epoch: u64) -> bool {
+        self.is_of_sign_in(epoch) && self.credentials.is_some()
+    }
+
+    /// Whether `epoch` is the present session itself: for its events and
+    /// syncs, which the next session makes anew.
+    pub fn is_session(&self, epoch: u64) -> bool {
         self.generation == epoch && self.credentials.is_some()
+    }
+
+    /// Whether `epoch` is of the current sign-in or, signed out, of the
+    /// login screen shown since.
+    pub fn is_of_sign_in(&self, epoch: u64) -> bool {
+        (self.sign_in..=self.generation).contains(&epoch)
     }
 
     pub fn is_logged_in(&self) -> bool {

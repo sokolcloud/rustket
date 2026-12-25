@@ -402,6 +402,10 @@ async fn outputs(task: iced::Task<Message>) -> Vec<Message> {
 /// The instance tags of the dialog results in `out`.
 fn dialog_tags(out: &[Message]) -> Vec<u64> {
     out.iter()
+        .map(|m| match m {
+            Message::Answer(_, _, m) => &**m,
+            m => m,
+        })
         .filter_map(|m| match m {
             Message::Dialog(i, inner)
                 if matches!(
@@ -523,11 +527,13 @@ fn user_form_refresh_keeps_a_concurrent_role_change() {
     let mut ws = admin_ws();
     let mut st = users::State::new();
     with_cx(&mut ws, |cx| {
+        let who = users::Who::of(&bob(&["user"], "Bob"));
+        let _ = st.update(users::Msg::Open("u1".into()), cx);
         let _ = st.update(
             users::Msg::Info("u1".into(), true, Ok(bob(&["user"], "Bob"))),
             cx,
         );
-        let _ = st.update(users::Msg::ToggleAdmin("bob".into(), true), cx);
+        let _ = st.update(users::Msg::ToggleAdmin(who, true), cx);
         let _ = st.update(users::Msg::Edit, cx);
         let _ = st.update(users::Msg::Field(users::F::Name, "Robert".into()), cx);
         let _ = st.update(

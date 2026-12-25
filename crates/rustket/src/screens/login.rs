@@ -1466,14 +1466,25 @@ async fn poll_login(
 /// Signs a login out on the server that the app obtained and nobody will use.
 /// Quiet: there is nothing for the user to do when it fails.
 pub async fn sign_out_unused(server: ServerUrl, tls: TlsContext, credentials: Credentials) {
-    let Ok(rest) = RestClient::new(server, &tls) else {
-        return;
-    };
+    match revoke(server, tls, credentials).await {
+        Ok(()) => tracing::debug!("signed an unused login out"),
+        Err(e) => tracing::debug!(error = %e, "an unused login was not signed out"),
+    }
+}
+
+/// Ends `credentials` on the server with themselves; tokens the server does
+/// not know (any more) are ended.
+pub async fn revoke(
+    server: ServerUrl,
+    tls: TlsContext,
+    credentials: Credentials,
+) -> rocketchat::Result<()> {
+    let rest = RestClient::new(server, &tls)?;
     rest.set_credentials(Some(credentials));
     match tokio::time::timeout(crate::app::LOGOUT_TIMEOUT, rest.logout()).await {
-        Ok(Ok(())) => tracing::debug!("signed an unused login out"),
-        Ok(Err(e)) => tracing::debug!(error = %e, "an unused login was not signed out"),
-        Err(_) => tracing::debug!("an unused login was not signed out in time"),
+        Ok(Err(RcError::Unauthorized { .. })) => Ok(()),
+        Ok(r) => r,
+        Err(_) => Err(RcError::Timeout("logout")),
     }
 }
 

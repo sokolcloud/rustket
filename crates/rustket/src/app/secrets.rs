@@ -236,14 +236,20 @@ impl App {
     /// Moves the secret store to the file policy of the memory-only value
     /// `on` (`Message::SecretsPolicyApplied` reports the outcome).
     /// `by_user`: the user's switch, not a policy follow-up (section 7: only
-    /// the user's failed switch rolls the preference back).
+    /// the user's failed switch rolls the preference back). While the policy
+    /// cannot be read, what it says about the file is not known: nothing
+    /// moves there until it can ([`Self::secrets_move_due`]).
     pub(super) fn apply_secrets_file_policy(&mut self, on: bool, by_user: bool) -> Task<Message> {
         let Some(store) = self.secret_switch.clone() else {
             return Task::none();
         };
+        let policy = file_policy(on);
+        self.secrets_move_due = self.policy.is_blocked() && policy == FilePolicy::Allowed;
+        if self.secrets_move_due {
+            return Task::none();
+        }
         self.secrets_switching = true;
         self.secrets_switch_by_user = by_user;
-        let policy = file_policy(on);
         Task::perform(
             async move {
                 let sw = store.clone();

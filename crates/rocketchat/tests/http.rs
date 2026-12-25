@@ -336,6 +336,33 @@ async fn http_200_with_success_false() {
     assert_eq!(c.me().await.unwrap_err().api_error_code(), Some("error-x"));
 }
 
+/// A login whose answer names no usable user id is refused: nothing of it is
+/// kept, and the error does not quote it.
+#[tokio::test]
+async fn a_login_without_a_usable_user_id_is_refused() {
+    let long = "x".repeat(256);
+    let refused = ["", "a:b", "../b", "a b", "a\\nb", "\u{430}", ".", &long];
+    for (id, good) in refused
+        .iter()
+        .map(|id| (*id, false))
+        .chain([("rbAXPnMktTFbNpwtJ", true), ("rocket.cat", true)])
+    {
+        let body = format!(
+            r#"{{"status":"success","data":{{"userId":"{id}","authToken":"T","me":{{"_id":"U"}}}}}}"#
+        );
+        let (pa, _) = serve(move |_| Some(json_ok(&body))).await;
+        let c = client(&format!("http://127.0.0.1:{pa}"));
+        c.set_credentials(None);
+        let r = c.login_password("u", "p", None).await;
+        assert_eq!(r.is_ok(), good, "{id}: {r:?}");
+        assert_eq!(c.credentials().is_some(), good, "{id}");
+        if let Err(e) = r {
+            assert!(matches!(e, Error::Protocol(_)), "{id}: {e:?}");
+            assert!(id.len() < 3 || !e.to_string().contains(id), "{e}");
+        }
+    }
+}
+
 /// A body that is not JSON (cut off, an HTML page) or that does not fit the
 /// type: the error text holds none of it.
 #[tokio::test]

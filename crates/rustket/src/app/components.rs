@@ -529,12 +529,12 @@ impl App {
     }
 
     pub(super) fn on_account(&mut self, sid: ServerId, m: account::Message) -> Task<Message> {
-        let Screen::Account(id, c) = &mut self.screen else {
+        if !matches!(&self.screen, Screen::Account(id, _) if *id == sid) {
+            return self.account_answer_unseen(&sid, m);
+        }
+        let Screen::Account(_, c) = &mut self.screen else {
             return Task::none();
         };
-        if *id != sid {
-            return Task::none();
-        }
         let Some((mut ctx, _)) =
             Self::server_ctx(&mut self.servers, &self.images, &self.config, &sid)
         else {
@@ -543,6 +543,7 @@ impl App {
         let a = c.update(m, &mut ctx);
         let s2 = sid.clone();
         let task = a.task.map(move |m| Message::Account(s2.clone(), m));
+        let task = self.answers(&sid, task);
         Task::batch([
             task,
             self.component_effects(Some(&sid), Source::Screen, a.effects),
@@ -564,6 +565,7 @@ impl App {
         let a = c.update(m, &mut ctx);
         let s2 = sid.clone();
         let task = a.task.map(move |m| Message::Directory(s2.clone(), m));
+        let task = self.answers(&sid, task);
         Task::batch([
             task,
             self.component_effects(Some(&sid), Source::Screen, a.effects),
@@ -577,7 +579,8 @@ impl App {
             None => Task::none(),
         };
         self.screen = Screen::Admin(sid.clone(), admin);
-        task.map(move |m| Message::Admin(sid.clone(), m))
+        let s2 = sid.clone();
+        self.answers(&sid, task.map(move |m| Message::Admin(s2.clone(), m)))
     }
 
     pub(super) fn on_admin(
@@ -600,6 +603,7 @@ impl App {
         let leave = c.take_leave();
         let s2 = sid.clone();
         let task = a.task.map(move |m| Message::Admin(s2.clone(), m));
+        let task = self.answers(&sid, task);
         Task::batch([
             task,
             self.component_effects(Some(&sid), Source::Screen, a.effects),
@@ -723,6 +727,7 @@ impl App {
         let task = a
             .task
             .map(move |m| Message::Dialog(instance, Box::new(Message::CreateRoom(s2.clone(), m))));
+        let task = self.answers(&sid, task);
         Task::batch([
             task,
             self.component_effects(Some(&sid), Source::CreateRoom, a.effects),
@@ -751,6 +756,7 @@ impl App {
         let task = a.task.map(move |m| {
             Message::Dialog(instance, Box::new(Message::QuickSwitcher(s2.clone(), m)))
         });
+        let task = self.answers(&sid, task);
         Task::batch([
             task,
             self.component_effects(Some(&sid), Source::QuickSwitcher, a.effects),
@@ -790,6 +796,7 @@ impl App {
         let a = menu.update(m, &mut ctx);
         let s2 = sid.clone();
         let task = a.task.map(move |m| Message::StatusMenu(s2.clone(), m));
+        let task = self.answers(&sid, task);
         Task::batch([
             task,
             self.component_effects(Some(&sid), Source::StatusMenu, a.effects),

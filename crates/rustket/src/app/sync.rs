@@ -145,11 +145,12 @@ impl App {
                 self.window_in_use() && server_active,
             )
         {
-            let sid = sid.clone();
-            return Task::perform(
+            let s2 = sid.clone();
+            let task = Task::perform(
                 tokio::time::sleep(crate::desktop::notifications::REPLY_WAIT),
-                move |()| Message::NotificationRecheck(sid, n),
+                move |()| Message::NotificationRecheck(s2, n),
             );
+            return self.answers(sid, task);
         }
         let env = crate::desktop::NotifyEnv {
             images: &self.images,
@@ -407,7 +408,7 @@ impl App {
         let Some(s) = self.servers.get(&sid) else {
             return Task::none();
         };
-        if !s.is_current(epoch) || !s.owed_sync.is_current(seq) {
+        if !s.is_session(epoch) || !s.owed_sync.is_current(seq) {
             return Task::none();
         }
         // Without a session the next one's sync asks them.
@@ -434,7 +435,7 @@ impl App {
             return Task::none();
         };
         // Older than what a sync started since brings.
-        if !s.is_current(epoch) || !s.owed_sync.is_current(seq) {
+        if !s.is_session(epoch) || !s.owed_sync.is_current(seq) {
             return Task::none();
         }
         s.workspace.apply_owed(*data);
@@ -452,7 +453,7 @@ impl App {
         let Some(s) = self.servers.get_mut(&sid) else {
             return Task::none();
         };
-        if !s.is_current(epoch) || !s.sync_driver().is_current(link) {
+        if !s.is_session(epoch) || !s.sync_driver().is_current(link) {
             tracing::debug!(server = %sid, "dropping the initial load of an old session or connection");
             return Task::none();
         }
@@ -526,7 +527,7 @@ impl App {
         let Some(s) = self.servers.get_mut(&sid) else {
             return Task::none();
         };
-        if !s.is_current(epoch) || !s.sync_driver().is_current(link) {
+        if !s.is_session(epoch) || !s.sync_driver().is_current(link) {
             return Task::none();
         }
         let error = driver::apply_resync(&mut s.workspace, delta.map(|d| *d), rooms);

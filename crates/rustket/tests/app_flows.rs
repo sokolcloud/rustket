@@ -252,6 +252,12 @@ async fn token_link_needs_matching_user_and_armed_confirmation() {
         Ok(user("U1", "u1")),
     ));
     assert_eq!(confirm_modals(&app), 1);
+    // Under the card about the rejected one it cannot be answered.
+    assert!(!app.toasts.is_empty());
+    confirm(&mut app, &sid);
+    assert!(signed_in(&app, &sid).is_none());
+    app.toasts.clear();
+    let _ = app.update(Message::Noop);
     // Not armed yet: clicking does nothing.
     let _ = app.update(Message::Modal(ModalMessage::ConfirmToken));
     assert!(signed_in(&app, &sid).is_none());
@@ -780,7 +786,7 @@ async fn closed_livechat_chat_closes_its_view_by_default() {
     let (mut app, sid, s) = livechat_app(dir.path(), serde_json::json!({}));
     // A result of the previous session (generation bumped by a re-login).
     let old = app.servers[&sid].generation;
-    app.servers.get_mut(&sid).unwrap().generation += 1;
+    app.servers.get_mut(&sid).unwrap().new_sign_in();
     let _ = app.update(Message::Omni(
         sid.clone(),
         old,
@@ -1107,6 +1113,9 @@ async fn repeated_token_link_is_harmless() {
         Credentials::new("U", "T"),
         Ok(user("U", "u")),
     ));
+    // The card about the failure has gone.
+    app.toasts.clear();
+    let _ = app.update(Message::Noop);
     confirm(&mut app, &sid);
     assert_eq!(signed_in(&app, &sid).as_deref(), Some("U"));
 }
@@ -1535,7 +1544,9 @@ async fn thread_reply_notification_waits_for_the_reply() {
         );
         let _ = app.update(e);
         deliver(&mut app, &sid, reply(mid, tshow));
-        let _ = app.update(Message::NotificationRecheck(sid.clone(), Box::new(n)));
+        let again = Message::NotificationRecheck(sid.clone(), Box::new(n));
+        let at = app.servers[&sid].generation;
+        let _ = app.update(Message::Answer(sid.clone(), at, Box::new(again)));
     }
     let shown = mock.shown.lock().unwrap().clone();
     assert_eq!(shown.len(), 1, "only the thread-only reply: {shown:?}");
@@ -5230,7 +5241,7 @@ async fn a_card_that_leaves_the_corner_disarms() {
         assert!(!top_armed(&app).0, "the card of an update");
     }
 
-    // The confirmation of a sign-in link likewise.
+    // The confirmation of a sign-in link counts only once every card is gone.
     app.modals.clear();
     app.modals.push(Modal::ConfirmToken {
         server_id: sid.clone(),
@@ -5240,9 +5251,11 @@ async fn a_card_that_leaves_the_corner_disarms() {
         stamp: 0,
     });
     let _ = app.update(Message::Noop);
-    arm(&mut app);
+    assert_eq!(top_armed(&app), (false, 0));
     let _ = app.update(Message::CloseToast(901));
-    assert!(!top_armed(&app).0);
+    let (armed, stamp) = top_armed(&app);
+    assert!(!armed && stamp != 0, "it counts anew");
+    arm(&mut app);
 }
 
 /// A message edited under the question: the question says so, shows the text

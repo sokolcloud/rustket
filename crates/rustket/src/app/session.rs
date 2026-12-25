@@ -52,9 +52,12 @@ impl App {
                 login.handler_registered = handler_registered;
                 login.set_rules(login::SignInRules::of(&self.policy));
                 login.set_http_confirmed(http_confirmed);
-                s.login = Some(login);
-                let sid = sid.clone();
-                task.map(move |m| Message::Login(sid.clone(), m))
+                if s.login.replace(login).is_some() {
+                    // What the screen before asked is not this one's.
+                    s.new_sign_in();
+                }
+                let s2 = sid.clone();
+                self.answers(sid, task.map(move |m| Message::Login(s2.clone(), m)))
             }
             Err(e) => {
                 let body = crate::error::user_text(&e);
@@ -124,9 +127,9 @@ impl App {
 
     /// [`Self::sign_out_unused`] for a login of server `sid` that finished too
     /// late to be of use.
-    fn sign_out_late(&self, sid: &ServerId, r: &LoginResult) -> Task<Message> {
-        match self.servers.get(sid) {
-            Some(s) => self.sign_out_unused(sid, s.url.clone(), s.tls.clone(), r.credentials()),
+    pub(super) fn sign_out_late(&self, sid: &ServerId, r: &LoginResult) -> Task<Message> {
+        match self.place_of(sid).0 {
+            Some((url, tls)) => self.sign_out_unused(sid, url, tls, r.credentials()),
             None => Task::none(),
         }
     }
@@ -158,23 +161,29 @@ impl App {
         }
         let told = self.review_app_questions();
         self.disarm_covered_confirmations();
+        let covers = self.covers();
+        let left = self.covers_seen.iter().any(|c| !covers.contains(c));
+        self.covers_seen = covers;
+        self.uncovered += u64::from(left);
         Task::batch([
             told,
-            self.rearm_top_confirmation(),
-            self.rearm_http_question(),
+            self.rearm_top_confirmation(left),
+            self.rearm_http_question(left),
         ])
     }
 
     /// The question about plain http of a login screen counts like a
-    /// confirmation: from when it is (again) on screen, a yes is taken after
+    /// confirmation: from when it is (again) on screen, or something that may
+    /// have stood over it went (`left`), a yes is taken after
     /// [`CONFIRM_ARM_DELAY`].
-    fn rearm_http_question(&mut self) -> Task<Message> {
+    fn rearm_http_question(&mut self, left: bool) -> Task<Message> {
         let shown = self
             .active
             .clone()
             .filter(|_| {
                 self.modals.is_empty()
                     && self.calls.dialog.is_none()
+                    && self.passing_ids().is_empty()
                     && matches!(self.screen, Screen::Server)
                     && self.accounts_live()
             })
@@ -184,7 +193,7 @@ impl App {
                     .is_some_and(|s| crate::e2e::view::modal(s).is_none())
             });
         for (sid, s) in &mut self.servers {
-            if shown.as_ref() != Some(sid)
+            if (left || shown.as_ref() != Some(sid))
                 && let Some(l) = s.login.as_mut()
             {
                 l.http_question_hidden();
@@ -204,17 +213,18 @@ impl App {
     }
 
     /// When a confirmation is (or became) the top dialog it starts disarmed and
-    /// arms after [`CONFIRM_ARM_DELAY`]. It is not seen under a call dialog, the
-    /// terms or the blocking screen: there it neither arms nor stays armed.
-    /// What goes may have stood over the yes (a card in the corner): it arms
-    /// anew, and so does a question in a room ([`App::uncovered`]).
-    fn rearm_top_confirmation(&mut self) -> Task<Message> {
+    /// arms after [`CONFIRM_ARM_DELAY`]. Under a call dialog, the terms or the
+    /// blocking screen it neither arms nor stays armed; nor does the question of
+    /// a sign-in under a toast or a call's card in the corner, which may stand
+    /// over its yes. The update card stays until it is answered, so it holds
+    /// nothing up. When any of them goes (`left`) the question arms anew, and
+    /// so does a question in a room ([`App::uncovered`]).
+    fn rearm_top_confirmation(&mut self, left: bool) -> Task<Message> {
         let stamp = self.next_stamp();
-        let covers = self.covers();
-        let left = self.covers_seen.iter().any(|c| !covers.contains(c));
-        self.covers_seen = covers;
-        self.uncovered += u64::from(left);
-        let covered = self.calls.dialog.is_some() || !self.accounts_live();
+        let sign_in = matches!(self.modals.last(), Some(Modal::ConfirmToken { .. }));
+        let covered = self.calls.dialog.is_some()
+            || !self.accounts_live()
+            || (sign_in && !self.passing_ids().is_empty());
         let Some((armed, s)) = self.modals.last_mut().and_then(Modal::arming) else {
             return Task::none();
         };
@@ -376,6 +386,7 @@ impl App {
                 self.screen = Screen::Server;
                 let sid2 = sid.clone();
                 let login_task = login_task.map(move |m| Message::Login(sid2.clone(), m));
+                let login_task = self.answers(&sid, login_task);
                 Task::batch([
                     task,
                     login_task,
@@ -431,7 +442,7 @@ impl App {
             None => Task::none(),
         };
         let sid2 = sid.clone();
-        let task = task.map(move |m| Message::Login(sid2.clone(), m));
+        let task = self.answers(&sid, task.map(move |m| Message::Login(sid2.clone(), m)));
         let out_task = match out {
             login::Out::None => Task::none(),
             login::Out::LoggedIn(r, kind) => self.logged_in(&sid, *r, kind),
@@ -467,7 +478,13 @@ impl App {
         if let Some(old) = old_uid.as_deref().filter(|u| *u != r.user_id) {
             self.config.mark_secret_deletion(&secret_key(sid, old));
         }
-        let purge = self.purge_pending_secrets();
+        let mut purge = self.purge_pending_secrets();
+        // The pictures of whoever was signed in before are not this user's.
+        // With nobody before there are none, and the purge takes the opened
+        // media of every workspace.
+        if old_uid.is_some_and(|old| old != r.user_id) {
+            purge = Task::batch([purge, self.purge_images(sid)]);
+        }
         let Some(s) = self.servers.get_mut(sid) else {
             return purge;
         };
@@ -707,6 +724,7 @@ impl App {
             return Task::none();
         }
         let t = self.logout(sid, false);
+        self.remember_place(sid);
         self.servers.remove(sid);
         self.config.remove_server(sid);
         if let Some(k) = &mut self.kept_rooms {
@@ -741,11 +759,11 @@ impl App {
         let Some(l) = self.servers.get_mut(sid).and_then(|s| s.login.as_mut()) else {
             return a;
         };
-        let sid = sid.clone();
+        let s2 = sid.clone();
         let t = l
             .complete_with(req)
-            .map(move |m| Message::Login(sid.clone(), m));
-        Task::batch([a, t])
+            .map(move |m| Message::Login(s2.clone(), m));
+        Task::batch([a, self.answers(sid, t)])
     }
 
     /// A login with a link-supplied SAML token succeeded (directly, or after
@@ -788,16 +806,20 @@ impl App {
 
     /// Runs the login with a link-supplied SAML token again for its 2FA
     /// round; the result comes back through [`Self::on_link_login`].
-    fn complete_link_login(&mut self, sid: &ServerId, req: LoginRequest) -> Task<Message> {
+    pub(super) fn complete_link_login(
+        &mut self,
+        sid: &ServerId,
+        req: LoginRequest,
+    ) -> Task<Message> {
         let a = self.activate_for_login(sid);
         let Some(l) = self.servers.get_mut(sid).and_then(|s| s.login.as_mut()) else {
             return a;
         };
-        let sid = sid.clone();
+        let s2 = sid.clone();
         let t = l
             .complete_unconfirmed(req)
-            .map(move |m| Message::Login(sid.clone(), m));
-        Task::batch([a, t])
+            .map(move |m| Message::Login(s2.clone(), m));
+        Task::batch([a, self.answers(sid, t)])
     }
 
     /// The login with a server-generated SAML token finished: confirm the
@@ -894,7 +916,7 @@ impl App {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(in crate::app) mod tests {
     use std::sync::Arc;
 
     use rocketchat::models::LoginServiceConfig;
@@ -914,7 +936,7 @@ mod tests {
     /// One configured server, started with a store reported as `backend`.
     /// With `uid` the store holds that account's secrets; `signed_out`
     /// records them as pending deletions first.
-    fn started(
+    pub(in crate::app) fn started(
         dir: &std::path::Path,
         uid: Option<&str>,
         signed_out: bool,
@@ -924,7 +946,7 @@ mod tests {
     }
 
     /// [`started`] with the terms accepted earlier or still pending.
-    fn started_with_terms(
+    pub(in crate::app) fn started_with_terms(
         dir: &std::path::Path,
         uid: Option<&str>,
         signed_out: bool,
@@ -964,14 +986,14 @@ mod tests {
         (app, sid, store)
     }
 
-    fn signed_in(app: &App, sid: &ServerId) -> Option<String> {
+    pub(in crate::app) fn signed_in(app: &App, sid: &ServerId) -> Option<String> {
         app.servers[sid]
             .credentials
             .as_ref()
             .map(|c| c.user_id.clone())
     }
 
-    fn login_result(uid: &str, token: &str) -> LoginResult {
+    pub(in crate::app) fn login_result(uid: &str, token: &str) -> LoginResult {
         LoginResult {
             user_id: uid.into(),
             auth_token: token.into(),
@@ -989,7 +1011,7 @@ mod tests {
 
     /// The app started from the config in `dir`, with `token` in the store
     /// for its accounts.
-    fn started_from(dir: &std::path::Path, token: Option<&str>) -> App {
+    pub(in crate::app) fn started_from(dir: &std::path::Path, token: Option<&str>) -> App {
         let (mut app, _task) = App::new(Flags {
             config_dir: Some(dir.to_owned()),
             cache_dir: Some(dir.join("cache")),
@@ -1015,7 +1037,7 @@ mod tests {
         app
     }
 
-    fn http_config(dir: &std::path::Path, uid: Option<&str>) -> ServerId {
+    pub(in crate::app) fn http_config(dir: &std::path::Path, uid: Option<&str>) -> ServerId {
         let mut cfg = AppConfig::default();
         crate::legal::accept_terms(&mut cfg);
         let mut entry = ServerEntry::new(HTTP, "Corp");
@@ -1083,6 +1105,124 @@ mod tests {
         assert!(app.servers[&sid].login.as_ref().unwrap().pending.is_some());
         let kept = &app.config.server(&sid).unwrap().http_confirmed_url;
         assert_eq!(kept.as_deref(), Some(HTTP));
+    }
+
+    /// The question about plain http waits while a card stands in the corner,
+    /// and its time begins anew when the card goes.
+    #[tokio::test]
+    async fn a_card_disarms_the_question_about_http() {
+        use login::Message as L;
+        let dir = tempfile::tempdir().unwrap();
+        let sid = http_config(dir.path(), None);
+        let mut app = started_from(dir.path(), None);
+        app.toasts.clear();
+        assert!(asked(&mut app, &sid));
+        let first = http_stamp(&app, &sid);
+        assert_ne!(first, 0);
+        answer(&mut app, &sid, L::HttpArm(first));
+        let _ = app.toast(BannerKind::Info, "one", "");
+        let _ = app.update(Message::Noop);
+        answer(&mut app, &sid, L::HttpArm(first));
+        answer(&mut app, &sid, L::HttpGoOn);
+        let waits = |app: &App| app.servers[&sid].login.as_ref().unwrap().pending.is_none();
+        assert!(waits(&app));
+        app.toasts.clear();
+        let _ = app.update(Message::Noop);
+        answer(&mut app, &sid, L::HttpGoOn);
+        assert!(waits(&app));
+        let second = http_stamp(&app, &sid);
+        assert!(second > first);
+        answer(&mut app, &sid, L::HttpArm(second));
+        answer(&mut app, &sid, L::HttpGoOn);
+        assert!(!waits(&app));
+    }
+
+    /// The update card stays until it is answered: a sign-in's question counts
+    /// with it, and anew when it goes or turns into another card.
+    #[cfg(feature = "self-update")]
+    #[tokio::test]
+    async fn the_update_card_holds_no_question_up() {
+        use crate::updater::state::Phase;
+        use login::Message as L;
+        let release = Arc::new(crate::updater::Release {
+            version: semver::Version::new(9, 9, 9),
+            tag: "v9.9.9".into(),
+            html_url: String::new(),
+            notes: String::new(),
+            prerelease: false,
+            assets: Vec::new(),
+            sums: None,
+        });
+        let phases = || {
+            let release = release.clone();
+            [
+                Phase::Available {
+                    release: release.clone(),
+                    manual: true,
+                },
+                Phase::Downloading {
+                    release,
+                    received: 0,
+                    total: 1,
+                },
+                Phase::Idle,
+            ]
+        };
+        let new_app = |dir: &std::path::Path| {
+            let sid = http_config(dir, None);
+            let mut app = started_from(dir, None);
+            app.toasts.clear();
+            (app, sid)
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, sid) = new_app(dir.path());
+        assert!(asked(&mut app, &sid));
+        for phase in phases() {
+            let before = http_stamp(&app, &sid);
+            answer(&mut app, &sid, L::HttpArm(before));
+            let anew = !matches!(phase, Phase::Available { .. });
+            app.updater.phase = phase;
+            let _ = app.update(Message::Noop);
+            assert_eq!(http_stamp(&app, &sid) > before, anew);
+            if anew {
+                answer(&mut app, &sid, L::HttpGoOn);
+                assert!(app.servers[&sid].login.as_ref().unwrap().pending.is_none());
+            }
+        }
+        for phase in phases().into_iter().take(2) {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut app, sid) = new_app(dir.path());
+            app.updater.phase = phase;
+            assert!(asked(&mut app, &sid));
+            let stamp = http_stamp(&app, &sid);
+            answer(&mut app, &sid, L::HttpArm(stamp));
+            answer(&mut app, &sid, L::HttpGoOn);
+            assert!(app.servers[&sid].login.as_ref().unwrap().pending.is_some());
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, sid) = new_app(dir.path());
+        app.updater.phase = phases()[0].clone();
+        app.modals.push(Modal::ConfirmToken {
+            server_id: sid,
+            credentials: Credentials::new("EVE", "WEB"),
+            user: Box::new(login_result("EVE", "WEB").me.unwrap()),
+            armed: false,
+            stamp: 0,
+        });
+        let state = |app: &App| match app.modals.last() {
+            Some(Modal::ConfirmToken { armed, stamp, .. }) => (*armed, *stamp),
+            _ => panic!("the question"),
+        };
+        let _ = app.update(Message::Noop);
+        let (_, first) = state(&app);
+        let _ = app.update(Message::ArmConfirm(first));
+        assert!(state(&app).0);
+        app.updater.phase = Phase::Idle;
+        let _ = app.update(Message::Noop);
+        let (armed, second) = state(&app);
+        assert!(!armed && second > first);
     }
 
     /// The question of a room under a dialog of the app or of the room: the

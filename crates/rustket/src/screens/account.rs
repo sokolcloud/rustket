@@ -299,8 +299,8 @@ impl Account {
             }
             Op::GenerateToken { .. } | Op::RegenerateToken(_) | Op::RemoveToken(_) => {
                 let r = match r {
-                    Some(Ok(Done::Token { name, token })) => {
-                        Ok(tokens::TokenDone::Token { name, token })
+                    Some(Ok(Done::Token { name, made })) => {
+                        Ok(tokens::TokenDone::Token { name, made })
                     }
                     Some(Ok(Done::Removed(n))) => Ok(tokens::TokenDone::Removed(n)),
                     Some(Ok(_)) | None => Ok(tokens::TokenDone::Cancelled),

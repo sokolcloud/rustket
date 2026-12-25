@@ -64,9 +64,9 @@ impl App {
         cards
     }
 
-    /// What stands in the corner now: the toasts and [`Self::corner_cards`],
-    /// each by an id that lasts as long as its size.
-    fn corner_ids(&self) -> Vec<String> {
+    /// The cards in the corner that go by themselves: the toasts and the call
+    /// popups, each by an id that lasts as long as its size.
+    pub(super) fn passing_ids(&self) -> Vec<String> {
         let mut ids: Vec<_> = self.toasts.iter().map(|t| format!("t{}", t.id)).collect();
         for (sid, m) in self
             .servers
@@ -77,6 +77,14 @@ impl App {
             let out = m.outgoing().filter(|o| !o.joined);
             ids.extend(out.map(|o| format!("o{sid}|{}", o.rid)));
         }
+        ids
+    }
+
+    /// What stands in the corner now: [`Self::passing_ids`] and the update
+    /// card, which stays until the user answers it.
+    fn corner_ids(&self) -> Vec<String> {
+        #[allow(unused_mut)]
+        let mut ids = self.passing_ids();
         #[cfg(feature = "self-update")]
         if self
             .updater

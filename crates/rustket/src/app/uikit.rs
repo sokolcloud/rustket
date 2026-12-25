@@ -197,7 +197,7 @@ impl App {
             let current = self
                 .servers
                 .get(server_id)
-                .is_some_and(|s| s.is_current(*epoch));
+                .is_some_and(|s| s.is_session(*epoch));
             let here = self.shows_server(server_id);
             if !current || !here {
                 away |= current;

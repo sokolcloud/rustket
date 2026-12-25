@@ -2177,14 +2177,16 @@ async fn refresh_into_the_block_leaves_no_way_behind_it() {
             "{kind}: no ringing call"
         );
         // The start-call dialog of the server, as the capabilities open it.
-        let _ = a.update(Message::Calls(rustket::videoconf::Message::Capabilities(
+        let dialog = Message::Calls(rustket::videoconf::Message::Capabilities(
             sid.clone(),
             "dm-1".into(),
             Ok(rocketchat::models::ProviderCapabilities {
                 provider_name: "jitsi".into(),
                 capabilities: Default::default(),
             }),
-        )));
+        ));
+        let at = a.servers[sid].generation;
+        let _ = a.update(Message::Answer(sid.clone(), at, Box::new(dialog)));
         assert!(
             matches!(
                 &a.calls.dialog,

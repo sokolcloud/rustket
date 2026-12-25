@@ -221,6 +221,18 @@ app.revoke_failed:
   es: "No se pudo revocar el token en el servidor"
   th: "เพิกถอนโทเค็นบนเซิร์ฟเวอร์ไม่ได้"
   zh: "无法在服务器上吊销令牌"
+app.token_left_title:
+  en: "An access token was left on the server"
+  ru: "На сервере остался токен доступа"
+  es: "Quedó un token de acceso en el servidor"
+  th: "มีโทเค็นการเข้าถึงค้างอยู่บนเซิร์ฟเวอร์"
+  zh: "服务器上留有一个访问令牌"
+app.token_left_body:
+  en: "The personal access token \"%{name}\" on %{server} was created but could be neither shown nor revoked. Remove it from the personal access tokens of that account."
+  ru: "Персональный токен доступа «%{name}» на %{server} был создан, но показать или отозвать его не удалось. Удалите его в списке персональных токенов доступа этого аккаунта."
+  es: "El token de acceso personal «%{name}» en %{server} se creó, pero no se pudo mostrar ni revocar. Elimínelo de los tokens de acceso personal de esa cuenta."
+  th: "โทเค็นการเข้าถึงส่วนบุคคล \"%{name}\" บน %{server} ถูกสร้างแล้ว แต่แสดงหรือเพิกถอนไม่ได้ โปรดลบออกจากโทเค็นการเข้าถึงส่วนบุคคลของบัญชีนั้น"
+  zh: "%{server} 上的个人访问令牌“%{name}”已创建，但无法显示也无法吊销。请在该账户的个人访问令牌中将其移除。"
 app.marked_unread:
   en: "Marked as unread"
   ru: "Отмечено непрочитанным"

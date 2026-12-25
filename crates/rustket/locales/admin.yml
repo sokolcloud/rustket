@@ -2669,6 +2669,18 @@ admin.users.random_password:
   es: "Establecer una contraseña aleatoria y enviarla por correo electrónico"
   th: "ตั้งรหัสผ่านแบบสุ่มและส่งทางอีเมล"
   zh: "设置随机密码并通过邮件发送"
+admin.users.make_admin_body:
+  en: "This person gets full control of the workspace, its settings and its users."
+  ru: "Этот человек получит полный контроль над рабочим пространством, его настройками и пользователями."
+  es: "Esta persona obtendrá el control total del espacio de trabajo, su configuración y sus usuarios."
+  th: "บุคคลนี้จะควบคุมเวิร์กสเปซ การตั้งค่า และผู้ใช้ได้ทั้งหมด"
+  zh: "此人将获得对工作区及其设置和用户的完全控制权。"
+admin.users.remove_admin_body:
+  en: "This person can no longer administer the workspace."
+  ru: "Этот человек больше не сможет администрировать рабочее пространство."
+  es: "Esta persona ya no podrá administrar el espacio de trabajo."
+  th: "บุคคลนี้จะดูแลเวิร์กสเปซไม่ได้อีกต่อไป"
+  zh: "此人将无法再管理工作区。"
 admin.users.remove_admin:
   en: "Remove admin"
   ru: "Снять администратора"

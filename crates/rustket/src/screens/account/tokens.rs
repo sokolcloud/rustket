@@ -158,12 +158,12 @@ impl Tokens {
     pub fn done(&mut self, r: Result<TokenDone, String>, ctx: &Ctx<'_>) -> Action<Message> {
         self.busy = None;
         match r {
-            Ok(TokenDone::Token { name, token }) => {
+            Ok(TokenDone::Token { name, made }) => {
                 if self.name.trim() == name {
                     self.name.clear();
                     self.bypass = false;
                 }
-                self.shown = Some((name, token));
+                self.shown = Some((name, made.auth_token));
                 self.load(ctx)
             }
             Ok(TokenDone::Removed(_)) => self.load(ctx),
@@ -395,7 +395,7 @@ impl Tokens {
 pub enum TokenDone {
     Token {
         name: String,
-        token: String,
+        made: rocketchat::Credentials,
     },
     Removed(String),
     /// The 2FA prompt was cancelled.

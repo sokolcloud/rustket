@@ -34,6 +34,7 @@ use rustket_ui::widget::BannerKind;
 use crate::app::App;
 use crate::component::Effect;
 use crate::error::{Failure, Res};
+use crate::message::Tie;
 use crate::session::SessionHandle;
 
 /// The header "Video call" button of `rid` (§7.9): `None` when hidden,
@@ -195,6 +196,34 @@ pub enum Message {
     Notify(notify::Msg),
 }
 
+impl Message {
+    /// [`crate::message::Message::tie`] of a call message.
+    pub fn tie(&self) -> Tie {
+        match self {
+            Self::Info(..)
+            | Self::Verified(..)
+            | Self::Capabilities(..)
+            | Self::Started(..)
+            | Self::Joined(..) => Tie::Answer,
+            Self::Notify(_) => Tie::Part,
+            Self::Action(..)
+            | Self::Confirm
+            | Self::ToggleMic
+            | Self::ToggleCam
+            | Self::Accept(..)
+            | Self::Decline(..)
+            | Self::Mute(..)
+            | Self::Hangup(_)
+            | Self::CloseDialog
+            | Self::OpenAdmin(_)
+            | Self::OpenRoom(..)
+            | Self::Tick
+            | Self::InfoTimer
+            | Self::Done(..) => Tie::None,
+        }
+    }
+}
+
 type Out = (Task<crate::message::Message>, Vec<(ServerId, Effect)>);
 
 fn wrap(t: Task<Message>) -> Task<crate::message::Message> {
@@ -209,19 +238,21 @@ fn rest(app: &App, sid: &ServerId) -> Option<RestClient> {
     session(app, sid).map(|s| s.rest().clone())
 }
 
+/// A REST call of the session of `sid`; what it brings is that session's
+/// (`Message::tie`).
 fn rest_task<T, F, Fut>(
     app: &App,
     sid: &ServerId,
     call: F,
     map: impl FnOnce(Res<T>) -> Message + Send + 'static,
-) -> Task<Message>
+) -> Task<crate::message::Message>
 where
     T: Send + 'static,
     F: FnOnce(RestClient) -> Fut + Send + 'static,
     Fut: Future<Output = rocketchat::Result<T>> + Send + 'static,
 {
     let rest = rest(app, sid);
-    Task::perform(
+    let task = Task::perform(
         async move {
             match rest {
                 Some(r) => call(r).await.map_err(Failure::from),
@@ -232,7 +263,8 @@ where
             }
         },
         map,
-    )
+    );
+    app.answers(sid, wrap(task))
 }
 
 /// `true` for an admin (the no-provider texts differ, §7.4).
@@ -337,7 +369,7 @@ pub fn update(app: &mut App, msg: Message) -> Out {
                 move |rest| async move { rest.videoconf_start(&r2, None, ring).await },
                 move |r| Message::Started(s2, rid, r),
             );
-            (wrap(t), Vec::new())
+            (t, Vec::new())
         }
         Message::Started(sid, rid, r) => {
             if matches!(&app.calls.dialog, Some((d, Dialog::Start { .. })) if *d == sid) {
@@ -570,7 +602,7 @@ fn on_action(app: &mut App, sid: ServerId, a: CallAction) -> Out {
                         |rest| async move { rest.videoconf_capabilities().await },
                         move |r| Message::Capabilities(s2, rid, r),
                     );
-                    (wrap(t), Vec::new())
+                    (t, Vec::new())
                 }
             }
         }
@@ -597,7 +629,7 @@ fn join(app: &mut App, sid: &ServerId, call_id: String) -> Out {
         move |rest| async move { rest.videoconf_join(&c2, mic, cam).await },
         move |r| Message::Joined(s2, call_id, r),
     );
-    (wrap(t), Vec::new())
+    (t, Vec::new())
 }
 
 fn notice(sid: ServerId, n: CallNotice) -> Out {
@@ -689,12 +721,12 @@ fn run(app: &mut App, sid: &ServerId, cmds: Vec<CallCommand>) -> Out {
                     continue;
                 }
                 let (s2, c2) = (sid.clone(), call_id.clone());
-                tasks.push(wrap(rest_task(
+                tasks.push(rest_task(
                     app,
                     sid,
                     move |rest| async move { rest.videoconf_info(&c2).await },
                     move |r| Message::Verified(s2, call_id, number, r),
-                )));
+                ));
             }
             CallCommand::Publish {
                 to,
@@ -713,18 +745,18 @@ fn run(app: &mut App, sid: &ServerId, cmds: Vec<CallCommand>) -> Out {
                     |r| Message::Done("publish", r),
                 )));
             }
-            CallCommand::RestCancel(id) => tasks.push(wrap(rest_task(
+            CallCommand::RestCancel(id) => tasks.push(rest_task(
                 app,
                 sid,
                 move |rest| async move { rest.videoconf_cancel(&id).await },
                 |r| Message::Done("cancel", r),
-            ))),
-            CallCommand::RestDecline(id) => tasks.push(wrap(rest_task(
+            )),
+            CallCommand::RestDecline(id) => tasks.push(rest_task(
                 app,
                 sid,
                 move |rest| async move { rest.videoconf_decline(&id).await },
                 |r| Message::Done("decline", r),
-            ))),
+            )),
             CallCommand::Join(id) => {
                 let (t, f) = join(app, sid, id);
                 tasks.push(t);
@@ -867,12 +899,12 @@ pub fn fetch_wanted(app: &mut App) -> Task<crate::message::Message> {
         }
         for id in ids {
             let (s2, c2) = (sid.clone(), id.clone());
-            tasks.push(wrap(rest_task(
+            tasks.push(rest_task(
                 app,
                 &sid,
                 move |rest| async move { rest.videoconf_info(&c2).await },
                 move |r| Message::Info(s2, id, r),
-            )));
+            ));
         }
     }
     if let Some(at) = wake

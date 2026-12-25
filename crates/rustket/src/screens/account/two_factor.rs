@@ -8,7 +8,7 @@ use iced::widget::{column, row};
 use iced::{Alignment, Element, Task};
 use rocketchat::auth::TwoFactorCode;
 use rocketchat::models::User;
-use rocketchat::{Error as RcError, TwoFactorChallenge, TwoFactorMethod};
+use rocketchat::{Credentials, Error as RcError, TwoFactorChallenge, TwoFactorMethod};
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, TEXT_BODY, TEXT_CAPTION};
@@ -40,9 +40,10 @@ pub enum Op {
 #[derive(Debug, Clone)]
 pub enum Done {
     Profile(Box<User>),
+    /// A new personal access token and the user it is for.
     Token {
         name: String,
-        token: String,
+        made: Credentials,
     },
     Removed(String),
     EmailDisabled,
@@ -57,6 +58,9 @@ pub fn run(ctx: &Ctx<'_>, op: Op, code: Option<TwoFactorCode>) -> Task<Message> 
     let tag = op.clone();
     ctx.rest_task(
         move |rest| async move {
+            // The user of the call: a sign-out during it empties the client.
+            let uid = rest.user_id().unwrap_or_default();
+            let made = move |token| Credentials::new(uid, token);
             match op {
                 Op::SaveProfile { data } => rest
                     .update_own_basic_info(data, code)
@@ -65,11 +69,13 @@ pub fn run(ctx: &Ctx<'_>, op: Op, code: Option<TwoFactorCode>) -> Task<Message> 
                 Op::GenerateToken { name, bypass } => {
                     api::generate_token(&rest, &name, bypass, code)
                         .await
-                        .map(|token| Done::Token { name, token })
+                        .map(made)
+                        .map(|made| Done::Token { name, made })
                 }
                 Op::RegenerateToken(name) => api::regenerate_token(&rest, &name, code)
                     .await
-                    .map(|token| Done::Token { name, token }),
+                    .map(made)
+                    .map(|made| Done::Token { name, made }),
                 Op::RemoveToken(name) => api::remove_token(&rest, &name, code)
                     .await
                     .map(|()| Done::Removed(name)),

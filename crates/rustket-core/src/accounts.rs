@@ -9,10 +9,11 @@ use rocketchat::Credentials;
 use crate::ServerId;
 use crate::config::AppConfig;
 use crate::e2e::{pending_passphrase_secret, private_key_secret};
-use crate::secrets::{SecretStore, secret_key};
+use crate::secrets::{SecretError, SecretStore, secret_key};
 
-/// Failed deletes after which a purge stops (a blocked keyring makes every
-/// further call wait for its timeout).
+/// Deletes a store that gives no access failed in a row, after which a purge
+/// stops: a blocked keyring makes every further call wait for its timeout.
+/// An entry that fails by itself stops nothing.
 pub const MAX_PURGE_FAILURES: usize = 3;
 
 /// The secrets a sign-out of `user_id` on `sid` deletes: the auth token and
@@ -34,7 +35,7 @@ pub fn account_e2e_pending_key(sid: &ServerId, user_id: &str) -> String {
 pub struct SecretPurge {
     /// Keys that need no further delete.
     pub cleared: Vec<String>,
-    /// The first failure.
+    /// The first failure, and how many of the keys are left.
     pub error: Option<String>,
 }
 
@@ -44,20 +45,35 @@ pub struct SecretPurge {
 /// pending.
 pub fn purge_secrets(store: &dyn SecretStore, keys: &[String], durable: bool) -> SecretPurge {
     let mut out = SecretPurge::default();
-    let mut failures = 0;
+    let (mut deleted, mut blocked) = (0, 0);
     for key in keys {
         match store.delete(key) {
-            Ok(()) if durable => out.cleared.push(key.clone()),
-            Ok(()) => {}
+            Ok(()) => {
+                deleted += 1;
+                blocked = 0;
+                if durable {
+                    out.cleared.push(key.clone());
+                }
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "cannot delete a secret of a signed-out account");
                 out.error.get_or_insert_with(|| e.to_string());
-                failures += 1;
-                if failures >= MAX_PURGE_FAILURES {
+                match e {
+                    SecretError::Timeout | SecretError::NoStorageAccess(_) => blocked += 1,
+                    _ => blocked = 0,
+                }
+                if blocked >= MAX_PURGE_FAILURES {
                     break;
                 }
             }
         }
+    }
+    if let Some(e) = &mut out.error {
+        e.push_str(&format!(
+            " ({} of {} left)",
+            keys.len() - deleted,
+            keys.len()
+        ));
     }
     out
 }
@@ -144,7 +160,7 @@ mod tests {
 
     use super::*;
     use crate::config::ServerEntry;
-    use crate::secrets::{MemoryStore, SecretError};
+    use crate::secrets::MemoryStore;
 
     struct FailingStore {
         deletes: AtomicUsize,
@@ -159,7 +175,7 @@ mod tests {
         }
         fn delete(&self, _: &str) -> Result<(), SecretError> {
             self.deletes.fetch_add(1, Ordering::SeqCst);
-            Err(SecretError::Keyring("locked".into()))
+            Err(SecretError::Timeout)
         }
     }
 
@@ -185,8 +201,41 @@ mod tests {
         let keys: Vec<String> = (0..10).map(|i| format!("k{i}")).collect();
         let p = purge_secrets(&store, &keys, true);
         assert!(p.cleared.is_empty());
-        assert!(p.error.is_some());
+        assert!(p.error.unwrap().ends_with("(10 of 10 left)"));
         assert_eq!(store.deletes.load(Ordering::SeqCst), MAX_PURGE_FAILURES);
+    }
+
+    /// The entries after one that cannot be deleted go all the same, and the
+    /// error says how many stay.
+    #[test]
+    fn one_bad_entry_does_not_stop_the_purge() {
+        struct BadEntries(MemoryStore);
+        impl SecretStore for BadEntries {
+            fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+                self.0.get(key)
+            }
+            fn set(&self, key: &str, value: &str) -> Result<(), SecretError> {
+                self.0.set(key, value)
+            }
+            fn delete(&self, key: &str) -> Result<(), SecretError> {
+                if key.starts_with("bad") {
+                    return Err(SecretError::Keyring("ambiguous".into()));
+                }
+                self.0.delete(key)
+            }
+        }
+        let store = BadEntries(MemoryStore::new());
+        let keys: Vec<String> = ["bad1", "bad2", "bad3", "bad4", "k1", "k2"]
+            .map(String::from)
+            .to_vec();
+        for k in &keys {
+            store.set(k, "v").unwrap();
+        }
+        let p = purge_secrets(&store, &keys, true);
+        assert_eq!(p.cleared, ["k1", "k2"]);
+        assert_eq!(store.get("k1").unwrap(), None);
+        let error = p.error.unwrap();
+        assert!(error.ends_with("(4 of 6 left)"), "{error}");
     }
 
     /// Reads fail for one key only.

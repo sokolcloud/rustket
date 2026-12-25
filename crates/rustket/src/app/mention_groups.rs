@@ -265,9 +265,11 @@ impl App {
         let name = check.check_name.then(|| check.name.clone());
         let lookup = check.lookup.clone();
         let patient = check.save.is_some();
-        Task::perform(run_checks(rest, name, lookup, patient), move |report| {
-            Message::MentionGroupChecked(sid.clone(), Box::new(check.clone()), report)
-        })
+        let s2 = sid.clone();
+        let task = Task::perform(run_checks(rest, name, lookup, patient), move |report| {
+            Message::MentionGroupChecked(s2.clone(), Box::new(check.clone()), report)
+        });
+        self.answers(&sid, task)
     }
 
     /// The checks are done: saves the group when they passed and asked to,
@@ -328,7 +330,7 @@ impl App {
             return Task::none();
         };
         let me = s.workspace.username().map(str::to_owned);
-        Task::perform(
+        let task = Task::perform(
             async move { rest.users_autocomplete(&term).await },
             move |res| {
                 let res = res
@@ -348,7 +350,8 @@ impl App {
                     seq, res,
                 )))
             },
-        )
+        );
+        self.answers(sid, task)
     }
 }
 

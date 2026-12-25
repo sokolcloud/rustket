@@ -81,6 +81,10 @@ pub enum ModalMessage {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    /// What a call or timer of server `ServerId` brought, asked in session
+    /// `ServerState::generation`: taken only in the sign-in it was asked in,
+    /// dropped otherwise (`App::admit`). Made by `App::answers`.
+    Answer(ServerId, u64, Box<Message>),
     SecretsReady(SecretsReady),
     SystemTheme(iced::theme::Mode),
     WindowFocused(bool),
@@ -251,6 +255,12 @@ pub enum Message {
     TokenStored(ServerId, Result<(), String>),
     RetryConnection(ServerId),
     LoggedOut(ServerId, Result<(), String>),
+    /// A new token nobody could be shown was to be revoked: the token's name,
+    /// the workspace's name, whether it was.
+    TokenRevoked(String, String, bool),
+    /// A picture was written to the disk cache of a server, of this cache
+    /// generation (`Message::ImageLoaded`).
+    ImageStored(ServerId, u64, std::path::PathBuf),
     /// `subscriptions.unread` finished (the room was left before).
     MarkedUnread(ServerId, Res<()>),
     /// A thread row's server call (mark read, unfollow) finished.
@@ -339,4 +349,145 @@ pub enum Message {
     /// (`Message::CreateRoom` / `Message::QuickSwitcher` inside).
     Dialog(u64, Box<Message>),
     Noop,
+}
+
+/// What ties a message to the session it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tie {
+    /// A server's answer without a mark of its own: it comes inside
+    /// [`Message::Answer`], and bare it is dropped.
+    Answer,
+    /// Tested where it is handled: it carries a session generation, a cache
+    /// generation, a user id or the login it was asked for.
+    Own,
+    /// The end of a sign-in, told whoever is signed in by then.
+    Ended,
+    /// A screen's or dialog's own message, a click or an answer. The answers
+    /// come inside [`Message::Answer`]: the task of a component's update is
+    /// marked as a whole where the app maps it.
+    Part,
+    /// No server's answer.
+    None,
+}
+
+impl Message {
+    /// Every message says how it is tied to its session: a new one does not
+    /// compile without. No wildcard here.
+    pub fn tie(&self) -> Tie {
+        match self {
+            Self::Answer(..) => Tie::Own,
+            Self::Calls(m) => m.tie(),
+            Self::MentionGroupChecked(..)
+            | Self::NotificationRecheck(..)
+            | Self::RoomLinkResolved(..)
+            | Self::MarkedUnread(..)
+            | Self::SidebarThreadDone(..)
+            | Self::SidebarFavoriteDone(..) => Tie::Answer,
+            Self::ServerTokenRead(..)
+            | Self::UiKit(..)
+            | Self::Omni(..)
+            | Self::Threads(..)
+            | Self::Flags(..)
+            | Self::ServicePushed(..)
+            | Self::ServiceRecovery(..)
+            | Self::MentionGroups(..)
+            | Self::Reads(..)
+            | Self::Inbox(..)
+            | Self::Later(..)
+            | Self::Drafts(..)
+            | Self::Search(..)
+            | Self::LaterCopy(..)
+            | Self::LaterSync(..)
+            | Self::ReminderSync(..)
+            | Self::ReminderFetched(..)
+            | Self::Room(..)
+            | Self::Server(..)
+            | Self::InitialLoaded(..)
+            | Self::Resynced(..)
+            | Self::RetrySync(..)
+            | Self::RetryOwed(..)
+            | Self::OwedLoaded(..)
+            | Self::RoomLinkExpired(..)
+            | Self::ImageLoaded(..)
+            | Self::ImageStored(..)
+            | Self::TokenUser(..)
+            | Self::SamlLinkLogin(..)
+            | Self::ThreadStarred { .. }
+            | Self::MessageStarred { .. }
+            | Self::Cache(..)
+            | Self::E2e(..) => Tie::Own,
+            Self::LoggedOut(..)
+            | Self::TokenStored(..)
+            | Self::SecretsPurged(..)
+            | Self::TokenRevoked(..) => Tie::Ended,
+            Self::Login(..)
+            | Self::Account(..)
+            | Self::Directory(..)
+            | Self::Admin(..)
+            | Self::CreateRoom(..)
+            | Self::QuickSwitcher(..)
+            | Self::StatusMenu(..)
+            | Self::Dialog(..)
+            | Self::Sidebar(..)
+            | Self::Settings(..)
+            | Self::Quiet(..)
+            | Self::Missed(..)
+            | Self::ReminderNotify(..)
+            | Self::Desktop(..) => Tie::Part,
+            Self::SecretsReady(..)
+            | Self::SystemTheme(..)
+            | Self::WindowFocused(..)
+            | Self::Tick
+            | Self::AddServer(..)
+            | Self::Terms(..)
+            | Self::ShowAddServer
+            | Self::PolicyNotice(..)
+            | Self::PolicyBlock(..)
+            | Self::LaunchAtLoginApplied(..)
+            | Self::AutostartShared(..)
+            | Self::Rail(..)
+            | Self::TitleBar(..)
+            | Self::SetFlag(..)
+            | Self::Shortcut(..)
+            | Self::CatchUpKey(..)
+            | Self::LaterKey(..)
+            | Self::RemindersDue(..)
+            | Self::LargeRoomDue
+            | Self::ReminderAction(..)
+            | Self::FocusNext(..)
+            | Self::FocusRegion(..)
+            | Self::Escape
+            | Self::SidebarResized(..)
+            | Self::ArmConfirm(..)
+            | Self::SaveDebounced(..)
+            | Self::CloseRequested(..)
+            | Self::FlushImages
+            | Self::PurgeStaleMedia
+            | Self::DeepLinks(..)
+            | Self::RetryConnection(..)
+            | Self::StarKeptNext
+            | Self::HandlerQueried(..)
+            | Self::HandlerRegistered(..)
+            | Self::Modal(..)
+            | Self::CloseModal
+            | Self::CloseToast(..)
+            | Self::ToastAction(..)
+            | Self::SecretsPolicyApplied(..)
+            | Self::PolicyPoll
+            | Self::PolicyRead(..)
+            | Self::SecretsPendingFound(..)
+            | Self::ThemesFolderNotOpened(..)
+            | Self::LocalesFolderNotOpened(..)
+            | Self::LogFolderNotOpened(..)
+            | Self::FileNotOpened(..)
+            | Self::OpenNotificationSettings
+            | Self::RevealFile(..)
+            | Self::Imported(..)
+            | Self::FileDropped(..)
+            | Self::Go(..)
+            | Self::Noop => Tie::None,
+            #[cfg(feature = "self-update")]
+            Self::Updater(..) => Tie::None,
+        }
+    }
 }

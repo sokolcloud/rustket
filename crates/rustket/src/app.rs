@@ -1,6 +1,7 @@
 //! Application state, update and subscriptions (`view` is in `app/view.rs`).
 
 mod after_update;
+mod answers;
 mod components;
 pub(crate) mod drafts;
 mod hosted_user;
@@ -256,6 +257,9 @@ pub struct App {
     /// The file policy the secret store is opened with: `on_secrets_ready`
     /// moves the store when the preference changed meanwhile.
     secrets_opened_with: FilePolicy,
+    /// The secret store was to move to the file while the policy could not be
+    /// read: it follows the value in force once it can.
+    secrets_move_due: bool,
     /// The settings tab shown last this session (not saved).
     pub settings_tab: crate::screens::settings::Tab,
     pub servers: BTreeMap<ServerId, ServerState>,
@@ -293,6 +297,8 @@ pub struct App {
     /// Logins obtained for a confirmation that is not answered yet
     /// ([`Self::sign_out_unconfirmed`]).
     unconfirmed: Vec<session::Unconfirmed>,
+    /// Servers removed in this run.
+    former: Vec<answers::Former>,
     save_stamp: u64,
     pub desktop: crate::desktop::Desktop,
     /// The unread signals over all servers and the scheme, last given to
@@ -455,6 +461,7 @@ impl App {
             secrets_switch_by_user: false,
             secrets_file_warning_deferred: false,
             secrets_opened_with: FilePolicy::Allowed,
+            secrets_move_due: false,
             settings_tab: Default::default(),
             servers,
             active: None,
@@ -479,6 +486,7 @@ impl App {
             stamp: 0,
             confirm_queue: VecDeque::new(),
             unconfirmed: Vec::new(),
+            former: Vec::new(),
             save_stamp: 0,
             desktop,
             last_unread: Default::default(),
@@ -771,8 +779,9 @@ impl App {
         tasks.push(crate::updater::app::mode_changed(self, old_update_mode));
         let memory_only = self.config.ui.secrets_memory_only;
         // A switch already running follows the effective value when it ends;
-        // a store not open yet when it opens.
-        if memory_only != was_memory_only && !self.secrets_switching {
+        // a store not open yet when it opens. A move to the file held back
+        // under the block is made up for after it.
+        if (memory_only != was_memory_only || self.secrets_move_due) && !self.secrets_switching {
             tasks.push(self.apply_secrets_file_policy(memory_only, false));
         }
         if self.policy.is_blocked() && !was_blocked {
@@ -983,7 +992,10 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let flushes = matches!(message, Message::FlushImages);
-        let task = self.update_inner(message);
+        let task = match self.admit(message) {
+            Ok(m) => self.update_inner(m),
+            Err(dropped) => dropped,
+        };
         self.reconcile_prefs();
         let after = self.after_update();
         let confirm = self.show_next_confirmation();
@@ -1014,6 +1026,8 @@ impl App {
         }
         match message {
             Message::Noop => Task::none(),
+            // Taken apart by `admit`.
+            m @ Message::Answer(..) => self.update(m),
             Message::Terms(m) => self.on_terms(m),
             Message::FileDropped(path) => self.route_file_drop(path),
             Message::Go(go) => self.go(go),
@@ -1183,7 +1197,7 @@ impl App {
                 let current = self
                     .servers
                     .get(&sid)
-                    .is_some_and(|s| s.generation == generation && s.credentials.is_some());
+                    .is_some_and(|s| s.is_session(generation));
                 if !current {
                     tracing::debug!(server = %sid, "dropping event of an old session");
                     return Task::none();
@@ -1208,7 +1222,7 @@ impl App {
                 self.on_resynced(sid, epoch, link, delta, rooms)
             }
             Message::RetrySync(sid, epoch) => {
-                if self.servers.get(&sid).is_some_and(|s| s.is_current(epoch)) {
+                if self.servers.get(&sid).is_some_and(|s| s.is_session(epoch)) {
                     return self.resync(&sid);
                 }
                 Task::none()
@@ -1281,19 +1295,34 @@ impl App {
                     Some((path, bytes)) if current => Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
-                                images::write_cache_entry(&path, &bytes)
+                                images::write_cache_entry(&path, &bytes).map(|()| path)
                             })
                             .await
                         },
-                        |r| {
-                            if let Ok(Err(e)) = r {
+                        move |r| match r {
+                            Ok(Ok(path)) => Message::ImageStored(sid.clone(), generation, path),
+                            Ok(Err(e)) => {
                                 tracing::debug!(error = %e, "image cache write failed");
+                                Message::Noop
                             }
-                            Message::Noop
+                            Err(_) => Message::Noop,
                         },
                     ),
                     _ => Task::none(),
                 }
+            }
+            // Written while the cache was purged: it goes after it.
+            Message::ImageStored(sid, generation, path) => {
+                if self.servers.contains_key(&sid) && self.images.generation(&sid) == generation {
+                    return Task::none();
+                }
+                Task::perform(
+                    async move {
+                        let _ =
+                            tokio::task::spawn_blocking(move || std::fs::remove_file(path)).await;
+                    },
+                    |()| Message::Noop,
+                )
             }
             Message::DeepLinks(urls) => {
                 // Another launch (with or without links): raise the window.
@@ -1372,6 +1401,9 @@ impl App {
                     Err(_) => Task::none(),
                 }
             }
+            Message::TokenRevoked(name, server, revoked) => {
+                self.on_token_revoked(&name, &server, revoked)
+            }
             Message::MarkedUnread(sid, r) => match r {
                 Ok(()) => self.toast(BannerKind::Success, t!("app.marked_unread"), String::new()),
                 Err(e) => {
@@ -1392,6 +1424,18 @@ impl App {
                 on,
                 queued,
                 result,
+            } if !self.is_current(&sid, epoch) => {
+                tracing::debug!(server = %sid, %rid, %tmid, on, queued, ok = result.is_ok(), "star of an old session");
+                Task::none()
+            }
+            Message::ThreadStarred {
+                sid,
+                epoch: _,
+                rid,
+                tmid,
+                on,
+                queued,
+                result,
             } => match result {
                 // The parent's realtime update confirms it; a queued star
                 // of a kept thread is archived in Later.
@@ -1399,9 +1443,7 @@ impl App {
                 Ok(()) => Task::none(),
                 Err(e) => {
                     tracing::warn!(server = %sid, %rid, %tmid, on, error = %e, "thread star failed");
-                    if let Some(s) = self.servers.get_mut(&sid)
-                        && s.is_current(epoch)
-                    {
+                    if let Some(s) = self.servers.get_mut(&sid) {
                         s.workspace.set_thread_starred(&rid, &tmid, !on);
                     }
                     if queued {

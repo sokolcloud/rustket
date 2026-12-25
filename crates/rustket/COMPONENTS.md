@@ -192,6 +192,10 @@ shows its outcome, and the change itself requests nothing.
 - `component::Ctx`: `server_id`, `server`, `workspace: &mut Workspace`,
   `session: Option<&SessionHandle>`, `images`, `config`; helpers `rest()`,
   `rest_task(..)`, `session_task(..)` (results are `Res<T>`).
+  The app marks everything an update's task brings with the session it was
+  asked in (`App::answers`, `Message::Answer`) and drops it once that account
+  is signed out. A new app-level `Message` names its tie to the session in
+  `Message::tie`; one that is a server's answer is not taken without the mark.
 - `component::ViewCtx`: the same read-only plus `connected`, `now`.
 - `component::Action { task, effects }` with `component::Effect`:
 

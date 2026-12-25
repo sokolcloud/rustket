@@ -79,6 +79,52 @@ pub enum Flag {
     Welcome,
 }
 
+/// The person a question is about, as the admin saw them when asking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Who {
+    pub id: String,
+    pub username: String,
+    name: String,
+}
+
+/// Characters of a name a question shows.
+const WHO_CHARS: usize = 80;
+
+impl Who {
+    pub fn of(u: &AdminUser) -> Self {
+        Self {
+            id: u.id.clone(),
+            username: u.username.clone().unwrap_or_default(),
+            name: u.name.clone().unwrap_or_default(),
+        }
+    }
+
+    /// The username first: it is unique, the name is whatever its owner typed.
+    fn label(&self) -> String {
+        let cut = |s: &str| -> String {
+            let s = shown_label(s);
+            let mut it = s.chars();
+            let head: String = it.by_ref().take(WHO_CHARS).collect();
+            if it.next().is_some() {
+                head + "…"
+            } else {
+                head
+            }
+        };
+        match (self.username.trim(), self.name.trim()) {
+            ("", "") => self.id.clone(),
+            ("", name) => cut(name),
+            (user, "") => format!("@{}", cut(user)),
+            (user, name) => format!("@{} ({})", cut(user), cut(name)),
+        }
+    }
+
+    /// `body` of a question about this person.
+    fn asked(&self, body: &str) -> String {
+        format!("{}\n\n{body}", self.label())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Msg {
     List(ListMsg),
@@ -97,15 +143,17 @@ pub enum Msg {
     Role(String, bool),
     Save,
     Created(Res<AdminUser>),
-    SetActive(String, bool, bool),
-    ActiveSet(String, bool, Res<()>),
-    Delete(String),
-    DeleteNow(String, bool),
-    Deleted(String, Res<()>),
-    ToggleAdmin(String, bool),
+    SetActive(Who, bool, bool),
+    ActiveSet(Who, bool, Res<()>),
+    Delete(Who),
+    DeleteNow(Who, bool),
+    Deleted(Who, Res<()>),
+    /// Asks before [`Msg::ToggleAdmin`].
+    AskAdmin(Who, bool),
+    ToggleAdmin(Who, bool),
     AdminToggled(Res<()>),
-    ResetTotp(String),
-    ResetE2e(String),
+    ResetTotp(Who),
+    ResetE2e(Who),
     DoReset(Op),
     Welcome(String),
     WelcomeSent(Res<()>),
@@ -371,6 +419,8 @@ pub struct State {
     pub pending_count: Option<u64>,
     pub smtp: bool,
     pub dialog: Option<Dialog>,
+    /// User whose details were requested last.
+    pub opening: Option<String>,
     pub busy: bool,
 }
 
@@ -388,6 +438,7 @@ impl State {
             pending_count: None,
             smtp: true,
             dialog: None,
+            opening: None,
             busy: false,
         }
     }
@@ -468,12 +519,20 @@ impl State {
                 self.smtp = r.unwrap_or(true);
                 Task::none()
             }
-            Msg::Open(id) => self.info(cx, id, true),
+            Msg::Open(id) => {
+                self.opening = Some(id.clone());
+                self.info(cx, id, true)
+            }
             Msg::Info(id, open, r) => {
                 // Late answers must not land in another user's dialog or turn
                 // a create form into an edit form.
                 let current = self.open_id();
                 let is_form = matches!(self.dialog, Some(Dialog::Form(_)));
+                // Only the last clicked row opens, and only while it waits.
+                let open = open && self.opening.as_deref() == Some(id.as_str());
+                if open {
+                    self.opening = None;
+                }
                 match r {
                     Ok(u) if current.as_deref() == Some(id.as_str()) => match &mut self.dialog {
                         Some(Dialog::Form(f)) => f.rebase(u),
@@ -489,10 +548,12 @@ impl State {
                 Task::none()
             }
             Msg::CloseDialog => {
+                self.opening = None;
                 self.dialog = None;
                 Task::none()
             }
             Msg::New => {
+                self.opening = None;
                 self.dialog = Some(Dialog::Form(Box::new(Form::new())));
                 Task::none()
             }
@@ -573,11 +634,14 @@ impl State {
             Msg::Created(r) => {
                 // A created user whose record the gate refused: the server
                 // created it, so it reads as done (`error::acted`).
+                // The form of this answer: another dialog may be open by now.
+                let mut form = self.form().filter(|f| f.user.is_none() && f.busy);
+                let asked = form.is_some();
                 let r = match r {
                     Ok(u) => Ok(u.username),
                     Err(f) if matches!(f.error(), rocketchat::Error::Refused) => {
                         tracing::debug!("user created; its answer's record was refused");
-                        Ok(self.form().map(|f| f.username.trim().to_owned()))
+                        Ok(form.as_ref().map(|f| f.username.trim().to_owned()))
                     }
                     Err(e) => Err(e),
                 };
@@ -587,32 +651,34 @@ impl State {
                             t!("admin.users.created", name = username.unwrap_or_default())
                                 .into_owned(),
                         );
-                        self.dialog = None;
+                        if asked {
+                            self.dialog = None;
+                        }
                         return self.fetch(cx);
                     }
-                    Err(e) => {
-                        let text = err_text(&e, cx.i18n);
-                        if let Some(f) = self.form() {
+                    Err(e) => match form.as_mut() {
+                        Some(f) => {
                             f.busy = false;
-                            f.error = Some(text);
+                            f.error = Some(err_text(&e, cx.i18n));
                         }
-                    }
+                        None => cx.fail(&e),
+                    },
                 }
                 Task::none()
             }
-            Msg::SetActive(id, active, relinquish) => {
+            Msg::SetActive(who, active, relinquish) => {
                 self.busy = true;
-                let id2 = id.clone();
+                let id = who.id.clone();
                 cx.ctx.rest_task(
                     move |r| async move {
                         r.admin_set_active_status(&id, active, relinquish)
                             .await
                             .map(|_| ())
                     },
-                    move |r| Message::Users(Msg::ActiveSet(id2, active, r)),
+                    move |r| Message::Users(Msg::ActiveSet(who, active, r)),
                 )
             }
-            Msg::ActiveSet(id, active, r) => {
+            Msg::ActiveSet(who, active, r) => {
                 self.busy = false;
                 match r {
                     Ok(()) => {
@@ -628,7 +694,8 @@ impl State {
                         if let Some(d) = LastOwnerDetails::from_error(f.error()) {
                             cx.ask(last_owner(
                                 d,
-                                Message::Users(Msg::SetActive(id, active, true)),
+                                &who.clone(),
+                                Message::Users(Msg::SetActive(who, active, true)),
                             ));
                         } else {
                             cx.fail(&f);
@@ -637,7 +704,7 @@ impl State {
                 }
                 Task::none()
             }
-            Msg::Delete(id) => {
+            Msg::Delete(who) => {
                 let erasure = cx
                     .ctx
                     .workspace
@@ -652,36 +719,63 @@ impl State {
                     .unwrap_or_else(|| t!("admin.users.delete_body").into_owned());
                 cx.ask(Confirm::danger(
                     t!("admin.users.delete_title").into_owned(),
-                    body,
-                    Message::Users(Msg::DeleteNow(id, false)),
+                    who.asked(&body),
+                    Message::Users(Msg::DeleteNow(who, false)),
                 ));
                 Task::none()
             }
-            Msg::DeleteNow(id, relinquish) => {
+            Msg::DeleteNow(who, relinquish) => {
                 self.busy = true;
-                let id2 = id.clone();
+                let id = who.id.clone();
                 cx.ctx.rest_task(
                     move |r| async move { r.admin_user_delete(&id, relinquish).await.map(|_| ()) },
-                    move |r| Message::Users(Msg::Deleted(id2, r)),
+                    move |r| Message::Users(Msg::Deleted(who, r)),
                 )
             }
-            Msg::Deleted(id, r) => {
+            Msg::Deleted(who, r) => {
                 self.busy = false;
                 match r {
                     Ok(()) => {
                         cx.ok(t!("admin.users.deleted").into_owned());
-                        self.dialog = None;
+                        if self.open_id().as_deref() == Some(who.id.as_str()) {
+                            self.dialog = None;
+                        }
                         return self.fetch(cx);
                     }
                     Err(f) => match LastOwnerDetails::from_error(f.error()) {
-                        Some(d) => cx.ask(last_owner(d, Message::Users(Msg::DeleteNow(id, true)))),
+                        Some(d) => cx.ask(last_owner(
+                            d,
+                            &who.clone(),
+                            Message::Users(Msg::DeleteNow(who, true)),
+                        )),
                         None => cx.fail(&f),
                     },
                 }
                 Task::none()
             }
-            Msg::ToggleAdmin(username, make) => cx.ctx.rest_task(
+            Msg::AskAdmin(who, make) => {
+                let (title, body) = if make {
+                    (
+                        t!("admin.users.make_admin"),
+                        t!("admin.users.make_admin_body"),
+                    )
+                } else {
+                    (
+                        t!("admin.users.remove_admin"),
+                        t!("admin.users.remove_admin_body"),
+                    )
+                };
+                cx.ask(Confirm::ask(
+                    title.clone().into_owned(),
+                    who.asked(&body),
+                    title.into_owned(),
+                    Message::Users(Msg::ToggleAdmin(who, make)),
+                ));
+                Task::none()
+            }
+            Msg::ToggleAdmin(who, make) => cx.ctx.rest_task(
                 move |r| async move {
+                    let username = who.username;
                     if make {
                         r.roles_add_user("admin", &username, None).await.map(|_| ())
                     } else {
@@ -700,21 +794,21 @@ impl State {
                 }
                 Task::none()
             }
-            Msg::ResetTotp(id) => {
+            Msg::ResetTotp(who) => {
                 cx.ask(Confirm::ask(
                     t!("admin.users.reset_totp").into_owned(),
-                    t!("admin.users.reset_totp_body").into_owned(),
+                    who.asked(&t!("admin.users.reset_totp_body")),
                     t!("admin.users.reset").into_owned(),
-                    Message::Users(Msg::DoReset(Op::ResetTotp(id))),
+                    Message::Users(Msg::DoReset(Op::ResetTotp(who.id))),
                 ));
                 Task::none()
             }
-            Msg::ResetE2e(id) => {
+            Msg::ResetE2e(who) => {
                 cx.ask(Confirm::ask(
                     t!("admin.users.reset_e2e").into_owned(),
-                    t!("admin.users.reset_e2e_body").into_owned(),
+                    who.asked(&t!("admin.users.reset_e2e_body")),
                     t!("admin.users.reset").into_owned(),
-                    Message::Users(Msg::DoReset(Op::ResetE2e(id))),
+                    Message::Users(Msg::DoReset(Op::ResetE2e(who.id))),
                 ));
                 Task::none()
             }
@@ -748,22 +842,28 @@ impl State {
     }
 
     pub fn on_guarded(&mut self, op: &Op, r: &Res<Done>, cx: &mut Cx<'_, '_>) -> Task<Message> {
+        // The dialog of the user that was saved: another one may be open by now.
+        let theirs = matches!(op, Op::UpdateUser { id, .. } if self.open_id().as_ref() == Some(id));
         match (op, r) {
             (Op::UpdateUser { .. }, Ok(Done::User(u))) => {
                 cx.ok(t!("admin.users.saved").into_owned());
-                self.dialog = Some(Dialog::Details(u.clone()));
+                if theirs {
+                    self.dialog = Some(Dialog::Details(u.clone()));
+                }
                 self.fetch(cx)
             }
             // Saved, but the answer's record was refused (guard.rs): nothing
             // to show, so the dialog closes and the list reloads.
             (Op::UpdateUser { .. }, Ok(_)) => {
                 cx.ok(t!("admin.users.saved").into_owned());
-                self.dialog = None;
+                if theirs {
+                    self.dialog = None;
+                }
                 self.fetch(cx)
             }
             (Op::UpdateUser { .. }, Err(e)) => {
                 let text = err_text(e, cx.i18n);
-                match self.form() {
+                match self.form().filter(|_| theirs) {
                     Some(f) => {
                         f.busy = false;
                         f.error = Some(text);
@@ -788,7 +888,10 @@ impl State {
     }
 
     pub fn on_guard_cancelled(&mut self, op: &Op) {
-        if let (Op::UpdateUser { .. }, Some(f)) = (op, self.form()) {
+        let open = self.open_id();
+        if let (Op::UpdateUser { id, .. }, Some(f)) = (op, self.form())
+            && open.as_ref() == Some(id)
+        {
             f.busy = false;
         }
     }
@@ -832,7 +935,7 @@ impl State {
                         chip(t!("admin.users.pending_chip"), ChipKind::Warning),
                         ghost_button(
                             t!("admin.users.activate"),
-                            Some(Message::Users(Msg::SetActive(u.id.clone(), true, false)))
+                            Some(Message::Users(Msg::SetActive(Who::of(u), true, false)))
                         ),
                     ]
                     .spacing(SPACE_1)
@@ -917,6 +1020,7 @@ impl State {
         let can = |p: &str| has_permission(ws, p, None);
         let me = ws.me().map(|m| m.id.clone()).unwrap_or_default();
         let id = u.id.clone();
+        let who = Who::of(u);
         let username = u.username.clone().unwrap_or_default();
         let is_admin = u.roles.iter().any(|r| r == "admin");
         let mut info = column![
@@ -1003,8 +1107,9 @@ impl State {
                     } else {
                         t!("admin.users.activate")
                     },
-                    (!self.busy)
-                        .then(|| Message::Users(Msg::SetActive(id.clone(), !u.is_active(), false))),
+                    (!self.busy).then(|| {
+                        Message::Users(Msg::SetActive(who.clone(), !u.is_active(), false))
+                    }),
                 )
                 .into(),
             );
@@ -1017,7 +1122,7 @@ impl State {
                     } else {
                         t!("admin.users.make_admin")
                     },
-                    m(Msg::ToggleAdmin(username.clone(), !is_admin)),
+                    m(Msg::AskAdmin(who.clone(), !is_admin)),
                 )
                 .into(),
             );
@@ -1029,12 +1134,12 @@ impl State {
                 .bool_or("Accounts_TwoFactorAuthentication_Enabled", true)
         {
             more.push(
-                ghost_button(t!("admin.users.reset_totp"), m(Msg::ResetTotp(id.clone()))).into(),
+                ghost_button(t!("admin.users.reset_totp"), m(Msg::ResetTotp(who.clone()))).into(),
             );
         }
         if can("edit-other-user-e2ee") {
             more.push(
-                ghost_button(t!("admin.users.reset_e2e"), m(Msg::ResetE2e(id.clone()))).into(),
+                ghost_button(t!("admin.users.reset_e2e"), m(Msg::ResetE2e(who.clone()))).into(),
             );
         }
         if can("send-mail")
@@ -1052,7 +1157,7 @@ impl State {
             more.push(
                 danger_button(
                     t!("admin.delete"),
-                    (!self.busy).then(|| Message::Users(Msg::Delete(id.clone()))),
+                    (!self.busy).then(|| Message::Users(Msg::Delete(who.clone()))),
                 )
                 .icon(Icon::Trash2)
                 .into(),
@@ -1073,8 +1178,8 @@ impl State {
     }
 }
 
-fn last_owner(d: LastOwnerDetails, retry: Message) -> Confirm {
-    let mut body = t!("admin.users.last_owner_body").into_owned();
+fn last_owner(d: LastOwnerDetails, who: &Who, retry: Message) -> Confirm {
+    let mut body = who.asked(&t!("admin.users.last_owner_body"));
     if !d.should_change_owner.is_empty() {
         body.push_str("\n\n");
         body.push_str(&t!(
@@ -1324,6 +1429,151 @@ mod tests {
         assert!(f.update().bio.is_none());
     }
 
+    fn someone(id: &str, username: &str) -> AdminUser {
+        AdminUser {
+            id: id.into(),
+            username: Some(username.into()),
+            name: Some(username.to_uppercase()),
+            ..AdminUser::default()
+        }
+    }
+
+    fn saved(id: &str) -> Op {
+        Op::UpdateUser {
+            id: id.into(),
+            data: Box::default(),
+            relinquish: false,
+        }
+    }
+
+    /// The details open for the row clicked last, and an answer about one
+    /// person leaves the dialog of another alone.
+    #[test]
+    fn a_late_answer_opens_no_other_dialog() {
+        let (ann, bob) = (someone("a", "ann"), someone("b", "bob"));
+        super::super::common::with_test_cx(|cx| {
+            let info = |u: &AdminUser| Msg::Info(u.id.clone(), true, Ok(u.clone()));
+            let mut st = State::new();
+            // Two rows clicked, answered in either order.
+            let _ = st.update(Msg::Open("a".into()), cx);
+            let _ = st.update(Msg::Open("b".into()), cx);
+            let _ = st.update(info(&ann), cx);
+            assert_eq!(st.open_id(), None);
+            let _ = st.update(info(&bob), cx);
+            assert_eq!(st.open_id().as_deref(), Some("b"));
+            let _ = st.update(info(&ann), cx);
+            assert_eq!(st.open_id().as_deref(), Some("b"));
+            // What was saved, deleted or created is not what is open.
+            let _ = st.on_guarded(&saved("a"), &Ok(Done::User(Box::new(ann.clone()))), cx);
+            let _ = st.on_guarded(&saved("a"), &Ok(Done::Ok), cx);
+            let _ = st.update(Msg::Deleted(Who::of(&ann), Ok(())), cx);
+            let _ = st.update(Msg::Created(Ok(ann.clone())), cx);
+            assert_eq!(st.open_id().as_deref(), Some("b"));
+            let _ = st.update(Msg::Deleted(Who::of(&bob), Ok(())), cx);
+            assert!(st.dialog.is_none());
+            // Closed, or a new user begun, while the answer was on its way.
+            for away in [Msg::CloseDialog, Msg::New] {
+                let _ = st.update(Msg::Open("a".into()), cx);
+                let _ = st.update(away, cx);
+                let _ = st.update(info(&ann), cx);
+                assert_eq!(st.open_id(), None);
+                st.dialog = None;
+            }
+        });
+    }
+
+    /// The end of one person's save, or of a creation, leaves the form open
+    /// for another alone, busy or not.
+    #[test]
+    fn a_late_answer_changes_no_other_form() {
+        let bob = someone("b", "bob");
+        let failed = || crate::error::Failure::from(rocketchat::Error::Protocol("x".into()));
+        super::super::common::with_test_cx(|cx| {
+            let mut st = State::new();
+            let _ = st.update(Msg::Open("b".into()), cx);
+            let _ = st.update(Msg::Info("b".into(), true, Ok(bob)), cx);
+            let _ = st.update(Msg::Edit, cx);
+            let look = |st: &mut State| {
+                let f = st.form().unwrap();
+                (f.busy, f.error.is_some())
+            };
+            st.form().unwrap().busy = true;
+            let _ = st.on_guarded(&saved("a"), &Err(failed()), cx);
+            assert_eq!(look(&mut st), (true, false), "another's save failed");
+            st.on_guard_cancelled(&saved("a"));
+            assert_eq!(look(&mut st), (true, false), "another's save was cancelled");
+            let _ = st.update(Msg::Created(Err(failed())), cx);
+            assert_eq!(look(&mut st), (true, false), "a creation failed");
+            st.on_guard_cancelled(&saved("b"));
+            assert_eq!(look(&mut st), (false, false), "its own was cancelled");
+            let _ = st.on_guarded(&saved("b"), &Err(failed()), cx);
+            assert_eq!(look(&mut st), (false, true), "its own failed");
+            // A form for a new user that was not sent yet.
+            let _ = st.update(Msg::New, cx);
+            let _ = st.update(Msg::Created(Err(failed())), cx);
+            assert_eq!(look(&mut st), (false, false), "an earlier creation failed");
+            let _ = st.update(Msg::Created(Ok(someone("c", "carl"))), cx);
+            assert!(st.dialog.is_some(), "an earlier creation ended");
+        });
+    }
+
+    /// What cannot be taken back asks first, by the person's username and
+    /// name, and does it to that person.
+    #[test]
+    fn every_hard_question_names_the_person() {
+        let who = Who::of(&someone("b", "bob"));
+        let last =
+            || {
+                Err(crate::error::Failure::from(rocketchat::Error::from_response(
+            400,
+            None,
+            br#"{"success":false,"error":"user-last-owner","errorType":"user-last-owner",
+                "details":{"shouldChangeOwner":["r"],"shouldBeRemoved":[]}}"#,
+        )))
+            };
+        let hard = [
+            Msg::AskAdmin(who.clone(), true),
+            Msg::AskAdmin(who.clone(), false),
+            Msg::Delete(who.clone()),
+            Msg::ResetTotp(who.clone()),
+            Msg::ResetE2e(who.clone()),
+            Msg::Deleted(who.clone(), last()),
+            Msg::ActiveSet(who.clone(), false, last()),
+        ];
+        for m in hard {
+            let what = format!("{m:?}");
+            let asked = super::super::common::with_test_cx(|cx| {
+                let _ = State::new().update(m, cx);
+                cx.confirm.take()
+            });
+            let asked = asked.unwrap_or_else(|| panic!("no question: {what}"));
+            assert!(
+                asked.body.starts_with("@bob (BOB)\n"),
+                "{what}: {}",
+                asked.body
+            );
+            let yes = match *asked.yes {
+                Message::Users(
+                    Msg::ToggleAdmin(w, _) | Msg::DeleteNow(w, _) | Msg::SetActive(w, ..),
+                ) => w.id,
+                Message::Users(Msg::DoReset(Op::ResetTotp(id) | Op::ResetE2e(id))) => id,
+                m => panic!("{m:?}"),
+            };
+            assert_eq!(yes, "b", "{what}");
+        }
+    }
+
+    #[test]
+    fn a_long_or_missing_name_still_tells_who() {
+        let mut u = someone("b", "bob");
+        u.name = Some("n".repeat(500));
+        let label = Who::of(&u).label();
+        assert!(label.starts_with("@bob (nnn") && label.chars().count() < 100);
+        u.username = None;
+        u.name = None;
+        assert_eq!(Who::of(&u).label(), "b");
+    }
+
     #[test]
     fn created_user_refused_reads_as_done() {
         let mut st = State::new();
@@ -1390,6 +1640,7 @@ mod tests {
         let u: AdminUser = serde_json::from_value(record).unwrap();
         let mut st = State::new();
         super::super::common::with_test_cx(|cx| {
+            let _ = st.update(Msg::Open(u.id.clone()), cx);
             let _ = st.update(Msg::Info(u.id.clone(), true, Ok(u.clone())), cx);
             let _ = st.update(Msg::Edit, cx);
             for m in msgs {

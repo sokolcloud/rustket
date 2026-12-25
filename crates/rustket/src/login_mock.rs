@@ -99,7 +99,8 @@ async fn serve(
         gate.acquire().await.unwrap().forget();
         r#"{"status":"success","data":{"userId":"U1","authToken":"T1","me":{"_id":"U1","username":"u1"}}}"#
     } else {
-        r#"{"status":"success","success":true,"data":{"message":"You've been logged out!"}}"#
+        // As the server's logout.
+        ""
     };
     let resp = format!(
         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",

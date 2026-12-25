@@ -38,6 +38,9 @@ pub enum StarJob {
 #[derive(Debug, Clone)]
 struct Queued {
     sid: ServerId,
+    /// The session generation it was asked in: another account's change is
+    /// not made.
+    epoch: u64,
     rid: String,
     mid: String,
     job: StarJob,
@@ -66,6 +69,12 @@ impl StarKept {
     /// Whether changes of `job` wait (Settings shows its job as busy).
     pub fn has_job(&self, job: StarJob) -> bool {
         self.queue.iter().any(|q| q.job == job)
+    }
+
+    /// The session generations of what waits.
+    #[cfg(test)]
+    pub(super) fn waiting(&self) -> Vec<u64> {
+        self.queue.iter().map(|q| q.epoch).collect()
     }
 
     /// Queues `q` once. The user's Later removals go before the kept
@@ -97,6 +106,14 @@ impl StarKept {
 }
 
 impl App {
+    /// Drops the changes of ended sign-ins, so that the same change asked
+    /// again is not taken for one that waits already.
+    fn forget_ended_stars(&mut self) {
+        let servers = &self.servers;
+        let current = |q: &Queued| servers.get(&q.sid).is_some_and(|s| s.is_current(q.epoch));
+        self.star_kept.queue.retain(current);
+    }
+
     /// Kept threads of signed-in account `sid` whose parent is not starred
     /// (as far as the sidebar knows: the starred-threads switch is on). A
     /// kept thread whose rid or tmid is over [`rocketchat::bound::MAX_ID`]
@@ -118,6 +135,7 @@ impl App {
 
     /// Queues the kept threads of every signed-in account with a session.
     pub(super) fn star_kept_threads(&mut self) -> Task<Message> {
+        self.forget_ended_stars();
         let sids: Vec<ServerId> = self
             .servers
             .values()
@@ -125,9 +143,11 @@ impl App {
             .map(|s| s.id.clone())
             .collect();
         for sid in sids {
+            let epoch = self.epoch_of(&sid);
             for (rid, tmid) in self.kept_unstarred(&sid) {
                 self.star_kept.push(Queued {
                     sid: sid.clone(),
+                    epoch,
                     rid,
                     mid: tmid,
                     job: StarJob::KeptThread,
@@ -145,6 +165,8 @@ impl App {
         sid: &ServerId,
         items: Vec<(String, String)>,
     ) -> Task<Message> {
+        self.forget_ended_stars();
+        let epoch = self.epoch_of(sid);
         for (rid, mid) in items {
             // Unstarred in the view at once; the call reverts a failure.
             let shown = self.servers.get_mut(sid).and_then(|s| {
@@ -159,6 +181,7 @@ impl App {
             });
             self.star_kept.push(Queued {
                 sid: sid.clone(),
+                epoch,
                 rid,
                 mid,
                 job: StarJob::ClearDone,
@@ -178,6 +201,9 @@ impl App {
             let Some(s) = self.servers.get_mut(&q.sid) else {
                 continue;
             };
+            if !s.is_current(q.epoch) {
+                continue;
+            }
             if s.session.is_none() {
                 // Signed out meanwhile: the view shows the star again.
                 if let Some(m) = &q.shown {
@@ -276,12 +302,13 @@ impl App {
         job: Option<StarJob>,
         result: Result<(), Failure>,
     ) -> Task<Message> {
+        if !self.is_current(&sid, epoch) {
+            return Task::none();
+        }
         match result {
             Ok(()) => {
                 if !on {
-                    if let Some(s) = self.servers.get_mut(&sid)
-                        && s.is_current(epoch)
-                    {
+                    if let Some(s) = self.servers.get_mut(&sid) {
                         s.workspace.later_unstarred(&m.id);
                     }
                     return self.set_later(&sid, LaterEdit::Forget { mid: m.id });
@@ -290,9 +317,7 @@ impl App {
             }
             Err(e) => {
                 tracing::warn!(server = %sid, on, error = %e, "message star failed");
-                if let Some(s) = self.servers.get_mut(&sid)
-                    && s.is_current(epoch)
-                {
+                if let Some(s) = self.servers.get_mut(&sid) {
                     s.workspace.set_message_starred(&m, !on);
                 }
                 if let Some(job) = job {
@@ -350,8 +375,10 @@ impl App {
                 .unwrap_or(RATE_LIMIT_PAUSE)
                 .min(crate::cache::MAX_RETRY_AFTER);
             self.star_kept.not_before = Some(Instant::now() + wait);
+            let epoch = self.epoch_of(&sid);
             self.star_kept.queue.push_front(Queued {
                 sid,
+                epoch,
                 rid,
                 mid,
                 job,
@@ -397,6 +424,7 @@ mod tests {
     fn q(mid: &str, job: StarJob) -> Queued {
         Queued {
             sid: ServerId("s".into()),
+            epoch: 0,
             rid: "r".into(),
             mid: mid.into(),
             job,

@@ -196,6 +196,9 @@ impl RestClient {
             auth_token: text(auth_token, "authToken")?,
             me: me.kept().flatten(),
         };
+        if !can_be_user_id(&data.user_id) {
+            return Err(Error::Protocol("the login's user id is not one".into()));
+        }
         self.set_credentials(Some(data.credentials()));
         Ok(data)
     }
@@ -321,6 +324,14 @@ impl RestClient {
         )
         .await
     }
+}
+
+/// Whether an answer's `userId` can be one: it goes into a request header
+/// and into the names of what is stored for the account. The server's ids
+/// are alphanumeric, imported ones may hold dots, dashes or underscores.
+fn can_be_user_id(id: &str) -> bool {
+    let ok = |c: char| c.is_ascii_graphic() && !matches!(c, ':' | '/' | '\\');
+    id.len() <= crate::bound::MAX_ID && id.chars().all(ok) && id.chars().any(|c| c != '.')
 }
 
 #[cfg(test)]

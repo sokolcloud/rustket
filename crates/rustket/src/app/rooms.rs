@@ -256,7 +256,8 @@ impl App {
                 let Some(rest) = s.session.as_ref().map(|h| h.rest().clone()) else {
                     return Task::none();
                 };
-                Task::perform(
+                let s2 = sid.clone();
+                let task = Task::perform(
                     async move {
                         match call {
                             sidebar::ThreadCall::MarkRead => rest.read_thread(&tmid).await,
@@ -267,17 +268,20 @@ impl App {
                         }
                         .map_err(Failure::from)
                     },
-                    move |r| Message::SidebarThreadDone(sid.clone(), call, r),
-                )
+                    move |r| Message::SidebarThreadDone(s2.clone(), call, r),
+                );
+                self.answers(&sid, task)
             }
             sidebar::Out::Favorite { rid, on } => {
                 let Some(rest) = s.session.as_ref().map(|h| h.rest().clone()) else {
                     return Task::none();
                 };
-                Task::perform(
+                let s2 = sid.clone();
+                let task = Task::perform(
                     async move { rest.rooms_favorite(&rid, on).await.map_err(Failure::from) },
-                    move |r| Message::SidebarFavoriteDone(sid.clone(), on, r),
-                )
+                    move |r| Message::SidebarFavoriteDone(s2.clone(), on, r),
+                );
+                self.answers(&sid, task)
             }
             sidebar::Out::Flag(edit) => self.set_flag(&sid, edit),
             sidebar::Out::Layout(e) => {
@@ -602,16 +606,16 @@ impl App {
         else {
             return close;
         };
-        let (sid, rid) = (sid.clone(), rid.to_owned());
+        let (s2, rid) = (sid.clone(), rid.to_owned());
         let call = Task::perform(
             async move {
                 rest.subscriptions_unread(&rid, Some(&mid))
                     .await
                     .map_err(Failure::from)
             },
-            move |r| Message::MarkedUnread(sid.clone(), r),
+            move |r| Message::MarkedUnread(s2.clone(), r),
         );
-        Task::batch([close, call])
+        Task::batch([close, self.answers(sid, call)])
     }
 
     /// The "create discussion" dialog with `rid` as the parent room
