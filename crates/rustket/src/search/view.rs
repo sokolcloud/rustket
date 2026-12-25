@@ -570,14 +570,8 @@ impl SearchView {
             .ts
             .map(|d| crate::format::moment(d.timestamp_millis(), c.local_now, c.prefs.clock_24h))
             .unwrap_or_default();
-        let src = c.images.avatar(
-            c.server_id,
-            c.server,
-            &Avatar::User {
-                username: username.clone(),
-            },
-            &name,
-        );
+        let face = Avatar::User { username };
+        let src = c.images.avatar(c.server_id, c.server, &face, &name);
         // Rows are rebuilt only when what they show changes (many rows,
         // views on every update).
         let key = (
@@ -592,7 +586,10 @@ impl SearchView {
                 rustket_ui::theme::generation(),
             ),
             crate::i18n::cache_tag(),
-            c.images.generation(c.server_id),
+            (
+                c.images.generation(c.server_id),
+                c.images.state(&Images::avatar_url(c.server, &face)),
+            ),
         );
         lazy(key, move |_| {
             let snip = self.snippet(m, &words, SNIPPET_CHARS);
@@ -718,6 +715,46 @@ mod tests {
                 assert_eq!(o.ink_beyond, 0, "{name} at {width}");
             }
         }
+    }
+
+    /// A result's row shows the face of its author when that comes later than
+    /// the row.
+    #[test]
+    fn a_result_shows_a_face_that_comes_later() {
+        let sid = ServerId("s".into());
+        let url = ServerUrl::parse("http://chat.test").unwrap();
+        let ws = Workspace::new();
+        let (prefs, state) = (UiPrefs::default(), SearchState::default());
+        let (now, local_now) = (Instant::now(), Local::now());
+        let view = SearchView::new(String::new());
+        let hit = RcMessage {
+            id: "m".into(),
+            msg: "hello".into(),
+            u: rocketchat::models::UserRef {
+                username: Some("bob".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let words = std::rc::Rc::from(Vec::new());
+        let images = [Images::new(None), Images::with_face(&sid, &url, "bob")];
+        let rows = images.each_ref().map(|images| {
+            let c = Ctx {
+                server_id: &sid,
+                server: &url,
+                workspace: &ws,
+                images,
+                prefs: &prefs,
+                state: &state,
+                online: true,
+                now,
+                local_now,
+            };
+            view.hit_row(&c, &hit, Origin::Server, &words)
+        });
+        let seen = crate::tree_probe::texts_in_turn(rows);
+        let initials = |i: usize| seen[i].iter().any(|t| t == "B");
+        assert!(initials(0) && !initials(1), "{seen:?}");
     }
 
     /// `s5-*.png` and `s9-*.png` for the overflow pictures.

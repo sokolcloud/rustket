@@ -2837,6 +2837,42 @@ mod tests {
         });
     }
 
+    /// An own message that waits to be sent can be older than the loaded
+    /// history: it does not end the way to a message above that.
+    #[tokio::test]
+    async fn a_jump_goes_past_an_old_waiting_message() {
+        for asked_before in [false, true] {
+            let mut ws = workspace();
+            let prefs = UiPrefs::default();
+            in_room(&mut ws, &prefs, |ctx| {
+                let (mut rv, _) = RoomView::open(ctx);
+                let ticket = page_in_flight(ctx.workspace);
+                let goal = RcDate::from_millis(1_000_000);
+                if asked_before {
+                    let _ = rv.timeline.jump_to("H", goal, ctx);
+                }
+                let page = vec![from_bob("n1", 2_000_000), from_bob("n2", 3_000_000)];
+                deliver(&mut rv, ctx, ticket, page);
+                ctx.workspace.add_pending(from_bob("waits", 100_000));
+                let a = if asked_before {
+                    let ch = ctx.workspace.take_changes();
+                    rv.timeline.on_changes(&ch, ctx)
+                } else {
+                    rv.timeline.jump_to("H", goal, ctx)
+                };
+                assert!(
+                    a.effects.iter().any(|e| matches!(e, Effect::LoadOlder)),
+                    "asked before {asked_before}"
+                );
+                let ticket = ctx.workspace.begin_load_older_ticket("R1").unwrap();
+                let page = vec![from_bob("old", 500_000), from_bob("H", 1_000_000)];
+                deliver(&mut rv, ctx, ticket, page);
+                settle(&mut rv, ctx);
+                assert_eq!(rv.timeline.selected(), Some("H"));
+            });
+        }
+    }
+
     /// The thread panel fetches the head at the same time as the room's
     /// first page and puts it into the room timeline (`Msg::Parent` →
     /// `apply_message`). Selected then, the view froze at it and the page

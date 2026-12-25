@@ -485,16 +485,10 @@ impl Timeline {
             self.seek = None;
             return self.select(mid, ctx);
         }
-        let older = match (ts, tl.oldest()) {
-            (Some(ts), Some(oldest)) => oldest
-                .ts
-                .is_none_or(|o| ts.timestamp_millis() < o.timestamp_millis()),
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
-        let p = &tl.pagination;
         match ts {
-            Some(ts) if older && (p.has_more_before || p.loading_before) => {
+            // Not by the oldest message held: an own one that waits to be sent
+            // can stand above history that is not loaded.
+            Some(ts) if tl.unloaded_after(ts.timestamp_millis()) => {
                 self.seek = Some(Seek {
                     mid: Some(mid.to_owned()),
                     ts: ts.timestamp_millis(),
@@ -542,11 +536,11 @@ impl Timeline {
         if p.loading_before {
             return Action::none();
         }
-        let reached = tl
-            .oldest()
-            .and_then(|m| m.ts)
-            .is_some_and(|o| o.timestamp_millis() <= seek.ts);
-        if reached || !p.has_more_before || p.error.is_some() || seek.pages >= SEEK_PAGES {
+        if !tl.unloaded_after(seek.ts)
+            || !p.has_more_before
+            || p.error.is_some()
+            || seek.pages >= SEEK_PAGES
+        {
             self.seek = None;
             return Action::effect(Effect::Toast(
                 BannerKind::Info,

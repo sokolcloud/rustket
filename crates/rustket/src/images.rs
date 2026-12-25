@@ -648,6 +648,20 @@ impl Images {
     }
 
     /// Number of queued requests.
+    /// Images that hold the picture of user `username`.
+    #[cfg(test)]
+    pub(crate) fn with_face(server_id: &ServerId, server: &ServerUrl, username: &str) -> Self {
+        let mut images = Self::new(None);
+        let face = Avatar::User {
+            username: username.to_owned(),
+        };
+        let mut px = ::image::RgbaImage::new(2, 2);
+        px.fill(0x80);
+        let url = Self::avatar_url(server, &face);
+        images.finish(server_id, 0, url, Ok(Fetched::Image(loaded(px))));
+        images
+    }
+
     #[cfg(test)]
     pub(crate) fn queued(&self) -> usize {
         self.wanted.borrow().len()

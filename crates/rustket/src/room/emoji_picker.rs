@@ -6,10 +6,11 @@
 //! Strings: `locales/room_composer.yml` (`room_composer.emoji.*`).
 
 use std::cell::RefCell;
-use std::sync::{LazyLock, RwLock};
+use std::ops::Range;
+use std::sync::{Arc, LazyLock, RwLock};
 
 use crate::i18n::t;
-use iced::widget::{button, column, container, row, scrollable, text_input};
+use iced::widget::{button, column, container, keyed_column, row, scrollable, space, text_input};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::ServerUrl;
 use rustket_core::emoji::{self, CategoryKind, EmojiCategory, ResolvedEmoji};
@@ -26,6 +27,10 @@ pub const SEARCH_ID: &str = "emoji-picker-search";
 /// Emoji per grid row.
 const COLUMNS: usize = 9;
 const CELL: f32 = 36.0;
+/// Rows of the grid in sight.
+const VISIBLE_ROWS: usize = 7;
+/// Rows built above and below them.
+const SPARE_ROWS: usize = 4;
 /// Room for the grid's scrollbar next to the last column.
 const SCROLLBAR_WIDTH: f32 = 10.0;
 const SCROLLBAR_GAP: f32 = 4.0;
@@ -84,6 +89,8 @@ pub enum Message {
     Pick(String),
     Tone(u8),
     ToggleTones,
+    /// The grid was scrolled to this offset.
+    Scrolled(f32),
     Close,
 }
 
@@ -108,7 +115,8 @@ pub struct EmojiPicker {
     pub query: String,
     tab: Option<Tab>,
     tones_open: bool,
-    cache: RefCell<Option<(CacheKey, Vec<Cell>)>>,
+    offset: f32,
+    cache: RefCell<Option<(CacheKey, Arc<[Cell]>)>>,
 }
 
 impl EmojiPicker {
@@ -140,6 +148,7 @@ impl EmojiPicker {
                 self.tones_open = false;
             }
             Message::ToggleTones => self.tones_open = !self.tones_open,
+            Message::Scrolled(y) => self.offset = y,
             Message::Close => return Some(Event::Close),
         }
         None
@@ -154,7 +163,7 @@ impl EmojiPicker {
         })
     }
 
-    fn cells(&self, ws: &Workspace) -> Vec<Cell> {
+    fn cells(&self, ws: &Workspace) -> Arc<[Cell]> {
         let recent = recent();
         let tab = if self.query.trim().is_empty() {
             Some(self.current_tab(&recent))
@@ -187,7 +196,7 @@ impl EmojiPicker {
             }
             Cell { key, emoji }
         };
-        let cells: Vec<Cell> = match tab {
+        let cells: Arc<[Cell]> = match tab {
             None => ws
                 .emoji()
                 .search(&self.query, SEARCH_LIMIT)
@@ -229,7 +238,7 @@ impl EmojiPicker {
         server: &ServerUrl,
         images: &Images,
     ) {
-        for c in self.cells(ws) {
+        for c in self.cells(ws).iter() {
             if let Some(url) = c.emoji.custom_url(server) {
                 images.want(ImageRequest::new(server_id.clone(), url));
             }
@@ -277,9 +286,15 @@ impl EmojiPicker {
         }
 
         let cells = self.cells(ws);
-        let mut grid = column![].spacing(0);
+        // The rows out of sight are empty space of their height. By number: a
+        // button that is held keeps to its row while the grid scrolls.
+        let rows = cells.len().div_ceil(COLUMNS);
+        let built = built_rows(self.offset, rows);
+        let gap = |rows: usize| space().height(Length::Fixed(CELL * rows as f32));
+        let mut grid = keyed_column([]).push(usize::MAX, gap(built.start));
         if cells.is_empty() {
             grid = grid.push(
+                0,
                 container(
                     text(t!("room_composer.emoji.no_results"))
                         .size(TEXT_CAPTION)
@@ -288,7 +303,8 @@ impl EmojiPicker {
                 .padding(SPACE_2),
             );
         }
-        for chunk in cells.chunks(COLUMNS) {
+        let chunks = cells.chunks(COLUMNS).enumerate();
+        for (i, chunk) in chunks.skip(built.start).take(built.len()) {
             let mut r = row![].spacing(0);
             for c in chunk {
                 let glyph = emoji_glyph_with(&c.emoji, server_id, server, images, 24.0);
@@ -301,8 +317,9 @@ impl EmojiPicker {
                         .on_press(Message::Pick(c.key.clone())),
                 );
             }
-            grid = grid.push(r);
+            grid = grid.push(i, r);
         }
+        grid = grid.push(usize::MAX - 1, gap(rows - built.end));
 
         let section = if searching {
             t!("room_composer.emoji.search_results").into_owned()
@@ -370,7 +387,8 @@ impl EmojiPicker {
             .push(
                 scrollable(grid)
                     .spacing(SCROLLBAR_GAP)
-                    .height(Length::Fixed(CELL * 7.0))
+                    .on_scroll(|v| Message::Scrolled(v.absolute_offset().y))
+                    .height(Length::Fixed(CELL * VISIBLE_ROWS as f32))
                     .style(style::scrollable),
             );
         container(body.padding(SPACE_2))
@@ -380,6 +398,14 @@ impl EmojiPicker {
             .style(style::container_popover)
             .into()
     }
+}
+
+/// The rows of `rows` built for a grid scrolled to `offset`.
+fn built_rows(offset: f32, rows: usize) -> Range<usize> {
+    // A list that became shorter stands at its end until the grid says so.
+    let first = ((offset / CELL) as usize).min(rows.saturating_sub(VISIBLE_ROWS));
+    let end = first + VISIBLE_ROWS + 1 + SPARE_ROWS;
+    first.saturating_sub(SPARE_ROWS)..end.min(rows)
 }
 
 /// `key` with skin tone `tone` when the emoji has tones.
@@ -476,5 +502,120 @@ mod tests {
             assert_kept(&mut tree, &view, scrollable_tag(), step);
             assert_kept(&mut tree, &view, text_input_tag(), step);
         }
+    }
+
+    /// Only the rows in sight are built, with a few around them: wherever the
+    /// grid stands it shows what a whole one would, and it is as high.
+    #[test]
+    fn the_grid_builds_the_rows_in_sight() {
+        use iced::advanced::widget::{Id, Operation, operation::Scrollable};
+        use iced::{Event, Point, Rectangle, Size, Vector, mouse, window};
+        use iced_runtime::user_interface::{Cache, UserInterface};
+
+        #[derive(Default)]
+        struct Grid {
+            /// Its place, the height of what it holds, how far it is scrolled.
+            at: Option<(Rectangle, f32, f32)>,
+            texts: Vec<(String, Point)>,
+        }
+        impl Operation for Grid {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn scrollable(
+                &mut self,
+                _: Option<&Id>,
+                bounds: Rectangle,
+                content: Rectangle,
+                translation: Vector,
+                _: &mut dyn Scrollable,
+            ) {
+                self.at = Some((bounds, content.height, translation.y));
+            }
+            fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
+                if self.at.is_some() {
+                    self.texts.push((text.to_owned(), bounds.center()));
+                }
+            }
+        }
+
+        let ws = Workspace::new();
+        let sid = ServerId("s".into());
+        let url = ServerUrl::parse("http://chat.test").unwrap();
+        let images = Images::new(None);
+        let mut p = EmojiPicker::new();
+        p.update(Message::Tab(Tab::Unicode(EmojiCategory::People)));
+        let mut renderer = crate::tree_probe::renderer();
+        let mut cache = Cache::default();
+        let size = Size::new(400.0, 400.0);
+        let mut seen = Vec::new();
+        let down = |y: f32| (None, -y);
+        for (first, by) in [
+            down(0.0),
+            down(50.0),
+            down(400.0),
+            down(1e6),
+            down(-90.0),
+            // Shorter than the place it stood at, then long again.
+            (Some(Message::Query("cat".into())), 0.0),
+            (Some(Message::Query(String::new())), 0.0),
+            down(-1e6),
+        ] {
+            if let Some(m) = first {
+                p.update(m);
+            }
+            // The wheel turns, then a frame is drawn, then the next one.
+            let redraw =
+                || Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
+            for turn in [Some(by), None, None] {
+                let mut told = Vec::new();
+                let view = p.view(&ws, &sid, &url, &images, None);
+                let mut ui = UserInterface::build(view, size, cache, &mut renderer);
+                let cursor = mouse::Cursor::Available(Point::new(150.0, 200.0));
+                let event = turn.map_or_else(redraw, |y| {
+                    Event::Mouse(mouse::Event::WheelScrolled {
+                        delta: mouse::ScrollDelta::Pixels { x: 0.0, y },
+                    })
+                });
+                let clipboard = &mut iced::advanced::clipboard::Null;
+                let _ = ui.update(&[event], cursor, &mut renderer, clipboard, &mut told);
+                cache = ui.into_cache();
+                for m in told {
+                    p.update(m);
+                }
+            }
+            let view = p.view(&ws, &sid, &url, &images, None);
+            let mut ui = UserInterface::build(view, size, cache, &mut renderer);
+            let mut grid = Grid::default();
+            ui.operate(&renderer, &mut grid);
+            cache = ui.into_cache();
+            let (at, height, offset) = grid.at.unwrap();
+            seen.push(offset);
+            let cells = p.cells(&ws);
+            let rows = cells.len().div_ceil(COLUMNS);
+            let whole = rows.max(VISIBLE_ROWS) as f32 * CELL;
+            assert!((height - whole).abs() < 0.5, "{height} for {rows}");
+            let most = (VISIBLE_ROWS + 1 + 2 * SPARE_ROWS) * COLUMNS;
+            assert!(grid.texts.len() <= most, "{} built", grid.texts.len());
+            for (i, c) in cells.iter().enumerate() {
+                let y = (i / COLUMNS) as f32 * CELL + CELL / 2.0;
+                if y + CELL / 2.0 <= offset || y - CELL / 2.0 >= offset + at.height {
+                    continue;
+                }
+                let x = at.x + (i % COLUMNS) as f32 * CELL + CELL / 2.0;
+                let ResolvedEmoji::Unicode(glyph) = &c.emoji else {
+                    panic!("{c:?}");
+                };
+                let drawn = grid.texts.iter().any(|(t, p)| {
+                    t.as_str() == &**glyph && (p.x - x).abs() < 2.0 && (p.y - at.y - y).abs() < 2.0
+                });
+                assert!(drawn, "{} at {offset}", c.key);
+            }
+        }
+        assert!(
+            seen[1] > 0.0 && seen[3] > 1000.0 && seen[5] < 1000.0,
+            "{seen:?}"
+        );
+        assert_eq!(seen[7], 0.0);
     }
 }

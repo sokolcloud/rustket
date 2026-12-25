@@ -314,14 +314,23 @@ pub enum BodyState {
     WaitingKeys,
 }
 
-/// The core's decision (`rustket_core::e2e::status::body_state`).
+/// The core's decision (`rustket_core::e2e::status::body_state`), but for a
+/// room without its key while the password waits to be saved: saving it brings
+/// no key, a member has to share it.
 pub fn body_state(ws: &Workspace, rid: &str) -> Option<BodyState> {
     use rustket_core::e2e::status::{self, BodyState as Core};
     Some(match status::body_state(ws, rid)? {
+        Core::SavePassword if waits_for_key(ws, rid) => BodyState::WaitingKeys,
         Core::SavePassword => BodyState::SavePassword,
         Core::EnterPassword => BodyState::EnterPassword,
         Core::WaitingKeys => BodyState::WaitingKeys,
     })
+}
+
+fn waits_for_key(ws: &Workspace, rid: &str) -> bool {
+    use rustket_core::e2e::RoomE2eState;
+    ws.e2e()
+        .is_some_and(|m| m.room_state(rid) == RoomE2eState::WaitingKeys)
 }
 
 /// The room body replacement, if any.
@@ -664,5 +673,37 @@ mod tests {
         assert!(composer_hint::<()>(&w, "r").is_none());
         assert!(header_icon::<()>(&w, "r").is_some());
         assert!(header_icon::<()>(&ws(RoomType::Private, false, true), "r").is_none());
+    }
+
+    /// A room whose key this device lacks waits for a member, also while the
+    /// password still has to be saved: saving it brings no key.
+    #[tokio::test]
+    async fn a_room_without_its_key_waits_while_the_password_is_unsaved() {
+        use rustket_core::e2e::AccountE2eState;
+        let url = crate::e2e::shown::tests::stub_server(r#"{"success":true}"#.into()).await;
+        let store = std::sync::Arc::new(rustket_core::secrets::MemoryStore::new());
+        let mgr = crate::e2e::tests::manager(&url, store);
+        mgr.start().await.unwrap();
+        assert_eq!(mgr.account_state(), AccountE2eState::SavePassword);
+        let room = Room {
+            id: "r".into(),
+            t: RoomType::Private,
+            encrypted: Some(true),
+            e2e_key_id: Some("kid-elsewhere".into()),
+            ..Default::default()
+        };
+        let mut w = ws(RoomType::Private, true, false);
+        w.apply_room(Change::Updated, room.clone());
+        w.set_e2e(Some(mgr.clone()));
+        assert_eq!(body_state(&w, "r"), Some(BodyState::SavePassword));
+        mgr.update_room(&room).await;
+        mgr.update_subscription(&Subscription {
+            id: "sub-r".into(),
+            rid: "r".into(),
+            t: RoomType::Private,
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(body_state(&w, "r"), Some(BodyState::WaitingKeys));
     }
 }

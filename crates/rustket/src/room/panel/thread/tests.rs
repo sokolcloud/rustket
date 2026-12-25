@@ -1895,3 +1895,88 @@ fn the_next_connection_asks_for_a_threads_failed_page() {
     let _ = p.on_reconnect(&mut env.ctx());
     assert!(loading(&env));
 }
+
+/// Hidden replies (`n` system messages from `from` on, newest last).
+fn hidden(from: i64, n: i64) -> Vec<RcMessage> {
+    (from..from + n)
+        .map(|i| {
+            let mut m = message(&format!("h{i}"), "bob", T0 + i, Some("P"));
+            m.t = Some("uj".into());
+            m
+        })
+        .collect()
+}
+
+fn hide_joins(env: &mut Env) {
+    env.ws.apply_setting(
+        rustket_core::workspace::Change::Updated,
+        Setting {
+            id: "Hide_System_Messages".into(),
+            value: json!(["uj"]),
+            ..Default::default()
+        },
+    );
+}
+
+/// A page of hidden replies only shows nothing: the panel asks for the next
+/// one by itself, from the first page on, until a reply shows or the
+/// thread's start is reached.
+#[test]
+fn a_page_of_hidden_replies_asks_for_the_next() {
+    let mut env = Env::new(None);
+    hide_joins(&mut env);
+    env.ws.apply_message(parent(100));
+    let mut t = Thread::new("R1", "P");
+    let _ = t.activate(&mut env.ctx());
+    let loading = |env: &Env| env.ws.thread("P").unwrap().pagination.loading_before;
+    for (from, offset) in [(200, 0), (150, 50)] {
+        let answer = page(hidden(from, 50), offset, 150);
+        let _ = t.update(Msg::Page(t.ticket.unwrap(), Ok(answer)), &mut env.ctx());
+        assert!(loading(&env), "after {offset}");
+    }
+    let shown = page(vec![message("r1", "bob", T0 + 1, Some("P"))], 100, 150);
+    let _ = t.update(Msg::Page(t.ticket.unwrap(), Ok(shown)), &mut env.ctx());
+    assert!(!loading(&env), "a reply is shown");
+}
+
+/// A server whose thread never ends is not asked for ever.
+#[test]
+fn hidden_replies_without_an_end_stop_by_themselves() {
+    let mut env = Env::new(None);
+    hide_joins(&mut env);
+    env.ws.apply_message(parent(100));
+    let mut t = Thread::new("R1", "P");
+    let _ = t.activate(&mut env.ctx());
+    let mut asked = 0;
+    while env.ws.thread("P").unwrap().pagination.loading_before {
+        asked += 1;
+        assert!(asked < 100);
+        let answer = page(hidden(1_000 - asked, 1), 0, 10_000);
+        let _ = t.update(Msg::Page(t.ticket.unwrap(), Ok(answer)), &mut env.ctx());
+    }
+    assert_eq!(asked, 1 + i64::from(OWN_PAGES));
+}
+
+/// A first page that was refused is asked again on the next connection, also
+/// when nothing or only a live reply stands in its place.
+#[test]
+fn a_refused_first_page_is_asked_on_the_next_connection() {
+    for live in [false, true] {
+        let mut env = Env::new(None);
+        env.ws.apply_message(parent(1));
+        let mut t = Thread::new("R1", "P");
+        let _ = t.activate(&mut env.ctx());
+        let _ = t.update(
+            Msg::Page(t.ticket.unwrap(), Err("busy".into())),
+            &mut env.ctx(),
+        );
+        if live {
+            env.ws
+                .apply_message(message("r1", "bob", T0 + 1, Some("P")));
+        }
+        let loading = |env: &Env| env.ws.thread("P").unwrap().pagination.loading_before;
+        assert!(!loading(&env));
+        let _ = t.on_reconnect(&mut env.ctx());
+        assert!(loading(&env), "live {live}");
+    }
+}

@@ -10,6 +10,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use crate::i18n::t;
 use iced::widget::{column, container, row, space};
 use iced::{Alignment, Element, Length};
+use rocketchat::ServerUrl;
 use rocketchat::models::{Message, VideoConference};
 use rustket_core::Workspace;
 use rustket_core::room_list::Avatar;
@@ -24,16 +25,28 @@ use rustket_ui::widget::{
 };
 
 use super::CallAction;
+use crate::images::Images;
 use crate::room::render::{RenderCtx, RenderMsg};
 
-/// Part of a row's `lazy` key: changes when the call's info changes.
-pub fn key(ws: &Workspace, msg: &Message) -> u64 {
+/// Part of a row's `lazy` key: changes when the call's info changes or a
+/// face of it arrives.
+pub fn key(ws: &Workspace, images: &Images, server: &ServerUrl, msg: &Message) -> u64 {
     let Some(id) = call_id(msg) else {
         return 0;
     };
     let mut h = DefaultHasher::new();
     id.hash(&mut h);
     ws.videoconf().version(id).hash(&mut h);
+    if let Some(InfoState::Loaded(v)) = ws.videoconf().state(id) {
+        for u in CallCard::of(v).faces {
+            let face = Avatar::User {
+                username: u.username,
+            };
+            images
+                .state(&Images::avatar_url(server, &face))
+                .hash(&mut h);
+        }
+    }
     h.finish()
 }
 

@@ -36,6 +36,8 @@ use crate::session::SessionHandle;
 /// over the room column, like the web's `max-width: 855px`).
 pub const WIDTH: f32 = 440.0;
 pub const WIDTH_EXPANDED: f32 = 855.0;
+/// Pages asked in a row without the person while nothing new is shown.
+const OWN_PAGES: u32 = 20;
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -109,6 +111,8 @@ pub struct Thread {
     opened: bool,
     /// The last page request.
     ticket: Option<PageTicket>,
+    /// Pages asked in a row by a page that showed nothing ([`OWN_PAGES`]).
+    own_pages: u32,
     /// The flag menu of the header is open.
     flag_menu: bool,
     /// The follow request last sent from this panel, for a parent whose
@@ -141,6 +145,7 @@ impl Thread {
             stamp: 0,
             opened: false,
             ticket: None,
+            own_pages: 0,
             flag_menu: false,
             follow_sent: None,
         }
@@ -290,21 +295,29 @@ impl Thread {
         )
     }
 
-    /// Requests the next (older) page of replies, if any.
-    /// The session is connected again: a first page that failed over replies
-    /// that are not trusted is asked again.
+    /// The session is connected again: a page that failed or never came is
+    /// asked again (as the room's, `RoomView::on_reconnect`).
     pub fn on_reconnect(&mut self, ctx: &mut UpdateCtx<'_>) -> Task<Msg> {
-        let failed = ctx
+        let missing = ctx
             .workspace
             .thread(&self.tmid)
-            .is_some_and(|t| t.failed_first_page().is_some());
-        if failed {
+            .is_some_and(|t| !t.pagination.loaded || t.pagination.error.is_some());
+        if self.opened && missing {
             self.load_page(ctx)
         } else {
             Task::none()
         }
     }
 
+    /// How many replies the panel shows, hidden ones left out.
+    fn shown_replies(&self, ctx: &UpdateCtx<'_>) -> usize {
+        let visible = list::visible_in(ctx.workspace, ctx.rid);
+        ctx.workspace
+            .thread(&self.tmid)
+            .map_or(0, |t| t.iter().filter(|i| visible(&i.message)).count())
+    }
+
+    /// Requests the next (older) page of replies, if any.
     fn load_page(&mut self, ctx: &mut UpdateCtx<'_>) -> Task<Msg> {
         let Some((offset, ticket)) = ctx.workspace.begin_load_thread_ticket(&self.tmid) else {
             return Task::none();
@@ -485,6 +498,8 @@ impl Thread {
                     .workspace
                     .thread(&self.tmid)
                     .is_some_and(|t| !t.pagination.loaded);
+                // What stood there before the first page is no page's.
+                let before = if first { 0 } else { self.shown_replies(ctx) };
                 let applied =
                     ctx.workspace
                         .finish_load_thread_ticket(&self.tmid, ticket, r.clone());
@@ -494,12 +509,16 @@ impl Thread {
                     .thread(&self.tmid)
                     .is_some_and(|t| t.pagination.loaded);
                 if applied && r.is_ok() {
-                    // A dropped page (a loaded reply was deleted meanwhile):
-                    // ask again.
-                    let again = ctx.workspace.thread(&self.tmid).is_some_and(|t| {
-                        t.pagination.last_page_added == 0 && t.pagination.has_more_before && !first
-                    });
-                    if again {
+                    // A page of hidden replies only, or one that was dropped
+                    // (a loaded reply was deleted meanwhile): ask on.
+                    let more = ctx
+                        .workspace
+                        .thread(&self.tmid)
+                        .is_some_and(|t| t.pagination.has_more_before);
+                    if self.shown_replies(ctx) > before {
+                        self.own_pages = 0;
+                    } else if loaded && more && self.own_pages < OWN_PAGES {
+                        self.own_pages += 1;
                         tasks.push(self.load_page(ctx));
                     }
                     if first && loaded {

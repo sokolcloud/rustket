@@ -453,7 +453,7 @@ pub(crate) fn row<'a>(
         msg: render::message_key(m, env.ws.username(), env.ws.user_id()),
         state,
         render: env.render.key(&m.id),
-        call: crate::videoconf::block::key(env.ws, m),
+        call: crate::videoconf::block::key(env.ws, env.images, env.server, m),
         uikit: crate::uikit::row_key(env.ws, env.images, env.server, m),
         flags,
         separators: (r.new_day, r.unread_before),
@@ -1842,5 +1842,32 @@ mod tests {
                 assert_eq!(one || two, shown, "{case}");
             }
         }
+    }
+
+    /// The card of a call shows the face of a member that comes later than
+    /// the row, whoever sent the message.
+    #[test]
+    fn a_call_card_shows_a_face_that_comes_later() {
+        let mut item = sent("m", "me", false);
+        item.message.t = Some("videoconf".into());
+        item.message.blocks = Some(serde_json::json!([{"type": "video_conf", "callId": "c1"}]));
+        let rows = |images: crate::images::Images| {
+            let mut rows = Rows::new(false, rocketchat::models::RoomType::Channel);
+            let call = serde_json::from_value(serde_json::json!({
+                "_id": "c1", "rid": "r", "type": "videoconference", "status": 1,
+                "users": [{"_id": "u9", "username": "zoe", "name": "Zoe"}],
+            }))
+            .unwrap();
+            let store = rows.ws.videoconf_mut();
+            store.finish("c1", Ok(call), std::time::Instant::now());
+            rows.images = images;
+            rows
+        };
+        let before = rows(crate::images::Images::new(None));
+        let face = crate::images::Images::with_face(&before.sid, &before.url, "zoe");
+        let after = rows(face);
+        let seen = crate::tree_probe::texts_in_turn([before.row(&item), after.row(&item)]);
+        let initials = |i: usize| seen[i].iter().any(|t| t == "Z");
+        assert!(initials(0) && !initials(1), "{seen:?}");
     }
 }
