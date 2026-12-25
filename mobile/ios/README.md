@@ -366,13 +366,16 @@ there are and what stays in place, the views only draw.
   Here a cut also splits no character that a person sees, and leaves the links in the word that it cuts as words
   alone, but for one whose host is shown: the facade has judged the whole word. Outside of the budget stand the names,
   the titles, a quote's host and a preview's site, as on Android: each is bounded by the facade (a host 100 characters,
-  a site 300) and there are 32 attachments at most. An address is shown with the whole of its place, whose end says where it leads: a card whose place is longer than
-  512 characters, or whose address the budget has no room for, has no link, and the row's note says that something is
-  missing. VoiceOver offers no link whose name would be such a place. In the views: all the bars of a quote are one
-  shape; a text of more than 60 blocks cannot be selected, since selection doubles its work; a row clips.
+  a site 300) and there are 32 attachments at most. An address is shown with the whole of its place, whose end says
+  where it leads: a card whose place is longer than 512 characters, or whose address the budget has no room for, has
+  no link, and the row's note says that something is missing. VoiceOver offers no link whose name would be such a
+  place. In the views: all the bars of a quote are one shape; a text of more than 60 blocks cannot be selected, since
+  selection doubles its work; a row clips.
 - **Where a link leads** the facade says when its words read as another place: a run "(host)" behind or before them
   (`RunRole.linkHost`), a line under a quote's author or a card's title, the beginning of a preview's `site`. It is
-  quiet and whole, and no words of the link are drawn without it. Only a spoiler over all of its words covers it.
+  quiet and whole, and no words of the link are drawn without it. The words of a link end where a spoiler begins or
+  ends: each part has its own host, on its side. The facade has read the words both ways, with the spoilers covered
+  and open, so a bar takes no link away.
   It is drawn as an isolate (`RichRun.drawn`): between letters from right to left "2.example.org" would read
   "example.org.2".
 - Every link of a row goes through one place, the `openURL` of `RowView`, and each one first to the core

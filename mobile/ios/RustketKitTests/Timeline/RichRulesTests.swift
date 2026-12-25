@@ -251,6 +251,89 @@ final class RichRulesTests: XCTestCase {
         XCTAssertEqual(runs.map(\.text), ["docs", " (a.example)", " (b.example)", "(c.example) ", "docs"])
     }
 
+    /// The words of a link end where a spoiler begins or ends, and each part has a host of its own on its side. The
+    /// runs are as the facade gives them (`a_host_stands_on_the_side_of_its_link` in its `dto/rich.rs`).
+    func testAHostStandsOnTheSideOfItsLink() {
+        let address = "https://evil.example/"
+        let host = R.host(" (evil.example)")
+        let hiddenHost = R.host(" (evil.example)", spoiler: true)
+        let (bank, docs) = (R.span("bank.example", link: address), R.span("docs", link: address))
+        let hidden = R.span("github.com", spoiler: true, link: address)
+        let bob = R.span("@bob", spoiler: true, mention: MentionRef(kind: .user, target: "bob"))
+        /// What is drawn, the links among it, and the names of the ways to them, while the spoilers are covered.
+        func covered(_ spans: TextSpan...) -> (texts: [String], links: [String], ways: [String]) {
+            let row = R.row(.rich(text: RichText(blocks: [R.block(.paragraph).with(spans)]), textCut: false))
+            let value = RowValue(row, in: R.context())
+            let shown = value.face(startsGroup: true, showsSpoilers: true)
+            XCTAssertEqual(shown.text[0].runs.map(\.text), spans.map(\.text))
+            XCTAssertEqual(shown.text[0].runs.filter { $0.link != nil }.count, spans.filter { $0.link != nil }.count)
+            let face = value.face(startsGroup: true, showsSpoilers: false)
+            let runs = face.text[0].runs
+            return (
+                runs.map(\.text), runs.filter { $0.link != nil }.map(\.text),
+                face.spoken.actions.filter { $0.kind != .uncover }.map(\.name)
+            )
+        }
+        func bar(_ length: Int) -> String { String(repeating: "█", count: length) }
+        // A link beside a bar stays one, with its host.
+        var seen = covered(bank, host, bob)
+        XCTAssertEqual(seen.texts, ["bank.example", " (evil.example)", bar(4)])
+        XCTAssertEqual(seen.links, ["bank.example"])
+        XCTAssertEqual(seen.ways, ["Link: bank.example (evil.example)"])
+        seen = covered(bob, bank, host)
+        XCTAssertEqual(seen.texts, [bar(4), "bank.example", " (evil.example)"])
+        XCTAssertEqual(seen.ways, ["Link: bank.example (evil.example)"])
+        // One address on both sides: each part has its own host, and the one under the bar is not seen.
+        seen = covered(docs, host, hidden, hiddenHost)
+        XCTAssertEqual(seen.texts, ["docs", " (evil.example)", bar(RichRules.longestBar)])
+        XCTAssertEqual(seen.ways, ["Link: docs (evil.example)"])
+        seen = covered(hidden, hiddenHost, docs, host)
+        XCTAssertEqual(seen.texts, [bar(RichRules.longestBar), "docs", " (evil.example)"])
+        XCTAssertEqual(seen.ways, ["Link: docs (evil.example)"])
+        // The covered part alone needed one: it does not stand for the other.
+        seen = covered(docs, hidden, hiddenHost)
+        XCTAssertEqual(seen.texts, ["docs", bar(RichRules.longestBar)])
+        XCTAssertEqual(seen.ways, ["Link: docs"])
+        // Before its words.
+        let (before, hiddenBefore) = (R.host("(evil.example) "), R.host("(evil.example) ", spoiler: true))
+        seen = covered(before, bank, hiddenBefore, hidden)
+        XCTAssertEqual(seen.texts, ["(evil.example) ", "bank.example", bar(RichRules.longestBar)])
+        XCTAssertEqual(seen.ways, ["Link: bank.example (evil.example)"])
+    }
+
+    /// Each part of a link that a spoiler parts keeps its own host at a cut, or is words alone.
+    func testACutLeavesNoPartOfALinkWithoutItsHost() {
+        let address = "https://evil.example/"
+        let hidden = R.span("bank.example", spoiler: true, link: address)
+        let hiddenHost = R.host(" (evil.example)", spoiler: true)
+        let both = [R.span("github.com", link: address), R.host(" (evil.example)"), hidden, hiddenHost]
+        // The first part needs none in the whole word: when that is cut, the host of the other is not its own.
+        let one = [R.span("docs.", link: address), hidden, hiddenHost, R.span("login")]
+        for (spans, needs) in [(both, [true, true]), (one, [false, true])] {
+            let block = R.block(.paragraph).with(spans)
+            let whole = 40 + 2 * 40 + 2 * 8 + spans.map(\.text.utf16.count).reduce(0, +)
+            var sizes = 0
+            for size in 0...whole {
+                let runs = blocks(block, budget: TextBudget(size)).first?.runs ?? []
+                let isCut = size < whole
+                XCTAssertEqual(runs.last?.text == "…", isCut, "of \(size)")
+                for (index, run) in runs.enumerated() {
+                    if run.link != nil, isCut || needs[run.isSpoiler ? 1 : 0] {
+                        let host = index + 1 < runs.count ? runs[index + 1] : nil
+                        XCTAssertEqual(host?.role, .linkHost, "of \(size)")
+                        XCTAssertEqual(host?.isSpoiler, run.isSpoiler, "of \(size)")
+                    }
+                    if run.role == .linkHost {
+                        XCTAssertNotNil(runs[index - 1].link, "of \(size)")
+                        XCTAssertEqual(runs[index - 1].isSpoiler, run.isSpoiler, "of \(size)")
+                    }
+                }
+                sizes += runs.contains { $0.link != nil && $0.isSpoiler } ? 1 : 0
+            }
+            XCTAssertGreaterThan(sizes, 1)
+        }
+    }
+
     func testAHostIsDrawnInItsOwnOrder() {
         let runs = blocks(
             R.block(
