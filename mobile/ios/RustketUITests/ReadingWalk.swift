@@ -300,21 +300,25 @@ final class ReadingWalk: WalkCase {
 
     // Something lies over the list
 
-    /// Notification Center covers the whole app, which the system then takes to the background.
+    /// Notification Center covers the whole app. iOS 27 then takes it to the background, iOS 26 leaves it where it
+    /// is: the app itself tells that it is covered, and in the background the last that it told holds.
     @MainActor
     func testUnderNotifications() async throws {
         let (walk, server) = try await atEnd(of: "demo-quiet", "quiet-corner")
         let mark = try await walk.needRest()
-        try await walk.need("Notification Center does not open") {
+        for _ in 0..<5 {
             walk.pullDown(at: 0.3, to: 0.8)
-            return walk.app.state != .runningForeground
+            if try await walk.wait(3, { (try? walk.frame.isActive) == false }) { break }
+        }
+        try await walk.need("Notification Center does not open", timeout: 1) {
+            (try? walk.frame.isActive) == false
         }
         let new = "m:\(try await walk.mock.message(server, in: "demo-quiet", from: "leo", "Under it"))"
         try await walk.expectNoRead(server, after: 0, "under Notification Center", for: 5)
-        XCTAssertNotEqual(walk.app.state, .runningForeground, "Notification Center closed by itself")
+        XCTAssertFalse(try walk.frame.isActive, "Notification Center closed by itself")
         try await walk.shootSystem("notifications-01")
         walk.pushUp()
-        try await walk.need("Notification Center stays") { walk.app.state == .runningForeground }
+        try await walk.need("Notification Center stays") { (try? walk.frame.isActive) == true }
         let read = try await walk.needRead(server, "demo-quiet")
         try walk.expectSeen(new, before: read, since: mark)
         try await walk.expectOnlyRead(server, ["demo-quiet"])
@@ -370,11 +374,22 @@ final class ReadingWalk: WalkCase {
         }
     }
 
+    /// The app's own, about a link from outside that names another address of the workspace.
+    @MainActor
+    func testUnderAlert() async throws {
+        let (walk, server) = try await atEnd(of: "demo-quiet", "quiet-corner")
+        try await walk.openOtherAddress(server)
+        try await covered(walk, server, "an alert") {
+            try await walk.answer("app.close")
+            try await walk.needNoAlert()
+        }
+    }
+
     /// The opened menu of a selected text.
     @MainActor
     func testUnderMenu() async throws {
         let (walk, server) = try await atEnd(of: "demo-quiet", "quiet-corner")
-        try await openMenuOfText(walk)
+        guard try await openMenuOfText(walk) else { return }
         try await covered(walk, server, "the menu of a text") {
             // Beside it.
             walk.app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()
@@ -386,8 +401,8 @@ final class ReadingWalk: WalkCase {
     @MainActor
     func testUnderSheet() async throws {
         let (walk, server) = try await atEnd(of: "demo-quiet", "quiet-corner")
-        try await openMenuOfText(walk)
-        walk.button("Share…").tap()
+        guard try await openMenuOfText(walk) else { return }
+        walk.element(Self.share).tap()
         let sheet = walk.app.cells["shareCell"].firstMatch
         try await walk.need("no sheet to share the text") { sheet.exists }
         try await covered(walk, server, "the sheet that shares a text") {
@@ -397,16 +412,27 @@ final class ReadingWalk: WalkCase {
         }
     }
 
-    /// By the system's words, which are English in this pass.
+    private static let share = "Share…"
+
+    /// By the system's words, which are English in this pass. False before iOS 27, where nobody selects a part of a
+    /// text: the menu is a small bar with "Copy" for the whole of it, and leads neither to more nor to the sheet.
     @MainActor
-    private func openMenuOfText(_ walk: Walk) async throws {
+    private func openMenuOfText(_ walk: Walk) async throws -> Bool {
         let row = walk.element("row.demo-quiet-h004").frame
         walk.app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: 110, dy: row.maxY - 14)).press(forDuration: 1.2)
+        try await walk.need("no menu of the text") { walk.element("Copy").exists }
         let more = walk.button("Next Page")
-        try await walk.need("no menu of the selected text") { more.exists && more.isHittable }
+        guard try await walk.wait(5, { more.exists && more.isHittable }) else {
+            guard #unavailable(iOS 27) else { throw Walk.Stuck(what: "the menu has nothing more than its bar") }
+            // Were it there, this walk would have to go on from here.
+            XCTAssertFalse(walk.element(Self.share).exists, "a way to the sheet that is not walked")
+            try await walk.shootSystem("\(walk.method)-copy")
+            return false
+        }
         more.tap()
-        try await walk.need("the menu does not open") { walk.button("Share…").exists }
+        try await walk.need("the menu does not open") { walk.element(Self.share).exists }
+        return true
     }
 
     /// A message comes meanwhile: the list shows it, and it is read only once `uncover` has done its work.

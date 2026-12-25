@@ -567,17 +567,22 @@ final class RoomPlaceTests: XCTestCase {
         try await changeDuringAScroll()
     }
 
-    /// The scroll goes by the clock, whatever a frame takes.
+    /// The scroll goes by the clock, whatever a frame takes: 0.3 s for any way.
     func testAChangeDuringAScrollOfASlowMachine() async throws {
-        let brake = Brake()
-        brake.start()
-        defer { brake.stop() }
-        try await changeDuringAScroll()
+        for seconds in [0.1, 0.4] {
+            let brake = Brake(seconds)
+            brake.start()
+            defer { brake.stop() }
+            try await changeDuringAScroll()
+        }
     }
 
-    /// Adds 0.1 s to each frame.
+    /// Adds so many seconds to each frame.
     private final class Brake: NSObject {
+        private let seconds: Double
         private var link: CADisplayLink?
+
+        init(_ seconds: Double) { self.seconds = seconds }
 
         func start() {
             let link = CADisplayLink(target: self, selector: #selector(tick))
@@ -588,26 +593,24 @@ final class RoomPlaceTests: XCTestCase {
         /// The link keeps it until then.
         func stop() { link?.invalidate() }
 
-        @objc private func tick() { Thread.sleep(forTimeInterval: 0.1) }
+        @objc private func tick() { Thread.sleep(forTimeInterval: seconds) }
     }
 
     private func changeDuringAScroll() async throws {
-        // On a slow machine a scroll can be over in the frame that shows its begin.
-        for way in [1500, 4000, 9000] as [CGFloat] {
+        // On a slow machine a scroll can be over in the frame that shows its begin: then the change comes before that.
+        for atOnce in [false, true] {
             try await open()
             try go(Place())
-            if try await changes(onTheWay: way, atOnce: false) { return }
+            if try await change(duringAScrollBy: 1500, atOnce: atOnce) { return }
         }
-        // Too slow for any way: then before the first frame of the scroll.
-        try await open()
-        try go(Place())
-        _ = try await changes(onTheWay: 1500, atOnce: true)
     }
 
     /// False: the scroll was over before anything could change.
-    private func changes(onTheWay way: CGFloat, atOnce: Bool) async throws -> Bool {
+    private func change(duringAScrollBy way: CGFloat, atOnce: Bool) async throws -> Bool {
         let start = list.contentOffset.y
         let target = start + way
+        // Behind its end the list would never come to the target.
+        XCTAssertLessThan(target, list.contentSize.height - list.bounds.height, "no way inside the list")
         let recorder = ListRecorder(list)
         recorder.start()
         defer { recorder.stop() }

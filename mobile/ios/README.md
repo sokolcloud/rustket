@@ -344,7 +344,7 @@ there are and what stays in place, the views only draw.
   has appeared, no push or swipe back, nothing presented over it. The system tells nobody of its menus and sheets, so a
   list at rest is looked at twice a second. Looked at in the simulator (iOS 27.2): the opened menu of a selected
   text, "Look Up", "Translate" and "Share" are presented, as are alerts and sheets; the small bar of the edit menu
-  is not, and what stands under it counts as seen.
+  is not, and what stands under it counts as seen. On iOS 26 that bar has "Copy" alone and opens nothing.
 - A room of which the server says that it has no message has no list: `EmptyRoomWitness` tells that it is open, and
   nothing as seen. Without that a new group would stay unread for good.
 - A room is told as shown only once its first page is drawn (`ReadingModel.hasPage`): the core marks a group that
@@ -577,7 +577,7 @@ last is `stuck-<test>`.
 | `14-room-largest-th` | light, Thai, the largest text: the same without the kinds of messages, and landscape |
 | `15-room-taps-light-en` | light, English: a room without its server, "Retry" of a page and of the first one, a start without a server, a room that goes, "Show message", spoilers, links, a link beside a spoiler, a tap on each part of a quote and of the quote within it |
 | `16-blocks-largest-th` | light, Thai, the largest text: every kind of message, the bar over unread ones, the button to the newest, the taps on quotes of pass 15 |
-| `17-reading-light-en` | light, English: what marks a room as read and what does not: opening it, the way to the first unread message, flings, flicks and a finger, messages that come at the end, further up, after leaving, under Notification Center, Control Center, the menu of a text and the sheet that shares it, over a lost connection; rooms with nothing to see; a server that refuses |
+| `17-reading-light-en` | light, English: what marks a room as read and what does not: opening it, the way to the first unread message, flings, flicks and a finger, messages that come at the end, further up, after leaving, under Notification Center, Control Center, an alert, and from iOS 27 on the menu of a text and the sheet that shares it, over a lost connection; rooms with nothing to see; a server that refuses |
 
 The tree is checked, and of the pixels only the numbers of rooms and folded sections and the letter of one's
 own avatar, which has 4.5:1 on its ground as drawn: "I agree" can be reached by scrolling, a field and its
@@ -824,7 +824,8 @@ the rules below that can be read there.
 - A line of code that is too long is wrapped. Android scrolls it sideways.
 - Which message goes on with the one above it is the facade's word (`followsPrevious`), with the time that the server
   sets. Android counts five minutes itself.
-- The words of a message can be selected where they stand, block by block, but not in a block with a link. In list
+- The words of a message can be selected where they stand, block by block, but not in a block with a link. Before
+  iOS 27 a long press offers the whole block alone (SwiftUI's `textSelection`): "Copy", no part of it. In list
   items, quotes and an opened spoiler the simulator showed no menu for it; why is not known.
 - Until the rooms are loaded a link in a message to its own server opens in the browser, as does one to a room without
   a message.
