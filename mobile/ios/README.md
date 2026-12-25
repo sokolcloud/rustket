@@ -692,16 +692,20 @@ instead. Four more have a likely cause, not a proven one:
 The check of the contrast sometimes does not end (iOS 27, the largest text; the same screen passes in other
 runs, the cause is not known): after 15 seconds the audit runs without it, up to twice more, with a line that
 says so. On a Mac under load the whole audit can stay without an answer, while the app goes on drawing: after 80
-seconds XCTest gives up, and the audit is asked for once more, with a line `audit` that says so. The second time it
-fails.
+seconds XCTest gives up, and the audit is asked for once more, with a line `audit` that says so. The second time the
+whole test runs again, as below.
 A picture shows neither the dots of a password nor the keyboard while the cursor is in that field: iOS
 leaves them out, the tree has both. When a half-typed password makes iOS ask whether to save it, the
 walk answers "Not Now".
 
-On a Mac under load a query of the app's elements can take longer than XCTest waits, three times 30 seconds. The test
-then runs a second time from its beginning (`WalkCase`), and `audit.txt` has a line `a second try` with how many
-failures of the first one were left out. A pass has one such second try: an app that hangs in both, or in another
-test, fails. Such a line is looked at as a failure is: the times in the log tell a slow Mac from an app that hung.
+On a Mac under load a query of the app's elements can take longer than XCTest waits, three times 30 seconds, and so can
+the audit and the turn of the phone. The test then runs a second time from its beginning (`WalkCase`), and `audit.txt`
+has a line `a second try` with how many failures of the first one were left out. A pass has one such second try: an app
+that hangs in both, or in another test, fails. Such a line is looked at as a failure is: the times in the log tell a slow
+Mac from an app that hung.
+
+What lies over something else in the picture of a room is looked at in two snapshots: one can fall into a change of the
+strip. What only the first one had is a line `in one snapshot` with the places.
 
 The system may also refuse to start the program that holds the tests, or that program waits in vain for the
 simulator's accessibility, or it hangs before it has answered to Xcode. When no test of a pass has begun for one of

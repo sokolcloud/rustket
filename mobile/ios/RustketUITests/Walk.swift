@@ -476,7 +476,7 @@ final class Walk {
         try checkSizes(name, shown, file: file, line: line)
         if hasSheet { expectWholeChoices(name, file: file, line: line) }
         if shown.hasRooms || hasStrip && !element("room.title").exists { try checkRooms(name, file: file, line: line) }
-        if shown.hasTimeline { try checkTimeline(name, file: file, line: line) }
+        if shown.hasTimeline { try await checkTimeline(name, file: file, line: line) }
         if shown.hasRooms {
             try checkBadges(name, picture: picture, above: min(message, messageTop), file: file, line: line)
         }

@@ -52,8 +52,15 @@ extension Walk {
     private var list: XCUIElement { app.collectionViews["timeline"].firstMatch }
 
     /// Of every picture with a room's list in it.
-    func checkTimeline(_ name: String, file: StaticString, line: UInt) throws {
-        let shown = try timeline
+    /// One snapshot can fall into a change, of the strip for example: what is wrong in it is noted, and a fault is
+    /// what is wrong in the next one.
+    func checkTimeline(_ name: String, file: StaticString, line: UInt) async throws {
+        var shown = try timeline
+        if !shown.faults.isEmpty {
+            for fault in shown.faults { try note(name, "in one snapshot", fault) }
+            try await Task.sleep(nanoseconds: 300_000_000)
+            shown = try timeline
+        }
         for fault in shown.faults { XCTFail("\(name): \(fault)", file: file, line: line) }
         // At the largest text the last line can fill what is seen.
         XCTAssertTrue(

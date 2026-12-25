@@ -22,6 +22,9 @@ struct ListMotion {
         /// What UIKit's normal deceleration leaves of the way after a frame.
         private static let left = pow(0.998, frame)
 
+        /// So many points before its end the list goes a pixel or two in a frame: its place tells no time there.
+        private static let near = 20.0
+
         fileprivate var steps: [(by: Double, time: Double)] = []
         /// The steps in which older messages came above the oldest one.
         fileprivate var pages: Set<Int> = []
@@ -57,12 +60,14 @@ struct ListMotion {
                 let off = isTurned ? max(change, 0) : abs(change)
                 verdict.jump = max(verdict.jump, off - 0.25 * (1 + old.noise + new.noise))
                 if isTurned { first = new }
+                guard new.far * way > Self.near else { continue }
                 clock(
                     log(new.far / first.far) / log(Self.left),
                     times[new.range.lowerBound] - times[first.range.lowerBound])
             }
-            // Nearer to its end a pixel is worth a frame.
-            for index in last.range.upperBound..<places.count where (last.rest - places[index]) * way > 20 {
+            // In a late frame UIKit draws one frame's way, and only in the next one the list is where the time says.
+            for index in last.range.upperBound..<places.count
+            where (last.rest - places[index]) * way > Self.near && steps[index - 1].time <= Self.frame + 1 {
                 clock(
                     log((last.rest - places[index]) / last.far) / log(Self.left),
                     times[index] - times[last.range.lowerBound])

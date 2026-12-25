@@ -99,6 +99,18 @@ final class RoomWalk: WalkCase {
                 XCTAssertGreaterThan(shifted, 1, "late at \(place), a frame after it: \(by)")
             }
         }
+        // One frame's way after the time of six, and the rest in the next one, also in the last frames of all.
+        for place in [12, 45, 70, 80, 84, 88] {
+            let made = try fling(hangs: [place + 1: 6], late: [place: 6, place + 1: 1])
+            XCTAssertLessThanOrEqual(made, 1, "made up after \(place)")
+            guard place < 88 else { continue }
+            XCTAssertGreaterThan(try fling(late: [place: 6]), 1, "never made up after \(place)")
+        }
+        // Where the list goes a pixel in a frame, ten frames in time tell nothing of the clock.
+        for place in 125...170 {
+            let made = try fling(place + 12, hangs: [place + 1: 6], late: [place: 5.3, place + 1: 1.7])
+            XCTAssertLessThanOrEqual(made, 1, "late at \(place), near its end")
+        }
         for by in [3.0, -3, 30, -30] {
             for place in [3, 5, 8, 15, 20, 21, 30, 45, 75] {
                 XCTAssertGreaterThan(try fling(shift: (place, by)), 1, "\(place): \(by)")
@@ -140,18 +152,18 @@ final class RoomWalk: WalkCase {
         }
     }
 
-    /// The worst that the judge finds, 3,000 points a second at the beginning. `hangs`: how many frames long one is;
+    /// The worst that the judge finds in `count` frames, 3,000 points a second at the beginning. `hangs`: how many frames long one is;
     /// `late`: how many it took, where that is not the same; from the frame of `shift` on all are off by so much, or
     /// that one alone; before `page` the oldest message is the first, and its upper end `room` points away at last.
     /// `turned`: the judge has to say that it met the end.
     @MainActor
     private func fling(
-        hangs: [Int: Double] = [:], late: [Int: Double] = [:], shift: (at: Int, by: Double) = (0, 0),
+        _ count: Int = 90, hangs: [Int: Double] = [:], late: [Int: Double] = [:], shift: (at: Int, by: Double) = (0, 0),
         back: Bool = false, slowed: (at: Int, by: Double) = (0, 1), shrinks: Double = 0, page: Int? = nil,
         room: Double? = nil, turned: Bool = false
     ) throws -> Double {
         var (frames, time, place, speed) = ([FrameLog.Frame](), 0.0, 0.0, 3.0)
-        for number in 0..<90 {
+        for number in 0..<count {
             let long = hangs[number] ?? 1
             let left = pow(0.998, long * 1000 / 60)
             place += speed / -log(0.998) * (1 - left)

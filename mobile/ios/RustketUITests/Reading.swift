@@ -154,6 +154,14 @@ extension Walk {
         }
     }
 
+    /// The number that the button says, 0 without one.
+    private func newest() throws -> Int {
+        let button = button("button.newest")
+        guard button.exists else { return 0 }
+        let label = button.label
+        return try (1...9).first { try label == words("room_timeline.new_messages", ["count": "\($0)"]) } ?? 0
+    }
+
     /// The bar with a number and without one, and the button with a number, over the messages of rooms that stay
     /// unread. With `turned` also on a turned phone.
     func shootUnread(_ server: Mock.Server, turned: Bool = false) async throws {
@@ -175,9 +183,10 @@ extension Walk {
         if turned {
             try await turn()
             try await needRest()
-            // The audit has shown the end of the list in small text, and what stood there does not count any more.
+            // The audit can have shown the end of the list in small text: what stood there does not count any more.
+            let before = try newest()
             try await mock.message(server, in: "demo-dm-priya", from: "priya", "And another")
-            try await needNewest(1)
+            try await needNewest(before + 1)
             expectTargets(["button.newest"])
             try await shoot("unread-03-turned")
             try await turn(to: .portrait)

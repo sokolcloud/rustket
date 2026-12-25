@@ -31,7 +31,7 @@ struct TimelineShown {
         if numbers != numbers.sorted() { faults.append("the messages are not in their order") }
         over.sort { $0.frame.minY < $1.frame.minY }
         for (part, next) in zip(over, over.dropFirst()) where next.frame.minY < part.frame.maxY - 1 {
-            faults.append("\(next.id) lies over \(part.id)")
+            faults.append("\(next.id) \(Self.span(next.frame)) lies over \(part.id) \(Self.span(part.frame))")
         }
         let window = snapshot.frame.insetBy(dx: -1, dy: -1)
         for part in over where part.id != "bar" && !window.contains(part.frame) {
@@ -49,6 +49,8 @@ struct TimelineShown {
     static func number(_ id: String) -> Int? {
         id.firstMatch(of: /-h(\d+)$/).flatMap { Int($0.1) }
     }
+
+    private static func span(_ frame: CGRect) -> String { "(\(frame.minY) to \(frame.maxY))" }
 
     private static let lone = ["timeline.top", "divider"]
     private static let above = [
