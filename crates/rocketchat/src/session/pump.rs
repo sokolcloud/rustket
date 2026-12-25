@@ -198,7 +198,8 @@ async fn next_feed(feed: &mut Option<impl Feed>) -> Result<Arc<DataMessage>, Rec
 
 /// Runs until the terminal event is delivered, the consumer is dropped, or every
 /// control sender is gone. `observe` sees every decoded stream event first and
-/// returns whether it is delivered. `gauge` is shared with the consumer.
+/// returns whether it is delivered; it sees the feed's `Lagged` resync too,
+/// which always is. `gauge` is shared with the consumer.
 pub(super) async fn run(
     tx: mpsc::Sender<Queued>,
     gauge: Arc<Gauge>,
@@ -261,13 +262,15 @@ pub(super) async fn run(
                 Ok(_) => true,
                 Err(RecvError::Lagged(n)) => {
                     tracing::warn!(dropped = n, "DDP feed lagged; requesting a resync");
-                    out.control(SessionEvent::Resync {
+                    let event = SessionEvent::Resync {
                         reason: ResyncReason::Lagged {
                             stream: "ddp".into(),
                             dropped: n,
                         },
                         complete: true,
-                    })
+                    };
+                    observe(&event);
+                    out.control(event)
                 }
                 Err(RecvError::Closed) => {
                     feed = None;

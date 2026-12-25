@@ -343,6 +343,69 @@ fn snapshot_me_keeps_stream_cut() {
     assert!(m.bounded.status_text_cut);
 }
 
+/// A resync that brings what is known already marks nothing but itself.
+#[test]
+fn a_delta_with_nothing_new_marks_nothing() {
+    use rocketchat::models::{CustomUserStatus, Role, ServerInfo};
+    let setting = |v: bool| {
+        serde_json::from_value(serde_json::json!({"_id": "UI_Use_Real_Name", "value": v})).unwrap()
+    };
+    let delta = |changed: bool| {
+        let name = if changed { "new" } else { "old" };
+        DeltaData {
+            me: Some(me("me", "me")),
+            server_info: Some(ServerInfo {
+                version: Some(name.into()),
+                ..Default::default()
+            }),
+            settings: Some(vec![setting(changed)]),
+            roles: Some(vec![Role {
+                id: "r".into(),
+                name: name.into(),
+                ..Default::default()
+            }]),
+            custom_statuses: Some(vec![CustomUserStatus {
+                id: "s".into(),
+                name: name.into(),
+                ..Default::default()
+            }]),
+            custom_emoji: Some(rocketchat::models::UpdatedSince {
+                update: vec![
+                    serde_json::from_value(
+                        serde_json::json!({"_id": "e", "name": name, "extension": "png"}),
+                    )
+                    .unwrap(),
+                ],
+                ..Default::default()
+            }),
+            custom_emoji_full: true,
+            next_since: Some(ts(2)),
+            ..Default::default()
+        }
+    };
+    let areas = [
+        Dirty::ME,
+        Dirty::SERVER_INFO,
+        Dirty::SETTINGS,
+        Dirty::ROLES,
+        Dirty::CUSTOM_STATUSES,
+        Dirty::EMOJI,
+        Dirty::PERMISSIONS,
+        Dirty::PRESENCE,
+        Dirty::ROOMS,
+        Dirty::TIMELINES,
+    ];
+    let mut ws = Workspace::new();
+    ws.apply_delta(delta(false));
+    let before = areas.map(|a| ws.revision(a));
+    ws.apply_delta(delta(false));
+    assert_eq!(areas.map(|a| ws.revision(a)), before);
+    ws.apply_delta(delta(true));
+    for (area, before) in areas.iter().zip(before).skip(1).take(5) {
+        assert_ne!(ws.revision(*area), before, "{area:?}");
+    }
+}
+
 #[test]
 fn delta_removes_by_subscription_id() {
     let mut ws = Workspace::new();

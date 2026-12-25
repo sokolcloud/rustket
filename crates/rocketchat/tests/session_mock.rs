@@ -44,6 +44,9 @@ struct State {
     login: LoginPolicy,
     method: MethodPolicy,
     real_name: bool,
+    /// Read receipts and encryption, as `settings.public` answers them.
+    receipts: bool,
+    encryption: bool,
     username: String,
     name: String,
     /// `GET /api/v1/me` requests served.
@@ -93,6 +96,8 @@ impl Mock {
                 login: Box::new(login_ok),
                 method: Box::new(|_| None),
                 real_name: false,
+                receipts: true,
+                encryption: true,
                 username: "alice".into(),
                 name: "Alice A".into(),
                 me_calls: 0,
@@ -164,9 +169,11 @@ impl Mock {
                         .to_string()
                 }
             } else {
-                let real = self.state.lock().unwrap().real_name;
-                json!({"settings": [{"_id": "UI_Use_Real_Name", "value": real}],
-                       "count": 1, "offset": 0, "total": 1, "success": true})
+                let st = self.state.lock().unwrap();
+                json!({"settings": [{"_id": "UI_Use_Real_Name", "value": st.real_name},
+                                    {"_id": "Message_Read_Receipt_Enabled", "value": st.receipts},
+                                    {"_id": "E2E_Enable", "value": st.encryption}],
+                       "count": 3, "offset": 0, "total": 3, "success": true})
                 .to_string()
             };
             let resp = format!(
@@ -1227,6 +1234,388 @@ async fn failed_watch_room_reports_nothing() {
     drop(watch);
     let got = collect_for(&mut events, Duration::from_millis(500)).await;
     assert!(!got.iter().any(is_resync), "{got:?}");
+    session.close().await;
+}
+
+/// Refuses the room streams of `RID` as the DDP rate limiter does while the
+/// returned switch is on.
+fn limit_room(mock: &Mock, ms: i64) -> Arc<std::sync::atomic::AtomicBool> {
+    let limited = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let on = limited.clone();
+    mock.set_sub(move |_, name, _| {
+        if name == "stream-notify-room" && on.load(std::sync::atomic::Ordering::SeqCst) {
+            SubReply::Nosub(json!({"error": "too-many-requests", "details": {"timeToReset": ms}}))
+        } else {
+            SubReply::Ready
+        }
+    });
+    limited
+}
+
+fn room_names() -> Vec<String> {
+    let mut names: Vec<String> = room_subscriptions(RID, false)
+        .into_iter()
+        .map(|(s, e)| format!("{s}:{e}"))
+        .collect();
+    names.sort();
+    names
+}
+
+async fn nothing_missing(watch: &rocketchat::session::RoomWatch) {
+    tokio::time::timeout(WAIT, async {
+        while !watch.missing().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("room streams not subscribed");
+}
+
+const RESTORED: SessionEvent = SessionEvent::Resync {
+    reason: ResyncReason::StreamsRestored,
+    complete: true,
+};
+
+/// A room refused only for the server's rate limit keeps its watch: its
+/// streams are asked again after `timeToReset`, and a `Resync` follows.
+#[tokio::test]
+async fn a_room_over_the_rate_limit_keeps_its_watch() {
+    let mock = Mock::start().await;
+    let (session, mut events) = start(&mock).await;
+    let limited = limit_room(&mock, 300);
+    let watch = session.watch_room(RID).await.unwrap();
+    assert_eq!(watch.missing(), room_names());
+    let degraded = expect(&mut events, |e| matches!(e, SessionEvent::Degraded { .. })).await;
+    assert_eq!(
+        degraded,
+        SessionEvent::Degraded {
+            streams: room_names()
+        }
+    );
+    limited.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(expect(&mut events, is_resync).await, RESTORED);
+    nothing_missing(&watch).await;
+    assert!(session.degraded_streams().is_empty());
+    session.close().await;
+}
+
+/// One stream refused for another reason: the room is not to be had.
+#[tokio::test]
+async fn a_forbidden_room_over_the_rate_limit_is_an_error() {
+    let mock = Mock::start().await;
+    let (session, _events) = start(&mock).await;
+    mock.set_sub(|_, _, event| {
+        SubReply::Nosub(if event.ends_with("/videoconf") {
+            json!({"error": "not-allowed"})
+        } else {
+            json!({"error": "too-many-requests", "details": {"timeToReset": 300}})
+        })
+    });
+    let err = session.watch_room(RID).await.expect_err("watch succeeded");
+    assert!(matches!(err, Error::Method(_)), "{err:?}");
+    session.close().await;
+}
+
+/// A room closed while it waits for the limiter asks for nothing any more
+/// and brings no `Resync`; opened again it brings one: what its new timeline
+/// holds was read while its streams were named as down. A `Resync` in
+/// between is enough: none follows then.
+#[tokio::test]
+async fn a_room_closed_over_the_rate_limit_asks_nothing() {
+    for resynced in [false, true] {
+        let mock = Mock::start().await;
+        let (session, mut events) = start(&mock).await;
+        let limited = limit_room(&mock, 100);
+        let watch = session.watch_room(RID).await.unwrap();
+        expect(&mut events, |e| matches!(e, SessionEvent::Degraded { .. })).await;
+        drop(watch);
+        limited.store(false, std::sync::atomic::Ordering::SeqCst);
+        // The latest retry: `timeToReset` and 2 s of jitter. One that was on
+        // its way at the close is unsubscribed.
+        let got = collect_for(&mut events, Duration::from_millis(2500)).await;
+        assert!(!got.iter().any(is_resync), "{got:?}");
+        let ids = |msg: &str| -> BTreeSet<String> {
+            let mine = |v: &Value| msg == "unsub" || v["name"] == "stream-notify-room";
+            mock.frames(|_, v| v["msg"] == msg && mine(v))
+                .iter()
+                .map(|(_, v)| v["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let (asked, ended) = (ids("sub"), ids("unsub"));
+        let live = asked.difference(&ended).count();
+        assert!(live <= room_names().len(), "asked after the close");
+
+        if resynced {
+            mock.kill();
+            expect(&mut events, is_resync).await;
+        }
+        let watch = session.watch_room(RID).await.unwrap();
+        if resynced {
+            let got = collect_for(&mut events, Duration::from_millis(500)).await;
+            assert!(!got.iter().any(is_resync), "{got:?}");
+        } else {
+            assert_eq!(expect(&mut events, is_resync).await, RESTORED);
+        }
+        assert!(watch.missing().is_empty());
+        session.close().await;
+    }
+}
+
+/// Two watches of one room, the first over the rate limit: once it is
+/// dropped, the other has the streams and a `Resync` follows.
+#[tokio::test]
+async fn a_second_watch_of_a_room_brings_its_streams_back() {
+    let mock = Mock::start().await;
+    let (session, mut events) = start(&mock).await;
+    let limited = limit_room(&mock, 86_400_000);
+    let first = session.watch_room(RID).await.unwrap();
+    expect(&mut events, |e| matches!(e, SessionEvent::Degraded { .. })).await;
+    limited.store(false, std::sync::atomic::Ordering::SeqCst);
+    let second = session.watch_room(RID).await.unwrap();
+    assert!(second.missing().is_empty());
+    drop(first);
+    assert_eq!(expect(&mut events, is_resync).await, RESTORED);
+    assert!(session.degraded_streams().is_empty());
+    session.close().await;
+}
+
+/// The streams of a room let in one after the other bring one `Resync`
+/// between them, once the last is back.
+#[tokio::test]
+async fn streams_let_in_one_by_one_bring_one_resync() {
+    let mock = Mock::start().await;
+    let (session, mut events) = start(&mock).await;
+    // Each refused once: their retries are spread over 2 s.
+    let refused = Mutex::new(BTreeSet::new());
+    mock.set_sub(move |_, name, event| {
+        if name == "stream-notify-room" && refused.lock().unwrap().insert(event.to_owned()) {
+            SubReply::Nosub(json!({"error": "too-many-requests", "details": {"timeToReset": 100}}))
+        } else {
+            SubReply::Ready
+        }
+    });
+    let watch = session.watch_room(RID).await.unwrap();
+    assert_eq!(watch.missing(), room_names());
+    assert_eq!(expect(&mut events, is_resync).await, RESTORED);
+    assert!(watch.missing().is_empty(), "{:?}", watch.missing());
+    let got = collect_for(&mut events, Duration::from_millis(2500)).await;
+    assert!(!got.iter().any(is_resync), "{got:?}");
+    session.close().await;
+}
+
+/// A room refused with read receipts and encryption off is not to be had
+/// either: the streams that are not asked do not count as had.
+#[tokio::test]
+async fn a_forbidden_room_that_needs_fewer_streams_is_an_error() {
+    let mock = Mock::start().await;
+    {
+        let mut st = mock.state.lock().unwrap();
+        st.receipts = false;
+        st.encryption = false;
+    }
+    let (session, _events) = start(&mock).await;
+    mock.set_sub(|_, _, _| SubReply::Nosub(json!({"error": "not-allowed"})));
+    let err = session.watch_room(RID).await.expect_err("watch succeeded");
+    assert!(matches!(err, Error::Method(_)), "{err:?}");
+    session.close().await;
+}
+
+/// A room let in gets its `Resync` soon, whole, while another room still
+/// waits for the limiter.
+#[tokio::test]
+async fn a_room_let_in_does_not_wait_for_another() {
+    let mock = Mock::start().await;
+    let opts = SessionOptions {
+        // Waited for, it would end the test.
+        resync_wait: WAIT * 2,
+        ..options()
+    };
+    let (session, mut events) = start_with(&mock, opts).await.unwrap();
+    let limited = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let on = limited.clone();
+    mock.set_sub(move |_, name, event| {
+        let mine = event.starts_with(&format!("{RID}/"));
+        let ms = if mine { 100 } else { 86_400_000 };
+        let refused = !mine || on.load(std::sync::atomic::Ordering::SeqCst);
+        if name == "stream-notify-room" && refused {
+            SubReply::Nosub(json!({"error": "too-many-requests", "details": {"timeToReset": ms}}))
+        } else {
+            SubReply::Ready
+        }
+    });
+    let watch = session.watch_room(RID).await.unwrap();
+    let other = session.watch_room("room2").await.unwrap();
+    limited.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(expect(&mut events, is_resync).await, RESTORED);
+    nothing_missing(&watch).await;
+    assert_eq!(other.missing().len(), room_names().len());
+    session.close().await;
+}
+
+/// The limiter counts for each connection: a new one is asked at once, and
+/// a room that waits there too does not hold back the reconnect's `Resync`.
+/// Asked there and not answered yet, it does.
+#[tokio::test]
+async fn a_reconnect_does_not_wait_for_the_rate_limit() {
+    let mock = Mock::start().await;
+    let opts = SessionOptions {
+        // Waited for, it would end the test.
+        resync_wait: WAIT * 2,
+        ..options()
+    };
+    let (session, mut events) = start_with(&mock, opts).await.unwrap();
+    limit_room(&mock, 86_400_000);
+    let watch = session.watch_room(RID).await.unwrap();
+    let reconnected = SessionEvent::Resync {
+        reason: ResyncReason::Reconnected,
+        complete: true,
+    };
+    mock.kill();
+    assert_eq!(expect(&mut events, is_resync).await, reconnected);
+    assert_eq!(watch.missing(), room_names());
+
+    mock.set_sub(|_, name, _| {
+        if name == "stream-notify-room" {
+            SubReply::Hold
+        } else {
+            SubReply::Ready
+        }
+    });
+    let conn = mock.conn_count();
+    mock.kill();
+    let room = mock
+        .wait_frames(room_names().len(), |i, v| {
+            i >= conn && v["msg"] == "sub" && v["name"] == "stream-notify-room"
+        })
+        .await;
+    let got = collect_for(&mut events, Duration::from_millis(500)).await;
+    assert!(!got.iter().any(is_resync), "{got:?}");
+    for (_, sub) in room {
+        mock.ready(&sub["id"]);
+    }
+    assert_eq!(expect(&mut events, is_resync).await, reconnected);
+    nothing_missing(&watch).await;
+    session.close().await;
+}
+
+/// Read receipts turned off while that stream waits for the limiter: nothing
+/// more is missed, so a `Resync` follows as when it comes back.
+#[tokio::test]
+async fn a_stream_no_longer_needed_counts_as_back() {
+    let mock = Mock::start().await;
+    let (session, mut events) = start(&mock).await;
+    mock.set_sub(|_, _, event| {
+        if event.ends_with("/messagesRead") {
+            SubReply::Nosub(json!({"error": "too-many-requests", "details": {"timeToReset": 100}}))
+        } else {
+            SubReply::Ready
+        }
+    });
+    let watch = session.watch_room(RID).await.unwrap();
+    expect(&mut events, |e| matches!(e, SessionEvent::Degraded { .. })).await;
+    mock.event(
+        "stream-notify-all",
+        "public-settings-changed",
+        json!(["updated", {"_id": "Message_Read_Receipt_Enabled", "value": false}]),
+    );
+    assert_eq!(expect(&mut events, is_resync).await, RESTORED);
+    assert!(watch.missing().is_empty());
+    session.close().await;
+}
+
+/// A setting whose change was among the events dropped by a lag is read
+/// again: the open room asks for the stream.
+#[tokio::test]
+async fn a_setting_changed_in_a_lag_is_learnt() {
+    let (mock, session, _events) = started_late(400).await;
+    let read = |mock: &Mock| mock.frames(|_, v| v["params"][0] == "room1/messagesRead");
+    // Nothing of the session runs before the next `await`.
+    mock.state.lock().unwrap().receipts = false;
+    let watch = session.watch_room(RID).await.unwrap();
+    assert_eq!(read(&mock).len(), 1);
+    drop(watch);
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let asked = read(&mock).len();
+            let _watch = session.watch_room(RID).await.unwrap();
+            if read(&mock).len() == asked {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the setting was not read again");
+    session.close().await;
+}
+
+/// A room asks for read marks and key requests only while the server has
+/// read receipts and encryption on. Receipts turned on: the open room asks
+/// for them, and a `Resync` brings the marks made before; turned off and on
+/// again it has them still.
+#[tokio::test]
+async fn a_room_asks_only_for_the_streams_it_needs() {
+    let mock = Mock::start().await;
+    {
+        let mut st = mock.state.lock().unwrap();
+        st.receipts = false;
+        st.encryption = false;
+    }
+    let (session, mut events) = start(&mock).await;
+    let asked = |mock: &Mock| -> Vec<String> {
+        mock.frames(|_, v| v["msg"] == "sub" && v["name"] == "stream-notify-room")
+            .iter()
+            .map(|(_, v)| v["params"][0].as_str().unwrap().replace("room1/", ""))
+            .collect()
+    };
+    let watch = session.watch_room(RID).await.unwrap();
+    assert!(watch.missing().is_empty(), "{:?}", watch.missing());
+    let mut first = asked(&mock);
+    first.sort();
+    assert_eq!(
+        first,
+        [
+            "deleteMessage",
+            "deleteMessageBulk",
+            "messagesImported",
+            "user-activity",
+            "videoconf"
+        ]
+    );
+    let set = |mock: &Mock, id: &str, on: bool| {
+        mock.event(
+            "stream-notify-all",
+            "public-settings-changed",
+            json!(["updated", {"_id": id, "value": on}]),
+        );
+    };
+    set(&mock, "E2E_Enable", true);
+    mock.wait_frames(1, |_, v| v["params"][0] == "room1/e2e.keyRequest")
+        .await;
+    set(&mock, "Message_Read_Receipt_Enabled", true);
+    let mut got = Vec::new();
+    loop {
+        let ev = expect(&mut events, |_| true).await;
+        got.push(ev.clone());
+        if is_resync(&ev) {
+            break;
+        }
+    }
+    assert_eq!(got.last(), Some(&RESTORED));
+    let name = "stream-notify-room:room1/messagesRead".to_owned();
+    assert!(
+        got.contains(&SessionEvent::Degraded {
+            streams: vec![name]
+        }),
+        "{got:?}"
+    );
+    assert_eq!(asked(&mock).len(), 7);
+    for on in [false, true, false, true] {
+        set(&mock, "Message_Read_Receipt_Enabled", on);
+    }
+    let got = collect_for(&mut events, Duration::from_millis(500)).await;
+    assert!(!got.iter().any(is_resync), "{got:?}");
+    assert_eq!(asked(&mock).len(), 7);
     session.close().await;
 }
 

@@ -638,8 +638,10 @@ fn room_sync_reloads_when_deletions_are_invisible() {
         ..Default::default()
     });
     let t = ws.timeline("r1").unwrap();
-    assert!(!t.pagination.loaded);
-    assert!(t.is_empty());
+    assert!(!t.pagination.loaded && t.has_seeded());
+    let c = ws.begin_load_older("r1").unwrap();
+    ws.finish_load_older("r1", c, Ok(Vec::new()));
+    assert!(ws.timeline("r1").unwrap().is_empty());
 }
 
 /// Read receipts: the server marks `ts < until`; thread receipts only touch
@@ -695,7 +697,8 @@ fn deleting_thread_parent_reaches_thread_timeline() {
     assert!(ws.thread("p").unwrap().parent().is_none());
 }
 
-/// `MessagesImported`: the room history reloads from scratch.
+/// `MessagesImported`: the room history reloads from the newest message; its
+/// page replaces the rows shown until then.
 #[test]
 fn reset_room_timelines_reloads_from_newest() {
     let mut ws = Workspace::new();
@@ -704,9 +707,12 @@ fn reset_room_timelines_reloads_from_newest() {
     let c = ws.begin_load_older("r1").unwrap();
     ws.finish_load_older("r1", c, Ok(vec![msg("a", "r1", 1000, "u")]));
     ws.reset_room_timelines("r1");
-    assert!(ws.timeline("r1").unwrap().is_empty());
+    assert!(ws.timeline("r1").unwrap().has_seeded());
     let c = ws.begin_load_older("r1").unwrap();
     assert!(format!("{c:?}").contains("before: None"));
+    ws.finish_load_older("r1", c, Ok(vec![msg("b", "r1", 2000, "u")]));
+    let t = ws.timeline("r1").unwrap();
+    assert!(!t.contains("a") && t.contains("b") && !t.has_seeded());
 }
 
 // --- re-review regressions ---------------------------------------------------
@@ -917,13 +923,10 @@ fn f02_stale_page_after_reset_does_not_create_a_gap() {
         "timeline after stale page: {ids:?} loaded={} has_more={}",
         t.pagination.loaded, t.pagination.has_more_before
     );
-    // Correct: either the stale page is ignored (and the next load starts at the
-    // newest message) or the window still reaches the newest message.
-    let gap = ids.contains(&"m0".to_owned())
-        && !ids.contains(&"m19".to_owned())
-        && ids.contains(&"new".to_owned());
+    // The stale page is ignored and the next load starts at the newest message.
+    assert!(!t.pagination.loaded && t.has_seeded());
     assert!(
-        !gap,
+        !ids.contains(&"m0".to_owned()) && ids.contains(&"new".to_owned()),
         "gap: m10..m19 missing between the stale page and the new message: {ids:?}"
     );
 }
@@ -1074,7 +1077,7 @@ fn f02_stale_thread_page_after_reset() {
         .map(|m| m.id.clone())
         .collect();
     assert!(
-        ids.contains(&"c0".to_owned()) || next == Some(0),
+        next == Some(0) && !ids.contains(&"c3".to_owned()),
         "c0..c2 will never load: {ids:?}, next offset {next:?}"
     );
 }

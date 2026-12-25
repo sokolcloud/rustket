@@ -303,7 +303,9 @@ pub enum SessionEvent {
         /// `false` only for the `Resync` sent after `resync_wait` while some
         /// stream subscriptions are not renewed yet (down or still pending):
         /// events of those streams may still be missed until the next
-        /// `Resync`, which follows once they are. A `Lagged` or `Overflow`
+        /// `Resync`, which follows once they are. Room streams that wait for
+        /// the server's rate limiter do not make it `false`: `Degraded` names
+        /// them, and their own `Resync` follows. A `Lagged` or `Overflow`
         /// `Resync` (dropped events) and a `TokenRefused` one say nothing
         /// about the subscriptions; they are always `true`.
         complete: bool,
@@ -315,7 +317,7 @@ pub enum SessionEvent {
     },
     /// Stream subscriptions the server stopped or refused (`"<stream>:<event>"`),
     /// retried in the background. Sent whenever the set changes; an empty list
-    /// means every stream is back (a `Resync` follows).
+    /// means every stream is back (a `Resync` follows) or no longer asked for.
     Degraded {
         streams: Vec<String>,
     },

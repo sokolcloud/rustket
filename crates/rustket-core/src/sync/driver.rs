@@ -1958,6 +1958,98 @@ mod tests {
             assert!(!ws.timeline("r2").unwrap().is_held());
         }
 
+        /// A room whose own streams are down misses nothing for the others:
+        /// they stay as they are. Its first page does not end its catch-up;
+        /// the resync once its streams are back does, and brings what was
+        /// written and deleted meanwhile, also where the room was closed and
+        /// opened again before.
+        #[test]
+        fn a_room_without_its_streams_holds_only_itself() {
+            for reopened in [false, true] {
+                let (mut ws, mut srv) = (Workspace::new(), Server::default());
+                for rid in ["r1", "r2"] {
+                    subscribe(&mut ws, rid);
+                    for i in 1..=5 {
+                        srv.write(msg(&format!("{rid}-m{i}"), rid, 75_000 + i * 5_000, "bob"));
+                    }
+                }
+                ready(&mut ws);
+                ws.open_room("r1");
+                first_page(&mut ws, &srv, "r1");
+                ws.open_room("r2");
+                degraded(
+                    &mut ws,
+                    &[
+                        "stream-notify-room:r2/deleteMessage",
+                        "stream-notify-room:r2/user-activity",
+                    ],
+                );
+                if reopened {
+                    ws.close_room("r2");
+                    ws.open_room("r2");
+                }
+                first_page(&mut ws, &srv, "r2");
+                assert!(!ws.timeline("r1").unwrap().is_held(), "the other room");
+                assert!(ws.timeline("r2").unwrap().is_held());
+                // Refused again and again, and resyncs for other reasons: they
+                // end nothing here, and the room is not loaded again.
+                for _ in 0..7 {
+                    degraded(&mut ws, &["stream-notify-room:r2/deleteMessage"]);
+                    resync(&mut ws, R::Overflow);
+                    resync_rooms(&mut ws, &srv, &["r1", "r2"]);
+                    assert!(!ws.timeline("r1").unwrap().is_held());
+                    assert!(ws.timeline("r2").unwrap().is_held());
+                    let reset = reset_left_behind(&mut ws, ["r1", "r2"]);
+                    assert_eq!(reset, Vec::<String>::new());
+                }
+
+                srv.write(msg("gap", "r2", 300_000, "bob"));
+                srv.delete("r2-m2", 310_000);
+                live_in(&mut ws, &mut srv, msg("live", "r2", 320_000, "bob"));
+                degraded(&mut ws, &[]);
+                resync(&mut ws, R::StreamsRestored);
+                resync_rooms(&mut ws, &srv, &["r1", "r2"]);
+                assert!(has(&ws, "r2", "gap") && !has(&ws, "r2", "r2-m2"));
+                assert!(!ws.timeline("r2").unwrap().is_held());
+            }
+        }
+
+        /// A room loaded before the session: its rows stay over the full load
+        /// and are right after the page that follows, whatever was missed
+        /// between the first page and the load. Also when the first page
+        /// was asked without the room's own streams.
+        #[test]
+        fn rows_shown_before_the_full_load_stay_until_its_page() {
+            for down in [false, true] {
+                let (mut ws, mut srv) = (Workspace::new(), Server::default());
+                open_with_page(&mut ws, &mut srv, "r1");
+                ready(&mut ws);
+                if down {
+                    degraded(&mut ws, &["stream-notify-room:r1/deleteMessage"]);
+                }
+                srv.delete("r1-m2", 200_000);
+                srv.edit("r1-m3", 210_000, "edited");
+                connection_lost(&mut ws);
+                srv.write(msg("gap", "r1", 220_000, "bob"));
+                connected(&mut ws);
+                resync(&mut ws, R::Reconnected);
+                apply_initial_load(
+                    &mut ws,
+                    InitialData {
+                        subscriptions: vec![crate::test_util::sub("r1", "r1", RoomType::Channel)],
+                        ..Default::default()
+                    },
+                );
+                let t = ws.timeline("r1").unwrap();
+                assert!(t.has_seeded() && !t.pagination.loaded && t.len() == 5);
+                first_page(&mut ws, &srv, "r1");
+                let t = ws.timeline("r1").unwrap();
+                assert!(!t.has_seeded() && !t.contains("r1-m2") && t.contains("gap"));
+                assert_eq!(text(&ws, "r1", "r1-m3"), "edited");
+                assert_eq!(ws.timeline("r1").unwrap().is_held(), down);
+            }
+        }
+
         /// A first page asked before a new session's `Ready` and still in
         /// flight at its full load is dropped and loaded again, which ends
         /// the catch-up.

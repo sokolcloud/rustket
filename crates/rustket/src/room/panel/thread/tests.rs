@@ -508,6 +508,16 @@ fn mark_read_needs_unread_visible_and_bottom() {
     let _ = t.mark_read(&env.ctx());
     assert!(!t.reading, "scrolled up");
     t.follow.at_bottom = true;
+    // Replies kept over a reload are not read: its page may bring others.
+    env.ws
+        .apply_message(message("r1", "bob", T0 + 3, Some("P")));
+    env.ws.reset_room_timelines("R1");
+    assert!(env.ws.thread("P").unwrap().has_seeded());
+    let _ = t.mark_read(&env.ctx());
+    assert!(!t.reading, "replies not trusted");
+    let (_, ticket) = env.ws.begin_load_thread_ticket("P").unwrap();
+    let replies = page(vec![message("r1", "bob", T0 + 3, Some("P"))], 0, 1);
+    assert!(env.ws.finish_load_thread_ticket("P", ticket, Ok(replies)));
     let _ = t.mark_read(&env.ctx());
     assert!(t.reading);
     let _ = t.update(Msg::MarkedRead(Ok(())), &mut env.ctx());
@@ -1809,4 +1819,79 @@ fn the_title_is_an_excerpt_of_a_bounded_prefix() {
         "word ".repeat(16).chars().take(80).collect::<String>()
     );
     assert_eq!(t.title(), expected);
+}
+
+/// The page of a thread that is loaded again fails: it is asked again after
+/// a while, at once by nobody, and only with a connection: without one
+/// nothing waits, the next one asks.
+#[test]
+fn a_failed_page_of_a_thread_loaded_again_is_asked_again() {
+    let mut env = Env::new(None);
+    env.ws.apply_message(parent(1));
+    let mut t = Thread::new("R1", "P");
+    let _ = t.activate(&mut env.ctx());
+    let replies = || page(vec![message("r1", "bob", T0 + 1, Some("P"))], 0, 1);
+    let _ = t.update(Msg::Page(t.ticket.unwrap(), Ok(replies())), &mut env.ctx());
+    env.ws.reset_room_timelines("R1");
+    let changes = env.ws.take_changes();
+    let _ = t.on_changes(&changes, &mut env.ctx());
+    let ticket = t.ticket.unwrap();
+    let waits = t.update(Msg::Page(ticket, Err("busy".into())), &mut env.ctx());
+    assert_eq!(waits.task.units(), 1);
+    let failed = env.ws.thread("P").unwrap().failed_first_page().unwrap();
+    let loading = |env: &Env| env.ws.thread("P").unwrap().pagination.loading_before;
+    assert!(!loading(&env));
+    env.ws.apply_connection(ConnectionState::Disconnected);
+    let waits = t.update(Msg::FirstPageAgain(failed), &mut env.ctx());
+    assert_eq!(waits.task.units(), 0, "waits on");
+    assert!(!loading(&env));
+    env.ws.apply_connection(ConnectionState::Connected);
+    let _ = t.on_reconnect(&mut env.ctx());
+    assert!(loading(&env));
+    let _ = t.update(
+        Msg::Page(t.ticket.unwrap(), Err("busy".into())),
+        &mut env.ctx(),
+    );
+    let failed = env.ws.thread("P").unwrap().failed_first_page().unwrap();
+    let _ = t.update(Msg::FirstPageAgain(failed), &mut env.ctx());
+    assert!(loading(&env));
+    let _ = t.update(
+        Msg::Page(t.ticket.unwrap(), Err("busy".into())),
+        &mut env.ctx(),
+    );
+    let _ = t.update(Msg::FirstPageAgain(failed), &mut env.ctx());
+    assert!(!loading(&env), "an earlier failure's wait");
+    let _ = t.update(Msg::Retry, &mut env.ctx());
+    let _ = t.update(Msg::Page(t.ticket.unwrap(), Ok(replies())), &mut env.ctx());
+    let _ = t.on_reconnect(&mut env.ctx());
+    assert!(!loading(&env), "nothing is missing");
+}
+
+/// The panel asks on the next connection for the page that its open thread
+/// misses.
+#[test]
+fn the_next_connection_asks_for_a_threads_failed_page() {
+    use crate::room::panel::Body;
+    let mut env = Env::new(None);
+    env.ws.apply_message(parent(1));
+    let mut p = Panel::new("R1");
+    p.open(Kind::Thread("P".into()));
+    p.pending = None;
+    let Some(Body::Thread(t)) = &mut p.body else {
+        panic!("a thread is open");
+    };
+    let _ = t.activate(&mut env.ctx());
+    let replies = page(vec![message("r1", "bob", T0 + 1, Some("P"))], 0, 1);
+    let _ = t.update(Msg::Page(t.ticket.unwrap(), Ok(replies)), &mut env.ctx());
+    env.ws.reset_room_timelines("R1");
+    let changes = env.ws.take_changes();
+    let _ = t.on_changes(&changes, &mut env.ctx());
+    let _ = t.update(
+        Msg::Page(t.ticket.unwrap(), Err("busy".into())),
+        &mut env.ctx(),
+    );
+    let loading = |env: &Env| env.ws.thread("P").unwrap().pagination.loading_before;
+    assert!(!loading(&env));
+    let _ = p.on_reconnect(&mut env.ctx());
+    assert!(loading(&env));
 }

@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use rocketchat::models::UserStatus;
-use rocketchat::session::{ConnectionPresence, ConnectionState as RcConn, log_safe};
+use rocketchat::session::{ConnectionPresence, ConnectionState as RcConn, log_safe, streams};
 use rocketchat::tls::Fingerprint;
 use rocketchat::{Credentials, RestClient, SessionEvent};
 use rustket_core::ServerId;
@@ -448,7 +448,8 @@ fn on_event(actor: &mut Actor, ev: &SessionEvent) {
     // Events may be missed from here until a resync: rule B waits.
     let missing = match ev {
         SessionEvent::Connection(c) => !c.is_connected(),
-        SessionEvent::Degraded { streams } => !streams.is_empty(),
+        // A room's own streams bring no rows.
+        SessionEvent::Degraded { streams } => !streams.iter().all(|s| is_room_stream(s)),
         _ => false,
     };
     if missing {
@@ -517,6 +518,13 @@ fn on_event(actor: &mut Actor, ev: &SessionEvent) {
         // (they would hook in here).
         Followup::Notification(_) | Followup::UiKit(_) => {}
     }
+}
+
+/// Whether `name` (`"<stream>:<event>"`, as in `Degraded`) is one of the
+/// streams a room is watched by. Messages do not come over these.
+fn is_room_stream(name: &str) -> bool {
+    name.strip_prefix(streams::NOTIFY_ROOM)
+        .is_some_and(|rest| rest.starts_with(':'))
 }
 
 /// The rooms of the workspace that show `rid`'s picture: its discussions

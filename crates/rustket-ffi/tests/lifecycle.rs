@@ -394,7 +394,7 @@ fn the_room_sync_waits_for_a_watch_refused_before() {
         let event = f["params"][0].as_str().unwrap_or_default();
         event.starts_with(&format!("{MAIN}/"))
     };
-    s.mock.refuse_subs(of_room);
+    s.mock.forbid_subs(of_room);
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();
     obs.wait_timeline("the first page", first_page);
@@ -419,6 +419,54 @@ fn the_room_sync_waits_for_a_watch_refused_before() {
         "asked before the watch was up"
     );
     drop(room);
+}
+
+/// A room refused for the server's rate limit gets its streams by itself
+/// once the server gives them, and what it missed comes with the resync; no
+/// other room, and not itself, catches up while it waits (messages do not
+/// come over a room's own streams).
+#[test]
+fn a_room_over_the_rate_limit_goes_live_by_itself() {
+    if proxied() {
+        return;
+    }
+    let s = setup("life-watch-limited");
+    s.rk.set_mark_read_on_open(false);
+    let obs = RoomRec::new();
+    let main = open(&s.account, MAIN, &obs).unwrap();
+    obs.wait_timeline("the first page", first_page);
+    let wants = |rid: &'static str| {
+        move |f: &serde_json::Value| f["params"][0] == format!("{rid}/deleteMessage")
+    };
+    s.mock.wait_ddp(|_, f| f["msg"] == "sub" && wants(MAIN)(f));
+    s.mock.refuse_subs(|f| {
+        let event = f["params"][0].as_str().unwrap_or_default();
+        event.starts_with(&format!("{QUIET}/"))
+    });
+    let quiet_obs = RoomRec::new();
+    let quiet = open(&s.account, QUIET, &quiet_obs).unwrap();
+    quiet_obs.wait_timeline("the first page", first_page);
+    s.mock.wait_ddp(|_, f| f["msg"] == "sub" && wants(QUIET)(f));
+    // The mock's `timeToReset` is a second.
+    std::thread::sleep(Duration::from_millis(500));
+    for (what, room) in [("the other room", &main), ("the room", &quiet)] {
+        assert_ne!(
+            room.snapshot().reading,
+            rustket_ffi::RoomReading::CatchingUp,
+            "{what} catches up"
+        );
+    }
+    let before = sync_asked(&s.mock);
+    s.mock.refuse_subs(|_| false);
+    wait_until("the room sync", || {
+        s.mock
+            .requests_to("GET", "/api/v1/chat.syncMessages")
+            .iter()
+            .skip(before)
+            .any(|r| r.query_param("roomId").as_deref() == Some(QUIET))
+    });
+    let asked = |f: &serde_json::Value| f["msg"] == "sub" && wants(QUIET)(f);
+    assert!(s.mock.ddp_frames().iter().filter(|(_, f)| asked(f)).count() >= 2);
 }
 
 /// A watch that is never answered does not hold the missed messages.

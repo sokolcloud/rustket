@@ -622,6 +622,102 @@ fn thread_paging() {
     assert_eq!(offsets, ["0", "50", "100"]);
 }
 
+/// A thread that is loaded again (an import) keeps its rows, not trusted,
+/// until its page, and asks for that page only. Seen red (a further page)
+/// when the page is compared with the rows it replaced.
+#[test]
+fn a_thread_loaded_again_keeps_its_rows_and_asks_one_page() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = thread_setup("t-again");
+    let replies = add_thread(&s, "p1", 120, T0 + 200_000);
+    let obs = RoomRec::new();
+    let th = open_thread(&s.account, THREADS, "p1", &obs).unwrap();
+    let t = obs.wait_timeline("the first page", loaded);
+    s.mock.stream(
+        "stream-notify-room",
+        &format!("{THREADS}/messagesImported"),
+        json!([]),
+    );
+    wait_until("the page asked again", || {
+        let now = th.snapshot();
+        now.epoch != t.epoch && now.first_page_loaded && !now.saved_rows
+    });
+    assert_eq!(ids(&th.snapshot()), replies[70..]);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let pages = s
+        .mock
+        .requests_to("GET", "/api/v1/chat.getThreadMessages")
+        .len();
+    assert_eq!(pages, 2);
+    let seen = obs.seen.lock().unwrap();
+    let rows: Vec<usize> = seen.timelines.iter().map(|t| t.rows.len()).collect();
+    let first = rows.iter().position(|n| *n > 0).unwrap();
+    assert!(rows[first..].iter().all(|n| *n == 50), "{rows:?}");
+}
+
+/// The page of a thread that is loaded again is refused: it is asked again.
+#[test]
+fn a_refused_page_of_a_thread_loaded_again_is_asked_again() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = thread_setup("t-again-refused");
+    add_thread(&s, "p1", 5, T0 + 200_000);
+    let obs = RoomRec::new();
+    let th = open_thread(&s.account, THREADS, "p1", &obs).unwrap();
+    obs.wait_timeline("the first page", loaded);
+    t.page_fail.store(1, Ordering::SeqCst);
+    let event = format!("{THREADS}/messagesImported");
+    s.mock.stream("stream-notify-room", &event, json!([]));
+    obs.wait_timeline("the refusal", |t| t.saved_rows && t.history_error.is_some());
+    wait_until("the page", || th.snapshot().first_page_loaded);
+    let t = th.snapshot();
+    assert!(!t.saved_rows && t.history_error.is_none());
+    assert_eq!(t.rows.len(), 5);
+}
+
+/// A reply that is shown is deleted while the page of a thread that is
+/// loaded again is on its way: the core drops the page, and it is asked
+/// again though the thread shows its old rows.
+#[test]
+fn a_dropped_page_of_a_thread_loaded_again_is_asked_again() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = thread_setup("t-again-dropped");
+    let replies = add_thread(&s, "p1", 20, T0 + 200_000);
+    let obs = RoomRec::new();
+    let th = open_thread(&s.account, THREADS, "p1", &obs).unwrap();
+    obs.wait_timeline("the first page", loaded);
+    let pages = || {
+        let asked = s.mock.requests_to("GET", "/api/v1/chat.getThreadMessages");
+        asked.len()
+    };
+    let g = Gate::new();
+    *t.page_gate.lock().unwrap() = Some(g.clone());
+    let event = |name: &str, args| {
+        let event = format!("{THREADS}/{name}");
+        s.mock.stream("stream-notify-room", &event, args);
+    };
+    event("messagesImported", json!([]));
+    wait_until("the page asked again", || pages() == 2);
+    let gone = &replies[10];
+    {
+        let mut h = s.rooms.history.lock().unwrap();
+        let rows = h.get_mut(THREADS).unwrap();
+        rows.retain(|(_, m)| m["_id"] != gone.as_str());
+    }
+    event("deleteMessage", json!([{"_id": gone}]));
+    obs.wait_timeline("the deletion", |t| t.saved_rows && row(t, gone).is_none());
+    g.open();
+    wait_until("the page", || th.snapshot().first_page_loaded);
+    let t = th.snapshot();
+    assert!(!t.saved_rows && t.rows.len() == 19);
+    assert_eq!(pages(), 3);
+}
+
 /// Catches: the server's text in `history_error`, no retry by `load_older`.
 #[test]
 fn page_failure_and_retry() {

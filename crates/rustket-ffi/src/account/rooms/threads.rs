@@ -1141,11 +1141,10 @@ fn release_older(actor: &mut Actor, rid: &str, tmid: &str) {
 /// A thread page answered. A failure is shown without the server's text; a
 /// page refused because the parent does not exist asks the parent to tell.
 /// A page that shows nothing new (hidden replies) asks the next at once,
-/// but only when it added a reply the thread did not hold, or the core
-/// dropped it because a loaded reply was deleted meanwhile (the desktop
-/// asks again too; a server that repeats a page is not asked it again),
-/// and at most
-/// `rooms::PAGES_BY_THEMSELVES` in a row.
+/// but only when it added a reply the thread did not hold (a server that
+/// repeats a page is not asked it again). So does a page the core dropped
+/// because a loaded reply was deleted meanwhile, whatever is shown (the
+/// desktop asks again too). At most `rooms::PAGES_BY_THEMSELVES` in a row.
 pub(super) fn page_done(
     actor: &mut Actor,
     rid: &str,
@@ -1162,7 +1161,13 @@ pub(super) fn page_done(
             (Err("loading the page failed".to_owned()), Some(error))
         }
     };
-    let before = shown_replies(actor, rid, tmid);
+    // The first page replaces what was shown before it.
+    let first = actor.ws.thread(tmid).is_some_and(|t| !t.pagination.loaded);
+    let before = if first {
+        0
+    } else {
+        shown_replies(actor, rid, tmid)
+    };
     if !actor.ws.finish_load_thread_ticket(tmid, ticket, result) {
         // A page of an earlier timeline (reset, closed, reopened).
         release_older(actor, rid, tmid);
@@ -1188,6 +1193,7 @@ pub(super) fn page_done(
             answer(actor, w, Err(e.clone()));
         }
         super::reveal::fail(actor, rid, Some(tmid), &e);
+        super::first_page_later(actor, rid, Some(tmid));
         // `error-invalid-message`: the parent may be gone, or the refusal
         // passing; only its fetch tells.
         if e == gone() {
@@ -1195,17 +1201,17 @@ pub(super) fn page_done(
         }
         return;
     }
-    let (more, moved) = actor.ws.thread(tmid).map_or((false, false), |t| {
+    let (more, added, dropped) = actor.ws.thread(tmid).map_or((false, false, false), |t| {
         let p = &t.pagination;
         (
             p.has_more_before,
-            p.last_page_added > 0 || p.last_page_dropped,
+            p.last_page_added > 0,
+            p.last_page_dropped,
         )
     });
     let chain = thread_mut(actor, rid, tmid).map_or(0, |t| t.chain);
-    if after <= before
+    if (dropped || (added && after <= before))
         && more
-        && moved
         && chain < super::PAGES_BY_THEMSELVES
         && start_page_as(actor, rid, tmid, true) == PageStart::Started
     {

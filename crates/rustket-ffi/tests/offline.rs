@@ -954,3 +954,197 @@ fn saved_thread_rows_are_never_read() {
     shown(&th, "p1");
     wait_until("the thread mark", || marks() == 1);
 }
+
+/// An account signed in by an earlier run, on a server that answers the
+/// syncs of its rooms.
+fn signed_in_before(
+    name: &str,
+) -> (
+    MockRc,
+    Arc<support::rooms::RoomsMock>,
+    HostDirs,
+    Arc<HostStore>,
+) {
+    use support::rooms::{MAIN, RoomsMock};
+
+    let mock = MockRc::start();
+    let rooms = RoomsMock::install(&mock);
+    rooms.answer_syncs(&mock);
+    let store = Arc::new(HostStore::default());
+    let (rk, account, dirs) = account_with_store(&mock, name, &store);
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    sign_in(&account, &rec);
+    let sid = account.server_id();
+    wait_until("the stored token", || {
+        store.entries().contains_key(&token_entry(&sid))
+    });
+    wait_saved(&dirs, &sid, |s| {
+        s.me.is_some() && s.subscriptions.iter().any(|s| s.rid == MAIN)
+    });
+    drop((rk, account));
+    (mock, rooms, dirs, store)
+}
+
+fn wait_loaded(rec: &Recorder) {
+    rec.wait_state("the full load", |s| {
+        s.saved_data.is_none()
+            && s.sync == rustket_ffi::SyncStatus::Idle
+            && s.connection == rustket_ffi::Connection::Online
+    });
+}
+
+/// Up to half a second for `done`: what must not happen has its time.
+fn give_time(done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_millis(500);
+    while !done() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// When a room shown at the start gets the streams of its own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RoomStreams {
+    AtOnce,
+    AfterTheLoad,
+    /// Refused for the rate limit as long as the test runs.
+    Refused,
+    Never,
+}
+
+/// What a person sees of a room opened before the session was there (a tapped
+/// notification): its rows stay through the full load and the page asked
+/// again after it, whenever the room's own streams come.
+fn rows_shown_stay(streams: RoomStreams, load_late: bool) {
+    use support::rooms::{MAIN, RoomRec, open, subscriptions};
+
+    let case = format!("{streams:?}, load late {load_late}");
+    let (mock, _rooms, dirs, store) = signed_in_before(&format!("stay-{streams:?}-{load_late}"));
+    let history = || mock.requests_to("GET", "/api/v1/rooms.history").len();
+    mock.refuse_websocket(true);
+    let watch = Gate::new();
+    let event = format!("{MAIN}/deleteMessage");
+    match streams {
+        RoomStreams::AtOnce => {}
+        RoomStreams::Refused => mock.refuse_subs(|f| {
+            let event = f["params"][0].as_str().unwrap_or_default();
+            event.starts_with(&format!("{MAIN}/"))
+        }),
+        _ => mock.hold_ready(move |f| f["params"][0] == *event, &watch),
+    }
+    let load = Gate::new();
+    if load_late {
+        let subs = json!({"update": subscriptions(), "remove": [], "success": true});
+        let reply = Reply::json(200, subs).held(&load);
+        mock.route("GET", "/api/v1/subscriptions.get", reply);
+    }
+    let (_rk, account, rec) = second_run(&dirs, &store);
+    rec.wait_state("saved data", showing_saved);
+    let obs = RoomRec::new();
+    let room = open(&account, MAIN, &obs).unwrap();
+    obs.wait_timeline("the first page", |t| t.first_page_loaded);
+    mock.refuse_websocket(false);
+    account.reconnect();
+    if load_late {
+        mock.wait_request(|r| r.is("GET", "/api/v1/subscriptions.get"));
+        give_time(|| history() > 1);
+        assert_eq!(history(), 1, "{case}: before the load");
+        load.open();
+    }
+    wait_loaded(&rec);
+    wait_until("the page after the load", || {
+        let t = room.snapshot();
+        history() == 2 && t.first_page_loaded && !t.saved_rows
+    });
+    watch.open();
+    give_time(|| history() > 2);
+    assert_eq!(history(), 2, "{case}");
+    let seen = obs.seen.lock().unwrap();
+    let rows: Vec<usize> = seen.timelines.iter().map(|t| t.rows.len()).collect();
+    let first = rows.iter().position(|n| *n > 0).unwrap();
+    assert!(rows[first..].iter().all(|n| *n == 50), "{case}: {rows:?}");
+}
+
+/// Seen red (50, 0, 50 rows) with a reload that drops the rows.
+#[test]
+fn rows_shown_at_the_start_stay() {
+    if proxied() {
+        return;
+    }
+    use RoomStreams::{AfterTheLoad, AtOnce, Never, Refused};
+    std::thread::scope(|s| {
+        for streams in [AtOnce, AfterTheLoad, Refused, Never] {
+            s.spawn(move || {
+                for load_late in [false, true] {
+                    rows_shown_stay(streams, load_late);
+                }
+            });
+        }
+    });
+}
+
+/// While the page of a reload is on its way the old rows show and nothing is
+/// read from them; what is deleted, edited and written meanwhile is right
+/// after the page, which the server read before. Seen red without
+/// `changed_in_flight` (the edit) and without the guard of saved rows.
+#[test]
+fn changes_while_a_room_loads_again_stay_and_nothing_is_read() {
+    use support::rooms::{BOB, MAIN, RoomRec, T0, message, mid, open, push_message, row};
+
+    if proxied() {
+        return;
+    }
+    let (mock, rooms, dirs, store) = signed_in_before("reload-changes");
+    let history = || mock.requests_to("GET", "/api/v1/rooms.history").len();
+    mock.refuse_websocket(true);
+    let (rk, account, rec) = second_run(&dirs, &store);
+    rk.set_mark_read_on_open(true);
+    rec.wait_state("saved data", showing_saved);
+    let obs = RoomRec::new();
+    let room = open(&account, MAIN, &obs).unwrap();
+    room.set_visible(true);
+    obs.wait_timeline("the first page", |t| t.first_page_loaded);
+    let page = Gate::new();
+    *rooms.history_gate.lock().unwrap() = Some(page.clone());
+    mock.refuse_websocket(false);
+    account.reconnect();
+    wait_loaded(&rec);
+    wait_until("the page asked again", || history() == 2);
+    let kept = obs.wait_timeline("the kept rows", |t| t.saved_rows);
+    assert_eq!(kept.rows.len(), 50);
+    assert!(!kept.first_page_loaded);
+
+    let (deleted, edited) = (mid(MAIN, 110), mid(MAIN, 111));
+    mock.stream(
+        "stream-notify-room",
+        &format!("{MAIN}/deleteMessage"),
+        json!([{"_id": deleted}]),
+    );
+    let mut edit = message(MAIN, &edited, T0 + 111_000, (BOB, "bob"), "edited now");
+    let at = rocketchat::RcDate::now().to_iso();
+    let ts = rooms.history.lock().unwrap()[MAIN][111].1["ts"].clone();
+    edit["ts"] = ts;
+    edit["_updatedAt"] = json!(at);
+    edit["editedAt"] = json!(at);
+    push_message(&mock, edit);
+    let now = rocketchat::RcDate::now().timestamp_millis();
+    push_message(&mock, message(MAIN, "m-new", now, (BOB, "bob"), "new"));
+    let right = |t: &rustket_ffi::TimelineSnapshot| {
+        let text = row(t, &edited)
+            .map(|r| format!("{r:?}"))
+            .unwrap_or_default();
+        row(t, &deleted).is_none() && row(t, "m-new").is_some() && text.contains("edited now")
+    };
+    obs.wait_timeline("the changes", |t| t.saved_rows && right(t));
+    give_time(|| room_reads(&mock) > 0);
+    assert_eq!(room_reads(&mock), 0, "read from rows not trusted");
+    page.open();
+    wait_until("the page", || room.snapshot().first_page_loaded);
+    let loaded = room.snapshot();
+    assert!(
+        !loaded.saved_rows && right(&loaded),
+        "{:?}",
+        row_ids(&loaded)
+    );
+    wait_until("the read mark", || room_reads(&mock) == 1);
+}

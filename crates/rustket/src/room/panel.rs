@@ -398,6 +398,18 @@ impl Panel {
         }
     }
 
+    /// The session is connected again: the open thread asks for a page it
+    /// misses.
+    pub fn on_reconnect(&mut self, ctx: &mut UpdateCtx<'_>) -> Task<Message> {
+        let g = self.generation;
+        match &mut self.body {
+            Some(Body::Thread(t)) if self.pending.is_none() => t
+                .on_reconnect(ctx)
+                .map(move |m| Message::Body(g, BodyMsg::Thread(m))),
+            _ => Task::none(),
+        }
+    }
+
     /// The dialog or lightbox of the open body (shown over the whole room),
     /// with its key and the message that dismisses it.
     pub fn overlay<'a>(&'a self, ctx: &ViewCtx<'a>) -> Option<(u8, Element<'a, Message>, Message)> {

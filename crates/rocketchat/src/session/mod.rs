@@ -25,6 +25,7 @@
 mod events;
 mod omnichannel;
 mod pump;
+mod settings_reads;
 mod supervisor;
 
 use std::pin::Pin;
@@ -55,7 +56,7 @@ pub use omnichannel::{
 };
 
 use self::pump::Ctl;
-use self::supervisor::{Registry, RetryPolicy, StreamSpec, StreamStatus};
+use self::supervisor::{Registry, RetryPolicy, RoomNeed, StreamSpec, StreamStatus};
 use crate::error::{Error, MethodError, Result};
 use crate::models::User;
 use crate::rest::{Credentials, RestClient};
@@ -128,7 +129,12 @@ pub const REQUIRED_STREAMS: &[(&str, &str)] = &[
     (streams::NOTIFY_LOGGED, "user-status"),
 ];
 
-/// `stream-notify-room` events subscribed by [`Session::watch_room`] for `{rid}/<event>`.
+/// `stream-notify-room` events subscribed by [`Session::watch_room`] for
+/// `{rid}/<event>`; `messagesRead` only while read receipts are on and
+/// `e2e.keyRequest` only while encryption is: the server's rate limiter lets
+/// a connection subscribe 40 per 40 s. It sends no read mark with receipts
+/// off; a key request it may send whatever `E2E_Enable` says, and who needs
+/// the key repeats it.
 pub const NOTIFY_ROOM_EVENTS: &[&str] = &[
     "deleteMessage",
     "deleteMessageBulk",
@@ -206,7 +212,8 @@ pub fn global_subscriptions(uid: &str) -> Vec<(&'static str, String)> {
     out
 }
 
-/// Every `(stream, event)` [`Session::watch_room`] subscribes for `rid`.
+/// Every `(stream, event)` [`Session::watch_room`] subscribes for `rid` on a
+/// server with read receipts and encryption on ([`NOTIFY_ROOM_EVENTS`]).
 pub fn room_subscriptions(rid: &str, legacy_typing: bool) -> Vec<(&'static str, String)> {
     let mut out: Vec<_> = NOTIFY_ROOM_EVENTS
         .iter()
@@ -216,6 +223,26 @@ pub fn room_subscriptions(rid: &str, legacy_typing: bool) -> Vec<(&'static str, 
         out.push((streams::NOTIFY_ROOM, format!("{rid}/typing")));
     }
     out
+}
+
+fn room_need(event: &str) -> Option<RoomNeed> {
+    match event {
+        "messagesRead" => Some(RoomNeed::ReadReceipts),
+        crate::e2e::ROOM_KEY_REQUEST_EVENT => Some(RoomNeed::Encryption),
+        _ => None,
+    }
+}
+
+/// Public settings that decide which streams a room asks for.
+const READ_RECEIPTS_SETTING: &str = "Message_Read_Receipt_Enabled";
+const ENCRYPTION_SETTING: &str = "E2E_Enable";
+
+/// What the server has turned on of what rooms have streams for; on while
+/// not known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RoomNeeds {
+    read_receipts: bool,
+    encryption: bool,
 }
 
 fn is_required(uid: &str, stream: &str, event: &str) -> bool {
@@ -362,6 +389,8 @@ struct Core {
     /// Public setting `UI_Use_Real_Name`: user activity is published under the
     /// real name instead of the username.
     use_real_name: AtomicBool,
+    /// Which streams rooms need; the supervisors of the open rooms follow it.
+    needs: watch::Sender<RoomNeeds>,
     ctl: mpsc::UnboundedSender<Ctl>,
     shutdown: watch::Sender<bool>,
     /// The first login (including `me`) finished.
@@ -370,6 +399,8 @@ struct Core {
     logged_out: Mutex<Option<String>>,
     registry: Arc<Registry>,
     me_refresh: Mutex<MeRefresh>,
+    /// [`Self::read_settings`] after a lag ([`Self::settings_missed`]).
+    settings_reads: settings_reads::SettingsReads,
     /// Wakes a backing-off `/me` refresh when a new `userData` hint arrives.
     me_wake: Arc<tokio::sync::Notify>,
     /// [`SessionOptions::token_refused_interval`].
@@ -413,13 +444,14 @@ impl Core {
         }
     }
 
-    /// Reads `UI_Use_Real_Name`; `false` if the read failed.
-    async fn read_real_name(&self) -> bool {
-        match self
-            .rest
-            .settings_public_by_ids(&["UI_Use_Real_Name"])
-            .await
-        {
+    /// Reads the settings the session goes by; `false` if the read failed.
+    async fn read_settings(&self) -> bool {
+        let ids = [
+            "UI_Use_Real_Name",
+            READ_RECEIPTS_SETTING,
+            ENCRYPTION_SETTING,
+        ];
+        match self.rest.settings_public_by_ids(&ids).await {
             Ok(settings) => {
                 let on = settings
                     .iter()
@@ -427,17 +459,57 @@ impl Core {
                     .and_then(|s| s.as_bool())
                     .unwrap_or(false);
                 self.use_real_name.store(on, Ordering::Release);
+                for s in &settings {
+                    self.note_need(s);
+                }
                 true
             }
             Err(e) => {
-                tracing::debug!(error = %e, "could not read UI_Use_Real_Name");
+                tracing::debug!(error = %e, "could not read the session's settings");
                 false
             }
         }
     }
 
-    /// Re-reads the user and `UI_Use_Real_Name` (after a reconnect, changes are
-    /// not streamed), retrying a few times.
+    /// Dropped events may have held a change of the settings: they are read
+    /// again after a moment, once for the lags until then.
+    fn settings_missed(self: &Arc<Self>) {
+        if !self.settings_reads.missed() {
+            return;
+        }
+        let core = self.clone();
+        let mut shutdown = self.shutdown.subscribe();
+        tokio::spawn(async move {
+            let read = || {
+                let core = core.clone();
+                async move { core.read_settings().await }
+            };
+            tokio::select! {
+                _ = shutdown.wait_for(|s| *s) => {}
+                () = core.settings_reads.run(read) => {}
+            }
+        });
+    }
+
+    /// Follows the settings that decide which streams rooms need. Turned on,
+    /// the open rooms ask for theirs; turned off, what they have stays until
+    /// they are closed.
+    fn note_need(&self, s: &crate::models::Setting) {
+        let Some(on) = s.as_bool() else {
+            return;
+        };
+        self.needs.send_if_modified(|n| {
+            let need = match s.id.as_str() {
+                READ_RECEIPTS_SETTING => &mut n.read_receipts,
+                ENCRYPTION_SETTING => &mut n.encryption,
+                _ => return false,
+            };
+            std::mem::replace(need, on) != on
+        });
+    }
+
+    /// Re-reads the user and [`Self::read_settings`] (after a reconnect,
+    /// changes are not streamed), retrying a few times.
     async fn refresh_identity(self: Arc<Self>) {
         let mut shutdown = self.shutdown.subscribe();
         for attempt in 0..5u32 {
@@ -445,7 +517,7 @@ impl Core {
                 return;
             }
             let me = self.rest.me().await;
-            let setting = self.read_real_name().await;
+            let setting = self.read_settings().await;
             if let Ok(me) = &me {
                 *self.me.write().unwrap_or_else(PoisonError::into_inner) = Some(me.clone());
             }
@@ -648,6 +720,11 @@ impl Core {
                     self.use_real_name.store(v, Ordering::Release);
                 }
             }
+            SessionEvent::SettingChanged { setting, .. } => self.note_need(setting),
+            SessionEvent::Resync {
+                reason: ResyncReason::Lagged { .. },
+                ..
+            } => self.settings_missed(),
             _ => {}
         }
         true
@@ -779,12 +856,18 @@ impl Session {
             rest,
             me: RwLock::new(None),
             use_real_name: AtomicBool::new(false),
+            needs: watch::channel(RoomNeeds {
+                read_receipts: true,
+                encryption: true,
+            })
+            .0,
             ctl: ctl_tx,
             shutdown: watch::channel(false).0,
             first_done: AtomicBool::new(false),
             logged_out: Mutex::new(None),
             registry: Arc::new(Registry::new()),
             me_refresh: Mutex::new(MeRefresh::default()),
+            settings_reads: settings_reads::SettingsReads::default(),
             me_wake: Arc::new(tokio::sync::Notify::new()),
             token_refused_interval: options.token_refused_interval,
         });
@@ -835,6 +918,7 @@ impl Session {
                     stream,
                     event,
                     optional: !required,
+                    needs: None,
                 };
                 (spec, required)
             })
@@ -844,7 +928,7 @@ impl Session {
             .map(|(spec, _)| session.spawn_supervisor(spec.clone(), None))
             .collect();
         let (settled, real_name) =
-            tokio::join!(session.wait_settled(&ids), session.core.read_real_name());
+            tokio::join!(session.wait_settled(&ids), session.core.read_settings());
         settled?;
         for ((spec, required), id) in specs.iter().zip(&ids) {
             let status = session.core.registry.status(*id);
@@ -895,7 +979,7 @@ impl Session {
 
     fn spawn_supervisor(&self, spec: StreamSpec, extra: Option<watch::Receiver<()>>) -> u64 {
         // Room streams stay invisible to Degraded/Resync until watch_room succeeds.
-        let id = self.core.registry.add(spec.name(), extra.is_none());
+        let id = self.core.registry.add(spec.name(), extra.is_some());
         tokio::spawn(supervisor::supervise(
             self.ddp.clone(),
             spec,
@@ -1048,9 +1132,15 @@ impl Session {
     /// they come through `__my_messages__` for every accessible room (with
     /// `room_participant: false` for public channels the user has not joined).
     ///
+    /// Read marks and key requests are asked only while the server has read
+    /// receipts and encryption on ([`NOTIFY_ROOM_EVENTS`]); the watch follows
+    /// the settings.
+    ///
     /// Fails if none of the room streams could be subscribed. If only some
-    /// failed, the watch is returned, [`RoomWatch::missing`] lists them, and they
-    /// are retried in the background (also reported through `Degraded`).
+    /// failed, or all of them only for the server's rate limit
+    /// (`too-many-requests`), the watch is returned, [`RoomWatch::missing`]
+    /// lists them, and they are retried in the background (also reported
+    /// through `Degraded`, with a `Resync` once they are back).
     /// Watching a room twice is fine: the server-side subscriptions are shared
     /// and each event is delivered once.
     pub async fn watch_room(&self, rid: &str) -> Result<RoomWatch> {
@@ -1063,6 +1153,10 @@ impl Session {
             .map(|(stream, event)| {
                 let spec = StreamSpec {
                     stream,
+                    needs: event
+                        .rsplit_once('/')
+                        .and_then(|(_, e)| room_need(e))
+                        .map(|need| (need, self.core.needs.subscribe())),
                     event,
                     optional: false,
                 };
@@ -1088,14 +1182,10 @@ impl Session {
                 return Ok(watch);
             }
         }
-        let down = self.core.registry.down(Some(&watch.ids));
-        if down.len() == watch.ids.len() {
-            let status = watch
-                .ids
-                .first()
-                .and_then(|id| self.core.registry.status(*id));
-            return Err(stream_error(status));
+        if let Some(failure) = self.core.registry.watch_failure(&watch.ids) {
+            return Err(stream_error(Some(failure)));
         }
+        let down = self.core.registry.down(Some(&watch.ids));
         if !down.is_empty() {
             tracing::warn!(rid, missing = ?down, "some room streams unavailable; retrying");
         }
@@ -1437,12 +1527,18 @@ mod end_tests {
             rest: rest.clone(),
             me: RwLock::new(None),
             use_real_name: AtomicBool::new(false),
+            needs: watch::channel(RoomNeeds {
+                read_receipts: true,
+                encryption: true,
+            })
+            .0,
             ctl: mpsc::unbounded_channel().0,
             shutdown: watch::channel(false).0,
             first_done: AtomicBool::new(false),
             logged_out: Mutex::new(None),
             registry: Arc::new(Registry::new()),
             me_refresh: Mutex::new(MeRefresh::default()),
+            settings_reads: settings_reads::SettingsReads::default(),
             me_wake: Arc::new(tokio::sync::Notify::new()),
             token_refused_interval: Duration::ZERO,
         };

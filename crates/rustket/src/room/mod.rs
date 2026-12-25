@@ -26,9 +26,9 @@ use rustket_core::config::UiPrefs;
 pub use rustket_core::permissions::preview_blocked;
 pub(crate) use rustket_core::reads::mark_clears;
 use rustket_core::reads::{SeenCount, newest_from_others, room_read_due};
-use rustket_core::sync::RoomSync;
-use rustket_core::timeline::PageTicket;
-use rustket_core::workspace::Changes;
+use rustket_core::sync::{RoomSync, driver};
+use rustket_core::timeline::{FailedFirstPage, PageTicket};
+use rustket_core::workspace::{Changes, ConnectionState};
 use rustket_core::{ServerId, Workspace};
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
@@ -421,6 +421,8 @@ pub enum Message {
         PageTicket,
         Result<Vec<rocketchat::models::Message>, String>,
     ),
+    /// The wait after a failed first page is over: it is asked again.
+    FirstPageAgain(FailedFirstPage),
     MarkedRead(Res<()>),
     /// Escape with nothing else to close: the explicit "Mark as read" (the
     /// room and its threads).
@@ -507,6 +509,22 @@ pub const WATCH_WAIT: Duration = Duration::from_secs(3);
 /// How long a message the server counted may take to come before the room asks
 /// for it ([`RoomView::await_announced`]).
 const ANNOUNCED_WAIT: Duration = Duration::from_secs(3);
+
+/// A first page that failed over rows that are not trusted is asked again
+/// after the backoff of the syncs (`again`): messages may be missing among
+/// those rows, and nothing is read from them.
+fn first_page_later<M: Send + 'static>(
+    t: Option<&rustket_core::timeline::Timeline>,
+    again: impl Fn(FailedFirstPage) -> M + Send + 'static,
+) -> Task<M> {
+    let Some(failed) = t.and_then(|t| t.failed_first_page()) else {
+        return Task::none();
+    };
+    let wait = driver::backoff(failed.times);
+    Task::perform(async move { tokio::time::sleep(wait).await }, move |()| {
+        again(failed)
+    })
+}
 
 /// Whether the first history page of `rid` waits for the room watch: with a
 /// session, a room whose history is shown, and read receipts on. A
@@ -805,9 +823,11 @@ impl RoomView {
 
     /// The first unread message in view while the timeline is shown: it counts
     /// as seen, and what is there after it
-    /// ([`timeline::Timeline::count_seen`]).
+    /// ([`timeline::Timeline::count_seen`]). Not while rows are shown that the
+    /// first page replaces: messages may be missing between them.
     fn note_first_unread_seen(&mut self, ws: &Workspace) {
-        if !self.timeline_shown(ws) {
+        let replaced = ws.timeline(&self.rid).is_some_and(|t| t.has_seeded());
+        if replaced || !self.timeline_shown(ws) {
             return;
         }
         let first = self.timeline.first_unread(ws);
@@ -991,6 +1011,7 @@ impl RoomView {
         if needs_history {
             tasks.push(self.load_older(ctx).task);
         }
+        tasks.push(self.panel.on_reconnect(ctx).map(Message::Panel));
         Action::task(Task::batch(tasks))
     }
 
@@ -1206,6 +1227,20 @@ impl RoomView {
                     t.pagination.last_page_added == 0 && t.pagination.has_more_before
                 });
                 if ok && empty_page {
+                    self.load_older(ctx)
+                } else {
+                    Action::task(first_page_later(
+                        ctx.workspace.timeline(&self.rid),
+                        Message::FirstPageAgain,
+                    ))
+                }
+            }
+            // Without a connection the next one asks (`on_reconnect`).
+            Message::FirstPageAgain(failed) => {
+                let t = ctx.workspace.timeline(&self.rid);
+                if t.and_then(|t| t.failed_first_page()) == Some(failed)
+                    && *ctx.workspace.connection() == ConnectionState::Connected
+                {
                     self.load_older(ctx)
                 } else {
                     Action::none()
@@ -2072,6 +2107,45 @@ mod tests {
         let first = rv.timeline.first_unread(ctx.workspace);
         assert_eq!(first.map(|m| m.id.as_str()), Some("u0"));
         assert!(!rv.marking_read, "hidden");
+        let _ = rv.set_visible(true, &mut ctx);
+        assert!(rv.marking_read);
+    }
+
+    /// The first unread message seen among rows that a reload's page will
+    /// replace does not count: the page may bring older ones.
+    #[test]
+    fn nothing_is_read_from_rows_kept_over_a_reload() {
+        let mut ws = workspace();
+        count_all_messages(&mut ws);
+        unread_room(&mut ws, 3);
+        let sid = ServerId("s".into());
+        let url = ServerUrl::parse("http://chat.test").unwrap();
+        let images = Images::new(None);
+        let prefs = UiPrefs::default();
+        let mut ctx = UpdateCtx {
+            server_id: &sid,
+            server: &url,
+            rid: "R1",
+            workspace: &mut ws,
+            session: None,
+            images: &images,
+            prefs: &prefs,
+        };
+        let (mut rv, _) = RoomView::open(&mut ctx);
+        first_page(&mut rv, &mut ctx, unread_page());
+        ctx.workspace.reset_room_timelines("R1");
+        assert_eq!(ctx.workspace.timeline("R1").unwrap().len(), 4);
+        let _ = rv.set_visible(true, &mut ctx);
+        sensor_shows(&mut rv, &mut ctx, "u1");
+        let _ = rv.set_visible(true, &mut ctx);
+        assert!(!rv.readable(ctx.workspace) && !rv.marking_read);
+        let hidden = timeline::Message::UnreadHidden("u1".into(), rv.timeline.generation());
+        let _ = rv.update(Message::Timeline(hidden), &mut ctx);
+        let (c, t) = ctx.workspace.begin_load_older_ticket("R1").unwrap();
+        let _ = rv.update(Message::HistoryPage(c, t, Ok(unread_page())), &mut ctx);
+        let _ = rv.set_visible(true, &mut ctx);
+        assert!(!rv.marking_read, "read from rows not trusted");
+        sensor_shows(&mut rv, &mut ctx, "u1");
         let _ = rv.set_visible(true, &mut ctx);
         assert!(rv.marking_read);
     }
@@ -4451,6 +4525,25 @@ mod tests {
             );
             rv
         })
+    }
+
+    /// The next connection asks for the page that the open thread misses.
+    #[test]
+    fn a_reconnect_reaches_the_open_thread() {
+        let mut ws = workspace();
+        let prefs = UiPrefs::default();
+        let mut rv = with_shown_thread(&mut ws, &prefs);
+        let mut reply = from_bob("r1", 1_000_001);
+        reply.tmid = Some("P".into());
+        ws.apply_message(reply);
+        ws.reset_room_timelines("R1");
+        let (_, ticket) = ws.begin_load_thread_ticket("P").unwrap();
+        assert!(ws.finish_load_thread_ticket("P", ticket, Err("busy".into())));
+        assert!(ws.thread("P").unwrap().failed_first_page().is_some());
+        in_room(&mut ws, &prefs, |ctx| {
+            let _ = rv.on_reconnect(ctx);
+        });
+        assert!(ws.thread("P").unwrap().pagination.loading_before);
     }
 
     /// `m` for the shown thread's composer.

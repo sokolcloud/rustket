@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use rocketchat::models::Setting;
 use serde_json::Value;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
     map: HashMap<String, Value>,
 }

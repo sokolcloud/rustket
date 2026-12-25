@@ -5,6 +5,8 @@
 //! or a new session on) stream messages do not move it, until a catch-up
 //! that started after the last such sign ends for the room.
 
+use std::collections::BTreeSet;
+
 use rocketchat::session::{ResyncReason, streams};
 
 use crate::sync::RoomSync;
@@ -13,7 +15,7 @@ use crate::timeline::newest_update;
 use super::Workspace;
 
 /// Signs of missed events and the catch-ups that answer them.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct CatchUp {
     /// Number of signs so far.
     generation: u64,
@@ -29,9 +31,18 @@ pub(super) struct CatchUp {
     /// `Resync` leaves it as it is.
     renewing: bool,
     /// The session's last `Degraded` named a stream that brings timeline
-    /// changes ([`feeds_timelines`]); cleared by one that names none (or a
-    /// new session's `Ready`).
+    /// changes of every room ([`Feeds::Every`]); cleared by one that names
+    /// none (or a new session's `Ready`).
     down: bool,
+    /// The rooms whose own streams are down: set by a `Degraded` that names
+    /// them ([`Feeds::Room`]), cleared by the next one that does not (or a
+    /// new session's `Ready`).
+    down_rooms: BTreeSet<String>,
+    /// The open rooms that may lack what their own streams would have
+    /// brought: set while a room is one of `down_rooms`, cleared by the first
+    /// resync that starts after it is none (the session sends a `Resync`
+    /// once the streams are back), or when the room is closed.
+    behind: BTreeSet<String>,
     /// The generation in which the open rooms' times were last read for a
     /// resync while the streams were whole ([`crate::sync::driver::room_marks`]).
     read: Option<u64>,
@@ -60,19 +71,51 @@ impl Workspace {
     }
 
     /// The session's set of streams that are down (`Degraded`). One that
-    /// brings timeline changes is a loss; the end of it is not a sign (the
-    /// session's `Resync` follows when a stream is back).
+    /// brings timeline changes is a loss, a room's own stream for that room
+    /// alone; the end of it is not a sign (the session's `Resync` follows
+    /// when a stream is back).
     pub(crate) fn streams_down(&mut self, streams: &[String]) {
-        self.catch_up.down = streams.iter().any(|s| feeds_timelines(s));
+        self.catch_up.down = false;
+        self.catch_up.down_rooms.clear();
+        for s in streams {
+            match feeds_timelines(s) {
+                Feeds::Every => self.catch_up.down = true,
+                Feeds::Room(rid) => {
+                    self.catch_up.down_rooms.insert(rid.to_owned());
+                }
+                Feeds::Nothing => {}
+            }
+        }
+        for rid in &self.catch_up.down_rooms {
+            if let Some(t) = self.timelines.get_mut(rid) {
+                t.hold();
+                self.catch_up.behind.insert(rid.clone());
+            }
+        }
         if self.catch_up.down {
             self.catch_up_sign(true);
         }
     }
 
+    /// Whether the timeline of `rid`, opened now, is held: events may be
+    /// missing, of every room or of this one.
+    pub(super) fn holds_opened(&mut self, rid: &str) -> bool {
+        let down = self.catch_up.down_rooms.contains(rid);
+        if down {
+            self.catch_up.behind.insert(rid.to_owned());
+        }
+        down || !self.streams_are_whole()
+    }
+
+    /// The timeline of `rid` is closed: nothing of it is missing any more.
+    pub(super) fn forget_behind(&mut self, rid: &str) {
+        self.catch_up.behind.remove(rid);
+    }
+
     /// A `Resync`: events may have been missed. The streams are whole from
     /// now on unless the connection's subscriptions are not all renewed
     /// (`complete: false`, or none since the loss for a `Lagged`, `Overflow`
-    /// or `TokenRefused` one) or a timeline stream is down.
+    /// or `TokenRefused` one) or the stream of every room's messages is down.
     pub(crate) fn resync_sign(&mut self, reason: &ResyncReason, complete: bool) {
         if !complete {
             self.catch_up.renewing = true;
@@ -99,6 +142,8 @@ impl Workspace {
     pub(crate) fn session_ready(&mut self) {
         self.catch_up.renewing = false;
         self.catch_up.down = false;
+        self.catch_up.down_rooms.clear();
+        self.catch_up.behind.clear();
         self.new_link();
         self.catch_up_sign(false);
     }
@@ -168,19 +213,29 @@ impl Workspace {
         g.is_some() && g == self.whole_generation()
     }
 
-    /// The open rooms' times are read for a resync's room syncs.
+    /// [`Self::whole_since`] for room `rid`, whose own streams may be missing
+    /// something.
+    pub(super) fn room_whole_since(&self, rid: &str, g: Option<u64>) -> bool {
+        self.whole_since(g) && !self.catch_up.behind.contains(rid)
+    }
+
+    /// The open rooms' times are read for a resync's room syncs, which bring
+    /// what the rooms whose streams are back have missed.
     pub(crate) fn note_room_marks_read(&mut self) {
         self.catch_up.read = self.whole_generation();
+        let down = &self.catch_up.down_rooms;
+        self.catch_up.behind.retain(|rid| down.contains(rid));
     }
 
     /// Room `rid` is still catching up after a resync whose times were read
     /// with the streams whole and no sign since: its room sync failed, or it
     /// had no time then, and no first page asked since will end it (an older
-    /// page does not). No further resync is coming for it.
+    /// page does not). No further resync is coming for it (one is for a room
+    /// whose own streams are down).
     pub(crate) fn left_behind(&self, rid: &str) -> bool {
         self.timelines.get(rid).is_some_and(|t| {
             t.is_held()
-                && self.whole_since(self.catch_up.read)
+                && self.room_whole_since(rid, self.catch_up.read)
                 && !(t.pagination.loading_before
                     && !t.pagination.loaded
                     && self.whole_since(t.request_whole()))
@@ -191,18 +246,18 @@ impl Workspace {
     /// time: it brought every change of the room since, so that time moves
     /// to its newest change, a refused one included (else every resync would
     /// ask for it again); when no sign came since its times were read while
-    /// the streams were whole, the room's catch-up ends.
+    /// the streams were whole, its own too, the room's catch-up ends.
     pub(crate) fn apply_resync_room(&mut self, s: RoomSync) {
         let rid = s.rid.clone();
         let newest = newest_update(&s.updated).max(s.raw_newest_updated);
         let epoch = self.timelines.get(&rid).map(|t| t.epoch());
-        let ends = self.whole_since(self.catch_up.read);
+        let ends = self.room_whole_since(&rid, self.catch_up.read);
         self.apply_room_sync(s);
         let Some(t) = self.timelines.get_mut(&rid) else {
             return;
         };
-        // A timeline reset by this sync holds nothing yet: its first page
-        // gives it a time.
+        // A timeline reset by this sync has nothing it can trust yet: its
+        // first page gives it a time.
         if Some(t.epoch()) == epoch && t.last_updated_at().is_some() {
             t.advance(newest);
         }
@@ -212,40 +267,54 @@ impl Workspace {
     }
 }
 
+/// Whose timelines a stream changes.
+#[derive(Debug, PartialEq, Eq)]
+enum Feeds<'a> {
+    Nothing,
+    Room(&'a str),
+    Every,
+}
+
 /// Whether events of stream `name` (`"<stream>:<event>"`, as in `Degraded`)
 /// change a timeline in a way `chat.syncMessages` brings back: the message
 /// streams and a room's deletions, imports and read marks.
-fn feeds_timelines(name: &str) -> bool {
+fn feeds_timelines(name: &str) -> Feeds<'_> {
     if let Some(event) = name
         .strip_prefix(streams::NOTIFY_ROOM)
         .and_then(|rest| rest.strip_prefix(':'))
     {
-        return event.rsplit_once('/').is_some_and(|(_, e)| {
-            matches!(
-                e,
-                "deleteMessage" | "deleteMessageBulk" | "messagesImported" | "messagesRead"
-            )
-        });
+        return match event.rsplit_once('/') {
+            Some((
+                rid,
+                "deleteMessage" | "deleteMessageBulk" | "messagesImported" | "messagesRead",
+            )) => Feeds::Room(rid),
+            _ => Feeds::Nothing,
+        };
     }
-    name.strip_prefix(streams::ROOM_MESSAGES)
-        .is_some_and(|rest| rest.starts_with(':'))
+    match name.strip_prefix(streams::ROOM_MESSAGES) {
+        Some(rest) if rest.starts_with(':') => Feeds::Every,
+        _ => Feeds::Nothing,
+    }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{ResyncReason, Workspace, feeds_timelines};
+    use super::{Feeds, ResyncReason, Workspace, feeds_timelines};
 
     #[test]
     fn timeline_streams() {
+        assert_eq!(
+            feeds_timelines("stream-room-messages:__my_messages__"),
+            Feeds::Every
+        );
         for s in [
-            "stream-room-messages:__my_messages__",
             "stream-notify-room:r1/deleteMessage",
             "stream-notify-room:r1/deleteMessageBulk",
             "stream-notify-room:r1/messagesImported",
             "stream-notify-room:r1/messagesRead",
         ] {
-            assert!(feeds_timelines(s), "{s}");
+            assert_eq!(feeds_timelines(s), Feeds::Room("r1"), "{s}");
         }
         for s in [
             "stream-notify-room:r1/user-activity",
@@ -254,7 +323,7 @@ mod tests {
             "stream-notify-logged:user-status",
             "stream-room-messages-x:y",
         ] {
-            assert!(!feeds_timelines(s), "{s}");
+            assert_eq!(feeds_timelines(s), Feeds::Nothing, "{s}");
         }
     }
 

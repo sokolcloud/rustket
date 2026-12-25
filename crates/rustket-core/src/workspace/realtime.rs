@@ -396,6 +396,7 @@ impl Workspace {
             self.mark(Dirty::SCHEDULED);
         }
         self.ephemeral.remove(rid);
+        self.forget_behind(rid);
         if self.timelines.remove(rid).is_some() {
             self.mark_timeline(rid);
         }

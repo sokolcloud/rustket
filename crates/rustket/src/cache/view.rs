@@ -39,7 +39,7 @@ pub fn strip<'a, M: Clone + 'a>(
         .active_room
         .as_deref()
         .and_then(|r| ws.timeline(r))
-        .is_some_and(|t| t.has_seeded());
+        .is_some_and(|t| t.shows_cached());
     if !ws.from_cache() && (connected || !room_cached) {
         return None;
     }
@@ -160,6 +160,35 @@ mod tests {
             assert_eq!(line.unwrap().contains(&shown), want, "{texts:?}");
             assert!(!texts.iter().any(|t| t.contains("SECRET")), "{texts:?}");
         }
+    }
+
+    /// Rows kept while a room is loaded again were not saved on this device:
+    /// the plain connection strip is shown.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn kept_rows_are_not_called_saved() {
+        let entry = rustket_core::config::ServerEntry {
+            id: rustket_core::ServerId("s-kept-strip".into()),
+            url: "http://localhost:3000".into(),
+            ..Default::default()
+        };
+        let mut s = ServerState::from_entry(&entry, &Default::default()).unwrap();
+        let m = rocketchat::models::Message {
+            id: "m1".into(),
+            rid: "r1".into(),
+            ts: rocketchat::RcDate::from_millis(1_000),
+            ..Default::default()
+        };
+        s.active_room = Some("r1".into());
+        s.workspace.open_room("r1");
+        s.workspace.apply_message(m);
+        s.workspace.reset_room_timelines("r1");
+        assert!(s.workspace.timeline("r1").unwrap().has_seeded());
+        s.workspace.apply_connection(ConnectionState::Reconnecting {
+            attempt: 1,
+            reason: None,
+        });
+        assert!(strip(&s, true, ()).is_none());
     }
 
     #[test]

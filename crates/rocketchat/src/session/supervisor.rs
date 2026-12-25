@@ -7,7 +7,7 @@
 //! backoff (honouring `details.timeToReset`). The monitor task turns registry and
 //! connection changes into `Connection`, `Degraded` and `Resync` events.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -19,9 +19,9 @@ use serde_json::Value;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::Core;
 use super::events::{ConnectionState, ResyncReason, SessionEvent};
 use super::stream_params;
+use super::{Core, RoomNeeds};
 
 /// State of one supervised stream.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +35,20 @@ pub(super) enum StreamStatus {
     Down(Option<MeteorError>),
     /// An optional stream the server does not allow for this user; not retried.
     Refused,
+    /// Not asked: its server setting is off ([`StreamSpec::needs`]).
+    Off,
+}
+
+impl StreamStatus {
+    /// Subscribed, or nothing to subscribe.
+    fn is_settled(&self) -> bool {
+        matches!(self, Self::Ready | Self::Refused | Self::Off)
+    }
+
+    /// Refused only for now: the server's rate limiter lets it in later.
+    pub(super) fn is_limited(&self) -> bool {
+        matches!(self, Self::Down(Some(e)) if is_too_many(e))
+    }
 }
 
 struct Entry {
@@ -43,13 +57,18 @@ struct Entry {
     /// Counted in `down(None)`, `all_ready` and restorations. Room streams become
     /// visible only once `watch_room` succeeded.
     visible: bool,
+    /// Asked on demand (a room's streams), not a stream of the whole account.
+    watched: bool,
 }
 
 #[derive(Default)]
 struct Entries {
     next: u64,
-    /// Down -> Ready transitions of visible streams.
+    /// Visible streams that were down and are back.
     restored: u64,
+    /// Visible streams removed while down (the room was closed): one that a
+    /// later watch of the room gets counts as restored. Emptied by a `Resync`.
+    left_down: HashSet<String>,
     map: HashMap<u64, Entry>,
 }
 
@@ -75,7 +94,8 @@ impl Registry {
         self.changed.send_modify(|g| *g = g.wrapping_add(1));
     }
 
-    pub(super) fn add(&self, name: String, visible: bool) -> u64 {
+    /// `watched`: asked on demand, invisible until [`Self::commit`].
+    pub(super) fn add(&self, name: String, watched: bool) -> u64 {
         let id = {
             let mut guard = self.lock();
             guard.next += 1;
@@ -85,7 +105,8 @@ impl Registry {
                 Entry {
                     name,
                     status: StreamStatus::Starting,
-                    visible,
+                    visible: !watched,
+                    watched,
                 },
             );
             id
@@ -98,9 +119,18 @@ impl Registry {
     pub(super) fn commit(&self, ids: &[u64]) {
         {
             let mut guard = self.lock();
+            let Entries {
+                map,
+                left_down,
+                restored,
+                ..
+            } = &mut *guard;
             for id in ids {
-                if let Some(e) = guard.map.get_mut(id) {
+                if let Some(e) = map.get_mut(id) {
                     e.visible = true;
+                    if e.status == StreamStatus::Ready && left_down.remove(&e.name) {
+                        *restored += 1;
+                    }
                 }
             }
         }
@@ -110,21 +140,25 @@ impl Registry {
     pub(super) fn set(&self, id: u64, status: StreamStatus) {
         let changed = {
             let mut guard = self.lock();
-            let mut restored = false;
-            let changed = match guard.map.get_mut(&id) {
+            let Entries { map, restored, .. } = &mut *guard;
+            match map.get_mut(&id) {
                 Some(entry) if entry.status != status => {
-                    restored = entry.visible
-                        && matches!(entry.status, StreamStatus::Down(_))
-                        && status == StreamStatus::Ready;
+                    let was_down = matches!(entry.status, StreamStatus::Down(_));
+                    let back = match status {
+                        _ if !entry.visible => false,
+                        StreamStatus::Ready => was_down,
+                        // Nothing more is missed.
+                        StreamStatus::Off => was_down,
+                        _ => false,
+                    };
+                    if back {
+                        *restored += 1;
+                    }
                     entry.status = status;
                     true
                 }
                 _ => false,
-            };
-            if restored {
-                guard.restored += 1;
             }
-            changed
         };
         if changed {
             self.notify();
@@ -135,7 +169,20 @@ impl Registry {
         {
             let mut guard = self.lock();
             for id in ids {
-                guard.map.remove(id);
+                let Some(e) = guard.map.remove(id) else {
+                    continue;
+                };
+                if !e.visible || !matches!(e.status, StreamStatus::Down(_)) {
+                    continue;
+                }
+                // Another watch of the room has the stream: it is back.
+                let had =
+                    |o: &Entry| o.visible && o.name == e.name && o.status == StreamStatus::Ready;
+                if guard.map.values().any(had) {
+                    guard.restored += 1;
+                } else {
+                    guard.left_down.insert(e.name);
+                }
             }
         }
         self.notify();
@@ -145,9 +192,14 @@ impl Registry {
         self.lock().map.get(&id).map(|e| e.status.clone())
     }
 
-    /// Number of Down -> Ready transitions so far.
+    /// Number of visible streams that came back so far.
     pub(super) fn restored(&self) -> u64 {
         self.lock().restored
+    }
+
+    /// A `Resync` is sent: it covers what closed watches missed.
+    fn forget_left(&self) {
+        self.lock().left_down.clear();
     }
 
     fn names(&self, ids: Option<&[u64]>, pred: impl Fn(&StreamStatus) -> bool) -> Vec<String> {
@@ -175,18 +227,50 @@ impl Registry {
 
     /// Names of the given streams that are not subscribed and ready.
     pub(super) fn not_ready(&self, ids: &[u64]) -> Vec<String> {
-        self.names(Some(ids), |s| {
-            !matches!(s, StreamStatus::Ready | StreamStatus::Refused)
-        })
+        self.names(Some(ids), |s| !s.is_settled())
     }
 
-    /// Whether every visible stream is ready (or permanently refused).
-    pub(super) fn all_ready(&self) -> bool {
+    /// Why a watch of `ids` failed: every stream asked was refused, and not
+    /// only for now ([`StreamStatus::is_limited`]).
+    pub(super) fn watch_failure(&self, ids: &[u64]) -> Option<StreamStatus> {
+        let guard = self.lock();
+        let mut asked = ids
+            .iter()
+            .filter_map(|id| guard.map.get(id))
+            .map(|e| &e.status)
+            .filter(|s| **s != StreamStatus::Off)
+            .peekable();
+        asked.peek()?;
+        let mut failure = None;
+        for s in asked {
+            if !matches!(s, StreamStatus::Down(_)) {
+                return None;
+            }
+            if failure.is_none() && !s.is_limited() {
+                failure = Some(s.clone());
+            }
+        }
+        failure
+    }
+
+    /// Whether every visible stream is ready (or permanently refused, or not
+    /// needed).
+    fn all_ready(&self) -> bool {
         self.lock()
             .map
             .values()
             .filter(|e| e.visible)
-            .all(|e| matches!(e.status, StreamStatus::Ready | StreamStatus::Refused))
+            .all(|e| e.status.is_settled())
+    }
+
+    /// [`Self::all_ready`] but for watched streams that wait for the rate
+    /// limiter: the rest of the account does not wait for those.
+    fn ready_but_limited(&self) -> bool {
+        self.lock()
+            .map
+            .values()
+            .filter(|e| e.visible)
+            .all(|e| e.status.is_settled() || (e.watched && e.status.is_limited()))
     }
 
     /// Whether none of `ids` is still on its first attempt.
@@ -212,6 +296,35 @@ pub(super) struct StreamSpec {
     pub event: String,
     /// A `not-allowed` refusal makes it [`StreamStatus::Refused`] instead of down.
     pub optional: bool,
+    /// Asked only while the server's setting is on (it is followed here);
+    /// `None`: always.
+    pub needs: Option<(RoomNeed, watch::Receiver<RoomNeeds>)>,
+}
+
+/// The setting without which a room's stream brings nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RoomNeed {
+    ReadReceipts,
+    Encryption,
+}
+
+impl RoomNeed {
+    fn is_met(self, n: RoomNeeds) -> bool {
+        match self {
+            Self::ReadReceipts => n.read_receipts,
+            Self::Encryption => n.encryption,
+        }
+    }
+
+    /// The status a stream begins with once its setting is turned on. A read
+    /// mark made before the stream is up is missed: it counts as down, so
+    /// that a `Resync` follows. A key request is repeated by who needs it.
+    fn turned_on(self) -> StreamStatus {
+        match self {
+            Self::ReadReceipts => StreamStatus::Down(None),
+            Self::Encryption => StreamStatus::Pending,
+        }
+    }
 }
 
 impl StreamSpec {
@@ -219,6 +332,14 @@ impl StreamSpec {
         format!("{}:{}", self.stream, self.event)
     }
 }
+
+/// The longest `timeToReset` that is waited for. Rocket.Chat's windows are
+/// 40 s by default; an administrator can set longer ones.
+const MAX_LIMIT_WAIT: Duration = Duration::from_secs(300);
+
+/// How long a `Resync` for a room stream that came back waits for the others
+/// the limiter let in with it (their retries are spread over 2 s).
+const RESTORED_WAIT: Duration = Duration::from_secs(3);
 
 /// Retry delays of a stopped stream.
 #[derive(Debug, Clone, Copy)]
@@ -229,7 +350,8 @@ pub(super) struct RetryPolicy {
 
 impl RetryPolicy {
     /// `min * 2^attempt` capped at `max`, jittered to 50-100 %, but never before
-    /// the server's `details.timeToReset` (plus up to 2 s of jitter).
+    /// the server's `details.timeToReset` (at most [`MAX_LIMIT_WAIT`]) plus up
+    /// to 2 s of jitter.
     fn delay(&self, attempt: u32, error: Option<&MeteorError>) -> Duration {
         let base = self
             .min
@@ -241,9 +363,8 @@ impl RetryPolicy {
             .and_then(|d| d.get("timeToReset"))
             .and_then(Value::as_u64);
         if let Some(ms) = reset {
-            let reset =
-                Duration::from_millis(ms) + Duration::from_millis(rand::random_range(0..=2000));
-            delay = delay.max(reset.min(Duration::from_secs(3600)));
+            let reset = Duration::from_millis(ms).min(MAX_LIMIT_WAIT);
+            delay = delay.max(reset + Duration::from_millis(rand::random_range(0..=2000)));
         }
         delay
     }
@@ -297,15 +418,37 @@ fn same_connection(ddp: &DdpClient, session: &str) -> bool {
     matches!(ddp.state(), meteor_ddp::ConnectionState::Connected { session: s } if s == session)
 }
 
+fn is_too_many(e: &MeteorError) -> bool {
+    e.is("too-many-requests") || e.is("error-too-many-requests")
+}
+
 fn is_not_allowed(e: &MeteorError) -> bool {
     e.is("not-allowed") || e.is("error-not-allowed")
 }
 
-/// Keeps `spec` subscribed until cancelled. The `DdpClient` clone is released on
-/// cancellation, so the connection still closes when the session is dropped.
+/// Waits until the setting `need` is on; `false`: the session is gone.
+async fn wait_needed(needs: &mut watch::Receiver<RoomNeeds>, need: RoomNeed) -> bool {
+    needs.wait_for(|n| need.is_met(*n)).await.is_ok()
+}
+
+/// The connection that refused is gone: the limiter counts per connection.
+async fn wait_other_connection(
+    conn: &mut watch::Receiver<meteor_ddp::ConnectionState>,
+    session: &str,
+) {
+    let other = |s: &meteor_ddp::ConnectionState| matches!(s, meteor_ddp::ConnectionState::Connected { session: s } if s != session);
+    if conn.wait_for(other).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Keeps `spec` subscribed until cancelled (one whose setting is off from
+/// when it is turned on, and then also after it is turned off). The
+/// `DdpClient` clone is released on cancellation, so the connection still
+/// closes when the session is dropped.
 pub(super) async fn supervise(
     ddp: DdpClient,
-    spec: StreamSpec,
+    mut spec: StreamSpec,
     id: u64,
     registry: Arc<Registry>,
     retry: RetryPolicy,
@@ -316,6 +459,16 @@ pub(super) async fn supervise(
     let mut attempt: u32 = 0;
     let mut conn = ddp.watch_state();
     loop {
+        if let Some((need, server)) = &mut spec.needs
+            && !need.is_met(*server.borrow())
+        {
+            registry.set(id, StreamStatus::Off);
+            tokio::select! {
+                () = cancelled(&mut stop, &mut extra) => return,
+                on = wait_needed(server, *need) => if !on { return },
+            }
+            registry.set(id, need.turned_on());
+        }
         // Only subscribe on a live connection: a subscribe timeout that ran while
         // offline drops the handle, and meteor-ddp would not renew it.
         let session = tokio::select! {
@@ -392,6 +545,14 @@ pub(super) async fn supervise(
         tokio::select! {
             () = cancelled(&mut stop, &mut extra) => return,
             () = tokio::time::sleep(delay) => {}
+            () = wait_other_connection(&mut conn, &session),
+                if error.as_ref().is_some_and(is_too_many) =>
+            {
+                attempt = 0;
+                // As the streams the client renews: the reconnect's `Resync`
+                // waits for it.
+                registry.set(id, StreamStatus::Pending);
+            }
         }
     }
 }
@@ -483,12 +644,23 @@ pub(super) async fn monitor(
             last_restored = restored;
             need_resync.get_or_insert(ResyncReason::StreamsRestored);
             if connected && deadline.is_none() {
-                deadline = Some(Instant::now() + resync_wait);
+                let wait = if core.registry.ready_but_limited() {
+                    resync_wait.min(RESTORED_WAIT)
+                } else {
+                    resync_wait
+                };
+                deadline = Some(Instant::now() + wait);
             }
         }
 
         if connected && let Some(reason) = need_resync.clone() {
-            if core.registry.all_ready() {
+            // Room streams that wait for the limiter are named by `Degraded`
+            // and get a `Resync` of their own.
+            let whole = core.registry.all_ready()
+                || (deadline.is_none() || reason == ResyncReason::Reconnected)
+                    && core.registry.ready_but_limited();
+            if whole {
+                core.registry.forget_left();
                 core.emit(SessionEvent::Resync {
                     reason,
                     complete: true,
@@ -511,5 +683,39 @@ async fn sleep_until(deadline: Option<Instant>) {
     match deadline {
         Some(d) => tokio::time::sleep_until(d).await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The server's `timeToReset` is waited for within a bound; one that is
+    /// no time falls back to the usual delays.
+    #[test]
+    fn the_wait_for_the_limiter_is_bounded() {
+        let retry = RetryPolicy {
+            min: Duration::from_secs(2),
+            max: Duration::from_secs(300),
+        };
+        let delay = |reset: Value| {
+            let e: MeteorError = serde_json::from_value(
+                json!({"error": "too-many-requests", "details": {"timeToReset": reset}}),
+            )
+            .unwrap();
+            assert!(is_too_many(&e));
+            retry.delay(0, Some(&e))
+        };
+        let d = delay(json!(40_000));
+        assert!((40..=42).contains(&d.as_secs()), "{d:?}");
+        for days in [json!(86_400_000), json!(u64::MAX)] {
+            let d = delay(days);
+            assert!((300..=302).contains(&d.as_secs()), "{d:?}");
+        }
+        for none in [json!(-5), json!(1e300), json!("soon"), Value::Null] {
+            assert!(delay(none) <= Duration::from_secs(2));
+        }
     }
 }

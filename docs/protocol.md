@@ -189,14 +189,15 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   (`Timeline::set_sync_watermark_if_missing`). A REST result (an own send, an edit, an upload, a
   fetched message, an older page) leaves it alone: the socket may be dead without the client
   knowing yet (after sleep the heartbeat notices it only later). From every sign of missed
-  events (a connection that is not connected, a `Degraded` naming a stream that brings timeline
-  changes, every `Resync`, a new session's `Ready`; the core's dispatcher sees them all) every
-  open room is held: stream messages no longer move its time. The streams count as whole again
-  only after a new session's `Ready` or a `Resync` sent while nothing is missing: the session's
-  `Resync` with `complete: true` after a loss (the one sent at `resync_wait` while
+  events (a connection that is not connected, a `Degraded` naming the stream of every room's
+  messages, every `Resync`, a new session's `Ready`; the core's dispatcher sees them all) every
+  open room is held: stream messages no longer move its time. A `Degraded` naming a room's own
+  timeline stream (`deleteMessage`, `deleteMessageBulk`, `messagesImported`, `messagesRead`)
+  holds that room alone, until a resync that starts once they are back. The streams count as
+  whole again only after a new session's `Ready` or a `Resync` sent while nothing is missing: the
+  session's `Resync` with `complete: true` after a loss (the one sent at `resync_wait` while
   subscriptions are still down or pending has `complete: false`), and no
-  `stream-room-messages` or room
-  `deleteMessage`/`deleteMessageBulk`/`messagesImported` stream down in the last `Degraded`
+  `stream-room-messages` stream down in the last `Degraded`
   (other streams, such as typing or user notifications, do not hold the rooms). A pump's
   `Lagged`, `Overflow` or `TokenRefused` `Resync` says nothing about the subscriptions and does not
   end a loss.
@@ -205,11 +206,12 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   condition, arrives. A room whose room sync failed keeps its time for the next resync; the
   desktop resets and reloads it when no further resync is coming
   (`sync::driver::reset_left_behind`), and a first page asked before a new session and still in
-  flight at its full load is dropped and asked again. A down timeline stream that is removed
-  rather than restored (a room left while its watch is rate limited) is followed by no
-  `Resync`, so the rooms stay held until the next `Resync` of any kind (at the latest the next
-  reconnect): no hole, larger room syncs then
-  (`docs/mobile.md`, Open items). The value is not stored in the offline cache.
+  flight at its full load is dropped and asked again. A room loaded before the
+  session's `Ready` is loaded again after the full load. The rows of a room that is loaded again
+  stay on screen, not trusted (nothing is read from them), until the newest page replaces them all
+  (`Timeline::reset`). A room left while its watch is rate limited is forgotten with it; opened
+  again it is held until the `Resync` that follows its streams. The value is not stored in the
+  offline cache.
 - `method.call` body: `{"message": "<stringified {msg:'method', id, method, params}>"}`. The response
   is `{"message": "<stringified {msg:'result', id, result|error}>", "success": bool}`. Errors look like
   `{"isClientSafe":true,"error":404,"reason":"Method 'x' not found","errorType":"Meteor.Error"}`.
@@ -763,12 +765,27 @@ test cannot trigger without changing global server state).
   subscriptions together) 80 per 40 s per user and 40 per 40 s per connection. A refused or
   later stopped sub gets `nosub` `{error: "too-many-requests", details: {timeToReset: ms}}`, and
   meteor-ddp never renews a stopped sub. The session therefore supervises every subscription:
-  a stopped one is re-subscribed with per-stream jittered backoff (never before `timeToReset`),
-  reported through `SessionEvent::Degraded { streams }` while down, and followed by
-  `Resync { StreamsRestored }` once back. A required stream (`__my_messages__`, `{uid}/message`,
-  `notification`, `rooms-changed`, `subscriptions-changed`, `force_logout`, `user-status`) that
-  fails at start fails `Session::start`. Misspelled stream names are *not* refused (the server
-  answers `ready` and never delivers), so the subscribed names are pinned by a golden test.
+  a stopped one is re-subscribed with per-stream jittered backoff (never before `timeToReset`, of
+  which at most 5 min are waited for, plus up to 2 s; at once on a new connection: its own count
+  starts anew, the user's 80 does not), reported through `SessionEvent::Degraded { streams }`
+  while down, and followed by `Resync { StreamsRestored }` once back. A `watch_room` whose
+  streams are all refused fails, unless every one is refused for the rate limit: that room keeps its
+  watch, and `RoomWatch::missing()` names the streams until they are there. Streams that wait only
+  for the limiter do not keep a `Resync { Reconnected }` or `{ StreamsRestored }` from being
+  `complete`. Closing the room ends the waiting. A required stream (`__my_messages__`,
+  `{uid}/message`, `notification`, `rooms-changed`, `subscriptions-changed`, `force_logout`,
+  `user-status`) that fails at start fails `Session::start`. Misspelled stream names are *not*
+  refused (the server answers `ready` and never delivers), so the subscribed names are pinned by a
+  golden test.
+- A room is watched by five `stream-notify-room` subscriptions, by `{rid}/messagesRead` too while
+  `Message_Read_Receipt_Enabled` is on and by `{rid}/e2e.keyRequest` while `E2E_Enable` is (both
+  settings are public, and one not known counts as on; after a lag of the feed they are read again,
+  30 s or more after a read that worked). Without receipts the server sends no `messagesRead`. It
+  sends `e2e.keyRequest` without looking at `E2E_Enable`; one missed so does no harm, as the waiting
+  users are asked for every 10 s once encryption is on. Within 40 s the limiter lets in eight rooms
+  with both settings off, six with one of them on and five with both. Turned on, the open rooms ask
+  for the stream at once, and a `Resync` brings the read marks made before it was there; turned off,
+  a subscription that is there stays until its room is closed.
 - Ordering: all stream subscriptions are keep-alive handles and one task decodes the
   client-wide data feed, so events keep the server's order. Control events (connection state,
   `Resync`, `Degraded`) are never dropped and keep their order; when the event channel is full,
@@ -836,7 +853,8 @@ test cannot trigger without changing global server state).
   because the connection dropped is retried as soon as it is back (no backoff, not reported as
   degraded). `watch_room` called offline returns at once and `RoomWatch::missing()` lists the
   streams until they are subscribed. After every reconnect the session re-reads `me` and
-  `UI_Use_Real_Name` (changes while offline are not streamed).
+  the settings it follows (`UI_Use_Real_Name` and the two of the room streams): changes while
+  offline are not streamed.
 - Dead connections: the heartbeat finds one after 25 s of silence and 15 s without an answer, on
   a clock that stands still while a laptop sleeps (Linux, macOS). A server that closed meanwhile
   answers the next write with a reset. What ends the WebSocket has mostly ended the pooled REST

@@ -240,6 +240,112 @@ fn hidden_system_page_continues() {
     assert_eq!(s.mock.requests_to("GET", "/api/v1/rooms.history").len(), 3);
 }
 
+/// A first page of hidden messages only: the next one follows by itself,
+/// also when a message that came meanwhile is shown already.
+#[test]
+fn hidden_first_page_continues_under_a_live_message() {
+    if proxied() {
+        return;
+    }
+    let s = setup_with("joins-first", |m| {
+        m.set_setting("Hide_System_Messages", json!(["uj"]));
+    });
+    {
+        let mut h = s.rooms.history.lock().unwrap();
+        let rows = h.get_mut(JOINS).unwrap();
+        for j in 0..50 {
+            let ts = T0 + 500_000 + j as i64;
+            let mut m = message(JOINS, &format!("late-{j}"), ts, (BOB, "bob"), "bob");
+            m["t"] = json!("uj");
+            rows.push((ts, m));
+        }
+    }
+    let gate = Gate::new();
+    *s.rooms.history_gate.lock().unwrap() = Some(gate.clone());
+    let obs = RoomRec::new();
+    let _room = open(&s.account, JOINS, &obs).unwrap();
+    push_message(
+        &s.mock,
+        message(JOINS, "live", T0 + 600_000, (BOB, "bob"), "live"),
+    );
+    obs.wait_timeline("the live message", |t| row(t, "live").is_some());
+    gate.open();
+    let t = obs.wait_timeline("a page that shows something", |t| t.rows.len() > 1);
+    assert!(t.first_page_loaded);
+    assert_eq!(s.mock.requests_to("GET", "/api/v1/rooms.history").len(), 2);
+}
+
+/// A room is loaded again and its page is refused: the old rows stay, a
+/// live message under them, and the page is asked again until it arrives. A
+/// lost connection ends that; the next one asks.
+#[test]
+fn a_refused_page_of_a_reload_is_asked_again() {
+    use std::sync::atomic::Ordering;
+    if proxied() {
+        return;
+    }
+    let s = setup("reload-refused");
+    let obs = RoomRec::new();
+    let room = open(&s.account, MAIN, &obs).unwrap();
+    obs.wait_timeline("the first page", first_page);
+    let pages = || s.mock.requests_to("GET", "/api/v1/rooms.history").len();
+    let import = || {
+        s.mock.stream(
+            "stream-notify-room",
+            &format!("{MAIN}/messagesImported"),
+            json!([]),
+        );
+    };
+    s.mock
+        .wait_ddp(|_, f| f["msg"] == "sub" && f["params"][0] == format!("{MAIN}/messagesImported"));
+    s.rooms.history_fail.store(2, Ordering::SeqCst);
+    import();
+    obs.wait_timeline("the refusal", |t| t.saved_rows && t.history_error.is_some());
+    let now = rocketchat::RcDate::now().timestamp_millis();
+    push_message(&s.mock, message(MAIN, "live", now, (BOB, "bob"), "live"));
+    let kept = obs.wait_timeline("the live message", |t| row(t, "live").is_some());
+    assert!(
+        kept.saved_rows && kept.rows.len() == 51,
+        "{}",
+        kept.rows.len()
+    );
+    wait_until("the second try", || pages() >= 3);
+    wait_until("the page", || room.snapshot().first_page_loaded);
+    let t = room.snapshot();
+    assert!(!t.saved_rows && t.history_error.is_none());
+    assert_eq!(pages(), 4);
+
+    s.rooms.history_fail.store(1, Ordering::SeqCst);
+    import();
+    wait_until("the refusal", || {
+        let t = room.snapshot();
+        pages() == 5 && t.saved_rows && t.history_error.is_some()
+    });
+    // Whatever else is asked until the connection is known to be lost.
+    s.rooms.history_fail.store(1_000, Ordering::SeqCst);
+    let from = s.rec.seen.lock().unwrap().states.len();
+    s.mock.refuse_websocket(true);
+    s.mock.kill();
+    s.rec.wait("the session down", |st| {
+        st.states[from..]
+            .iter()
+            .find(|x| x.connection != Connection::Online)
+            .cloned()
+    });
+    wait_until("no page on its way", || !room.snapshot().loading_before);
+    let asked = pages();
+    // Longer than the wait for the first try.
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    assert_eq!(pages(), asked, "asked without a connection");
+    s.rooms.history_fail.store(0, Ordering::SeqCst);
+    s.mock.refuse_websocket(false);
+    s.account.reconnect();
+    wait_until("the page", || {
+        let t = room.snapshot();
+        t.first_page_loaded && !t.saved_rows
+    });
+}
+
 #[test]
 fn history_failure_is_returned_and_shown_then_recovers() {
     if proxied() {

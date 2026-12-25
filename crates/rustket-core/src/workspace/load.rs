@@ -122,9 +122,10 @@ impl Workspace {
         }
         self.snapshot_presence(&presence, false, started_at);
         // Loaded timelines may have missed messages while no stream was
-        // connected (a reload over an earlier session): load them again. So
-        // are those whose first page was asked before this session's streams
-        // and is still in flight: its answer would not end the catch-up. One
+        // connected (a reload over an earlier session): load them again (what
+        // they show stays until then, `Timeline::reset`). So are those whose
+        // first page was asked before this session's streams and is still in
+        // flight: its answer would not end the catch-up. One
         // whose first page was asked with these streams whole missed nothing
         // (it is not held) and stays, unless a thread of its room is loaded
         // or its page is in flight: threads have no such mark.
@@ -389,11 +390,11 @@ impl Workspace {
     }
 
     /// The optional parts of a delta but `me`: each that arrived; what did
-    /// not is owed.
+    /// not is owed. An area is marked only when something in it differs.
     fn apply_parts(&mut self, d: DeltaData) {
         let started = d.started_at;
         self.owed = d.owed;
-        if d.server_info.is_some() {
+        if d.server_info.is_some() && self.server_info != d.server_info {
             self.server_info = d.server_info;
             self.mark(Dirty::SERVER_INFO);
         }
@@ -421,8 +422,9 @@ impl Workspace {
         }
         if let Some(e) = d.custom_emoji {
             if d.custom_emoji_full {
-                self.emoji.set_all(e.update);
-                self.mark(Dirty::EMOJI);
+                if self.emoji.set_all(e.update) {
+                    self.mark(Dirty::EMOJI);
+                }
             } else {
                 for emoji in e.update {
                     self.set_custom_emoji(Change::Updated, emoji);
@@ -437,16 +439,25 @@ impl Workspace {
             self.emoji_since = self.emoji_since.max(d.parts_since);
         }
         if let Some(settings) = d.settings {
-            self.settings = Settings::from_list(settings);
-            self.mark(Dirty::SETTINGS);
+            let all = Settings::from_list(settings);
+            if self.settings != all {
+                self.settings = all;
+                self.mark(Dirty::SETTINGS);
+            }
         }
         if let Some(roles) = d.roles {
-            self.roles = roles.into_iter().map(|r| (r.id.clone(), r)).collect();
-            self.mark(Dirty::ROLES);
+            let all = roles.into_iter().map(|r| (r.id.clone(), r)).collect();
+            if self.roles != all {
+                self.roles = all;
+                self.mark(Dirty::ROLES);
+            }
         }
         if let Some(statuses) = d.custom_statuses {
-            self.custom_statuses = statuses.into_iter().map(|s| (s.id.clone(), s)).collect();
-            self.mark(Dirty::CUSTOM_STATUSES);
+            let all = statuses.into_iter().map(|s| (s.id.clone(), s)).collect();
+            if self.custom_statuses != all {
+                self.custom_statuses = all;
+                self.mark(Dirty::CUSTOM_STATUSES);
+            }
         }
         self.reapply_realtime_config(started);
         self.note_e2e_settings();

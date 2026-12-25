@@ -253,12 +253,15 @@ impl EmojiRegistry {
         Self::default()
     }
 
-    pub fn set_all(&mut self, list: impl IntoIterator<Item = CustomEmoji>) {
-        self.by_id.clear();
-        for e in list {
-            self.by_id.insert(e.id.clone(), e);
+    /// Replaces the whole table; returns whether it differs.
+    pub fn set_all(&mut self, list: impl IntoIterator<Item = CustomEmoji>) -> bool {
+        let all = list.into_iter().map(|e| (e.id.clone(), e)).collect();
+        if self.by_id == all {
+            return false;
         }
+        self.by_id = all;
         self.reindex();
+        true
     }
 
     pub fn upsert(&mut self, e: CustomEmoji) {

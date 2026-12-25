@@ -645,7 +645,8 @@ mod tests {
     }
 
     /// A bulk deletion over its bounds arrives as `MessagesImported`: the room
-    /// is reset and reloaded, nothing is deleted one by one.
+    /// is reset and reloaded, nothing is deleted one by one; the page brings
+    /// what is left.
     #[test]
     fn bulk_delete_reset_reloads_room() {
         use rocketchat::session::streams::NOTIFY_ROOM;
@@ -656,7 +657,12 @@ mod tests {
             serde_json::json!([{"rid": "r1", "ts": {}, "users": ["bob", "u".repeat(256)]}]),
         );
         assert_eq!(apply_event(&mut ws, &ev), Followup::RoomReset("r1".into()));
-        assert_eq!(ws.timeline("r1").map_or(0, |t| t.len()), 0);
+        let t = ws.timeline("r1").unwrap();
+        assert!(t.has_seeded() && !t.pagination.loaded);
+        let (c, ticket) = ws.begin_load_older_ticket("r1").unwrap();
+        let left = vec![msg("r1", "b", 2, "carol")];
+        assert!(ws.finish_load_older_ticket("r1", ticket, c, Ok(left)));
+        assert_eq!(ids(&ws, "r1"), ["b"]);
     }
 
     #[test]
@@ -1230,7 +1236,8 @@ mod tests {
             ),
             Followup::RoomReset("foreign".into())
         );
-        assert!(ids(&ws, "foreign").is_empty());
+        let t = ws.timeline("foreign").unwrap();
+        assert!(t.has_seeded() && !t.pagination.loaded);
     }
 
     #[test]

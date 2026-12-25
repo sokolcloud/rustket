@@ -15,8 +15,8 @@ use iced::widget::{button, checkbox, column, container, row, scrollable, sensor,
 use iced::{Alignment, Element, Length, Padding, Subscription, Task};
 use rocketchat::models::{Message as RcMessage, Paginated};
 use rustket_core::compose::{also_send_default, also_send_preference};
-use rustket_core::timeline::{DeliveryState, PAGE_SIZE, PageTicket, TimelineItem};
-use rustket_core::workspace::Changes;
+use rustket_core::timeline::{DeliveryState, FailedFirstPage, PAGE_SIZE, PageTicket, TimelineItem};
+use rustket_core::workspace::{Changes, ConnectionState};
 use rustket_core::{Workspace, reads};
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
@@ -29,7 +29,7 @@ use crate::room::composer::{self, Composer};
 use crate::room::render;
 use crate::room::timeline::interact::{self, Interactions, Msg as ItemMsg, Source};
 use crate::room::timeline::{Act, keep_offer, list, row as trow, row_id, star_thread_offer};
-use crate::room::{Action, ComposeIntent, Effect, UpdateCtx, ViewCtx};
+use crate::room::{Action, ComposeIntent, Effect, UpdateCtx, ViewCtx, first_page_later};
 use crate::session::SessionHandle;
 
 /// Width of the thread panel, and the maximum width when expanded (drawn
@@ -43,6 +43,8 @@ pub enum Msg {
     Composer(composer::Message),
     Parent(Res<Box<RcMessage>>),
     Page(PageTicket, Result<Paginated<RcMessage>, String>),
+    /// The wait after a failed first page is over: it is asked again.
+    FirstPageAgain(FailedFirstPage),
     /// Retry the parent or the failed page.
     Retry,
     ReachedTop,
@@ -289,6 +291,20 @@ impl Thread {
     }
 
     /// Requests the next (older) page of replies, if any.
+    /// The session is connected again: a first page that failed over replies
+    /// that are not trusted is asked again.
+    pub fn on_reconnect(&mut self, ctx: &mut UpdateCtx<'_>) -> Task<Msg> {
+        let failed = ctx
+            .workspace
+            .thread(&self.tmid)
+            .is_some_and(|t| t.failed_first_page().is_some());
+        if failed {
+            self.load_page(ctx)
+        } else {
+            Task::none()
+        }
+    }
+
     fn load_page(&mut self, ctx: &mut UpdateCtx<'_>) -> Task<Msg> {
         let Some((offset, ticket)) = ctx.workspace.begin_load_thread_ticket(&self.tmid) else {
             return Task::none();
@@ -329,7 +345,10 @@ impl Thread {
     /// and the view is at the bottom.
     pub fn mark_read(&mut self, ctx: &UpdateCtx<'_>) -> Task<Msg> {
         // Not while the offline cache is shown (the server's state is unknown).
-        if !self.visible || ctx.workspace.from_cache() || !self.follow.at_bottom {
+        // Nor while replies are shown that the first page replaces: it reads.
+        let ws = &*ctx.workspace;
+        let replaced = ws.thread(&self.tmid).is_some_and(|t| t.has_seeded());
+        if !self.visible || ws.from_cache() || replaced || !self.follow.at_bottom {
             return Task::none();
         }
         let newest = reads::newest_reply_from_others(ctx.workspace, &self.tmid);
@@ -491,9 +510,24 @@ impl Thread {
                 // The first page was dropped, or this one was stale after a
                 // reset: (re)load the newest replies.
                 tasks.push(self.ensure_loaded(ctx));
+                tasks.push(first_page_later(
+                    ctx.workspace.thread(&self.tmid),
+                    Msg::FirstPageAgain,
+                ));
                 tasks.push(self.reveal_focus(ctx));
                 tasks.push(self.seek_focus(ctx));
                 Action::task(Task::batch(tasks))
+            }
+            // Without a connection the next one asks (`on_reconnect`).
+            Msg::FirstPageAgain(failed) => {
+                let t = ctx.workspace.thread(&self.tmid);
+                if t.and_then(|t| t.failed_first_page()) == Some(failed)
+                    && *ctx.workspace.connection() == ConnectionState::Connected
+                {
+                    Action::task(self.load_page(ctx))
+                } else {
+                    Action::none()
+                }
             }
             Msg::Retry => {
                 let mut tasks = Vec::new();

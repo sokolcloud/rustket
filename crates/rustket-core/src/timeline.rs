@@ -158,12 +158,26 @@ pub struct Pagination {
     in_flight: Option<u64>,
     /// Messages deleted while the request was outstanding: dropped from its page.
     deleted_in_flight: HashSet<String>,
+    /// First page: messages the server sent while the request was
+    /// outstanding, which the page may lack or bring as they were before.
+    changed_in_flight: HashSet<String>,
     /// Thread: loaded-prefix replies deleted while the request was outstanding
     /// (server positions moved down by this much).
     shift_in_flight: u64,
     /// Thread: the last page was dropped because loaded replies were deleted
     /// while it was out (the offset moved); the same place is asked again.
     pub last_page_dropped: bool,
+    /// How often the first page failed in a row.
+    first_failed: u32,
+}
+
+/// A first page that failed over rows it was to replace
+/// ([`Timeline::failed_first_page`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailedFirstPage {
+    epoch: (u64, u64),
+    /// How often in a row, for the wait before it is asked again.
+    pub times: u32,
 }
 
 type Key = (i64, String);
@@ -209,9 +223,12 @@ pub struct Timeline {
     next_request: u64,
     /// Number of [`Self::reset`] calls.
     resets: u64,
-    /// Ids of messages shown from the offline cache ([`Self::seed_cached`]);
+    /// Ids of messages shown but not trusted: from the offline cache
+    /// ([`Self::seed_cached`]) or from before a reload ([`Self::reset`]);
     /// dropped when the first page from the server arrives.
     seeded: HashSet<String>,
+    /// Some of them came from the offline cache.
+    from_cache: bool,
     /// Read floor (ms): every message this timeline accepts with `ts` before it
     /// has been marked read by the server (`messagesRead`). Raised by
     /// [`Self::mark_read_before`], applied in [`Self::put`], kept by
@@ -249,6 +266,7 @@ impl Timeline {
             next_request: 0,
             resets: 0,
             seeded: HashSet::new(),
+            from_cache: false,
             read_until: None,
         }
     }
@@ -417,6 +435,9 @@ impl Timeline {
         }
         if live {
             self.note_updated(&m);
+        }
+        if self.pagination.in_flight.is_some() && !self.pagination.loaded {
+            self.pagination.changed_in_flight.insert(m.id.clone());
         }
         if !self.contains(&m.id) && !self.in_window(&m) {
             return false;
@@ -687,19 +708,21 @@ impl Timeline {
         changed
     }
 
-    /// Drops every server message (pending ones stay) and resets pagination, e.g.
-    /// when a sync reports more changes than can be applied incrementally or an
-    /// import added messages; the next [`Self::begin_load_older`] starts again at
-    /// the newest message.
+    /// Starts the history over, e.g. when a sync reports more changes than can
+    /// be applied incrementally or an import added messages; the next
+    /// [`Self::begin_load_older`] starts again at the newest message.
+    /// The server's messages stay on screen until its page replaces them all,
+    /// not trusted, as those of the offline cache ([`Self::seed_cached`]).
     /// Results of requests made before the reset are dropped. The read floor
     /// stays: the server's marks do not come back.
     pub fn reset(&mut self) {
-        self.items.retain(|_, i| i.is_pending());
-        self.index = self
+        self.seeded = self
             .items
-            .keys()
-            .map(|(ts, id)| (id.clone(), *ts))
+            .values()
+            .filter(|i| !i.is_pending())
+            .map(|i| i.message.id.clone())
             .collect();
+        self.from_cache &= !self.seeded.is_empty();
         self.pagination = Pagination {
             has_more_before: true,
             ..Default::default()
@@ -707,7 +730,6 @@ impl Timeline {
         self.last_updated_at = None;
         self.held_newest = None;
         self.resets += 1;
-        self.seeded.clear();
         self.bump();
     }
 
@@ -738,6 +760,7 @@ impl Timeline {
             let id = m.id.clone();
             if self.put(m, DeliveryState::Sent) {
                 self.seeded.insert(id);
+                self.from_cache = true;
                 changed = true;
             }
         }
@@ -748,20 +771,42 @@ impl Timeline {
         changed
     }
 
-    /// Whether messages from the offline cache are shown.
+    /// Whether messages are shown that are not trusted: from the offline
+    /// cache or from before a reload. Nothing is read from them.
     pub fn has_seeded(&self) -> bool {
         !self.seeded.is_empty()
     }
 
-    /// Drops the messages shown from the offline cache (the first page from
-    /// the server arrived). Messages delivered in realtime meanwhile stay.
+    /// The first page failed, is not asked again yet, and rows that are not
+    /// trusted stand in its place: to be asked again after a while. A value
+    /// taken earlier that is still the current one: nobody asked meanwhile.
+    pub fn failed_first_page(&self) -> Option<FailedFirstPage> {
+        let p = &self.pagination;
+        let due = p.error.is_some() && !p.loaded && !p.loading_before && self.has_seeded();
+        due.then(|| FailedFirstPage {
+            epoch: self.epoch(),
+            times: p.first_failed,
+        })
+    }
+
+    /// Whether messages from the offline cache are shown.
+    pub fn shows_cached(&self) -> bool {
+        self.from_cache && self.has_seeded()
+    }
+
+    /// Drops the messages that are not trusted (the first page from the
+    /// server arrived). Messages delivered in realtime meanwhile stay, and so
+    /// does the new state of one that changed while the page was asked.
     fn drop_seeded(&mut self) {
+        let changed = std::mem::take(&mut self.pagination.changed_in_flight);
+        self.from_cache = false;
         if self.seeded.is_empty() {
             return;
         }
         let seeded = std::mem::take(&mut self.seeded);
-        self.items
-            .retain(|(_, id), item| item.is_pending() || !seeded.contains(id));
+        self.items.retain(|(_, id), item| {
+            item.is_pending() || !seeded.contains(id) || changed.contains(id)
+        });
         self.index = self
             .items
             .keys()
@@ -862,6 +907,7 @@ impl Timeline {
         self.next_request += 1;
         self.pagination.in_flight = Some(self.next_request);
         self.pagination.deleted_in_flight.clear();
+        self.pagination.changed_in_flight.clear();
         self.pagination.shift_in_flight = 0;
         self.pagination.last_page_dropped = false;
         self.pagination.loading_before = true;
@@ -909,6 +955,13 @@ impl Timeline {
         self.finish_older(Some(ticket), cursor, result)
     }
 
+    fn page_failed(&mut self, error: String) {
+        self.pagination.error = Some(error);
+        if !self.pagination.loaded {
+            self.pagination.first_failed = self.pagination.first_failed.saturating_add(1);
+        }
+    }
+
     fn finish_older(
         &mut self,
         ticket: Option<PageTicket>,
@@ -950,7 +1003,7 @@ impl Timeline {
                 self.pagination.has_more_before = !cursor.is_done();
                 self.pagination.cursor = Some(PageCursor::History(cursor));
             }
-            Err(e) => self.pagination.error = Some(e),
+            Err(e) => self.page_failed(e),
         }
         self.bump();
         true
@@ -1061,7 +1114,7 @@ impl Timeline {
                 self.pagination.loaded = true;
                 self.pagination.has_more_before = has_more;
             }
-            Err(e) => self.pagination.error = Some(e),
+            Err(e) => self.page_failed(e),
         }
         self.bump();
         true
@@ -1248,6 +1301,147 @@ mod tests {
         assert!(t.seed_cached(None, vec![unread("a", "r", 1000), unread("b", "r", 3000)]));
         assert!(!is_unread(&t, "a"));
         assert!(is_unread(&t, "b"));
+    }
+
+    fn ids(t: &Timeline) -> Vec<&str> {
+        t.messages().map(|m| m.id.as_str()).collect()
+    }
+
+    /// Answers the request of `ticket` with `page`.
+    fn answer(t: &mut Timeline, ticket: PageTicket, page: Vec<Message>) -> bool {
+        t.finish_load_older_ticket(ticket, HistoryCursor::new("r", PAGE_SIZE), Ok(page))
+    }
+
+    fn page() -> Vec<Message> {
+        (1..=4)
+            .map(|i| msg(&format!("m{i}"), "r", i * 1000, "u"))
+            .collect()
+    }
+
+    /// The rows stay over a reload, not trusted, until its page replaces all
+    /// of them; a page that fails leaves them, an empty one does not.
+    #[test]
+    fn rows_stay_until_the_page_of_a_reload() {
+        let loaded = || {
+            let mut t = Timeline::new_room("r");
+            let (_, ticket) = t.begin_load_older_ticket().unwrap();
+            assert!(answer(&mut t, ticket, page()));
+            t.insert_pending(msg("mine", "r", 9000, "me"));
+            assert!(!t.has_seeded());
+            t.reset();
+            assert_eq!(ids(&t), ["m1", "m2", "m3", "m4", "mine"]);
+            assert!(t.has_seeded() && !t.shows_cached() && !t.pagination.loaded);
+            assert_eq!(t.last_updated_at(), None);
+            t
+        };
+        let mut t = loaded();
+        let (c, ticket) = t.begin_load_older_ticket().unwrap();
+        assert!(t.finish_load_older_ticket(ticket, c, Err("offline".into())));
+        assert_eq!(t.len(), 5);
+        assert!(t.has_seeded() && t.pagination.error.is_some());
+        // Reset again before a page came: nothing goes, nothing is trusted.
+        t.reset();
+        assert_eq!(t.len(), 5);
+        let (_, ticket) = t.begin_load_older_ticket().unwrap();
+        let mut now = page();
+        now.remove(1);
+        now[0].msg = "edited".into();
+        now.push(msg("m5", "r", 5000, "u"));
+        assert!(answer(&mut t, ticket, now));
+        assert_eq!(ids(&t), ["m1", "m3", "m4", "m5", "mine"]);
+        assert_eq!(t.get("m1").unwrap().message.msg, "edited");
+        assert!(!t.has_seeded() && t.pagination.loaded);
+
+        let mut t = loaded();
+        let (_, ticket) = t.begin_load_older_ticket().unwrap();
+        assert!(answer(&mut t, ticket, Vec::new()));
+        assert_eq!(ids(&t), ["mine"]);
+    }
+
+    /// What changed while the page of a reload was on its way is right after
+    /// it, though the page was read before: an edit, a deletion, a new
+    /// message. Seen red (the edit) without `changed_in_flight`.
+    #[test]
+    fn changes_during_the_page_of_a_reload_stay() {
+        let mut t = Timeline::new_room("r");
+        let (_, ticket) = t.begin_load_older_ticket().unwrap();
+        assert!(answer(&mut t, ticket, page()));
+        t.reset();
+        let (_, ticket) = t.begin_load_older_ticket().unwrap();
+        let mut edited = msg("m2", "r", 2000, "u");
+        edited.msg = "edited".into();
+        edited.updated_at = Some(ts(9000));
+        assert!(t.upsert(edited));
+        assert!(t.remove("m3"));
+        assert!(t.upsert(msg("m5", "r", 5000, "u")));
+        assert!(t.has_seeded(), "one change does not make the rest trusted");
+        assert!(answer(&mut t, ticket, page()));
+        assert_eq!(ids(&t), ["m1", "m2", "m4", "m5"]);
+        assert_eq!(t.get("m2").unwrap().message.msg, "edited");
+    }
+
+    /// A request notes only its own time: a row edited while a page was out
+    /// that failed, and deleted unheard since, goes with the next page.
+    #[test]
+    fn a_change_during_a_failed_page_does_not_outlive_it() {
+        let mut t = Timeline::new_room("r");
+        let (_, ticket) = t.begin_load_older_ticket().unwrap();
+        assert!(answer(&mut t, ticket, page()));
+        t.reset();
+        let (c, ticket) = t.begin_load_older_ticket().unwrap();
+        let mut edited = msg("m2", "r", 2000, "u");
+        edited.msg = "edited".into();
+        edited.updated_at = Some(ts(9000));
+        assert!(t.upsert(edited));
+        assert!(t.finish_load_older_ticket(ticket, c, Err("offline".into())));
+        let (_, ticket) = t.begin_load_older_ticket().unwrap();
+        let mut now = page();
+        now.remove(1);
+        assert!(answer(&mut t, ticket, now));
+        assert_eq!(ids(&t), ["m1", "m3", "m4"]);
+    }
+
+    /// Only a first page that failed over rows not trusted is to be asked
+    /// again, once per failure, and each failure in a row is counted.
+    #[test]
+    fn a_failed_first_page_over_kept_rows_is_due_again() {
+        let fail = |t: &mut Timeline| {
+            let (c, ticket) = t.begin_load_older_ticket().unwrap();
+            assert_eq!(t.failed_first_page(), None, "being asked");
+            assert!(t.finish_load_older_ticket(ticket, c, Err("busy".into())));
+            t.failed_first_page()
+        };
+        let mut t = Timeline::new_room("r");
+        assert_eq!(fail(&mut t), None, "no rows");
+        let (_, ticket) = t.begin_load_older_ticket().unwrap();
+        assert!(answer(&mut t, ticket, page()));
+        t.pagination.has_more_before = true;
+        assert_eq!(fail(&mut t), None, "an older page");
+        t.reset();
+        assert_eq!(t.failed_first_page(), None, "not asked yet");
+        let first = fail(&mut t).unwrap();
+        let second = fail(&mut t).unwrap();
+        assert_eq!((first.times, second.times), (1, 2));
+        t.reset();
+        assert_ne!(fail(&mut t), Some(first), "another reload");
+        let (_, ticket) = t.begin_load_older_ticket().unwrap();
+        assert!(answer(&mut t, ticket, page()));
+        assert_eq!(t.failed_first_page(), None);
+    }
+
+    /// Rows of the offline cache stay such over a reload; the page ends it.
+    #[test]
+    fn cached_rows_are_told_from_kept_ones() {
+        let mut t = Timeline::new_room("r");
+        assert!(t.seed_cached(None, page()));
+        assert!(t.shows_cached());
+        t.reset();
+        assert!(t.shows_cached());
+        let (_, ticket) = t.begin_load_older_ticket().unwrap();
+        assert!(answer(&mut t, ticket, page()));
+        assert!(!t.shows_cached());
+        t.reset();
+        assert!(t.has_seeded() && !t.shows_cached());
     }
 
     #[test]

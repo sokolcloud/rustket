@@ -12,7 +12,7 @@ use rocketchat::models::{OutgoingMessage, UserStatus};
 use rocketchat::rest::CreateRoom;
 use rocketchat::session::{
     ChangeKind, ConnectionState, ResyncReason, RoomWatch, Session, SessionEvent, SessionEvents,
-    SessionOptions,
+    SessionOptions, room_subscriptions,
 };
 use rocketchat::{Credentials, RestClient, ServerUrl, TlsConfig, TlsContext};
 use serde_json::{Value, json};
@@ -342,6 +342,47 @@ async fn messages_edits_deletes_and_typing() {
         let got = collect_for(&mut ea, is_deleted(&id3), Duration::from_secs(3)).await;
         assert!(got.is_empty(), "{got:?}");
 
+        sa.close().await;
+        sb.close().await;
+    })
+    .await;
+}
+
+/// As many rooms as the server's rate limiter lets in at once (40
+/// subscriptions of a stream): every one gets typing and deletions.
+#[tokio::test(flavor = "multi_thread")]
+async fn rooms_opened_at_once_are_live() {
+    with_fixture(|server, fx| async move {
+        let a = fx.user("sa").await;
+        let b = fx.user("sb").await;
+        let ids = ["Message_Read_Receipt_Enabled", "E2E_Enable"];
+        let settings = a.rest.settings_public_by_ids(&ids).await.unwrap();
+        // One not told counts as on, as for the session.
+        let off = settings.iter().filter(|s| s.as_bool() == Some(false));
+        let streams = room_subscriptions("r", false).len() - off.count();
+        let mut rids = Vec::new();
+        for _ in 0..40 / streams {
+            rids.push(shared_channel(&fx, &b, &a).await);
+        }
+        let (sa, mut ea) = start(&server, &a).await;
+        let (sb, _eb) = start(&server, &b).await;
+        let opened = futures::future::join_all(rids.iter().map(|rid| sa.watch_room(rid))).await;
+        let watches: Vec<RoomWatch> = opened.into_iter().map(Result::unwrap).collect();
+        for w in &watches {
+            assert!(w.missing().is_empty(), "{:?}", w.missing());
+        }
+        for rid in &rids {
+            sb.set_user_activity(rid, None, &["user-typing"]).await.unwrap();
+            expect_event(
+                &mut ea,
+                |e| matches!(e, SessionEvent::UserActivity { rid: r, activities, .. } if r == rid && !activities.is_empty()),
+                WAIT,
+            )
+            .await;
+            let id = post(&b, rid, "to delete").await;
+            b.rest.delete_message(rid, &id).await.unwrap();
+            expect_event(&mut ea, is_deleted(&id), WAIT).await;
+        }
         sa.close().await;
         sb.close().await;
     })

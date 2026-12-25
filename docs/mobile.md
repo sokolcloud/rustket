@@ -863,8 +863,9 @@ the notice.
   the app). Besides: `has_more_before`, `loading_before`,
   `first_page_loaded` (the room's first page of history is in; rows that
   arrived meanwhile, a live message or the user's own send, do not make the
-  room loaded), `saved_rows` (rows from the data saved on the device are
-  shown because the first page has not arrived; Offline cache, below:
+  room loaded), `saved_rows` (rows from the data saved on the device, or
+  from before the timeline was loaded again, are shown because the first
+  page has not arrived; Offline cache, below:
   show them as they are and say they are saved; the facade ignores reports
   of them, and the first page comes with another `viewing`),
   `history_error`, `viewing` (the number of the timeline's current viewing,
@@ -1616,8 +1617,9 @@ the notice.
     | (d) | such messages are loaded, none is shown | marked, as under rule A |
     | (e) | no loaded row explains the unread state, or all of them count as seen and the subscription counts more unread messages than it did then | waits three seconds, then asks the server: (c), (d) or marked |
 
-    (a) A catch-up starts at a lost connection, a degraded stream, a
-    resync, a new session and a suspension (a room opened meanwhile catches
+    (a) A catch-up starts at a lost connection, a stream that is down
+    (other than a room's own, which bring no messages), a resync, a new
+    session and a suspension (a room opened meanwhile catches
     up too), and ends when a sync that started after it was applied (the
     full load counts for every room). Until then the timeline may lack
     messages that came during the gap, and a live message after it would
@@ -2290,10 +2292,17 @@ so that a cold start without a network shows the room list at once
   limits as the server's rows. The first page is asked for as usual: when
   it fails the rows stay and `history_error` is set; when it arrives it
   replaces them (rows sent or received meanwhile stay) and `saved_rows`
-  turns false. `load_older` on saved rows asks for that first page again:
-  it fails with its error or loads it, and never leaves `loading_before`
-  set. A timeline replaced meanwhile (closed and opened again, reset) never
-  gets the rows read for the old one.
+  turns false. A timeline that is loaded again (after the full load, a room
+  sync that failed or one that cannot be applied, an import) is shown the
+  same way: a new `epoch`, its rows kept with `saved_rows` true, then the
+  page in one step. They are never written to the cache. While connected,
+  the facade asks a first page that failed over such rows again by itself,
+  after 2, 4, 8 … at most 60 seconds, until it arrives (a thread's too).
+  `load_older` on
+  saved rows asks for that first page again: it fails with its error or
+  loads it, and never leaves `loading_before` set. A timeline replaced
+  meanwhile (closed and opened again, reset) never gets the rows read for
+  the old one.
 - What a host does with it: while `saved_data` is set, show the saved room
   list with a line saying it is saved data (with `at_ms` as its time) and
   keep the usual connection line; a list that is not `loaded` but has rooms
@@ -8679,33 +8688,13 @@ again comes with another `viewing`, which asks for the rows on screen
     after a plain reconnect, where the server had refused one). A deletion made
     between the server's read and the watch's `ready` is in neither only
     where the watch takes longer than that, and for a first page. Not handled.
-  - A `Degraded` whose down timeline stream is removed rather than restored
-    is followed by no `Resync` (the session counts only a restoration), so
-    the core's "events may be missing" stays set and every open room stays
-    held until the next `Resync` of any kind (at the latest the next
-    reconnect or resume). The desktop reaches it by
-    ordinary room switching against a server with the DDP rate limiter
-    (`docs/protocol.md`, Rate limiting): a room watch is seven
-    `stream-notify-room` subs and a connection may make 40 per 40 s, so
-    the sixth room opened within 40 s gets its last subs refused
-    (`messagesImported` among them, a timeline stream); the user then leaves
-    that room before the retry, its watch is dropped, `Degraded([])`
-    follows and no `Resync`. From then on every room opened stays held,
-    its first page does not end the hold, and its live messages no longer
-    move its time. The cost, at the next reconnect: each open room's room
-    sync asks from the time the room was opened or last caught up instead
-    of from its last live message, so the answers are larger (every change
-    the client already has since then; `chat.syncMessages` has no limit).
-    No hole, and one request per room as before. Two ways to close it, not
-    done: (a) in the core, remember the timeline streams of the last
-    `Degraded`; when a new one lists none of them, all were
-    `stream-notify-room:<rid>/…` of rooms with no open timeline (removed,
-    not restored) and nothing else is missing, take a whole sign and have
-    the dispatcher ask for one resync (`Followup::Resync`), whose room
-    syncs end the holds; (b) in the session, count the removal of a visible
-    Down stream like a restoration, so the monitor sends
-    `Resync { StreamsRestored, complete: true }`, which reverses the
-    contract `failed_watch_room_reports_nothing` pins on purpose.
+  - A room whose own streams the server's rate limiter refuses (the ninth
+    opened within 40 s, the sixth with read receipts and encryption on,
+    `docs/protocol.md`, Rate limiting) shows its messages and is marked read
+    as any other, since messages do not come over those streams; until the
+    limiter lets them through (mostly within 40 s; after repeated refusals
+    the wait grows, up to about 5 min) a deletion, typing or a call there
+    does not show. The `Resync` then brings the deletions.
   - A row that takes its place among the reported ones outside a sync (a
     message broadcast late after its URL preview, an import, a row unhidden)
     starts the range over only when it becomes the first unread by that. With

@@ -1878,7 +1878,7 @@ async fn open_room_whose_room_sync_failed_is_loaded_again() {
         )))],
     ));
     let t = app.servers[&sid].workspace.timeline("r1").unwrap();
-    assert!(t.get("h1").is_none(), "timeline reset");
+    assert!(t.get("h1").is_some() && t.has_seeded(), "timeline reset");
     assert!(!t.pagination.loaded);
     // The first page was asked again; with no session it fails at once.
     assert_eq!(t.pagination.error.as_deref(), Some("not connected"));

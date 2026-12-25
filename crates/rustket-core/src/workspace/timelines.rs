@@ -15,11 +15,11 @@ impl Workspace {
     /// the unread divider and restores the room's pending messages.
     pub fn open_room(&mut self, rid: &str) -> &Timeline {
         let ls = self.subscription(rid).and_then(|s| s.ls);
-        let whole = self.streams_are_whole();
+        let hold = !self.timelines.contains_key(rid) && self.holds_opened(rid);
         let t = self.timelines.entry(rid.to_owned()).or_insert_with(|| {
             let mut t = Timeline::new_room(rid);
             // Opened while events may be missing: like the open rooms.
-            if !whole {
+            if hold {
                 t.hold();
             }
             t
@@ -55,9 +55,10 @@ impl Workspace {
         }
     }
 
-    /// Reloads a room's history from scratch (e.g. `MessagesImported`): the
-    /// open room and thread timelines keep only pending messages and the next
-    /// `begin_load_older` / `begin_load_thread` starts over.
+    /// Reloads a room's history (e.g. `MessagesImported`): the next
+    /// `begin_load_older` / `begin_load_thread` of the open room and thread
+    /// timelines starts over, and its page replaces the rows, which stay
+    /// until then, not trusted ([`Timeline::reset`]).
     pub fn reset_room_timelines(&mut self, rid: &str) {
         self.ephemeral.remove(rid);
         if let Some(t) = self.timelines.get_mut(rid) {
@@ -82,6 +83,7 @@ impl Workspace {
     /// Pending messages survive in the outbox.
     pub fn close_room(&mut self, rid: &str) {
         self.ephemeral.remove(rid);
+        self.forget_behind(rid);
         if self.timelines.remove(rid).is_some() {
             self.mark_timeline(rid);
         }
@@ -176,7 +178,8 @@ impl Workspace {
         result: Result<Vec<Message>, String>,
     ) -> bool {
         let watermark = self.room_watermark(rid);
-        let whole = self.whole_since(self.timelines.get(rid).and_then(Timeline::request_whole));
+        let asked = self.timelines.get(rid).and_then(Timeline::request_whole);
+        let whole = self.room_whole_since(rid, asked);
         let Some(t) = self.timelines.get_mut(rid) else {
             return false;
         };

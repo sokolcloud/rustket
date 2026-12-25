@@ -28,7 +28,7 @@ use rustket_core::indicators::IndicatorScheme;
 use rustket_core::permissions;
 use rustket_core::reads::{SeenCount, mark_clears, newest_from_others};
 use rustket_core::sync::{RoomSync, driver};
-use rustket_core::timeline::{DeliveryState, PageTicket};
+use rustket_core::timeline::{DeliveryState, FailedFirstPage, PageTicket};
 use rustket_core::typing::TypingLabel;
 use rustket_core::workspace::{Changes, ConnectionState};
 use tokio::sync::{oneshot, watch};
@@ -401,6 +401,14 @@ pub(crate) enum RoomDone {
         tmid: String,
         ticket: PageTicket,
         result: rocketchat::Result<Paginated<Message>>,
+    },
+    /// The wait after a failed first page of an open room or thread is over
+    /// ([`first_page_later`]).
+    FirstPageAgain {
+        epoch: u64,
+        rid: String,
+        tmid: Option<String>,
+        failed: FailedFirstPage,
     },
     /// The fetch of an open thread's parent (`threads::ParentState`).
     Parent {
@@ -1107,6 +1115,16 @@ pub(super) fn done(actor: &mut Actor, done: RoomDone) {
                 threads::asked(actor, &rid, &tmid, question, result);
             }
         }
+        RoomDone::FirstPageAgain {
+            epoch,
+            rid,
+            tmid,
+            failed,
+        } => {
+            if epoch == actor.epoch {
+                first_page_again(actor, &rid, tmid.as_deref(), failed);
+            }
+        }
         RoomDone::ListPage {
             epoch,
             rid,
@@ -1192,11 +1210,11 @@ pub(super) fn on_reconnect(actor: &mut Actor, reconnected: bool) {
     }
 }
 
-/// Events may have been missed (the connection was lost, a stream was
-/// degraded, a resync was asked for, a new session is ready, the app was
-/// suspended): every open room catches up until a sync that starts after
-/// this applied its room sync, or the full load (rule B waits meanwhile,
-/// [`sync_filled`]).
+/// Events may have been missed (the connection was lost, a stream other
+/// than a room's own was degraded, a resync was asked for, a new session is
+/// ready, the app was suspended): every open room catches up until a sync
+/// that starts after this applied its room sync, or the full load (rule B
+/// waits meanwhile, [`sync_filled`]).
 pub(super) fn start_catch_up(actor: &mut Actor) {
     actor.rooms.catch_up += 1;
     let at = actor.rooms.catch_up;
@@ -1908,6 +1926,11 @@ fn page_done(
         .timeline(rid)
         .and_then(|t| t.iter().find(|i| !i.is_pending()))
         .map(|i| dto::ts_ms(&i.message));
+    let brought: Vec<String> = if first {
+        result.iter().flatten().map(|m| m.id.clone()).collect()
+    } else {
+        Vec::new()
+    };
     let same_ms = result
         .iter()
         .flatten()
@@ -1954,14 +1977,26 @@ fn page_done(
             answer(actor, w, Err(e.clone()));
         }
         reveal::fail(actor, rid, None, &e);
+        first_page_later(actor, rid, None);
         return;
     }
     if first {
         first_page_in(actor, rid);
     }
     // A page that shows nothing new (thread replies, hidden system
-    // messages): the next one at once, up to the end of the chain.
-    let empty = shown_after <= shown_before
+    // messages): the next one at once, up to the end of the chain. The first
+    // one replaces what was shown before it, but for rows sent meanwhile:
+    // its own messages tell.
+    let nothing_new = if first {
+        let shown = dto::shown_filter(&actor.ws, rid);
+        !actor.ws.timeline(rid).is_some_and(|t| {
+            let mut rows = brought.iter().filter_map(|id| t.get(id));
+            rows.any(|i| shown(&i.message))
+        })
+    } else {
+        shown_after <= shown_before
+    };
+    let empty = nothing_new
         && actor
             .ws
             .timeline(rid)
@@ -1980,6 +2015,52 @@ fn page_done(
     for w in waiters {
         answer(actor, w, Ok(true));
     }
+}
+
+/// The timeline of open room `rid`, or of its open thread `tmid`, whose
+/// first page failed over rows that are not trusted.
+fn failed_first_page(actor: &Actor, rid: &str, tmid: Option<&str>) -> Option<FailedFirstPage> {
+    let room = actor.rooms.rooms.get(rid)?;
+    let t = match tmid {
+        Some(tmid) if room.threads.contains_key(tmid) => actor.ws.thread(tmid),
+        Some(_) => None,
+        None => actor.ws.timeline(rid),
+    };
+    t?.failed_first_page()
+}
+
+/// A first page that failed over rows that are not trusted is asked again
+/// after the backoff of the syncs: messages may be missing among those rows,
+/// and nothing is read from them.
+fn first_page_later(actor: &mut Actor, rid: &str, tmid: Option<&str>) {
+    let Some(failed) = failed_first_page(actor, rid, tmid) else {
+        return;
+    };
+    let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
+    let (rid, tmid) = (rid.to_owned(), tmid.map(str::to_owned));
+    actor.timers.spawn(async move {
+        tokio::time::sleep(driver::backoff(failed.times)).await;
+        let _ = tx.send(Done::Room(RoomDone::FirstPageAgain {
+            epoch,
+            rid,
+            tmid,
+            failed,
+        }));
+    });
+}
+
+/// Asks that page again unless somebody did meanwhile. Without a connection
+/// the next one does ([`on_reconnect`]).
+fn first_page_again(actor: &mut Actor, rid: &str, tmid: Option<&str>, failed: FailedFirstPage) {
+    if failed_first_page(actor, rid, tmid) != Some(failed)
+        || *actor.ws.connection() != ConnectionState::Connected
+    {
+        return;
+    }
+    let _ = match tmid {
+        Some(tmid) => threads::start_page(actor, rid, tmid),
+        None => start_page(actor, rid),
+    };
 }
 
 /// The first page of `rid` is in: the mark its opening asked for, held until
@@ -2819,8 +2900,9 @@ fn readable(actor: &Actor, rid: &str) -> bool {
         && (mark_on_open(actor) || wait(actor, rid, room) == reading::Wait::No)
 }
 
-/// The timeline of `rid` shows rows saved on this device before its first
-/// page (`TimelineSnapshot::saved_rows`): nothing is read from them, also
+/// The timeline of `rid` shows rows that its first page will replace, saved
+/// on this device or from before a reload (`TimelineSnapshot::saved_rows`):
+/// nothing is read from them, also
 /// when the account was live and lost its connection (the workspace is not
 /// the offline cache then).
 fn saved_rows(actor: &Actor, rid: &str) -> bool {

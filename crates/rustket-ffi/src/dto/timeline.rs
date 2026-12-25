@@ -99,9 +99,11 @@ pub struct TimelineSnapshot {
     pub first_unread_id: Option<String>,
     /// Set on a thread handle, `None` on a room handle.
     pub thread: Option<ThreadInfo>,
-    /// Rows from the data saved on this device are shown because the first
-    /// page has not arrived (`first_page_loaded` is false while this is true;
-    /// rows sent meanwhile are not saved rows). The facade ignores
+    /// Rows from the data saved on this device, or those shown before the
+    /// timeline is loaded again (`epoch` changed), are shown because the
+    /// first page has not arrived (`first_page_loaded` is false while this is
+    /// true; rows sent meanwhile are not saved rows). That page replaces them
+    /// all at once. The facade ignores
     /// `message_shown` for this timeline and marks nothing read from its rows
     /// meanwhile; when it turns false, `viewing` has grown.
     #[uniffi(default)]
@@ -2620,12 +2622,14 @@ mod tests {
             input.history_error.clone()
         );
 
-        // A reset replaces the timeline: a new epoch.
+        // A reset starts another timeline: a new epoch, its rows not trusted
+        // until the page.
         ws.reset_room_timelines("r");
         let reset = snap(&ws);
         assert_ne!(reset.epoch, s.epoch);
-        assert!(reset.rows.is_empty());
-        assert_eq!(reset.unread_divider_id, None);
+        assert_eq!(reset.rows.len(), s.rows.len());
+        assert!(reset.saved_rows && !reset.first_page_loaded);
+        assert_eq!(reset.unread_divider_id, s.unread_divider_id);
         // So does closing and opening the room again.
         ws.close_room("r");
         assert!(Snap::new(&ws).take().is_none());

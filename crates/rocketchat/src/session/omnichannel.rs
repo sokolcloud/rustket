@@ -291,6 +291,7 @@ impl Session {
                 stream,
                 event: event.clone(),
                 optional: true,
+                needs: None,
             };
             names.push(spec.name());
             ids.push(self.spawn_supervisor(spec, Some(stop_rx.clone())));
