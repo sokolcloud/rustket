@@ -942,7 +942,8 @@ fn a_held_send_that_breaks_off_is_a_doubt_in_the_app() {
     p.answer(id, "send", "ok");
     o.retry(&mid);
     o.wait_sent(&mid);
-    assert_eq!(p.sent_ids(id), [(mid.clone(), true), (mid, false)]);
+    // The retry asked for it first: nothing went out twice.
+    assert_eq!(p.sent_ids(id), [(mid, true)]);
 }
 
 #[test]
@@ -969,7 +970,7 @@ fn a_closed_port_is_a_certain_failure_in_the_app() {
 }
 
 /// The answer is lost and nobody tells: the reconnect brings the message, and
-/// so does the look after a refused retry.
+/// so does the look before a retry.
 #[test]
 fn a_lost_answer_is_found_out_by_the_app() {
     if proxied() {
@@ -993,8 +994,7 @@ fn a_lost_answer_is_found_out_by_the_app() {
     o.wait_sent(&first);
     let kept = ids(&raw.messages("demo-quiet")).split_off(5);
     assert_eq!(kept, [first.as_str(), second.as_str()]);
-    let listed = [(first, true), (second.clone(), true), (second, false)];
-    assert_eq!(p.sent_ids(id), listed);
+    assert_eq!(p.sent_ids(id), [(first, true), (second, true)]);
 }
 
 #[test]
