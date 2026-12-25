@@ -175,11 +175,15 @@ fn external() -> std::sync::RwLockReadGuard<'static, BTreeMap<String, Installed>
 
 /// Replaces the installed external locales (code → locale).
 pub fn install(locales: BTreeMap<String, Installed>) {
-    *EXTERNAL.write().unwrap_or_else(PoisonError::into_inner) = locales;
-    GENERATION.fetch_add(1, Ordering::Relaxed);
+    let mut installed = EXTERNAL.write().unwrap_or_else(PoisonError::into_inner);
+    // The same strings again: what was built with them stands.
+    if *installed != locales {
+        *installed = locales;
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
-/// Changes whenever [`install`] replaces the external strings.
+/// Changes whenever [`install`] brings other external strings.
 pub fn generation() -> u64 {
     GENERATION.load(Ordering::Relaxed)
 }
@@ -610,6 +614,10 @@ pub(crate) mod tests {
         assert!(!english().contains_key("xx_TEST"));
         install(BTreeMap::new());
         assert!(generation() > g);
+        // The same again changes nothing: what is built stays.
+        let g = generation();
+        install(BTreeMap::new());
+        assert_eq!(generation(), g);
         assert_eq!(rust_i18n::t!(key, locale = "ru"), bundled_ru);
         assert!(!is_available("xx_TEST"));
     }

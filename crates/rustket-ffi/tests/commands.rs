@@ -8,7 +8,9 @@
 
 mod support;
 
+use std::future::Future;
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use rustket_ffi::{FfiError, Refusal, Room};
@@ -107,13 +109,26 @@ fn run(room: &Arc<Room>, text: &str) -> Result<(), FfiError> {
     call("run_command", async move { r.run_command(t).await })
 }
 
-/// Runs `text` on a thread of its own; its answer comes on the receiver.
+/// Runs `text` on a thread of its own; its answer comes on the receiver. The
+/// account has been told of it when this returns: what the test asks next
+/// comes after it.
 fn run_later(room: &Arc<Room>, text: &str) -> std::sync::mpsc::Receiver<Result<(), FfiError>> {
     let (tx, rx) = std::sync::mpsc::channel();
     let (r, t) = (room.clone(), text.to_owned());
-    std::thread::spawn(move || {
-        let _ = tx.send(run(&r, &t));
-    });
+    let mut running = Box::pin(async move { r.run_command(t).await });
+    match running
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(answer) => {
+            let _ = tx.send(answer);
+        }
+        Poll::Pending => {
+            std::thread::spawn(move || {
+                let _ = tx.send(call("run_command", running));
+            });
+        }
+    }
     rx
 }
 
