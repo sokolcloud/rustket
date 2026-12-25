@@ -2143,6 +2143,7 @@ class AppCore(
             uploadCancels = uploads::cancels,
             cancelUploads = { uploads.cancelAgain(room.serverId) },
             appClosed = uploads::closed,
+            suspension = suspension(room.serverId),
         )
         // A room opened anew: its account's "signed out" may be said again.
         synchronized(signedOutSaid) { signedOutSaid.remove(room.serverId) }
@@ -2194,6 +2195,7 @@ class AppCore(
             uploadCancels = uploads::cancels,
             cancelUploads = { uploads.cancelAgain(room.serverId) },
             appClosed = uploads::closed,
+            suspension = suspension(room.serverId),
         )
         threadSessionFlow.value = session
         // A thread of a room opened from a target (a preview is in no list) opens over its room at once.
@@ -2269,6 +2271,20 @@ class AppCore(
         draft?.let { c.restore(it, told) }
         c.restoreQuotes(quotes)
         edit?.let(c::restoreEdit)
+    }
+
+    /** The suspension of account [serverId]: the state shown may be behind the core's. */
+    private fun suspension(serverId: String) = object : Suspension {
+        override fun lasts(): Boolean = try {
+            entry(serverId)?.account?.state()?.phase == AccountPhase.Suspended
+        } catch (e: IllegalStateException) {
+            // The account was removed meanwhile.
+            false
+        }
+
+        override suspend fun ended() {
+            entry(serverId)?.timed?.first { it.snapshot.phase != AccountPhase.Suspended && !lasts() }
+        }
     }
 
     private fun roomAccount(room: OpenRoom): Account = entry(room.serverId)?.account ?: throw FfiException.UnknownServer()

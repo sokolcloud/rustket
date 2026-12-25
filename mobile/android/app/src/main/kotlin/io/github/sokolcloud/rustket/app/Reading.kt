@@ -2,10 +2,12 @@ package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.ffi.Delivery
 import io.github.sokolcloud.rustket.ffi.LocalizedText
+import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.RoomKind
 import io.github.sokolcloud.rustket.ffi.RoomReading
 import io.github.sokolcloud.rustket.ffi.RoomRow
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
+import kotlin.math.abs
 
 /** A line of the list as laid out: its key, where it starts and how long it is (pixels). */
 data class LaidOut(val key: String, val offset: Int, val size: Int)
@@ -47,25 +49,61 @@ object VisibleRows {
  * [restart]) starts a new viewing too: the session hides and shows the room, and the layout of
  * the next snapshot reports where the jump landed.
  *
+ * The facade takes all between two rows of one viewing for seen. So where a movement has passed a
+ * message that nobody saw ([ReportGap]), the room is hidden and shown first too ([renew]), and
+ * the rows are reported from the next snapshot. Not while the facade [asks] the server, whose
+ * question that would end: until then nothing is reported.
+ *
  * Only the list itself calls [layout], and only with rows that are settled on screen
- * ([ReportGate]). [layoutGone] when that list leaves the composition, so that the one that
+ * ([SettledRule]). [layoutGone] when that list leaves the composition, so that the one that
  * replaces it (a rotation) reports its rows. Not thread-safe: the session calls it under its
  * lock.
  */
-class ShownReporter(private val report: (id: String, viewing: ULong) -> Unit) {
+class ShownReporter(private val renew: () -> Unit = {}, private val report: (id: String, viewing: ULong) -> Unit) {
     private var visible = false
     private var paused = false
     private var viewing: ULong? = null
     private val reported = HashSet<OnScreen>()
 
-    /** The rows on screen now, drawn from a snapshot of [viewing]. */
-    fun layout(rows: List<OnScreen>, viewing: ULong) {
-        if (!visible || paused) return
+    /** The viewing that ended here: what is still laid out from it counts nothing. */
+    private var over: ULong? = null
+
+    /**
+     * What was reported since the room was last hidden, each with the turn in which it was so
+     * last. Kept when the number changes: the facade may have kept its own then or dropped it.
+     */
+    private val seen = HashMap<String, ReportGap.Told>()
+
+    /** Grows with each number since the room was last hidden. */
+    private var turn = 0
+
+    /** A new viewing has to begin before anything is reported. */
+    private var due = false
+    private var asks = false
+
+    /**
+     * The rows on screen now, drawn from a snapshot of [viewing]. [loaded]: the messages of the
+     * timeline, oldest first; null where nothing is judged by what lies between two rows (a
+     * thread) or the layout is an older one's.
+     */
+    fun layout(rows: List<OnScreen>, viewing: ULong, loaded: List<MessageRow>? = null) {
+        if (!visible || paused || viewing == over) return
         if (viewing != this.viewing) {
             this.viewing = viewing
+            turn++
             reported.clear()
         }
         reported.retainAll(rows.toSet())
+        if (due || rows.all { it in reported }) return
+        if (loaded != null) {
+            val shown = rows.mapTo(HashSet()) { it.id }
+            if (ReportGap.starts(seen, shown, turn, loaded)) {
+                due = true
+                renewDue()
+                return
+            }
+            for (row in loaded) if (row.id in shown) seen[row.id] = ReportGap.Told(row.tsMs, turn)
+        }
         for (row in rows) {
             if (reported.add(row)) report(row.id, viewing)
         }
@@ -74,6 +112,28 @@ class ShownReporter(private val report: (id: String, viewing: ULong) -> Unit) {
     /** The room became visible ([visible] true) or hidden. */
     fun shown(visible: Boolean) {
         this.visible = visible
+        ended()
+    }
+
+    /** Whether the facade is asking the server about the room ([RoomReading.ASKING_SERVER]). */
+    fun asks(asks: Boolean) {
+        this.asks = asks
+        renewDue()
+    }
+
+    private fun renewDue() {
+        if (!due || asks || paused || !visible) return
+        ended()
+        renew()
+    }
+
+    /** The viewing ended by hiding the room. */
+    private fun ended() {
+        over = viewing
+        seen.clear()
+        turn = 0
+        due = false
+        reported.clear()
     }
 
     /** The list that reported left the composition. */
@@ -86,16 +146,132 @@ class ShownReporter(private val report: (id: String, viewing: ULong) -> Unit) {
         paused = true
     }
 
-    /** The jump ended: the next layout is reported in full. */
-    fun restart() {
+    /** The jump ended: the next layout is reported in full. [renewed]: the room was hidden and shown for it. */
+    fun restart(renewed: Boolean = false) {
         paused = false
-        reported.clear()
+        if (renewed) ended() else reported.clear()
+        renewDue()
     }
 }
 
-/** When the list's layout counts as on screen: settled, or following a finger (not in a fling or a jump). */
-object ReportGate {
-    fun settled(scrolling: Boolean, touching: Boolean): Boolean = !scrolling || touching
+/**
+ * Whether what the list shows counts as seen, frame by frame: it stands still with no finger on
+ * it, or it has gone slowly under the finger for some time. A fling does neither; a quick flick is
+ * over before, and a slow one is too quick. The iPhone's rule and numbers (`mobile/rules/seen.json`;
+ * how they were measured: mobile/ios/README.md), its points being dp here ([density]: pixels of one).
+ */
+class SettledRule(private val density: Float) {
+    private var lastNs = 0L
+    private var lastLines: List<LaidOut>? = null
+    private var lastFinger = false
+    private var stood = 0
+
+    /** How long each frame of the last [STRETCH_NS] took in which the finger held the list, and its way (dp). */
+    private val steps = ArrayDeque<Pair<Long, Float>>()
+    private var held = 0L
+
+    /**
+     * To be told of every frame while the list may move: when it was, its [lines] as laid out,
+     * whether a [finger] is on the list and whether the list is [scrolling].
+     */
+    fun next(timeNs: Long, lines: List<LaidOut>, finger: Boolean, scrolling: Boolean): Boolean {
+        val before = lastLines
+        val time = timeNs - lastNs
+        val held = finger && lastFinger
+        val free = !finger && !lastFinger
+        lastLines = lines
+        lastNs = timeNs
+        lastFinger = finger
+        if (before == null) return false
+        val way = way(before, lines)
+        stood = if (way == 0 && free && !scrolling) stood + 1 else 0
+        if (!held || way == null || !slow(time, way / density)) {
+            steps.clear()
+            this.held = 0
+            return stood >= STILL
+        }
+        // Nobody knows how the list went during a frame that came late.
+        this.held += minOf(time, STRETCH_NS)
+        return this.held >= NEEDED_NS
+    }
+
+    /** How far the lines went (pixels), by one that both frames hold: a page above or a new message is no movement. Null: none is left. */
+    private fun way(before: List<LaidOut>, now: List<LaidOut>): Int? {
+        if (before.isEmpty() && now.isEmpty()) return 0
+        val places = before.associate { it.key to it.offset }
+        for (line in now) places[line.key]?.let { return abs(line.offset - it) }
+        return null
+    }
+
+    private fun slow(time: Long, way: Float): Boolean {
+        steps.addLast(time to way)
+        var rest = STRETCH_NS
+        var all = 0f
+        var used = 0
+        for ((t, w) in steps.asReversed()) {
+            if (rest <= 0) break
+            all += if (t > rest) w * rest / t else w
+            rest -= t
+            used++
+        }
+        while (steps.size > used) steps.removeFirst()
+        return all <= SLOW * STRETCH_NS / 1e9f
+    }
+
+    private companion object {
+        /** Frames without a movement that make a rest: between a drag and its fling the list says for a moment that it does not scroll. */
+        const val STILL = 2
+
+        /** Dp a second under a finger. */
+        const val SLOW = 800f
+
+        /** So long the list goes slowly with the finger before what it shows counts. */
+        const val NEEDED_NS = 150_000_000L
+
+        /** The speed is that of the last thirtieth of a second: a finger may move the list in every other frame only. */
+        const val STRETCH_NS = 33_333_333L
+    }
+}
+
+/**
+ * Whether reporting rows could cover a message that was not on screen, as the iPhone's
+ * `ReportGap` (`mobile/rules/seen.json`). With another number of the viewing the facade can have
+ * dropped what it was told or kept it, so it counts from some number on that nobody here knows.
+ */
+object ReportGap {
+    /** A message that was reported: its time, and in which turn (a number of the viewing) last. */
+    data class Told(val atMs: Long, val turn: Int)
+
+    /**
+     * Whether a message of [loaded] (oldest first) lies between two others that were both
+     * reported later than it, once [shown] is reported in [turn]. [reported]: all that was, also
+     * what is gone by now.
+     */
+    fun starts(reported: Map<String, Told>, shown: Set<String>, turn: Int, loaded: List<MessageRow>): Boolean {
+        if (reported.isEmpty() || shown.isEmpty()) return false
+        // Never reported: 0.
+        val turns = IntArray(loaded.size) { i -> loaded[i].id.let { if (it in shown) turn else reported[it]?.turn ?: 0 } }
+        val present = loaded.mapTo(HashSet()) { it.id }
+        val gone = reported.filterKeys { it !in present }.values.sortedBy { it.atMs }
+        if (gone.size == reported.size) return true
+        // What is gone stood somewhere among those of its time.
+        val above = IntArray(loaded.size)
+        var highest = 0
+        var next = 0
+        for (i in loaded.indices) {
+            while (next < gone.size && gone[next].atMs <= loaded[i].tsMs) highest = maxOf(highest, gone[next++].turn)
+            above[i] = highest
+            highest = maxOf(highest, turns[i])
+        }
+        highest = 0
+        next = gone.lastIndex
+        for (i in loaded.indices.reversed()) {
+            while (next >= 0 && gone[next].atMs >= loaded[i].tsMs) highest = maxOf(highest, gone[next--].turn)
+            if (turns[i] < minOf(above[i], highest)) return true
+            highest = maxOf(highest, turns[i])
+        }
+        return false
+    }
 }
 
 object DividerRules {

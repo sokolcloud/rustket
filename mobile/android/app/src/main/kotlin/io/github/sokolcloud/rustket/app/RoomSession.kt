@@ -428,6 +428,8 @@ class RoomSession(
     private val cancelUploads: suspend () -> Unit = {},
     /** [UploadKeeper.closed]: the sheet hands over no more files. */
     appClosed: () -> Boolean = { false },
+    /** The account's suspension, which a reveal waits out ([show]). */
+    private val suspension: Suspension = Suspension.NONE,
 ) {
     private val flows = opened?.flows ?: RoomFlows()
     private val lock = Any()
@@ -443,7 +445,7 @@ class RoomSession(
     @Volatile private var topOnScreen = false
     private var drawnDivider: String? = null
     private var list: ListMemory? = null
-    private val reporter = ShownReporter { id, viewing -> handle?.messageShown(id, viewing) }
+    private val reporter = ShownReporter(renew = ::showAnew) { id, viewing -> handle?.messageShown(id, viewing) }
     private val trigger = PagingTrigger()
     private val phaseFlow = MutableStateFlow<RoomPhase>(RoomPhase.Opening)
     private val viewFlow = MutableStateFlow(TimelineView.EMPTY)
@@ -733,6 +735,7 @@ class RoomSession(
      * view of [next] replaces it, so that the end of a wait never takes a bar away early.
      */
     private fun noteReading(next: RoomReading, barShown: Boolean) {
+        reporter.asks(next == RoomReading.ASKING_SERVER)
         if (next == reading) return
         reading = next
         waitJob?.cancel()
@@ -901,7 +904,9 @@ class RoomSession(
         // A list still drawn from the timeline before a new one is no report about the new one.
         if (closed || epoch != this.epoch) return@synchronized
         onScreen = rows.mapTo(HashSet()) { it.id }
-        reporter.layout(rows, viewing)
+        // The newest view may hold more than the one drawn, but with its number nothing between two rows of it.
+        val loaded = viewFlow.value.takeIf { thread == null && it.epoch == epoch && it.viewing == viewing }?.snapshot?.rows
+        reporter.layout(rows, viewing, loaded)
         noteFirstBelow()
     }
 
@@ -943,14 +948,18 @@ class RoomSession(
         if (closed) return@synchronized
         // A jump ends a reply's focus: the list went to it, or the user went elsewhere.
         endFocus(restart = false)
-        if (applied) {
-            handle?.setVisible(false)
-            handle?.setVisible(true)
-        }
+        showAnew()
         val fresh = rows?.takeIf { epoch == this.epoch }
         onScreen = fresh?.mapTo(HashSet()) { it.id } ?: emptySet()
-        reporter.restart()
+        reporter.restart(renewed = applied)
         noteFirstBelow()
+    }
+
+    /** Under [lock]: a visible room begins a new viewing; its number comes with the next snapshot. */
+    private fun showAnew() {
+        if (!applied) return
+        handle?.setVisible(false)
+        handle?.setVisible(true)
     }
 
     /**
@@ -1361,7 +1370,9 @@ class RoomSession(
      * viewing, and marks it ([scrolled]); otherwise a notice says why ([ShowRules.after]). The
      * loading line shows meanwhile ([revealing]) and the screen stays usable. A newer request
      * replaces this one (the facade answers the older `Cancelled`, and a late answer of it is
-     * ignored); the session's end cancels it. Nothing of it is saved.
+     * ignored); the session's end cancels it, and so does another room over this one. Asked
+     * while the account is suspended, or cut by that, it goes on after the resume ([revealed]).
+     * Nothing of it is saved.
      */
     fun show(id: String, tsMs: Long?) {
         val job = synchronized(lock) {
@@ -1389,7 +1400,7 @@ class RoomSession(
         phase.first { it != RoomPhase.Opening }
         val h = synchronized(lock) { handle.takeUnless { closed } } ?: return
         val outcome = try {
-            ShowRules.Outcome.Answer(h.reveal(id, tsMs))
+            ShowRules.Outcome.Answer(revealed(h, id, tsMs))
         } catch (e: CancellationException) {
             throw e
         } catch (e: FfiException) {
@@ -1411,6 +1422,26 @@ class RoomSession(
                     post(step.text)
                 }
                 ShowStep.Quiet -> Unit
+            }
+        }
+    }
+
+    /**
+     * `reveal` on [h], asked again when a suspension answered it (`NotConnected`), once that is
+     * over; within [ShowRules.SUSPENDED_WAIT_MS] in all.
+     */
+    private suspend fun revealed(h: RoomHandle, id: String, tsMs: Long?): Reveal {
+        val end = clock() + ShowRules.SUSPENDED_WAIT_MS
+        var again = true
+        while (true) {
+            withTimeoutOrNull(end - clock()) { suspension.ended() }
+            try {
+                return h.reveal(id, tsMs)
+            } catch (e: FfiException.NotConnected) {
+                // The suspension may be over already: then once more.
+                val lasts = suspension.lasts()
+                if (clock() >= end || !lasts && !again) throw e
+                again = lasts
             }
         }
     }

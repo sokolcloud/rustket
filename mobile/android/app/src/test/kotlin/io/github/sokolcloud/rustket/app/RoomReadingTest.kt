@@ -119,13 +119,6 @@ class RoomReadingTest {
     }
 
     @Test
-    fun onlyASettledListOrOneUnderAFingerReports() {
-        assertTrue(ReportGate.settled(scrolling = false, touching = false))
-        assertTrue(ReportGate.settled(scrolling = true, touching = true))
-        assertFalse("a fling or a jump", ReportGate.settled(scrolling = true, touching = false))
-    }
-
-    @Test
     fun theRoomIsOnScreenOnlyResumedFocusedAndUncovered() {
         val said = mutableListOf<Boolean>()
         val p = RoomPresence({ said += it }, covered = false)

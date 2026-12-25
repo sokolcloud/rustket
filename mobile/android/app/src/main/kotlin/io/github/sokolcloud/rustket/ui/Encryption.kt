@@ -57,6 +57,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -91,6 +92,7 @@ import io.github.sokolcloud.rustket.app.EncryptionQuestion
 import io.github.sokolcloud.rustket.app.EncryptionRules
 import io.github.sokolcloud.rustket.app.KeyRules
 import io.github.sokolcloud.rustket.app.KeysModel
+import io.github.sokolcloud.rustket.app.LargeFont
 import io.github.sokolcloud.rustket.app.LeaveAsk
 import io.github.sokolcloud.rustket.app.LeaveStep
 import io.github.sokolcloud.rustket.app.QuestionArming
@@ -668,7 +670,7 @@ internal fun LeaveDialog(
         }
         LeaveStep.UNSENT -> AlertDialog(
             onDismissRequest = onCancel,
-            title = { Text(tr(a.unsent.title())) },
+            title = { WholeWords(tr(a.unsent.title())) },
             text = {
                 DialogText {
                     Text(label, style = MaterialTheme.typography.titleSmall, maxLines = 2)
@@ -695,42 +697,48 @@ internal fun LeaveDialog(
  * An encrypted room's body ([EncryptionRules.body]): the key (a clock while the keys are
  * awaited), the title and the line, and the action that opens the sheet or the save screen.
  * Alone (no rows yet) it stands in the middle; [compact] above the rows it is one strip (the
- * title, one line, the action), so that the rows keep the screen.
+ * title, one line, the action), so that the rows keep the screen; at a larger font the action
+ * goes under the text, which needs the width.
  */
 @Composable
 fun EncryptedBodyView(core: AppCore, serverId: String, body: EncryptedRoomBody, modifier: Modifier = Modifier, compact: Boolean = false) {
     val opens = body.opens
     if (compact) {
+        val scale = LocalDensity.current.fontScale
+        val under = LargeFont.wraps(scale)
+        val action = @Composable { place: Modifier ->
+            if (body.action != null && opens != null) {
+                TextButton(onClick = { core.openEncryption(serverId, opens) }, modifier = place.heightIn(min = 48.dp)) { Text(tr(body.action)) }
+            }
+        }
         Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = modifier) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-            ) {
-                Icon(
-                    if (opens == null) AppIcons.Pending else AppIcons.EncryptionKey,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f).padding(vertical = 4.dp).semantics(mergeDescendants = true) { heading() }) {
-                    Text(
-                        tr(body.title),
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+            Column(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        if (opens == null) AppIcons.Pending else AppIcons.EncryptionKey,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
                     )
-                    Text(
-                        tr(body.text),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f).padding(vertical = 4.dp).semantics(mergeDescendants = true) { heading() }) {
+                        Text(
+                            tr(body.title),
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = LargeFont.lines(scale),
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            tr(body.text),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = LargeFont.keyLines(scale),
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (!under) action(Modifier)
                 }
-                if (body.action != null && opens != null) {
-                    TextButton(onClick = { core.openEncryption(serverId, opens) }, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr(body.action)) }
-                }
+                if (under) action(Modifier.align(Alignment.End))
             }
         }
         return

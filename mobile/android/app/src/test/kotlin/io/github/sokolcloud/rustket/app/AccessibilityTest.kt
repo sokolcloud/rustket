@@ -517,6 +517,17 @@ class AccessibilityTest {
     }
 
     @Test
+    fun aLineThatEndsInsideAWordIsFound() {
+        val title = "Удалить неотправленные файлы?"
+        assertFalse(LargeFont.breaksWord(title, emptyList()))
+        assertFalse(LargeFont.breaksWord(title, listOf("Удалить ".length, "Удалить неотправленные ".length)))
+        assertTrue(LargeFont.breaksWord(title, listOf("Удалить ".length, "Удалить неотправл".length)))
+        assertTrue(LargeFont.breaksWord("Delete unsent files?", listOf("Delete uns".length)))
+        // Chinese has a boundary at each character.
+        assertFalse(LargeFont.breaksWord("要删除未发送的文件吗？", listOf(3, 6)))
+    }
+
+    @Test
     fun theRoomsBarAndTheUploadsGiveALargeFontRoom() {
         assertEquals(listOf(1, 1, 1, 2, 2), listOf(1f, 1.15f, 1.3f, 1.5f, 2f).map(LargeFont::titleLines))
         val low = QuoteBars.LOW_WINDOW_DP

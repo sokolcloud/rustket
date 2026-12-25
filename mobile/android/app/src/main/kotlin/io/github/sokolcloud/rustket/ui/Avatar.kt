@@ -2,7 +2,6 @@ package io.github.sokolcloud.rustket.ui
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
@@ -195,9 +194,10 @@ fun Avatar(
                     .align(Alignment.BottomEnd)
                     .offset(x = 2.dp, y = 2.dp)
                     .size(dot)
-                    .clip(CircleShape)
-                    .background(presenceColor(presence))
-                    .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                    // The ring lies under the dot: over it the dot's colour showed through the ring's outer edge.
+                    .background(MaterialTheme.colorScheme.surface, CircleShape)
+                    .padding(2.dp)
+                    .background(presenceColor(presence), CircleShape)
                     .semantics { presenceLabel?.let { contentDescription = it } },
             )
         }

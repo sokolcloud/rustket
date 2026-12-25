@@ -23,6 +23,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -132,6 +133,101 @@ class ShowTest {
         waitUntil("told") { posted.isNotEmpty() }
         assertEquals(ErrorText.room(ErrorInfo(ErrorKind.Network, null)), posted.single())
         assertNull(s.scroll.value)
+    }
+
+    /** An account that is suspended until [over]. */
+    private class Paused : Suspension {
+        val over = CompletableDeferred<Unit>()
+        val waited = CompletableDeferred<Unit>()
+
+        override fun lasts() = !over.isCompleted
+
+        override suspend fun ended() {
+            waited.complete(Unit)
+            over.await()
+        }
+    }
+
+    private fun paused(suspension: Suspension, clock: () -> Long = { System.nanoTime() / 1_000_000 }): RoomSession {
+        val s = RoomSession(
+            OpenRoom("S", "R"),
+            CoroutineScope(scope.coroutineContext + SupervisorJob()),
+            scope,
+            {
+                room.observer = it
+                room
+            },
+            { ZoneId.of("UTC") },
+            { posted += it },
+            {},
+            clock = clock,
+            suspension = suspension,
+        )
+        s.start { true }
+        runBlocking { s.phase.await("open") { it == RoomPhase.Open } }
+        room.publish(timeline(message("a", 1)))
+        return s
+    }
+
+    private fun reveals() = room.calls.count { it.startsWith("reveal:") }
+
+    @Test
+    fun aMessageAskedForDuringASuspensionIsShownAfterIt() = runBlocking<Unit> {
+        val paused = Paused()
+        val s = paused(paused)
+        room.revealAnswer = { _, _ -> if (paused.lasts()) throw FfiException.NotConnected() else Reveal.SHOWN }
+        s.show("a", 1)
+        withTimeout(20_000) { paused.waited.await() }
+        assertTrue(s.revealing.value)
+        assertNull(s.scroll.value)
+        paused.over.complete(Unit)
+        assertEquals(ScrollTarget.Row("a", newViewing = true), s.scroll.await("shown") { it != null }!!.target)
+        assertTrue(posted.isEmpty())
+    }
+
+    @Test
+    fun aRevealThatASuspensionCutsIsAskedAgain() = runBlocking<Unit> {
+        // The core knows of the suspension before the app; it is over when the app looks.
+        val s = paused(Suspension.NONE)
+        room.revealAnswer = { _, _ -> if (reveals() == 1) throw FfiException.NotConnected() else Reveal.SHOWN }
+        s.show("a", 1)
+        s.scroll.await("shown") { it != null }
+        assertEquals(2, reveals())
+    }
+
+    @Test
+    fun aRevealThatWaitsIsDroppedWhenThePersonGoesElsewhere() = runBlocking<Unit> {
+        for (leave in listOf<(RoomSession) -> Unit>({ it.hidden() }, { it.close() })) {
+            val paused = Paused()
+            val s = paused(paused)
+            s.show("a", 1)
+            withTimeout(20_000) { paused.waited.await() }
+            leave(s)
+            paused.over.complete(Unit)
+            s.revealing.await("dropped") { !it }
+            assertEquals(0, reveals())
+            assertNull(s.scroll.value)
+        }
+    }
+
+    @Test
+    fun aSuspensionThatLastsIsWaitedForOnlySoLong() = runBlocking<Unit> {
+        // Nearly all of the time has gone when the wait begins.
+        var now = 0L
+        val paused = object : Suspension {
+            override fun lasts() = true
+
+            override suspend fun ended() {
+                now += ShowRules.SUSPENDED_WAIT_MS
+            }
+        }
+        val s = paused(paused) { now }
+        room.revealAnswer = { _, _ -> throw FfiException.NotConnected() }
+        s.show("a", 1)
+        waitUntil("asked") { reveals() > 0 }
+        s.revealing.await("given up") { !it }
+        assertEquals(1, reveals())
+        assertTrue("silent", posted.isEmpty())
     }
 
     @Test

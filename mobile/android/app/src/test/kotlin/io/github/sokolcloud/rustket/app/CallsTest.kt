@@ -156,8 +156,11 @@ class CallsTest {
         // One height for every card without a button: the title's lines follow the font alone.
         assertEquals(listOf(1, 1, 2, 2), listOf(1.0f, 1.3f, 1.31f, 2.0f).map(CallRules::titleLines))
         val head = source("ui/Calls.kt").substringAfter("private fun CardHead(").substringBefore("private fun CardFooter(")
-        assertTrue(head.contains("minLines = lines,\n                maxLines = lines,"))
-        assertTrue(head.contains("second.orEmpty(),"))
+        assertTrue(head.contains("Text(\"\", style = MaterialTheme.typography.bodyMedium, minLines = lines)"))
+        assertTrue(head.contains("Text(\"\", style = MaterialTheme.typography.labelSmall, minLines = if (second == null) 1 else lines)"))
+        // In that place's middle, so that a title alone stands beside its icon.
+        assertTrue(head.contains("Box(contentAlignment = Alignment.CenterStart"))
+        assertTrue(head.contains("if (second != null) {"))
         assertFalse(head.contains("card.button"))
     }
 

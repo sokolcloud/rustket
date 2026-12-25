@@ -27,7 +27,31 @@ sealed interface ShowStep {
     data object Quiet : ShowStep
 }
 
+/** The account's suspension as a reveal needs it: the core answers `NotConnected` until the app's return ended it. */
+interface Suspension {
+    /** As the core says now. */
+    fun lasts(): Boolean
+
+    /** Returns once it is over; at once without one. */
+    suspend fun ended()
+
+    companion object {
+        val NONE = object : Suspension {
+            override fun lasts() = false
+
+            override suspend fun ended() = Unit
+        }
+    }
+}
+
 object ShowRules {
+    /**
+     * How long a message asked for during a suspension is waited for: a suspension that still runs
+     * when the app is back (about three seconds at most) and the resume after it, not a person who
+     * is away.
+     */
+    const val SUSPENDED_WAIT_MS = 15_000L
+
     /** How a `reveal` ended: its answer, or its error. */
     sealed interface Outcome {
         data class Answer(val reveal: Reveal) : Outcome
@@ -39,7 +63,7 @@ object ShowRules {
      * What follows [outcome]: nothing is scrolled to or marked before the facade said `Shown`;
      * `NotLoaded` and `Gone` have their sentences; `Cancelled` (a newer request), `UnknownRoom`
      * (the handle or its room ended: its closing says why) and `NotConnected` (the app went to
-     * the background mid-seek) say nothing; any other error its own sentence (a page's error as
+     * the background and stayed there, [SUSPENDED_WAIT_MS]) say nothing; any other error its own sentence (a page's error as
      * for loading older messages), with Retry for the network's, a time-out's and the server's.
      */
     fun after(outcome: Outcome): ShowStep = when (outcome) {

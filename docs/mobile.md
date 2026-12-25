@@ -1264,7 +1264,8 @@ the notice.
   are skipped, not cut), each with its `/avatar/uid/` address; a `tshow`
   reply's `in_thread` is the parent's first 120 characters on one line,
   read from at most 2,048 characters of its text and made once per version
-  of the parent, not per row; it is empty while the parent's author is
+  of the parent and real-names setting, not per row, a mentioned user named
+  as in the rows; it is empty while the parent's author is
   ignored or blocked. A thread handle's `ThreadInfo` has its
   `tmid` (at most 255 bytes: a longer one opens no thread), a `title` of at
   most 120 characters, and its `parent` built as a row of its own, with the
@@ -1272,7 +1273,8 @@ the notice.
   list's row (`ThreadListRow`) is built once per version of its parent and
   kept without the message: its id (at most 255 bytes), the author as a
   row's (names of at most 300 characters; the name of the other real-names
-  setting is kept beside it, as bounded, and picked at publish), the
+  setting is kept beside it, as bounded, and picked at publish, and so is
+  the preview where it mentions somebody), the
   preview (a text of at most 400 characters read from at most 6,400 of the
   parent's text, other kinds the core's 120-character line), two followers
   (ids of at most 255 bytes, with their avatar addresses) and numbers: at
@@ -1529,7 +1531,8 @@ the notice.
     showing them it begins a new viewing (`set_visible(false)`, then
     `set_visible(true)`) before it reports, while `reading` is `FirstUnread`,
     `OlderMessages` or `CatchingUp` (rows reported during a catch-up count
-    after it). The iPhone app is to do so. For such a rule it keeps
+    after it). The Android app does so (`ReportGap`), and the iPhone app is
+    to. For such a rule it keeps
     what it reported since it last did that, across every other new
     `viewing` (below).
 
@@ -1783,9 +1786,10 @@ the notice.
   in the timeline, a pending row or a hidden handle's report changes
   nothing): call it for every row as it becomes visible, in any order
   (Compose: the list's visible items, e.g. from
-  `LazyListState.layoutInfo`; iOS: the frames of the list's rows while it is
-  settled or under a finger, never `onAppear`, which also runs for rows made
-  ahead of the screen), and for all rows on screen when the layout's
+  `LazyListState.layoutInfo`; iOS: the frames of the list's rows, never
+  `onAppear`, which also runs for rows made ahead of the screen) while the
+  list is at rest or has gone slowly with a finger for a moment (`seen.json`,
+  Rule tables), and for all rows on screen when the layout's
   `viewing` is another one. A pending row's report changes nothing: report
   it again once it is sent. Two rows of one millisecond are told apart as
   the timeline orders them, by their ids.
@@ -4304,7 +4308,8 @@ What a host reads:
   `Establishing`, `WaitingKeys`, `Ready`, `Failed`; `body`
   (`EncryptedBody`), when set, what the room's body shows above its rows:
   `EnterPassphrase`, `SavePassphrase` (the account's state says the rest),
-  `WaitingKeys`.
+  `WaitingKeys`, also while a passphrase waits to be saved: only a member
+  can share the key, and the account's own banner asks for the saving.
 - The room list's preview, a thread list's row, a thread's title, a
   `tshow` row's excerpt and a `message_list` hit show a decrypted message's
   text, and the encrypted placeholder (`preview.encrypted`, an empty hit
@@ -8013,6 +8018,7 @@ rule changes, change the table and both rules.
 | `avatar-pictures.json` | Which avatar files are decoded, in Swift (`PictureFile`) | `PictureFileTests`; Android does not read it yet |
 | `read-elsewhere.json` | When a notification goes because its room was read elsewhere, in Kotlin | `ReadElsewhereTest`; the iPhone has no such rule yet |
 | `letter-avatar.json` | The server's letter avatars, in Kotlin (`LetterAvatars.parse`) and in the facade (`dto/letter_avatar.rs`), whose result the iPhone app draws | `LetterAvatarTest`, `the_rule_table_holds` in `letter_avatar.rs` |
+| `seen.json` | What of a moving list counts as seen, in Kotlin (`SettledRule`, `ReportGap`) | `SeenTest`; written for the iPhone's rules of the same names as well |
 | `row-texts.json` | How much of a message's texts a row draws, in Kotlin (`TextBudget`) | `RowTextsTest`; written for the iPhone's rows as well |
 
 A file is UTF-8 JSON, one object with exactly the members below, each a
@@ -8280,6 +8286,28 @@ its room was read elsewhere (`ReadElsewhere`):
   "kind"}`: when the push service took it (null: not known) and what it is:
   `message`, `thread` (a thread's reply), `call` or `idOnly`.
 - `goes`: `true` or `false` (it stays).
+
+`seen.json` has two lists. `settled`, in which frames of a list's movement what
+it shows counts as seen (`SettledRule`):
+
+- `rate`: the frames a second. `parts`: the movement, each part so many
+  `frames` in which the list goes at `speed` (dp or points a second) and
+  `finger` says whether one is on it. `settled`: a digit for each frame, `1`
+  where what it shows counts.
+- It counts at rest (no finger, two frames in a row without a movement), or
+  after 0.15 s in which the list went with the finger at 800 a second or less,
+  measured over the last thirtieth of a second. A frame that came late counts
+  for a thirtieth of a second. Whatever else happens starts the time again.
+
+`gap`, whether a new viewing begins before the rows on screen are reported
+(`ReportGap`), since the facade takes all between two reported rows for seen:
+
+- `loaded`: the timeline's messages, oldest first; `told`: for each `viewing`
+  since the room was last hidden the messages last reported in it, the last one
+  being now; `shown`: those on screen. All are ranges of numbers, each number a
+  message's id and its time.
+- `begins`: a loaded message lies between two others that were both reported
+  later than it. What is gone from the timeline stood among those of its time.
 
 `row-texts.json` has one member, `texts`, how much of a text is drawn
 (`RichRules.bounded`, `TextBudget`):

@@ -11,6 +11,7 @@ import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.ReactionStub
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
+import java.text.BreakIterator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -575,8 +576,18 @@ object LargeFont {
     /** Whether a room's time stands beside its preview, so that its name has the whole line. */
     fun timeBelow(scale: Float): Boolean = titleLines(scale) > 1
 
+    /** Whether a line of [text] that is not the last ([ends]: where each ends) ends where no line may, inside a word. */
+    fun breaksWord(text: String, ends: List<Int>): Boolean =
+        BreakIterator.getLineInstance().run {
+            setText(text)
+            ends.any { it in 1 until text.length && !isBoundary(it) }
+        }
+
     /** The lines of the connection strip's sentence. */
     fun stripLines(scale: Float): Int = if (wraps(scale)) 4 else 2
+
+    /** The lines of the sentence above an encrypted room's messages: the longest is whole, but for a long name in it. */
+    fun keyLines(scale: Float): Int = if (wraps(scale)) 6 else 3
 
     /** Whether a failed upload's buttons stand under its text; a low window has no height for that. */
     fun uploadButtonsUnder(scale: Float, windowHeightDp: Int): Boolean = scale >= 1.3f && windowHeightDp >= QuoteBars.LOW_WINDOW_DP

@@ -8,12 +8,14 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -31,6 +33,7 @@ import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.AccountEntry
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.ConfirmGate
+import io.github.sokolcloud.rustket.app.LargeFont
 import io.github.sokolcloud.rustket.app.LinkRoute
 import io.github.sokolcloud.rustket.app.UnsentKinds
 import io.github.sokolcloud.rustket.ffi.AccountConfirmation
@@ -49,6 +52,21 @@ fun DialogText(spacing: Dp = 8.dp, content: @Composable ColumnScope.() -> Unit) 
         Modifier.keyScroll(scroll) { scroll.viewportSize }.verticalScroll(scroll),
         verticalArrangement = Arrangement.spacedBy(spacing),
         content = content,
+    )
+}
+
+/** A dialog's title, smaller where a word is longer than its line: broken anywhere, it could not be read at once. */
+@Composable
+internal fun WholeWords(text: String) {
+    val style = LocalTextStyle.current
+    var by by remember(text, style) { mutableFloatStateOf(1f) }
+    Text(
+        text,
+        style = style.copy(fontSize = style.fontSize * by, lineHeight = style.lineHeight * by),
+        onTextLayout = { layout ->
+            val ends = (0 until layout.lineCount - 1).map { layout.getLineEnd(it) }
+            if (by > 0.5f && LargeFont.breaksWord(text, ends)) by *= 0.9f
+        },
     )
 }
 

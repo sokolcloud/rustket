@@ -177,24 +177,31 @@ private fun CardHead(card: CardModel, openMenu: (() -> Unit)?, menuLabel: String
             modifier = Modifier.size(28.dp),
         )
         Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                minLines = lines,
-                maxLines = lines,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                second.orEmpty(),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.weight(1f)) {
+            // The place both lines take, which the card keeps; what there is to say stands in its middle, as the icon does.
+            Column {
+                Text("", style = MaterialTheme.typography.bodyMedium, minLines = lines)
                 // Nothing to say: one line's place, whatever the font.
-                minLines = if (second == null) 1 else lines,
-                maxLines = lines,
-                overflow = TextOverflow.Ellipsis,
-            )
+                Text("", style = MaterialTheme.typography.labelSmall, minLines = if (second == null) 1 else lines)
+            }
+            Column {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = lines,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (second != null) {
+                    Text(
+                        second,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = lines,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }
