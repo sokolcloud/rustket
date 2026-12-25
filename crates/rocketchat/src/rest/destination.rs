@@ -867,6 +867,12 @@ mod tests {
                     }
                 }
                 let head = String::from_utf8(head).unwrap();
+                // Closed with a body unread, Windows resets the connection.
+                let body = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: "));
+                let mut body = vec![0; body.map_or(0, |n| n.parse().unwrap())];
+                let _ = s.read_exact(&mut body).await;
                 let reply = answer(&head);
                 heads.lock().unwrap().push(head);
                 let _ = s.write_all(reply.as_bytes()).await;
@@ -1127,8 +1133,8 @@ mod tests {
         }
         let routed = Net::system().routed;
         assert!(routed("127.0.0.1:443".parse().unwrap()));
-        // Refused to a socket that did not ask for broadcasts.
-        if cfg!(any(target_os = "linux", windows)) {
+        // Refused to a socket that did not ask for broadcasts; Windows lets it.
+        if cfg!(target_os = "linux") {
             assert!(!routed("255.255.255.255:443".parse().unwrap()));
         }
     }

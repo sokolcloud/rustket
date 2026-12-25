@@ -3328,7 +3328,11 @@ fn a_lost_or_damaged_memory_asks() {
         room.detach();
         drop((room, s));
         never_encrypted(&mock);
-        std::fs::remove_dir_all(&dirs.data_dir).unwrap();
+        // The ended core closes its files a moment later, and Windows removes
+        // no open file.
+        wait_until("the data removed", || {
+            std::fs::remove_dir_all(&dirs.data_dir).is_ok()
+        });
         let file = memory_file(&dirs, &sid);
         if damaged {
             std::fs::write(&file, "{\"rooms\":").unwrap();
