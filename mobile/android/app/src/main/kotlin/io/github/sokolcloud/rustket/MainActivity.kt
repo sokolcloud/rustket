@@ -245,11 +245,12 @@ class MainActivity : ComponentActivity() {
     /**
      * An activity started for a result runs in the task of the app that asked, whatever the launch
      * mode: this one then goes on in the app's own task, with no more than the link it was given.
+     * It ends first: Android 8 takes one that is not ending for the new one's place, and opens none.
      */
     private fun movedToOwnTask(): Boolean {
         if (callingActivity == null) return false
-        startActivity(Intent(intent.action, intent.data, this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         finish()
+        startActivity(Intent(intent.action, intent.data, this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         return true
     }
 

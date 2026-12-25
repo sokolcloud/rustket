@@ -53,6 +53,7 @@ import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.zip.CRC32
+import kotlin.math.abs
 import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -286,6 +287,12 @@ class PictureServiceTest {
         assertEquals(0, decoder.link.ends)
     }
 
+    /** The largest difference between two pictures' values. */
+    private fun apart(a: ByteArray, b: ByteArray): Int {
+        assertEquals(a.size, b.size)
+        return a.indices.maxOf { abs((a[it].toInt() and 255) - (b[it].toInt() and 255)) }
+    }
+
     /** A phone's photo keeps its colours in the viewer. */
     @Test
     fun aPhotoInDisplayP3IsAsTheAppDecodedIt() {
@@ -299,7 +306,10 @@ class PictureServiceTest {
             assertEquals(p3, here.colorSpace)
             val there = (decoder.viewed(file, "image/${format.name.lowercase()}") as Viewed.Still).bitmap
             assertEquals("$format", p3, there.colorSpace)
-            assertTrue("$format", raw(here).contentEquals(raw(there)))
+            // Android 8 rounds the colours when it is told the colour space the file has already.
+            val rounding = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) 2 else 0
+            val apart = apart(raw(here), raw(there))
+            assertTrue("$format: $apart apart", apart <= rounding)
             // Everything else is in sRGB, as in a decode in the app.
             val plan = Wire.Plan(2, Wire.FIT, 1_000, small = false)
             val row = decoder.now(file, plan).bitmap()
@@ -878,6 +888,8 @@ class PictureServiceTest {
 
     @Test
     fun theScreenShowsTheFileAndTheLetter() {
+        // Android 8 lays "Rustket has stopped" over the app, though only its picture process ended.
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
         app.acceptTermsForTest()
         val good = picture(50, 50, alpha = false).file(Bitmap.CompressFormat.PNG)
         val (loader, decoder) = loader(mapOf("good" to good, "bad" to word("eat")))
