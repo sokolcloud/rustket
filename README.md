@@ -37,15 +37,15 @@ CI runs formatting, clippy and the tests on Linux, Windows x64, Windows ARM64
 and macOS for every push and pull request; the release workflow builds and publishes the packages
 of every tag (badges above).
 
-Results for 0.5.4 on Linux (x86_64), on the release commit:
+Results for 0.6.0 on Linux (x86_64), on the release commit:
 
 | Check | Result |
 |---|---|
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --workspace --all-targets -- -D warnings` | no warnings |
-| `cargo test --workspace` (unit, fixture, mock-server and packaging tests) | 5765 passed, 0 failed, 26 ignored |
-| Live tests against Rocket.Chat 8.9.1 in Docker (`dev/`; `RUSTKET_TEST_SERVER=… cargo test -p rocketchat -- --test-threads=1`, then `-p rustket-core`) | 71 live tests passed, 0 failed (2012 tests of the two crates in that run) |
-| `cargo build --release -p rustket` | builds, `rustket --version` prints `rustket 0.5.4` |
+| `cargo test --workspace` (unit, fixture, mock-server and packaging tests) | 6898 passed, 0 failed, 30 ignored |
+| Live tests against Rocket.Chat 8.9.3 in Docker (`dev/`; `RUSTKET_TEST_SERVER=… cargo test -p rocketchat -- --test-threads=1`, then `-p rustket-core`) | 73 live tests passed, 0 failed (2336 tests of the two crates in that run) |
+| `cargo build --release -p rustket` | builds, `rustket --version` prints `rustket 0.6.0` |
 | Release packages (deb, rpm, AppImage, Windows x64/ARM64 installer and zip, macOS universal dmg) | built by the release workflow, see the [release page](https://github.com/sokolcloud/rustket/releases/latest) |
 
 ## Install
@@ -58,7 +58,7 @@ notarized; the Windows builds are not code-signed yet.
 ### Debian / Ubuntu (.deb)
 
 ```sh
-sudo apt install ./rustket_0.5.4-1_amd64.deb
+sudo apt install ./rustket_0.6.0-1_amd64.deb
 ```
 
 The package installs `/usr/bin/rustket`, the desktop entry
@@ -73,8 +73,8 @@ Third-party licenses: `/usr/share/doc/rustket/THIRD-PARTY-NOTICES.gz`.
 ### Fedora / openSUSE (.rpm)
 
 ```sh
-sudo dnf install ./rustket-0.5.4-1.x86_64.rpm       # Fedora
-sudo zypper install ./rustket-0.5.4-1.x86_64.rpm    # openSUSE
+sudo dnf install ./rustket-0.6.0-1.x86_64.rpm       # Fedora
+sudo zypper install ./rustket-0.6.0-1.x86_64.rpm    # openSUSE
 ```
 
 Same layout and runtime dependencies as the .deb (libraries are required by
@@ -86,8 +86,8 @@ soname, so both distributions resolve them); the license file is in
 ### AppImage
 
 ```sh
-chmod +x Rustket-0.5.4-x86_64.AppImage
-./Rustket-0.5.4-x86_64.AppImage
+chmod +x Rustket-0.6.0-x86_64.AppImage
+./Rustket-0.6.0-x86_64.AppImage
 ```
 
 To make `rocketchat://` links open the AppImage, use the "Open rocketchat:// links
@@ -108,12 +108,12 @@ building it yourself, build on the oldest distribution you want to support.
 
 Two downloads for x64 and ARM64 (Windows 10 or 11):
 
-- `Rustket-0.5.4-x64-setup.exe` / `Rustket-0.5.4-arm64-setup.exe`: installer.
+- `Rustket-0.6.0-x64-setup.exe` / `Rustket-0.6.0-arm64-setup.exe`: installer.
   It installs for the current user without administrator rights (the first page
   offers an all-users install), adds a Start menu shortcut, optionally a
   desktop icon, and registers `rocketchat://` links (a checked option, since it takes them over from the official Rocket.Chat app). Uninstall from Settings →
   Apps.
-- `rustket-0.5.4-windows-x64.zip` / `rustket-0.5.4-windows-arm64.zip`: portable.
+- `rustket-0.6.0-windows-x64.zip` / `rustket-0.6.0-windows-arm64.zip`: portable.
   Extract it into a folder that only you can change and run `rustket.exe`; use the "Open rocketchat:// links with
   Rustket" action in the app to register the links for that copy.
 
@@ -123,7 +123,7 @@ click **More info → Run anyway**. Third-party licenses:
 
 ### macOS
 
-`Rustket-0.5.4-macos-universal.dmg` runs natively on Apple Silicon and Intel
+`Rustket-0.6.0-macos-universal.dmg` runs natively on Apple Silicon and Intel
 Macs with macOS 11 or newer. Open it and drag Rustket to Applications.
 
 Releases after 0.2.10 are signed with a Developer ID certificate and notarized
@@ -370,9 +370,9 @@ ICED_BACKEND=tiny-skia rustket
 | What | Where |
 |---|---|
 | Servers and preferences | `~/.config/rustket/config.toml` (`$XDG_CONFIG_HOME`) |
-| Offline cache: rooms, settings and the newest messages per room, plus messages not sent yet and drafts | `~/.local/share/rustket/<server id>/cache.sqlite` (`$XDG_DATA_HOME`), private to the user; one per server, deleted when you log out of or remove that server. **Settings → Storage → Offline cache → Clear** empties it but keeps unsent messages and drafts. Encrypted rooms are stored as ciphertext only and their unsent messages and drafts are not kept |
+| Offline cache: rooms, settings and the newest messages per room, plus messages not sent yet and drafts | `~/.local/share/rustket/<server id>/cache.sqlite` (`$XDG_DATA_HOME`), private to the user; one per server, deleted when you log out of or remove that server. **Settings → Privacy & storage → Offline cache → Clear** empties it but keeps unsent messages and drafts. Encrypted rooms are stored as ciphertext only and their unsent messages and drafts are not kept |
 | Rooms that were encrypted, and where you agreed to write unencrypted | `~/.config/rustket/encrypted-rooms/<server id>.json`, private to the user: room ids and answers by account id, no names and no text; written only once an encrypted room was seen, kept when you log out, deleted when you remove that server. If the file is lost, every room asks once before it takes unencrypted text |
-| Downloaded images | `~/.cache/rustket/images/` (`$XDG_CACHE_HOME`); the oldest files are removed past the limit in **Settings → Storage** (500 MB by default); safe to delete while the app is closed |
+| Downloaded images | `~/.cache/rustket/images/` (`$XDG_CACHE_HOME`); the oldest files are removed past the limit in **Settings → Privacy & storage** (500 MB by default); safe to delete while the app is closed |
 | Notification sounds decoded at your volume | `~/.cache/rustket/sounds/`; on macOS the app also keeps copies named `rustket-*` in `~/Library/Sounds` so notifications can play them (unused ones are removed) |
 | Media opened in another app (video, audio, files) | `~/.cache/rustket/media/`, removed after 24 hours |
 | Decrypted E2E attachments opened in another app | `~/.cache/rustket/media/e2e/`, private to the user, removed after 24 hours |

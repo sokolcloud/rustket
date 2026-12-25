@@ -16,7 +16,7 @@ members = [
 exclude = ["vendor/cosmic-text", "vendor/iced_graphics", "vendor/iced_tiny_skia", "vendor/winit"]
 
 [workspace.package]
-version = "0.5.4"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.90"
 publish = false

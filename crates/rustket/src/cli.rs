@@ -29,7 +29,7 @@ pub enum Action {
     DumpPolicy(Option<std::path::PathBuf>),
 }
 
-/// `rustket 0.5.4`.
+/// `rustket 0.6.0`.
 pub fn version_line() -> String {
     format!("{BIN} {VERSION}")
 }

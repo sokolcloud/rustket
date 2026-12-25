@@ -9,76 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Android app: delete your own account. The profile screen ends with "Delete
-  my account": your password (or your user name when you sign in only through
-  another service) confirms it, and the last owner of rooms first reads which
-  rooms another member takes over and which are removed. Afterwards the app is
-  signed out of the workspace. Where the workspace does not allow it, the
-  screen says to ask its administrators.
-- Android app: video calls. A call in a room shows as a card with its state,
-  who joined where the server records it, and Join; "Video call" in the
-  room's top bar or in its details starts one, with the microphone and the
-  camera as you choose. The call opens in your browser or in the call's own
-  app. The phone does not ring for an incoming call yet.
-- Android app: the terms of use, as on the desktop. At the first start the
-  app shows them before anything else, and again when their version
-  changes; until you agree it adds no server, signs nobody in, does not
-  connect a workspace signed in before, and ignores links and notification
-  taps that arrive meanwhile. The settings link to the terms of use, the
-  privacy policy and the support page.
-- Android app: on a tablet in landscape, a large foldable or a desktop
-  window at least 840 dp wide the room list stays beside the open room (two
-  panes, the open room marked in the list; the directory, search everywhere
-  and "new" take the whole window), and on large screens the messages, the
-  composer and the lists keep a readable width instead of stretching across
-  the screen.
-- Android app: report a message, its author or a user to the workspace's
-  moderators (the message's menu and the user's card), block and unblock the
-  other person of a direct message from their card, and the messages of
-  people you ignore or blocked are collapsed to one line until you tap it.
-- Android app: in an end-to-end encrypted room whose files go out
-  unencrypted (the server allows unencrypted messages, and its administrator
-  switched file encryption off or the room's key cannot be used on this
-  device) the app now says so before a file is picked and beside each file in the
-  send sheet: the files and the message sent with them are not encrypted.
-  A received encrypted file carries a lock mark, also in the room's file
-  list.
-- Android app: the keys of end-to-end encryption. The account screen has an
-  encryption section: change the passphrase (the server's rules tick as you
-  type), and reset the own key after a warning you confirm and the second
-  factor, which signs every session out; "Forgot your E2E password?" on the
-  passphrase sheet leads there too. A room's details offer its encryption
-  switch and the reset of the room's key where the server allows them, and
-  a new private room can be created encrypted.
-- Android app: easier to use with a screen reader and a hardware keyboard.
-  Tab leaves a text field of several lines instead of typing a tab, the
-  keyboard's focus shows as a ring, long dialog texts scroll with the arrow
-  and page keys, a search field keeps its name for a screen reader once
-  something is typed, and a chosen filter shows a check. A message is read
-  as one item with its author and time, hidden spoilers stay hidden from a
-  screen reader until they are shown, quotes, tasks and files say what they
-  are, a failed download is announced, and Enter or the menu key opens a
-  message's menu. The searches of a room, its members and its files say how
-  many results they found, and a button or field keeps the keyboard's focus
-  while its work runs. In a room Tab goes from the messages to the text
-  field, Ctrl+Enter sends, the arrow keys choose a suggestion, and new
-  messages (their number only) and messages that could not be sent are
-  announced. Every screen says its name when it opens, the loss and the
-  return of the connection are announced, two panes are read one after the
-  other, Back from a room returns the keyboard to its row in the list, and
-  "Log out" says that it is working. Signing in says what it is doing and,
-  beside the button, why it failed, and password managers know the user name
-  and code fields. A password change with an e-mailed code asks for the code
-  first, and the password sheets say when leaving the app cleared what was
-  typed. The picture viewer can be zoomed and moved with a screen reader and
-  with keys, and an animation can be paused.
-  Swiping through a room reads every message once and in order, also while
-  new ones arrive, each sheet says its own name, and what the app
-  announces is spoken in the app's language when the phone uses another
-  (the names of screens and sheets keep the phone's voice). The date
-  and time of a custom status can be typed, up and down move from message
-  to message through the whole room, and links, mentions and spoilers
-  show the keyboard's focus.
 - Push gateway 0.2.0 (`rustket-push-gateway`, released separately, tags
   `push-gateway-v<version>`): it sends the pushes for Rustket on the iPhone
   to Apple itself, on a server whose administrator holds Apple's key for the
@@ -88,178 +18,196 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer passed to Rocket.Chat's gateway, which cannot deliver it. The
   official apps' pushes are passed on as before.
 
+## [0.6.0] - 2026-12-25
+
+### Added
+
+- Android app: video calls. A call in a room shows as a card with Join, and
+  "Video call" starts one; it opens in your browser or in the call's own app.
+  The phone does not ring for an incoming call yet.
+- Android app: files go on being sent after you leave the app, on Android 14
+  and later, also in encrypted rooms. A quiet notification shows how far they
+  are and can cancel them.
+- Android app: unsent messages and drafts of rooms that are not and were not
+  encrypted stay on the device until you send or delete them or sign out. The
+  app does not send them by itself.
+- Android app: before you sign out or remove a workspace, the app warns you if
+  something you have not sent would be deleted with it.
+- Android app: report a message or a person to the workspace's moderators,
+  and block a person from their card in any room, in the directory or in a
+  search. Messages of people you ignore or blocked are collapsed to one line
+  until you tap it.
+- Android app: delete your own account, at the end of the profile screen.
+  Where the workspace does not allow it, the screen says to ask its
+  administrators.
+- Android app: change your encryption passphrase, reset your own key, and
+  switch a room's encryption or reset its key where the server allows it. A
+  new private room can be created encrypted.
+- Android app: before you pick a file in an encrypted room whose files go out
+  unencrypted, the app says so. A received encrypted file carries a lock.
+- Android app: on a wide screen (a tablet in landscape, a large foldable) the
+  room list stays beside the open room.
+- Android app: where a law asks for it, the app installed from Google Play
+  asks Google Play for the age range and stays closed for people under 18, or
+  until the age is confirmed there. The answer is not saved and not sent to
+  anyone; accounts, drafts and unsent messages are kept.
+- Android app: the terms of use, shown once before anything else. The settings
+  link to them, to the privacy policy and to the support page.
+- Android app: much easier to use with a screen reader and with a hardware
+  keyboard. Messages are read as one item each, screens and results are
+  announced, and the keyboard's focus is visible.
+- Desktop app: text you typed and did not send, in rooms and threads, is still
+  there after you quit, update or restart Rustket. Drafts of encrypted rooms
+  are not written to the disk, and "Drafts & scheduled" says so.
+- Desktop app: a message that waits says for what, with "Send now" and
+  "Discard"; a refused one shows the reason. Rooms and threads with an unsent
+  message carry a small grey mark.
+- Desktop app: Rustket remembers which rooms were encrypted and asks once
+  before it sends unencrypted text there.
+- Android app: the same question before unencrypted text or a file
+  goes into a room that was encrypted.
+- Desktop and Android apps: a message that came unencrypted into an
+  encrypted room carries an open lock.
+- Desktop app: a crash leaves one line in `crash.log` in the log folder,
+  without message text. Nothing is sent.
+
 ### Changed
 
+- Desktop app: pictures and faces come by themselves after a
+  lost connection, are there right at the start from the saved workspace, and
+  stay visible offline.
+- Desktop app: long rooms and threads scroll and take what you type without
+  delay.
 - Android app: it contacts Google's Firebase, which delivers notifications,
-  only while an account is signed in and notifications are on (and after an
-  update, to delete what an earlier version got). When the last account signs
-  out or notifications are turned off, it asks Google to delete the device's
-  token and its Firebase installation ID; without a connection, or when
-  notifications are blocked in Android's settings, the next time it is
-  opened. The token is no longer registered with a server that sends
-  notifications through Rocket.Chat's own gateway, which reaches only
-  Rocket.Chat's own apps, and the settings say so; such a server is asked to
-  forget a token registered earlier. When a notification starts the app in
-  the background, a server you are not signed in to is no longer contacted.
-- Android app: a room or thread with a long loaded history uses less memory.
-- Desktop app: the line with the replies under a message ("3 replies", the
-  faces, the last reply) is grey once you have read the thread and blue only
-  while it has unread replies, under both indicator schemes. Before, a read
-  thread looked almost like an unread one.
-- Android app: the pictures other people send (in messages, opened full screen,
-  as avatars and as emoji) and the small pictures of files you are about to
-  send are decoded in a process of their own, without access to the network or
-  to the app's data. Photos in the HEIC and AVIF formats, and moving pictures
-  opened full screen, are still decoded in the app itself.
+  only while you are signed in and notifications are on, and afterwards asks
+  Google to delete the device's token and installation ID. The settings say
+  when a server's notifications cannot reach Rustket.
+- Android app: signing in through the browser opens in a sign-in tab that
+  hands the result straight back to Rustket, where the default browser
+  supports it.
+- Android app: a notification goes away once you open the app if its message
+  was already read on another device. With several workspaces, it names the one
+  it comes from.
+- Android app: open rooms do less work while people type and messages arrive,
+  long rooms use less memory, and faces are there at once when you come back.
+- Desktop app: the line with the replies under a message is blue only while
+  the thread has unread replies, and grey once you have read it.
+- Privacy policy: rewritten for the Android app. It names what is saved on the
+  device, the notifications through Google's Firebase, the age check of Google
+  Play and what you may ask of us. New is a page on how to delete your account.
+- Desktop app: "Open file" opens documents, pictures, sound, video, archives
+  and plain text; for other types it shows the folder. Saved files are marked
+  as coming from the Internet on Windows and macOS.
+- Desktop app: downloads from other sites end at 2 GB. Files of your own
+  server are not limited.
+- Desktop app: a server on plain `http://` is shown with a warning, and Rustket
+  asks once before the first sign-in to it.
+- Desktop app: the moderation console loads reports page by page, and says how
+  many reports a question covers before you dismiss or delete them.
+- Desktop app: long messages of apps continue behind "Show more", and long
+  menus scroll.
+- Desktop app, for administrators: Windows installations for all users only
+  report new versions, also with `UpdateMode=prompt`. Roll out the new
+  installer before you raise `MinimumVersion`.
+- Desktop app, for administrators: run as root, as SYSTEM or elevated, the
+  policy check scripts start only a copy that administrators alone can change
+  (on Windows, one below Program Files). A check of a policy key fails for any
+  other copy, for example a Mac app that a user dragged to Applications:
+  deploy it owned by `root:wheel`. On macOS and Linux, start on login is not
+  set up for a copy that belongs to another user or that everyone can change.
 
 ### Fixed
 
-- Android app: signing in with a custom OAuth service whose login style is
-  "Popup" now works on servers with the modern OAuth flow (and from
-  Rocket.Chat 9.0 on): the server's web page opens, you press the service's
-  button there, and the sign-in comes back to the app.
-- Android app: a two-factor code typed with a keyboard whose digits are not
-  0 to 9 (Arabic, Persian, Hindi, Thai and others) is accepted; the server
-  refused it.
-- Android app: when the code from the sign-in e-mail no longer works (too many
-  wrong tries, or it has expired), the app no longer asks for that code; it
-  only says to send a new one.
-- Android app: a SAML or CAS sign-in in the browser that ran out of time
-  while the app was in the background now says so when you come back; it
-  ended without a word.
-- Android app: with sign-ins to two workspaces waiting for the browser, a
-  link that one of them refused could end the other.
-- Android app: the "Sign in as …?" question always has a line for the user
-  name, also for an account that has none.
-- Android app: the back gesture over an open menu (the workspace's menu, a
-  file's "File actions") no longer closes the app with an error on Android 16.
-- Android app: the room list says "Video call" for a room whose last message
-  is a started call, where it said "System message".
-- Android app: "Change password" is no longer offered to a person who signed
-  in only through another service and has no password on the server; the
-  profile screen says so instead.
-- Android app: links in the app's own blue (Android 8 to 11) are darker, so
-  that they can be read on every background, and the "Remove server"
-  question scrolls where a large font does not fit. With a large font, long
-  names in messages and files get a second line. Times and sizes in
-  messages have more contrast, and a message being sent is no longer dimmed.
-  The members and the files of a room stay visible with a large font or in
-  landscape: their search field scrolls with the list. A refused room name
-  is also said above "Save", a file in the list shows its download and why
-  it failed, and the outcome of "Add users" comes into view. "Jump to first
-  unread" shows that it is loading and says when it could not get there, the
-  sheet for sending files scrolls as a whole, a failed file's buttons move
-  under its text with a large font, and so many suggestions as fit are shown
-  in a low window with a large font. In the room list a room's name gets
-  a second line with a large font, and the whole sentence about the
-  connection can be read beside or above "Retry now". The buttons of the
-  sign-in and encryption screens wrap with a large font instead of being
-  cut, a status that could not be set says so under what was tapped, typing
-  your current e-mail address as the new one says why nothing happens, and
-  "File saved" and "End-to-end encryption enabled" are shown.
-- Android app: a picture open full screen is no longer kept in memory while
-  the app is in the background, and with the light theme there is no light
-  strip under it (or under a video) any more.
-- Android app: the user name typed at the first sign-in is kept when the
-  phone is turned (the password is still emptied).
-- Android app: a paused video stays paused when the phone is turned or the
-  app comes back, instead of starting again.
-- Android app: with the three navigation buttons and the phone in landscape,
-  sheets stand in the middle of the screen and clear of the buttons, and the
-  calendar and the clock of a custom status fit the screen.
-- Android app: after half a turn (from one landscape to the other) no light
-  strip shows beside a full-screen picture or video.
-- Android app: with the keyboard open in landscape or in a small
-  split-screen window, a room and a thread showed no message and the text
-  being typed could not be read; the top bar now gives way, the field keeps
-  its line, an edit or quote bar stays readable above it and the newest
-  messages show whenever a message row fits. The sign-in and other forms keep
-  the focused field's label in view above the keyboard.
-- Android app: the "+" button no longer covers the last room's time and
-  unread badge at the end of the room list.
-- Android app: a file that could no longer be encrypted says so and can be
-  retried, and a download refused because the file's hash does not match or
-  its key is missing says why, where a stopgap text stood before.
-- Android app: after too many wrong e-mailed codes the password and e-mail
-  sheets say so under "Send code"; the line was hidden together with the
-  code's field.
-- Android app: a pending file whose Retry the room refused (a file accepted
-  encrypted where files now go unencrypted, files that may no longer go
-  unencrypted, or a room that became read-only) now says that refusal on its
-  row instead of the earlier failure, such as "The server is unreachable".
-- Android app: the warnings of the encryption screens (the reset of the own
-  key, a room's encryption switch and key reset, the sign-out while a
-  passphrase may wait), the "Sign in as …?" question and a link's warning
-  scroll where they do not fit, so they can be read in full before they are
-  confirmed; in landscape at a large font the reset's warning was cut off
-  with its button on screen.
-- Android app: the password and e-mail sheets and the key reset's sheet
-  empty the passwords and codes typed into them when the app goes to the
-  background, as the passphrase sheets do; the sheet and a change under way
-  stay.
-- Android app: a hidden password or passphrase field (sign-in, the
-  encryption passphrase, the password and e-mail sheets) no longer gives
-  its value to accessibility services; they read dots, as for any password
-  field, until it is shown. Password managers fill and save as before.
-- Android app: notifications are no longer lost or held back when the app
-  starts slowly or fails to start, they show when the message was sent, a
-  message delivered twice is shown once, and the app says so when Google
-  dropped waiting notifications.
-- Android app: with a screen reader, "Quote" pressed on a keyboard and "Edit"
-  lead to the text field, and closing a sheet or menu over the open keyboard
-  keeps the place in the room.
-- Android app: with more than one workspace signed in, a notification names
-  the workspace it comes from.
-- Android app: without a connection, rooms, messages, downloads and the
-  directory say "Not connected to the server."; they said that the sign-in
-  options were not loaded yet.
-- Android app: "Edit" in a message's menu opens the keyboard also when it had
-  been put away while the cursor stayed in the text field.
-- Android app: when the connection broke halfway through loading a server's
-  sign-in options, the sign-in screen showed only the password form, without
-  the sign-in services or LDAP and without an error, until the app was
-  restarted. It now says that the connection failed and offers to try again,
-  and adding a server fails with that error instead of adding it under the name
-  "Rocket.Chat".
-- Android app: a reply that quotes a message showed the address of the quoted
-  message before its text in the room list, in thread titles and excerpts and
-  in notifications. Only its text is shown now, and a reply that only quotes
-  is listed by what it quotes.
 - Desktop and Android apps: after a reconnect the messages you missed appear
-  sooner. They no longer wait for the server's settings, permissions and
-  emoji, and one of these that fails or hangs is asked again by itself while
-  what was known before stays in use. All settings now come in one request.
-- Desktop app: a message sent while the connection breaks (the first one
-  after the computer woke up, or while the server restarts) no longer stays
-  "Message not sent": it waits and is sent again by itself, after a look
-  whether the server has it already, so that it does not arrive twice, and
-  the messages written after it do not overtake it. After a restart of the
-  app too, except in encrypted rooms, whose unsent messages are not kept.
-  "Retry" looks first as well.
-- Desktop app: a message that waits says for what (the connection, the
-  message before it, the room's encryption key), with a clock, "Send now" and
-  "Discard", where it said "Message not sent"; a message the server refused
-  shows the reason. A room that holds a message that was not sent has a small
-  grey mark in the room list, also on the header of a collapsed section, and
-  a thread that holds one has it below its first message.
-- Desktop app: an error page of a proxy in front of the server is no longer
-  shown as its HTML source in error texts.
-- Desktop app: after sleep, and after a change of the network (another Wi-Fi,
-  a dock, a VPN), it reconnects within seconds. Before, it could show itself
-  as connected for up to 40 seconds, and the first message or room opened then
-  could fail or hang for half a minute more.
-- Desktop app: while it waits longer than three seconds for the next try to
-  connect, switching to its window tries at once.
-- Desktop app: pictures that failed to load because the network was down are
-  loaded again at the next connection, not up to five minutes later.
-- Desktop and Android apps: a server whose name also has an IPv6 address that
-  does not answer no longer keeps the app on "Connecting": its other addresses
-  are tried 0.3 seconds later.
-- Android app: after a change of the network or a return to the app the first
-  requests no longer wait on the old network's connections.
-- Desktop and Android apps: the line above a thread reply that was also sent to
-  the channel no longer quotes a message of someone you ignore or blocked (on
-  the desktop also one hidden by your hidden words).
+  sooner, and a server with an unreachable IPv6 address no longer keeps the
+  app on "Connecting".
+- Desktop and Android apps: rooms opened quickly one after
+  another stay live, and the chat shown at the start no longer empties and
+  loads twice.
+- Desktop and Android apps: a room or thread is no longer marked read over
+  messages you have not seen, such as those missed while the connection was
+  down.
+- Desktop and Android apps: lists of pinned, starred and mentioning messages
+  and the room list load to their end also when their messages are very
+  large.
+- Desktop and Android apps: the line above a thread reply no longer quotes a
+  message of someone you ignore or blocked.
+- Desktop app: after you sign out, remove a workspace or sign in as someone
+  else, a late answer to the earlier account no longer changes what you see.
+  Another user of the same workspace finds none of its pictures.
+- Desktop app: the administration opens the person you clicked last, and asks
+  with the name before it makes an administrator, deletes, or resets a second
+  factor or an encryption key.
+- Desktop app: a message sent while the connection breaks waits and is sent
+  again by itself, without arriving twice or being overtaken. In encrypted
+  rooms it does not outlive a restart.
+- Desktop app: after sleep or a change of the network it reconnects within
+  seconds.
+- Desktop app: the tray icon appears also when the desktop's tray starts late,
+  and says "No connection" when an account has been offline for a minute. On
+  Linux a window hidden in the tray comes back when the tray goes away, and
+  notifications recover after a failure of the desktop's message service.
+- Desktop app: a ringing group call no longer stops too early, and a passing
+  server error no longer loses it.
+- Desktop app: with software rendering, dialogs and menus no longer get darker
+  while something moves, and no light squares stay in them.
+- Desktop app: in lines that mix right-to-left and left-to-right text, the
+  cursor, the selection, Home and End work as expected, and the app no longer
+  ends there.
+- Desktop and Android apps: photos stand upright in encrypted rooms and before
+  they are sent.
+- Desktop and Android apps: when the server signs you out, the login screen
+  says how many unsent messages and drafts were deleted.
+- Android app: signing in with a custom OAuth service in the style "Popup"
+  works with the modern OAuth flow, and a sign-in that ran out of time says so.
+- Android app: two-factor codes typed with Arabic, Persian, Hindi, Thai and
+  other digits are accepted. When an e-mailed code no longer works, the app
+  only offers to send a new one.
+- Android app: a connection that breaks while a server is being added gives an
+  error and "try again", where services were missing until a restart.
+- Android app: notifications are no longer lost or held back when the app
+  starts slowly, show when the message was sent, and are shown once.
+- Android app: with the keyboard open in landscape or in a small window, the
+  messages and the text you type stay readable.
+- Android app: with a large font, names, buttons, sheets and the lists of
+  members and files are no longer cut off.
+- Android app: the back gesture over an open menu no longer closes the app
+  with an error on Android 16.
+- Android app: a reply that quotes a message is listed by its own text, not by
+  the address of the quoted one.
+- Android app: a paused video stays paused, and the typed user name is kept,
+  when the phone is turned.
+- Android app: Ultra HDR photos are shown right on Android 14.
+- Android app: the message sent with a file no longer comes back in the next
+  "Send files" sheet, where it could be sent a second time.
+
+### Security
+
+- Desktop and Android apps: better protection of the keys and files of
+  encrypted rooms. In an encrypted room a quote shows the message it links
+  to, and a quote of an unencrypted message is marked.
+- Desktop app: a message written while the room encrypts is only ever sent
+  encrypted. If encryption was switched off before it went out, it waits and
+  says so.
+- Desktop and Android apps: a link whose text reads like another address shows
+  the site it opens. Links to rooms and messages open only the room they name.
+- Desktop and Android apps: names, messages, code and notifications are shown
+  without invisible characters that change how a line reads.
+- Desktop and Android apps: answers of a server are limited by the memory they
+  need.
+- Desktop app: before a click on a button in a message goes to an app that did
+  not write the message, Rustket asks and shows what is sent and to whom.
+- Desktop app: stricter rules for where pictures of other sites are loaded
+  from, also behind a proxy.
+- Desktop app: updates and the start on login check more strictly which copy
+  of Rustket they run, and log files hold less.
+- Android app: pictures other people send are decoded in a process of their
+  own, without access to the network or to the app's data. Photos in the HEIC
+  and AVIF formats, and moving pictures opened full screen, are still decoded
+  in the app itself.
+- Android app: passwords and codes typed into a sheet are emptied when the app
+  goes to the background, and "Save to phone" writes only to the place you
+  chose.
 
 ## [0.5.4] - 2026-12-24
 
@@ -1430,7 +1378,8 @@ First public release.
 - Auth tokens and end-to-end encryption keys are kept in the desktop keyring,
   with a warned-about private file fallback when no keyring is available.
 
-[Unreleased]: https://github.com/sokolcloud/rustket/compare/v0.5.4...HEAD
+[Unreleased]: https://github.com/sokolcloud/rustket/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/sokolcloud/rustket/compare/v0.5.4...v0.6.0
 [0.5.4]: https://github.com/sokolcloud/rustket/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/sokolcloud/rustket/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/sokolcloud/rustket/compare/v0.5.1...v0.5.2

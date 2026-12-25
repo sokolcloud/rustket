@@ -413,10 +413,10 @@ It exports `IPHONEOS_DEPLOYMENT_TARGET=17.0` and `AWS_LC_SYS_CMAKE_BUILDER=0`, a
 the system libraries the static library needs (`rustc --print native-static-libs`); the
 target `RustketCore` links them as `sdk:` dependencies in `project.yml`.
 
-The app version comes from build settings: `MARKETING_VERSION` (default `0.5.4`, the
+The app version comes from build settings: `MARKETING_VERSION` (default `0.6.0`, the
 workspace version; CI fails when it differs from `[workspace.package] version` in the root
 `Cargo.toml`, so a release bumps both) and `CURRENT_PROJECT_VERSION` (default `1`). Override both on the
-command line, e.g. `xcodebuild … MARKETING_VERSION=0.5.4 CURRENT_PROJECT_VERSION=7`.
+command line, e.g. `xcodebuild … MARKETING_VERSION=0.6.0 CURRENT_PROJECT_VERSION=7`.
 
 No signing team, entitlements or capabilities are set yet; simulator builds use Xcode's
 "Sign to Run Locally". For a phone the team is given on the command line
