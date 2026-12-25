@@ -152,7 +152,10 @@ final class RowValueTests: XCTestCase {
             (.encryptionRequired, .askUnencrypted(why: .roomOff, keyLocked: false), L10n.mobile_e2e_answer_first),
             (.encryptionRequired, .askUnencrypted(why: .serverOff, keyLocked: false), L10n.mobile_e2e_answer_first),
             (.encryptionRequired, .askUnencrypted(why: .noKey, keyLocked: true), L10n.mobile_e2e_answer_first),
-            (.refused(refusal: .roomNotWritable), .askUnencrypted(why: .roomOff, keyLocked: false), L10n.e2e_ask_room_off),
+            (
+                .refused(refusal: .roomNotWritable), .askUnencrypted(why: .roomOff, keyLocked: false),
+                L10n.e2e_ask_room_off
+            ),
             (
                 .refused(refusal: .roomNotWritable), .askUnencrypted(why: .serverOff, keyLocked: false),
                 L10n.e2e_ask_server_off

@@ -11,6 +11,8 @@ public enum RunRole: Hashable, CaseIterable, Sendable {
     case mentionOfMe
     /// `@all` and `@here`.
     case mentionOfAll
+    /// Where the link before or behind it leads, in brackets: the facade's word, quiet, and never the sender's.
+    case linkHost
     /// A spoiler nobody opened: colour and ground are the same.
     case covered
 }
@@ -43,6 +45,17 @@ public struct RichRun: Equatable, Sendable, Unprinted {
         self.link = link
         self.isSpoiler = isSpoiler
     }
+
+    /// What is drawn. Between letters that go from right to left a host that begins with a number, or ends in a
+    /// slash, would be set in another order ("example.org.2"): it stands for itself.
+    public var drawn: String {
+        guard role == .linkHost else { return text }
+        let words = "\u{2066}\(text.trimmingCharacters(in: .whitespaces))\u{2069}"
+        return leads ? words + " " : " " + words
+    }
+
+    /// The host of the link behind it, not of the one before.
+    var leads: Bool { role == .linkHost && RichRules.leads(text) }
 
     /// The words alone.
     fileprivate var withoutLink: RichRun { RichRun(text, style: style, isSpoiler: isSpoiler) }
@@ -112,18 +125,6 @@ public enum LinkRules {
     /// In UTF-16 units: twice the longest name of a host.
     private static let maxPlace = 512
 
-    /// Whether `words` are the place that `link` leads to, as the facade writes it: in small letters and
-    /// without "www.".
-    static func isPlace(_ words: String, of link: URL) -> Bool {
-        let address = link.absoluteString.lowercased()
-        var place = address[place(in: address)]
-        if let at = place.lastIndex(of: "@") { place = place[place.index(after: at)...] }
-        while place.hasPrefix("www.") { place = place.dropFirst(4) }
-        guard !words.isEmpty, place.hasPrefix(words) else { return false }
-        let port = place.dropFirst(words.count)
-        return port.isEmpty || port.first == ":" && port.dropFirst().allSatisfy(\.isNumber)
-    }
-
     /// As the facade gives the address of a card: without a user's name before its place.
     static func withoutUser(_ address: String) -> String {
         let place = place(in: address)
@@ -160,107 +161,89 @@ public enum LinkRules {
 }
 
 /// What the texts of a row may still take on screen: a row of the facade can hold 512 KiB. Shared by the
-/// texts in order; what does not fit ends the first text that is too long and all after it.
+/// texts in order; what does not fit ends the first text that is too long and all after it. Android's rule too:
+/// `mobile/rules/row-texts.json`.
 struct TextBudget {
-    /// What a block costs beside its characters.
+    /// What a block costs beside its characters, what ends a line within it, and a run that is more than words.
     static let blockCost = 40
+    /// What any other run costs after a block's first: the work of the layout grows with the square of their number.
+    static let runCost = 8
 
-    /// In UTF-16 units, as Android counts.
-    private var characters: Int
-    /// Blocks, and line breaks within them: thousands fit into the characters.
-    private var lines: Int
-    private var runs = 1000
+    /// A character, in UTF-16 units, costs 1.
+    private var left: Int
     /// The rest is not shown.
     private(set) var isCut = false
     /// Something before the end is not shown.
     private(set) var hasGap = false
 
-    init(characters: Int, lines: Int) {
-        self.characters = characters
-        self.lines = lines
-    }
+    init(_ size: Int) { left = size }
 
-    /// As many lines as there can be blocks.
-    static let body = TextBudget(characters: 12_000, lines: 12_000 / blockCost)
+    static let body = TextBudget(12_000)
     /// Of all attachments of a row together.
-    static let attachments = TextBudget(characters: 8000, lines: 8000 / blockCost)
+    static let attachments = TextBudget(8000)
 
-    mutating func openBlock() -> Bool {
-        guard characters >= Self.blockCost, lines > 0 else { return end() }
-        characters -= Self.blockCost
-        lines -= 1
-        return true
-    }
+    mutating func openBlock() -> Bool { spend(Self.blockCost) }
 
-    mutating func openRun() -> Bool {
-        guard runs > 0 else { return end() }
-        runs -= 1
-        return true
+    /// `isMore`: a link, a mention, a part of a spoiler or a time.
+    mutating func openRun(isMore: Bool, isFirst: Bool) -> Bool {
+        spend(isMore ? Self.blockCost : isFirst ? 0 : Self.runCost)
     }
 
     /// `text`, or its beginning when it does not fit: then `isCut`. No more of it is read than fits.
     mutating func take(_ text: String) -> String {
         let scalars = text.unicodeScalars
         var end = scalars.startIndex
-        var units = 0
-        var breaks = 0
-        var afterReturn = false
         while end != scalars.endIndex {
-            let scalar = scalars[end]
-            let width = UTF16.width(scalar)
-            let isBreak = Self.breaksLine(scalar) && !(afterReturn && scalar == "\n")
-            guard units + width <= characters, !isBreak || breaks < lines else {
-                _ = self.end()
-                return Self.beginning(of: scalars, to: end)
-            }
-            units += width
-            breaks += isBreak ? 1 : 0
-            afterReturn = scalar == "\r"
-            scalars.formIndex(after: &end)
+            let next = scalars.index(after: end)
+            let cost = Self.cost(of: scalars[end], before: next == scalars.endIndex ? nil : scalars[next])
+            guard spend(cost) else { return Self.beginning(of: scalars, to: end) }
+            end = next
         }
-        characters -= units
-        lines -= breaks
         return text
     }
 
     /// Whether all of `text`, which has no line breaks, fits: nothing else of it may be shown then.
-    mutating func takeWhole(_ text: String) -> Bool {
-        let units = text.utf16.count
-        guard units <= characters else { return end() }
-        characters -= units
-        return true
-    }
+    mutating func takeWhole(_ text: String) -> Bool { spend(text.utf16.count) }
+
+    /// The run that names a link's host, in whole.
+    mutating func takeHost(_ text: String) -> Bool { spend(Self.runCost + text.utf16.count) }
 
     /// For what may not be shown, whatever would fit.
     mutating func leaveOut() { hasGap = true }
 
-    /// Always false.
-    private mutating func end() -> Bool {
-        isCut = true
-        characters = 0
-        lines = 0
-        runs = 0
-        return false
+    /// False: there is not as much, and nothing is left.
+    private mutating func spend(_ cost: Int) -> Bool {
+        guard cost <= left else {
+            isCut = true
+            left = 0
+            return false
+        }
+        left -= cost
+        return true
     }
 
-    /// Back to the end of a character as a person sees it. One that is itself too long is split.
+    private static func cost(of scalar: Unicode.Scalar, before next: Unicode.Scalar?) -> Int {
+        switch scalar.value {
+        // Together they end one line.
+        case 0x0D where next == "\n": return 1
+        case 0x0A...0x0D, 0x85, 0x2028, 0x2029: return blockCost
+        default: return UTF16.width(scalar)
+        }
+    }
+
+    /// Back to the end of a character as a person sees it. One that is itself too long is split, and so are the two
+    /// that end a line together, which nobody sees.
     private static func beginning(of scalars: String.UnicodeScalarView, to end: String.Index) -> String {
         // The scalar after the cut decides whether a character ends before it.
         let seen = String(scalars[...end])
         let kept = String(scalars[..<end])
         let whole = String(seen.dropLast())
-        return kept.unicodeScalars.count - whole.unicodeScalars.count > longestCharacter ? kept : whole
+        let isLineEnd = seen.hasSuffix("\r\n")
+        return isLineEnd || kept.unicodeScalars.count - whole.unicodeScalars.count > longestCharacter ? kept : whole
     }
 
     /// In scalars; the longest emoji have about ten.
     private static let longestCharacter = 32
-
-    private static func breaksLine(_ scalar: Unicode.Scalar) -> Bool {
-        switch scalar.value {
-        case 0x0A...0x0D, 0x85, 0x2028, 0x2029: return true
-        default: return false
-        }
-    }
 }
 
 public enum RichRules {
@@ -291,10 +274,13 @@ public enum RichRules {
         return blocks
     }
 
-    /// `blocks` with each spoiler replaced by a bar: nothing of its text, its links or its look is left.
+    /// `blocks` with each spoiler replaced by a bar: nothing of its text, its links or its look is left. A link whose
+    /// word touches a bar is words alone, unless its host is shown.
     static func covered(_ blocks: [RichBlock]) -> [RichBlock] {
         blocks.map { block in
             guard block.runs.contains(where: \.isSpoiler) else { return block }
+            var all = block.runs
+            for word in words(all, covers: true) where word.hasBar { unlink(word, in: &all) }
             var runs: [RichRun] = []
             // The styled parts of one spoiler become one bar.
             var length = 0
@@ -303,7 +289,7 @@ public enum RichRules {
                 runs.append(RichRun(String(repeating: bar, count: length), role: .covered, isSpoiler: true))
                 length = 0
             }
-            for run in block.runs {
+            for run in all {
                 if run.isSpoiler {
                     length += run.text.prefix(longestBar - length).count
                 } else {
@@ -348,36 +334,134 @@ public enum RichRules {
         var runs: [RichRun] = []
         var isCode = false
         if case .code = block.kind { isCode = true }
-        var followsLink = false
-        for span in block.spans {
-            let text = span.timestampMs.flatMap(context.formats.stamp) ?? span.text
-            if text.isEmpty { continue }
+        let spans = block.spans
+        var label: LinkLabel?
+        for index in spans.indices {
+            let span = spans[index]
             var run = look(span, me: context.me, inCode: isCode)
-            // Neighbours of one look are one run: the number of runs is bounded too.
-            if let last = runs.last, last.looksLike(run) {
-                runs[runs.count - 1].text += withoutTurns(budget.take(text))
-            } else if budget.openRun() {
-                run.text = withoutTurns(budget.take(text))
-                if !run.text.isEmpty { runs.append(run) }
+            if span.namesHost {
+                if label?.hostAt == index {
+                    // Paid for already. Without words of the label it stands for nothing.
+                    if label?.isShown == true { runs.append(host(run, span, isCovered: label?.isCovered ?? false)) }
+                    label = nil
+                } else if budget.takeHost(span.text) {
+                    let behind = LinkLabel(from: index + 1, of: spans)
+                    runs.append(host(run, span, isCovered: behind?.isCovered ?? run.isSpoiler))
+                } else {
+                    break
+                }
+                continue
             }
-            if budget.isCut {
-                if followsLink || runs.last?.link != nil { unlinkLast(&runs) }
-                runs.append(RichRun(ellipsis, style: isCode ? .code : []))
-                break
+            if run.link == nil {
+                label = nil
+            } else if index == 0 || spans[index - 1].link != span.link {
+                label = LinkLabel(from: index, of: spans)
+                // Before the words, or long ones would leave it no room.
+                if let host = label?.hostAt { _ = budget.takeHost(spans[host].text) }
             }
-            followsLink = run.link != nil
+            let isMore = run.role != .plain || run.isSpoiler || span.timestampMs != nil
+            guard budget.openRun(isMore: isMore, isFirst: index == 0) else { break }
+            run.text = budget.take(span.text)
+            // The phone's own words for a time are not counted, and stand only for the whole of it.
+            if !budget.isCut, let stamp = span.timestampMs.flatMap(context.formats.stamp) { run.text = stamp }
+            run.text = withoutTurns(run.text)
+            if !run.text.isEmpty {
+                label?.isShown = true
+                if let last = runs.last, last.looksLike(run) {
+                    runs[runs.count - 1].text += run.text
+                } else {
+                    runs.append(run)
+                }
+            }
+            if budget.isCut { break }
         }
+        guard budget.isCut else { return runs }
+        if let label, label.isShown, let at = label.hostAt {
+            runs.append(host(look(spans[at], me: nil, inCode: isCode), spans[at], isCovered: label.isCovered))
+        }
+        if let last = words(runs, covers: false).last { unlink(last, in: &runs) }
+        runs.append(RichRun(ellipsis, style: isCode ? .code : []))
         return runs
     }
 
-    /// Behind words that name another place the facade writes the true one. A cut in a link or in the text that
-    /// follows it can take that away, so the words stay without the link.
-    private static func unlinkLast(_ runs: inout [RichRun]) {
-        guard let last = runs.lastIndex(where: { $0.link != nil }) else { return }
-        let link = runs[last].link
-        for index in runs[...last].indices.reversed() {
-            guard runs[index].link == link else { return }
-            runs[index] = runs[index].withoutLink
+    private static func host(_ look: RichRun, _ span: TextSpan, isCovered: Bool) -> RichRun {
+        RichRun(withoutTurns(span.text), style: look.style, role: .linkHost, isSpoiler: isCovered)
+    }
+
+    /// Whether a run that names a host is that of the link behind it: the facade ends it with a space then.
+    static func leads(_ host: String) -> Bool { host.first != " " }
+
+    /// The words of one link: the spans next to each other with its address.
+    private struct LinkLabel {
+        /// The span right behind them that names their host.
+        let hostAt: Int?
+        /// All of them are behind a spoiler, and only then their host is.
+        let isCovered: Bool
+        /// Something of them is drawn.
+        var isShown = false
+
+        init?(from start: Int, of spans: [TextSpan]) {
+            guard start < spans.count, let link = spans[start].link else { return nil }
+            var end = start
+            var isCovered = true
+            while end < spans.count, spans[end].link == link {
+                isCovered = isCovered && spans[end].spoiler
+                end += 1
+            }
+            self.isCovered = isCovered
+            hostAt = end < spans.count && spans[end].namesHost && !RichRules.leads(spans[end].text) ? end : nil
+        }
+    }
+
+    /// A word of a line, with the links that have a part in it and no host beside them.
+    private struct Word {
+        var links: [Range<Int>] = []
+        /// A bar stands in it, or right beside it.
+        var hasBar = false
+    }
+
+    /// The words as the facade reads them: it has judged each in whole when it named no host, so the links in one of
+    /// which a part is not seen are words alone. `covers`: the spoilers are bars.
+    private static func words(_ runs: [RichRun], covers: Bool) -> [Word] {
+        var words = [Word()]
+        var index = runs.startIndex
+        while index < runs.endIndex {
+            let start = index
+            index += 1
+            // It stands beside the words and parts none.
+            if runs[start].role == .linkHost { continue }
+            var link: Range<Int>?
+            if let address = runs[start].link {
+                while index < runs.endIndex, runs[index].link == address { index += 1 }
+                let hasHost =
+                    start > runs.startIndex && runs[start - 1].leads
+                    || index < runs.endIndex && runs[index].role == .linkHost && !runs[index].leads
+                link = hasHost ? nil : start..<index
+            }
+            for run in runs[start..<index] {
+                if covers, run.isSpoiler {
+                    words[words.count - 1].hasBar = true
+                    continue
+                }
+                let parts = run.text.unicodeScalars.split(omittingEmptySubsequences: false, whereSeparator: partsWords)
+                for (number, part) in parts.enumerated() {
+                    if number > 0 { words.append(Word()) }
+                    if let link, !part.isEmpty { words[words.count - 1].links.append(link) }
+                }
+            }
+        }
+        return words
+    }
+
+    private static func unlink(_ word: Word, in runs: inout [RichRun]) {
+        for at in word.links.joined() { runs[at] = runs[at].withoutLink }
+    }
+
+    /// White space, but for what the facade takes as too narrow to part two words (`readable_pieces` of the core).
+    static func partsWords(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x2006, 0x2008...0x200A, 0x202F, 0x205F: return false
+        default: return scalar.properties.isWhitespace
         }
     }
 

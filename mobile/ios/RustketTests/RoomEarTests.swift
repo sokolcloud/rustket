@@ -50,7 +50,8 @@ final class RoomEarTests: RoomReadingTestCase {
 
     /// The words of an ignored person are in every link, quote, file and card too.
     func testAnIgnoredPersonsMessageOffersOnlyToBeShown() async throws {
-        let body = R.rich(R.block(.paragraph, R.span("secret", link: Self.link), R.span("secret", spoiler: true)))
+        let body = R.rich(
+            R.block(.paragraph, R.span("secret", link: Self.link), R.span(" "), R.span("secret", spoiler: true)))
         let within = [
             R.quote(author: "secret", text: "secret", id: "1"), R.image(name: "secret.png", caption: R.text("secret")),
             R.card(title: "secret", link: Self.link, text: "secret"),

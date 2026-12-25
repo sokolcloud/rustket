@@ -359,11 +359,20 @@ there are and what stays in place, the views only draw.
   one without it leaves. Only a name of a person, a file or a card that is longer than any real one is
   shortened by its letters (`String.name`); VoiceOver has it whole.
 - **What a member of a server can send** is bounded by the Kit's budget (12 000 characters of a text, 8 000 of the
-  attachments, with the addresses of their cards). An address is shown with the whole of its place, whose end says
-  where it leads: a card whose place is longer than 512 characters, or whose address the budget has no room for, has
-  no link, and the row's note says that something is missing. VoiceOver offers no link whose name would be such a
-  place. In the views: all the bars of a quote are one shape; a text of more than 60 blocks cannot be selected, since
-  selection doubles its work; a row clips.
+  attachments, with the addresses of their cards and the hosts beside those), one meter for characters, blocks, line
+  ends and runs. Android cuts a text at the same place: `mobile/rules/row-texts.json` holds both (`RowTextsTests`).
+  Here a cut also splits no character that a person sees, and leaves the links in the word that it cuts as words
+  alone, but for one whose host is shown: the facade has judged the whole word. Outside of the budget stand the names,
+  the titles, a quote's host and a preview's site, as on Android: each is bounded by the facade (a host 100 characters,
+  a site 300) and there are 32 attachments at most. An address is shown with the whole of its place, whose end says where it leads: a card whose place is longer than
+  512 characters, or whose address the budget has no room for, has no link, and the row's note says that something is
+  missing. VoiceOver offers no link whose name would be such a place. In the views: all the bars of a quote are one
+  shape; a text of more than 60 blocks cannot be selected, since selection doubles its work; a row clips.
+- **Where a link leads** the facade says when its words read as another place: a run "(host)" behind or before them
+  (`RunRole.linkHost`), a line under a quote's author or a card's title, the beginning of a preview's `site`. It is
+  quiet and whole, and no words of the link are drawn without it. Only a spoiler over all of its words covers it.
+  It is drawn as an isolate (`RichRun.drawn`): between letters from right to left "2.example.org" would read
+  "example.org.2".
 - Every link of a row goes through one place, the `openURL` of `RowView`, and each one first to the core
   (`AppModel.follow(link:in:)`): the page opens the browser only when the core knows no message of this server in it,
   and not when a later tap or another page came meanwhile. The background ends every such way without a word, also to
@@ -379,9 +388,11 @@ there are and what stays in place, the views only draw.
   spoiler of the row is covered. The words of such a quote cannot be selected.
 - To VoiceOver a quote is an action of the row, named by its author, else by its time; two of one author by both, and
   what is still called the same, a link too, has a number after it. The name of a link begins with "Link:", since its
-  words are anybody's and could sound like another action. Quotes and links are at most 50 together. The double tap
-  shows what is folded or covered and else does nothing: without an action of its own it would be a tap in the middle
-  of the row, on whatever link is there.
+  words are anybody's and could sound like another action; the host that the facade names is said behind them, and
+  brackets of the sender are not taken for one. A name of more than 100 letters ends behind a whole word, and a longer
+  word is said with its address. Quotes and links are at most 50 together. The double tap shows what is folded or covered
+  and else does nothing: without an action of its own it would be a tap in the middle of the row, on whatever link is
+  there.
 - **The line that was gone to** is lit for three seconds (`ReadingModel.lit`): the ground of its cell, by the line's id
   and never by the cell, so that nothing moves and a row made anew stays lit. `TimelineCell.strength` is as much
   accent as leaves every colour of the words 4.5:1. It fades, but not with Reduce Motion.

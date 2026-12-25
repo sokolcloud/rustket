@@ -76,6 +76,7 @@ private struct AttachmentView: View, Unprinted {
                 }
                 .multilineTextAlignment(.leading)
             }
+            if let host = quote.linkHost { QuietLines(text: host) }
             if !quote.text.isEmpty { BlocksView(blocks: quote.text) }
         }
     }
@@ -216,18 +217,27 @@ private struct CardLines<Children: View>: View, Unprinted {
                 }
                 .font(.subheadline.bold())
             }
-            if let address = card.address { quiet(address) }
-            if let source = card.source { quiet(source.name()) }
+            if let host = card.linkHost { QuietLines(text: host) }
+            if let address = card.address { QuietLines(text: address) }
+            if let source = card.source { QuietLines(text: source.name()) }
+            if let site = card.site { QuietLines(text: site) }
             if !card.text.isEmpty { BlocksView(blocks: card.text) }
             children
         }
         .multilineTextAlignment(.leading)
     }
+}
 
-    private func quiet(_ text: String) -> some View {
+/// As many as the words need.
+private struct QuietLines: View, Unprinted {
+    let text: String
+
+    var body: some View {
         Text(verbatim: text)
             .font(.footnote)
             .foregroundStyle(Color(.secondaryText))
+            .multilineTextAlignment(.leading)
+            .whole()
     }
 }
 

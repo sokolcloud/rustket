@@ -127,48 +127,137 @@ final class RichRulesTests: XCTestCase {
         XCTAssertEqual(runs.map { $0.link?.absoluteString }, ["https://a.example/", "https://b.example/"])
     }
 
-    /// Words that name another place, and behind them the true one, as the facade writes it.
-    private func named(before: String = "") -> TextBlock {
-        R.block(
-            .paragraph, R.span("first", link: "https://first.example/"), R.span(" and " + before),
+    /// Words that name another place, and behind them or before them the true one, as the facade marks it.
+    private func named(leads: Bool = false) -> TextBlock {
+        let words = [
             R.span("shop.", link: "https://other.example/x"),
-            R.span("example", bold: true, link: "https://other.example/x"), R.span(" (other.example)"),
-            R.span(", he said"))
+            R.span("example", bold: true, link: "https://other.example/x"),
+        ]
+        let named = leads ? [R.host("(other.example) ")] + words : words + [R.host(" (other.example)")]
+        return R.block(.paragraph).with(
+            [R.span("first", link: "https://first.example/"), R.span(" and ")] + named + [R.span(", he said")])
     }
 
     func testACutLeavesNoLinkWithoutItsTrueHost() {
-        let all = blocks(named())
-        XCTAssertEqual(all[0].runs.filter { $0.link != nil }.count, 3)
-        let length = all.plain.utf16.count
-        for characters in 0...length {
-            let runs = blocks(named(), budget: TextBudget(characters: 40 + characters, lines: 9))[0].runs
-            let text = runs.map(\.text).joined()
-            let links = runs.filter { $0.link != nil }.map(\.text)
-            // Of a link that is not at the cut nothing is taken.
-            if text.hasPrefix("first and ") { XCTAssertEqual(links.first, "first", "after \(characters)") }
-            let isWhole = text.contains("(other.example)")
-            XCTAssertEqual(links.contains("example"), isWhole, "after \(characters)")
-            XCTAssertEqual(links.contains { "shop.".hasPrefix($0) }, isWhole, "after \(characters)")
-            XCTAssertTrue(runs.allSatisfy { ($0.role == .link) == ($0.link != nil) })
-            XCTAssertEqual(text.hasSuffix("…"), characters < length)
+        for leads in [false, true] {
+            let all = blocks(named(leads: leads))
+            XCTAssertEqual(all[0].runs.filter { $0.link != nil }.count, 3)
+            // The block, five runs and the host, and their characters.
+            let whole = 40 + 3 * 40 + 2 * 8 + 8 + all.plain.utf16.count
+            for size in 0...whole {
+                let runs = blocks(named(leads: leads), budget: TextBudget(size))[0].runs
+                let text = runs.map(\.text).joined()
+                let links = runs.filter { $0.link?.host() == "other.example" }
+                XCTAssertEqual(runs.filter { $0.role == .linkHost }.map(\.text), hosts(leads, text), "of \(size)")
+                if !links.isEmpty { XCTAssertTrue(text.contains("(other.example)"), "of \(size)") }
+                if text.contains("other"), text.contains("sh") { XCTAssertFalse(links.isEmpty, "of \(size)") }
+                XCTAssertTrue(runs.allSatisfy { ($0.role == .link) == ($0.link != nil) })
+                // Of a link that is not at the cut nothing is taken.
+                XCTAssertEqual(runs.first?.link != nil, text.hasPrefix("first "), "of \(size)")
+                XCTAssertEqual(text.hasSuffix("…"), size < whole, "of \(size)")
+            }
         }
-        // Its words stay.
-        let cut = blocks(named(), budget: TextBudget(characters: 40 + "first and shop.example (o".count, lines: 9))
-        XCTAssertEqual(cut.plain, "first and shop.example (o…")
+        // The host stands behind what is left of its words.
+        let size = 40 + 45 + 13 + 24 + 45 + 43
+        XCTAssertEqual(blocks(named(), budget: TextBudget(size)).plain, "first and shop.exa (other.example)…")
     }
 
-    func testACutByLinesOrRunsTakesTheLinkToo() {
-        let lines = blocks(
-            R.block(.paragraph, R.span("shop.example", link: "https://other.example/"), R.span("\n(other.example)")),
-            budget: TextBudget(characters: 500, lines: 1))
-        XCTAssertEqual(lines[0].runs, [RichRun("shop.example"), RichRun("…")])
-        for room in 0...4 {
-            var spans = (0..<(1000 - room)).map { R.span("a", bold: $0.isMultiple(of: 2)) }
-            spans += named().spans.dropFirst(2)
-            let runs = blocks(TextBlock(kind: .paragraph, quoteDepth: 0, spans: spans))[0].runs
-            XCTAssertEqual(
-                runs.contains { $0.link != nil }, runs.contains { $0.text.hasPrefix(" (other.example)") }, "\(room)")
+    /// Whole, or not there.
+    private func hosts(_ leads: Bool, _ text: String) -> [String] {
+        text.contains("(") ? [leads ? "(other.example) " : " (other.example)"] : []
+    }
+
+    /// The facade read the whole word when it named no host.
+    func testALinkInAWordThatIsCutIsWordsAlone() {
+        let link = R.span("docs.", link: "https://docs.example/")
+        /// The words that are left a link, of a text with room for the first link and as much more.
+        func links(_ room: Int, _ spans: TextSpan...) -> [String] {
+            let runs = blocks(R.block(.paragraph).with([link] + spans), budget: TextBudget(40 + 45 + room))[0].runs
+            XCTAssertEqual(runs.last, RichRun("…"))
+            return runs.filter { $0.link != nil }.map(\.text)
         }
+        XCTAssertEqual(links(8 + 4, R.span("bank.example")), [])
+        XCTAssertEqual(links(8 + 5 + 8 + 2, R.span("bank."), R.span("example", bold: true)), [])
+        XCTAssertEqual(links(8 + 5, R.span(" bank.example")), ["docs."])
+        XCTAssertEqual(links(8 + 6, R.span("bank. example")), ["docs."])
+        // Right behind it, by a line and by a run.
+        XCTAssertEqual(links(8, R.span("\n")), [])
+        XCTAssertEqual(links(39, R.span("a", mention: MentionRef(kind: .user, target: "a"))), [])
+        // All of the links in it, and all words of one.
+        let see = R.span("see ", link: "https://a.example/")
+        let notes = R.span("notes", bold: true, link: "https://a.example/")
+        XCTAssertEqual(links(40 + 3, notes), [])
+        XCTAssertEqual(links(44 + 40 + 3, see, notes), ["docs."])
+        XCTAssertEqual(links(9 + 44 + 40 + 3, R.span(" "), see, notes), ["docs."])
+        // The cut word begins behind its space.
+        XCTAssertEqual(links(9 + 44 + 8 + 2, R.span(" "), see, R.span("notes")), ["docs.", "see "])
+        // A space that parts no words to the facade.
+        XCTAssertEqual(links(8 + 4, R.span("\u{2009}bank.example")), [])
+    }
+
+    /// The host behind the words that are cut is not that of a link before them in the same word.
+    func testAHostKeepsOnlyItsOwnLinkInAWordThatIsCut() {
+        let (evil, good) = ("https://evil.example/", "https://github.example/")
+        func links(_ words: String, leads: Bool = false, room: Int) -> [String?] {
+            let label = R.span(words, link: good)
+            let host = R.host(leads ? "(github.example) " : " (github.example)")
+            // In a message of ordinary length.
+            let mention = R.span("@bob", mention: MentionRef(kind: .user, target: "bob"))
+            var spans = (0..<221).flatMap { _ in [mention, R.span(" ")] }
+            let left = 12_000 - 40 - 221 * (44 + 9) - (40 + 7) - (8 + 17) - (40 + room)
+            spans += [R.span(String(repeating: "a", count: left - 9) + " "), R.span("github.", link: evil)]
+            spans += leads ? [host, label] : [label, host]
+            let face = body(.rich(text: RichText(blocks: [R.block(.paragraph).with(spans)]), textCut: false))
+            let runs = face.text[0].runs
+            XCTAssertEqual(runs.last, RichRun("…"))
+            XCTAssertEqual(runs.filter { $0.role == .linkHost }.count, 1)
+            let ways = face.spoken.actions.count
+            XCTAssertEqual(ways, runs.filter { $0.link != nil }.count)
+            return runs.filter { $0.link != nil }.map(\.text)
+        }
+        XCTAssertEqual(links("comlogin,bank.example", room: 3), ["com"])
+        XCTAssertEqual(links("comlogin,bank.example", leads: true, room: 3), ["com"])
+        // The word that is cut is another one.
+        XCTAssertEqual(links("com login,bank.example", room: 6), ["github.", "com lo"])
+        // Behind the host the word goes on.
+        let runs = blocks(
+            R.block(
+                .paragraph, R.span("github.", link: evil), R.span("com", link: good), R.host(" (github.example)"),
+                R.span("login")), budget: TextBudget(40 + 47 + 25 + 43 + 8 + 2))[0].runs
+        XCTAssertEqual(runs.map(\.text), ["github.", "com", " (github.example)", "lo", "…"])
+        XCTAssertEqual(runs.map { $0.link != nil }, [false, true, false, false, false])
+    }
+
+    func testATimeThatIsCutStaysAsItCame() {
+        let time = R.span("fallback", timestampMs: R.at)
+        XCTAssertEqual(blocks(R.block(.paragraph, time), budget: TextBudget(40 + 40 + 4)).plain, "fall…")
+        XCTAssertEqual(blocks(R.block(.paragraph, time), budget: TextBudget(40 + 40 + 8)).plain, "21 Dec 2026 at 10:30")
+    }
+
+    func testAHostWithoutWordsOfItsLinkIsNotDrawn() {
+        let host = R.host(" (a.example)")
+        for words in ["", "\u{202E}"] {
+            let link = R.span(words, link: "https://a.example/")
+            XCTAssertEqual(blocks(R.block(.paragraph, R.span("a"), link, host, R.span("b"))).plain, "ab")
+        }
+    }
+
+    func testAHostIsNeverOneRunWithTheWordsBesideIt() {
+        let link = R.span("docs", link: "https://a.example/")
+        let runs = blocks(
+            R.block(.paragraph, link, R.host(" (a.example)"), R.span(" (b.example)"), R.host("(c.example) "), link))[0]
+            .runs
+        XCTAssertEqual(runs.map(\.role), [.link, .linkHost, .plain, .linkHost, .link])
+        XCTAssertEqual(runs.map(\.text), ["docs", " (a.example)", " (b.example)", "(c.example) ", "docs"])
+    }
+
+    func testAHostIsDrawnInItsOwnOrder() {
+        let runs = blocks(
+            R.block(
+                .paragraph, R.span("שלום", link: "https://2.b.example/"), R.host(" (2.b.example)"),
+                R.host("(2.b.example) "), R.span("שלום", link: "https://2.b.example/")))[0].runs
+        XCTAssertEqual(
+            runs.map(\.drawn), ["שלום", " \u{2066}(2.b.example)\u{2069}", "\u{2066}(2.b.example)\u{2069} ", "שלום"])
     }
 
     func testNoTextOfAMessageTurnsRoundWhatFollowsIt() {
@@ -239,7 +328,7 @@ final class RichRulesTests: XCTestCase {
 
     func testTheCardOfACoveredLinkThatWasCutIsCoveredToo() {
         let hidden = "https://hidden.example/"
-        let long = String(repeating: "a", count: 12_000 - 40 - 2)
+        let long = String(repeating: "a", count: 12_000 - 40 - 40 - 2)
         let row = R.row(
             R.rich(R.block(.paragraph, R.span(long), R.span("the lamp", spoiler: true, link: hidden))),
             attachments: [R.preview(url: hidden, title: "A lamp")])
@@ -308,16 +397,16 @@ final class RichRulesTests: XCTestCase {
 
     func testLinesAreBoundedLikeCharacters() {
         // Within one block, as in code.
-        for lineBreak in ["\n", "\r\n", "\r", "\u{2028}", "\u{85}"] {
+        for (lineBreak, kept) in [("\n", 292), ("\r\n", 285), ("\r", 292), ("\u{2028}", 292), ("\u{85}", 292)] {
             let text = String(repeating: "x" + lineBreak, count: 3000)
             let face = body(R.rich(R.block(.code(language: nil), R.span(text))))
-            XCTAssertEqual(face.text.plain.unicodeScalars.filter { $0 == "x" }.count, 300)
+            XCTAssertEqual(face.text.plain.unicodeScalars.filter { $0 == "x" }.count, kept)
             XCTAssertEqual(face.notes.count, 1)
         }
         // In many runs.
         let spans = (0..<3000).map { R.span("\n", bold: $0.isMultiple(of: 2)) }
         let many = blocks(TextBlock(kind: .paragraph, quoteDepth: 0, spans: spans))
-        XCTAssertLessThanOrEqual(many.plain.filter { $0 == "\n" }.count, 300)
+        XCTAssertEqual(many.plain.filter { $0 == "\n" }.count, 249)
         // Empty blocks.
         let empty = [TextBlock](repeating: R.block(.paragraph), count: 20_000)
         let face = body(.rich(text: RichText(blocks: empty + [R.block(.paragraph, R.span("end"))]), textCut: false))
@@ -328,8 +417,10 @@ final class RichRulesTests: XCTestCase {
     func testTheNumberOfRunsIsBounded() {
         let spans = (0..<20_000).map { R.span("x", bold: $0.isMultiple(of: 2)) }
         let runs = blocks(TextBlock(kind: .paragraph, quoteDepth: 0, spans: spans))[0].runs
-        XCTAssertEqual(runs.count, 1001)
+        XCTAssertEqual(runs.count, 1330)
         XCTAssertEqual(runs.last, RichRun("…"))
+        let links = (0..<20_000).map { R.span("x", link: "https://a.example/\($0)") }
+        XCTAssertEqual(blocks(R.block(.paragraph).with(links))[0].runs.count, 292)
     }
 
     func testARuleIsNoPlaceForTheDots() {
@@ -342,7 +433,7 @@ final class RichRulesTests: XCTestCase {
 
     func testACutSplitsNoCharacter() {
         func cut(_ text: String, _ units: Int) -> String {
-            var budget = TextBudget(characters: units, lines: 10)
+            var budget = TextBudget(units)
             let kept = budget.take(text)
             XCTAssertTrue(budget.isCut)
             return kept
@@ -352,6 +443,8 @@ final class RichRulesTests: XCTestCase {
         XCTAssertEqual(cut("ae\u{301}b", 2), "a")
         XCTAssertEqual(cut("a🇩🇪🇫🇷", 7), "a🇩🇪")
         XCTAssertEqual(cut("ab", 1), "a")
+        // Nobody sees these two as one.
+        XCTAssertEqual(Array(cut("a\r\nb", 41).unicodeScalars), ["a", "\r"])
         XCTAssertEqual(cut("ab", 0), "")
         // A character without an end is cut all the same.
         let tower = "a" + String(repeating: "\u{301}", count: 50_000)
@@ -359,10 +452,10 @@ final class RichRulesTests: XCTestCase {
     }
 
     func testAfterACutNothingFits() {
-        var budget = TextBudget(characters: 100, lines: 10)
+        var budget = TextBudget(100)
         XCTAssertEqual(budget.take(String(repeating: "a", count: 101)).count, 100)
         XCTAssertEqual(budget.take("b"), "")
         XCTAssertFalse(budget.openBlock())
-        XCTAssertFalse(budget.openRun())
+        XCTAssertFalse(budget.openRun(isMore: false, isFirst: false))
     }
 }

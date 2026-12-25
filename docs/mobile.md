@@ -8024,7 +8024,7 @@ rule changes, change the table and both rules.
 
 | Table | The rules | Its readers |
 |---|---|---|
-| `room-list.json` | The room list's screens, in Kotlin and in Swift | `RoomListRulesTest`; written for the iPhone's Kit tests as well |
+| `room-list.json` | The room list's screens, in Kotlin and in Swift | `RoomListRulesTest`, `RoomListRulesTests` |
 | `reading.json` | Reading a room, in Kotlin and in Swift | `ReadingRulesTest`; written for the iPhone's Kit tests as well |
 | `composer.json` | Writing a message, in Kotlin and in Swift | `ComposerRulesTest`; written for the iPhone's Kit tests as well |
 | `push.json` | Push notifications, in Kotlin and in Swift | `PushRuleTableTest`; written for the iPhone's Kit tests as well |
@@ -8032,7 +8032,7 @@ rule changes, change the table and both rules.
 | `read-elsewhere.json` | When a notification goes because its room was read elsewhere, in Kotlin | `ReadElsewhereTest`; the iPhone has no such rule yet |
 | `letter-avatar.json` | The server's letter avatars, in Kotlin (`LetterAvatars.parse`) and in the facade (`dto/letter_avatar.rs`), whose result the iPhone app draws | `LetterAvatarTest`, `the_rule_table_holds` in `letter_avatar.rs` |
 | `seen.json` | What of a moving list counts as seen, in Kotlin (`SettledRule`, `ReportGap`) | `SeenTest`; written for the iPhone's rules of the same names as well |
-| `row-texts.json` | How much of a message's texts a row draws, in Kotlin (`TextBudget`) | `RowTextsTest`; written for the iPhone's rows as well |
+| `row-texts.json` | How much of a message's texts a row draws, in Kotlin and in Swift (`TextBudget`) | `RowTextsTest`, `RowTextsTests` |
 
 A file is UTF-8 JSON, one object with exactly the members below, each a
 list of cases. A case has a `name`, unique in its list, and every member

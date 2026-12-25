@@ -124,8 +124,8 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
                 add(quote.text)
             case .card(let card)?:
                 // The address is long: only the action says it.
-                add([card.title, card.source])
-                if let link = card.link { add(link: link, card.title ?? "", place: card.address) }
+                add([card.title, card.linkHost, card.source, card.site])
+                if let link = card.link { add(link: link, card.title ?? "", place: card.address.map { "(\($0))" }) }
                 add(card.text)
             case .removed(let text)?: add(text)
             case nil: break
@@ -135,10 +135,10 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
 
         private mutating func add(_ quote: QuoteLook) {
             if let author = quote.author {
-                add([texts.resolve(L10n.room_composer_quoting(user: author)), quote.time])
+                add([texts.resolve(L10n.room_composer_quoting(user: author)), quote.linkHost, quote.time])
             } else {
                 let title = quote.time.map { L10n.mobile_room_quote_at(time: $0) } ?? L10n.room_composer_format_quote
-                add(texts.resolve(title))
+                add([texts.resolve(title), quote.linkHost])
             }
             guard let id = quote.messageId else { return }
             let jump = texts.resolve(L10n.room_render_jump_to_message)
@@ -180,16 +180,19 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
                 while index < runs.endIndex, runs[index].link == link { index += 1 }
                 add(
                     link: link, runs[start..<index].map(\.text).joined(),
-                    place: index < runs.endIndex ? place(in: runs[index], of: link) : nil)
+                    place: host(of: link, runs[index...]) { !$0.leads }
+                        ?? host(of: link, runs[..<start].reversed()) { $0.leads })
             }
         }
 
-        /// Behind a label that looks like another address the facade writes the true host in brackets.
-        private func place(in run: RichRun, of link: URL) -> String? {
-            guard run.link == nil, run.text.hasPrefix(" ("), let end = run.text.firstIndex(of: ")") else { return nil }
-            let place = String(run.text[..<end].dropFirst(2))
-            // Else they are the sender's words, however much they look like it.
-            return LinkRules.isPlace(place, of: link) ? place : nil
+        /// What the facade names beside the link, "(example.org)". Between them can be more of its words, or a bar
+        /// over some.
+        private func host(
+            of link: URL, _ beside: some Sequence<RichRun>, isOfIt: (RichRun) -> Bool
+        ) -> String? {
+            let next = beside.first { $0.link != link && $0.role != .covered }
+            guard let next, next.role == .linkHost, isOfIt(next) else { return nil }
+            return next.text.trimmingCharacters(in: .whitespaces)
         }
 
         private mutating func add(link: URL, _ words: String, place: String?) {
@@ -197,18 +200,34 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             let address = LinkRules.words(link)
             // Without words of its own, and with a place that is too long to be said.
             guard var name = SpokenRules.said(words) ?? address else { return }
-            if let short = shortened(name), name != address {
+            var place = place
+            if name != address, name.count > maxName {
                 if link.absoluteString.hasPrefix(name) {
                     // The address as its own words keeps its place.
                     guard let address else { return }
                     name = address
+                } else if let start = beginning(of: name) {
+                    name = start + RichRules.ellipsis
                 } else {
-                    name = short
+                    // A part of a word can read as another place: the address is said behind it, as a card's.
+                    if place == nil {
+                        guard let address else { return }
+                        place = "(\(address))"
+                    }
+                    name = name.prefix(maxName) + RichRules.ellipsis
                 }
             }
-            if let place { name += " (\(place))" }
+            if let place { name += " " + place }
             // The words are anybody's and could sound like another action.
             offer(Way(kind: .open(link), name: texts.resolve(L10n.mobile_room_link_action(text: name))))
+        }
+
+        /// The whole words of its first letters. Nil: they are one word.
+        private func beginning(of name: String) -> String? {
+            let scalars = name.unicodeScalars
+            let last = name.index(name.startIndex, offsetBy: maxName)
+            guard let end = scalars[...last].lastIndex(where: RichRules.partsWords) else { return nil }
+            return SpokenRules.said(String(scalars[..<end]))
         }
 
         /// Nil: it is short enough.

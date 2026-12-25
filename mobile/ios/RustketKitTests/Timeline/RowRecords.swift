@@ -63,11 +63,17 @@ enum RowRecords {
 
     static func span(
         _ text: String, bold: Bool = false, italic: Bool = false, strike: Bool = false, code: Bool = false,
-        spoiler: Bool = false, link: String? = nil, mention: MentionRef? = nil, timestampMs: Int64? = nil
+        spoiler: Bool = false, link: String? = nil, mention: MentionRef? = nil, timestampMs: Int64? = nil,
+        namesHost: Bool = false
     ) -> TextSpan {
         TextSpan(
             text: text, bold: bold, italic: italic, strike: strike, code: code, spoiler: spoiler, link: link,
-            mention: mention, emoji: nil, timestampMs: timestampMs)
+            mention: mention, emoji: nil, timestampMs: timestampMs, namesHost: namesHost)
+    }
+
+    /// "docs (example.org)", as the facade marks where a link leads.
+    static func host(_ text: String, spoiler: Bool = false) -> TextSpan {
+        span(text, spoiler: spoiler, namesHost: true)
     }
 
     // MARK: Attachments
@@ -95,22 +101,24 @@ enum RowRecords {
     }
 
     static func quote(
-        author: String = "Priya", text: String? = "quoted", id: String? = "q1", depth: UInt8 = 0, atMs: Int64? = at
+        author: String = "Priya", text: String? = "quoted", id: String? = "q1", depth: UInt8 = 0, atMs: Int64? = at,
+        host: String? = nil
     ) -> Attachment {
         Attachment(
             depth: depth,
             content: .quote(
                 author: author, avatarUrl: nil, tsMs: atMs, text: text.map { RowRecords.text($0) }, messageId: id,
-                linkHost: nil))
+                linkHost: host))
     }
 
     static func card(
-        title: String? = nil, link: String? = nil, author: String? = nil, text: String? = nil, depth: UInt8 = 0
+        title: String? = nil, link: String? = nil, author: String? = nil, text: String? = nil, depth: UInt8 = 0,
+        host: String? = nil
     ) -> Attachment {
         Attachment(
             depth: depth,
             content: .card(
-                title: title, link: link, author: author, text: text.map { RowRecords.text($0) }, linkHost: nil))
+                title: title, link: link, author: author, text: text.map { RowRecords.text($0) }, linkHost: host))
     }
 
     static func preview(
@@ -157,6 +165,10 @@ extension RowPart {
         case .failed: return "failed"
         }
     }
+}
+
+extension TextBlock {
+    func with(_ spans: [TextSpan]) -> TextBlock { TextBlock(kind: kind, quoteDepth: quoteDepth, spans: spans) }
 }
 
 extension AttachmentNode {
@@ -206,10 +218,12 @@ func strings(in value: Any) -> [String] {
         let own: [String]
         switch node.look {
         case .file(let file)?: own = [file.title, file.details ?? "", file.lock ?? ""] + file.caption.flatMap(strings)
-        case .quote(let quote)?: own = [quote.author ?? "", quote.time ?? ""] + quote.text.flatMap(strings)
+        case .quote(let quote)?:
+            own = [quote.author ?? "", quote.linkHost ?? "", quote.time ?? ""] + quote.text.flatMap(strings)
         case .card(let card)?:
+            let words = [card.title, card.linkHost, card.address, card.source, card.site, card.link?.absoluteString]
             own =
-                [card.title ?? "", card.address ?? "", card.source ?? "", card.link?.absoluteString ?? ""]
+                words.compactMap { $0 }
                 + card.text.flatMap(strings)
         case .removed(let text)?: own = [text]
         case nil: own = []

@@ -155,7 +155,7 @@ enum RunDrawing {
 
     static func text(_ runs: [RichRun]) -> AttributedString {
         var text = AttributedString()
-        for run in runs { text.append(AttributedString(run.text, attributes: attributes(run))) }
+        for run in runs { text.append(AttributedString(run.drawn, attributes: attributes(run))) }
         return text
     }
 
@@ -191,6 +191,7 @@ enum RunDrawing {
         let code = run.style.contains(.code) ? Color(.secondarySystemBackground) : nil
         switch run.role {
         case .plain, .mention, .link: return (nil, code)
+        case .linkHost: return (Color(.secondaryText), code)
         case .mentionOfMe: return (Color(.onAccent), .accentColor)
         case .mentionOfAll:
             let colours = BadgePalette.of(.groupMention, dark: false)

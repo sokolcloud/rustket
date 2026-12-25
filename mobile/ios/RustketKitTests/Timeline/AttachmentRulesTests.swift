@@ -40,7 +40,8 @@ final class AttachmentRulesTests: XCTestCase {
         XCTAssertEqual(card.text.plain, "passed")
         let preview = try XCTUnwrap(nodes[6].card)
         XCTAssertEqual(
-            [preview.title, preview.address, preview.source], ["A page", "https://example.org/a", "Example"])
+            [preview.title, preview.address, preview.site], ["A page", "https://example.org/a", "Example"])
+        XCTAssertNil(preview.source)
         XCTAssertEqual(preview.text.plain, "About it")
         XCTAssertEqual(nodes[7].look, .removed("File removed"))
     }
@@ -146,6 +147,40 @@ final class AttachmentRulesTests: XCTestCase {
             XCTAssertEqual(row.face(startsGroup: true).attachments.compactMap(\.card).count, 0)
             let shown = row.face(startsGroup: true, showsSpoilers: true).attachments.compactMap(\.card)
             XCTAssertEqual(shown.map(\.link), [nil])
+        }
+    }
+
+    func testWhereAQuoteAndACardLeadIsShownInWhole() throws {
+        let host = String(repeating: "sub.", count: 60) + "other.example"
+        let link = "https://\(host)/x"
+        let face = face([
+            R.quote(id: nil, host: host), R.quote(), R.card(title: "shop.example", link: link, host: host),
+            R.card(title: "Build", link: link), R.preview(site: host + " · A shop"),
+        ])
+        let nodes = face.attachments
+        XCTAssertEqual(nodes[0].quote?.linkHost, "(\(host))")
+        XCTAssertNil(nodes[0].quote?.messageId)
+        XCTAssertNil(nodes[1].quote?.linkHost)
+        XCTAssertEqual(nodes[2].card?.linkHost, "(\(host))")
+        XCTAssertEqual(nodes[2].card?.address, link)
+        XCTAssertNil(nodes[3].card?.linkHost)
+        XCTAssertEqual(nodes[4].card?.site, host + " · A shop")
+        // Without its link the title leads nowhere.
+        XCTAssertNil(self.nodes(R.card(title: "shop.example", link: "file:///x", host: host))[0].card?.linkHost)
+    }
+
+    func testACardsHostIsPaidForWithItsAddress() throws {
+        let (link, host) = ("https://other.example/x", "other.example")
+        let cost = link.count + host.count + 2
+        for (room, isOffered) in [(cost, true), (cost - 1, false), (link.count, false)] {
+            let spent = R.image(caption: R.text(String(repeating: "c", count: 8000 - 40 - room)))
+            let face = face([spent, R.card(title: "shop.example", link: link, host: host)])
+            let card = try XCTUnwrap(face.attachments[1].card)
+            XCTAssertEqual(card.title, "shop.example")
+            let isThere = [card.link != nil, card.address != nil, card.linkHost != nil]
+            XCTAssertEqual(isThere, [Bool](repeating: isOffered, count: 3))
+            XCTAssertEqual(face.spoken.actions.count, isOffered ? 1 : 0)
+            XCTAssertEqual(face.names.last, isOffered ? "attachments" : "note")
         }
     }
 

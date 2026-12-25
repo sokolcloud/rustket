@@ -117,6 +117,40 @@ final class RowPicturesTests: XCTestCase {
         ]
     }
 
+    /// Where a link leads, beside each kind of words that say another place; also as long as the facade gives it.
+    private func hosts(_ w: Words) -> [MessageRow] {
+        let author = R.author(w.name)
+        let long = String(repeating: "shop.example.", count: 6) + "other.example"
+        let link = "https://other.example/x"
+        return ["other.example", long].flatMap { host in
+            [
+                R.row(
+                    R.rich(
+                        R.block(
+                            .paragraph, R.span(w.short + " "), R.span("shop.example", link: link),
+                            R.host(" (\(host))"), R.span(" " + w.short)),
+                        R.block(.paragraph, R.host("(\(host)) "), R.span(w.long + " " + w.long, link: link)),
+                        // Letters from right to left around a host that begins with a number.
+                        R.block(
+                            .paragraph, R.span("שלום "), R.span("שלום", link: link), R.host(" (2.\(host))"),
+                            R.span(" שלום"))),
+                    author: author),
+                R.row(
+                    R.plain(w.short), author: author,
+                    attachments: [
+                        R.quote(author: w.name, text: w.long, id: nil, host: host),
+                        R.quote(author: "", text: w.short, id: nil, atMs: nil, host: host),
+                    ]),
+                R.row(
+                    R.plain(w.short), author: author,
+                    attachments: [
+                        R.card(title: "shop.example", link: link, author: "CI", text: w.short, host: host),
+                        R.preview(url: link, title: w.short, site: "\(host) · \(w.name)"),
+                    ]),
+            ]
+        }
+    }
+
     private func states(_ w: Words) -> [MessageRow] {
         let author = R.author(w.name)
         return [
@@ -238,6 +272,7 @@ final class RowPicturesTests: XCTestCase {
                 ("1-texts", lines(texts(look.words), context)),
                 ("2-attachments", lines(attachments(look.words), context)),
                 ("3-states", lines(states(look.words), context)), ("4-between", between()),
+                ("5-hosts", lines(hosts(look.words), context)),
             ]
             for (name, drawn) in sheets { try act(name, look, drawn, drawing, window) }
         }
@@ -257,9 +292,13 @@ final class RowPicturesTests: XCTestCase {
         window.layoutIfNeeded()
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2
-        return UIGraphicsImageRenderer(size: window.bounds.size, format: format).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        var isDrawn = false
+        let image = UIGraphicsImageRenderer(size: window.bounds.size, format: format).image { _ in
+            isDrawn = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }
+        // Of a window that is too high (3122 points were) there is none at all.
+        XCTAssertTrue(isDrawn, "no picture of line \(drawn.id), \(height) points high")
+        return image
     }
 
     /// How high it is alone.

@@ -22,6 +22,8 @@ public struct FileLook: Equatable, Sendable, Unprinted {
 /// A quoted message, behind a bar.
 public struct QuoteLook: Equatable, Sendable, Unprinted {
     public let author: String?
+    /// "(example.org)", where its link leads, which is no message of this server; to be shown whole.
+    public let linkHost: String?
     public let time: String?
     public internal(set) var text: [RichBlock]
     /// Of the message it quotes, which can be in any room, or nowhere.
@@ -33,10 +35,14 @@ public struct CardLook: Equatable, Sendable, Unprinted {
     /// With a `link` it is drawn as one.
     public let title: String?
     public let link: URL?
-    /// Where the link leads, when the title does not say so: the title is the sender's.
+    /// "(example.org)", where the link leads, when the title reads as another place; to be shown whole.
+    public let linkHost: String?
+    /// The address of the link, when the title does not say so: the title is the sender's.
     public let address: String?
-    /// Who the card is from, or the site of a preview; under the title.
+    /// Who the card is from.
     public let source: String?
+    /// Of a preview: the host that its link opens, and the name of the site; to be shown whole.
+    public let site: String?
     public internal(set) var text: [RichBlock]
     /// The sender's link, also when it is not offered: a spoiler that covers it covers the card.
     let origin: URL?
@@ -89,17 +95,18 @@ public enum AttachmentRules {
             return .file(file(.picture, name, size, lock, rich(caption, in: context, budget: &budget), context))
         case .file(_, let name, _, let size, let media, let caption):
             return .file(file(symbol(media), name, size, lock, rich(caption, in: context, budget: &budget), context))
-        case .quote(let author, _, let tsMs, let text, let messageId, _):
+        case .quote(let author, _, let tsMs, let text, let messageId, let host):
             return .quote(
                 QuoteLook(
-                    author: SpokenRules.said(author), time: tsMs.flatMap(context.formats.stamp),
+                    author: SpokenRules.said(author), linkHost: inBrackets(host),
+                    time: tsMs.flatMap(context.formats.stamp),
                     text: rich(text, in: context, budget: &budget), messageId: messageId.flatMap(SpokenRules.said)))
-        case .card(let title, let link, let author, let text, _):
-            return card(title: title, link: link, source: author, budget: &budget) {
+        case .card(let title, let link, let author, let text, let host):
+            return card(title: title, link: link, host: host, source: author, budget: &budget) {
                 rich(text, in: context, budget: &$0)
             }
         case .linkPreview(let url, let title, let description, let site):
-            return card(title: title, link: url, source: site, budget: &budget) { plain(description, budget: &$0) }
+            return card(title: title, link: url, site: site, budget: &budget) { plain(description, budget: &$0) }
         case .removed:
             return .removed(context.texts.resolve(L10n.room_render_file_removed))
         }
@@ -118,26 +125,32 @@ public enum AttachmentRules {
             lock: lock, caption: caption, kind: name == nil ? nil : kind, size: size)
     }
 
-    /// The link is offered only with its address in whole: one whose place is too long to be shown, or that the
-    /// budget has no room for, is left out.
+    private static func inBrackets(_ host: String?) -> String? { host.flatMap(SpokenRules.said).map { "(\($0))" } }
+
+    /// The link is offered only with its host and its address in whole: one whose place is too long to be shown, or
+    /// that the budget has no room for, is left out.
     private static func card(
-        title: String?, link: String?, source: String?, budget: inout TextBudget,
+        title: String?, link: String?, host: String? = nil, source: String? = nil, site: String? = nil,
+        budget: inout TextBudget,
         text: (inout TextBudget) -> [RichBlock]
     ) -> AttachmentLook? {
         let title = title.flatMap(SpokenRules.said)
         let source = source.flatMap(SpokenRules.said)
+        let site = site.flatMap(SpokenRules.said)
+        let host = inBrackets(host)
         let origin = LinkRules.link(link)
         var address = origin.flatMap(LinkRules.words)
         if origin != nil, address == nil { budget.leaveOut() }
-        if let whole = address, !budget.takeWhole(whole) { address = nil }
+        if let whole = address, !budget.takeWhole((host ?? "") + whole) { address = nil }
         let link = address == nil ? nil : origin
         let text = text(&budget)
-        guard title != nil || source != nil || link != nil || !text.isEmpty else { return nil }
+        guard title != nil || source != nil || site != nil || link != nil || !text.isEmpty else { return nil }
         // A link always has words to tap.
         return .card(
             CardLook(
-                title: title ?? address, link: link, address: title == nil || title == address ? nil : address,
-                source: source, text: text, origin: origin))
+                title: title ?? address, link: link, linkHost: link == nil ? nil : host,
+                address: title == nil || title == address ? nil : address, source: source, site: site, text: text,
+                origin: origin))
     }
 
     private static func rich(_ text: RichText?, in context: RowContext, budget: inout TextBudget) -> [RichBlock] {

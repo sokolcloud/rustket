@@ -42,9 +42,15 @@ final class RowViewTests: XCTestCase {
         let name = String(repeating: "W", count: 300)
         let many = (0..<1000).map { R.span("w\($0 % 10) ", bold: $0 % 2 == 0, italic: $0 % 3 == 0) }
         let links = (0..<1000).map { R.span("l\($0 % 10) ", link: "https://example.org/\($0)") }
+        // As many as a row keeps of these are higher than a screen.
+        let long = (0..<1000).map { R.span("a link of many words, \($0) ", link: "https://example.org/\($0)") }
         let bars = (0..<300).map { TextBlock(kind: .paragraph, quoteDepth: 5, spans: [R.span("quoted \($0)")]) }
         let key = ":" + String(repeating: "long_key_", count: 33) + ":"
         let nested = (0..<32).map { R.quote(text: String(repeating: "quoted ", count: 40), depth: UInt8($0 % 3)) }
+        let place = String(repeating: "h", count: 100)
+        let named = (0..<1000).flatMap {
+            [R.span("a.example", link: "https://b.example/\($0)"), R.host(" (\(place))"), R.span(" ")]
+        }
         func addresses(_ start: String, _ count: Int) -> MessageRow {
             let link = start + String(repeating: "h", count: count)
             return R.row(attachments: (0..<32).map { _ in R.card(title: "Notes", link: link) })
@@ -55,6 +61,15 @@ final class RowViewTests: XCTestCase {
             ("lines", R.row(R.plain(String(repeating: "a\n", count: 10_000)))),
             ("looks", R.row(.rich(text: RichText(blocks: [paragraph(many)]), textCut: false))),
             ("links", R.row(.rich(text: RichText(blocks: [paragraph(links)]), textCut: false))),
+            ("long links", R.row(.rich(text: RichText(blocks: [paragraph(long)]), textCut: false))),
+            ("links with hosts", R.row(.rich(text: RichText(blocks: [paragraph(named)]), textCut: false))),
+            (
+                "quotes and previews with hosts",
+                R.row(
+                    attachments: (0..<16).flatMap { _ in
+                        [R.quote(author: name, id: nil, host: place), R.preview(title: name, site: name)]
+                    })
+            ),
             ("bars", R.row(.rich(text: RichText(blocks: bars), textCut: false))),
             ("code", R.row(R.rich(R.block(.code(language: word), R.span(word, code: true))))),
             ("files", R.row(attachments: (0..<32).map { _ in R.image(name: name, caption: R.text(word)) })),
@@ -191,7 +206,7 @@ final class RowViewTests: XCTestCase {
     func testALongTextIsDrawnToItsEnd() async throws {
         let drawing = TimelineDrawing.made()
         for size in sizes {
-            for (what, row) in Self.hostile where ["one word", "code", "links"].contains(what) {
+            for (what, row) in Self.hostile where ["one word", "code", "long links"].contains(what) {
                 let controller = TimelineController(drawing)
                 let line = TimelineLine(id: "m:m", atMs: 0, startsGroup: true)
                 controller.show(
@@ -204,7 +219,7 @@ final class RowViewTests: XCTestCase {
                 let list = try XCTUnwrap(controller.view as? UICollectionView)
                 try await waitUntil("the row") { !list.visibleCells.isEmpty }
                 let end = list.contentOffset.y
-                XCTAssertGreaterThan(end, 0)
+                XCTAssertGreaterThan(end, 0, "\(what) at \(size.rawValue): not higher than the screen")
                 for part in 0...10 {
                     list.contentOffset.y = end * CGFloat(part) / 10
                     list.layoutIfNeeded()

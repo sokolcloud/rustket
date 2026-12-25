@@ -16,7 +16,7 @@ final class RowLooksTests: XCTestCase {
             R.rich(
                 R.block(
                     .paragraph, R.span("the notes", link: "https://example.org/notes"),
-                    R.span("secret", spoiler: true))), collapsed: .ignoredAuthor)
+                    R.span(" "), R.span("secret", spoiler: true))), collapsed: .ignoredAuthor)
         let acts = TimelineActs()
         var done: [String] = []
         acts.open = { done.append("open \($0.absoluteString)") }
@@ -32,6 +32,46 @@ final class RowLooksTests: XCTestCase {
             done == ["show \(row.id)", "open https://example.org/notes", "uncover \(row.id)"]
                 || done == ["show \(row.id)", "uncover \(row.id)", "open https://example.org/notes"],
             "\(done.count) acts, not the three of the row")
+    }
+
+    /// Quiet, no part of the link, and in its own order between letters from right to left.
+    func testAHostIsDrawnBesideItsLink() throws {
+        let row = R.row(
+            R.rich(
+                R.block(.paragraph, R.span("שלום", link: "https://2.b.example/"), R.host(" (2.b.example)"))))
+        let face = RowValue(row, in: TimelineDrawing.made().context()).face(startsGroup: true)
+        let text = RunDrawing.text(try XCTUnwrap(face.text.first).runs)
+        let runs = Array(text.runs)
+        XCTAssertEqual(runs.map { $0.link != nil }, [true, false])
+        let host = try XCTUnwrap(runs.last)
+        XCTAssertEqual(host.swiftUI.foregroundColor, Color(.secondaryText))
+        XCTAssertEqual(String(text[host.range].characters), " \u{2066}(2.b.example)\u{2069}")
+    }
+
+    /// With one the quote and the card are higher, and with a long one still more. That they keep these lines where
+    /// there is little room `RowPicturesTests.testNoTextIsCut` holds, whose sheet "5-hosts" has all of them.
+    func testTheHostOfAQuoteACardAndAPreviewHasLinesOfItsOwn() throws {
+        let long = String(repeating: "sub.", count: 22) + "other.example"
+        let link = "https://other.example/"
+        func height(_ attachment: Attachment) -> CGFloat {
+            let row = RowValue(R.row(R.rich(), attachments: [attachment]), in: TimelineDrawing.made().context())
+            let host = UIHostingController(
+                rootView: RowView(
+                    row: row, face: row.face(startsGroup: false), startsGroup: false, acts: TimelineActs()))
+            host.safeAreaRegions = []
+            return host.sizeThatFits(in: CGSize(width: 390, height: 10_000)).height
+        }
+        let line = UIFont.preferredFont(forTextStyle: .footnote).lineHeight
+        let pairs: [(String, (String?) -> Attachment)] = [
+            ("quote", { R.quote(id: nil, host: $0) }),
+            ("card", { R.card(title: "shop.example", link: link, host: $0) }),
+            ("preview", { R.preview(url: link, site: $0) }),
+        ]
+        for (what, made) in pairs {
+            let (none, short, two) = (height(made(nil)), height(made("other.example")), height(made(long)))
+            XCTAssertGreaterThan(short, none + 0.9 * line, what)
+            XCTAssertGreaterThan(two, short + 0.9 * line, what)
+        }
     }
 
     /// A text that can be selected takes the taps on its links.

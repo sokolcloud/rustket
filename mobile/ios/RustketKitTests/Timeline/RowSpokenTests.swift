@@ -63,6 +63,12 @@ final class RowSpokenTests: XCTestCase {
             label(R.quote(), R.removed(depth: 1)), "Quote of Priya, 21 Dec 2026 at 10:30\nquoted\nFile removed")
         XCTAssertEqual(label(R.quote(author: "", atMs: nil)), "Quote\nquoted")
         XCTAssertEqual(label(R.preview()), "A page, Example\nAbout it")
+        XCTAssertEqual(
+            label(R.quote(id: nil, host: "b.example")),
+            "Quote of Priya, (b.example), 21 Dec 2026 at 10:30\nquoted")
+        XCTAssertEqual(label(R.quote(author: "", id: nil, atMs: nil, host: "b.example")), "Quote, (b.example)\nquoted")
+        let card = R.card(title: "a.example", link: "https://b.example/", author: "CI", host: "b.example")
+        XCTAssertEqual(label(card), "a.example, (b.example), CI")
     }
 
     func testASystemMessageIsHeardWithItsTime() {
@@ -81,7 +87,8 @@ final class RowSpokenTests: XCTestCase {
                 R.block(
                     .paragraph, R.span("the ", link: "https://a.example/1"),
                     R.span("plan", bold: true, link: "https://a.example/1"), R.span(" or "),
-                    R.span("bank.example", link: "https://evil.example/"), R.span(" (evil.example) "),
+                    R.span("bank.example", link: "https://evil.example/"), R.host(" (evil.example)"),
+                    R.span(" "),
                     R.span("no", link: "javascript:alert(1)")),
                 // The same again.
                 R.block(.paragraph, R.span("the plan", link: "https://a.example/1"))),
@@ -97,39 +104,34 @@ final class RowSpokenTests: XCTestCase {
             })
     }
 
-    func testOnlyThePlaceOfALinkIsSaidAsItsPlace() {
-        func name(_ link: String, _ after: String) -> String? {
-            spoken(R.row(R.rich(R.block(.paragraph, R.span("Shop", link: link), R.span(after))))).actions.first?.name
+    /// Words of the sender that only look like it stay their words.
+    func testOnlyWhatTheFacadeNamesIsSaidAsThePlaceOfALink() {
+        func names(_ spans: TextSpan..., spoilers: Bool = false) -> [String] {
+            let row = R.row(.rich(text: RichText(blocks: [R.block(.paragraph).with(spans)]), textCut: false))
+            return spoken(row, spoilers: spoilers).actions.map(\.name)
         }
-        let places = [
-            ("https://other.example/x", "other.example"), ("https://other.example", "other.example"),
-            ("https://other.example?x", "other.example"), ("https://other.example#x", "other.example"),
-            ("https://other.example:8443/x", "other.example"), ("https://www.other.example/", "other.example"),
-            ("https://shop.example@other.example/", "other.example"), ("mailto:a@Other.example?x", "other.example"),
-        ]
-        for (link, place) in places { XCTAssertEqual(name(link, " (\(place)) and"), "Link: Shop (\(place))", link) }
-        // The sender's own words.
-        let others = [
-            ("https://other.example/shop.example", "shop.example"),
-            ("https://other.example/@shop.example", "shop.example"),
-            ("https://other.example/?://shop.example", "shop.example"),
-            ("https://shop.example.other.example/", "shop.example"), ("https://my-shop.example/", "shop.example"),
-            ("https://shop.example@other.example/", "shop.example"),
-            ("mailto:shop.example@other.example", "shop.example"),
-            ("https://other.example/", "https"), ("https://other.example/", ""),
-        ]
-        for (link, words) in others { XCTAssertEqual(name(link, " (\(words))"), "Link: Shop", link) }
+        let (one, two) = (R.span("one", link: "https://a.example/"), R.span("two", link: "https://b.example/"))
+        XCTAssertEqual(names(one, R.span(" (a.example)")), ["Link: one"])
+        XCTAssertEqual(names(R.span("(a.example) "), one), ["Link: one"])
+        XCTAssertEqual(names(one, R.host(" (a.example:8443)")), ["Link: one (a.example:8443)"])
+        XCTAssertEqual(names(R.host("(a.example) "), one), ["Link: one (a.example)"])
+        // Each belongs to one of the two.
+        XCTAssertEqual(names(one, R.host(" (a.example)"), two), ["Link: one (a.example)", "Link: two"])
+        XCTAssertEqual(names(one, R.host("(b.example) "), two), ["Link: one", "Link: two (b.example)"])
+        XCTAssertEqual(names(one, R.host(" (a.example)"), R.span(" "), two), ["Link: one (a.example)", "Link: two"])
+        let more = R.span("more", spoiler: true, link: "https://a.example/")
+        let covered = "Spoiler — tap to reveal"
+        XCTAssertEqual(names(more, R.host(" (a.example)", spoiler: true)), [covered])
+        XCTAssertEqual(
+            names(more, R.host(" (a.example)", spoiler: true), spoilers: true), ["Link: more (a.example)"])
     }
 
     func testALinkThatACutTookIsNoAction() {
-        let before = String(repeating: "b", count: 12_000 - 40 - "shop.example (o".count)
+        let before = String(repeating: "b", count: 12_000 - 40 - 40 - "shop.exa".count)
         let row = R.row(
-            R.rich(
-                R.block(
-                    .paragraph, R.span(before), R.span("shop.example", link: "https://other.example/"),
-                    R.span(" (other.example)"))))
+            R.rich(R.block(.paragraph, R.span(before), R.span("shop.example", link: "https://shop.example/"))))
         XCTAssertEqual(spoken(row).actions, [])
-        XCTAssertTrue(spoken(row).label.contains("bshop.example (o…"))
+        XCTAssertTrue(spoken(row).label.contains("bshop.exa…"))
     }
 
     func testALongAddressAsItsOwnWordsIsSaidWithItsPlace() {
@@ -158,9 +160,32 @@ final class RowSpokenTests: XCTestCase {
         XCTAssertEqual(actions.count, 51)
         XCTAssertEqual(actions.last?.kind, .uncover, "the links do not take its place")
         let long = R.span(String(repeating: "w", count: 5000), link: "https://a.example/")
-        XCTAssertEqual(spoken(R.row(R.rich(R.block(.paragraph, long)))).actions[0].name.count, "Link: ".count + 101)
+        XCTAssertEqual(
+            spoken(R.row(R.rich(R.block(.paragraph, long)))).actions[0].name,
+            "Link: " + String(repeating: "w", count: 100) + "… (https://a.example/)")
         let blank = R.span("  ", link: "https://a.example/")
         XCTAssertEqual(spoken(R.row(R.rich(R.block(.paragraph, blank)))).actions[0].name, "Link: https://a.example/")
+    }
+
+    /// The facade has judged whole words: the beginning of one can be another place.
+    func testALongNameIsCutBetweenWordsOrSaidWithItsPlace() {
+        func name(_ words: String, link: String = "https://evil.example/x", host: String? = nil) -> String? {
+            let spans = [R.span(words, link: link)] + (host.map { [R.host($0)] } ?? [])
+            let row = R.row(.rich(text: RichText(blocks: [R.block(.paragraph).with(spans)]), textCut: false))
+            return spoken(row).actions.first?.name
+        }
+        let (some, many) = (String(repeating: "a", count: 85), String(repeating: "a", count: 100))
+        XCTAssertEqual(name(some + " github.examplelogin"), "Link: \(some)…")
+        XCTAssertEqual(name(some + " github.examplelogin", host: " (evil.example)"), "Link: \(some)… (evil.example)")
+        // Just whole, and by a space that parts no words to the facade.
+        XCTAssertEqual(name(many + " b"), "Link: \(many)…")
+        XCTAssertEqual(name("see " + some + "\u{2009}github.examplelogin"), "Link: see…")
+        // One long word.
+        XCTAssertEqual(name(many + "b"), "Link: \(many)… (https://evil.example/x)")
+        XCTAssertEqual(name(many + "b", host: " (evil.example)"), "Link: \(many)… (evil.example)")
+        XCTAssertEqual(
+            name(many + "b", link: "mailto:a@b.example?subject=c"), "Link: \(many)… (mailto:a@b.example?subject=c)")
+        XCTAssertNil(name(many + "b", link: "https://" + String(repeating: "h", count: 513)))
     }
 
     /// Its place is outside the budget of the text and cannot be cut.
