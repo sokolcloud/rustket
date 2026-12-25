@@ -117,6 +117,7 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        self.images.begin_pass();
         if crate::legal::terms_pending(&self.config) {
             return self.terms_view();
         }

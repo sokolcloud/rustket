@@ -509,6 +509,12 @@ room_timeline.download_failed:
   es: "No se pudo descargar %{name}"
   th: "ดาวน์โหลด %{name} ไม่ได้"
   zh: "无法下载 %{name}"
+room_timeline.image_not_loaded:
+  en: "The full picture couldn't be loaded"
+  ru: "Не удалось загрузить изображение в полном размере"
+  es: "No se pudo cargar la imagen completa"
+  th: "โหลดรูปภาพขนาดเต็มไม่ได้"
+  zh: "无法加载完整图片"
 room_timeline.offline:
   en: "Not connected to the server"
   ru: "Нет соединения с сервером"

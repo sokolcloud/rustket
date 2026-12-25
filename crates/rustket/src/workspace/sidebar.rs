@@ -331,8 +331,7 @@ struct BodyKey<'k> {
         &'k std::collections::BTreeMap<String, rustket_core::sidebar_layout::SectionPrefs>,
     density: u8,
     clock_24h: bool,
-    /// This server's image revision (not bumped by failures or by other
-    /// servers' and attachment images).
+    /// What the built rows show of their faces ([`Sidebar::faces`]).
     images: u64,
     /// Built slot range (see [`Sidebar::window`]).
     window: (usize, usize),
@@ -735,15 +734,15 @@ impl Sidebar {
         // Prefetch the first rows' avatars (and the user's own); the rest are
         // requested when they are shown.
         if let Some(me) = ws.username() {
-            images.want(crate::images::ImageRequest {
-                server_id: sid.clone(),
-                url: Images::avatar_url(
+            images.want(crate::images::ImageRequest::new(
+                sid.clone(),
+                Images::avatar_url(
                     server,
                     &Avatar::User {
                         username: me.to_owned(),
                     },
                 ),
-            });
+            ));
         }
         for item in self
             .sections
@@ -751,10 +750,10 @@ impl Sidebar {
             .flat_map(|s| s.items.iter())
             .take(prefetch)
         {
-            images.want(crate::images::ImageRequest {
-                server_id: sid.clone(),
-                url: Images::avatar_url(server, &item.avatar),
-            });
+            images.want(crate::images::ImageRequest::new(
+                sid.clone(),
+                Images::avatar_url(server, &item.avatar),
+            ));
         }
     }
 
@@ -852,6 +851,7 @@ impl Sidebar {
                 rustket_core::Dirty::TYPING,
             ]
             .map(|d| ws.revision(d));
+            let window = self.window(ctx);
             let key = BodyKey {
                 server: ctx.server_id.as_str(),
                 sections: self.sections_rev,
@@ -864,8 +864,8 @@ impl Sidebar {
                 section_prefs: &ctx.prefs.sidebar_section_prefs,
                 density: ctx.prefs.density as u8,
                 clock_24h: ctx.prefs.clock_24h,
-                images: ctx.images.server_revision(ctx.server_id),
-                window: self.window(ctx),
+                images: self.faces(ctx, window),
+                window,
                 workspace: revs,
                 locale: crate::i18n::cache_tag(),
                 day: chrono::Local::now().date_naive(),
@@ -874,7 +874,6 @@ impl Sidebar {
                 theme: rustket_ui::theme::generation(),
             };
             let ctx = *ctx;
-            let window = key.window;
             let sections = lazy(key, move |_| self.sections_list(&ctx, window));
             scrollable(column![omni, sections].width(Length::Fill))
                 .id(LIST_ID)
@@ -1039,6 +1038,26 @@ impl Sidebar {
         let start = first.unwrap_or(0) / WINDOW_STEP * WINDOW_STEP;
         let end = (last.div_ceil(WINDOW_STEP) * WINDOW_STEP).min(slots);
         (start.min(end), end)
+    }
+
+    /// What the rows in `window` show of their faces: asked in every pass, so
+    /// that the list is built again when one is due, and the faces count as shown.
+    fn faces(&self, ctx: &SidebarCtx<'_>, (start, end): (usize, usize)) -> u64 {
+        let mut h = DefaultHasher::new();
+        let mut slot = 0usize;
+        for (section, collapsed) in self.listed(ctx) {
+            slot += 1;
+            let n = if collapsed { 0 } else { section.len() };
+            let rooms = section.items.iter().map(|i| &i.avatar);
+            let faces = rooms.chain(section.threads.iter().map(|t| &t.avatar));
+            let first = start.saturating_sub(slot).min(n);
+            for avatar in faces.take(n.min(end.saturating_sub(slot))).skip(first) {
+                let url = Images::avatar_url(ctx.server, avatar);
+                ctx.images.face_state(&url).hash(&mut h);
+            }
+            slot += n;
+        }
+        h.finish()
     }
 
     /// The sections other than omnichannel, rows keyed by room (a room moving

@@ -982,6 +982,7 @@ impl App {
     // --- update ----------------------------------------------------------------
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let flushes = matches!(message, Message::FlushImages);
         let task = self.update_inner(message);
         self.reconcile_prefs();
         let after = self.after_update();
@@ -990,6 +991,10 @@ impl App {
         let unread = self.unread_hook();
         let unread = Task::batch([unread, self.omni_after_update()]);
         self.drop_orphaned_read_all();
+        // The frame to come may show less: looked at once after it.
+        if !flushes && self.images.is_crowded() {
+            images::VIEW_MISSES.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         Task::batch([task, after, confirm, unused, unread])
     }
 

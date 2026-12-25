@@ -194,10 +194,11 @@ pub async fn fetch_image(
     };
     let too_large = || t!("e2e.image_too_large").into_owned();
     let r = async {
-        let dl = rest.download(base).await.map_err(|e| {
+        let dl = rest.download_now(base).await.map_err(|e| {
             tracing::debug!(error = %e, "encrypted image download failed");
             FetchError::of(&e, crate::error::user_text(&e))
         })?;
+        let dl = dl.ok_or_else(FetchError::unanswered)?;
         if dl.content_length.is_some_and(|n| n > max_bytes) {
             return Err(too_large().into());
         }

@@ -126,9 +126,10 @@ pub fn view(msg: &Message, rc: &RenderCtx<'_>) -> Option<Element<'static, Render
     let store = rc.workspace.videoconf();
     let state = store.state(&call_id).cloned();
     if !matches!(&state, Some(InfoState::Loaded(v)) if v.is_ended()) {
-        // Unknown or stale: fetched right after this frame.
-        store.want(&call_id);
-        crate::images::VIEW_MISSES.store(true, std::sync::atomic::Ordering::Relaxed);
+        // Unknown: fetched right after this frame.
+        if store.want(&call_id) {
+            crate::images::VIEW_MISSES.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     }
     Some(match state {
         None | Some(InfoState::Loading) => card(

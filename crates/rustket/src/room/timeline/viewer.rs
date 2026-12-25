@@ -84,8 +84,8 @@ impl Viewer {
     /// Shows `image` in the lightbox (fetched right away).
     pub fn open_image(&mut self, image: ImageRef, ctx: &UpdateCtx<'_>) {
         ctx.images.want(ImageRequest {
-            server_id: ctx.server_id.clone(),
-            url: image.url.clone(),
+            full: true,
+            ..ImageRequest::new(ctx.server_id.clone(), image.url.clone())
         });
         self.lightbox = Some(Lightbox { image, zoom: false });
     }
@@ -97,11 +97,15 @@ impl Viewer {
     /// The lightbox, if open (shown as a modal by the room view).
     pub fn overlay(&self, ctx: &ViewCtx<'_>) -> Option<Element<'static, ViewerMsg>> {
         let lb = self.lightbox.as_ref()?;
-        Some(dialogs::lightbox(
-            &lb.image,
-            lb.zoom,
-            ctx.images.get(ctx.server_id, &lb.image.url),
-        ))
+        let (url, preview) = (&lb.image.url, &lb.image.preview);
+        let shown = match ctx.images.get_full(ctx.server_id, url) {
+            Some(full) => dialogs::Picture::Full(full),
+            None => dialogs::Picture::Small {
+                copy: ctx.images.peek(preview),
+                failed: ctx.images.full_failed(url),
+            },
+        };
+        Some(dialogs::lightbox(&lb.image, lb.zoom, shown))
     }
 
     pub fn update(&mut self, msg: ViewerMsg, ctx: &mut UpdateCtx<'_>) -> Action<ViewerMsg> {
@@ -316,6 +320,137 @@ impl Viewer {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::images::{Fetched, Images, Loaded};
+
+    /// What `view` draws at 500 x 400: its texts, how many pixels are red and how
+    /// many blue, and whether it goes on drawing (a spinner).
+    fn seen(view: &dyn Fn() -> Element<'static, ViewerMsg>) -> (String, [usize; 2], bool) {
+        use iced::window::{Event, RedrawRequest};
+        use iced_runtime::user_interface::{Cache, State, UserInterface};
+        let dir = tempfile::tempdir().unwrap();
+        crate::tree_probe::shoot(view(), 500.0, 400.0, dir.path(), "a.png");
+        let png = std::fs::read(dir.path().join("a.png")).unwrap();
+        let (img, _) = crate::images::read(&png, 2_000, 1 << 24).unwrap();
+        let of = |c: [u8; 3]| img.to_rgba8().pixels().filter(|p| p.0[..3] == c).count();
+        let mut renderer = crate::tree_probe::renderer();
+        let size = iced::Size::new(500.0, 400.0);
+        let mut ui = UserInterface::build(view(), size, Cache::new(), &mut renderer);
+        let frame = Event::RedrawRequested(std::time::Instant::now());
+        let (state, _) = ui.update(
+            &[iced::Event::Window(frame)],
+            iced::mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut Vec::new(),
+        );
+        let State::Updated { redraw_request, .. } = state else {
+            panic!("outdated");
+        };
+        let moves = redraw_request != RedrawRequest::Wait;
+        let texts = crate::tree_probe::texts(view()).join("|");
+        (texts, [of([255, 0, 0]), of([0, 0, 255])], moves)
+    }
+
+    fn picture(rgb: [u8; 3], side: u32) -> Loaded {
+        let pixels = [rgb[0], rgb[1], rgb[2], 255].repeat((side * side) as usize);
+        Loaded {
+            handle: iced::widget::image::Handle::from_rgba(side, side, pixels),
+            width: side,
+            height: side,
+        }
+    }
+
+    /// Opened, a picture is asked for in full size; until it comes, and when it
+    /// cannot be fetched, the copy the message shows stands there.
+    #[test]
+    fn the_viewer_shows_the_small_copy_until_the_full_one_is_there() {
+        rust_i18n::set_locale("en");
+        let mut images = Images::new(None);
+        let prefs = rustket_core::config::UiPrefs::default();
+        let sid = rustket_core::ServerId("s".into());
+        let server = rocketchat::ServerUrl::parse("http://localhost:3000").unwrap();
+        let mut ws = rustket_core::Workspace::new();
+        let image = ImageRef {
+            mid: "m".into(),
+            url: "http://localhost:3000/a.png".into(),
+            preview: "http://localhost:3000/thumb-a.png".into(),
+            title: "a.png".into(),
+            mime: None,
+        };
+        let mut v = Viewer::new();
+        let ctx = UpdateCtx {
+            server_id: &sid,
+            server: &server,
+            rid: "r",
+            workspace: &mut ws,
+            session: None,
+            images: &images,
+            prefs: &prefs,
+        };
+        v.open_image(image.clone(), &ctx);
+        let look = |images: &Images| {
+            seen(&|| {
+                let ctx = ViewCtx {
+                    server_id: &sid,
+                    server: &server,
+                    rid: "r",
+                    workspace: &ws,
+                    images,
+                    prefs: &prefs,
+                    connected: true,
+                    panel: None,
+                    uncovered: 0,
+                    now: std::time::Instant::now(),
+                };
+                v.overlay(&ctx).unwrap()
+            })
+        };
+        let full = |images: &mut Images| {
+            let asked = images.take_wanted(|_| true);
+            assert!(asked.iter().all(|r| r.full && r.url == image.url));
+            asked.first().map(crate::images::ImageRequest::key)
+        };
+        let sentence = "The full picture couldn't be loaded";
+        let key = full(&mut images).expect("asked for at once");
+        let (texts, colors, moves) = look(&images);
+        assert!(
+            colors == [0, 0] && moves && !texts.contains(sentence),
+            "{texts}"
+        );
+        let small = Ok(Fetched::Image(picture([255, 0, 0], 100)));
+        images.finish(&sid, 0, image.preview.clone(), small);
+        let (texts, colors, moves) = look(&images);
+        assert!(colors[0] > 5_000 && moves, "{colors:?}");
+        assert!(!texts.contains(sentence) && !texts.contains('×'), "{texts}");
+        assert_eq!(full(&mut images), None, "is on its way");
+
+        images.finish(&sid, 0, key.clone(), Err("gone".into()));
+        let (texts, colors, moves) = look(&images);
+        assert!(colors[0] > 5_000 && !moves, "{colors:?}");
+        assert!(texts.contains(sentence), "{texts}");
+        let whole = Ok(Fetched::Image(picture([0, 0, 255], 300)));
+        images.finish(&sid, 0, key, whole);
+        let (texts, colors, moves) = look(&images);
+        assert!(colors[0] == 0 && colors[1] > 5_000 && !moves, "{colors:?}");
+        assert!(texts.contains("300 × 300"), "{texts}");
+
+        // Without a small copy; the view asks also when nobody did before.
+        let mut images = Images::new(None);
+        look(&images);
+        let key = full(&mut images).expect("asked for by the view");
+        images.finish(&sid, 0, key, Err("gone".into()));
+        let (texts, colors, moves) = look(&images);
+        assert!(texts.contains(sentence) && colors == [0, 0] && !moves);
+        assert!(images.take_wanted(|_| true).is_empty());
+
+        // An SVG is never drawn.
+        let mut images = Images::new(None);
+        look(&images);
+        let key = full(&mut images).expect("asked for by the view");
+        images.finish(&sid, 0, key, Ok(Fetched::Initials));
+        let (texts, _, moves) = look(&images);
+        assert!(texts.contains(sentence) && !moves, "{texts}");
+    }
 
     #[test]
     fn toggles_and_transfers() {
@@ -346,6 +481,7 @@ mod tests {
         let img = ImageRef {
             mid: "m".into(),
             url: "http://localhost:3000/a.png".into(),
+            preview: "http://localhost:3000/small.png".into(),
             title: "a.png".into(),
             mime: Some("image/png".into()),
         };

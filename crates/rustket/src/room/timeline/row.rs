@@ -138,14 +138,13 @@ pub(crate) fn author_name(m: &RcMessage, real_names: bool) -> String {
     shown_name(name).into_owned()
 }
 
-/// Which of the images row `m` shows are loaded (or answered with
-/// initials): rows rebuild when one of their own images arrives, not on
-/// every image load.
+/// What row `m` shows of its images ([`Images::state`]): rows rebuild when
+/// one of their own images arrives or is due again, not on every image load.
 pub(crate) fn images_key(env: &Env<'_>, m: &RcMessage) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
     let mut probe = |url: &str| {
-        (env.images.contains(url) || env.images.shows_initials(url)).hash(&mut h);
+        env.images.state(url).hash(&mut h);
     };
     if let Some(e) = m.emoji.as_deref().filter(|e| !e.is_empty()) {
         probe_custom_emoji(
@@ -186,8 +185,8 @@ pub(crate) fn images_key(env: &Env<'_>, m: &RcMessage) -> u64 {
 }
 
 /// Which of the images the body of `m` shows (custom emoji of the text,
-/// attachment images, link preview images) are loaded or answered with
-/// initials: part of every key of a rendered body.
+/// attachment images, link preview images) are loaded, missing or due again
+/// ([`Images::state`]): part of every key of a rendered body.
 pub(crate) fn body_images_key(
     images: &Images,
     ws: &Workspace,
@@ -197,7 +196,7 @@ pub(crate) fn body_images_key(
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
     let mut probe = |url: &str| {
-        (images.contains(url) || images.shows_initials(url)).hash(&mut h);
+        images.state(url).hash(&mut h);
     };
     probe_custom_emoji(ws, server, &m.msg, &mut probe);
     fn walk(

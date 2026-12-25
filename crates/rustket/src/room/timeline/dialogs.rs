@@ -17,8 +17,9 @@ use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL, font_semibold,
 };
 use rustket_ui::widget::{
-    AvatarShape, avatar, danger_button, dialog, ellipsis, icon_button_with, loading_placeholder,
-    prose, reaction_pill, secondary_button, shown_name, text, text::is_blank,
+    AvatarShape, avatar, danger_button, dialog, ellipsis, empty_state, icon_button_with,
+    loading_placeholder, prose, reaction_pill, secondary_button, shown_name, spinner, text,
+    text::is_blank,
 };
 
 use super::interact::Msg as Message;
@@ -947,12 +948,20 @@ fn member_row<'a>(
 
 static EMPTY: RenderState = RenderState::new();
 
+/// What the lightbox has of its picture.
+#[derive(Clone, Copy)]
+pub enum Picture<'a> {
+    Full(&'a Loaded),
+    /// The full one is on its way or could not be fetched: what the message
+    /// shows of it, if anything.
+    Small {
+        copy: Option<&'a Loaded>,
+        failed: bool,
+    },
+}
+
 /// Full-window image viewer: fit or 1:1 with zoom, open in browser, save.
-pub fn lightbox(
-    img: &ImageRef,
-    zoom: bool,
-    loaded: Option<&Loaded>,
-) -> Element<'static, ViewerMsg> {
+pub fn lightbox(img: &ImageRef, zoom: bool, shown: Picture<'_>) -> Element<'static, ViewerMsg> {
     let tool =
         |i: Icon, label: String, msg: ViewerMsg, active: bool| -> Element<'static, ViewerMsg> {
             icon_button_with(i, Some(msg), label, active, 32.0)
@@ -993,6 +1002,11 @@ pub fn lightbox(
     ]
     .spacing(SPACE_2)
     .align_y(Alignment::Center);
+    let (loaded, failed) = match shown {
+        Picture::Full(l) => (Some(l), false),
+        Picture::Small { copy, failed } => (copy, failed),
+    };
+    let sentence = || t!("room_timeline.image_not_loaded").into_owned();
     let body: Element<'static, ViewerMsg> = match loaded {
         Some(l) if zoom => image::viewer(l.handle.clone())
             .width(Length::Fill)
@@ -1008,16 +1022,21 @@ pub fn lightbox(
         )
         .center(Length::Fill)
         .into(),
+        None if failed => empty_state(Icon::Image, sentence(), String::new()),
         None => loading_placeholder(None),
     };
-    let size = loaded
-        .map(|l| format!("{} × {}", l.width, l.height))
-        .unwrap_or_default();
+    let small = |s: String| text(s).size(TEXT_SMALL).style(style::text_hint);
+    let below: Element<'static, ViewerMsg> = match shown {
+        Picture::Full(l) => small(format!("{} × {}", l.width, l.height)).into(),
+        Picture::Small { copy: None, .. } => small(String::new()).into(),
+        Picture::Small { failed: true, .. } => small(sentence()).into(),
+        Picture::Small { .. } => spinner(16.0),
+    };
     container(
         column![
             header,
             container(body).height(Length::Fill).width(Length::Fill),
-            text(size).size(TEXT_SMALL).style(style::text_hint),
+            below,
         ]
         .spacing(SPACE_3),
     )

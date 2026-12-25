@@ -5,18 +5,28 @@
 //! Safety rules:
 //! - SVG is never parsed. Rocket.Chat's default avatars are SVG letter
 //!   avatars; for them (and any SVG answer) the local initials avatar is shown
-//!   and that decision is cached (memory and disk), so it is not refetched.
+//!   and that decision is cached (memory and disk), so it is not refetched. An
+//!   SVG for the server's own picture counts only when it was asked for with the
+//!   account's credentials: without them the server answers with letters.
 //! - Raster images are decoded here with dimension/allocation limits (no
 //!   decompression bombs), at most [`MAX_CONCURRENT_DECODES`] at a time, and
 //!   avatars are downscaled to [`AVATAR_MAX_PX`] before caching. The disk cache
-//!   stores the small decoded image (PNG), not the source.
+//!   stores the decoded image (PNG, at most [`IMAGE_MAX_PX`]), not the source; the
+//!   memory keeps it at [`SHOWN_MAX`], and as large as the disk has it only for the
+//!   picture viewer ([`Images::get_full`]).
 //! - Downloads are streamed with a byte limit.
 //! - The disk cache lives in `0700` directories, one per server, files `0600`.
 //!   Every server has a cache generation; purging (logout, removal) bumps it and
 //!   results of older generations are dropped by the app, which also does the
 //!   disk write, so in-flight fetches cannot repopulate a purged cache.
-//! - The memory LRU is bounded by entry count and bytes ([`MEMORY_BUDGET`]);
-//!   the initials and failure sets are bounded too ([`MAX_INITIALS`],
+//! - The memory LRU is bounded by entry count and bytes ([`MEMORY_BUDGET`]). What
+//!   the last pass of the views showed is not evicted, so that shown pictures do
+//!   not fetch each other out: it may take one and a half times the bytes (384 MiB)
+//!   and four times the entries. Past the budget those asked for longest ago are
+//!   kept at a quarter of their area, for as long as they are kept; where not even
+//!   that fits, those asked for last stay and the others wait for room (`Crowded`).
+//!   Room is for 932 of the largest at a quarter, or 4096 of any size.
+//!   The initials and failure sets are bounded too ([`MAX_INITIALS`],
 //!   [`MAX_FAILED`]), so a long session does not grow without limit.
 //! - The disk cache is capped ([`set_disk_cap_mb`], Settings → Storage): when
 //!   it grows past the cap the oldest files (by modification time; a hit on a
@@ -29,9 +39,15 @@
 //!
 //! Views only read ([`Images::get`], [`Images::avatar`]). Misses are recorded
 //! and fetched after the next update, or right after the next frame (the app
-//! listens for redraws while [`VIEW_MISSES`] is set). Components should
-//! request what they will show from `update`/`on_changes` with [`Images::want`].
+//! listens for redraws while [`VIEW_MISSES`] is set, which only a request that
+//! is new does). Components should request what they will show from
+//! `update`/`on_changes` with [`Images::want`]. Memoised views take
+//! [`Images::state`] into their key: it changes when they have to ask again.
+//!
+//! A failed fetch is tried again after a pause that doubles ([`pause`]), one
+//! that the network failed also when the server is reached again.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -55,6 +71,8 @@ pub const AVATAR_PX: u32 = 64;
 pub const AVATAR_MAX_PX: u32 = 128;
 /// Other images (attachments) are downscaled to at most this size.
 pub const IMAGE_MAX_PX: u32 = 1600;
+/// The box an image is kept in for the views: twice the largest one they draw.
+pub const SHOWN_MAX: (u32, u32) = (720, 600);
 /// Minimum memory LRU capacity (entries).
 pub const MEMORY_CAPACITY: usize = 1024;
 /// Memory LRU byte budget (decoded RGBA).
@@ -62,14 +80,22 @@ pub const MEMORY_BUDGET: usize = 256 * 1024 * 1024;
 /// Most initials decisions kept in memory (they are cheap to restore from the
 /// disk markers).
 pub const MAX_INITIALS: usize = 50_000;
-/// Most recent failures remembered for the backoff.
+/// Most failures remembered for the backoff, with the pictures that wait for
+/// room. While the views show that many, nothing new is asked for.
 pub const MAX_FAILED: usize = 4096;
+/// Up to this many bytes a picture is a face or an emoji: evicted after the
+/// larger ones, and not made smaller.
+const FACE_BYTES: usize = (AVATAR_MAX_PX * AVATAR_MAX_PX * 4) as usize;
 /// One megabyte (decimal, as Settings → Storage labels the cap).
 pub const MB: u64 = 1_000_000;
 /// Disk entries of URLs without an `etag` are revalidated after this age.
 pub const UNVERSIONED_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
-/// A failed URL is not retried for this long.
-pub const FAILURE_BACKOFF: Duration = Duration::from_secs(300);
+/// First and longest pause after a failure of the network.
+const NETWORK_PAUSE: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(300)];
+/// First and longest pause after a refusal or an image that cannot be shown.
+const REFUSED_PAUSE: [Duration; 2] = [Duration::from_secs(300), Duration::from_secs(3600)];
+/// Timers for pictures that are due again fire at least this far apart.
+const WAKE_MIN: Duration = Duration::from_secs(1);
 /// Largest download accepted.
 pub const MAX_DOWNLOAD_BYTES: u64 = 16 * 1024 * 1024;
 /// Largest source dimension accepted.
@@ -96,11 +122,43 @@ pub static VIEW_MISSES: AtomicBool = AtomicBool::new(false);
 pub struct ImageRequest {
     pub server_id: ServerId,
     pub url: String,
+    /// As large as it is kept on the disk, for the picture viewer.
+    pub full: bool,
+}
+
+/// Ends the key of an image in full size. No request has a NUL in its URL.
+const FULL: &str = "\0full";
+
+/// What an image is known by: its URL, marked for the full size.
+fn key_of(url: &str, full: bool) -> Cow<'_, str> {
+    if full {
+        format!("{url}{FULL}").into()
+    } else {
+        url.into()
+    }
+}
+
+impl ImageRequest {
+    /// The request of a view that draws the image in a box of its own.
+    pub fn new(server_id: ServerId, url: String) -> Self {
+        Self {
+            server_id,
+            url,
+            full: false,
+        }
+    }
+
+    /// The name [`Images::finish`] knows it by.
+    pub fn key(&self) -> String {
+        key_of(&self.url, self.full).into_owned()
+    }
 }
 
 /// Decoded image ready for widgets.
 #[derive(Debug, Clone)]
 pub struct Loaded {
+    /// May have fewer pixels than `width` and `height` say, which the views
+    /// lay it out by.
     pub handle: image::Handle,
     pub width: u32,
     pub height: u32,
@@ -110,12 +168,39 @@ impl Loaded {
     fn bytes(&self) -> usize {
         (self.width as usize * self.height as usize * 4).max(64)
     }
+
+    /// The same picture with a quarter of its pixels.
+    fn quarter(&self) -> image::Handle {
+        let image::Handle::Rgba {
+            width,
+            height,
+            pixels,
+            ..
+        } = &self.handle
+        else {
+            return self.handle.clone();
+        };
+        let all = ::image::ImageBuffer::<::image::Rgba<u8>, _>::from_raw(
+            *width,
+            *height,
+            pixels.as_ref(),
+        );
+        let Some(all) = all else {
+            return self.handle.clone();
+        };
+        let (w, h) = ((width / 2).max(1), (height / 2).max(1));
+        let small = ::image::imageops::thumbnail(&all, w, h);
+        image::Handle::from_rgba(w, h, small.into_raw())
+    }
 }
 
 /// What a fetch produced.
 #[derive(Debug, Clone)]
 pub enum Fetched {
     Image(Loaded),
+    /// The copy on the disk is old and the network failed: shown, and asked for
+    /// again like a failure.
+    Old(Loaded),
     /// The source is SVG (e.g. a default letter avatar): use initials.
     Initials,
 }
@@ -127,13 +212,27 @@ pub struct FetchError {
     /// The network or a server that is down, not the picture: worth another
     /// try once the server is reached again ([`Images::retry_failed`]).
     pub network: bool,
+    /// Not tried: where it leads is allowed or not only by the server's next
+    /// answer (`RestClient::download_now`).
+    pub unanswered: bool,
 }
 
 impl FetchError {
     fn timed_out() -> Self {
+        Self::network("image fetch timed out")
+    }
+
+    fn network(text: &str) -> Self {
         Self {
-            text: "image fetch timed out".into(),
             network: true,
+            ..text.into()
+        }
+    }
+
+    pub fn unanswered() -> Self {
+        Self {
+            unanswered: true,
+            ..Self::network("waits for the server")
         }
     }
 
@@ -141,8 +240,8 @@ impl FetchError {
     pub fn of(e: &rocketchat::Error, text: String) -> Self {
         use rocketchat::Error as E;
         Self {
-            text,
             network: e.is_transient() || matches!(e, E::Http(_) | E::Io(_)),
+            ..text.into()
         }
     }
 }
@@ -152,6 +251,7 @@ impl From<String> for FetchError {
         Self {
             text,
             network: false,
+            unanswered: false,
         }
     }
 }
@@ -178,7 +278,58 @@ pub struct FetchResult {
 
 struct Entry {
     loaded: Loaded,
+    /// Of the pixels that are kept.
+    bytes: usize,
+    /// Kept at a quarter of its area.
+    small: bool,
     used: Cell<u64>,
+    /// The last pass of the views that showed it.
+    seen: Cell<u64>,
+    /// The last pass that showed it in a list beside the rooms.
+    beside: Cell<u64>,
+    /// When it was asked for: a higher number later.
+    asked: u64,
+    /// Another one for every picture and size that comes here.
+    stamp: u64,
+}
+
+impl Entry {
+    fn is_face(&self) -> bool {
+        self.loaded.bytes() <= FACE_BYTES
+    }
+}
+
+/// There was no room for a shown picture: asked for again as soon as there is
+/// ([`Images::make_way`]), or when it is shown anew.
+struct Crowded {
+    /// What it takes at a quarter of its area.
+    bytes: usize,
+    asked: u64,
+    seen: Cell<u64>,
+    /// Room is kept for it.
+    called: bool,
+}
+
+/// What a view shows of an image: part of the key of a memoised one. It changes
+/// when the image comes, goes or is another one, when a fetch failed and when it
+/// is to be asked for again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct State {
+    /// 0: nothing, 1: initials, else the picture's [`Entry::stamp`].
+    shown: u64,
+    /// The last failure's [`Failed::stamp`], or 0.
+    failed: u64,
+    due: bool,
+    /// Waits for room.
+    crowded: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Queued {
+    /// (batch, order): later batches are served first.
+    at: (u64, u64),
+    /// Given back because the server had not answered yet.
+    unanswered: bool,
 }
 
 pub struct Images {
@@ -187,29 +338,71 @@ pub struct Images {
     initials: HashSet<String>,
     bytes: usize,
     clock: Cell<u64>,
+    /// Passes of the views so far ([`Self::begin_pass`]).
+    pass: Cell<u64>,
     capacity: usize,
     budget: usize,
     /// URL → running fetch.
     in_flight: HashMap<String, InFlight>,
     failed: HashMap<String, Failed>,
-    /// Queued requests → (batch, order): later batches are served first.
-    wanted: RefCell<HashMap<ImageRequest, (u64, u64)>>,
+    crowded: HashMap<String, Crowded>,
+    /// When the timer for the next failed fetch that is due fires.
+    wake: Option<Instant>,
+    wanted: RefCell<HashMap<ImageRequest, Queued>>,
     /// Current batch (bumped by every [`Self::take_wanted`]) and order counter.
     want_batch: Cell<u64>,
     want_seq: Cell<u64>,
     generations: HashMap<ServerId, u64>,
     disk_dir: Option<PathBuf>,
-    /// Bumped whenever what [`Self::get`] returns may have changed.
-    revision: u64,
-    /// Per server: bumped when one of its URLs got an image or an initials
-    /// decision, or its entries were dropped (not on failures).
-    server_revisions: HashMap<ServerId, u64>,
+    /// How far the tests' clock is ahead.
+    #[cfg(test)]
+    ahead: Duration,
 }
 
 struct Failed {
-    at: Instant,
     server_id: ServerId,
     network: bool,
+    /// In a row, of the same kind.
+    tries: u32,
+    at: Instant,
+    pause: Duration,
+    /// Not asked for before.
+    due: Instant,
+    /// The last pass of the views that showed it.
+    seen: Cell<u64>,
+    /// A reconnect ended a pause early since it was last there.
+    forgiven: bool,
+    /// When it had failed the time before.
+    previous: Option<Instant>,
+    /// Another one for every failure: one that is due at once is told from the
+    /// one before, for which the views have asked already.
+    stamp: u64,
+}
+
+/// How long a URL that failed `tries` times in a row is not asked for.
+fn pause(network: bool, tries: u32) -> Duration {
+    let [first, longest] = if network {
+        NETWORK_PAUSE
+    } else {
+        REFUSED_PAUSE
+    };
+    first
+        .saturating_mul(1 << tries.saturating_sub(1).min(16))
+        .min(longest)
+}
+
+impl Failed {
+    /// The server is reached again: due now. Once that did not help, only when the
+    /// last two tries are further apart than the pause, as the connection may come
+    /// and go.
+    fn forgive(&mut self, now: Instant) {
+        let rare = |t| now.duration_since(t) >= self.pause;
+        let may = !self.forgiven || self.previous.is_none_or(rare);
+        if self.network && self.due > now && may {
+            self.due = now;
+            self.forgiven = true;
+        }
+    }
 }
 
 struct InFlight {
@@ -220,6 +413,8 @@ struct InFlight {
     old: bool,
     /// Counted in the server's own pool ([`MAX_FETCHES_PER_SERVER`]).
     own: bool,
+    started: Instant,
+    asked: u64,
 }
 
 impl Default for Images {
@@ -239,18 +434,36 @@ impl Images {
             initials: HashSet::new(),
             bytes: 0,
             clock: Cell::new(0),
+            pass: Cell::new(1),
             capacity: MEMORY_CAPACITY,
             budget: MEMORY_BUDGET,
             in_flight: HashMap::new(),
-            server_revisions: HashMap::new(),
             failed: HashMap::new(),
+            crowded: HashMap::new(),
+            wake: None,
             wanted: RefCell::new(HashMap::new()),
             want_batch: Cell::new(0),
             want_seq: Cell::new(0),
             generations: HashMap::new(),
             disk_dir,
-            revision: 0,
+            #[cfg(test)]
+            ahead: Duration::ZERO,
         }
+    }
+
+    /// The clock of the timers, which a test can stop.
+    fn now(&self) -> Instant {
+        let now = tokio::time::Instant::now().into_std();
+        #[cfg(test)]
+        return now + self.ahead;
+        #[cfg(not(test))]
+        now
+    }
+
+    /// The views are built anew: what they show from here on is what
+    /// [`Self::evict`] spares.
+    pub fn begin_pass(&self) {
+        self.pass.set(self.pass.get().wrapping_add(1));
     }
 
     /// Avatar URL for a room-list avatar (with `etag` when known).
@@ -272,49 +485,111 @@ impl Images {
     /// The loaded image or `None` (also for initials); a miss is recorded for
     /// [`Self::take_wanted`].
     pub fn get(&self, server_id: &ServerId, url: &str) -> Option<&Loaded> {
-        match self.cache.get(url) {
-            Some(e) => {
-                self.touch(e);
-                Some(&e.loaded)
-            }
-            None => {
-                if !self.initials.contains(url) {
-                    self.want(ImageRequest {
-                        server_id: server_id.clone(),
-                        url: url.to_owned(),
-                    });
-                    VIEW_MISSES.store(true, Ordering::Relaxed);
-                }
-                None
-            }
+        self.show(server_id, url, false)
+    }
+
+    /// [`Self::get`] in full size: `None` also while only the small one is there.
+    pub fn get_full(&self, server_id: &ServerId, url: &str) -> Option<&Loaded> {
+        self.show(server_id, url, true)
+    }
+
+    fn show(&self, server_id: &ServerId, url: &str, full: bool) -> Option<&Loaded> {
+        let key = key_of(url, full);
+        if self.asks(&key)
+            && self.want(ImageRequest {
+                full,
+                ..ImageRequest::new(server_id.clone(), url.to_owned())
+            })
+        {
+            VIEW_MISSES.store(true, Ordering::Relaxed);
+        }
+        self.see(&key);
+        self.cache.get(&*key).map(|e| &e.loaded)
+    }
+
+    /// The image as [`Self::get`] would give it, without asking for it.
+    pub fn peek(&self, url: &str) -> Option<&Loaded> {
+        self.see(url);
+        self.cache.get(url).map(|e| &e.loaded)
+    }
+
+    /// Whether the last try to fetch `url` in full size failed, or gave an SVG.
+    pub fn full_failed(&self, url: &str) -> bool {
+        let key = key_of(url, true);
+        self.failed.contains_key(&*key) || self.initials.contains(&*key)
+    }
+
+    /// What a memoised view of `url` shows, which counts as shown.
+    pub fn state(&self, url: &str) -> State {
+        self.see(url);
+        let failed = self.failed.get(url);
+        State {
+            shown: match self.cache.get(url) {
+                Some(e) => e.stamp,
+                None => u64::from(self.initials.contains(url)),
+            },
+            failed: failed.map_or(0, |f| f.stamp),
+            due: failed.is_some_and(|f| f.due <= self.now()),
+            crowded: self.crowded.get(url).is_some_and(|c| !c.called),
         }
     }
 
-    fn touch(&self, e: &Entry) {
+    /// [`Self::state`] of a face in a list that stands beside the rooms: it keeps
+    /// its place whatever a room shows. A failure changes nothing until it is due.
+    pub fn face_state(&self, url: &str) -> State {
+        if let Some(e) = self.cache.get(url) {
+            e.beside.set(self.pass.get());
+        }
+        let state = self.state(url);
+        State {
+            failed: if state.due { state.failed } else { 0 },
+            ..state
+        }
+    }
+
+    /// The pass shows what is known by `key`, or that it is missing.
+    fn see(&self, key: &str) {
+        let pass = self.pass.get();
+        if let Some(e) = self.cache.get(key) {
+            self.touch(e);
+            e.seen.set(pass);
+        }
+        if let Some(f) = self.failed.get(key) {
+            f.seen.set(pass);
+        }
+        if let Some(c) = self.crowded.get(key) {
+            c.seen.set(pass);
+        }
+    }
+
+    fn tick(&self) -> u64 {
         self.clock.set(self.clock.get() + 1);
-        e.used.set(self.clock.get());
+        self.clock.get()
+    }
+
+    fn next_seq(&self) -> u64 {
+        let seq = self.want_seq.get();
+        self.want_seq.set(seq.wrapping_add(1));
+        seq
+    }
+
+    fn touch(&self, e: &Entry) {
+        e.used.set(self.tick());
+    }
+
+    /// Whether the image known by `key` is to be fetched: nothing of it is there
+    /// and no fetch runs, or the last one failed and its pause is over.
+    fn asks(&self, key: &str) -> bool {
+        !self.in_flight.contains_key(key)
+            && self.crowded.get(key).is_none_or(|c| c.called)
+            && match self.failed.get(key) {
+                Some(f) => f.due <= self.now(),
+                None => !self.cache.contains_key(key) && !self.initials.contains(key),
+            }
     }
 
     pub fn contains(&self, url: &str) -> bool {
         self.cache.contains_key(url)
-    }
-
-    /// Changes whenever a cached image or initials decision was added or
-    /// dropped: a key for memoised views that show images.
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    /// Like [`Self::revision`] but only for one server's URLs: a key for
-    /// views that show only that server's images (the sidebar).
-    pub fn server_revision(&self, server_id: &ServerId) -> u64 {
-        self.server_revisions.get(server_id).copied().unwrap_or(0)
-    }
-
-    fn bump(&mut self, server_id: &ServerId) {
-        self.revision = self.revision.wrapping_add(1);
-        let r = self.server_revisions.entry(server_id.clone()).or_default();
-        *r = r.wrapping_add(1);
     }
 
     pub fn shows_initials(&self, url: &str) -> bool {
@@ -340,38 +615,47 @@ impl Images {
     }
 
     /// Records a request (deduplicated; skips cached, initials, in-flight and
-    /// recently failed URLs). A cached entry counts as used (LRU).
-    pub fn want(&self, req: ImageRequest) {
-        if let Some(e) = self.cache.get(&req.url) {
+    /// recently failed URLs). A cached entry counts as used (LRU). Whether the
+    /// request is new.
+    pub fn want(&self, req: ImageRequest) -> bool {
+        let key = key_of(&req.url, req.full);
+        if let Some(e) = self.cache.get(&*key) {
             self.touch(e);
-            return;
         }
-        if self.initials.contains(&req.url) || self.in_flight.contains_key(&req.url) {
-            return;
-        }
-        if let Some(f) = self.failed.get(&req.url)
-            && f.at.elapsed() < FAILURE_BACKOFF
-        {
-            return;
+        if !self.asks(&key) || req.url.contains('\0') {
+            return false;
         }
         let batch = self.want_batch.get();
-        let seq = self.want_seq.get();
-        self.want_seq.set(seq.wrapping_add(1));
+        let seq = self.next_seq();
         let mut w = self.wanted.borrow_mut();
         match w.get_mut(&req) {
             // Asked again in a later frame: it is still on screen.
-            Some(at) if at.0 != batch => *at = (batch, seq),
+            Some(q) if q.at.0 != batch => q.at = (batch, seq),
             Some(_) => {}
             None => {
-                w.insert(req, (batch, seq));
+                let at = (batch, seq);
+                w.insert(
+                    req,
+                    Queued {
+                        at,
+                        unanswered: false,
+                    },
+                );
+                return true;
             }
         }
+        false
     }
 
     /// Number of queued requests.
     #[cfg(test)]
     pub(crate) fn queued(&self) -> usize {
         self.wanted.borrow().len()
+    }
+
+    /// Number of running fetches.
+    pub fn fetching(&self) -> usize {
+        self.in_flight.len()
     }
 
     pub fn has_wanted(&self) -> bool {
@@ -382,9 +666,22 @@ impl Images {
     /// [`MAX_FETCHES_PER_SERVER`] running for which `own` holds (the server's
     /// asset routes, `ServerUrl::is_credentialed_asset`) and
     /// [`MAX_FOREIGN_FETCHES_PER_SERVER`] for the rest; the most recently
-    /// requested first (in request order within a batch). The rest stay queued.
+    /// requested first (in request order within a batch), what failed before last.
+    /// The rest stay queued,
+    /// and what is new does while the views show [`MAX_FAILED`] that are missing.
     pub fn take_wanted(&mut self, own: impl Fn(&ImageRequest) -> bool) -> Vec<ImageRequest> {
+        self.take_ready(|r, _| Some(own(r)))
+    }
+
+    /// [`Self::take_wanted`] where `own` may say that a request cannot go out
+    /// yet (`None`): it stays queued and holds no slot. Its second argument is
+    /// whether the request was given back unanswered ([`FetchError::unanswered`]).
+    pub fn take_ready(
+        &mut self,
+        own: impl Fn(&ImageRequest, bool) -> Option<bool>,
+    ) -> Vec<ImageRequest> {
         self.want_batch.set(self.want_batch.get().wrapping_add(1));
+        self.make_way();
         let mut running: HashMap<(ServerId, bool), usize> = HashMap::new();
         for f in self.in_flight.values() {
             *running.entry((f.server_id.clone(), f.own)).or_default() += 1;
@@ -404,26 +701,49 @@ impl Images {
         if w.keys().all(|r| both_full(&r.server_id)) {
             return Vec::new();
         }
-        let mut queued: Vec<(ImageRequest, (u64, u64))> = w.drain().collect();
-        queued.sort_unstable_by(|a, b| b.1.0.cmp(&a.1.0).then(a.1.1.cmp(&b.1.1)));
+        let mut queued: Vec<(ImageRequest, Queued)> = w.drain().collect();
+        // What failed before goes last: it may hang once more.
+        queued.sort_by_cached_key(|(r, q)| {
+            let failed = self.failed.contains_key(&*key_of(&r.url, r.full));
+            (failed, std::cmp::Reverse(q.at.0), q.at.1)
+        });
         let mut out = Vec::new();
-        for (req, at) in queued {
-            if self.in_flight.contains_key(&req.url) {
+        let marked =
+            |s: &Self, key: &str| s.failed.contains_key(key) || s.crowded.contains_key(key);
+        // Each that runs may fail.
+        let mut marks = self.failed.len()
+            + self.crowded.len()
+            + self.in_flight.keys().filter(|k| !marked(self, k)).count();
+        for (req, q) in queued {
+            let name = req.key();
+            if self.in_flight.contains_key(&name) {
                 continue;
             }
-            let key = (req.server_id.clone(), own(&req));
+            let new = !marked(self, &name);
+            if new && marks >= MAX_FAILED {
+                w.insert(req, q);
+                continue;
+            }
+            let Some(own) = own(&req, q.unanswered) else {
+                w.insert(req, q);
+                continue;
+            };
+            let key = (req.server_id.clone(), own);
             if full(&key, &running) {
-                w.insert(req, at);
+                w.insert(req, q);
                 continue;
             }
             *running.entry(key.clone()).or_default() += 1;
+            marks += usize::from(new);
             self.in_flight.insert(
-                req.url.clone(),
+                name,
                 InFlight {
                     server_id: key.0,
                     generation: self.generations.get(&req.server_id).copied().unwrap_or(0),
                     old: false,
                     own: key.1,
+                    started: self.now(),
+                    asked: q.at.1,
                 },
             );
             out.push(req);
@@ -461,7 +781,8 @@ impl Images {
         self.bytes
     }
 
-    /// Applies a fetch result of generation `generation` for `server_id`.
+    /// Applies a fetch result of generation `generation` for `server_id`; `url`
+    /// is the request's [`ImageRequest::key`].
     /// Returns `false` (and drops the result) when the cache was purged since.
     pub fn finish(
         &mut self,
@@ -471,113 +792,318 @@ impl Images {
         result: Result<Fetched, FetchError>,
     ) -> bool {
         // A result of an older generation must not free a newer fetch's slot.
-        let old = match self.in_flight.get(&url) {
-            Some(f) if &f.server_id == server_id && f.generation == generation => {
-                let old = f.old;
-                self.in_flight.remove(&url);
-                old
-            }
-            _ => false,
+        let current = |f: &InFlight| &f.server_id == server_id && f.generation == generation;
+        let fetch = match self.in_flight.get(&url) {
+            Some(f) if current(f) => self.in_flight.remove(&url),
+            _ => None,
         };
         if generation != self.generation(server_id) {
             return false;
         }
-        let again = old && matches!(&result, Err(e) if e.network);
-        if result.is_ok() || again {
-            self.bump(server_id);
-        }
+        self.crowded.remove(&url);
+        let (old, asked, took) = match fetch {
+            Some(f) => (f.old, f.asked, self.now().duration_since(f.started)),
+            None => (false, self.next_seq(), Duration::ZERO),
+        };
         match result {
             Ok(Fetched::Image(img)) => {
-                self.failed.remove(&url);
                 self.initials.remove(&url);
-                self.insert(url, img);
+                self.failed.remove(&url);
+                self.insert(url, img, asked);
+            }
+            Ok(Fetched::Old(img)) => {
+                if !self.cache.contains_key(&url) {
+                    self.insert(url.clone(), img, asked);
+                }
+                self.fail(server_id, url, true, old, took);
             }
             Ok(Fetched::Initials) => {
                 self.failed.remove(&url);
+                // An older picture.
+                self.remove(&url);
                 if self.initials.len() >= MAX_INITIALS {
                     // Restored from the disk markers when shown again.
                     self.initials.clear();
                 }
                 self.initials.insert(url);
             }
-            // As a failure of before the reconnect: asked for again.
-            Err(e) if again => {
-                tracing::debug!(error = %e.text, "image fetch over an old connection failed");
+            Err(e) if e.unanswered => {
+                let (url, full) = match url.strip_suffix(FULL) {
+                    Some(url) => (url.to_owned(), true),
+                    None => (url, false),
+                };
+                let at = (self.want_batch.get(), self.next_seq());
+                let req = ImageRequest {
+                    full,
+                    ..ImageRequest::new(server_id.clone(), url)
+                };
+                let unanswered = true;
+                self.wanted
+                    .borrow_mut()
+                    .insert(req, Queued { at, unanswered });
             }
             Err(e) => {
                 tracing::debug!(error = %e.text, "image fetch failed");
-                if self.failed.len() >= MAX_FAILED {
-                    self.failed.retain(|_, f| f.at.elapsed() < FAILURE_BACKOFF);
-                    if self.failed.len() >= MAX_FAILED {
-                        self.failed.clear();
-                    }
-                }
-                self.failed.insert(
-                    url,
-                    Failed {
-                        at: Instant::now(),
-                        server_id: server_id.clone(),
-                        network: e.network,
-                    },
-                );
+                self.fail(server_id, url, e.network, old, took);
             }
         }
         true
     }
 
+    /// Remembers a failure after a try that `took` so long: the pause is not
+    /// shorter, so that what hangs leaves the slots to others. One over a
+    /// connection of before the last reconnect (`old`) counts as failed before it.
+    fn fail(
+        &mut self,
+        server_id: &ServerId,
+        url: String,
+        network: bool,
+        old: bool,
+        took: Duration,
+    ) {
+        let now = self.now();
+        let before = self.failed.remove(&url);
+        self.forget_marks();
+        let tries = match &before {
+            Some(f) if f.network == network => f.tries.saturating_add(1),
+            _ => 1,
+        };
+        let pause = pause(network, tries).max(took);
+        let mut failed = Failed {
+            server_id: server_id.clone(),
+            network,
+            tries,
+            at: now,
+            pause,
+            due: now + pause,
+            seen: Cell::new(self.pass.get()),
+            forgiven: before.as_ref().is_some_and(|f| f.forgiven),
+            previous: before.map(|f| f.at),
+            stamp: self.tick(),
+        };
+        if old {
+            failed.forgive(now);
+        }
+        self.failed.insert(url, failed);
+    }
+
+    /// Where there may be [`MAX_FAILED`] missing pictures, should all that are asked
+    /// for fail, only those stay remembered that the last pass showed: a view that
+    /// shows one asks again when it is forgotten.
+    fn forget_marks(&mut self) {
+        let asked = self.in_flight.len() + self.wanted.borrow().len();
+        if self.failed.len() + self.crowded.len() + asked >= MAX_FAILED {
+            let pass = self.pass.get();
+            self.failed.retain(|_, f| f.seen.get() == pass);
+        }
+    }
+
     /// The server is reached again: the pictures it asked for that failed
-    /// with a network error are forgotten, so the views that show them ask
-    /// again (their memoised parts too: the revision moves). What the server
-    /// refused, or cannot be decoded, waits its [`FAILURE_BACKOFF`].
+    /// with a network error are due, so the views that show them ask again
+    /// (their memoised parts too: [`Self::state`] changes). A picture that failed
+    /// after that once more is not due at every reconnect ([`Failed::forgive`]).
+    /// What the server refused, or cannot be decoded, waits its [`pause`].
     pub fn retry_failed(&mut self, server_id: &ServerId) {
         for f in self.in_flight.values_mut() {
             f.old |= &f.server_id == server_id;
         }
-        let before = self.failed.len();
-        self.failed
-            .retain(|_, f| !(f.network && &f.server_id == server_id));
-        if self.failed.len() != before {
-            self.bump(server_id);
+        let now = self.now();
+        for f in self.failed.values_mut() {
+            if &f.server_id == server_id {
+                f.forgive(now);
+            }
         }
     }
 
-    fn insert(&mut self, url: String, img: Loaded) {
-        self.revision = self.revision.wrapping_add(1);
-        self.clock.set(self.clock.get() + 1);
-        self.bytes += img.bytes();
-        if let Some(old) = self.cache.insert(
-            url,
-            Entry {
-                loaded: img,
-                used: Cell::new(self.clock.get()),
-            },
-        ) {
-            self.bytes -= old.loaded.bytes();
+    /// How long until the views have to be built again for a failed picture
+    /// that is due then, when no timer for it runs yet. A picture that nobody
+    /// asks for again is waited for once.
+    pub fn next_wake(&mut self) -> Option<Duration> {
+        let now = self.now();
+        let due = self
+            .failed
+            .values()
+            .map(|f| f.due)
+            .filter(|d| *d > now)
+            .min()?
+            .max(now + WAKE_MIN);
+        if self.wake.is_some_and(|w| w > now && w <= due) {
+            return None;
         }
+        self.wake = Some(due);
+        Some(due.duration_since(now))
+    }
+
+    /// Keeps `img`, or what there is room for ([`Self::evict`]).
+    fn insert(&mut self, url: String, img: Loaded, asked: u64) {
+        self.remove(&url);
+        let now = self.tick();
+        let bytes = img.bytes();
+        self.bytes += bytes;
+        let entry = Entry {
+            loaded: img,
+            bytes,
+            small: false,
+            used: Cell::new(now),
+            seen: Cell::new(self.pass.get()),
+            beside: Cell::new(0),
+            asked,
+            stamp: now + 1,
+        };
+        self.cache.insert(url, entry);
         self.evict();
+        self.shrink();
+        self.crowd_out();
     }
 
-    /// Evicts least recently used entries down to 90% of the limits.
+    fn remove(&mut self, key: &str) -> Option<Entry> {
+        let e = self.cache.remove(key)?;
+        self.bytes -= e.bytes;
+        Some(e)
+    }
+
+    /// Past the budget pictures are kept at a quarter of their area, which is as
+    /// sharp on a screen of a plain scale: those asked for longest ago first. The
+    /// viewer's stays, and so do faces.
+    fn shrink(&mut self) {
+        if self.bytes <= self.budget {
+            return;
+        }
+        let pass = self.pass.get();
+        let mut by_ask: Vec<_> = self
+            .cache
+            .iter()
+            .filter(|(k, e)| !e.small && !e.is_face() && !k.ends_with(FULL))
+            .map(|(k, e)| (e.seen.get() == pass, e.asked, k.clone()))
+            .collect();
+        by_ask.sort_unstable();
+        for (.., k) in by_ask {
+            if self.bytes <= self.budget {
+                break;
+            }
+            let stamp = self.tick() + 1;
+            if let Some(e) = self.cache.get_mut(&k) {
+                e.loaded.handle = e.loaded.quarter();
+                let bytes = (e.bytes / 4).max(64);
+                self.bytes -= e.bytes - bytes;
+                (e.bytes, e.small, e.stamp) = (bytes, true, stamp);
+            }
+        }
+    }
+
+    /// Evicts least recently used entries down to 90% of a limit passed, but none
+    /// that was shown, or came, since the last pass of the views began. Faces go
+    /// after the larger ones, and not for their bytes while they are few.
     fn evict(&mut self) {
         if self.cache.len() <= self.capacity && self.bytes <= self.budget {
             return;
         }
-        let max_entries = self.capacity - self.capacity / 10;
+        // Too heavy, but not too many: none goes for its number.
+        let max_entries = match self.capacity {
+            n if self.cache.len() > n => n - n / 10,
+            n => n,
+        };
         let max_bytes = self.budget - self.budget / 10;
-        let mut by_age: Vec<(u64, String)> = self
+        let pass = self.pass.get();
+        let faces = self.cache.values().filter(|e| e.is_face());
+        let mut faces: usize = faces.map(|e| e.bytes).sum();
+        let mut by_age: Vec<(bool, u64, String)> = self
             .cache
             .iter()
-            .map(|(k, e)| (e.used.get(), k.clone()))
+            .filter(|(_, e)| e.seen.get() != pass)
+            .map(|(k, e)| (e.is_face(), e.used.get(), k.clone()))
             .collect();
         by_age.sort_unstable();
-        for (_, k) in by_age {
-            if self.cache.len() <= max_entries && self.bytes <= max_bytes {
+        for (face, _, k) in by_age {
+            let heavy = self.bytes > max_bytes && !(face && faces <= self.budget / 8);
+            if self.cache.len() <= max_entries && !heavy {
                 break;
             }
-            if let Some(e) = self.cache.remove(&k) {
-                self.bytes -= e.loaded.bytes();
+            if let Some(e) = self.remove(&k) {
+                faces -= if face { e.bytes } else { 0 };
             }
         }
+    }
+
+    /// The most that shown pictures take: entries and bytes.
+    fn most(&self) -> (usize, usize) {
+        (self.capacity * 4, self.budget / 2 * 3)
+    }
+
+    /// Brings what [`Self::evict`] and [`Self::shrink`] left under [`Self::most`],
+    /// one picture in full size aside: the viewer shows one, for which there is
+    /// always room. Those asked for longest ago go, and wait, the faces of a list
+    /// beside the rooms last.
+    fn crowd_out(&mut self) {
+        let (most, most_bytes) = self.most();
+        let of_viewer = self.cache.iter().filter(|(k, _)| k.ends_with(FULL));
+        let (n, bytes) = of_viewer.fold((0, 0), |(n, b), (_, e)| (n + 1, b + e.bytes));
+        let over = |s: &Self| (s.cache.len() - n > most, s.bytes - bytes > most_bytes);
+        if over(self) == (false, false) {
+            return;
+        }
+        let pass = self.pass.get();
+        let keys = self.cache.iter().filter(|(k, _)| !k.ends_with(FULL));
+        let mut by_ask: Vec<_> = keys
+            .map(|(k, e)| {
+                let [shown, beside] = [&e.seen, &e.beside].map(|p| p.get() == pass);
+                (shown, beside, e.asked, k.clone(), e.is_face())
+            })
+            .collect();
+        by_ask.sort_unstable();
+        // For their bytes the faces go last.
+        for faces in [false, true] {
+            for (shown, _, asked, k, face) in &by_ask {
+                let (many, heavy) = over(self);
+                if !many && !heavy {
+                    return;
+                }
+                if (many || faces || !face)
+                    && let Some(e) = self.remove(k)
+                    && *shown
+                {
+                    let waits = Crowded {
+                        bytes: e.bytes,
+                        asked: *asked,
+                        seen: Cell::new(pass),
+                        called: false,
+                    };
+                    self.crowded.insert(k.clone(), waits);
+                }
+            }
+        }
+    }
+
+    /// Calls the pictures that wait for room and fit beside what is kept, so that
+    /// none has to go for them: those asked for last first. One that the last pass
+    /// did not show waits no more.
+    fn make_way(&mut self) {
+        self.evict();
+        let pass = self.pass.get();
+        self.crowded.retain(|_, c| c.seen.get() == pass);
+        self.forget_marks();
+        if self.crowded.values().all(|c| c.called) {
+            return;
+        }
+        let (most, most_bytes) = self.most();
+        let kept = self.cache.iter().filter(|(k, _)| !k.ends_with(FULL));
+        let called = self.crowded.values().filter(|c| c.called);
+        let taken = kept.map(|(_, e)| e.bytes).chain(called.map(|c| c.bytes));
+        let (mut n, mut bytes) = taken.fold((0, 0), |(n, sum), b| (n + 1, sum + b));
+        let mut waiting: Vec<_> = self.crowded.values_mut().filter(|c| !c.called).collect();
+        waiting.sort_unstable_by_key(|c| std::cmp::Reverse(c.asked));
+        for c in waiting {
+            if n < most && bytes + c.bytes <= most_bytes {
+                (n, bytes) = (n + 1, bytes + c.bytes);
+                c.called = true;
+            }
+        }
+    }
+
+    /// Whether something waits for the views to show less: worth a look at what
+    /// the next pass shows.
+    pub fn is_crowded(&self) -> bool {
+        !self.crowded.is_empty() || self.failed.len() >= MAX_FAILED && self.has_wanted()
     }
 
     /// Drops cached avatars of a user / room (memory and disk) after an
@@ -607,14 +1133,9 @@ impl Images {
         };
         let mut dropped: Vec<String> = self.cache.keys().filter(|u| matches(u)).cloned().collect();
         dropped.extend(self.initials.iter().filter(|u| matches(u)).cloned());
-        if !dropped.is_empty() {
-            self.bump(server_id);
-        }
         let dir = self.server_dir(server_id);
         for url in &dropped {
-            if let Some(e) = self.cache.remove(url) {
-                self.bytes -= e.loaded.bytes();
-            }
+            self.remove(url);
             self.initials.remove(url);
             self.failed.remove(url);
             if let Some(dir) = &dir {
@@ -624,10 +1145,7 @@ impl Images {
             }
         }
         for url in &dropped {
-            self.want(ImageRequest {
-                server_id: server_id.clone(),
-                url: url.clone(),
-            });
+            self.want(ImageRequest::new(server_id.clone(), url.clone()));
         }
         dropped
     }
@@ -643,35 +1161,23 @@ impl Images {
             .retain(|r, _| &r.server_id != server_id);
     }
 
-    /// Drops a request taken by [`Self::take_wanted`] without fetching it
-    /// and without counting a failure.
-    pub fn abandon(&mut self, req: &ImageRequest) {
-        if self
-            .in_flight
-            .get(&req.url)
-            .is_some_and(|f| f.server_id == req.server_id)
-        {
-            self.in_flight.remove(&req.url);
-        }
-    }
-
     /// Forgets everything of a server (logout, removal) and bumps its cache
     /// generation. Returns the disk directory to delete (off the UI thread).
     pub fn purge_server(&mut self, server_id: &ServerId, server: &ServerUrl) -> Option<PathBuf> {
         *self.generations.entry(server_id.clone()).or_default() += 1;
-        self.bump(server_id);
         let prefix = format!("{}/", server.as_str());
         let mut freed = 0;
         self.cache.retain(|k, e| {
             let keep = !k.starts_with(&prefix);
             if !keep {
-                freed += e.loaded.bytes();
+                freed += e.bytes;
             }
             keep
         });
         self.bytes -= freed;
         self.initials.retain(|k| !k.starts_with(&prefix));
         self.failed.retain(|k, _| !k.starts_with(&prefix));
+        self.crowded.retain(|k, _| !k.starts_with(&prefix));
         self.in_flight
             .retain(|k, f| !k.starts_with(&prefix) && &f.server_id != server_id);
         self.wanted
@@ -717,11 +1223,20 @@ fn hash(url: &str) -> String {
     hex::encode(Sha256::digest(url.as_bytes()))
 }
 
+/// The extension of the markers of older versions: some of them stand for letters
+/// the server gave to who had not said who asks. [`trim_disk`] deletes them.
+const OLD_MARKER: &str = "initials";
+
+/// The extension of the initials markers.
+const MARKER: &str = "letters";
+
 /// `(initials marker, decoded PNG)` cache file names of `url` in a server directory.
+/// The PNG is the image at [`IMAGE_MAX_PX`] ([`AVATAR_MAX_PX`] for an avatar), whoever
+/// asked for it, as in older versions.
 pub fn disk_paths(dir: &Path, url: &str) -> [PathBuf; 2] {
     let h = hash(url);
     [
-        dir.join(format!("{h}.initials")),
+        dir.join(format!("{h}.{MARKER}")),
         dir.join(format!("{h}.png")),
     ]
 }
@@ -769,8 +1284,8 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
-/// Writes a cache entry (called by the app when the generation is current).
-/// Trims the cache when enough was written since the last trim.
+/// Writes a cache entry (called by the app when the generation is current): an
+/// address has a picture or letters, so the other one goes. Trims the cache when enough was written since the last trim.
 pub fn write_cache_entry(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path
         .parent()
@@ -780,6 +1295,8 @@ pub fn write_cache_entry(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     private_dir(dir)?;
     write_private(path, bytes)?;
+    let marker = path.extension().is_some_and(|e| e == MARKER);
+    let _ = std::fs::remove_file(path.with_extension(if marker { "png" } else { MARKER }));
     let n = bytes.len() as u64;
     let mut usage = DISK_USAGE.load(Ordering::Relaxed);
     while usage != USAGE_UNKNOWN {
@@ -837,7 +1354,7 @@ pub fn disk_usage() -> Option<u64> {
 
 /// Deletes the oldest files of the disk cache under `root` (one directory
 /// per server) until it is at most 90% of `cap` when it is over `cap`, and
-/// leftover temporary files. Returns the remaining size. Blocking: run it
+/// leftover temporary files and old markers. Returns the remaining size. Blocking: run it
 /// off the UI thread. Concurrent calls return right away.
 pub fn trim_disk(root: &Path, cap: u64) -> u64 {
     if TRIMMING.swap(true, Ordering::AcqRel) {
@@ -863,11 +1380,15 @@ pub fn trim_disk(root: &Path, cap: u64) -> u64 {
             }
             let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
             let path = f.path();
-            let tmp = path
+            let ext = path
                 .extension()
                 .and_then(|e| e.to_str())
-                .is_some_and(|e| e.starts_with("tmp"));
-            if tmp {
+                .unwrap_or_default();
+            if ext == OLD_MARKER {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            if ext.starts_with("tmp") {
                 if now.duration_since(mtime).unwrap_or_default() > STALE_TMP {
                     let _ = std::fs::remove_file(&path);
                 }
@@ -926,15 +1447,36 @@ fn decode_permits() -> &'static tokio::sync::Semaphore {
     S.get_or_init(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_DECODES))
 }
 
-/// Loads `url` from the disk cache (`server_dir`) or the network and decodes
+/// What the disk has of a URL.
+enum OnDisk {
+    Letters,
+    Image(Vec<u8>),
+    /// An image past its age.
+    Old,
+    Nothing,
+}
+
+/// Loads `req` from the disk cache (`server_dir`) or the network and decodes
 /// it. Never call from `update`/`view`; run it in a task. The disk write is
 /// returned to the caller (see [`FetchResult`]).
-pub async fn fetch(rest: RestClient, server_dir: Option<PathBuf>, url: String) -> FetchResult {
-    let max_px = if is_server_avatar(rest.server(), &url) {
-        AVATAR_MAX_PX
-    } else {
-        IMAGE_MAX_PX
+pub async fn fetch(
+    rest: RestClient,
+    server_dir: Option<PathBuf>,
+    req: ImageRequest,
+) -> FetchResult {
+    let ImageRequest { url, full, .. } = req;
+    let only = |fetched| FetchResult {
+        fetched,
+        write: None,
     };
+    let (max_px, shown) = if is_server_avatar(rest.server(), &url) {
+        (AVATAR_MAX_PX, (AVATAR_MAX_PX, AVATAR_MAX_PX))
+    } else if full {
+        (IMAGE_MAX_PX, (IMAGE_MAX_PX, IMAGE_MAX_PX))
+    } else {
+        (IMAGE_MAX_PX, SHOWN_MAX)
+    };
+    let decoded = |bytes: Vec<u8>| limited(move || decode_into(&bytes, shown));
     // End-to-end encrypted files: decrypted in memory, never cached on disk.
     let e2e = tokio::time::timeout(
         FETCH_DEADLINE,
@@ -943,63 +1485,77 @@ pub async fn fetch(rest: RestClient, server_dir: Option<PathBuf>, url: String) -
     .await
     .unwrap_or_else(|_| Some(Err(FetchError::timed_out())));
     if let Some(r) = e2e {
-        let fetched = match r {
-            Ok(bytes) => decode_limited(bytes, max_px)
+        return only(match r {
+            Ok(bytes) => decoded(bytes)
                 .await
-                .map(|(img, _)| Fetched::Image(img))
+                .map(Fetched::Image)
                 .map_err(FetchError::from),
             Err(e) => Err(e),
-        };
-        return FetchResult {
-            fetched,
-            write: None,
-        };
+        });
     }
+    let mut old = None;
     if let Some(dir) = &server_dir {
         let [marker, png] = disk_paths(dir, &url);
         let versioned = has_version(&url);
+        let old_png = png.clone();
         let cached = tokio::task::spawn_blocking(move || {
             if read_fresh(&marker, versioned).is_some() {
                 if versioned {
                     touch_file(&marker);
                 }
-                return Some(None);
+                return OnDisk::Letters;
             }
-            let bytes = read_fresh(&png, versioned)?;
-            if versioned {
-                touch_file(&png);
+            match read_fresh(&png, versioned) {
+                Some(bytes) => {
+                    if versioned {
+                        touch_file(&png);
+                    }
+                    OnDisk::Image(bytes)
+                }
+                None if png.is_file() => OnDisk::Old,
+                None => OnDisk::Nothing,
             }
-            Some(Some(bytes))
         })
         .await
-        .ok()
-        .flatten();
+        .unwrap_or(OnDisk::Nothing);
         match cached {
-            Some(None) => {
-                return FetchResult {
-                    fetched: Ok(Fetched::Initials),
-                    write: None,
-                };
-            }
-            Some(Some(bytes)) => {
-                if let Ok(img) = decode_limited(bytes, max_px).await {
-                    return FetchResult {
-                        fetched: Ok(Fetched::Image(img.0)),
-                        write: None,
-                    };
+            OnDisk::Letters => return only(Ok(Fetched::Initials)),
+            OnDisk::Image(bytes) => {
+                if let Ok(img) = decoded(bytes).await {
+                    return only(Ok(Fetched::Image(img)));
                 }
             }
-            None => {}
+            OnDisk::Old => old = Some(old_png),
+            OnDisk::Nothing => {}
         }
     }
+    let signed_in = rest.is_authenticated();
     let fetched = download(&rest, &url, FETCH_DEADLINE).await;
     let (fetched, store) = match fetched {
-        Err(e) => (Err(e), None),
+        Err(e) => {
+            if e.network
+                && !e.unanswered
+                && let Some(path) = old
+                && let Ok(Some(bytes)) =
+                    tokio::task::spawn_blocking(move || read_fresh(&path, true)).await
+                && let Ok(img) = decoded(bytes).await
+            {
+                tracing::debug!(error = %e.text, "showing an old copy of an image");
+                return only(Ok(Fetched::Old(img)));
+            }
+            (Err(e), None)
+        }
+        // Letters for anybody, not what this account would get.
+        Ok(Body::Svg) if !signed_in && rest.server().is_credentialed_asset(&url) => {
+            (Err(FetchError::network("asked without credentials")), None)
+        }
         Ok(Body::Svg) => (Ok(Fetched::Initials), Some(Vec::new())),
-        Ok(Body::Raster(bytes)) => match decode_limited(bytes, max_px).await {
-            Ok((img, png)) => (Ok(Fetched::Image(img)), Some(png)),
-            Err(e) => (Err(e.into()), None),
-        },
+        Ok(Body::Raster(bytes)) => {
+            match limited(move || decode_and_encode(&bytes, max_px, shown)).await {
+                Ok((img, png)) => (Ok(Fetched::Image(img)), Some(png)),
+                Err(e) => (Err(e.into()), None),
+            }
+        }
     };
     let write = match (server_dir, store) {
         (Some(dir), Some(bytes)) => {
@@ -1028,7 +1584,9 @@ async fn download(rest: &RestClient, url: &str, deadline: Duration) -> Result<Bo
 }
 
 async fn download_body(rest: &RestClient, url: &str) -> Result<Body, FetchError> {
-    let dl = rest.download(url).await?;
+    let Some(dl) = rest.download_now(url).await? else {
+        return Err(FetchError::unanswered());
+    };
     let svg_type = dl
         .content_type
         .as_deref()
@@ -1073,12 +1631,15 @@ fn read_fresh(path: &Path, versioned: bool) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
-async fn decode_limited(bytes: Vec<u8>, max_px: u32) -> Result<(Loaded, Vec<u8>), String> {
+/// Runs `decode` on a blocking thread, [`MAX_CONCURRENT_DECODES`] at a time.
+async fn limited<T: Send + 'static>(
+    decode: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     let _permit = decode_permits()
         .acquire()
         .await
         .map_err(|e| e.to_string())?;
-    tokio::task::spawn_blocking(move || decode_and_encode(&bytes, max_px))
+    tokio::task::spawn_blocking(decode)
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1093,7 +1654,58 @@ pub fn looks_like_svg(bytes: &[u8]) -> bool {
 
 /// Decodes raster `bytes` with limits and downscales to `max_px`.
 pub fn decode(bytes: &[u8], max_px: u32) -> Result<Loaded, String> {
-    decode_and_encode(bytes, max_px).map(|(l, _)| l)
+    decode_into(bytes, (max_px, max_px))
+}
+
+/// [`decode`] into a box of its own.
+fn decode_into(bytes: &[u8], max: (u32, u32)) -> Result<Loaded, String> {
+    fitted(bytes, max).map(|img| loaded(img.into_rgba8()))
+}
+
+fn loaded(rgba: ::image::RgbaImage) -> Loaded {
+    let (width, height) = rgba.dimensions();
+    Loaded {
+        handle: image::Handle::from_rgba(width, height, rgba.into_raw()),
+        width,
+        height,
+    }
+}
+
+/// Whether `turn` makes the width the height.
+fn swaps_sides(turn: Orientation) -> bool {
+    match turn {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => true,
+        Orientation::NoTransforms
+        | Orientation::Rotate180
+        | Orientation::FlipHorizontal
+        | Orientation::FlipVertical => false,
+    }
+}
+
+/// The picture `bytes` as it is shown, downscaled to `max`.
+fn fitted(bytes: &[u8], (w, h): (u32, u32)) -> Result<DynamicImage, String> {
+    if bytes.is_empty() {
+        return Err("empty image".into());
+    }
+    if looks_like_svg(bytes) {
+        return Err("SVG is not decoded".into());
+    }
+    let (img, turn) = read(bytes, MAX_DIMENSION, MAX_DECODE_ALLOC).map_err(|e| e.to_string())?;
+    let max = if swaps_sides(turn) { (h, w) } else { (w, h) };
+    let mut img = shrunk(img, max);
+    img.apply_orientation(turn);
+    Ok(img)
+}
+
+fn shrunk(img: DynamicImage, (w, h): (u32, u32)) -> DynamicImage {
+    if img.width() > w || img.height() > h {
+        img.thumbnail(w, h)
+    } else {
+        img
+    }
 }
 
 /// The pixels of `bytes` as the file has them, at most `max_side` each way and
@@ -1126,15 +1738,10 @@ pub fn shown_size(bytes: &[u8]) -> Option<(u32, u32)> {
         .into_decoder()
         .ok()?;
     let (w, h) = decoder.dimensions();
-    Some(match orientation(bytes, &mut decoder) {
-        Orientation::Rotate90
-        | Orientation::Rotate270
-        | Orientation::Rotate90FlipH
-        | Orientation::Rotate270FlipH => (h, w),
-        Orientation::NoTransforms
-        | Orientation::Rotate180
-        | Orientation::FlipHorizontal
-        | Orientation::FlipVertical => (w, h),
+    Some(if swaps_sides(orientation(bytes, &mut decoder)) {
+        (h, w)
+    } else {
+        (w, h)
     })
 }
 
@@ -1165,37 +1772,21 @@ fn webp_chunk<'a>(file: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
     }
 }
 
-/// [`decode`] plus the PNG encoding of the (downscaled) result for the disk cache.
-fn decode_and_encode(bytes: &[u8], max_px: u32) -> Result<(Loaded, Vec<u8>), String> {
-    if bytes.is_empty() {
-        return Err("empty image".into());
-    }
-    if looks_like_svg(bytes) {
-        return Err("SVG is not decoded".into());
-    }
-    let (img, turn) = read(bytes, MAX_DIMENSION, MAX_DECODE_ALLOC).map_err(|e| e.to_string())?;
-    let mut img = if img.width() > max_px || img.height() > max_px {
-        img.thumbnail(max_px, max_px)
-    } else {
-        img
-    };
-    img.apply_orientation(turn);
-    let rgba = img.to_rgba8();
-    let (w, h) = rgba.dimensions();
+/// A download: the picture for the views, in the box `shown`, and the PNG of it at
+/// `max_px` for the disk cache.
+fn decode_and_encode(
+    bytes: &[u8],
+    max_px: u32,
+    shown: (u32, u32),
+) -> Result<(Loaded, Vec<u8>), String> {
+    let rgba = fitted(bytes, (max_px, max_px))?.into_rgba8();
     let mut png = Vec::new();
     rgba.write_to(
         &mut std::io::Cursor::new(&mut png),
         ::image::ImageFormat::Png,
     )
     .map_err(|e| e.to_string())?;
-    Ok((
-        Loaded {
-            handle: image::Handle::from_rgba(w, h, rgba.into_raw()),
-            width: w,
-            height: h,
-        },
-        png,
-    ))
+    Ok((loaded(shrunk(rgba.into(), shown).into_rgba8()), png))
 }
 
 /// One small file of each raster format that opens today: the formats are cargo features of
@@ -1360,10 +1951,11 @@ mod tests {
         bomb[20..24].copy_from_slice(&50_000u32.to_be_bytes());
         assert!(decode(&bomb, AVATAR_MAX_PX).is_err());
         assert!(decode(b"garbage", AVATAR_MAX_PX).is_err());
-        // The disk copy is the small decoded image.
-        let (_, png) = decode_and_encode(&png_bytes(1000, 500), AVATAR_MAX_PX).unwrap();
-        let again = decode(&png, AVATAR_MAX_PX).unwrap();
-        assert_eq!(again.width, AVATAR_MAX_PX);
+        // The disk copy is the decoded image, larger than the views keep it.
+        let (img, png) = decode_and_encode(&png_bytes(1000, 500), 500, (100, 40)).unwrap();
+        assert_eq!((img.width, img.height), (80, 40));
+        let again = decode(&png, IMAGE_MAX_PX).unwrap();
+        assert_eq!((again.width, again.height), (500, 250));
     }
 
     #[test]
@@ -1389,6 +1981,9 @@ mod tests {
                     "{name}, {max}"
                 );
             }
+            // The box is that of the picture as it is shown.
+            let img = decode_into(&file, (48, 16)).unwrap();
+            assert_eq!((img.width, img.height), (24, 16), "{name}");
         }
     }
 
@@ -1506,21 +2101,20 @@ mod tests {
         };
         assert!(all(&mut images).is_empty());
 
-        let (rev, other) = (images.server_revision(&a), images.server_revision(&b));
+        let (gone, other) = (images.state("gone"), images.state("other"));
         images.retry_failed(&a);
-        assert_ne!(images.server_revision(&a), rev, "memoised views ask too");
-        assert_eq!(images.server_revision(&b), other);
+        assert_ne!(images.state("gone"), gone, "memoised views ask too");
+        assert_eq!(images.state("other"), other);
         assert_eq!(all(&mut images), ["gone"]);
         images.finish(&a, 0, "hung".into(), network());
         images.finish(&a, 0, "hung404".into(), Err("404".into()));
         assert_eq!(all(&mut images), ["hung"]);
-        // The new tries count: no loop.
+        // The new tries count: no loop, also when the connection comes and goes.
         images.finish(&a, 0, "gone".into(), network());
         images.finish(&a, 0, "hung".into(), network());
         assert!(all(&mut images).is_empty());
-        let rev = images.server_revision(&b);
-        images.retry_failed(&ServerId("c".into()));
-        assert_eq!(images.server_revision(&b), rev, "nothing failed: no redraw");
+        images.retry_failed(&a);
+        assert!(all(&mut images).is_empty());
     }
 
     #[test]
@@ -1573,9 +2167,6 @@ mod tests {
         let queued = images.wanted.borrow().len();
         images.get(&a, "a1999");
         assert_eq!(images.wanted.borrow().len(), queued);
-        let rev = images.revision();
-        images.finish(&a, 0, "a1".into(), Ok(Fetched::Image(img(1))));
-        assert_ne!(images.revision(), rev);
     }
 
     /// Re-review #12/#7: LRU bounded by entries and bytes; used entries stay.
@@ -1584,9 +2175,10 @@ mod tests {
         let mut images = Images::new(None);
         let sid = ServerId("s".into());
         let small = img(1);
-        images.insert("hot".into(), small.clone());
+        images.insert("hot".into(), small.clone(), 0);
         for i in 0..MEMORY_CAPACITY + 50 {
-            images.insert(format!("u{i}"), small.clone());
+            images.begin_pass();
+            images.insert(format!("u{i}"), small.clone(), 0);
             if i % 100 == 0 {
                 assert!(images.get(&sid, "hot").is_some());
             }
@@ -1598,7 +2190,8 @@ mod tests {
         let mut images = Images::new(None);
         images.budget = 10 * 128 * 128 * 4;
         for i in 0..50 {
-            images.insert(format!("b{i}"), img(128));
+            images.begin_pass();
+            images.insert(format!("b{i}"), img(128), 0);
         }
         assert!(images.memory_bytes() <= images.budget);
         assert!(images.len() <= 10);
@@ -1632,8 +2225,8 @@ mod tests {
         let mut images = Images::new(Some(dir.path().to_owned()));
         let sdir = images.server_dir(&sid).unwrap();
         write_cache_entry(&disk_paths(&sdir, &u)[1], &png_bytes(1, 1)).unwrap();
-        images.insert(u.clone(), img(1));
-        images.insert(r.clone(), img(1));
+        images.insert(u.clone(), img(1), 0);
+        images.insert(r.clone(), img(1), 0);
         let dropped = images.invalidate_avatar(&sid, &server, Some("bob"), None, None);
         assert_eq!(dropped, vec![u.clone()]);
         assert!(!images.contains(&u));
@@ -1645,7 +2238,7 @@ mod tests {
         // user's id is known.
         let by_id = Images::avatar_url(&server, &Avatar::UserId { uid: "B1".into() });
         assert_eq!(by_id, "http://localhost:3000/avatar/uid/B1?size=64");
-        images.insert(by_id.clone(), img(1));
+        images.insert(by_id.clone(), img(1), 0);
         let dropped = images.invalidate_avatar(&sid, &server, Some("bob"), Some("B1"), None);
         assert_eq!(dropped, vec![by_id.clone()]);
         assert!(!images.contains(&by_id));
@@ -1675,12 +2268,12 @@ mod tests {
                 username: "a".into(),
             },
         );
-        images.insert(cached.clone(), img(1));
+        images.insert(cached.clone(), img(1), 0);
         let sdir = images.server_dir(&sid).unwrap();
         write_cache_entry(&disk_paths(&sdir, &cached)[1], &png_bytes(1, 1)).unwrap();
-        let req = |s: &ServerId, u: &str| ImageRequest {
-            server_id: s.clone(),
-            url: format!("http://localhost:3000/file-upload/{u}.png"),
+        let req = |s: &ServerId, u: &str| {
+            let url = format!("http://localhost:3000/file-upload/{u}.png");
+            ImageRequest::new(s.clone(), url)
         };
         images.want(req(&sid, "flying"));
         assert_eq!(images.take_wanted(|_| true).len(), 1);
@@ -1702,13 +2295,809 @@ mod tests {
         ));
         assert!(images.contains(&cached));
         assert!(disk_paths(&sdir, &cached)[1].exists());
-        // A request taken and abandoned frees its slot without a failure.
-        images.want(req(&sid, "again"));
-        let taken = images.take_wanted(|_| true);
-        assert_eq!(taken.len(), 1);
-        images.abandon(&taken[0]);
-        images.want(req(&sid, "again"));
+        // One that may not go out stays queued, and is new only once.
+        assert!(images.want(req(&sid, "again")));
+        assert!(images.take_ready(|_, _| None).is_empty());
+        assert!(!images.want(req(&sid, "again")));
         assert_eq!(images.take_wanted(|_| true).len(), 1);
+    }
+
+    /// Only a request that is new asks for a pass after the frame; a failed one
+    /// is new again when its pause is over.
+    #[test]
+    fn only_a_new_request_is_told() {
+        let mut images = Images::new(None);
+        let sid = ServerId("s".into());
+        let want = |images: &Images| images.want(ImageRequest::new(sid.clone(), "u".into()));
+        assert!(want(&images));
+        assert!(!want(&images), "queued");
+        images.take_wanted(|_| true);
+        assert!(!want(&images), "in flight");
+        images.finish(&sid, 0, "u".into(), Err("404".into()));
+        assert!(!want(&images), "failed");
+        images.ahead = REFUSED_PAUSE[0];
+        assert!(want(&images));
+        images.take_wanted(|_| true);
+        images.finish(&sid, 0, "u".into(), Ok(Fetched::Image(img(1))));
+        assert!(!want(&images), "loaded");
+        assert!(!images.want(ImageRequest::new(sid.clone(), "a\0full".into())));
+    }
+
+    /// Pauses double up to a bound; a reconnect ends one early, but one that
+    /// comes and goes every second not more often than the pause lasts.
+    #[test]
+    fn a_picture_that_keeps_failing_is_asked_for_ever_less() {
+        let s = Duration::from_secs;
+        assert_eq!(
+            [1, 2, 3, 6].map(|n| pause(true, n)),
+            [s(5), s(10), s(20), s(160)]
+        );
+        assert_eq!([7, 90, u32::MAX].map(|n| pause(true, n)), [s(300); 3]);
+        assert_eq!(
+            [1, 2, 5, 90].map(|n| pause(false, n)),
+            [s(300), s(600), s(3600), s(3600)]
+        );
+
+        let sid = ServerId("s".into());
+        for (reconnects, at_most) in [(false, 9), (true, 18)] {
+            let mut images = Images::new(None);
+            let mut asked = Vec::new();
+            for second in 0..900u64 {
+                images.ahead = s(second);
+                if reconnects {
+                    images.retry_failed(&sid);
+                }
+                images.get(&sid, "u");
+                if !images.take_wanted(|_| true).is_empty() {
+                    asked.push(second);
+                    images.finish(&sid, 0, "u".into(), Err(FetchError::timed_out()));
+                }
+            }
+            assert!((6..=at_most).contains(&asked.len()), "{asked:?}");
+            let last = asked[asked.len() - 1] - asked[asked.len() - 2];
+            assert!(last >= 100, "{asked:?}");
+        }
+    }
+
+    /// The key of a built row turns when its picture is due, once per failure,
+    /// and a timer wakes the views for it, one for all that are due.
+    #[test]
+    fn a_failed_picture_is_due_again() {
+        let mut images = Images::new(None);
+        let sid = ServerId("s".into());
+        let (missing, mut seen) = (images.state("u"), HashSet::new());
+        assert!(seen.insert(missing));
+        for _ in 0..3 {
+            images.get(&sid, "u");
+            assert_eq!(images.take_wanted(|_| true).len(), 1);
+            let running = images.state("u");
+            assert!(!seen.insert(running), "asking builds no row again");
+            images.finish(&sid, 0, "u".into(), Err(FetchError::timed_out()));
+            assert!(seen.insert(images.state("u")));
+            let wake = images.next_wake().unwrap();
+            assert_eq!(images.next_wake(), None, "one timer");
+            images.ahead += wake;
+            assert!(seen.insert(images.state("u")));
+            assert_eq!(images.next_wake(), None, "not for what is due");
+        }
+        images.get(&sid, "u");
+        images.take_wanted(|_| true);
+        images.finish(&sid, 0, "u".into(), Ok(Fetched::Image(img(1))));
+        assert!(seen.insert(images.state("u")));
+    }
+
+    /// Given back because the server had not answered: it holds no slot, waits
+    /// in the queue and is no failure.
+    #[test]
+    fn what_waits_for_the_server_holds_no_slot() {
+        let mut images = Images::new(None);
+        let sid = ServerId("s".into());
+        for i in 0..MAX_FOREIGN_FETCHES_PER_SERVER {
+            images.get(&sid, &format!("http://nas/{i}.png"));
+        }
+        let taken = images.take_wanted(|_| false);
+        assert_eq!(taken.len(), MAX_FOREIGN_FETCHES_PER_SERVER);
+        images.get(&sid, "http://cdn/a.png");
+        images.get_full(&sid, "http://cdn/a.png");
+        assert!(images.take_wanted(|_| false).is_empty());
+        for r in &taken {
+            images.finish(&sid, 0, r.key(), Err(FetchError::unanswered()));
+        }
+        let ready = |images: &mut Images, answered: bool| {
+            let own =
+                |_: &ImageRequest, unanswered: bool| (answered || !unanswered).then_some(false);
+            images.take_ready(own)
+        };
+        let others = ready(&mut images, false);
+        assert_eq!(others.len(), 2);
+        assert!(others.iter().all(|r| r.url == "http://cdn/a.png"));
+        assert!(!images.want(taken[0].clone()), "still queued");
+        // One in full size comes back as such.
+        let full = others.iter().find(|r| r.full).unwrap();
+        images.finish(&sid, 0, full.key(), Err(FetchError::unanswered()));
+        assert_eq!(images.side_sets().1, 0);
+        for r in others.iter().filter(|r| !r.full) {
+            images.finish(&sid, 0, r.key(), Ok(Fetched::Image(img(1))));
+        }
+        assert!(ready(&mut images, false).is_empty());
+        let mut last = Vec::new();
+        loop {
+            let now = ready(&mut images, true);
+            if now.is_empty() {
+                break;
+            }
+            for r in &now {
+                images.finish(&sid, 0, r.key(), Ok(Fetched::Image(img(1))));
+            }
+            last.extend(now);
+        }
+        assert_eq!(last.len(), taken.len() + 1);
+        assert!(last.contains(full));
+    }
+
+    /// Built rows that show `n` pictures of `w`×`h`, as the timeline does it: the
+    /// key of each is read in every pass, and a row is built when it changed.
+    /// The pictures fetched, and those of the last ten passes.
+    fn passes(images: &mut Images, n: usize, (w, h): (u32, u32)) -> (usize, usize) {
+        let sid = ServerId("s".into());
+        let tiny = img(1).handle;
+        let mut keys = vec![None; n];
+        let (mut all, mut last) = (0, 0);
+        // Twelve come in a pass.
+        let rounds = n.min(1_100);
+        for round in 0..rounds {
+            images.begin_pass();
+            for (i, key) in keys.iter_mut().enumerate() {
+                let url = format!("http://h/{i}");
+                let now = Some(images.state(&url));
+                if *key != now {
+                    *key = now;
+                    images.get(&sid, &url);
+                }
+            }
+            for r in images.take_wanted(|_| true) {
+                all += 1;
+                last += usize::from(round + 10 >= rounds);
+                let img = Loaded {
+                    handle: tiny.clone(),
+                    width: w,
+                    height: h,
+                };
+                images.finish(&sid, 0, r.key(), Ok(Fetched::Image(img)));
+            }
+            assert!(images.memory_bytes() <= MEMORY_BUDGET / 2 * 3);
+            assert!(images.len() <= images.capacity() * 4);
+        }
+        (all, last)
+    }
+
+    /// More shown pictures than the budget: each is fetched once and kept, past
+    /// the budget at a quarter of its area. Where not even that fits, or there are
+    /// too many, those asked for last stay and nothing goes round. A pass that
+    /// shows none of them brings the memory back under the budget.
+    #[test]
+    fn shown_pictures_do_not_fetch_each_other_out() {
+        for (n, size, kept) in [
+            (60, (1600, 1200), 60),
+            (400, SHOWN_MAX, 400),
+            (1100, SHOWN_MAX, 932),
+            (5000, (4, 4), MEMORY_CAPACITY * 4),
+        ] {
+            let mut images = Images::new(None);
+            let (all, last) = passes(&mut images, n, size);
+            assert_eq!((all, last), (n, 0), "{n} of {size:?}");
+            assert_eq!(images.len(), kept, "{n} of {size:?}");
+            let there = |i: &usize| images.contains(&format!("http://h/{i}"));
+            assert!((n - kept..n).all(|i| there(&i)), "{n} of {size:?}");
+            // The viewer's picture and a face have room always, with all their pixels.
+            let sid = ServerId("s".into());
+            assert!(images.get_full(&sid, "http://h/0").is_none());
+            assert!(images.get(&sid, "face").is_none());
+            for r in images.take_wanted(|_| true) {
+                let size = match r.full {
+                    true => (1600, 1200),
+                    false if r.url == "face" => (64, 64),
+                    false => continue,
+                };
+                let whole = loaded(::image::RgbaImage::new(size.0, size.1));
+                images.finish(&sid, 0, r.key(), Ok(Fetched::Image(whole)));
+            }
+            let full = images.get_full(&sid, "http://h/0").unwrap();
+            assert_eq!(pixels(full), (1600, 1200), "{n} of {size:?}");
+            let face = images.get(&sid, "face").unwrap();
+            assert_eq!(pixels(face), (64, 64), "{n} of {size:?}");
+
+            images.begin_pass();
+            images.set_working_set(0);
+            assert!(images.memory_bytes() <= MEMORY_BUDGET);
+            assert!(images.len() <= images.capacity());
+        }
+    }
+
+    /// The size of what is really there.
+    fn pixels(l: &Loaded) -> (u32, u32) {
+        match &l.handle {
+            image::Handle::Rgba { width, height, .. } => (*width, *height),
+            _ => panic!("no pixels"),
+        }
+    }
+
+    /// A workspace of many custom emoji: the picker shows them all at once, those in
+    /// sight first, and they take no place from the room.
+    #[test]
+    fn a_grid_of_emoji_has_room_beside_the_room() {
+        let mut images = Images::new(None);
+        let all = urls(0..60 + 3000);
+        for shown in [&all[..60], &all, &all] {
+            show(&mut images, shown, (64, 64));
+            images.set_working_set(100);
+            assert!(shown.iter().all(|u| images.contains(u)));
+        }
+        assert_eq!(show(&mut images, &all, (64, 64)), 0);
+        assert!(!images.is_crowded());
+    }
+
+    /// Past the budget the pictures asked for last, which are on the screen, keep
+    /// their pixels.
+    #[test]
+    fn the_newest_pictures_stay_sharp() {
+        let mut images = Images::new(None);
+        let all = urls(0..200);
+        assert_eq!(show(&mut images, &all, SHOWN_MAX), 200);
+        let small = |u: &String| images.cache[u].small;
+        let sharp = all.iter().position(|u| !small(u)).unwrap();
+        assert!((1..100).contains(&sharp), "{sharp}");
+        assert!(all[..sharp].iter().all(small) && !all[sharp..].iter().any(small));
+        assert!(images.memory_bytes() <= MEMORY_BUDGET);
+    }
+
+    /// The second try runs when the server is reached again and fails over the old
+    /// connection, so it is due at once: the views ask, though the one before was
+    /// due as well. In the sidebar and in a row, also after a refusal.
+    #[test]
+    fn a_try_that_the_reconnect_overtook_is_made_again() {
+        for face in [true, false] {
+            for refused in [false, true] {
+                let mut images = Images::new(None);
+                let sid = ServerId("s".into());
+                let mut key = None;
+                // A view that is built again when its key changed.
+                let mut asks = |images: &mut Images| {
+                    images.begin_pass();
+                    let now = Some(if face {
+                        images.face_state("u")
+                    } else {
+                        images.state("u")
+                    });
+                    if key != now {
+                        key = now;
+                        images.get(&sid, "u");
+                    }
+                    images.take_wanted(|_| true).len() == 1
+                };
+                let case = format!("face {face}, refused {refused}");
+                assert!(asks(&mut images), "{case}");
+                let first = if refused {
+                    "403".into()
+                } else {
+                    FetchError::timed_out()
+                };
+                images.finish(&sid, 0, "u".into(), Err(first));
+                assert!(!asks(&mut images), "{case}");
+                let wake = images.next_wake().unwrap();
+                images.ahead += wake;
+                assert!(asks(&mut images), "{case}");
+                images.retry_failed(&sid);
+                assert!(!asks(&mut images), "{case}: still running");
+                images.ahead += Duration::from_secs(30);
+                images.finish(&sid, 0, "u".into(), Err(FetchError::timed_out()));
+                assert!(asks(&mut images), "{case}");
+                images.finish(&sid, 0, "u".into(), Ok(Fetched::Image(img(1))));
+                assert!(!asks(&mut images) && images.contains("u"), "{case}");
+            }
+        }
+    }
+
+    /// Failures of rooms left long ago take no slot from what is shown now.
+    #[test]
+    fn old_failures_do_not_slow_a_room() {
+        for marks in [MAX_FAILED - 20, MAX_FAILED - 2, MAX_FAILED - 1] {
+            let mut images = Images::new(None);
+            let sid = ServerId("s".into());
+            for url in urls(1000..1000 + marks) {
+                images.finish(&sid, 0, url, Err("404".into()));
+            }
+            images.begin_pass();
+            for url in urls(0..300) {
+                images.get(&sid, &url);
+            }
+            let first = images.take_wanted(|_| true);
+            assert_eq!(first.len(), MAX_FETCHES_PER_SERVER, "{marks}");
+        }
+    }
+
+    /// A picture of `size` in name only.
+    fn claims(size: (u32, u32)) -> Loaded {
+        Loaded {
+            handle: image::Handle::from_rgba(1, 1, vec![0; 4]),
+            width: size.0,
+            height: size.1,
+        }
+    }
+
+    /// A pass that shows `urls` as built rows and what it asks for, answered.
+    /// How many were fetched.
+    fn show(images: &mut Images, urls: &[String], size: (u32, u32)) -> usize {
+        let sid = ServerId("s".into());
+        images.begin_pass();
+        for url in urls {
+            images.state(url);
+            images.get(&sid, url);
+        }
+        let mut n = 0;
+        loop {
+            let now = images.take_wanted(|_| true);
+            if now.is_empty() {
+                return n;
+            }
+            for r in now {
+                n += 1;
+                images.finish(&sid, 0, r.key(), Ok(Fetched::Image(claims(size))));
+            }
+        }
+    }
+
+    fn urls(range: std::ops::Range<usize>) -> Vec<String> {
+        range.map(|i| format!("http://h/{i}")).collect()
+    }
+
+    /// A picture that found no room is no failure: it is asked for as soon as a
+    /// pass shows less, only as many as fit, and one that is shown elsewhere at once.
+    #[test]
+    fn what_found_no_room_comes_when_there_is() {
+        let mut images = Images::new(None);
+        let all = urls(0..1000);
+        assert_eq!(show(&mut images, &all, SHOWN_MAX), 1000);
+        assert_eq!((images.len(), images.side_sets().1), (932, 0));
+        assert!(images.is_crowded());
+        // Those asked for first are missing, and nobody asks while it stays so.
+        let missing: Vec<_> = all
+            .iter()
+            .filter(|u| !images.contains(u))
+            .cloned()
+            .collect();
+        assert_eq!(missing, all[..68]);
+        let key = images.state(&all[0]);
+        for _ in 0..3 {
+            assert_eq!(show(&mut images, &all, SHOWN_MAX), 0);
+        }
+        assert_eq!(images.state(&all[0]), key);
+        // Ten less: ten of the missing come, those asked for last.
+        assert_eq!(show(&mut images, &all[..990], SHOWN_MAX), 0);
+        images.take_wanted(|_| true);
+        assert_eq!(images.state(&all[0]), key);
+        assert_ne!(images.state(&all[67]), key, "built rows ask");
+        assert_eq!(show(&mut images, &all[..990], SHOWN_MAX), 10);
+        assert!(all[58..990].iter().all(|u| images.contains(u)));
+        // In another room there is nothing to wait for.
+        assert_eq!(show(&mut images, &all[..1], SHOWN_MAX), 0);
+        assert_eq!(show(&mut images, &all[..1], SHOWN_MAX), 1);
+        assert!(images.contains(&all[0]) && !images.is_crowded());
+    }
+
+    /// Scrolled up a room of pictures, the ones on the screen are there.
+    #[test]
+    fn the_pictures_scrolled_to_are_there() {
+        let mut images = Images::new(None);
+        for window in (60..1500).step_by(40) {
+            // From the oldest down, as rows are built.
+            let shown: Vec<_> = urls(0..window).into_iter().rev().collect();
+            show(&mut images, &shown, SHOWN_MAX);
+            assert_eq!(show(&mut images, &shown, SHOWN_MAX), 0);
+            let there = |u: &&String| images.contains(u);
+            assert_eq!(shown[..40].iter().filter(there).count(), 40, "{window}");
+            assert!(images.memory_bytes() <= MEMORY_BUDGET / 2 * 3);
+        }
+    }
+
+    /// The views lay out a picture kept at a quarter of its area as before.
+    #[test]
+    fn a_quarter_is_laid_out_as_the_whole() {
+        let mut images = Images::new(None);
+        let sid = ServerId("s".into());
+        images.budget = 250 * 180 * 4;
+        let halves = ::image::RgbaImage::from_fn(200, 180, |x, _| {
+            ::image::Rgba(if x < 100 {
+                [200, 0, 0, 255]
+            } else {
+                [0, 0, 200, 255]
+            })
+        });
+        for url in ["a", "b"] {
+            images.insert(url.into(), loaded(halves.clone()), images.next_seq());
+        }
+        for (url, size) in [("a", (100, 90)), ("b", (200, 180))] {
+            let l = images.get(&sid, url).unwrap();
+            assert_eq!((l.width, l.height), (200, 180));
+            let image::Handle::Rgba {
+                width,
+                height,
+                pixels,
+                ..
+            } = &l.handle
+            else {
+                panic!("no pixels");
+            };
+            assert_eq!((*width, *height), size);
+            assert_eq!(pixels.len(), (size.0 * size.1 * 4) as usize);
+            assert_eq!(pixels[..4], [200, 0, 0, 255]);
+            assert_eq!(pixels[pixels.len() - 4..], [0, 0, 200, 255]);
+        }
+        assert_eq!(images.memory_bytes(), 200 * 180 * 4 + 100 * 90 * 4);
+    }
+
+    /// Faces that no view shows go after the larger pictures and stay beside a
+    /// heavy room; those of the list beside it have a place also where a room
+    /// shows more than there may be.
+    #[test]
+    fn faces_stay_beside_a_heavy_room() {
+        let mut images = Images::new(None);
+        let faces: Vec<_> = (0..25).map(|i| format!("face{i}")).collect();
+        let there = |images: &Images| faces.iter().filter(|f| images.contains(f)).count();
+        show(&mut images, &faces, (64, 64));
+        show(&mut images, &urls(0..100), SHOWN_MAX);
+        // The larger ones of the room before go first, though shown later.
+        for n in [120, 180, 400, 1200] {
+            show(&mut images, &urls(1000..1000 + n), SHOWN_MAX);
+            images.set_working_set(0);
+            assert!(images.len() > n.min(900), "{n}");
+            assert_eq!(there(&images), 25, "{n}");
+        }
+        assert!(!images.contains("http://h/0"));
+
+        let mut images = Images::new(None);
+        show(&mut images, &faces, (64, 64));
+        let tiny = urls(0..5000);
+        for _ in 0..3 {
+            images.begin_pass();
+            for f in &faces {
+                images.face_state(f);
+            }
+            for r in tiny.iter().filter(|u| images.asks(u)).collect::<Vec<_>>() {
+                images.insert(r.clone(), claims((4, 4)), images.next_seq());
+            }
+            assert_eq!(images.len(), MEMORY_CAPACITY * 4);
+            assert_eq!(there(&images), 25);
+        }
+    }
+
+    /// More failing pictures on the screen than are remembered: the rest is not
+    /// asked for, each other one only after its pause, for ten minutes. Those of
+    /// a room that was left make place for others.
+    #[test]
+    fn more_failures_than_are_remembered_ask_for_nothing_new() {
+        let n = MAX_FAILED + 100;
+        let mut images = Images::new(None);
+        let sid = ServerId("s".into());
+        let rows = urls(0..n);
+        let mut keys = vec![None; n];
+        let mut asked: HashMap<String, usize> = HashMap::new();
+        let mut ticks = |images: &mut Images, seconds: std::ops::Range<u64>, rows: &[String]| {
+            for second in seconds {
+                images.ahead = Duration::from_secs(second);
+                loop {
+                    images.begin_pass();
+                    for (url, key) in rows.iter().zip(&mut keys) {
+                        let now = Some(images.state(url));
+                        if *key != now {
+                            *key = now;
+                            images.get(&sid, url);
+                        }
+                    }
+                    let now = images.take_wanted(|_| true);
+                    if now.is_empty() {
+                        break;
+                    }
+                    for r in now {
+                        images.finish(&sid, 0, r.key(), Err("404".into()));
+                        *asked.entry(r.url).or_default() += 1;
+                    }
+                    assert!(images.failed.len() <= MAX_FAILED);
+                }
+            }
+            (asked.len(), asked.values().sum::<usize>())
+        };
+        assert_eq!(
+            ticks(&mut images, 0..600, &rows),
+            (MAX_FAILED, 2 * MAX_FAILED)
+        );
+        assert!(images.is_crowded());
+        // The others alone on the screen.
+        let (all, _) = ticks(&mut images, 600..602, &rows[..1]);
+        assert_eq!(all, n);
+    }
+
+    /// Pictures that hang leave the slots to others for as long as they held them,
+    /// and take them after what was not tried yet.
+    #[test]
+    fn a_picture_that_hangs_leaves_its_slot_to_others() {
+        let mut images = Images::new(None);
+        let sid = ServerId("s".into());
+        let s = Duration::from_secs;
+        let hang = urls(0..MAX_FETCHES_PER_SERVER);
+        for u in &hang {
+            images.get(&sid, u);
+        }
+        assert_eq!(images.take_wanted(|_| true).len(), hang.len());
+        images.get(&sid, "face");
+        assert!(images.take_wanted(|_| true).is_empty());
+        for u in &hang {
+            images.finish(&sid, 0, u.clone(), Err(FetchError::timed_out()));
+        }
+        images.ahead += s(5);
+        for u in &hang {
+            images.get(&sid, u);
+        }
+        let next = images.take_wanted(|_| true);
+        assert_eq!((next.len(), &*next[0].url), (hang.len(), "face"));
+
+        let mut images = Images::new(None);
+        for (took, wait) in [(0, 5), (30, 30), (60, 60), (2, 40)] {
+            images.get(&sid, "u");
+            assert_eq!(images.take_wanted(|_| true).len(), 1);
+            images.ahead += s(took);
+            images.finish(&sid, 0, "u".into(), Err(FetchError::timed_out()));
+            images.ahead += s(wait) - Duration::from_millis(500);
+            images.get(&sid, "u");
+            assert!(!images.has_wanted(), "{took}");
+            images.ahead += s(1);
+        }
+    }
+
+    /// Letters take the place of an older picture, in the memory and on the disk.
+    #[tokio::test]
+    async fn letters_replace_an_older_picture() {
+        let sid = ServerId("s".into());
+        let mut images = Images::new(None);
+        images.get(&sid, "u");
+        images.take_wanted(|_| true);
+        images.finish(&sid, 0, "u".into(), Ok(Fetched::Old(img(4))));
+        let old = images.state("u");
+        images.ahead = NETWORK_PAUSE[0];
+        assert!(images.get(&sid, "u").is_some());
+        assert_eq!(images.take_wanted(|_| true).len(), 1);
+        images.finish(&sid, 0, "u".into(), Ok(Fetched::Initials));
+        assert!(images.get(&sid, "u").is_none() && images.shows_initials("u"));
+        assert_ne!(images.state("u"), old);
+        assert_eq!(images.memory_bytes(), 0);
+
+        let root = tempfile::tempdir().unwrap();
+        let [marker, png] = disk_paths(&root.path().join("s"), "u");
+        write_cache_entry(&png, &png_bytes(1, 1)).unwrap();
+        write_cache_entry(&marker, b"").unwrap();
+        assert!(marker.exists() && !png.exists());
+        write_cache_entry(&png, &png_bytes(1, 1)).unwrap();
+        assert!(png.exists() && !marker.exists());
+    }
+
+    /// Answers every request with `answer` and keeps the requests' heads.
+    async fn stub(answer: Vec<u8>) -> (ServerUrl, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let heads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = heads.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut head = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut buf).await {
+                        Ok(n) if n > 0 => head.extend_from_slice(&buf[..n]),
+                        _ => break,
+                    }
+                }
+                log.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&head).into_owned());
+                let _ = sock.write_all(&answer).await;
+            }
+        });
+        (ServerUrl::parse(&url).unwrap(), heads)
+    }
+
+    fn answer(status: &str, kind: &str, body: &[u8]) -> Vec<u8> {
+        let len = body.len();
+        let mut a = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes();
+        a.extend_from_slice(body);
+        a
+    }
+
+    fn client(server: &ServerUrl) -> RestClient {
+        let tls = crate::session::tls_for(&[]).unwrap();
+        let rest = RestClient::new(server.clone(), &tls).unwrap();
+        rest.set_credentials(Some(rocketchat::Credentials::new("u", "t")));
+        rest
+    }
+
+    async fn fetch_url(rest: &RestClient, dir: &Path, url: &str, full: bool) -> FetchResult {
+        let req = ImageRequest {
+            full,
+            ..ImageRequest::new(ServerId("s".into()), url.to_owned())
+        };
+        let r = fetch(rest.clone(), Some(dir.to_owned()), req).await;
+        if let Some((path, bytes)) = &r.write {
+            write_cache_entry(path, bytes).unwrap();
+        }
+        r
+    }
+
+    fn files(dir: &Path) -> Vec<PathBuf> {
+        let dir = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        dir.map(|f| f.path()).collect()
+    }
+
+    fn age(path: &Path, age: Duration) {
+        let f = std::fs::File::options().write(true).open(path).unwrap();
+        f.set_modified(SystemTime::now() - age).unwrap();
+    }
+
+    /// Letters the server gives to who does not say who asks are no decision;
+    /// those the account gets are. The markers of older versions count for
+    /// nothing and go with the first look at the disk.
+    #[tokio::test]
+    async fn letters_count_only_for_the_account() {
+        let (server, heads) = stub(answer("200 OK", "image/svg+xml", SVG.as_bytes())).await;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("s");
+        let url = server.avatar_user("alice", Some(AVATAR_PX));
+        let old = dir.join(format!("{}.initials", hash(&url)));
+        write_private_entry(&old, b"");
+        let rest = client(&server);
+        rest.set_credentials(None);
+        for _ in 0..2 {
+            let e = fetch_url(&rest, &dir, &url, false)
+                .await
+                .fetched
+                .unwrap_err();
+            assert!(e.network && !e.unanswered);
+            assert_eq!(files(&dir), std::slice::from_ref(&old));
+        }
+        assert_eq!(heads.lock().unwrap().len(), 2, "asked again");
+        rest.set_credentials(Some(rocketchat::Credentials::new("u", "t")));
+        for _ in 0..2 {
+            let r = fetch_url(&rest, &dir, &url, false).await;
+            assert!(matches!(r.fetched, Ok(Fetched::Initials)));
+        }
+        let heads = heads.lock().unwrap().clone();
+        assert_eq!(heads.len(), 3, "the marker answers");
+        assert!(heads[2].contains("rc_uid=u; rc_token=t"));
+        assert_eq!(files(&dir).len(), 2);
+        // Another test may be looking through its own cache.
+        for _ in 0..1000 {
+            trim_disk(root.path(), DEFAULT_DISK_CAP);
+            if !old.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(files(&dir), [disk_paths(&dir, &url)[0].clone()]);
+    }
+
+    /// The views get a small copy and the viewer the picture; one file, as large
+    /// as older versions wrote it, serves both, whoever came first.
+    #[tokio::test]
+    async fn the_viewer_never_gets_the_small_copy() {
+        let png = png_bytes(1600, 1200);
+        let (server, heads) = stub(answer("200 OK", "image/png", &png)).await;
+        let rest = client(&server);
+        let url = server.join("file-upload/f/a.png");
+        for first in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("images").join("s");
+            let mut images = Images::new(None);
+            let sid = ServerId("s".into());
+            for full in [first, !first] {
+                let size = if full { (1600, 1200) } else { (720, 540) };
+                let r = fetch_url(&rest, &dir, &url, full).await;
+                let Ok(Fetched::Image(img)) = &r.fetched else {
+                    panic!("{:?}", r.fetched);
+                };
+                assert_eq!((img.width, img.height), size);
+                let _ = (images.get(&sid, &url), images.get_full(&sid, &url));
+                let key = key_of(&url, full).into_owned();
+                assert!(images.finish(&sid, 0, key, r.fetched));
+                let shown = images.get(&sid, &url).map(|l| l.width);
+                let viewer = images.get_full(&sid, &url).map(|l| l.width);
+                if full == first {
+                    let one = if full {
+                        (None, Some(1600))
+                    } else {
+                        (Some(720), None)
+                    };
+                    assert_eq!((shown, viewer), one);
+                } else {
+                    assert_eq!((shown, viewer), (Some(720), Some(1600)));
+                }
+            }
+            let kept = std::fs::read(&disk_paths(&dir, &url)[1]).unwrap();
+            assert_eq!(shown_size(&kept), Some((1600, 1200)));
+        }
+        assert_eq!(heads.lock().unwrap().len(), 2, "one download each");
+    }
+
+    /// An old copy on the disk is shown when the network fails, not when the
+    /// server says that there is nothing, and is asked for again later.
+    #[tokio::test]
+    async fn an_old_copy_is_shown_when_the_network_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("images").join("s");
+        let gone = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            ServerUrl::parse(&format!("http://{}", l.local_addr().unwrap())).unwrap()
+        };
+        let (refuses, _) = stub(answer("404 Not Found", "text/plain", b"no")).await;
+        let (down, _) = stub(answer("502 Bad Gateway", "text/plain", b"no")).await;
+        for (server, shown) in [(&gone, true), (&down, true), (&refuses, false)] {
+            let url = server.avatar_user("alice", Some(AVATAR_PX));
+            let png = disk_paths(&dir, &url)[1].clone();
+            write_cache_entry(&png, &png_bytes(4, 4)).unwrap();
+            age(&png, UNVERSIONED_MAX_AGE + Duration::from_secs(60));
+            let r = fetch_url(&client(server), &dir, &url, false).await;
+            assert!(r.write.is_none());
+            assert_eq!(
+                matches!(r.fetched, Ok(Fetched::Old(_))),
+                shown,
+                "{server:?}"
+            );
+            if !shown {
+                continue;
+            }
+            let mut images = Images::new(None);
+            let sid = ServerId("s".into());
+            images.finish(&sid, 0, url.clone(), r.fetched.clone());
+            let handle = images.get(&sid, &url).unwrap().handle.id();
+            assert!(!images.has_wanted());
+            let key = images.state(&url);
+            images.retry_failed(&sid);
+            assert_ne!(images.state(&url), key);
+            assert_eq!(images.get(&sid, &url).unwrap().handle.id(), handle);
+            assert_eq!(images.take_wanted(|_| true).len(), 1);
+            images.finish(&sid, 0, url.clone(), r.fetched);
+            assert_eq!(images.get(&sid, &url).unwrap().handle.id(), handle);
+            assert!(!images.has_wanted(), "the old copy again: the pause grows");
+        }
+    }
+
+    /// The picture of an encrypted file leaves nothing on the disk, small or full.
+    #[tokio::test]
+    async fn an_encrypted_picture_is_not_written() {
+        use rocketchat::e2e::{FileKey, Sha256Hasher};
+        let plain = png_bytes(1600, 1200);
+        let key = FileKey::generate();
+        let mut sealed = plain.clone();
+        key.apply(&mut sealed);
+        let mut hash = Sha256Hasher::new();
+        hash.update(&plain);
+        let (server, _) = stub(answer("200 OK", "application/octet-stream", &sealed)).await;
+        let mut a = rocketchat::models::MessageAttachment {
+            image_url: Some("/file-upload/f/a".into()),
+            encryption: serde_json::to_value(key.to_attachment()).ok(),
+            hashes: Some(serde_json::json!({"sha256": hash.finish_hex()})),
+            ..Default::default()
+        };
+        crate::e2e::files::mark_attachment(&mut a, &server, "r", "m-disk", 0);
+        let url = a.image_url.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for (full, width) in [(false, 720), (true, 1600)] {
+            let r = fetch_url(&client(&server), dir.path(), &url, full).await;
+            assert!(matches!(&r.fetched, Ok(Fetched::Image(l)) if l.width == width));
+            assert!(r.write.is_none());
+        }
+        assert!(files(dir.path()).is_empty());
     }
 
     /// Review: untrusted image URLs (message content) used to share the
@@ -1749,13 +3138,9 @@ mod tests {
         assert!(!images.finish(&sid, 0, url.clone(), Err("old".into())));
         images.get(&sid, &url);
         assert!(images.take_wanted(|_| true).is_empty(), "still in flight");
-        let rev = images.server_revision(&sid);
-        let other = ServerId("o".into());
-        images.get(&other, "http://o/x");
-        images.take_wanted(|_| true);
-        images.finish(&other, 0, "http://o/x".into(), Ok(Fetched::Image(img(1))));
+        let face = images.face_state(&url);
         assert!(images.finish(&sid, 1, url.clone(), Err("x".into())));
-        assert_eq!(images.server_revision(&sid), rev, "other server, failure");
+        assert_eq!(images.face_state(&url), face, "a failure alone");
         images.get(&sid, &url);
         assert!(images.take_wanted(|_| true).is_empty(), "backing off");
     }
@@ -1810,6 +3195,7 @@ mod tests {
         let tiny = img(1);
         // 1600x1600 RGBA claims ~10 MB each (synthetic: the handle is tiny).
         for i in 0..200 {
+            images.begin_pass();
             let big = Loaded {
                 handle: tiny.handle.clone(),
                 width: IMAGE_MAX_PX,
@@ -1826,6 +3212,7 @@ mod tests {
             images.finish(&sid, 0, format!("http://h/svg{i}"), Ok(Fetched::Initials));
         }
         for i in 0..MAX_FAILED * 3 {
+            images.begin_pass();
             images.finish(&sid, 0, format!("http://h/bad{i}"), Err("x".into()));
         }
         let (initials, failed) = images.side_sets();

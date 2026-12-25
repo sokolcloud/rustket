@@ -411,6 +411,7 @@ pub async fn shoot(d: &mut Driver, out: &Path, sid: &ServerId) {
         .expect("image message");
     let server = d.app.servers[sid].url.clone();
     let url = server.absolute(image.1.title_link.as_deref().unwrap_or_default());
+    let preview = server.absolute(image.1.image_url.as_deref().unwrap_or_default());
     let m = timeline_msg(
         d,
         sid,
@@ -419,6 +420,7 @@ pub async fn shoot(d: &mut Driver, out: &Path, sid: &ServerId) {
             room::render::ImageRef {
                 mid: image.0.clone(),
                 url,
+                preview,
                 title: image.1.title.clone().unwrap_or_default(),
                 mime: image.1.image_type.clone(),
             },

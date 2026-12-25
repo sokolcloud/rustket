@@ -162,19 +162,14 @@ impl VideoConfStore {
         self.entries.get(call_id).map_or(0, |e| e.version + 1)
     }
 
-    fn needs_fetch(&self, call_id: &str) -> bool {
-        match self.entries.get(call_id) {
-            None => true,
-            Some(e) => e.stale && !e.in_flight,
+    /// Asks for `call_id` (from `view`): fetched after the frame unless known
+    /// ([`Self::take_wanted`] finds a known one that is due by itself). Whether
+    /// that is new: only then the frame needs another pass after it.
+    pub fn want(&self, call_id: &str) -> bool {
+        if call_id.is_empty() || self.entries.contains_key(call_id) {
+            return false;
         }
-    }
-
-    /// Asks for `call_id` (from `view`): fetched after the frame unless known.
-    pub fn want(&self, call_id: &str) {
-        if call_id.is_empty() || !self.needs_fetch(call_id) {
-            return;
-        }
-        self.wanted.lock().insert(call_id.to_owned());
+        self.wanted.lock().insert(call_id.to_owned())
     }
 
     fn prune_sent(&mut self, now: Instant) {
@@ -2303,10 +2298,10 @@ mod tests {
     fn info_store() {
         let now = Instant::now();
         let mut s = VideoConfStore::default();
-        s.want("c1");
-        s.want("c2");
+        assert!(s.want("c1") && s.want("c2"));
+        assert!(!s.want("c1"), "asked for already");
         assert_eq!(s.take_wanted(now), vec!["c1", "c2"]);
-        s.want("c1");
+        assert!(!s.want("c1"));
         assert!(s.take_wanted(now).is_empty(), "in flight");
         s.finish("c1", Ok(info("c1", "bob")), now);
         let v1 = s.version("c1");
@@ -2314,6 +2309,7 @@ mod tests {
         assert_eq!(s.state("c2"), Some(&InfoState::Failed), "wrong id refused");
         // Invalidation refetches without the view asking again.
         s.invalidate("c1");
+        assert!(!s.want("c1"), "a view that shows it needs no pass for it");
         assert_eq!(s.take_wanted(now), vec!["c1"]);
         s.finish("c1", Err(VerifyError::Transient), now);
         assert!(s.info("c1").is_some(), "failure keeps data");

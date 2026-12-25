@@ -179,16 +179,15 @@ impl App {
             None
         }));
         // Image misses recorded while drawing a frame are fetched right after it.
-        subs.push(iced::event::listen_with(
-            |event, _status, _id| match event {
-                iced::Event::Window(window::Event::RedrawRequested(_))
-                    if images::VIEW_MISSES.swap(false, std::sync::atomic::Ordering::Relaxed) =>
-                {
-                    Some(Message::FlushImages)
-                }
-                _ => None,
-            },
-        ));
+        // `listen_with` passes no redraw on.
+        subs.push(iced::event::listen_raw(|event, _status, _id| match event {
+            iced::Event::Window(window::Event::RedrawRequested(_))
+                if images::VIEW_MISSES.swap(false, std::sync::atomic::Ordering::Relaxed) =>
+            {
+                Some(Message::FlushImages)
+            }
+            _ => None,
+        }));
         subs.push(window::close_requests().map(Message::CloseRequested));
         if self.custom_chrome() {
             subs.push(

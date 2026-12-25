@@ -87,6 +87,8 @@ pub struct ImageRef {
     pub mid: String,
     /// Absolute URL.
     pub url: String,
+    /// Absolute URL of the picture the message shows, which may be a smaller one.
+    pub preview: String,
     pub title: String,
     /// `image_type` of the attachment.
     pub mime: Option<String>,

@@ -447,6 +447,12 @@ impl RestClient {
         self.clients().anonymous.place.expect(false);
     }
 
+    /// Whether some anonymous downloads wait for the server's first answer since
+    /// the last renewal or sign-in.
+    pub fn awaits_answer(&self) -> bool {
+        self.clients().anonymous.place.awaits()
+    }
+
     /// Whether an answer of the server would still count, for tests.
     #[doc(hidden)]
     pub fn expects_answers(&self) -> bool {

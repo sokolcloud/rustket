@@ -231,10 +231,7 @@ impl EmojiPicker {
     ) {
         for c in self.cells(ws) {
             if let Some(url) = c.emoji.custom_url(server) {
-                images.want(ImageRequest {
-                    server_id: server_id.clone(),
-                    url,
-                });
+                images.want(ImageRequest::new(server_id.clone(), url));
             }
         }
     }

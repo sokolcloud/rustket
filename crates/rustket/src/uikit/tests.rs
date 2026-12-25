@@ -1977,7 +1977,14 @@ fn row_keys_do_not_read_the_blocks_again() {
             .map(|m| super::row_key(&s.fx.ws, &s.images, &s.server, m))
             .collect()
     };
+    // One that failed is asked for again by the rows when it is due.
+    let missing = keys(&s, &all);
+    let gone = || Err(rocketchat::Error::Timeout("x").into());
+    s.images.finish(&s.server_id, 0, picture.into(), gone());
+    let failed = keys(&s, &all);
+    s.images.retry_failed(&s.server_id);
     let first = keys(&s, &all);
+    assert!(missing[0] != failed[0] && failed[0] != first[0]);
     let reads = READS.with(std::cell::Cell::get);
     for _ in 0..3 {
         assert_eq!(keys(&s, &all), first);

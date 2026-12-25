@@ -114,7 +114,7 @@ const TAKES_ANYTHING: &[(&str, &[(&str, usize)])] = &[
 const NO_ROOM_TEXT: &str = "admin_rooms admin_save_room_settings admin_send_welcome_email admin_set_user_avatar \
     admin_user_create admin_user_update admin_users_list assets_set assets_unset channels_create \
     create_service_room custom_sound_create custom_sound_update custom_user_status_create \
-    custom_user_status_update delete delete_with directory_page download \
+    custom_user_status_update delete delete_with directory_page download download_now \
     e2e_provide_users_suggested_group_keys e2e_reset_room_key e2e_set_user_keys \
     e2e_update_group_key email_inbox_save emoji_custom_create emoji_custom_update get get_with \
     groups_create groups_set_custom_fields integration_create integration_update \

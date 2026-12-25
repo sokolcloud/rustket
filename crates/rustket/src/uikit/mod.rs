@@ -315,7 +315,7 @@ pub fn row_key(ws: &Workspace, images: &Images, server: &ServerUrl, msg: &RcMess
     ws.is_ephemeral(&msg.rid, &msg.id).hash(&mut h);
     crate::i18n::cache_tag().hash(&mut h);
     for url in pictures.iter() {
-        images.contains(url).hash(&mut h);
+        images.state(url).hash(&mut h);
     }
     h.finish().max(1)
 }

@@ -337,6 +337,7 @@ fn image_attachment(a: &MessageAttachment, cx: &Cx<'_, '_>) -> El {
             RenderMsg::OpenImage(ImageRef {
                 mid: cx.mid.to_owned(),
                 url: full,
+                preview: thumb,
                 title,
                 mime: a.image_type.clone(),
             })

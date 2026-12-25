@@ -365,6 +365,11 @@ impl Place {
         }
     }
 
+    /// Whether an answer is still to come that may allow more.
+    pub(crate) fn awaits(&self) -> bool {
+        !self.literal && self.peer.borrow().awaited()
+    }
+
     pub(crate) fn expects(&self) -> bool {
         self.peer.borrow().expected
     }
@@ -501,21 +506,23 @@ impl DestinationGuard {
     /// Asks for the workspace's position. Where only the peer of its first
     /// answer is missing to allow `url`, waits for that.
     async fn settle(&self, url: &Url) {
-        let place = &self.place;
-        if place.is_workspace(url) {
-            return;
-        }
-        let Some(position) = place.position().await else {
-            return;
-        };
-        if self.rule == Rule::Content
-            && !place.literal
-            && place.peer.borrow().awaited()
-            && self.gains(url, position.least).await
-        {
-            let mut peer = place.peer.subscribe();
+        if self.waits(url).await {
+            let mut peer = self.place.peer.subscribe();
             let _ = tokio::time::timeout(PEER_TIMEOUT, peer.wait_for(|p| !p.awaited())).await;
         }
+    }
+
+    /// Asks for the workspace's position. Whether only the peer of its first
+    /// answer is missing to allow `url`.
+    pub(crate) async fn waits(&self, url: &Url) -> bool {
+        let place = &self.place;
+        if place.is_workspace(url) {
+            return false;
+        }
+        let Some(position) = place.position().await else {
+            return false;
+        };
+        self.rule == Rule::Content && place.awaits() && self.gains(url, position.least).await
     }
 
     /// Whether some address of `url`'s host is not public but allowed to a
@@ -1194,6 +1201,39 @@ mod tests {
             let r = tokio::time::timeout(Duration::from_secs(10), picture).await;
             assert!(r.unwrap().is_ok(), "{url}");
         }
+    }
+
+    /// The same without the wait, for who has something else to do meanwhile; an
+    /// address that redirects to such a picture is no different.
+    #[tokio::test]
+    async fn a_download_that_may_not_wait_says_so() {
+        let (port, log) = serve(|head| {
+            if head.contains("/away") {
+                "HTTP/1.1 302 Found\r\nlocation: http://nas.test/a.png\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".into()
+            } else {
+                IMG.into()
+            }
+        })
+        .await;
+        let names = TestNames::new(&[("chat.test", &["127.0.0.1"]), ("nas.test", &["127.0.0.1"])]);
+        let c = rest(&format!("http://chat.test:{port}"), names.direct());
+        let limit = Duration::from_secs(10);
+        for path in ["http://nas.test/a.png", "/away"] {
+            assert!(c.awaits_answer());
+            let r = tokio::time::timeout(limit, c.download_now(path)).await;
+            assert!(r.unwrap().unwrap().is_none(), "{path}");
+        }
+        // The server's own files wait for nothing, and are the answer.
+        assert!(!log.lock().unwrap().iter().any(|h| h.contains("nas.test")));
+        let own = c.download_now("/file-upload/f/a.png").await;
+        assert!(own.unwrap().is_some());
+        assert!(!c.awaits_answer());
+        let nas = format!("http://nas.test:{port}/a.png");
+        assert!(c.download_now(&nas).await.unwrap().is_some());
+        c.renew_place();
+        assert!(c.awaits_answer());
+        c.set_credentials(None);
+        assert!(!c.awaits_answer(), "none is expected");
     }
 
     #[tokio::test(start_paused = true)]

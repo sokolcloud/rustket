@@ -233,6 +233,7 @@ impl Files {
                         (Some("image"), Some(file)) => Some(RenderMsg::OpenImage(ImageRef {
                             mid: file.mid.clone(),
                             url: file.url.clone(),
+                            preview: file.url.clone(),
                             title: file.name.clone(),
                             mime: file.mime.clone(),
                         })),

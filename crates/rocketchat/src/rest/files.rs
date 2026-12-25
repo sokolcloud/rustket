@@ -364,6 +364,20 @@ impl RestClient {
     /// `Accounts_AvatarBlockUnauthenticatedAccess` (the default), answers
     /// anonymous requests with the default SVG.
     pub async fn download(&self, url_or_path: &str) -> Result<Download> {
+        // Only a download that may not wait gives nothing.
+        self.fetch_file(url_or_path, true)
+            .await?
+            .ok_or(Error::Destination)
+    }
+
+    /// [`Self::download`] that waits for no answer of the server: `None` where
+    /// `url_or_path`, or an address it redirects to, may be asked only once the
+    /// server has answered since the last renewal ([`Self::awaits_answer`]).
+    pub async fn download_now(&self, url_or_path: &str) -> Result<Option<Download>> {
+        self.fetch_file(url_or_path, false).await
+    }
+
+    async fn fetch_file(&self, url_or_path: &str, wait: bool) -> Result<Option<Download>> {
         let url = self.server().absolute(url_or_path);
         let asset = self.server().is_credentialed_asset(&url);
         let rule = if asset { Rule::Storage } else { Rule::Content };
@@ -383,7 +397,10 @@ impl RestClient {
             response
         } else {
             let target = url::Url::parse(&url).map_err(|e| Error::Url(e.to_string()))?;
-            self.foreign_get(target, rule).await?
+            match self.foreign_get(target, rule, wait).await? {
+                Some(r) => r,
+                None => return Ok(None),
+            }
         };
         let mut hops = 0;
         while response.status().is_redirection() {
@@ -409,7 +426,10 @@ impl RestClient {
                 });
             }
             tracing::debug!(host = ?target.host_str(), "following download redirect without credentials");
-            response = self.foreign_get(target, rule).await?;
+            response = match self.foreign_get(target, rule, wait).await? {
+                Some(r) => r,
+                None => return Ok(None),
+            };
         }
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
@@ -427,22 +447,31 @@ impl RestClient {
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
         let content_length = response.content_length();
-        Ok(Download {
+        Ok(Some(Download {
             content_type,
             content_length,
             response,
-        })
+        }))
     }
 
     /// One anonymous GET that follows no redirect, to a destination accepted by
     /// the [`super::destination::DestinationGuard`] of `rule`. When the clients
-    /// were renewed while it was judged, the new ones judge it once more.
-    async fn foreign_get(&self, url: url::Url, rule: Rule) -> Result<reqwest::Response> {
+    /// were renewed while it was judged, the new ones judge it once more. `None`
+    /// where it had to wait for an answer of the server and may not (`wait`).
+    async fn foreign_get(
+        &self,
+        url: url::Url,
+        rule: Rule,
+        wait: bool,
+    ) -> Result<Option<reqwest::Response>> {
         let guarded = |to: &super::Anonymous| match rule {
             Rule::Content => to.content.clone(),
             Rule::Storage => to.storage.clone(),
         };
         let mut to = self.anonymous();
+        if !wait && guarded(&to).guard.waits(&url).await {
+            return Ok(None);
+        }
         let mut judged = guarded(&to).guard.admit(url.clone()).await;
         let now = self.anonymous();
         if !Arc::ptr_eq(&to.place, &now.place) {
@@ -455,6 +484,6 @@ impl RestClient {
         } else {
             guarded(&to).http
         };
-        Ok(http.get(url).send().await?)
+        Ok(Some(http.get(url).send().await?))
     }
 }

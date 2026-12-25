@@ -681,15 +681,7 @@ mod tests {
     #[tokio::test]
     async fn a_reconnect_asks_for_failed_pictures() {
         let (mut app, sid) = crate::app::rooms::tests::app();
-        let url = "http://localhost:3999/file-upload/f1/a.png";
-        app.images.get(&sid, url);
-        assert!(
-            app.images
-                .take_wanted(|_| true)
-                .iter()
-                .any(|r| r.url == url)
-        );
-        let asks = |app: &mut App| {
+        let asks = |app: &mut App, url: &str| {
             app.images.get(&sid, url);
             app.images
                 .take_wanted(|_| true)
@@ -697,15 +689,19 @@ mod tests {
                 .any(|r| r.url == url)
         };
         // Refused by where the server was thought to be, as before a session.
-        for failed in [
-            rocketchat::Error::Timeout("x"),
-            rocketchat::Error::Destination,
+        for (url, failed) in [
+            (
+                "http://localhost:3999/file-upload/f1/a.png",
+                rocketchat::Error::Timeout("x"),
+            ),
+            ("http://nas.test/a.png", rocketchat::Error::Destination),
         ] {
+            assert!(asks(&mut app, url));
             app.images.finish(&sid, 0, url.into(), Err(failed.into()));
             tell(&mut app, &sid, reconnecting(1));
-            assert!(!asks(&mut app));
+            assert!(!asks(&mut app, url));
             tell(&mut app, &sid, Rc::Connected);
-            assert!(asks(&mut app));
+            assert!(asks(&mut app, url));
         }
     }
 }

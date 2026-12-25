@@ -12,6 +12,7 @@ use super::{AVATAR_PREFETCH_ROWS, App};
 use crate::images;
 use crate::message::Message;
 use crate::room::UpdateCtx;
+use crate::workspace::ServerState;
 
 /// How the sidebar Threads loader runs: mode, cap and whether the section
 /// counts as collapsed, from the prefs. While Activity is open (`activity`)
@@ -31,6 +32,29 @@ fn threads_load(
         ..crate::workspace::threads::Cap::from_prefs(prefs)
     };
     (mode, cap, collapsed && !activity)
+}
+
+/// Whether a picture has to wait: one of the server's `own` files for the
+/// credentials, as without them the server gives letters for a face; another one
+/// that came back `unanswered` for the server's next answer. `rest` is the
+/// session's client.
+fn waits(rest: Option<&RestClient>, credentials: bool, own: bool, unanswered: bool) -> bool {
+    match rest {
+        Some(r) if own => !r.is_authenticated(),
+        Some(r) => unanswered && r.awaits_answer(),
+        None => own && !credentials,
+    }
+}
+
+/// The client that fetches the picture `url` while there is no session. It is
+/// signed in only for the server's own files: for another address it would wait
+/// for an answer of the server that it never gets.
+fn client_before_session(s: &ServerState, url: &str) -> rocketchat::Result<RestClient> {
+    let rest = RestClient::new(s.url.clone(), &s.tls)?;
+    if s.url.is_credentialed_asset(url) {
+        rest.set_credentials(s.credentials.clone());
+    }
+    Ok(rest)
 }
 
 impl App {
@@ -354,43 +378,57 @@ impl App {
 
     fn fetch_images(&mut self) -> Task<Message> {
         let mut tasks = Vec::new();
+        if let Some(delay) = self.images.next_wake() {
+            tasks.push(Task::perform(
+                async move { tokio::time::sleep(delay).await },
+                |()| Message::FlushImages,
+            ));
+        }
+        let suspended: Vec<ServerId> = self
+            .servers
+            .keys()
+            .filter(|sid| self.is_suspended(sid))
+            .cloned()
+            .collect();
         let servers = &self.servers;
-        let wanted = self.images.take_wanted(|r| {
-            servers
-                .get(&r.server_id)
-                .is_some_and(|s| s.url.is_credentialed_asset(&r.url))
+        let wanted = self.images.take_ready(|r, unanswered| {
+            // Suspended by the policy: its host is never contacted.
+            if suspended.contains(&r.server_id) {
+                return None;
+            }
+            let Some(s) = servers.get(&r.server_id) else {
+                return Some(false);
+            };
+            let own = s.url.is_credentialed_asset(&r.url);
+            let rest = s.session.as_ref().map(|h| h.rest());
+            (!waits(rest, s.credentials.is_some(), own, unanswered)).then_some(own)
         });
         for req in wanted {
-            // Suspended by the policy: its host is never contacted.
-            if self.is_suspended(&req.server_id) {
-                self.images.abandon(&req);
-                continue;
-            }
             let generation = self.images.generation(&req.server_id);
             let Some(s) = self.servers.get(&req.server_id) else {
                 self.images.finish(
                     &req.server_id,
                     generation,
-                    req.url,
+                    req.key(),
                     Err("server gone".into()),
                 );
                 continue;
             };
             let rest = match &s.session {
                 Some(h) => h.rest().clone(),
-                None => match RestClient::new(s.url.clone(), &s.tls) {
+                None => match client_before_session(s, &req.url) {
                     Ok(r) => r,
                     Err(e) => {
                         self.images
-                            .finish(&req.server_id, generation, req.url, Err(e.into()));
+                            .finish(&req.server_id, generation, req.key(), Err(e.into()));
                         continue;
                     }
                 },
             };
             let dir = self.images.server_dir(&req.server_id);
-            let (sid, url) = (req.server_id.clone(), req.url.clone());
-            tasks.push(Task::perform(images::fetch(rest, dir, req.url), move |r| {
-                Message::ImageLoaded(sid.clone(), generation, url.clone(), r)
+            let (sid, key) = (req.server_id.clone(), req.key());
+            tasks.push(Task::perform(images::fetch(rest, dir, req), move |r| {
+                Message::ImageLoaded(sid.clone(), generation, key.clone(), r)
             }));
         }
         Task::batch(tasks)
@@ -400,6 +438,39 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Before the session only the server's own files are asked for as the
+    /// account; with it a picture given back waits until the server answered.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn who_asks_for_a_picture_and_when() {
+        let entry = rustket_core::config::ServerEntry {
+            id: ServerId("s1".into()),
+            url: "https://chat.test".into(),
+            ..Default::default()
+        };
+        let mut s = ServerState::from_entry(&entry, &Default::default()).unwrap();
+        s.credentials = Some(rocketchat::Credentials::new("u", "t"));
+        let own = client_before_session(&s, "https://chat.test/avatar/bob").unwrap();
+        assert!(own.is_authenticated());
+        for url in ["https://cdn.test/avatar/bob", "https://chat.test/a.png"] {
+            let rest = client_before_session(&s, url).unwrap();
+            assert!(!rest.is_authenticated() && !rest.awaits_answer(), "{url}");
+        }
+
+        assert!(own.awaits_answer());
+        assert!(waits(Some(&own), true, false, true));
+        assert!(!waits(Some(&own), true, false, false), "not tried yet");
+        assert!(!waits(Some(&own), true, true, true));
+        own.end_waits();
+        assert!(!waits(Some(&own), true, false, true));
+        own.set_credentials(None);
+        assert!(waits(Some(&own), true, true, false));
+        assert!(!waits(Some(&own), true, false, true));
+        assert!(waits(None, false, true, false));
+        assert!(!waits(None, true, true, false));
+        assert!(!waits(None, false, false, true));
+    }
 
     /// Activity open: the Threads loader loads every unread thread, with
     /// the section off or collapsed; closed, the prefs rule.
