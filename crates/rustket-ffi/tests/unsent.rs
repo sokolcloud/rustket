@@ -178,7 +178,14 @@ fn copy(from: &str, to: &str) {
         if e.file_type().unwrap().is_dir() {
             copy(e.path().to_str().unwrap(), to.to_str().unwrap());
         } else {
-            std::fs::copy(e.path(), to).unwrap();
+            // The process that still runs locks parts of its database at
+            // times, and Windows copies no such file (ERROR_LOCK_VIOLATION).
+            let copied = || match std::fs::copy(e.path(), &to) {
+                Ok(_) => true,
+                Err(err) if cfg!(windows) && err.raw_os_error() == Some(33) => false,
+                Err(err) => panic!("{}: {err}", e.path().display()),
+            };
+            wait_until("a copy of the saved data", copied);
         }
     }
 }
