@@ -274,13 +274,11 @@ public enum RichRules {
         return blocks
     }
 
-    /// `blocks` with each spoiler replaced by a bar: nothing of its text, its links or its look is left. A link whose
-    /// word touches a bar is words alone, unless its host is shown.
+    /// `blocks` with each spoiler replaced by a bar: nothing of its text, its links or its look is left. The facade has
+    /// judged the links beside it in both states.
     static func covered(_ blocks: [RichBlock]) -> [RichBlock] {
         blocks.map { block in
             guard block.runs.contains(where: \.isSpoiler) else { return block }
-            var all = block.runs
-            for word in words(all, covers: true) where word.hasBar { unlink(word, in: &all) }
             var runs: [RichRun] = []
             // The styled parts of one spoiler become one bar.
             var length = 0
@@ -289,7 +287,7 @@ public enum RichRules {
                 runs.append(RichRun(String(repeating: bar, count: length), role: .covered, isSpoiler: true))
                 length = 0
             }
-            for run in all {
+            for run in block.runs {
                 if run.isSpoiler {
                     length += run.text.prefix(longestBar - length).count
                 } else {
@@ -342,11 +340,10 @@ public enum RichRules {
             if span.namesHost {
                 if label?.hostAt == index {
                     // Paid for already. Without words of the label it stands for nothing.
-                    if label?.isShown == true { runs.append(host(run, span, isCovered: label?.isCovered ?? false)) }
+                    if label?.isShown == true { runs.append(host(run, span)) }
                     label = nil
                 } else if budget.takeHost(span.text) {
-                    let behind = LinkLabel(from: index + 1, of: spans)
-                    runs.append(host(run, span, isCovered: behind?.isCovered ?? run.isSpoiler))
+                    runs.append(host(run, span))
                 } else {
                     break
                 }
@@ -354,7 +351,7 @@ public enum RichRules {
             }
             if run.link == nil {
                 label = nil
-            } else if index == 0 || spans[index - 1].link != span.link {
+            } else if index == 0 || !areOneLabel(spans[index - 1], span) {
                 label = LinkLabel(from: index, of: spans)
                 // Before the words, or long ones would leave it no room.
                 if let host = label?.hostAt { _ = budget.takeHost(spans[host].text) }
@@ -377,53 +374,43 @@ public enum RichRules {
         }
         guard budget.isCut else { return runs }
         if let label, label.isShown, let at = label.hostAt {
-            runs.append(host(look(spans[at], me: nil, inCode: isCode), spans[at], isCovered: label.isCovered))
+            runs.append(host(look(spans[at], me: nil, inCode: isCode), spans[at]))
         }
-        if let last = words(runs, covers: false).last { unlink(last, in: &runs) }
+        for at in linksOfLastWord(runs).joined() { runs[at] = runs[at].withoutLink }
         runs.append(RichRun(ellipsis, style: isCode ? .code : []))
         return runs
     }
 
-    private static func host(_ look: RichRun, _ span: TextSpan, isCovered: Bool) -> RichRun {
-        RichRun(withoutTurns(span.text), style: look.style, role: .linkHost, isSpoiler: isCovered)
+    private static func host(_ look: RichRun, _ span: TextSpan) -> RichRun {
+        RichRun(withoutTurns(span.text), style: look.style, role: .linkHost, isSpoiler: look.isSpoiler)
     }
 
     /// Whether a run that names a host is that of the link behind it: the facade ends it with a space then.
     static func leads(_ host: String) -> Bool { host.first != " " }
 
+    /// The words of a link end where a spoiler begins or ends: each part has a host of its own, on its side.
+    private static func areOneLabel(_ one: TextSpan, _ next: TextSpan) -> Bool {
+        one.link == next.link && one.spoiler == next.spoiler
+    }
+
     /// The words of one link: the spans next to each other with its address.
     private struct LinkLabel {
         /// The span right behind them that names their host.
         let hostAt: Int?
-        /// All of them are behind a spoiler, and only then their host is.
-        let isCovered: Bool
         /// Something of them is drawn.
         var isShown = false
 
         init?(from start: Int, of spans: [TextSpan]) {
-            guard start < spans.count, let link = spans[start].link else { return nil }
-            var end = start
-            var isCovered = true
-            while end < spans.count, spans[end].link == link {
-                isCovered = isCovered && spans[end].spoiler
-                end += 1
-            }
-            self.isCovered = isCovered
-            hostAt = end < spans.count && spans[end].namesHost && !RichRules.leads(spans[end].text) ? end : nil
+            guard spans[start].link != nil else { return nil }
+            let end = spans[start...].firstIndex { !areOneLabel(spans[start], $0) }
+            hostAt = end.flatMap { spans[$0].namesHost && !RichRules.leads(spans[$0].text) ? $0 : nil }
         }
     }
 
-    /// A word of a line, with the links that have a part in it and no host beside them.
-    private struct Word {
+    /// The links that have a part in the last word of `runs` and no host beside them. The facade has judged each word
+    /// in whole when it named no host.
+    private static func linksOfLastWord(_ runs: [RichRun]) -> [Range<Int>] {
         var links: [Range<Int>] = []
-        /// A bar stands in it, or right beside it.
-        var hasBar = false
-    }
-
-    /// The words as the facade reads them: it has judged each in whole when it named no host, so the links in one of
-    /// which a part is not seen are words alone. `covers`: the spoilers are bars.
-    private static func words(_ runs: [RichRun], covers: Bool) -> [Word] {
-        var words = [Word()]
         var index = runs.startIndex
         while index < runs.endIndex {
             let start = index
@@ -432,29 +419,23 @@ public enum RichRules {
             if runs[start].role == .linkHost { continue }
             var link: Range<Int>?
             if let address = runs[start].link {
-                while index < runs.endIndex, runs[index].link == address { index += 1 }
+                while index < runs.endIndex, runs[index].link == address,
+                    runs[index].isSpoiler == runs[start].isSpoiler
+                { index += 1 }
                 let hasHost =
                     start > runs.startIndex && runs[start - 1].leads
                     || index < runs.endIndex && runs[index].role == .linkHost && !runs[index].leads
                 link = hasHost ? nil : start..<index
             }
             for run in runs[start..<index] {
-                if covers, run.isSpoiler {
-                    words[words.count - 1].hasBar = true
-                    continue
-                }
                 let parts = run.text.unicodeScalars.split(omittingEmptySubsequences: false, whereSeparator: partsWords)
                 for (number, part) in parts.enumerated() {
-                    if number > 0 { words.append(Word()) }
-                    if let link, !part.isEmpty { words[words.count - 1].links.append(link) }
+                    if number > 0 { links = [] }
+                    if let link, !part.isEmpty { links.append(link) }
                 }
             }
         }
-        return words
-    }
-
-    private static func unlink(_ word: Word, in runs: inout [RichRun]) {
-        for at in word.links.joined() { runs[at] = runs[at].withoutLink }
+        return links
     }
 
     /// White space, but for what the facade takes as too narrow to part two words (`readable_pieces` of the core).

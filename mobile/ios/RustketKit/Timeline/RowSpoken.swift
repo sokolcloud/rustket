@@ -180,19 +180,14 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
                 while index < runs.endIndex, runs[index].link == link { index += 1 }
                 add(
                     link: link, runs[start..<index].map(\.text).joined(),
-                    place: host(of: link, runs[index...]) { !$0.leads }
-                        ?? host(of: link, runs[..<start].reversed()) { $0.leads })
+                    place: host(runs[index...].first, leads: false) ?? host(runs[..<start].last, leads: true))
             }
         }
 
-        /// What the facade names beside the link, "(example.org)". Between them can be more of its words, or a bar
-        /// over some.
-        private func host(
-            of link: URL, _ beside: some Sequence<RichRun>, isOfIt: (RichRun) -> Bool
-        ) -> String? {
-            let next = beside.first { $0.link != link && $0.role != .covered }
-            guard let next, next.role == .linkHost, isOfIt(next) else { return nil }
-            return next.text.trimmingCharacters(in: .whitespaces)
+        /// What the facade names right beside a link, "(example.org)".
+        private func host(_ beside: RichRun?, leads: Bool) -> String? {
+            guard let beside, beside.role == .linkHost, beside.leads == leads else { return nil }
+            return beside.text.trimmingCharacters(in: .whitespaces)
         }
 
         private mutating func add(link: URL, _ words: String, place: String?) {
