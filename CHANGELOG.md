@@ -25,6 +25,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the spoiler as its link.
 - Desktop app: links, mentions and emoji under a closed spoiler are covered
   like the text around them, and a click on them opens the spoiler.
+- Desktop app: the window opens with the size it had, and maximized if it was.
+- Desktop app: a settings file that could not be read at the start is no longer
+  replaced; it is kept beside the new one.
+- Desktop app: the reason under an unsent message says what happened when it was
+  sent, not that the server is unreachable now.
+- Desktop app: without a system keyring, the notice says in your language where
+  your sign-in is kept and what that means, instead of a technical error.
+- Android app: after a restart the app shows the workspace you used last.
+- Android app: the question before signing out or removing a workspace names what
+  will be deleted: drafts, unsent messages or unsent files.
+- Android app: notices no longer cover the message field, and the button on the
+  account screen says "Sign out", like its question.
+- Android app on Android 8: the keyboard no longer opens by itself when you come
+  back to a room or turn the phone, and the system's buttons stay visible beside
+  the keyboard in landscape and, up to Android 9, over sheets.
+- Android app: search results name mentioned people by their full names, as the
+  room does.
 
 ## [0.6.0] - 2026-12-25
 

@@ -1,6 +1,6 @@
 Where the parts of this notice come from:
 - 2: share/doc/rust/COPYRIGHT-library.html of the Rust toolchain (as shipped
-  with rustc 1.99.1), its parts "Short version for non-lawyers", "Longer version"
+  with rustc 1.100.1), its parts "Short version for non-lawyers", "Longer version"
   and "In-tree files" as plain text.
 - 3: the licence and copyright lines of cfg-if, gimli, hashbrown, libc, memchr
   and rustc-demangle from their entries in the same file; of adler2 and
@@ -20,7 +20,7 @@ https://github.com/rust-lang/rust) and with crates the standard library is
 built with. They are listed below; which of them a build links depends on its
 target.
 
-2. The Rust project's notice (as shipped with rustc 1.99.1)
+2. The Rust project's notice (as shipped with rustc 1.100.1)
 
 Short version for non-lawyers
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -65,6 +65,11 @@ Exceptions:
         License: Apache-2.0 OR MIT
         Copyright: The Rust Project Developers (see
         https://thanks.rust-lang.org)
+
+    File/Directory: (named by the toolchain's file without a path)
+    License: Apache-2.0 WITH LLVM-exception AND (Apache-2.0 OR MIT)
+    Copyright: 2003-2019 University of Illinois at Urbana-Champaign
+    Copyright: The Rust Project Developers (see https://thanks.rust-lang.org)
 
     File/Directory: library/backtrace
     License: Apache-2.0 OR MIT
