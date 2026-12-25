@@ -351,17 +351,23 @@ final class RoomComposerTests: XCTestCase {
     /// Before anything is known nothing is said, and the page does not jump when it is.
     func testBeforeTheHeaderIsThere() async throws {
         stage = try await RoomStage()
-        let room = try await stage.open()
+        let gate = Gate()
+        defer { gate.open() }
+        stage.account.onOpen { _ in await gate.pass() }
+        stage.app.open(.room(rid: RoomStage.rid))
         try await waitUntil("the page is laid out") {
             guard let composer = self.stage.page?.composer else { return false }
             return composer.window != nil && composer.fitted > 0 && composer.bounds.height == composer.fitted
         }
+        XCTAssertNil(stage.model?.header)
         let height = page.composer.fitted
         XCTAssertNil(part("composer.field"))
         XCTAssertNil(part("composer.send"))
         XCTAssertNil(part("room.bottom"))
-        try await stage.publish(Records.timeline(rows(0..<30)), in: room)
+        gate.open()
         try await waitUntil("the field") { self.part("composer.field") != nil }
+        let room = try XCTUnwrap(stage.account.opened.last)
+        try await stage.publish(Records.timeline(rows(0..<30)), in: room)
         XCTAssertEqual(page.composer.fitted, height)
         try room.end(.signedOut)
         try await waitUntil("no field") { self.part("composer.field") == nil }
