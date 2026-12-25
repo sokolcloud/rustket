@@ -27,6 +27,7 @@ use std::sync::atomic::AtomicU64;
 
 use futures::stream::BoxStream;
 use rocketchat::rest::{Bytes, ProgressFn, UploadRequest, UploadSource};
+use rustket_core::Workspace;
 use rustket_core::e2e::UploadSealer;
 use rustket_core::e2e::outgoing::{
     self, Blocked, UploadMode, UploadRefusal, kept_key_serves, newer_key_known,
@@ -106,9 +107,22 @@ struct Entry {
     /// The room's key while the upload waits; none once it started or
     /// failed.
     sealer: Option<UploadSealer>,
+    /// It failed because the question before readable text came up, and may go
+    /// out readable: the yes starts it again ([`agreed`]).
+    asks: bool,
+    /// The person agreed that the file goes out readable although the room is
+    /// encrypted ([`FileOptions::readable`], or the yes that started it again).
+    readable: bool,
     /// The app was suspended since the upload was accepted or retried: the
     /// key it holds, or runs with, may stand in for the manager that stopped.
     suspended: bool,
+}
+
+impl Entry {
+    /// No consent is missing: a sealed file is refused by its seal instead.
+    fn may_go_readable(&self) -> bool {
+        self.readable || self.sealed
+    }
 }
 
 enum State {
@@ -140,6 +154,7 @@ pub(crate) struct Checked {
     /// The file's size, or `None` when it is no regular file the app can
     /// read.
     size: Option<u64>,
+    readable: bool,
     /// Accepted for encryption: the room's key, and the entry is sealed from
     /// its registration.
     sealer: Option<UploadSealer>,
@@ -239,6 +254,7 @@ pub(super) fn send_file(
                     sides: p.sides,
                     reply,
                     size,
+                    readable: options.readable,
                     sealer: p.sealer,
                     suspensions,
                 });
@@ -290,7 +306,10 @@ fn prepare(
         return Err(FfiError::invalid_argument("the name is longer than 4 KiB"));
     }
     let tmid = kind.tmid().map(str::to_owned);
-    let sealer = sealer(&room_checks(actor, &rid, tmid.as_deref(), None)?, &rid)?;
+    let sealer = sealer(
+        &room_checks(actor, &rid, tmid.as_deref(), None, options.readable)?,
+        &rid,
+    )?;
     let (text, description) = texts(actor, options)?;
     let u = &actor.rooms.uploads;
     if u.entries.len() + u.checking >= MAX_UNFINISHED {
@@ -345,11 +364,15 @@ fn sealer(how: &UploadHow, rid: &str) -> Result<Option<UploadSealer>, FfiError> 
 /// out as it is; one accepted plain goes encrypted when its start finds the
 /// room asking for it. `kept`: the key a waiting upload holds at its start;
 /// it stands in for a manager that does not run, never for the decision.
+/// `readable`: the person agreed that this file goes out as it is where the
+/// room encrypts (`outgoing::file_goes_readable`); without it such a file is
+/// refused.
 fn room_checks(
     actor: &Actor,
     rid: &str,
     tmid: Option<&str>,
     kept: Option<&UploadSealer>,
+    readable: bool,
 ) -> Result<UploadHow, FfiError> {
     if let Some(tmid) = tmid {
         threads::accepts_reply(actor, rid, tmid)?;
@@ -372,6 +395,10 @@ fn room_checks(
     };
     if !actor.ws.settings().file_upload_enabled() || direct_uploads_off(&actor.ws, rid) {
         return Err(refused(Refusal::UploadsOff));
+    }
+    if matches!(how, UploadHow::Plain) && !readable && outgoing::file_goes_readable(&actor.ws, rid)
+    {
+        return Err(refused(Refusal::EncryptionChanged));
     }
     Ok(how)
 }
@@ -445,6 +472,7 @@ fn checked(actor: &mut Actor, epoch: u64, c: Checked) {
         sides,
         reply,
         size,
+        readable,
         sealer,
         suspensions,
     } = c;
@@ -483,6 +511,8 @@ fn checked(actor: &mut Actor, epoch: u64, c: Checked) {
         state: State::Waiting,
         sealed: sealer.is_some(),
         sealer,
+        asks: false,
+        readable,
         suspended,
     });
     pump(actor);
@@ -539,7 +569,9 @@ fn run_op(
             if !actor.is_signed_in() {
                 return Err(FfiError::NotSignedIn);
             }
-            let checked = room_checks(actor, rid, tmid, None).and_then(|how| sealer(&how, rid));
+            let readable = actor.rooms.uploads.entries[i].may_go_readable();
+            let checked =
+                room_checks(actor, rid, tmid, None, readable).and_then(|how| sealer(&how, rid));
             let sealer = match checked {
                 Ok(sealer) => sealer,
                 Err(e) => return Err(refuse_retry(actor, i, e)),
@@ -551,6 +583,7 @@ fn run_op(
             asset_client(actor)?;
             let mut e = actor.rooms.uploads.entries.remove(i);
             e.state = State::Waiting;
+            e.asks = false;
             e.sealer = sealer;
             e.suspended = lifecycle::is_suspended(actor);
             actor.rooms.uploads.entries.push(e);
@@ -589,7 +622,8 @@ fn pump(actor: &mut Actor) {
             continue;
         }
         let held = entries[i].sealer.as_ref().filter(|_| entries[i].suspended);
-        let checked = room_checks(actor, &rid, tmid.as_deref(), held)
+        let readable = entries[i].may_go_readable();
+        let checked = room_checks(actor, &rid, tmid.as_deref(), held, readable)
             .and_then(|how| Ok((sealer(&how, &rid)?, how, asset_client(actor)?)));
         match checked {
             // Accepted or started encrypted: never as it is, also where the
@@ -845,9 +879,11 @@ fn progress(
 /// `UploadFailed`.
 fn fail(actor: &mut Actor, i: usize, error: ErrorInfo) {
     tracing::warn!(server = %actor.sid, kind = ?error.kind, "uploading a file failed");
+    let asks = asks(actor, i, &error);
     let e = &mut actor.rooms.uploads.entries[i];
     e.state = State::Failed(error);
     e.sealer = None;
+    e.asks = asks;
     let (rid, tmid) = (e.rid.clone(), e.tmid.clone());
     let last = FailedUpload {
         rid: rid.clone(),
@@ -870,8 +906,36 @@ fn fail(actor: &mut Actor, i: usize, error: ErrorInfo) {
 fn refuse_retry(actor: &mut Actor, i: usize, error: FfiError) -> FfiError {
     let info = ErrorInfo::from(&error);
     tracing::debug!(server = %actor.sid, kind = ?info.kind, "a retry of an upload was refused");
-    actor.rooms.uploads.entries[i].state = State::Failed(info);
+    let asks = asks(actor, i, &info);
+    let e = &mut actor.rooms.uploads.entries[i];
+    e.state = State::Failed(info);
+    e.asks = asks;
     error
+}
+
+/// Whether it is the open question of its room that stops upload `i` with
+/// `error`: one accepted as it is, never encrypted, and no other failure.
+fn asks(actor: &Actor, i: usize, error: &ErrorInfo) -> bool {
+    let e = &actor.rooms.uploads.entries[i];
+    !e.sealed
+        && error.kind == crate::ErrorKind::EncryptionRequired
+        && crate::dto::encryption::question(&actor.ws, &e.rid).is_some()
+}
+
+/// The person agreed to readable text in `rid`: its uploads that the question
+/// stopped wait for their turn again. Where the room still encrypts (the yes to
+/// a missing key) it is their yes too; one to a switched-off encryption ends
+/// when that is back. A sealed one stays as it is.
+pub(super) fn agreed(actor: &mut Actor, rid: &str) {
+    let readable = outgoing::file_goes_readable(&actor.ws, rid);
+    for e in &mut actor.rooms.uploads.entries {
+        if e.rid == rid && e.asks && !e.sealed && matches!(e.state, State::Failed(_)) {
+            e.state = State::Waiting;
+            e.asks = false;
+            e.readable |= readable;
+        }
+    }
+    pump(actor);
 }
 
 /// Whether a handle of room `rid` (of its thread `tmid`) is open.
@@ -967,8 +1031,9 @@ pub(super) fn done(actor: &mut Actor, done: UpDone) {
 
 // --- the lists --------------------------------------------------------------
 
-/// The rows of room `rid` (of its thread `tmid`).
-fn rows(uploads: &Uploads, rid: &str, tmid: Option<&str>) -> Vec<UploadRow> {
+/// The rows of room `rid` (of its thread `tmid`). One that the question
+/// stopped says so only while the question is open.
+fn rows(ws: &Workspace, uploads: &Uploads, rid: &str, tmid: Option<&str>) -> Vec<UploadRow> {
     uploads
         .entries
         .iter()
@@ -988,6 +1053,7 @@ fn rows(uploads: &Uploads, rid: &str, tmid: Option<&str>) -> Vec<UploadRow> {
                     error: error.clone(),
                 },
             },
+            asks: e.asks && crate::dto::encryption::question(ws, rid).is_some(),
         })
         .collect()
 }
@@ -999,7 +1065,7 @@ pub(super) fn publish(actor: &mut Actor) {
     let rs = &actor.rooms;
     for (rid, room) in &rs.rooms {
         if !room.handles.is_empty() {
-            let list = rows(&rs.uploads, rid, None);
+            let list = rows(&actor.ws, &rs.uploads, rid, None);
             for h in room.handles.values() {
                 h.shared.uploads.put_changed(list.clone());
             }
@@ -1008,7 +1074,7 @@ pub(super) fn publish(actor: &mut Actor) {
             if t.handles.is_empty() {
                 continue;
             }
-            let list = rows(&rs.uploads, rid, Some(tmid));
+            let list = rows(&actor.ws, &rs.uploads, rid, Some(tmid));
             for h in t.handles.values() {
                 h.shared.uploads.put_changed(list.clone());
             }
@@ -1359,6 +1425,8 @@ mod tests {
                 sealed: sealer.is_some(),
                 sealer,
                 suspended: lifecycle::is_suspended(&self.actor),
+                asks: false,
+                readable: false,
             }
         }
 
@@ -1454,7 +1522,7 @@ mod tests {
             },
             FileOptions {
                 text: Some("hedgewick text".into()),
-                description: None,
+                ..Default::default()
             },
             reply,
         );
@@ -1628,6 +1696,8 @@ mod tests {
             r.mgr.update_room(&room).await;
         });
         r.actor.ws.set_e2e(Some(r.mgr.clone()));
+        let why = rustket_core::e2e::memory::Why::NoKey;
+        assert!(r.actor.ws.agree_to_readable(RID, why));
         assert!(matches!(
             crate::dto::encryption::upload_mode(&r.actor.ws, RID),
             UploadMode::Plain

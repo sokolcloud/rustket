@@ -18,17 +18,6 @@ impl Workspace {
         &mut self.encryption
     }
 
-    /// Whether the person is asked before readable text goes into a room that
-    /// was encrypted (on unless [`Self::set_asks_before_readable`] says no).
-    pub fn asks_before_readable(&self) -> bool {
-        !self.readable_unasked
-    }
-
-    pub fn set_asks_before_readable(&mut self, on: bool) {
-        self.readable_unasked = !on;
-        self.encryption.set_used(on);
-    }
-
     /// Adds what was saved for account `user`, or says that it cannot be read
     /// now (`None`): then every room asks that is not known to encrypt, until
     /// this is called again. What the server said meanwhile counts over it.

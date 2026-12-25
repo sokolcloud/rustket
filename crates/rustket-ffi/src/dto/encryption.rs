@@ -13,6 +13,7 @@ use rocketchat::ServerUrl;
 use rocketchat::models::{Message, MessageAttachment};
 use rustket_core::Workspace;
 use rustket_core::e2e::files::{self as e2e_files, FileRegistry};
+use rustket_core::e2e::memory::Why;
 use rustket_core::e2e::outgoing::{self, Mode, UploadMode};
 use rustket_core::e2e::room_menu;
 use rustket_core::e2e::shown::{self, Hooks, MarkAttachment, Shown, State};
@@ -70,10 +71,38 @@ pub enum EncryptionBlock {
     Unavailable,
 }
 
+/// Why the person is asked before readable text goes into a room that was
+/// encrypted (`SendAvailability::AskUnencrypted`, the core's `Why`): show the
+/// sentence and a button "Write unencrypted" (`e2e.ask_agree`) that calls
+/// `Room.write_unencrypted` with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum UnencryptedReason {
+    /// The room was encrypted and is not any more, or it cannot be said that
+    /// it never was (`e2e.ask_room_off`).
+    RoomOff,
+    /// The room is encrypted and the server has encryption switched off
+    /// (`e2e.ask_server_off`).
+    ServerOff,
+    /// The room is encrypted, this device has no key for it, and the server
+    /// takes unencrypted messages there (`e2e.ask_no_key`).
+    NoKey,
+}
+
+impl UnencryptedReason {
+    pub(crate) fn why(self) -> Why {
+        match self {
+            Self::RoomOff => Why::RoomOff,
+            Self::ServerOff => Why::ServerOff,
+            Self::NoKey => Why::NoKey,
+        }
+    }
+}
+
 /// A room's end-to-end encryption (`RoomHeader.encryption`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct RoomEncryption {
-    /// The room is end-to-end encrypted: draw its key mark.
+    /// The room is end-to-end encrypted: offer what that brings (switching it
+    /// off, `body`). The key mark follows `marked`.
     pub encrypted: bool,
     /// The state of the room's key on this device; `Off` when the room is
     /// not encrypted.
@@ -112,6 +141,11 @@ pub struct RoomEncryption {
     /// picked (`docs/mobile.md`, Encrypted files).
     #[uniffi(default = false)]
     pub files_encrypted: bool,
+    /// Draw the header's key mark: the room is encrypted and no readable text
+    /// goes into it. False while the question before readable text is open
+    /// (`SendAvailability::AskUnencrypted`) and after a yes to it.
+    #[uniffi(default = false)]
+    pub marked: bool,
 }
 
 impl RoomEncryption {
@@ -124,6 +158,7 @@ impl RoomEncryption {
         can_toggle: false,
         can_reset_key: false,
         files_encrypted: false,
+        marked: false,
     };
 }
 
@@ -137,9 +172,14 @@ pub enum SendEncryption {
     Encrypted,
     /// As plain text: the room is encrypted, its key is not usable here
     /// (the account's keys are loaded or known to be locked; never while
-    /// they load or the app is suspended), and the server allows
-    /// unencrypted messages.
+    /// they load or the app is suspended), the server allows unencrypted
+    /// messages and the person agreed to it.
     NotEncrypted,
+    /// As plain text into a room that was encrypted, because the person
+    /// agreed to it (`Room.write_unencrypted`): the room's or the server's
+    /// encryption is off. Say so in the empty composer
+    /// (`room_composer.placeholder_room_readable`).
+    Agreed,
 }
 
 /// The state of a room's key on this device.
@@ -270,6 +310,17 @@ fn no_key_here(ws: &Workspace, rid: &str) -> bool {
     })
 }
 
+/// The question of `rid` that is open before readable text goes into it: the
+/// core's, except that one for a missing key waits until this device knows
+/// that it has none ([`no_key_here`]).
+pub(crate) fn question(ws: &Workspace, rid: &str) -> Option<UnencryptedReason> {
+    match outgoing::open_question(ws, rid)? {
+        Why::RoomOff => Some(UnencryptedReason::RoomOff),
+        Why::ServerOff => Some(UnencryptedReason::ServerOff),
+        Why::NoKey => no_key_here(ws, rid).then_some(UnencryptedReason::NoKey),
+    }
+}
+
 /// The block of an encrypted room whose send mode is `Blocked` (the
 /// desktop's composer notice, `e2e::room::composer_block`).
 pub(crate) fn block(ws: &Workspace, rid: &str) -> EncryptionBlock {
@@ -285,9 +336,15 @@ pub(crate) fn block(ws: &Workspace, rid: &str) -> EncryptionBlock {
 /// The encryption of room `rid` for its header.
 pub(crate) fn room(ws: &Workspace, rid: &str) -> RoomEncryption {
     let can_toggle = room_menu::toggle_offered(ws, rid);
+    let agreed = outgoing::readable_by_answer(ws, rid);
     if !outgoing::room_encrypted(ws, rid) {
         return RoomEncryption {
             can_toggle,
+            sending: if agreed && permissions::post_block(ws, rid).is_none() {
+                SendEncryption::Agreed
+            } else {
+                SendEncryption::Off
+            },
             ..RoomEncryption::OFF
         };
     }
@@ -308,12 +365,14 @@ pub(crate) fn room(ws: &Workspace, rid: &str) -> RoomEncryption {
         _ if permissions::post_block(ws, rid).is_some() => SendEncryption::Off,
         Mode::Encrypt(_) => SendEncryption::Encrypted,
         Mode::Unencrypted => SendEncryption::NotEncrypted,
+        Mode::Plain if agreed => SendEncryption::Agreed,
         Mode::Plain | Mode::Blocked => SendEncryption::Off,
     };
     let files_encrypted = permissions::post_block(ws, rid).is_none()
         && matches!(upload_mode(ws, rid), UploadMode::Encrypt(_));
     RoomEncryption {
         encrypted: true,
+        marked: !agreed && question(ws, rid).is_none(),
         key,
         sending,
         files_encrypted,

@@ -253,7 +253,7 @@ fn refusals_register_nothing() {
     );
     let text = |t: &str| FileOptions {
         text: Some(t.into()),
-        description: None,
+        ..Default::default()
     };
     assert_eq!(
         send_file(&room, file(&ok, "a.txt"), text("/leave secret")),
@@ -264,8 +264,8 @@ fn refusals_register_nothing() {
         Err(FfiError::MessageTooLong { max: 20 })
     );
     let long_description = FileOptions {
-        text: None,
         description: Some("d".repeat(21)),
+        ..Default::default()
     };
     assert_eq!(
         send_file(&room, file(&ok, "a.txt"), long_description),
@@ -367,6 +367,7 @@ fn a_file_goes_up_and_shows_once() {
     let options = FileOptions {
         text: Some("  see the report  ".into()),
         description: Some(" numbers ".into()),
+        readable: false,
     };
     let id = send_file(&room, file(&path, "report.txt"), options).unwrap();
     let rows = room.uploads();
@@ -477,6 +478,7 @@ fn failures_stay_for_retry_or_discard() {
     let options = FileOptions {
         text: Some("secret-text-41".into()),
         description: Some("secret-description-41".into()),
+        readable: false,
     };
     // Step 1 fails (a server error).
     up.media_fails.lock().unwrap().push_back(Reply::json(
@@ -1436,7 +1438,7 @@ fn cancel_uploads_beside_sends_and_a_retry_leaves_nothing_active() {
     let send = move |room: &Arc<Room>, n: usize| {
         let options = FileOptions {
             text: Some(format!("file {n}")),
-            description: None,
+            ..Default::default()
         };
         send_file(room, file(&path, "notes.txt"), options)
     };
@@ -1512,6 +1514,7 @@ fn the_summary_names_nothing() {
     let options = || FileOptions {
         text: Some("hedgewick text".into()),
         description: Some("hedgewick description".into()),
+        readable: false,
     };
     up.media_fails
         .lock()

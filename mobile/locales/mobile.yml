@@ -740,6 +740,18 @@ mobile.e2e.slash_unavailable:
   es: "Los comandos de barra no están disponibles en salas cifradas."
   th: "คำสั่งสแลชใช้ไม่ได้ในห้องที่เข้ารหัส"
   zh: "斜杠命令在加密聊天室中不可用。"
+mobile.e2e.answer_first:
+  en: "Not sent. First decide in the room whether to write there unencrypted."
+  ru: "Не отправлено. Сначала решите в комнате, писать ли туда без шифрования."
+  es: "No enviado. Primero decide en la sala si quieres escribir allí sin cifrar."
+  th: "ยังไม่ได้ส่ง โปรดตัดสินใจในห้องก่อนว่าจะเขียนที่นั่นแบบไม่เข้ารหัสหรือไม่"
+  zh: "未发送。请先在聊天室中决定是否以未加密方式发送消息。"
+mobile.e2e.only_encrypted:
+  en: "It was written to be sent encrypted and is never sent unencrypted"
+  ru: "Сообщение написано для отправки с шифрованием и без него не уйдёт"
+  es: "Se escribió para enviarse cifrado y nunca se envía sin cifrar"
+  th: "ข้อความนี้เขียนเพื่อส่งแบบเข้ารหัส และจะไม่ถูกส่งแบบไม่เข้ารหัส"
+  zh: "此消息是为加密发送而写的，不会以未加密方式发送"
 mobile.e2e.file_not_encrypted:
   en: "Not sent: the file could no longer be encrypted"
   ru: "Не отправлено: файл больше не удаётся зашифровать"
@@ -843,6 +855,18 @@ mobile.refusal.encryption_passphrase_weak:
   es: "La contraseña de cifrado no cumple los requisitos."
   th: "รหัสผ่านการเข้ารหัสไม่ตรงตามข้อกำหนด"
   zh: "加密密码不符合要求。"
+mobile.refusal.edit_start_unknown:
+  en: "The app was restarted during this edit. Copy your text, cancel, and edit the message again."
+  ru: "Приложение перезапустилось во время этой правки. Скопируйте текст, отмените правку и начните её снова."
+  es: "La aplicación se reinició durante esta edición. Copia tu texto, cancela y vuelve a editar el mensaje."
+  th: "แอปเริ่มทำงานใหม่ระหว่างการแก้ไขนี้ โปรดคัดลอกข้อความของคุณ ยกเลิก แล้วแก้ไขข้อความอีกครั้ง"
+  zh: "编辑期间应用重新启动了。请复制您的文字，取消编辑，然后重新编辑该消息。"
+mobile.refusal.encryption_changed:
+  en: "The encryption has just changed. Look at what the room says now."
+  ru: "Шифрование только что изменилось. Посмотрите, что написано в комнате сейчас."
+  es: "El cifrado acaba de cambiar. Mira lo que dice ahora la sala."
+  th: "การเข้ารหัสเพิ่งเปลี่ยนไป โปรดดูข้อความที่แสดงในห้องตอนนี้"
+  zh: "加密状态刚刚发生了变化。请查看房间现在的提示。"
 mobile.refusal.other:
   en: "The server refused this."
   ru: "Сервер отклонил это действие."

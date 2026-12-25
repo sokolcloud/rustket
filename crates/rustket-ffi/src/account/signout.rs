@@ -721,6 +721,8 @@ async fn remove_server(app: &Arc<AppShared>, sid: ServerId) -> Result<(), FfiErr
         }
         c.remove_server(&sid).is_some()
     });
+    // Its actor has ended: nothing is written after this.
+    app.rooms_kept.remove(&sid);
     app.finish_removal(&sid);
     // Side by side, each bounded at about 10 s (`cache::removed` with one
     // deadline for the deletions in flight and its own).

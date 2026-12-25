@@ -411,7 +411,7 @@ private fun Room(
     // How a file would go, from the header alone: warned before a file is picked and beside each one to send.
     val fileRoute = snapshot?.header?.let(FileRoute::of)
     if (attachOpen) AttachSheet(attach, FileRoute.warning(fileRoute)) { attachOpen = false }
-    SendFilesSheet(session, fileRoute)
+    SendFilesSheet(session, fileRoute, snapshot?.header?.send?.let(EncryptionRules::question), snapshot?.header?.encryption?.sending, core.clock)
     val composer = session.composer
     val formats = rememberRoomFormats()
     val say = rememberSay()
@@ -1116,6 +1116,14 @@ private fun ComposerArea(
         EncryptionComposerLine(core, serverId, EncryptionRules.composer(send.block, encryption))
         return
     }
+    val state by composer.state.collectAsStateWithLifecycle()
+    // Before unencrypted text goes into a room that was encrypted: the question, over what is typed.
+    val question = EncryptionRules.question(send)
+    if (question != null) {
+        UploadsStrip(session, header, uploadsMax) { composerFocus.goOn() }
+        QuestionPanel(question, state.text, session, clock)
+        return
+    }
     val blocked = SendText.blocked(send)
     if (blocked != null) {
         UploadsStrip(session, header, uploadsMax) { composerFocus.goOn() }
@@ -1130,7 +1138,6 @@ private fun ComposerArea(
         }
         return
     }
-    val state by composer.state.collectAsStateWithLifecycle()
     val editing = state.editing
     // The field's own value (typing never waits for a flow); rebuilt when the core replaced the
     // text (a send took it, a refusal put it back, a restore), each edit tagged with the version
@@ -1204,6 +1211,7 @@ private fun ComposerArea(
     }
     // What happens to what is typed, as the facade says it.
     val mark = EncryptionRules.sendingMark(header.encryption.sending, editing = editing != null)
+    val hint = tr(EncryptionRules.fieldHint(header.encryption.sending, header.name, thread = session.thread != null))
     // The field's row is served first (the only unweighted child): above it, what it leaves, the
     // uploads first (whole, as they always were), then the bars, which scroll in the rest. A tall
     // window shows them whole; a low one never squeezes the field below its line.
@@ -1257,7 +1265,7 @@ private fun ComposerArea(
                         composer.edit(it.text, base, it.selection.start, it.selection.end)
                     }
                 },
-                placeholder = { Text(str(R.string.room_composer_placeholder)) },
+                placeholder = { Text(hint) },
                 leadingIcon = mark?.takeIf { it.encrypted }?.let { m -> { SendingLock(tr(m.text)) } },
                 maxLines = 5,
                 // A save under way takes the text as it went.
@@ -1276,7 +1284,7 @@ private fun ComposerArea(
                     .ctrlEnter(submit)
                     .tabLeaves()
                     .readerStop(composerFocus.stop)
-                    .fieldHint(value.text, str(if (editing != null) R.string.room_composer_editing else R.string.room_composer_placeholder)),
+                    .fieldHint(value.text, if (editing != null) str(R.string.room_composer_editing) else hint),
             )
             Spacer(Modifier.width(4.dp))
             Box(Modifier.onFocusChanged { onButton = it.hasFocus }) {
@@ -1497,8 +1505,8 @@ fun RoomTitle(core: AppCore, serverId: String, rid: String, state: RoomScreenSta
                     modifier = Modifier.size(fontDp(12.sp)),
                 )
                 Spacer(Modifier.width(4.dp))
-                // The key of an end-to-end encrypted room (said as "Encrypted").
-                if (header?.encryption?.encrypted == true) {
+                // The key of an end-to-end encrypted room (said as "Encrypted"), not where unencrypted text goes in or is asked about.
+                if (header?.encryption?.marked == true) {
                     EncryptedRoomMark()
                     Spacer(Modifier.width(4.dp))
                 }

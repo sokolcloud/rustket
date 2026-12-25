@@ -70,8 +70,8 @@ pub use menu::{
 };
 pub use message::{
     GUTTER, MESSAGE_AVATAR, MessageRowProps, READ_MARK_SIZE, ReadMark, discussion_summary,
-    message_row, message_toolbar, read_mark_in, row_style_in, system_message_row, thread_summary,
-    thread_summary_kind,
+    message_row, message_toolbar, open_lock, read_mark_in, row_style_in, system_message_row,
+    thread_summary, thread_summary_kind,
 };
 pub use misc::{
     ChipKind, TooltipPosition, above, chip, divider, kbd, slot, tooltip, vertical_divider,

@@ -8,6 +8,8 @@ import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.RoomEncryption
 import io.github.sokolcloud.rustket.ffi.RoomHeader
 import io.github.sokolcloud.rustket.ffi.SendAvailability
+import io.github.sokolcloud.rustket.ffi.SendEncryption
+import io.github.sokolcloud.rustket.ffi.UnencryptedReason
 import io.github.sokolcloud.rustket.ffi.UploadAvailability
 import io.github.sokolcloud.rustket.ffi.UploadRow
 import io.github.sokolcloud.rustket.ffi.UploadState
@@ -51,12 +53,29 @@ sealed interface FileRoute {
             UploadAvailability.ENCRYPTED -> Refused(text("e2e.files_unencrypted_refused"))
             UploadAvailability.ALLOWED -> when {
                 encryption.filesEncrypted -> Encrypted
-                encryption.encrypted -> PlainInEncryptedRoom
+                encryption.encrypted || EncryptionRules.unencrypted(encryption.sending) -> PlainInEncryptedRoom
                 else -> Plain
             }
         }
 
         fun of(header: RoomHeader): FileRoute = of(header.upload, header.send, header.encryption)
+
+        /**
+         * What Send says yes to: the open question ([why]), or this file going out readable
+         * although the room is encrypted. Null: a plain "Send". Where it is not null the button
+         * says "Send unencrypted", counts a tap only once it was in sight ([QuestionArming],
+         * anew for another value), and it alone sends with `FileOptions.readable`.
+         */
+        fun agreedBySend(route: FileRoute?, why: UnencryptedReason?): Any? =
+            why ?: PlainInEncryptedRoom.takeIf { route == it }
+
+        /**
+         * `FileOptions.readable` of that button, [why] the question it answers, [sending] the
+         * room's: only where the room is encrypted all the same. A yes to a switched-off encryption
+         * ends when that is back, the one given now and the one given before ([SendEncryption.AGREED]).
+         */
+        fun readableBySend(why: UnencryptedReason?, sending: SendEncryption?): Boolean =
+            if (why == null) sending != SendEncryption.AGREED else why == UnencryptedReason.NO_KEY
 
         /** The line where the person chooses to attach and beside each file of the send sheet: only a file that goes unencrypted in an encrypted room. */
         fun warning(route: FileRoute?): LocalizedText? =
@@ -110,9 +129,12 @@ object UploadText {
     /** A file accepted encrypted was not sent: it could no longer be encrypted. */
     fun notEncryptable(): LocalizedText = text("mobile.e2e.file_not_encrypted")
 
-    /** Why "Retry" or "Cancel" of an upload was refused: as a message's send, but a file that could no longer be encrypted says so. */
-    fun callRefusal(e: FfiException, send: SendAvailability?): LocalizedText =
-        if (e is FfiException.EncryptionRequired) notEncryptable() else SendText.failure(e, send)
+    /**
+     * Why "Retry" or "Cancel" of an upload was refused: as a message's send, but a file that could
+     * no longer be encrypted says so. [asks]: only the question stops it ([UploadRow.asks]).
+     */
+    fun callRefusal(e: FfiException, send: SendAvailability?, asks: Boolean = false): LocalizedText =
+        if (e is FfiException.EncryptionRequired && !asks) notEncryptable() else SendText.failure(e, send)
 
     /** Whether a refusal of `send_file` is about the message's text, not the file: the text then waits in its field. */
     fun aboutText(error: ErrorInfo): Boolean {
@@ -461,7 +483,7 @@ object UploadStrip {
                     waiting = false,
                     failed = null,
                 )
-                is UploadState.Failed -> UploadLine(row.id, row.name, size, null, waiting = false, failed = UploadText.of(s.error, send, maxBytes))
+                is UploadState.Failed -> UploadLine(row.id, row.name, size, null, waiting = false, failed = if (row.asks) FileProblem.Said(text("cache.waiting_ask")) else UploadText.of(s.error, send, maxBytes))
             }
         }
 }

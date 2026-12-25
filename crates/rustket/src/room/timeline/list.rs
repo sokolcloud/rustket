@@ -61,7 +61,7 @@ pub(crate) fn visible_in<'a>(ws: &'a Workspace, rid: &str) -> impl Fn(&RcMessage
 /// Room/subscription state the rows depend on (read-only, muted, room
 /// roles, the `@all` highlight muted by R4 …); `Dirty::ROOMS` would change
 /// with every new message.
-fn room_state_key(ws: &Workspace, rid: &str) -> u64 {
+pub(super) fn room_state_key(ws: &Workspace, rid: &str) -> u64 {
     use rustket_core::permissions as perm;
     let mut h = std::hash::DefaultHasher::new();
     (
@@ -70,6 +70,8 @@ fn room_state_key(ws: &Workspace, rid: &str) -> u64 {
         perm::can_pin(ws, rid),
         perm::can_star(ws, rid),
         perm::is_read_only(ws, rid),
+        // The open lock (`crate::e2e::view::open_lock`).
+        rustket_core::e2e::outgoing::room_encrypted(ws, rid),
     )
         .hash(&mut h);
     let sub = ws.subscription(rid);

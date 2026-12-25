@@ -35,6 +35,7 @@ import io.github.sokolcloud.rustket.ffi.Suggestions
 import io.github.sokolcloud.rustket.ffi.ThreadFilter
 import io.github.sokolcloud.rustket.ffi.ThreadListObserver
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
+import io.github.sokolcloud.rustket.ffi.UnencryptedReason
 import io.github.sokolcloud.rustket.ffi.UploadRow
 import io.github.sokolcloud.rustket.ffi.WhoReacted
 import java.io.File
@@ -78,6 +79,9 @@ interface RoomHandle {
 
     suspend fun retrySend(id: String)
 
+    /** The person's yes to the question [why] the header shows (`Room.write_unencrypted`); refused when it is not the open one. */
+    suspend fun writeUnencrypted(why: UnencryptedReason)
+
     fun discard(id: String)
 
     suspend fun markRead(includeThreads: Boolean)
@@ -111,8 +115,8 @@ interface RoomHandle {
     /** Opens the room's thread list of [filter] and [text] (`Room.thread_list`). */
     suspend fun threadList(filter: ThreadFilter, text: String, observer: ThreadListObserver): ThreadListHandle
 
-    /** Sends the file at [path] as [name] (type [mime], or by the name's extension) with the message [text]; of a picture its [sides] as it is shown, when known. The upload's id. */
-    suspend fun sendFile(path: String, name: String, mime: String?, text: String?, sides: Pair<Int, Int>?): String
+    /** Sends the file at [path] as [name] (type [mime], or by the name's extension) with the message [text]; of a picture its [sides] as it is shown, when known; [readable]: the person agreed that it goes out readable in an encrypted room. The upload's id. */
+    suspend fun sendFile(path: String, name: String, mime: String?, text: String?, sides: Pair<Int, Int>?, readable: Boolean): String
 
     /** Stops upload [id] and removes it from the list. */
     suspend fun cancelUpload(id: String)
@@ -229,6 +233,8 @@ class FfiRoomHandle(private val room: Room) : RoomHandle {
 
     override suspend fun retrySend(id: String) = room.retrySend(id)
 
+    override suspend fun writeUnencrypted(why: UnencryptedReason) = room.writeUnencrypted(why)
+
     override fun discard(id: String) = room.discard(id)
 
     override suspend fun markRead(includeThreads: Boolean) = room.markRead(includeThreads)
@@ -256,8 +262,8 @@ class FfiRoomHandle(private val room: Room) : RoomHandle {
     override suspend fun threadList(filter: ThreadFilter, text: String, observer: ThreadListObserver): ThreadListHandle =
         FfiThreadListHandle(room.threadList(filter, text, observer))
 
-    override suspend fun sendFile(path: String, name: String, mime: String?, text: String?, sides: Pair<Int, Int>?): String =
-        room.sendFile(FileToSend(path, name, mime, sides?.first?.toUInt(), sides?.second?.toUInt()), FileOptions(text = text))
+    override suspend fun sendFile(path: String, name: String, mime: String?, text: String?, sides: Pair<Int, Int>?, readable: Boolean): String =
+        room.sendFile(FileToSend(path, name, mime, sides?.first?.toUInt(), sides?.second?.toUInt()), FileOptions(text = text, readable = readable))
 
     override suspend fun cancelUpload(id: String) = room.cancelUpload(id)
 
@@ -528,9 +534,9 @@ class RoomSession(
         scope = scope,
         sendScope = appScope,
         stage = stage,
-        send = { copy, text ->
+        send = { copy, text, readable ->
             val h = synchronized(lock) { handle.takeUnless { closed } } ?: throw FfiException.UnknownRoom()
-            h.sendFile(copy.file.absolutePath, copy.name, copy.mime, text, copy.sides)
+            h.sendFile(copy.file.absolutePath, copy.name, copy.mime, text, copy.sides, readable)
         },
         taken = { id, copy -> staged.sent(id, place, copy.dir) },
         problemOf = { e ->
@@ -1125,11 +1131,40 @@ class RoomSession(
             } catch (e: FfiException) {
                 log("retry refused: ${e.javaClass.simpleName}")
                 // A row that went out meanwhile (no longer failed) has nothing to say.
-                if (RetryRules.stillFailed(flows.timeline.value, id)) post(SendText.failure(e, flows.timeline.value?.header?.send))
+                if (RetryRules.stillFailed(flows.timeline.value, id)) post(SendText.retryRefused(e, flows.timeline.value?.header))
             } catch (e: Exception) {
                 log("retry failed: ${e.javaClass.simpleName}")
             } finally {
                 retryingFlow.update { it - id }
+            }
+        }
+    }
+
+    private val agreeingFlow = MutableStateFlow(false)
+
+    /** A yes to the question has not answered yet (its button is off). */
+    val agreeing: StateFlow<Boolean> = agreeingFlow.asStateFlow()
+
+    /**
+     * "Write unencrypted" under the question [why], which the person saw; [then] once the facade
+     * took it. A question that is not open any more is said, and nothing changed.
+     */
+    fun writeUnencrypted(why: UnencryptedReason, then: () -> Unit = {}) {
+        val h = synchronized(lock) { handle.takeUnless { closed } } ?: return
+        if (!agreeingFlow.compareAndSet(expect = false, update = true)) return
+        appScope.launch {
+            try {
+                h.writeUnencrypted(why)
+                then()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FfiException) {
+                log("write unencrypted refused: ${e.javaClass.simpleName}")
+                post(SendText.failure(e, flows.timeline.value?.header?.send))
+            } catch (e: Exception) {
+                log("write unencrypted failed: ${e.javaClass.simpleName}")
+            } finally {
+                agreeingFlow.value = false
             }
         }
     }
@@ -1170,7 +1205,8 @@ class RoomSession(
             } catch (e: FfiException) {
                 log("upload $what refused: ${e.javaClass.simpleName}")
                 if (e !is FfiException.InvalidArgument && !synchronized(lock) { closed }) {
-                    post(UploadText.callRefusal(e, flows.timeline.value?.header?.send))
+                    val asks = flows.uploads.value?.any { it.id == id && it.asks } == true
+                    post(UploadText.callRefusal(e, flows.timeline.value?.header?.send, asks))
                 }
             } catch (e: Exception) {
                 log("upload $what failed: ${e.javaClass.simpleName}")

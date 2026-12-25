@@ -267,7 +267,7 @@ pub(super) fn pass(actor: &mut Actor) {
 fn pass_with(actor: &mut Actor, seeds_too: bool) {
     // The one gate of the account's cache files while suspended.
     let at_rest = lifecycle::at_rest(actor);
-    if actor.cache.closed || (at_rest && !is_open(actor)) {
+    if actor.cache.closed || (at_rest && !is_open(actor)) || super::kept::is_reading(actor) {
         return;
     }
     let user = actor.credentials.as_ref().map(|c| c.user_id.clone());

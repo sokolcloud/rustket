@@ -89,12 +89,12 @@ public enum AttachmentRules {
             return .file(file(.picture, name, size, lock, rich(caption, in: context, budget: &budget), context))
         case .file(_, let name, _, let size, let media, let caption):
             return .file(file(symbol(media), name, size, lock, rich(caption, in: context, budget: &budget), context))
-        case .quote(let author, _, let tsMs, let text, let messageId):
+        case .quote(let author, _, let tsMs, let text, let messageId, _):
             return .quote(
                 QuoteLook(
                     author: SpokenRules.said(author), time: tsMs.flatMap(context.formats.stamp),
                     text: rich(text, in: context, budget: &budget), messageId: messageId.flatMap(SpokenRules.said)))
-        case .card(let title, let link, let author, let text):
+        case .card(let title, let link, let author, let text, _):
             return card(title: title, link: link, source: author, budget: &budget) {
                 rich(text, in: context, budget: &$0)
             }
@@ -217,9 +217,9 @@ public enum AttachmentRules {
         if case .rich(let text, _) = row.body { texts.append(text) }
         for attachment in row.attachments {
             switch attachment.content {
-            case .image(_, _, _, _, _, _, _, let text), .file(_, _, _, _, _, let text), .quote(_, _, _, let text, _):
+            case .image(_, _, _, _, _, _, _, let text), .file(_, _, _, _, _, let text), .quote(_, _, _, let text, _, _):
                 if let text { texts.append(text) }
-            case .card(_, let link, _, let text):
+            case .card(_, let link, _, let text, _):
                 if let link { cards.insert(link) }
                 if let text { texts.append(text) }
             case .linkPreview(let url, _, _, _): cards.insert(url)

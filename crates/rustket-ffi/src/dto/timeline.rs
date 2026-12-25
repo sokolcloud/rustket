@@ -12,8 +12,8 @@ use rocketchat::ServerUrl;
 use rocketchat::models::Message;
 use rocketchat::models::RoomType;
 use rustket_core::Workspace;
-use rustket_core::e2e::outgoing::{Mode, UploadMode, UploadRefusal};
-use rustket_core::e2e::shown::Shown;
+use rustket_core::e2e::outgoing::{Mode, UploadMode, UploadRefusal, room_encrypted};
+use rustket_core::e2e::shown::{self, Shown};
 use rustket_core::emoji::ResolvedEmoji;
 use rustket_core::indicators::{self, IndicatorScheme, ThreadMarks};
 use rustket_core::moderation::{AuthorMark, author_mark};
@@ -28,7 +28,9 @@ use rustket_core::workspace::RoomEntry;
 use super::account::PresenceStatus;
 use super::attachment::{self, Attachment, AttachmentContext};
 use super::calls::{self, VideoCallCard, VideoCallOffer};
-use super::encryption::{self, EncryptedMark, EncryptedReason, EncryptionBlock, RoomEncryption};
+use super::encryption::{
+    self, EncryptedMark, EncryptedReason, EncryptionBlock, RoomEncryption, UnencryptedReason,
+};
 use super::letter_avatar::LetterAvatar;
 use super::rich::{MAX_TEXT_WEIGHT, MAX_URL_LEN, RichContext, RichText, rich_text_charged};
 use super::room_list::{AVATAR_PX, BadgeVariant, Indicator, RoomKind, avatar_url};
@@ -267,6 +269,19 @@ pub enum SendAvailability {
     EncryptionRequired {
         block: EncryptionBlock,
     },
+    /// The room was encrypted, or cannot be written to encrypted here: the
+    /// person has to agree before readable text goes into it
+    /// (`Room.write_unencrypted` with this `why`). Show the question with its
+    /// one button where the composer stands and keep the typed text in sight.
+    /// `send`, `send_file`, `run_command` and the edits answer
+    /// `EncryptionRequired` until then.
+    AskUnencrypted {
+        why: UnencryptedReason,
+        /// The other way out for `NoKey`: the encryption passphrase opens the
+        /// keys (`e2e.ask_key_password`), else another member has to give the
+        /// room's key (`e2e.ask_key_member`).
+        key_locked: bool,
+    },
     /// The user is not a member (desktop key `composer.join_to_post`).
     NotJoined,
     /// The room is archived (`composer.archived`).
@@ -396,6 +411,14 @@ pub struct MessageRow {
     /// copy may still turn the row `Sent`.
     #[uniffi(default = false)]
     pub maybe_sent: bool,
+    /// The room is end-to-end encrypted and this message of a person did not
+    /// come encrypted: draw a small open lock beside its time, grey as the
+    /// time, and say "Not encrypted" (`e2e.msg_not_encrypted`). Never beside
+    /// `encrypted`, on a system, removed, undecrypted or ephemeral row, or on
+    /// an own message that is not `Sent`. Every such message says it, also one
+    /// from before the room was encrypted.
+    #[uniffi(default = false)]
+    pub open_lock: bool,
 }
 
 /// Why a row is collapsed for its author (`MessageRow.collapsed`).
@@ -781,6 +804,7 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>, kept: &mut Excerpts) -> Option
         excerpts: kept,
         shown: input.shown,
         calls: input.calls,
+        encrypted_room: room_encrypted(ws, input.rid),
     };
     let rows = message_rows(&items, &cx);
     let (id, resets) = t.epoch();
@@ -862,6 +886,7 @@ pub(crate) fn thread_snapshot(input: &ThreadInput<'_>) -> Option<TimelineSnapsho
         excerpts: &none,
         shown: input.shown,
         calls: input.calls,
+        encrypted_room: room_encrypted(ws, input.rid),
     };
     let items: Vec<&TimelineItem> = t.iter().filter(|i| shown(&i.message)).collect();
     let rows = message_rows(&items, &cx);
@@ -1079,8 +1104,15 @@ pub(crate) fn header(
     let send = match permissions::post_block(ws, rid) {
         Some(block) => block.into(),
         None if matches!(encryption::send_mode(ws, rid), Mode::Blocked) => {
-            SendAvailability::EncryptionRequired {
-                block: encryption::block(ws, rid),
+            match encryption::question(ws, rid) {
+                Some(why) => SendAvailability::AskUnencrypted {
+                    why,
+                    key_locked: why == UnencryptedReason::NoKey
+                        && encryption::block(ws, rid) == EncryptionBlock::Locked,
+                },
+                None => SendAvailability::EncryptionRequired {
+                    block: encryption::block(ws, rid),
+                },
             }
         }
         None => SendAvailability::Allowed,
@@ -1229,6 +1261,8 @@ struct RowContext<'a> {
     /// The account's decryption: whether a row is decrypted.
     shown: &'a Shown,
     calls: &'a CallCards,
+    /// The room is end-to-end encrypted now.
+    encrypted_room: bool,
 }
 
 /// The thread summary of a room's row `m` (see [`MessageRow::thread`]).
@@ -1353,6 +1387,10 @@ fn row_of(
             },
         },
         maybe_sent: failed.is_some_and(|f| f.maybe_sent),
+        open_lock: cx.encrypted_room
+            && matches!(state, DeliveryState::Sent)
+            && shown::came_unencrypted(m)
+            && !cx.ws.is_ephemeral(&m.rid, &m.id),
         body,
     };
     let used = limit - budget.get();
@@ -1745,7 +1783,7 @@ mod tests {
 
     /// Signed in as `me`; room `r` with `room` and `sub` when given.
     fn workspace(room: Option<Value>, sub: Option<Value>) -> Workspace {
-        let mut ws = crate::account::actor::workspace();
+        let mut ws = Workspace::new();
         ws.apply_me(
             serde_json::from_value::<User>(
                 json!({"_id": "me", "username": "me", "name": "Me Myself"}),
@@ -2719,14 +2757,17 @@ mod tests {
                 block: EncryptionBlock::Unavailable
             }
         );
-        // E2E off on the server: plain.
+        // E2E off on the server: the person is asked.
         assert_eq!(
             with(
                 room(json!({"encrypted": true})),
                 sub(json!({})),
                 &[("E2E_Enable", json!(false))]
             ),
-            SendAvailability::Allowed
+            SendAvailability::AskUnencrypted {
+                why: UnencryptedReason::ServerOff,
+                key_locked: false
+            }
         );
 
         // A direct message: the partner's name, avatar and presence.

@@ -84,7 +84,7 @@ struct RoomEnd: Equatable, Unprinted {
         case .readOnly: return L10n.room_composer_block_read_only
         case .youBlocked: return L10n.room_composer_block_you_blocked
         case .blockedByPartner: return L10n.room_composer_block_blocked
-        case .allowed, .encryptionRequired, nil: return nil
+        case .allowed, .encryptionRequired, .askUnencrypted, nil: return nil
         }
     }
 }

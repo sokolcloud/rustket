@@ -51,7 +51,7 @@ pub fn room_plaintext_on_disk(ws: &Workspace, rid: &str) -> Option<bool> {
     let memory = ws.encryption_memory();
     // It was never seen encrypted, and the person said that it is plain.
     let plain = !memory.rooms().contains(rid) && memory.answered(rid, Why::RoomOff);
-    if ws.asks_before_readable() && memory.asks(rid) && !plain {
+    if memory.asks(rid) && !plain {
         return Some(false);
     }
     plain_room(ws, rid)

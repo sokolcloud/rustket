@@ -953,6 +953,7 @@ pub(super) fn logged_in(actor: &mut Actor, client: RestClient, r: LoginResult) -
     let ended = actor.login.end_for_sign_in();
     actor.reset_workspace();
     actor.credentials = Some(r.credentials());
+    super::kept::begin(actor);
     actor.rest = Some(client);
     actor.phase = AccountPhase::SignedIn;
     actor.ws.apply_connection(ConnectionState::Connecting);

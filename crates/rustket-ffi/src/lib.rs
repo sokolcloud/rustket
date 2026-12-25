@@ -57,6 +57,7 @@ use std::time::Duration;
 
 use rustket_core::ServerId;
 use rustket_core::config::ServerEntry;
+use rustket_core::e2e::keeper::Keeper;
 use rustket_core::login::ServerProbe;
 
 pub use account::download::{DownloadedFile, TransferListener};
@@ -76,7 +77,7 @@ pub use dto::details::{
 };
 pub use dto::encryption::{
     EncryptedBody, EncryptedMark, EncryptedReason, EncryptionBlock, RoomEncryption, RoomKeyState,
-    SendEncryption,
+    SendEncryption, UnencryptedReason,
 };
 pub use dto::encryption::{PassphraseRuleCheck, PassphraseRuleKind, PassphraseRules};
 pub use dto::find::{
@@ -274,6 +275,9 @@ pub(crate) struct AppShared {
     pub(crate) offline: Arc<account::cache::OfflineShared>,
     /// The device's push token the host gave (`push`).
     pub(crate) push: push::PushShared,
+    /// The files of the encrypted rooms seen, beside the config, and their
+    /// writer (`account::kept`). No lock: a write is queued.
+    pub(crate) rooms_kept: Arc<Keeper>,
 }
 
 impl Rustket {
@@ -313,6 +317,7 @@ impl Rustket {
             swept: AtomicBool::new(false),
             offline: account::cache::OfflineShared::new(Path::new(&dirs.data_dir).join("offline")),
             push: push::PushShared::default(),
+            rooms_kept: Arc::new(Keeper::new(Path::new(&dirs.config_dir))),
         });
         shared.secrets.attach(&shared);
         Ok(Arc::new(Self {
@@ -346,6 +351,7 @@ impl AppShared {
         if !self.swept.swap(true, Ordering::SeqCst) {
             account::download::sweep(self, since);
             drop(account::cache::sweep(self));
+            account::kept::sweep(self);
         }
         accounts
     }

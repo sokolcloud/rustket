@@ -7,6 +7,7 @@ import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.SendAvailability
+import io.github.sokolcloud.rustket.ffi.UnencryptedReason
 import io.github.sokolcloud.rustket.ffi.VideoCallAgain
 import io.github.sokolcloud.rustket.ffi.VideoCallCard
 import io.github.sokolcloud.rustket.ffi.VideoCallFace
@@ -173,6 +174,7 @@ class CallsTest {
         val reasons = mapOf(
             SendAvailability.Allowed to general,
             SendAvailability.EncryptionRequired(EncryptionBlock.UNAVAILABLE) to general,
+            SendAvailability.AskUnencrypted(UnencryptedReason.ROOM_OFF, keyLocked = false) to general,
             SendAvailability.NotJoined to general,
             SendAvailability.Archived to text("room_composer.block.archived"),
             SendAvailability.Muted to general,

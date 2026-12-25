@@ -110,6 +110,7 @@ import androidx.core.net.toUri
 import androidx.core.os.ConfigurationCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sokolcloud.rustket.R
+import io.github.sokolcloud.rustket.app.RowLock
 import io.github.sokolcloud.rustket.ffi.EncryptedReason
 import io.github.sokolcloud.rustket.app.EncryptionRules
 import io.github.sokolcloud.rustket.app.AppCore
@@ -122,6 +123,7 @@ import io.github.sokolcloud.rustket.app.MediaPlace
 import io.github.sokolcloud.rustket.app.RowRules
 import io.github.sokolcloud.rustket.app.ThreadFocus
 import io.github.sokolcloud.rustket.app.ThreadRules
+import io.github.sokolcloud.rustket.ffi.SendEncryption
 import io.github.sokolcloud.rustket.ffi.ThreadMark
 import io.github.sokolcloud.rustket.ffi.ThreadSummary
 import androidx.compose.foundation.shape.CircleShape
@@ -433,16 +435,16 @@ fun MessageLine(
                     // A mention opens its room over this one: Back returns here.
                     // A person's mention opens their card; a room's opens the room over this one (Back returns here).
                     // A grouped row has no header: its lock sits at the end of its text, never on a line of its own.
-                    val groupedLock = item.grouped && EncryptionRules.locked(row)
+                    val groupedLock = EncryptionRules.lock(row).takeIf { item.grouped }
                     Row(verticalAlignment = Alignment.Top, modifier = Modifier.cutPlace(bodyEnd, isCut = model.more == MorePlace.BODY)) {
                         Box(Modifier.weight(1f, fill = false)) {
                             Body(row, model.body, revealed, reveal, formats, openLink, onUnlock, encryptedExplained) { target, label ->
                                 core.tapMention(session.key, target, label)
                             }
                         }
-                        if (groupedLock) {
+                        if (groupedLock != null) {
                             Spacer(Modifier.width(4.dp))
-                            LockMark(Modifier.padding(top = 4.dp))
+                            LockMark(groupedLock, Modifier.padding(top = 4.dp))
                         }
                     }
                     if (model.more == MorePlace.BODY) ShowMore { more(bodyEnd) }
@@ -646,13 +648,13 @@ private fun Header(row: MessageRow, formats: RoomFormats, modifier: Modifier = M
     }
 }
 
-/** The lock of a decrypted row ([lock]: not on a grouped row, whose lock sits with its text), "(edited)" and the pending clock. */
+/** The row's lock ([lock]: not on a grouped row, whose lock sits with its text), "(edited)" and the pending clock. */
 @Composable
 private fun Marks(row: MessageRow, lock: Boolean = true) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        // Only what the facade marked decrypted carries the lock.
-        if (lock && EncryptionRules.locked(row)) {
-            LockMark()
+        // As the facade marked it.
+        EncryptionRules.lock(row)?.takeIf { lock }?.let {
+            LockMark(it)
             Spacer(Modifier.width(4.dp))
         }
         if (row.edited) {
@@ -674,12 +676,15 @@ private fun Marks(row: MessageRow, lock: Boolean = true) {
     }
 }
 
-/** The lock of a decrypted row, said as "Encrypted message". */
+/** A row's lock, said as "Encrypted message" or "Not encrypted". */
 @Composable
-private fun LockMark(modifier: Modifier = Modifier) {
+private fun LockMark(lock: RowLock, modifier: Modifier = Modifier) {
     Icon(
-        AppIcons.Locked,
-        contentDescription = tr(EncryptionRules.lockLabel()),
+        when (lock) {
+            RowLock.CLOSED -> AppIcons.Locked
+            RowLock.OPEN -> AppIcons.Unlocked
+        },
+        contentDescription = tr(EncryptionRules.lockLabel(lock)),
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier.size(fontDp(MARK_SIZE)),
     )
@@ -1233,7 +1238,8 @@ private fun Failed(session: RoomSession, row: MessageRow, toRow: () -> Unit, toF
     // Of the whole timeline only this: it changes whenever somebody types.
     val timeline = session.timeline.collectAsStateWithLifecycle()
     val send by remember(timeline) { derivedStateOf { timeline.value?.header?.send } }
-    val lines = RowTexts.failed(row.delivery, send)
+    val encrypts by remember(timeline) { derivedStateOf { timeline.value?.header?.encryption?.sending == SendEncryption.ENCRYPTED } }
+    val lines = RowTexts.failed(row.delivery, send, encrypts)
     val error = MaterialTheme.colorScheme.error
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {

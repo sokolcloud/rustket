@@ -400,6 +400,7 @@ e2e.msg_no_key
 e2e.msg_key_error
 e2e.msg_unsupported
 e2e.msg_plaintext_edit
+e2e.msg_not_encrypted
 e2e.body_encrypted_title
 e2e.body_enter_password
 e2e.body_save_password
@@ -411,6 +412,17 @@ e2e.composer_waiting
 e2e.composer_unavailable
 e2e.composer_locked
 e2e.composer_unencrypted
+# The question before unencrypted text goes into a room that was encrypted.
+e2e.ask_room_off
+e2e.ask_server_off
+e2e.ask_no_key
+e2e.ask_key_password
+e2e.ask_key_member
+e2e.ask_agree
+room_composer.placeholder_room_readable
+room_composer.placeholder_thread_readable
+room_composer.upload.send_readable
+cache.waiting_ask
 e2e.err_secret
 e2e.err_crypto
 e2e.err_internal

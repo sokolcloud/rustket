@@ -144,8 +144,14 @@ pub(super) fn handle(actor: &mut Actor, handle: u64, cmd: ActCmd) {
             Err(e) => rooms::answer(actor, reply, Err(e)),
         },
         ActCmd::EditSource { id, reply } => {
-            let r = in_room(actor, handle)
-                .and_then(|at| editable(actor, &at, &id).map(|m| source(m).to_owned()));
+            let r = in_room(actor, handle).and_then(|at| {
+                let m = editable(actor, &at, &id)?;
+                Ok((source(m).to_owned(), is_e2e(m)))
+            });
+            let r = r.map(|(text, encrypted)| {
+                actor.rooms.edits.begun(id, encrypted);
+                text
+            });
             rooms::answer(actor, reply, r);
         }
         ActCmd::Edit { id, text, reply } => {
@@ -883,6 +889,10 @@ fn edit(actor: &mut Actor, at: &At, id: &str, raw: &str) -> Result<Option<Start>
         return Err(rooms::command_refused());
     }
     let m = editable(actor, at, id)?;
+    if !is_e2e(m) {
+        let edits = &actor.rooms.edits;
+        edits.check_plain(&actor.ws, &at.rid, id).map_err(refused)?;
+    }
     if typed == source(m).trim() {
         return Ok(None);
     }
@@ -909,6 +919,39 @@ fn edit(actor: &mut Actor, at: &At, id: &str, raw: &str) -> Result<Option<Start>
     Ok(Some(Box::new(move |actor: &mut Actor, reply| {
         spawn_edit(actor, rest, rid, id, body, reply);
     })))
+}
+
+/// The most begun edits remembered; the oldest goes first.
+const MAX_EDITS: usize = 64;
+
+/// The edits `edit_source` began, by message, each with whether the message
+/// was an encrypted one then (shown decrypted, or `edit_source` refuses it).
+/// Such an edit goes out encrypted or not at all, whatever copy of the message
+/// is held when it is saved. Of the account, not of a handle: a room may be
+/// opened anew under an edit. An edit saved or given up stays until another
+/// takes its place.
+#[derive(Default)]
+pub(super) struct Edits(std::collections::VecDeque<(String, bool)>);
+
+impl Edits {
+    fn begun(&mut self, id: String, encrypted: bool) {
+        self.0.retain(|(i, _)| *i != id);
+        if self.0.len() >= MAX_EDITS {
+            self.0.pop_front();
+        }
+        self.0.push_back((id, encrypted));
+    }
+
+    /// Whether the edit of `id`, a plaintext message as it is held now, may
+    /// be saved. One whose beginning is not known (the process ended
+    /// meanwhile) only in a room that never was encrypted as far as is known.
+    fn check_plain(&self, ws: &Workspace, rid: &str, id: &str) -> Result<(), Refusal> {
+        match self.0.iter().find(|(i, _)| i == id) {
+            Some((_, true)) => Err(Refusal::EditUnavailable),
+            None if ws.encryption_memory().asks(rid) => Err(Refusal::EditStartUnknown),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// What an edit sends.
@@ -1017,7 +1060,7 @@ mod tests {
     }
 
     fn ws(w: &World<'_>) -> Workspace {
-        let mut ws = crate::account::actor::workspace();
+        let mut ws = Workspace::new();
         let mut room: Room = serde_json::from_value(w.room.clone()).unwrap();
         room.id = "r1".into();
         room.t = w.t;
@@ -1514,7 +1557,7 @@ mod tests {
         use rustket_core::workspace::Change;
         let rt = crate::runtime::runtime().unwrap();
         let mgr = rt.block_on(ready_manager(&["ra", "rb"]));
-        let mut w = crate::account::actor::workspace();
+        let mut w = Workspace::new();
         w.apply_setting(
             Change::Updated,
             Setting {
@@ -1564,7 +1607,7 @@ mod tests {
         use rustket_core::workspace::Change;
         let rt = crate::runtime::runtime().unwrap();
         let mgr = rt.block_on(ready_manager(&["ra"]));
-        let mut w = crate::account::actor::workspace();
+        let mut w = Workspace::new();
         w.apply_setting(
             Change::Updated,
             Setting {

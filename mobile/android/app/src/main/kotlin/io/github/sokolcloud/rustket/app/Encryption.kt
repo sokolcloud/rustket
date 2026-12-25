@@ -14,7 +14,9 @@ import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.RoomEncryption
+import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.SendEncryption
+import io.github.sokolcloud.rustket.ffi.UnencryptedReason
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -95,6 +97,36 @@ data class EncryptionLine(val text: LocalizedText, val action: LocalizedText?, v
 
 /** The composer's mark of what happens to what is typed: [encrypted] a lock described by [text], else [text] as a line. */
 data class SendingMark(val text: LocalizedText, val encrypted: Boolean)
+
+/** The lock beside a row's time: it came encrypted and was decrypted here, or it came unencrypted into an encrypted room. */
+enum class RowLock { CLOSED, OPEN }
+
+/**
+ * The question before unencrypted text goes into a room that was encrypted, as it stands in the
+ * composer's place: [text], [help] (how the room's key comes, when it is the key that is missing)
+ * and one button.
+ */
+data class EncryptionQuestion(val why: UnencryptedReason, val text: LocalizedText, val help: LocalizedText?)
+
+/**
+ * The question's button takes a tap only once it was in sight for [ARM_MS]: a tap meant for what
+ * stood there before is no yes. The time starts anew after something stood over it (a sheet, a
+ * dialog, another app); the keyboard is not such a thing.
+ */
+class QuestionArming(private val clock: () -> Long) {
+    private var since: Long? = null
+
+    /** Whether the button's window has the user ([inSight]); false until first told. */
+    fun seen(inSight: Boolean) {
+        since = if (inSight) since ?: clock() else null
+    }
+
+    fun takesTap(): Boolean = since?.let { clock() - it >= ARM_MS } ?: false
+
+    companion object {
+        const val ARM_MS = 800L
+    }
+}
 
 /** What the sheet says after an unlock that did not end with `Ok`, and whether the field is emptied. */
 data class UnlockOutcome(val said: LocalizedText, val detail: LocalizedText?, val clear: Boolean, val wrong: Boolean)
@@ -206,11 +238,21 @@ object EncryptionRules {
     /** Whether [body] is a placeholder that the passphrase opens (a locked message): the row's half of [placeholderOpens]. */
     fun placeholderUnlocks(body: MessageBody): Boolean = body is MessageBody.Encrypted && body.reason == EncryptedReason.LOCKED
 
-    /** Whether the row carries the lock mark: only what the facade marked decrypted. */
+    /** Whether the row carries the closed lock: only what the facade marked decrypted. */
     fun locked(row: MessageRow): Boolean = row.encrypted != null
 
-    /** The lock mark's description. */
-    fun lockLabel(): LocalizedText = text("e2e.encrypted_message")
+    /** The row's lock ([locked]: closed; `open_lock`: open), as the facade marked it; null without one. */
+    fun lock(row: MessageRow): RowLock? = when {
+        locked(row) -> RowLock.CLOSED
+        row.openLock -> RowLock.OPEN
+        else -> null
+    }
+
+    /** The lock's description. */
+    fun lockLabel(lock: RowLock): LocalizedText = when (lock) {
+        RowLock.CLOSED -> text("e2e.encrypted_message")
+        RowLock.OPEN -> text("e2e.msg_not_encrypted")
+    }
 
     /** The note under a decrypted row whose server copy also carried unencrypted content. */
     fun note(row: MessageRow): LocalizedText? =
@@ -223,6 +265,32 @@ object EncryptionRules {
         EncryptionBlock.LOCKED -> text("e2e.composer_locked")
         EncryptionBlock.WAITING_KEYS -> text("e2e.composer_waiting")
         EncryptionBlock.UNAVAILABLE -> text("e2e.composer_unavailable")
+    }
+
+    /** The question open in a room whose header says [send]; null without one. */
+    fun question(send: SendAvailability): EncryptionQuestion? {
+        val ask = send as? SendAvailability.AskUnencrypted ?: return null
+        val key = if (ask.keyLocked) "e2e.ask_key_password" else "e2e.ask_key_member"
+        return EncryptionQuestion(ask.why, questionText(ask.why), text(key).takeIf { ask.why == UnencryptedReason.NO_KEY })
+    }
+
+    fun questionText(why: UnencryptedReason): LocalizedText = when (why) {
+        UnencryptedReason.ROOM_OFF -> text("e2e.ask_room_off")
+        UnencryptedReason.SERVER_OFF -> text("e2e.ask_server_off")
+        UnencryptedReason.NO_KEY -> text("e2e.ask_no_key")
+    }
+
+    /** The empty field's words: that it is not encrypted, where the person agreed to that in [room]. */
+    fun fieldHint(sending: SendEncryption, room: String, thread: Boolean): LocalizedText = when {
+        !unencrypted(sending) -> text("room_composer.placeholder")
+        thread -> text("room_composer.placeholder_thread_readable")
+        else -> text("room_composer.placeholder_room_readable", "room" to room)
+    }
+
+    /** What is sent goes out unencrypted by the person's yes. */
+    fun unencrypted(sending: SendEncryption): Boolean = when (sending) {
+        SendEncryption.AGREED, SendEncryption.NOT_ENCRYPTED -> true
+        SendEncryption.ENCRYPTED, SendEncryption.OFF -> false
     }
 
     /** The composer's line for [block]: LOCKED opens the sheet while the account's state asks for the passphrase. */
@@ -240,12 +308,13 @@ object EncryptionRules {
      * decides it): [SendEncryption.ENCRYPTED] a quiet lock described as such, but not over an
      * edit (an edit keeps its message's own form: a plain message stays plain, as on the
      * desktop); [SendEncryption.NOT_ENCRYPTED] the desktop's hint as a visible line, also over an
-     * edit and before anything is typed; [SendEncryption.OFF] nothing.
+     * edit and before anything is typed; [SendEncryption.OFF] nothing, nor [SendEncryption.AGREED],
+     * which the empty field says ([fieldHint]).
      */
     fun sendingMark(sending: SendEncryption, editing: Boolean): SendingMark? = when (sending) {
         SendEncryption.ENCRYPTED -> if (editing) null else SendingMark(text("mobile.e2e.composer_encrypted"), encrypted = true)
         SendEncryption.NOT_ENCRYPTED -> SendingMark(text("e2e.composer_unencrypted"), encrypted = false)
-        SendEncryption.OFF -> null
+        SendEncryption.OFF, SendEncryption.AGREED -> null
     }
 
     /** The room's body for [enc] (null: the messages as usual); [room] is the room's name. */

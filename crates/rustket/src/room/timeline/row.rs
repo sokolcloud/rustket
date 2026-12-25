@@ -775,6 +775,10 @@ pub(crate) fn build(
         );
     }
     p.is_sequential = flags.sequential;
+    p.open_lock = item.state == DeliveryState::Sent
+        && !env.ws.is_ephemeral(env.rid, &m.id)
+        && crate::e2e::view::open_lock(env.ws, env.rid, m);
+    p.open_lock_label = t!("e2e.msg_not_encrypted").into_owned();
     p.edited = m.is_edited() && env.ws.settings().show_edited_status();
     p.pinned = m.pinned == Some(true);
     p.starred = env.ws.user_id().is_some_and(|id| m.is_starred_by(id));
@@ -2041,6 +2045,77 @@ mod tests {
         let t = texts(&waits("m1", "ok", WaitFor::InFlight));
         let sending = texts(&own("m1", "ok", DeliveryState::Sending));
         assert_eq!(t, sending);
+    }
+
+    /// In a room that is encrypted now each message that did not come
+    /// encrypted carries the open lock with its words, whoever wrote it and
+    /// whatever its marker field says, without a taller row; an encrypted, a
+    /// system, a removed and an own message still waiting carry none, nor does
+    /// anything in a room that is not encrypted. A switch builds the rows anew.
+    #[test]
+    fn plain_messages_carry_the_open_lock() {
+        let mut parts = Parts::new();
+        let room = |on: bool| {
+            serde_json::from_value::<rocketchat::models::Room>(serde_json::json!({
+                "_id": "r1", "t": "p", "encrypted": on,
+                "_updatedAt": {"$date": if on { 2_000 } else { 1_000 }},
+            }))
+            .expect("a room")
+        };
+        let lock = char::from(Icon::LockOpen).to_string();
+        let count = |parts: &Parts, item: &TimelineItem, sequential: bool| {
+            let flags = RowFlags {
+                sequential,
+                ..RowFlags::default()
+            };
+            let el = build(&parts.env(), item, flags, None, Utc::now());
+            crate::tree_probe::texts(el)
+                .iter()
+                .filter(|t| **t == lock)
+                .count()
+        };
+        let mine = own("m1", "ok", DeliveryState::Sent);
+        let mut other = mine.clone();
+        other.message.u.id = "bob".into();
+        let mut marked = other.clone();
+        marked.message.e2e = Some("rustket:ok".into());
+        let mut processed = other.clone();
+        rustket_core::e2e::shown::set_marker(&mut processed.message, "rustket:ok");
+        let mut sealed = other.clone();
+        sealed.message.t = Some("e2e".into());
+        let mut gone = other.clone();
+        gone.message.t = Some("rm".into());
+        let mut joined = other.clone();
+        joined.message.t = Some("uj".into());
+
+        let before = crate::room::timeline::list::room_state_key(&parts.ws, "r1");
+        parts
+            .ws
+            .apply_room(rustket_core::Change::Updated, room(false));
+        assert_eq!(count(&parts, &other, false), 0, "a room without encryption");
+        parts
+            .ws
+            .apply_room(rustket_core::Change::Updated, room(true));
+        assert_ne!(
+            before,
+            crate::room::timeline::list::room_state_key(&parts.ws, "r1")
+        );
+        for sequential in [false, true] {
+            for (what, item, n) in [
+                ("own", &mine, 1),
+                ("another's", &other, 1),
+                ("a marker of the server", &marked, 1),
+                ("a marker of this process", &processed, 1),
+                ("encrypted", &sealed, 0),
+                ("removed", &gone, 0),
+                ("system", &joined, 0),
+                ("sending", &own("m1", "ok", DeliveryState::Sending), 0),
+                ("failed", &failed("m1", "ok", "no"), 0),
+            ] {
+                assert_eq!(count(&parts, item, sequential), n, "{what} {sequential}");
+            }
+        }
+        assert_eq!(t!("e2e.msg_not_encrypted", locale = "en"), "Not encrypted");
     }
 
     /// Neither line runs out of a narrow row, in any language.

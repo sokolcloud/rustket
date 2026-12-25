@@ -5,7 +5,7 @@
 //! `.style()` work as for text.
 //!
 //! Icons used by the app (all variants of [`Icon`] are available):
-//! `Send`, `Paperclip`, `Smile`, `AtSign`, `Hash`, `Lock`, `Users`, `User`,
+//! `Send`, `Paperclip`, `Smile`, `AtSign`, `Hash`, `Lock`, `LockOpen`, `Users`, `User`,
 //! `MessageSquare`, `MessageCircle` (threads), `MessagesSquare` (discussions),
 //! `Search`, `Settings`, `Bell`, `BellOff`, `Star`, `Pin`, `Pencil`, `Trash2`, `Copy`,
 //! `Link`, `Reply`/`CornerUpLeft`, `Forward`, `Ellipsis`, `EllipsisVertical`, `X`,
@@ -54,6 +54,7 @@ pub const APP_ICONS: &[Icon] = &[
     Icon::AtSign,
     Icon::Hash,
     Icon::Lock,
+    Icon::LockOpen,
     Icon::Users,
     Icon::User,
     Icon::MessageSquare,

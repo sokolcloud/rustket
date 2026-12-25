@@ -71,38 +71,14 @@ pub fn settings_loaded(ws: &Workspace) -> bool {
     E2eSettings::loaded(ws.settings())
 }
 
-/// The send mode of `rid`, read again at each send.
+/// The send mode of `rid`, read again at each send. The person is asked before
+/// readable text goes into a room that was encrypted once (docs/e2e.md
+/// §7.6.1).
 pub fn mode(ws: &Workspace, rid: &str) -> Mode {
-    if ws.asks_before_readable() {
-        return decide(ws, rid).unwrap_or(Mode::Blocked);
-    }
-    let state = encrypted_state(ws, rid);
-    if state == Some(false) {
-        return Mode::Plain;
-    }
-    if !settings_loaded(ws) {
-        return Mode::Blocked;
-    }
-    let s = settings(ws);
-    if !s.enabled {
-        return Mode::Plain;
-    }
-    if state.is_none() {
-        // Whether the room is encrypted is not known yet: fail closed.
-        return Mode::Blocked;
-    }
-    if let Some(m) = ws.e2e().filter(|m| m.can_encrypt(rid)) {
-        return Mode::Encrypt(m.clone());
-    }
-    if s.allow_unencrypted {
-        Mode::Unencrypted
-    } else {
-        Mode::Blocked
-    }
+    decide(ws, rid).unwrap_or(Mode::Blocked)
 }
 
-/// [`mode`] where the person is asked before readable text goes into a room
-/// that was encrypted once (docs/e2e.md §7.6.1), or why nothing goes out.
+/// [`mode`], or why nothing goes out.
 fn decide(ws: &Workspace, rid: &str) -> Result<Mode, Blocked> {
     // Also a room of which it cannot be said that it never was encrypted
     // (`Memory::asks`).
@@ -141,9 +117,7 @@ fn decide(ws: &Workspace, rid: &str) -> Result<Mode, Blocked> {
 /// Whether text goes readable into a room that was encrypted, because the
 /// person agreed to it.
 pub fn readable_by_answer(ws: &Workspace, rid: &str) -> bool {
-    ws.asks_before_readable()
-        && ws.encryption_memory().holds(rid)
-        && matches!(mode(ws, rid), Mode::Plain | Mode::Unencrypted)
+    ws.encryption_memory().holds(rid) && matches!(mode(ws, rid), Mode::Plain | Mode::Unencrypted)
 }
 
 /// How pending message `m` goes out: as its room asks, except that a sealed
@@ -179,16 +153,8 @@ pub fn held_for(ws: &Workspace, m: &Message) -> WaitFor {
 
 /// Slash commands go to the server readable: they run where the person's text
 /// may go out readable, a yes included, and never where it goes out encrypted.
-/// An app that does not ask follows the web client (§2.1:
-/// `isSlashCommandAllowed`), which runs them in every encrypted room of a
-/// server that allows unencrypted messages.
 pub fn slash_commands_blocked(ws: &Workspace, rid: &str) -> bool {
-    if ws.asks_before_readable() {
-        return !matches!(mode(ws, rid), Mode::Plain | Mode::Unencrypted);
-    }
-    let s = settings(ws);
-    encrypted_state(ws, rid) != Some(false)
-        && (!settings_loaded(ws) || (s.enabled && !s.allow_unencrypted))
+    !matches!(mode(ws, rid), Mode::Plain | Mode::Unencrypted)
 }
 
 /// Whether a text that has no encrypted form may go into `rid` beside the
@@ -216,17 +182,14 @@ pub enum Blocked {
 
 /// The reason of a [`Mode::Blocked`] room `rid`.
 pub fn blocked(ws: &Workspace, rid: &str) -> Blocked {
-    if ws.asks_before_readable()
-        && let Err(b) = decide(ws, rid)
-    {
-        return b;
-    }
-    if !settings_loaded(ws) {
-        Blocked::SettingsUnknown
-    } else if !room_known(ws, rid) {
-        Blocked::RoomUnknown
-    } else {
-        Blocked::NoKey
+    decide(ws, rid).err().unwrap_or(Blocked::NoKey)
+}
+
+/// The question of `rid` that is open before readable text goes into it.
+pub fn open_question(ws: &Workspace, rid: &str) -> Option<Why> {
+    match blocked(ws, rid) {
+        Blocked::Ask(why) if matches!(mode(ws, rid), Mode::Blocked) => Some(why),
+        _ => None,
     }
 }
 
@@ -581,82 +544,6 @@ mod tests {
             msg: text.into(),
             ..Default::default()
         }
-    }
-
-    #[derive(Debug, PartialEq, Eq)]
-    enum M {
-        Plain,
-        Blocked,
-        Unencrypted,
-    }
-
-    fn kind(m: Mode) -> M {
-        match m {
-            Mode::Plain => M::Plain,
-            Mode::Blocked => M::Blocked,
-            Mode::Unencrypted => M::Unencrypted,
-            Mode::Encrypt(_) => panic!("no E2E manager in these workspaces"),
-        }
-    }
-
-    /// The rule of an app that does not ask (the mobile apps), without an E2E
-    /// manager: an encrypted room, or one whose state or settings are unknown,
-    /// never gives plaintext unless the server allows unencrypted messages. A
-    /// room seen encrypted before changes nothing.
-    #[test]
-    fn the_phones_keep_their_rule() {
-        use RoomIs::*;
-        let loaded = |enabled, allow| Some((enabled, allow));
-        #[rustfmt::skip]
-        let table = [
-            // settings,         room,        mode,           slash blocked, known, encrypted
-            (None,               Plain,       M::Plain,       false, true,  false),
-            (None,               Absent,      M::Plain,       false, true,  false),
-            (None,               Encrypted,   M::Blocked,     true,  true,  true),
-            (None,               SubOnly,     M::Blocked,     true,  false, false),
-            (None,               SubWithKey,  M::Blocked,     true,  true,  true),
-            (loaded(false, false), Encrypted, M::Plain,       false, true,  true),
-            (loaded(false, false), SubOnly,   M::Plain,       false, false, false),
-            (loaded(true, false), Plain,      M::Plain,       false, true,  false),
-            (loaded(true, false), Encrypted,  M::Blocked,     true,  true,  true),
-            (loaded(true, false), SubOnly,    M::Blocked,     true,  false, false),
-            (loaded(true, false), SubWithKey, M::Blocked,     true,  true,  true),
-            (loaded(true, true), Encrypted,   M::Unencrypted, false, true,  true),
-            (loaded(true, true), SubWithKey,  M::Unencrypted, false, true,  true),
-            // Unknown room state fails closed even where plaintext is allowed.
-            (loaded(true, true), SubOnly,     M::Blocked,     false, false, false),
-        ];
-        for (settings, room, want, slash, known, encrypted) in table {
-            for seen in [false, true] {
-                let mut w = ws(settings, room);
-                w.set_asks_before_readable(false);
-                if seen {
-                    w.encryption_memory_mut().note("r");
-                }
-                let case = format!("{settings:?} {room:?} {seen}");
-                assert_eq!(settings_loaded(&w), settings.is_some(), "{case}");
-                assert_eq!(kind(mode(&w, "r")), want, "{case}");
-                assert!(mode(&w, "r").manager().is_none(), "{case}");
-                assert_eq!(slash_commands_blocked(&w, "r"), slash, "{case}");
-                assert_eq!(room_known(&w, "r"), known, "{case}");
-                assert_eq!(room_encrypted(&w, "r"), encrypted, "{case}");
-            }
-        }
-        // An old plaintext message is edited where the server allows it.
-        let mut w = ws(Some((true, true)), RoomIs::Encrypted);
-        w.set_asks_before_readable(false);
-        assert!(plain_edit_block(&w, "r").is_none());
-        assert!(matches!(upload_mode(&w, "r"), UploadMode::Plain));
-        assert_eq!(
-            blocked(&ws_unasked(Some((true, false))), "r"),
-            Blocked::NoKey
-        );
-    }
-
-    fn ws_unasked(settings: Option<(bool, bool)>) -> Workspace {
-        let mut w = ws(settings, RoomIs::Encrypted);
-        w.set_asks_before_readable(false);
-        w
     }
 
     /// What this device knows of the room's key.

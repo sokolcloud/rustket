@@ -8,6 +8,7 @@ import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.StorageFailure
+import io.github.sokolcloud.rustket.ffi.UnencryptedReason
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -118,13 +119,19 @@ class ComposerRulesTest {
 
     private val blocks = EncryptionBlock.entries.associateBy { word(it.name) }
 
+    private val reasons = UnencryptedReason.entries.associateBy { word(it.name) }
+
     private fun send(json: Json): SendAvailability? = when (json) {
         is Json.Null -> null
         is Json.Text -> sends[json.value] ?: RuleTable.unknown("send", json.value)
         else -> {
             val (word, block) = RuleTable.tagged(json, "send")
-            if (word != "encryptionRequired") RuleTable.unknown("send", word)
-            SendAvailability.EncryptionRequired(blocks[(block as? Json.Text)?.value] ?: RuleTable.unknown("block", block))
+            val value = (block as? Json.Text)?.value
+            when (word) {
+                "encryptionRequired" -> SendAvailability.EncryptionRequired(blocks[value] ?: RuleTable.unknown("block", block))
+                "askUnencrypted" -> SendAvailability.AskUnencrypted(reasons[value] ?: RuleTable.unknown("reason", block), keyLocked = false)
+                else -> RuleTable.unknown("send", word)
+            }
         }
     }
 
@@ -166,9 +173,10 @@ class ComposerRulesTest {
         assertEquals(refusals.values.toSet(), held.mapNotNull { (it.kind as? ErrorKind.Refused)?.refusal }.toSet())
         assertEquals(
             names(SendAvailability::class.java),
-            (sends.values + SendAvailability.EncryptionRequired(EncryptionBlock.LOCKED)).map { it.javaClass.simpleName }.toSet(),
+            (sends.values + SendAvailability.EncryptionRequired(EncryptionBlock.LOCKED) + SendAvailability.AskUnencrypted(UnencryptedReason.ROOM_OFF, false)).map { it.javaClass.simpleName }.toSet(),
         )
-        val everySend = sends.values + blocks.values.map { SendAvailability.EncryptionRequired(it) } + null
+        val everySend = sends.values + blocks.values.map { SendAvailability.EncryptionRequired(it) } +
+            reasons.values.map { SendAvailability.AskUnencrypted(it, keyLocked = false) } + null
         for (kind in listOf(ErrorKind.EncryptionRequired, ErrorKind.Refused(Refusal.ROOM_NOT_WRITABLE))) {
             assertEquals("$kind", everySend.toSet(), held.filter { it.kind == kind }.map { it.send }.toSet())
         }

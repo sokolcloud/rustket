@@ -76,8 +76,8 @@ class SendSheetTest {
                 Staging.stage(root, item, max, { null }, active)
             }
         },
-        send = { copy, text ->
-            sent += "${copy.name}|$text"
+        send = { copy, text, readable ->
+            sent += "${copy.name}|$text" + if (readable) "|readable" else ""
             sendGates[copy.name]?.await()?.getOrThrow() ?: "id-${copy.name}"
         },
         taken = { id, copy -> taken += "$id:${copy.name}" },
@@ -115,6 +115,21 @@ class SendSheetTest {
         runBlocking { s.state.await("all went") { !it.open } }
         assertEquals("c.pdf|null", sent.last())
         assertEquals(listOf("u-b"), withdrawn.toList())
+    }
+
+    /** Only the send that was agreed to says so to the facade, for each of its files; the next one does not. */
+    @Test
+    fun onlyAnAgreedSendGoesReadable() {
+        val s = sheet()
+        s.add(listOf(Item("a.pdf"), Item("b.pdf")), null)
+        ready(s, 2)
+        s.send(readable = true)
+        runBlocking { s.state.await("all went") { !it.open } }
+        s.add(listOf(Item("c.pdf")), null)
+        ready(s, 1)
+        s.send()
+        runBlocking { s.state.await("went") { !it.open } }
+        assertEquals(listOf("a.pdf|null|readable", "b.pdf|null|readable", "c.pdf|null"), sent.toList())
     }
 
     private fun names(s: SendSheet) = s.state.value.items.map { it.name }
@@ -470,9 +485,9 @@ class SendSheetTest {
         val dir = s.sheet.state.value.items.single().copy!!.dir
         // Of a picture its sides go with it.
         s.sheet.state.value.items.single().copy!!.sides = 3 to 4
-        s.sheet.send()
+        s.sheet.send(readable = true)
         s.sheet.state.await("sent") { !it.open }
-        assertEquals(listOf("file:a.pdf|null|3x4"), room.calls.filter { it.startsWith("file:") })
+        assertEquals(listOf("file:a.pdf|null|3x4|readable"), room.calls.filter { it.startsWith("file:") })
         assertTrue(staged.holds("up-a.pdf"))
         // A list from before the send that arrives late: the copy stays (the facade's list holds it).
         val judged = s.uploadsJudged.value

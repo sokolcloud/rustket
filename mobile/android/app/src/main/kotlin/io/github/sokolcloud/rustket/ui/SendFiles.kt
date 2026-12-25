@@ -80,6 +80,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.Decoding
+import io.github.sokolcloud.rustket.app.EncryptionQuestion
 import io.github.sokolcloud.rustket.app.FileBytes
 import io.github.sokolcloud.rustket.app.FileProblem
 import io.github.sokolcloud.rustket.app.FileRoute
@@ -113,6 +114,7 @@ import io.github.sokolcloud.rustket.decoder.PictureSource
 import io.github.sokolcloud.rustket.decoder.Wire
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.RoomHeader
+import io.github.sokolcloud.rustket.ffi.SendEncryption
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -316,7 +318,7 @@ private fun problemText(problem: FileProblem): String {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SendFilesSheet(session: RoomSession, route: FileRoute?) {
+fun SendFilesSheet(session: RoomSession, route: FileRoute?, question: EncryptionQuestion?, encryption: SendEncryption?, clock: () -> Long) {
     val sheet = session.sheet
     val state by sheet.state.collectAsStateWithLifecycle()
     if (!state.open) return
@@ -337,6 +339,19 @@ fun SendFilesSheet(session: RoomSession, route: FileRoute?) {
         SheetStays(state.sending)
         // Of this window: a stop made outside of the sheet would be looked for behind it.
         val messageStop = rememberReaderStop()
+        // The question, where the files wait for it: its yes sends them, unencrypted; so does the button where files go readable. Of this window, too.
+        val agreed = FileRoute.agreedBySend(route, question?.why)
+        val takesTap = rememberQuestionArming(agreed, clock)
+        val agreeing by session.agreeing.collectAsStateWithLifecycle()
+        val submit = {
+            val readable = FileRoute.readableBySend(question?.why, encryption)
+            when {
+                agreed == null -> sheet.send()
+                agreeing || !takesTap() -> Unit
+                question != null -> session.writeUnencrypted(question.why) { sheet.send(readable) }
+                else -> sheet.send(readable)
+            }
+        }
         Column(Modifier.fillMaxWidth().imePadding().sheetSides().padding(horizontal = 16.dp, vertical = 8.dp)) {
             // One scroll for all but the buttons, so that a large font reaches the field and every file.
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
@@ -345,7 +360,7 @@ fun SendFilesSheet(session: RoomSession, route: FileRoute?) {
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(bottom = 8.dp).semantics { heading() },
                 )
-                FileRoute.sheetRefusal(route)?.let { ErrorLine(tr(it)) }
+                if (question != null) QuestionText(question) else FileRoute.sheetRefusal(route)?.let { ErrorLine(tr(it)) }
                 // A file taken out goes with its button: on to the message.
                 Column(Modifier.focusGoesOn(state.items.map { it.key }, field = messageStop) { message.requestFocus() }) {
                     for (item in state.items) {
@@ -369,18 +384,18 @@ fun SendFilesSheet(session: RoomSession, route: FileRoute?) {
                     maxLines = 4,
                     readOnly = fieldReadOnly(state.sending),
                     shape = MaterialTheme.shapes.large,
-                    modifier = Modifier.fillMaxWidth().focusRequester(message).readerStop(messageStop).ctrlEnter(sheet::send).tabLeaves().fieldHint(value.text, hint),
+                    modifier = Modifier.fillMaxWidth().focusRequester(message).readerStop(messageStop).ctrlEnter { if (agreed == null) sheet.send() }.tabLeaves().fieldHint(value.text, hint),
                 )
-                if (buttonsScroll) SheetButtons(state, sheet)
+                if (buttonsScroll) SheetButtons(state, sheet, unencrypted = agreed != null, submit)
             }
-            if (!buttonsScroll) SheetButtons(state, sheet)
+            if (!buttonsScroll) SheetButtons(state, sheet, unencrypted = agreed != null, submit)
         }
     }
 }
 
-/** "Cancel" and "Send"; while the files go "Send" keeps its place and the focus ([SubmitRules]). */
+/** "Cancel" and "Send" ([unencrypted]: "Send unencrypted", the yes to the question above or to files that go readable); while the files go "Send" keeps its place and the focus ([SubmitRules]). */
 @Composable
-private fun SheetButtons(state: SheetState, sheet: SendSheet) {
+private fun SheetButtons(state: SheetState, sheet: SendSheet, unencrypted: Boolean, submit: () -> Unit) {
     val sending = str(R.string.mobile_room_sending)
     Row(
         horizontalArrangement = Arrangement.End,
@@ -390,7 +405,7 @@ private fun SheetButtons(state: SheetState, sheet: SendSheet) {
         TextButton(onClick = sheet::dismiss, enabled = !state.sending) { Text(str(R.string.app_cancel)) }
         Spacer(Modifier.width(8.dp))
         Button(
-            onClick = { if (SubmitRules.takesTap(state.sending, state.canSend)) sheet.send() },
+            onClick = { if (SubmitRules.takesTap(state.sending, state.canSend)) submit() },
             enabled = SubmitRules.enabled(state.sending, state.canSend),
             modifier = Modifier.semantics { if (state.sending) stateDescription = sending },
         ) {
@@ -402,7 +417,7 @@ private fun SheetButtons(state: SheetState, sheet: SendSheet) {
                 )
                 Spacer(Modifier.width(8.dp))
             }
-            Text(str(R.string.room_composer_send))
+            Text(str(if (unencrypted) R.string.room_composer_upload_send_readable else R.string.room_composer_send))
         }
     }
 }

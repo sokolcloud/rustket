@@ -243,7 +243,7 @@ mod tests {
     }
 
     fn signed_in(username: &str) -> Workspace {
-        let mut ws = crate::account::actor::workspace();
+        let mut ws = Workspace::new();
         ws.apply_initial(rustket_core::sync::InitialData {
             me: rocketchat::models::User {
                 id: "me".into(),
@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn who_reacted_lists_the_most_given_first() {
-        let ws = crate::account::actor::workspace();
+        let ws = Workspace::new();
         let m = message(json!({
             ":smile:": {"usernames": ["bob"]},
             ":+1:": {"usernames": ["bob", "carol"], "names": ["Bob B", "\u{202E}Carol"]},
@@ -322,7 +322,7 @@ mod tests {
         assert_eq!(w.reactions[0].users[0].name, "bob");
         // An empty aligned name (the facade's own reaction patch pushes one
         // when the user's name is unknown) falls back to presence.
-        let mut ws = crate::account::actor::workspace();
+        let mut ws = Workspace::new();
         ws.apply_initial(rustket_core::sync::InitialData {
             me: rocketchat::models::User {
                 id: "me".into(),
@@ -347,7 +347,7 @@ mod tests {
     /// without the gate, whose bounds would otherwise come first.
     #[test]
     fn who_reacted_is_bounded() {
-        let ws = crate::account::actor::workspace();
+        let ws = Workspace::new();
         let mut map = serde_json::Map::new();
         for i in 0..500 {
             map.insert(format!(":r{i:03}:"), json!({"usernames": ["bob"]}));

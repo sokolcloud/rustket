@@ -54,6 +54,14 @@ pub struct FileOptions {
     /// The file's description, shown under it as its caption (trimmed).
     #[uniffi(default)]
     pub description: Option<String>,
+    /// The person agreed, by a button that says so, that this file and its
+    /// texts go out readable although the room is encrypted
+    /// (`RoomEncryption.files_encrypted` false in a room that encrypts, or
+    /// after a yes to `UnencryptedReason.NoKey`). Without it such a file is
+    /// `Refused { EncryptionChanged }`, when it is sent, at its start and at a
+    /// retry. It never makes a file go out readable that can be encrypted.
+    #[uniffi(default = false)]
+    pub readable: bool,
 }
 
 /// One upload of a room or thread handle, in the order they were sent.
@@ -70,6 +78,12 @@ pub struct UploadRow {
     /// `size`, at most every 200 ms; 0 unless `Uploading`.
     pub sent: u64,
     pub state: UploadState,
+    /// Beside `Failed` only: the question before readable text stopped it
+    /// (`SendAvailability::AskUnencrypted`), and `Room.write_unencrypted`
+    /// starts it again by itself. `false` once the question is gone, and for
+    /// a file accepted encrypted: it never goes out readable.
+    #[uniffi(default = false)]
+    pub asks: bool,
 }
 
 impl std::fmt::Debug for UploadRow {
@@ -148,6 +162,7 @@ mod tests {
             size: 10,
             sent: 5,
             state: UploadState::Uploading,
+            asks: false,
         };
         let shown = format!("{row:?}");
         assert!(

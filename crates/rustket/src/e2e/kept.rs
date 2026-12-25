@@ -1,38 +1,25 @@
 //! Which rooms were seen encrypted, and where the person agreed to write
 //! readable text, kept beside the config over restarts, sign-outs and a
-//! cleared or switched-off offline cache (docs/e2e.md §7.6.1; the memory is
-//! the core's, [`rustket_core::e2e::memory`]). Read when an account's
-//! workspace starts, before anything can be sent; what changes afterwards is
-//! written by one background thread, in its order.
+//! cleared or switched-off offline cache (docs/e2e.md §7.6.1; the memory and
+//! its writer are the core's, [`rustket_core::e2e::memory`] and
+//! [`rustket_core::e2e::keeper`]). Read when an account's workspace starts,
+//! before anything can be sent.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use rustket_core::ServerId;
-use rustket_core::e2e::memory::{Changes, Store};
+use rustket_core::e2e::keeper::Keeper;
 
 use crate::workspace::ServerState;
 
-enum Cmd {
-    Save(ServerId, String, Changes),
-    Remove(ServerId),
-    /// Answers with the servers whose changes could not be written.
-    Flush(mpsc::Sender<Vec<ServerId>>),
-}
-
-/// A write that failed is tried again after this, or with the next one.
-const RETRY: Duration = Duration::from_secs(30);
 /// A file that could not be read is tried again after this, at the next
 /// update of the app.
 const READ_AGAIN: Duration = Duration::from_secs(5);
-/// Changes that come in this time are written together.
-const GATHER: Duration = Duration::from_millis(200);
 
 pub struct KeptRooms {
-    store: Store,
-    tx: mpsc::Sender<Cmd>,
+    keeper: Keeper,
     /// When a file that cannot be read was tried last.
     tried: HashMap<ServerId, Instant>,
     /// Rooms handed to the writer so far.
@@ -42,18 +29,8 @@ pub struct KeptRooms {
 
 impl KeptRooms {
     pub fn new(config_dir: &Path) -> Self {
-        let store = Store::new(config_dir);
-        let (tx, rx) = mpsc::channel();
-        let files = store.clone();
-        let spawned = std::thread::Builder::new()
-            .name("rustket-e2e-rooms".into())
-            .spawn(move || write_all(&files, &rx));
-        if let Err(e) = spawned {
-            tracing::error!(error = %e, "encrypted rooms are not remembered over a restart");
-        }
         Self {
-            store,
-            tx,
+            keeper: Keeper::new(config_dir),
             tried: HashMap::new(),
             #[cfg(test)]
             handed: 0,
@@ -93,138 +70,34 @@ impl KeptRooms {
 
     /// Returns whether there is a file.
     fn read(&mut self, s: &mut ServerState, user: &str, kept: bool, now: Instant) -> bool {
-        // The file has to know what is still on its way to it.
-        let written = self.flush().is_some_and(|left| !left.contains(&s.id));
-        let saved = if !written {
-            None
-        } else {
-            match self.store.load(&s.id, user) {
-                Ok(mut saved) => {
-                    if kept && self.store.is_missing(&s.id) {
-                        tracing::warn!(server = %s.id, "the remembered encrypted rooms are gone: unknown rooms ask");
-                        saved.incomplete = true;
-                    }
-                    Some(saved)
-                }
-                Err(e) => {
-                    tracing::warn!(server = %s.id, error = %e, "the remembered encrypted rooms cannot be read yet");
-                    None
-                }
-            }
-        };
+        let saved = self.keeper.read(&s.id, user, kept);
         match saved {
             Some(_) => self.tried.remove(&s.id),
             None => self.tried.insert(s.id.clone(), now),
         };
         s.workspace.restore_encryption_memory(user, saved);
-        !self.store.is_missing(&s.id)
+        self.keeper.has_file(&s.id)
     }
 
     /// Returns whether there is a file once this is written.
     fn hand_over(&mut self, s: &mut ServerState, user: &str) -> bool {
         let changes = s.workspace.take_encryption_changes();
-        if changes.is_empty() {
-            return false;
-        }
-        let file = changes.leave_a_file();
         #[cfg(test)]
         {
             self.handed += changes.len();
         }
-        let _ = self
-            .tx
-            .send(Cmd::Save(s.id.clone(), user.to_owned(), changes));
-        file
+        self.keeper.save(&s.id, user, changes)
     }
 
     /// The server left the app: the only thing that erases its rooms.
     pub fn remove(&mut self, server: &ServerId) {
         self.tried.remove(server);
-        let _ = self.tx.send(Cmd::Remove(server.clone()));
+        self.keeper.remove(server);
     }
 
-    /// Waits until what was queued is written. Returns the servers for which
-    /// that failed; `None`: it is not done yet.
-    pub fn flush(&self) -> Option<Vec<ServerId>> {
-        let (ack, done) = mpsc::channel();
-        if self.tx.send(Cmd::Flush(ack)).is_err() {
-            // No writer: nothing is on its way.
-            return Some(Vec::new());
-        }
-        done.recv_timeout(Duration::from_secs(5)).ok()
-    }
-
-    /// [`Self::flush`] before the app ends: a write that failed is tried once
-    /// more.
+    /// Before the app ends: what was queued is written.
     pub fn finish(&self) {
-        self.finish_after(|| {});
-    }
-
-    fn finish_after(&self, before_again: impl FnOnce()) {
-        let mut left = self.flush();
-        if left.as_ref().is_some_and(|l| !l.is_empty()) {
-            before_again();
-            left = self.flush();
-        }
-        match left {
-            Some(l) if l.is_empty() => {}
-            Some(l) => {
-                tracing::error!(servers = ?l, "newly seen encrypted rooms could not be saved");
-            }
-            None => tracing::error!("newly seen encrypted rooms were not saved in time"),
-        }
-    }
-}
-
-fn write_all(store: &Store, rx: &mpsc::Receiver<Cmd>) {
-    let mut left: BTreeMap<(ServerId, String), Changes> = BTreeMap::new();
-    loop {
-        let first = if left.is_empty() {
-            match rx.recv() {
-                Ok(c) => Some(c),
-                Err(_) => return,
-            }
-        } else {
-            match rx.recv_timeout(RETRY) {
-                Ok(c) => Some(c),
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            }
-        };
-        let mut flushes = Vec::new();
-        let until = Instant::now() + GATHER;
-        let mut next = first;
-        while let Some(c) = next {
-            match c {
-                Cmd::Save(sid, user, changes) => {
-                    left.entry((sid, user)).or_default().join(changes);
-                }
-                Cmd::Remove(sid) => {
-                    left.retain(|(s, _), _| *s != sid);
-                    if let Err(e) = store.remove(&sid) {
-                        tracing::warn!(server = %sid, error = %e, "removing the remembered encrypted rooms failed");
-                    }
-                }
-                Cmd::Flush(ack) => flushes.push(ack),
-            }
-            // Somebody waits for a flush: nothing more is gathered.
-            next = if flushes.is_empty() {
-                rx.recv_timeout(until.saturating_duration_since(Instant::now()))
-                    .ok()
-            } else {
-                rx.try_recv().ok()
-            };
-        }
-        left.retain(|(sid, user), changes| match store.save(sid, user, changes) {
-            Ok(()) => false,
-            Err(e) => {
-                tracing::warn!(server = %sid, error = %e, "saving the remembered encrypted rooms failed");
-                true
-            }
-        });
-        for ack in flushes {
-            let _ = ack.send(left.keys().map(|(sid, _)| sid.clone()).collect());
-        }
+        self.keeper.finish();
     }
 }
 
@@ -235,7 +108,7 @@ mod tests {
     use rocketchat::models::{Room, RoomType, Setting, Subscription};
     use rustket_core::Change;
     use rustket_core::config::{AppConfig, ServerEntry};
-    use rustket_core::e2e::memory::Why;
+    use rustket_core::e2e::memory::{Store, Why};
     use rustket_core::e2e::outgoing::{Blocked, Mode, blocked, mode};
 
     use crate::app::{App, Flags, SecretsMode};
@@ -573,7 +446,8 @@ mod tests {
         let kept = app.kept_rooms.as_ref().unwrap();
         kept.finish();
         assert!(path.is_dir());
-        kept.finish_after(|| std::fs::remove_dir(&path).unwrap());
+        kept.keeper
+            .finish_after(|| std::fs::remove_dir(&path).unwrap());
         assert_eq!(store.load(&sid, "U1").unwrap().rooms.len(), 1);
     }
 
@@ -587,11 +461,11 @@ mod tests {
         std::fs::create_dir_all(&path).unwrap();
         said(&mut app, &sid, true);
         let kept = app.kept_rooms.as_mut().unwrap();
-        assert_eq!(kept.flush(), Some(vec![sid.clone()]));
+        assert_eq!(kept.keeper.flush(), Some(vec![sid.clone()]));
         kept.remove(&sid);
-        assert_eq!(kept.flush(), Some(Vec::new()));
+        assert_eq!(kept.keeper.flush(), Some(Vec::new()));
         std::fs::remove_dir(&path).unwrap();
-        assert_eq!(kept.flush(), Some(Vec::new()));
+        assert_eq!(kept.keeper.flush(), Some(Vec::new()));
         assert!(!path.exists());
     }
 
@@ -652,7 +526,7 @@ mod tests {
             kept.follow(s, "U1", &mut false);
         }
         assert_eq!(kept.handed, 3_000);
-        assert_eq!(kept.flush(), Some(Vec::new()));
+        assert_eq!(kept.keeper.flush(), Some(Vec::new()));
         let saved = Store::new(dir.path()).load(&sid, "U1").unwrap();
         assert_eq!(saved.rooms.len(), 3_000);
     }

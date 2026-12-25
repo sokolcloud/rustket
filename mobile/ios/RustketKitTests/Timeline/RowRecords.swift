@@ -100,7 +100,8 @@ enum RowRecords {
         Attachment(
             depth: depth,
             content: .quote(
-                author: author, avatarUrl: nil, tsMs: atMs, text: text.map { RowRecords.text($0) }, messageId: id))
+                author: author, avatarUrl: nil, tsMs: atMs, text: text.map { RowRecords.text($0) }, messageId: id,
+                linkHost: nil))
     }
 
     static func card(
@@ -108,7 +109,8 @@ enum RowRecords {
     ) -> Attachment {
         Attachment(
             depth: depth,
-            content: .card(title: title, link: link, author: author, text: text.map { RowRecords.text($0) }))
+            content: .card(
+                title: title, link: link, author: author, text: text.map { RowRecords.text($0) }, linkHost: nil))
     }
 
     static func preview(

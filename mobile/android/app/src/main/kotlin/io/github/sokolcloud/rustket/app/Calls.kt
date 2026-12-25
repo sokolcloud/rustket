@@ -215,7 +215,9 @@ object CallRules {
         return when (send) {
             SendAvailability.Archived, SendAvailability.ReadOnly, SendAvailability.YouBlocked, SendAvailability.BlockedByPartner ->
                 SendText.blocked(send) ?: general
-            SendAvailability.Allowed, SendAvailability.NotJoined, SendAvailability.Muted, is SendAvailability.EncryptionRequired -> general
+            SendAvailability.Allowed, SendAvailability.NotJoined, SendAvailability.Muted, is SendAvailability.EncryptionRequired,
+            is SendAvailability.AskUnencrypted,
+            -> general
         }
     }
 

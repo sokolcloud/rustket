@@ -16,6 +16,7 @@ use crate::dto::actions::{MessageAction, WhoReacted};
 use crate::dto::details::{
     FilesPage, FilesQuery, MembersPage, MembersQuery, MessageListKind, RoomDetails,
 };
+use crate::dto::encryption::UnencryptedReason;
 use crate::dto::people::{InviteLink, InviteOutcome, MemberAction, check_invites};
 use crate::dto::room_list::RoomKind;
 use crate::dto::search::{LinkTarget, MessagePlace, Reveal, SearchPage};
@@ -434,7 +435,8 @@ impl Room {
     /// message; without quotes run it with `run_command`; `//text` and
     /// `\/text` are plain text); `Refused { RoomNotWritable }` when the room does not
     /// accept messages from the user (the header's `send` says why);
-    /// `EncryptionRequired` in an encrypted room; `MessageTooLong` above the
+    /// `EncryptionRequired` while the header's `send` is `EncryptionRequired`
+    /// or `AskUnencrypted`; `MessageTooLong` above the
     /// server's limit or above 1 MiB of UTF-8 (then with `max` 349,525). The
     /// message still goes out, and settles, when the room is closed meanwhile.
     pub async fn send(&self, text: String, options: SendOptions) -> Result<String, FfiError> {
@@ -449,11 +451,31 @@ impl Room {
         .await
     }
 
+    /// The person agreed to write readable text into this room (on a thread
+    /// handle: into its room) for `why`, the reason of
+    /// `SendAvailability::AskUnencrypted` they were shown. Once this returns
+    /// the header's `send` is `Allowed` and `encryption.sending` says that
+    /// texts go out as they are. The answer is kept over a restart and holds
+    /// until the encryption it was given for is back. Files accepted as they
+    /// are that the question stopped go on by themselves; a message or a file
+    /// accepted for encryption never goes out readable. A `Failed` message
+    /// goes out with `retry_send`.
+    ///
+    /// `Refused { EncryptionChanged }` when that is not the open question any
+    /// more: nothing is agreed to, show what the header says now.
+    pub async fn write_unencrypted(&self, why: UnencryptedReason) -> Result<(), FfiError> {
+        let handle = self.handle;
+        self.ask(|reply| RoomCmd::WriteUnencrypted { handle, why, reply })
+            .await
+    }
+
     /// Sends a `Failed` message of this room again (nothing for one that is
     /// still `Sending`); `InvalidArgument` for any other id. The room checks
     /// of `send` apply first: `Refused { RoomNotWritable }` when the room no
-    /// longer accepts messages from the user, `EncryptionRequired` when it
-    /// became encrypted, `Refused { CommandNotSent }` for a command text;
+    /// longer accepts messages from the user, `EncryptionRequired` when nothing
+    /// can be encrypted now, the person has to agree first
+    /// (`SendAvailability::AskUnencrypted`), or the message was accepted for
+    /// encryption and would go out readable, `Refused { CommandNotSent }` for a command text;
     /// the message then stays `Failed`. The same whole text goes out again
     /// (a quote reply with its links).
     ///

@@ -316,6 +316,7 @@ fn sign_in(actor: &mut Actor, creds: Credentials) {
         }
     }
     actor.credentials = Some(creds);
+    super::kept::begin(actor);
     actor.phase = AccountPhase::SignedIn;
     actor.ws.apply_connection(ConnectionState::Connecting);
     session::start(actor);

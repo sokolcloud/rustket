@@ -472,7 +472,7 @@ pub(super) fn phase(actor: &Actor) -> AccountPhase {
 /// more. A suspension not caught up yet (`resumed_from`) is kept. A message
 /// search that is not over stops at the end of the batch (`search::drive`
 /// finds no client while suspended).
-fn suspend(actor: &mut Actor) -> Option<Closing> {
+pub(super) fn suspend(actor: &mut Actor) -> Option<Closing> {
     if actor.life.suspended.is_none() {
         actor.life.suspended = Some(SystemTime::now());
         actor.life.answered = false;
@@ -480,6 +480,7 @@ fn suspend(actor: &mut Actor) -> Option<Closing> {
         // The timers go, a deferred network action with them.
         actor.life.net_due = None;
         actor.timers.abort_all();
+        super::kept::suspend(actor);
         browser::suspend(actor);
         super::find::suspended(actor);
         super::calls::suspended(actor);
@@ -703,7 +704,15 @@ async fn suspend_all(app: Arc<AppShared>) -> Result<(), FfiError> {
     // the flush its whole limit; the writer saves by itself meanwhile.
     let flush = async {
         let _ = tokio::time::timeout_at(deadline - FLUSH_LIMIT, answered.recv()).await;
-        tokio::task::spawn_blocking(move || config.config.flush(FLUSH_LIMIT)).await
+        let rooms = config.clone();
+        flush_both(
+            move || config.config.flush(FLUSH_LIMIT),
+            move || {
+                let left = rooms.rooms_kept.flush_within(FLUSH_LIMIT);
+                left.is_some_and(|l| l.is_empty())
+            },
+        )
+        .await
     };
     // Whether each account took the command and its close ended in time.
     let closed = futures::future::join_all(acks.into_iter().map(
@@ -752,7 +761,7 @@ async fn suspend_all(app: Arc<AppShared>) -> Result<(), FfiError> {
             (sid, closed)
         },
     ));
-    let (flushed, closed) = tokio::join!(flush, closed);
+    let ((flushed, rooms_flushed), closed) = tokio::join!(flush, closed);
     // Looked at only after the answers: a sign-out an actor took before the
     // command has started its deletion by then. The deletions run by
     // themselves, so waiting for them last takes no longer.
@@ -760,13 +769,29 @@ async fn suspend_all(app: Arc<AppShared>) -> Result<(), FfiError> {
     if tokio::time::timeout_at(deadline, deleted).await.is_err() {
         tracing::debug!("offline data is still being deleted when the app is suspended");
     }
-    if !matches!(flushed, Ok(true)) {
+    if !flushed {
         tracing::warn!("the config may not be saved before the app is suspended");
+    }
+    if !rooms_flushed {
+        tracing::warn!("newly seen encrypted rooms may not be saved");
     }
     for (sid, _) in closed.iter().filter(|(_, closed)| !closed) {
         tracing::debug!(server = %sid, "a session was still closing when the app was suspended");
     }
     Ok(())
+}
+
+/// Runs two waits for writers side by side on blocking threads, so that a slow
+/// one takes no time from the other. Whether each got there.
+async fn flush_both(
+    config: impl FnOnce() -> bool + Send + 'static,
+    rooms: impl FnOnce() -> bool + Send + 'static,
+) -> (bool, bool) {
+    let (config, rooms) = tokio::join!(
+        tokio::task::spawn_blocking(config),
+        tokio::task::spawn_blocking(rooms),
+    );
+    (config.unwrap_or(false), rooms.unwrap_or(false))
 }
 
 /// Waits until what `cache` has queued is on disk, on a blocking thread, at
@@ -2127,5 +2152,18 @@ pub(super) mod tests {
         assert!(ack.try_recv().unwrap().closing.is_none());
         assert_eq!(phase(&actor), AccountPhase::SignedIn);
         assert_eq!(actor.session.generation, generation);
+    }
+
+    /// The two writers are waited for at the same time: a slow one takes
+    /// nothing from the other. Red with one wait after the other.
+    #[test]
+    fn a_suspension_waits_for_both_writers_at_once() {
+        let (tell, told) = std::sync::mpsc::channel();
+        let config = move || told.recv_timeout(Duration::from_secs(5)).is_ok();
+        let rooms = move || tell.send(()).is_ok();
+        let both = runtime::runtime()
+            .unwrap()
+            .block_on(flush_both(config, rooms));
+        assert_eq!(both, (true, true));
     }
 }

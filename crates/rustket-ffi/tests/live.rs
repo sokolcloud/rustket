@@ -1874,8 +1874,8 @@ fn live_send_file_into_a_room_and_a_thread() {
             height: None,
         };
         let options = rustket_ffi::FileOptions {
-            text: None,
             description: description.map(str::to_owned),
+            ..Default::default()
         };
         let r = room.clone();
         call("send_file", async move { r.send_file(file, options).await })

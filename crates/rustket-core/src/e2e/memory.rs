@@ -187,21 +187,10 @@ pub struct Memory {
     incomplete: bool,
     /// There is a file and it could not be read yet.
     unread: bool,
-    /// Nobody asks it or saves it: it takes nothing in.
-    unused: bool,
     changes: Changes,
 }
 
 impl Memory {
-    /// Whether the app asks before readable text. One that does not never
-    /// takes the changes, so none are gathered.
-    pub(crate) fn set_used(&mut self, used: bool) {
-        self.unused = !used;
-        if !used {
-            self.changes = Changes::default();
-        }
-    }
-
     /// The account whose saved answers were added ([`Self::restore`]).
     pub fn user(&self) -> Option<&str> {
         self.user.as_deref()
@@ -256,7 +245,7 @@ impl Memory {
     }
 
     fn change(&mut self, rid: &str) -> Option<&mut Change> {
-        (!self.unused && usual(rid)).then(|| self.changes.rooms.entry(rid.to_owned()).or_default())
+        usual(rid).then(|| self.changes.rooms.entry(rid.to_owned()).or_default())
     }
 
     fn lacks_rooms(&mut self) {
@@ -327,7 +316,7 @@ impl Memory {
 
     /// The room was encrypted once.
     pub(crate) fn note(&mut self, rid: &str) {
-        if self.unused || !usual(rid) || self.rooms.contains(rid) {
+        if !usual(rid) || self.rooms.contains(rid) {
             return;
         }
         if !self.signs.remove(rid) && self.is_full() {
@@ -342,7 +331,7 @@ impl Memory {
 
     /// Something of the room says that it may have been encrypted.
     pub(crate) fn note_sign(&mut self, rid: &str) {
-        if self.unused || !usual(rid) || self.knows(rid) {
+        if !usual(rid) || self.knows(rid) {
             return;
         }
         if self.is_full() {
@@ -397,9 +386,6 @@ impl Memory {
     /// the memory is full; of a room with an unusual id only until the end of
     /// the process.
     pub(crate) fn answer(&mut self, rid: &str, why: Why) {
-        if self.unused {
-            return;
-        }
         let a = self.answers.entry(rid.to_owned()).or_default();
         if !std::mem::replace(a.of(why), true)
             && let Some(c) = self.change(rid)
@@ -632,6 +618,50 @@ impl Store {
             }
             write(&self.path(server), &file)
         })
+    }
+
+    /// Removes the files of servers the config does not have: their server was
+    /// removed, and the app ended before its file was. `configured` is asked
+    /// after the files were listed, so a server added meanwhile keeps its
+    /// file; `None` removes nothing.
+    pub fn sweep(
+        &self,
+        configured: impl FnOnce() -> Option<Vec<ServerId>>,
+    ) -> Result<(), ConfigError> {
+        let io = |path: &Path, source| ConfigError::Io {
+            path: path.to_owned(),
+            source,
+        };
+        let listed: Vec<PathBuf> = match std::fs::read_dir(&self.dir) {
+            Ok(r) => r.flatten().map(|e| e.path()).collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(io(&self.dir, e)),
+        };
+        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+        // A server's file, a damaged one kept aside, one a write left behind.
+        let files: Vec<(PathBuf, String)> = listed
+            .into_iter()
+            .filter_map(|p| name(&p).map(|n| (p, n)))
+            .filter(|(_, n)| n.contains(".json"))
+            .collect();
+        if files.is_empty() {
+            return Ok(());
+        }
+        let Some(servers) = configured() else {
+            return Ok(());
+        };
+        let known: Vec<String> = servers.iter().filter_map(|s| name(&self.path(s))).collect();
+        for (path, n) in files {
+            let n = n.strip_prefix('.').unwrap_or(&n);
+            if known.iter().any(|k| n.starts_with(k.as_str())) {
+                continue;
+            }
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&path, e)),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Removes the server's file: the server left the app.
@@ -1020,25 +1050,6 @@ mod tests {
         assert!(!store.path(&sid()).exists());
         m.answer("r", Why::RoomOff);
         assert!(m.changes().leave_a_file());
-    }
-
-    /// An app that does not ask gathers nothing.
-    #[test]
-    fn a_memory_nobody_uses_takes_nothing_in() {
-        let mut m = Memory::default();
-        m.note("before");
-        m.set_used(false);
-        for _ in 0..2 {
-            m.note("r");
-            m.note_sign("s");
-            m.answer("r", Why::RoomOff);
-            m.take_back("r", Why::RoomOff);
-            m.server_on();
-        }
-        assert!(m.changes().is_empty() && !m.holds("r") && !m.holds("s"));
-        m.set_used(true);
-        m.note("r");
-        assert_eq!(m.changes().len(), 1);
     }
 
     /// What one person agreed to is not saved as another's.

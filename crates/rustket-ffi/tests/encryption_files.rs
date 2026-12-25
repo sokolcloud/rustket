@@ -1054,6 +1054,17 @@ fn traffic(mock: &MockRc) -> String {
 }
 
 fn send_file(room: &Arc<Room>, path: &Path, name: &str, word: &str) -> Result<String, FfiError> {
+    send_file_as(room, path, name, word, false)
+}
+
+/// [`send_file`]; `readable`: the person agreed that it goes out readable.
+fn send_file_as(
+    room: &Arc<Room>,
+    path: &Path,
+    name: &str,
+    word: &str,
+    readable: bool,
+) -> Result<String, FfiError> {
     let f = FileToSend {
         path: path.to_string_lossy().into_owned(),
         name: name.to_owned(),
@@ -1064,6 +1075,7 @@ fn send_file(room: &Arc<Room>, path: &Path, name: &str, word: &str) -> Result<St
     let options = FileOptions {
         text: Some(format!("{word} text")),
         description: Some(format!("{word} caption")),
+        readable,
     };
     let r = room.clone();
     call("send_file", async move { r.send_file(f, options).await })
@@ -1704,10 +1716,10 @@ fn a_plain_upload_never_goes_into_a_room_that_blocks_it_while_suspended() {
     });
     for n in ["one", "two"] {
         let path = host_file(n, &content("plainword", 5000));
-        send_file(&r.room, &path, n, "plainword").unwrap();
+        send_file_as(&r.room, &path, n, "plainword", true).unwrap();
     }
     let path = host_file("w3.bin", &content("hedgewick-late", 5000));
-    send_file(&r.room, &path, "w3-secret.bin", "hedgewick-late").unwrap();
+    send_file_as(&r.room, &path, "w3-secret.bin", "hedgewick-late", true).unwrap();
     live_setting(&mock, "E2E_Enable_Encrypt_Files", true);
     r.obs
         .wait_timeline("files encrypted", |t| t.header.encryption.files_encrypted);
@@ -1861,9 +1873,10 @@ fn a_file_accepted_plain_goes_encrypted_when_the_room_asks_at_its_start() {
     let p1 = host_file("w1.bin", &content("plainword-one", 5000));
     let p2 = host_file("w2.bin", &content("plainword-two", 5000));
     let p3 = host_file("w3.bin", &content("hedgewick-late", 5000));
-    send_file(&r.room, &p1, "w1.bin", "plainword-one").unwrap();
-    send_file(&r.room, &p2, "w2.bin", "plainword-two").unwrap();
-    let id3 = send_file(&r.room, &p3, "w3-secret.bin", "hedgewick-late").unwrap();
+    send_file_as(&r.room, &p1, "w1.bin", "plainword-one", true).unwrap();
+    send_file_as(&r.room, &p2, "w2.bin", "plainword-two", true).unwrap();
+    // The yes to a readable file does not keep it readable.
+    let id3 = send_file_as(&r.room, &p3, "w3-secret.bin", "hedgewick-late", true).unwrap();
     r.obs.wait_uploads("the third waits", |u| {
         u.iter()
             .any(|x| x.id == id3 && matches!(x.state, UploadState::Waiting))
@@ -1881,6 +1894,106 @@ fn a_file_accepted_plain_goes_encrypted_when_the_room_asks_at_its_start() {
     for word in ["hedgewick", "w3-secret"] {
         assert!(!all.contains(word), "{word} in the traffic");
     }
+    r.room.detach();
+}
+
+/// The room's encryption goes off while files wait for their turn: the one
+/// accepted encrypted fails and stays so, also after the yes; one accepted
+/// readable, before the room was encrypted, stops with the question and goes
+/// out by itself after the yes. Seen red without the `sealed` check in
+/// `uploads::agreed` and `pump` (the sealed file went out readable), and
+/// without `agreed` (the other one never went).
+#[test]
+fn files_wait_with_the_question() {
+    use rustket_ffi::{Refusal, SendAvailability, UnencryptedReason::RoomOff};
+    if proxied() {
+        return;
+    }
+    let (mock, _rooms) = mock();
+    let gate = Gate::new();
+    upload_routes(&mock, Some(held_media(&gate)));
+    let r = reader(&mock, "e2e-files-asked", true);
+    r.obs
+        .wait_timeline("files encrypted", |t| t.header.encryption.files_encrypted);
+    let room_says = |encrypted: bool, later: i64| {
+        let mut e = support::rooms::room_event(
+            ENC,
+            json!({"encrypted": encrypted, "e2eKeyId": field("room_kid")}),
+        );
+        let at = e["_updatedAt"]["$date"].as_i64().unwrap() + later;
+        e["_updatedAt"] = json!({ "$date": at });
+        mock.stream(
+            "stream-notify-user",
+            &format!("{}/rooms-changed", support::mock_rc::UID),
+            json!(["updated", e]),
+        );
+    };
+    let agree = || {
+        let room = r.room.clone();
+        support::rooms::call("write_unencrypted", async move {
+            room.write_unencrypted(RoomOff).await
+        })
+    };
+    let asked = |t: &rustket_ffi::TimelineSnapshot| {
+        matches!(
+            t.header.send,
+            SendAvailability::AskUnencrypted { why: RoomOff, .. }
+        )
+    };
+    let file = |name: &str, word: &str| {
+        let p = host_file(name, &content(word, 5000));
+        send_file(&r.room, &p, name, word).unwrap()
+    };
+    file("a1.bin", "hedgewick-one");
+    file("a2.bin", "hedgewick-two");
+    let sealed = file("a3-secret.bin", "hedgewick-three");
+    room_says(false, 1);
+    r.obs.wait_timeline("asked", asked);
+    assert_eq!(agree(), Ok(()));
+    // Accepted readable, behind the sealed one.
+    let open = file("a4.bin", "plainword-four");
+    room_says(true, 2);
+    r.obs
+        .wait_timeline("encrypts again", |t| t.header.encryption.files_encrypted);
+    room_says(false, 3);
+    r.obs.wait_timeline("asked again", asked);
+    gate.open();
+    r.obs.wait_uploads("both stopped", |u| {
+        [&sealed, &open]
+            .iter()
+            .all(|id| failed_with(u, id, &ErrorKind::EncryptionRequired))
+    });
+    assert!(!traffic(&mock).contains("plainword-four"));
+    assert_eq!(
+        upload_op(&r.room, &open, true),
+        Err(FfiError::EncryptionRequired)
+    );
+    assert_eq!(agree(), Ok(()));
+    r.obs.wait_uploads("the readable one posted", |u| {
+        u.iter().all(|row| row.id != open)
+            && failed_with(u, &sealed, &ErrorKind::EncryptionRequired)
+    });
+    assert_eq!(
+        upload_op(&r.room, &sealed, true),
+        Err(FfiError::EncryptionRequired)
+    );
+    let all = traffic(&mock);
+    assert!(all.contains("plainword-four"));
+    for word in ["hedgewick", "a3-secret"] {
+        assert!(!all.contains(word), "{word} in the traffic");
+    }
+    assert_eq!(
+        {
+            let room = r.room.clone();
+            support::rooms::call("write_unencrypted", async move {
+                room.write_unencrypted(rustket_ffi::UnencryptedReason::NoKey)
+                    .await
+            })
+        },
+        Err(FfiError::Refused {
+            refusal: Refusal::EncryptionChanged
+        })
+    );
     r.room.detach();
 }
 
@@ -2115,7 +2228,7 @@ fn a_sign_out_forgets_the_file_keys() {
 /// rule `docs/mobile.md` gives the screens, Encrypted files): refused where
 /// `upload` is not `Allowed`; encrypted where `files_encrypted`; otherwise
 /// as it is, which in an encrypted room the host shows as a warning before
-/// a file is picked.
+/// a file is picked and a button that says so (`FileOptions.readable`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FilesGo {
     Encrypted,
@@ -2145,10 +2258,10 @@ fn wait_gone(r: &Reader, id: &str) {
 
 /// What `send_file` did with a file of `word`: refused with nothing sent,
 /// sent encrypted, or sent as it is.
-fn sent_how(mock: &MockRc, r: &Reader, word: &str) -> FilesGo {
+fn sent_how(mock: &MockRc, r: &Reader, word: &str, readable: bool) -> FilesGo {
     let before = mock.requests_to("POST", &media_path()).len();
     let path = host_file(&format!("{word}.bin"), &content(word, 3000));
-    match send_file(&r.room, &path, &format!("{word}.bin"), word) {
+    match send_file_as(&r.room, &path, &format!("{word}.bin"), word, readable) {
         Err(_) => {
             std::thread::sleep(WINDOW);
             assert_eq!(mock.requests_to("POST", &media_path()).len(), before);
@@ -2167,6 +2280,240 @@ fn sent_how(mock: &MockRc, r: &Reader, word: &str) -> FilesGo {
             }
         }
     }
+}
+
+/// The room `ENC` is encrypted, or not, by a change `later` than the others.
+fn room_says(mock: &MockRc, encrypted: bool, later: i64) {
+    let mut e = support::rooms::room_event(
+        ENC,
+        json!({"encrypted": encrypted, "e2eKeyId": field("room_kid")}),
+    );
+    let at = e["_updatedAt"]["$date"].as_i64().unwrap() + later;
+    e["_updatedAt"] = json!({ "$date": at });
+    mock.stream(
+        "stream-notify-user",
+        &format!("{}/rooms-changed", support::mock_rc::UID),
+        json!(["updated", e]),
+    );
+}
+
+fn asks_room_off(t: &rustket_ffi::TimelineSnapshot) -> bool {
+    matches!(
+        t.header.send,
+        rustket_ffi::SendAvailability::AskUnencrypted {
+            why: rustket_ffi::UnencryptedReason::RoomOff,
+            ..
+        }
+    )
+}
+
+fn agree_room_off(room: &Arc<Room>) -> Result<(), FfiError> {
+    let room = room.clone();
+    call("write_unencrypted", async move {
+        room.write_unencrypted(rustket_ffi::UnencryptedReason::RoomOff)
+            .await
+    })
+}
+
+/// The server stops encrypting files and lets readable text in while a file is
+/// about to be sent: it is refused, with its texts, until the person agreed
+/// for this file, and that yes holds at its start and at a retry. Seen red
+/// without the check in `room_checks`: the first file went out readable.
+#[test]
+fn a_file_that_goes_out_readable_needs_a_yes_of_its_own() {
+    use rustket_ffi::{Refusal, SendEncryption};
+    if proxied() {
+        return;
+    }
+    let changed = || FfiError::Refused {
+        refusal: Refusal::EncryptionChanged,
+    };
+    let (mock, _rooms) = mock();
+    upload_routes(&mock, None);
+    let r = reader(&mock, "e2e-files-own-yes", true);
+    r.obs
+        .wait_timeline("files encrypted", |t| t.header.encryption.files_encrypted);
+    live_setting(&mock, "E2E_Enable_Encrypt_Files", false);
+    live_setting(&mock, "E2E_Allow_Unencrypted_Messages", true);
+    r.obs.wait_timeline("files go readable", |t| {
+        t.header.upload == UploadAvailability::Allowed && !t.header.encryption.files_encrypted
+    });
+    assert_eq!(
+        r.room.snapshot().header.encryption.sending,
+        SendEncryption::Encrypted
+    );
+    let path = host_file("letter.bin", &content("plainword", 3000));
+    assert_eq!(
+        send_file(&r.room, &path, "letter.bin", "plainword"),
+        Err(changed())
+    );
+    assert!(r.room.uploads().is_empty());
+    assert!(!traffic(&mock).contains("plainword"));
+
+    // Agreed to: the yes stays with the file, over a failure and a retry.
+    mock.route(
+        "POST",
+        &media_path(),
+        Reply::json(500, json!({"success": false, "error": "broken"})),
+    );
+    let id = send_file_as(&r.room, &path, "letter.bin", "plainword", true).unwrap();
+    r.obs
+        .wait_uploads("failed", |u| failed(u).is_some_and(|f| f.id == id));
+    upload_routes(&mock, None);
+    assert_eq!(upload_op(&r.room, &id, true), Ok(()));
+    wait_gone(&r, &id);
+    r.room.detach();
+}
+
+/// The same for a file accepted while the room was not encrypted, that waits
+/// for its turn as the room begins to encrypt texts and not files: it fails at
+/// its start, and a retry is refused. Seen red without the check at the start
+/// (it went out), and without the one at the retry (it waited again).
+#[test]
+fn a_waiting_file_does_not_go_readable_into_an_encrypted_room() {
+    use rustket_ffi::Refusal::EncryptionChanged;
+    if proxied() {
+        return;
+    }
+    let (mock, _rooms) = mock();
+    let gate = Gate::new();
+    upload_routes(&mock, Some(held_media(&gate)));
+    let r = reader(&mock, "e2e-files-turned", true);
+    room_says(&mock, false, 1);
+    r.obs.wait_timeline("asked", asks_room_off);
+    assert_eq!(agree_room_off(&r.room), Ok(()));
+    let file = |name: &str, word: &str| {
+        let p = host_file(name, &content(word, 3000));
+        send_file(&r.room, &p, name, word).unwrap()
+    };
+    file("b1.bin", "first-one");
+    file("b2.bin", "second-one");
+    let waiting = file("b3.bin", "plainword");
+    live_setting(&mock, "E2E_Enable_Encrypt_Files", false);
+    live_setting(&mock, "E2E_Allow_Unencrypted_Messages", true);
+    room_says(&mock, true, 2);
+    r.obs.wait_timeline("files go readable", |t| {
+        t.header.encryption.marked
+            && t.header.upload == UploadAvailability::Allowed
+            && !t.header.encryption.files_encrypted
+    });
+    gate.open();
+    let refused = ErrorKind::Refused {
+        refusal: EncryptionChanged,
+    };
+    r.obs
+        .wait_uploads("refused", |u| failed_with(u, &waiting, &refused));
+    assert_eq!(
+        upload_op(&r.room, &waiting, true),
+        Err(FfiError::Refused {
+            refusal: EncryptionChanged
+        })
+    );
+    assert!(r.room.uploads().iter().all(|u| !u.asks));
+    assert!(!traffic(&mock).contains("plainword"));
+    r.room.detach();
+}
+
+/// A file accepted before the room was encrypted, stopped by the question for a
+/// missing key, goes out after the yes to it: the yes is the file's own, too.
+/// Seen red without `readable` set in `uploads::agreed` (`EncryptionChanged`).
+#[test]
+fn the_yes_to_a_missing_key_is_the_waiting_files_yes() {
+    use rustket_ffi::{SendAvailability, UnencryptedReason::NoKey};
+    if proxied() {
+        return;
+    }
+    let (mock, _rooms) = mock();
+    mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
+    let gate = Gate::new();
+    upload_routes(&mock, Some(held_media(&gate)));
+    let r = reader(&mock, "e2e-files-no-key", false);
+    room_says(&mock, false, 1);
+    r.obs.wait_timeline("asked", asks_room_off);
+    assert_eq!(agree_room_off(&r.room), Ok(()));
+    let file = |name: &str, word: &str| {
+        let p = host_file(name, &content(word, 3000));
+        send_file(&r.room, &p, name, word).unwrap()
+    };
+    file("d1.bin", "first-one");
+    file("d2.bin", "second-one");
+    let waiting = file("d3.bin", "plainword");
+    room_says(&mock, true, 2);
+    r.obs.wait_timeline("asked for the key", |t| {
+        matches!(
+            t.header.send,
+            SendAvailability::AskUnencrypted { why: NoKey, .. }
+        )
+    });
+    gate.open();
+    r.obs.wait_uploads("stopped", |u| {
+        u.iter().any(|row| row.id == waiting && row.asks)
+    });
+    assert!(!traffic(&mock).contains("plainword"));
+    let room = r.room.clone();
+    let agreed = call("write_unencrypted", async move {
+        room.write_unencrypted(NoKey).await
+    });
+    assert_eq!(agreed, Ok(()));
+    wait_gone(&r, &waiting);
+    assert!(traffic(&mock).contains("plainword"));
+    r.room.detach();
+}
+
+/// A file that failed for another reason while the question was open does not
+/// say that it waits for the answer, and the yes does not start it; a retry
+/// the question refuses makes it wait for the yes. Seen red with `asks`
+/// looking at the question only, and without `asks` set by a refused retry.
+#[test]
+fn only_a_file_the_question_stopped_waits_for_the_yes() {
+    if proxied() {
+        return;
+    }
+    let (mock, _rooms) = mock();
+    let gate = Gate::new();
+    let broken = Reply::json(500, json!({"success": false, "error": "broken"}));
+    upload_routes(&mock, Some(broken.held(&gate)));
+    let r = reader(&mock, "e2e-files-other-end", true);
+    room_says(&mock, false, 1);
+    r.obs.wait_timeline("asked", asks_room_off);
+    assert_eq!(agree_room_off(&r.room), Ok(()));
+    let path = host_file("c1.bin", &content("plainword", 3000));
+    let id = send_file(&r.room, &path, "c1.bin", "plainword").unwrap();
+    mock.wait_request(|q| q.is("POST", &media_path()));
+    let ask_again = |n: i64| {
+        room_says(&mock, true, n);
+        r.obs
+            .wait_timeline("encrypts again", |t| t.header.encryption.marked);
+        room_says(&mock, false, n + 1);
+        r.obs.wait_timeline("asked again", asks_room_off);
+    };
+    ask_again(2);
+    gate.open();
+    r.obs
+        .wait_uploads("failed", |u| failed(u).is_some_and(|f| f.id == id));
+    let row = || r.room.uploads().into_iter().find(|u| u.id == id).unwrap();
+    assert!(!row().asks);
+    upload_routes(&mock, None);
+    assert_eq!(agree_room_off(&r.room), Ok(()));
+    assert!(matches!(row().state, UploadState::Failed { .. }));
+
+    ask_again(4);
+    assert_eq!(
+        upload_op(&r.room, &id, true),
+        Err(FfiError::EncryptionRequired)
+    );
+    assert!(row().asks);
+
+    // The question goes unanswered: the row waits for nothing, until it is
+    // asked again. Seen red with `asks` as it was when the file failed.
+    let asks = |on: bool| move |u: &[UploadRow]| u.iter().any(|row| row.asks == on);
+    room_says(&mock, true, 6);
+    r.obs.wait_uploads("asks no more", asks(false));
+    room_says(&mock, false, 7);
+    r.obs.wait_uploads("asks again", asks(true));
+    assert_eq!(agree_room_off(&r.room), Ok(()));
+    wait_gone(&r, &id);
+    r.room.detach();
 }
 
 /// The header tells the three cases of an encrypted room apart without
@@ -2245,7 +2592,7 @@ fn the_header_tells_how_files_go() {
             "celle",
             true,
             Some(("E2E_Enable", false)),
-            S::Off,
+            S::Agreed,
             U::Encrypted,
             false,
             FilesGo::Refused,
@@ -2254,7 +2601,7 @@ fn the_header_tells_how_files_go() {
             "cellu",
             true,
             Some(("E2E_Allow_Unencrypted_Messages", true)),
-            S::Off,
+            S::Agreed,
             U::Allowed,
             false,
             FilesGo::Plain,
@@ -2263,7 +2610,7 @@ fn the_header_tells_how_files_go() {
             "cellg",
             true,
             Some(("E2E_Enable_Encrypt_Files", true)),
-            S::Off,
+            S::Agreed,
             U::Allowed,
             false,
             FilesGo::Plain,
@@ -2274,6 +2621,29 @@ fn the_header_tells_how_files_go() {
             live_setting(&mock, id, value);
         }
         let who = if ready { &r } else { &locked };
+        // Where the question comes up, nothing goes until the yes.
+        let why = match word {
+            "cellc" => Some(rustket_ffi::UnencryptedReason::NoKey),
+            "celle" => Some(rustket_ffi::UnencryptedReason::ServerOff),
+            _ => None,
+        };
+        if let Some(why) = why {
+            let t = who.obs.wait_timeline(word, |t| {
+                matches!(&t.header.send,
+                    rustket_ffi::SendAvailability::AskUnencrypted { why: w, .. } if *w == why)
+            });
+            assert_eq!(files_go(&t.header), FilesGo::Refused, "{word}");
+            assert_eq!(
+                sent_how(&mock, who, "cellask", true),
+                FilesGo::Refused,
+                "{word}"
+            );
+            let room = who.room.clone();
+            support::rooms::call("write_unencrypted", async move {
+                room.write_unencrypted(why).await
+            })
+            .unwrap();
+        }
         let t = who.obs.wait_timeline(word, |t| {
             let e = &t.header.encryption;
             e.encrypted
@@ -2282,7 +2652,19 @@ fn the_header_tells_how_files_go() {
                 && e.files_encrypted == files_encrypted
         });
         assert_eq!(files_go(&t.header), outcome, "{word}");
-        assert_eq!(sent_how(&mock, who, word), outcome, "{word}");
+        // Where the room encrypts, or would, a readable file needs the yes of
+        // its own; the yes to a switch-off names the files.
+        if ["cellb", "cellc"].contains(&word) {
+            assert_eq!(
+                sent_how(&mock, who, "cellown", false),
+                FilesGo::Refused,
+                "{word}"
+            );
+        } else {
+            assert_eq!(sent_how(&mock, who, word, false), outcome, "{word}");
+        }
+        let again = format!("{word}-agreed");
+        assert_eq!(sent_how(&mock, who, &again, true), outcome, "{word}");
     }
     r.room.detach();
     locked.room.detach();

@@ -286,11 +286,6 @@ pub fn plain_edit_block(ws: &Workspace, rid: &str) -> Option<EditBlock> {
     match outgoing::mode(ws, rid) {
         Mode::Plain | Mode::Unencrypted => None,
         Mode::Blocked => Some(EditBlock::Blocked),
-        Mode::Encrypt(_)
-            if outgoing::settings(ws).allow_unencrypted && !ws.asks_before_readable() =>
-        {
-            None
-        }
         Mode::Encrypt(_) => Some(EditBlock::PlaintextRefused),
     }
 }

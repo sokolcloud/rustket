@@ -359,6 +359,12 @@ e2e.msg_plaintext_edit:
   es: "Este mensaje también contiene contenido sin cifrar"
   th: "ข้อความนี้มีเนื้อหาที่ไม่ได้เข้ารหัสด้วย"
   zh: "此消息还包含未加密的内容"
+e2e.msg_not_encrypted:
+  en: "Not encrypted"
+  ru: "Без шифрования"
+  es: "Sin cifrar"
+  th: "ไม่ได้เข้ารหัส"
+  zh: "未加密"
 e2e.file_hash_mismatch:
   en: "The decrypted file does not match its checksum"
   ru: "Расшифрованный файл не совпадает с контрольной суммой"

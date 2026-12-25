@@ -415,7 +415,9 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   new refusal of a send and an edit with the text kept, a failed encrypted row, the draft never on
   disk, the composer's wiring), `FileRouteTest` (how a file would go from every header, the
   warning and the send sheet's refusal line), `EncryptedFilesTest` (a received encrypted file's
-  mark from `Attachment.encrypted` only, the file list's encrypted rows).
+  mark from `Attachment.encrypted` only, the file list's encrypted rows), `EncryptionQuestionTest`
+  (the question per reason, its button's first 800 ms, the text kept, the yes with the reason shown,
+  what waiting rows say, the empty field's words, the open lock, the order read out).
 - `LiveFlowTest` walks the app's path through `AccountFlows` and `RoomFlows` against the dev
   server: alice signs in, a private room made over REST appears, a message is sent and one from
   bob arrives, older pages, read, `use {}`/`detach()`, `onClosed`, suspend and resume, sign-out,
@@ -1490,7 +1492,8 @@ held on the device matched (the list then appears only with that answer).
 The facade reads encrypted rooms (docs/mobile.md, "End-to-end encryption"); the app draws what
 its snapshots say and decides nothing of it (`app/Encryption.kt`: `EncryptionRules`,
 `EncryptionModel`, `LeaveGuard`; `ui/Encryption.kt`). It writes into them as the facade does
-(send, retry, edit, quote: the facade encrypts); files and slash commands are not sent there yet.
+(send, retry, edit, quote, files: the facade encrypts); slash commands run only where a message
+would go out unencrypted too.
 
 - `Loading` (the keys not known yet: every suspension and session restart passes through it) is
   no change of state: "Later" and an open sheet or save screen hold through it.
@@ -1592,6 +1595,22 @@ its snapshots say and decides nothing of it (`app/Encryption.kt`: `EncryptionRul
   placeholder for its reason (`TOO_LARGE`: "Encrypted message"), and a locked one opens the sheet
   while the passphrase is needed. The thread list, the message lists (their hits carry no mark)
   and the room list show what the facade sends.
+- The question before unencrypted text goes into a room that was encrypted
+  (`SendAvailability.AskUnencrypted`, `EncryptionRules.question`; `QuestionPanel`) stands in the
+  composer's place, of a room and of a thread: the desktop's sentence, for a missing key also how it
+  comes, "Write unencrypted", and under it what is typed (the first lines), which stays in
+  `Composer` over a rotation, a trip away and the yes. A screen reader reads it in that order. The
+  button takes a tap only after 800 ms in its window's focus (`QuestionArming`): a sheet, a dialog
+  or another app over it starts the time anew, the keyboard does not. The call names the reason
+  that was shown (`RoomSession.writeUnencrypted`); a refusal is a notice, and the panel shows what is
+  asked now. An open send sheet shows the question over its files and "Send unencrypted" instead of
+  "Send" (the same 800 ms; Ctrl+Enter does not press it): the yes, then the files. Meanwhile
+  "Retry", an edit, a command and a file say "First decide in the room whether to write there
+  unencrypted"; a file that only waits for the yes says so on its row; a message or file accepted
+  encrypted says that it is never sent unencrypted, also after the yes. The header's key mark
+  follows `RoomEncryption.marked`. A direct reply in a notification does not exist.
+- A row with `MessageRow.openLock` carries an open lock where a decrypted one has its closed one, in
+  the time's grey, described "Not encrypted" (`EncryptionRules.lock`).
 - The composer of `EncryptionRequired` says the desktop's line for its block (with "Enter
   password" for `LOCKED` while the passphrase is needed); a refused or failed send without a block
   in the header says that encryption is not ready. Where `RoomHeader.send` allows it the composer
@@ -1601,14 +1620,20 @@ its snapshots say and decides nothing of it (`app/Encryption.kt`: `EncryptionRul
   stays plain); `NOT_ENCRYPTED` the desktop's "Messages are sent unencrypted until the room key is
   available" as a line over the field, before anything is typed and over an edit, the room's and
   the thread's composer alike (a failed row's Retry is on the same screen; the facade retries a row
-  that went out encrypted only encrypted); `OFF` nothing. How a file would go is read from the
+  that went out encrypted only encrypted); `AGREED` the empty field's own words ("Not encrypted: message …",
+  `EncryptionRules.fieldHint`, for `NOT_ENCRYPTED` too); `OFF` nothing. How a file would go is read from the
   header alone (`FileRoute.of`): refused where `upload` is not `ALLOWED` (no attach button, and
   with no sheet open nothing is said; for `ENCRYPTED` a file refused there, or an open send sheet,
   says the desktop's "Files cannot be sent unencrypted in an encrypted room"), encrypted where
   `RoomEncryption.filesEncrypted`, and plain in an encrypted room otherwise: then "Files and the
   message with them are sent unencrypted in this room" heads the attach sheet (before a file is
   picked) and stands under the name of each file a Send may still send (a staged copy or one being
-  copied, also under a refusal's line: `FileRoute.lineWarning`); an open send sheet whose room
+  copied, also under a refusal's line: `FileRoute.lineWarning`), and "Send" says "Send unencrypted": it
+  takes a tap after the question's 800 ms, counted anew when the route changes
+  (`FileRoute.agreedBySend`), Ctrl+Enter does not press it, and only it sends with
+  `FileOptions.readable` (not where it answers for a switched-off encryption, or that was answered
+  before: `FileRoute.readableBySend`), without which the facade refuses such a file ("The encryption has just
+  changed. Look at what the room says now."); an open send sheet whose room
   stopped taking files says the refusal over its files. The app takes no share, paste or drop of a file from
   outside, so these two sheets are every way in. A pending upload (or a Retry) refused
   `EncryptionRequired` says "Not sent: the file could no longer be encrypted", Retry and Discard
@@ -1624,7 +1649,8 @@ its snapshots say and decides nothing of it (`app/Encryption.kt`: `EncryptionRul
   app only on the person's action: a tap that opens it in another app or "Open with" (a read grant
   to the app that opens it), Share (a read grant to the app the person picks) or Save (a place the
   person picks). A slash command refused there
-  says that commands are not available in encrypted rooms, its text kept. The new refusals
+  says that commands are not available in encrypted rooms (or, while the question is open, that it
+  comes first), its text kept. The new refusals
   (`ENCRYPTED_TOO_LARGE`, `EDIT_*`) are said where a send's or an edit's refusal is, the text kept.
   A failed encrypted row is gone after a restart (the facade keeps no outbox). The draft of an
   encrypted room is kept as a plain room's: in memory and in the activity's saved state, never

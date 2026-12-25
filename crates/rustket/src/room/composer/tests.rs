@@ -3351,3 +3351,38 @@ fn an_app_button_gets_the_text_only_while_the_room_is_plain() {
     assert!(env.ws.agree_to_readable("R1", Why::RoomOff));
     assert_eq!(press(&mut env, "R1").as_deref(), Some("typed"));
 }
+
+/// An edit keeps what it began with: opened on an encrypted message it never
+/// goes out readable, also after the server put an unencrypted copy in its
+/// place and the person agreed to write unencrypted. The text stays.
+#[test]
+fn an_edit_of_a_swapped_message_is_refused() {
+    let mut env = Env::new("t-edit-swapped");
+    e2e_setting(&mut env, "E2E_Enable", true);
+    encrypt_r1(&mut env, true);
+    encrypt_r1(&mut env, false);
+    assert!(env.ws.agree_to_readable("R1", Why::RoomOff));
+    env.ws.apply_message(msg("M1", "me", "planted"));
+    let mut c = Composer::new("R1");
+    // As `start_edit` left it, before the copy came.
+    let mut encrypted = msg("M1", "me", "my secret");
+    encrypted.t = Some("e2e".into());
+    c.editing = Some(Editing {
+        mid: "M1".into(),
+        original: "my secret".into(),
+        stash: String::new(),
+        message: Box::new(encrypted),
+    });
+    set_text(&mut c, "my secret, longer");
+    let a = c.update(Message::Send, &mut env.ctx());
+    assert_eq!(error_body(&a), t!("e2e.edit_unreadable"));
+    assert!(c.is_editing());
+    assert_eq!(c.text(), "my secret, longer");
+    // One that was unencrypted when its edit began goes out.
+    let mut c = Composer::new("R1");
+    let _ = c.intent(ComposeIntent::Edit("M1".into()), &mut env.ctx());
+    set_text(&mut c, "planted, longer");
+    let a = c.update(Message::Send, &mut env.ctx());
+    assert!(a.effects.is_empty(), "{:?}", a.effects);
+    assert!(!c.is_editing());
+}

@@ -807,7 +807,8 @@ fn saves(mock: &MockRc) -> Vec<Value> {
 /// room's first key. Without the permission, and in a public channel, the
 /// switch is not offered and refused with nothing sent. Seen red: with
 /// `can_toggle` left false in the header record, and with the queue's step
-/// not checking `toggle_refusal` (the channel's request went out).
+/// not checking `toggle_refusal` (the channel's request went out), and without
+/// `switched_room_off` (the person was asked about their own switch-off).
 #[test]
 fn a_room_switched_on_and_off() {
     if proxied() {
@@ -840,7 +841,10 @@ fn a_room_switched_on_and_off() {
         saves(&mock).last().unwrap(),
         &json!({"rid": ENC, "encrypted": false})
     );
-    assert!(!room.snapshot().header.encryption.encrypted);
+    // The person was told what follows as they confirmed it.
+    let h = room.snapshot().header;
+    assert!(!h.encryption.encrypted);
+    assert_eq!(h.send, rustket_ffi::SendAvailability::Allowed);
 
     support::find::permission_changed(&mock, "toggle-room-e2e-encryption", &["admin"]);
     header(&obs, "no longer offered", |e| !e.can_toggle);
@@ -852,6 +856,52 @@ fn a_room_switched_on_and_off() {
     assert_eq!(saves(&mock).len(), 2);
     room.detach();
     channel.detach();
+}
+
+fn asks_room_off(t: &rustket_ffi::TimelineSnapshot) -> bool {
+    matches!(
+        t.header.send,
+        rustket_ffi::SendAvailability::AskUnencrypted {
+            why: rustket_ffi::UnencryptedReason::RoomOff,
+            ..
+        }
+    )
+}
+
+/// Once the server accepted that the room is encrypted nothing readable goes
+/// into it, also before the room itself says so. Seen red without
+/// `switched_room_on` in `room_actions.rs` (the room took readable text).
+#[test]
+fn a_room_being_switched_on_takes_nothing_readable() {
+    if proxied() {
+        return;
+    }
+    let (mock, _rooms) = mock(true);
+    plain_group(&mock);
+    let store = Arc::new(HostStore::default());
+    let s = ready(&mock, "keys-switching", &store);
+    s.account
+        .set_room_action_wait_for_tests(Duration::from_secs(600));
+    let obs = RoomRec::new();
+    let room = open(&s.account, ENC, &obs).unwrap();
+    header(&obs, "offered", |e| e.can_toggle);
+    let switching = {
+        let room = room.clone();
+        std::thread::spawn(move || set_encrypted(&room, true))
+    };
+    let t = obs.wait_timeline("asked", asks_room_off);
+    assert!(!t.header.encryption.encrypted);
+    let mut says = support::rooms::room_event(ENC, json!({"encrypted": true}));
+    let at = says["_updatedAt"]["$date"].as_i64().unwrap() + 1;
+    says["_updatedAt"] = json!({ "$date": at });
+    mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/rooms-changed"),
+        json!(["updated", says]),
+    );
+    assert_eq!(switching.join().unwrap(), Ok(()));
+    header(&obs, "encrypted", |e| e.encrypted);
+    room.detach();
 }
 
 /// The reset of a room's key: offered for an encrypted room with a key id
@@ -966,7 +1016,9 @@ fn group(name: &str, encrypted: bool) -> NewRoom {
 /// with the server's default, the request says `encrypted` as asked; a
 /// public channel or a server without encryption refuses an encrypted room
 /// with nothing sent, and a server that forces encryption refuses a plain
-/// group. Seen red: with `create_request` still sending `encrypted: false`.
+/// group. A room made encrypted that the server gives back without that takes
+/// nothing readable unasked. Seen red: with `create_request` still sending
+/// `encrypted: false`, and without `switched_room_on` in `targets.rs`.
 #[test]
 fn new_groups_follow_the_servers_encryption() {
     if proxied() {
@@ -995,11 +1047,16 @@ fn new_groups_follow_the_servers_encryption() {
             .map(|r| r.json())
             .collect()
     };
-    create(&s.account, group("f7-grp-189498526", true)).unwrap();
+    let rid = create(&s.account, group("f7-grp-189498526", true)).unwrap();
     assert_eq!(
         created().last().unwrap()["extraData"],
         json!({"encrypted": true})
     );
+    // The server's room does not say that it is encrypted.
+    let obs = RoomRec::new();
+    let room = open(&s.account, &rid, &obs).unwrap();
+    obs.wait_timeline("asked", asks_room_off);
+    room.detach();
     create(&s.account, group("f7-grp-189498526", false)).unwrap();
     assert_eq!(
         created().last().unwrap()["extraData"],

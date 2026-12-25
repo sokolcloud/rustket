@@ -24,7 +24,7 @@
 //! a session the server ended, purging the secrets of signed-out accounts,
 //! removing a server), `session` (the session runner and sync), `view`
 //! (the room list and its filter), `cache` (the offline cache: its open,
-//! writes and deletion) and `calls` (video calls).
+//! writes and deletion), `kept` (which rooms were encrypted, over restarts) and `calls` (video calls).
 
 pub(crate) mod actions;
 pub(crate) mod actor;
@@ -36,6 +36,7 @@ pub(crate) mod deletion;
 pub(crate) mod download;
 pub(crate) mod e2e;
 pub(crate) mod find;
+pub(crate) mod kept;
 pub(crate) mod lifecycle;
 pub(crate) mod login;
 pub(crate) mod own;

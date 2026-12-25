@@ -271,6 +271,13 @@ pub fn plaintext_note<M: 'static>(m: &RcMessage) -> Option<Element<'static, M>> 
     )
 }
 
+/// Whether message `m` of `rid` carries the open lock "Not encrypted": the
+/// room is encrypted now and the message did not come encrypted.
+pub fn open_lock(ws: &rustket_core::Workspace, rid: &str, m: &RcMessage) -> bool {
+    rustket_core::e2e::outgoing::room_encrypted(ws, rid)
+        && rustket_core::e2e::shown::came_unencrypted(m)
+}
+
 /// A plain `http://` server that is not local: keys and the encrypted key
 /// backup travel over an unprotected connection (§7.1).
 fn insecure_server(s: &ServerState) -> bool {

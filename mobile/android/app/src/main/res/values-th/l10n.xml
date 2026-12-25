@@ -94,6 +94,7 @@
     <string name="app_yesterday">เมื่อวาน</string>
     <string name="cache_updating">กำลังแสดงข้อมูลที่บันทึกไว้ระหว่างเชื่อมต่อ…</string>
     <string name="cache_updating_from">กำลังแสดงข้อมูลที่บันทึกไว้เมื่อ %1$s ระหว่างเชื่อมต่อ…</string>
+    <string name="cache_waiting_ask">จะส่งเมื่อคุณยอมรับด้านล่างว่าจะเขียนแบบไม่เข้ารหัส จะหายไปเมื่อปิดโปรแกรม</string>
     <string name="connection_connecting">กำลังเชื่อมต่อ…</string>
     <string name="connection_failed">เชื่อมต่อไม่ได้: %1$s</string>
     <string name="connection_offline">ออฟไลน์</string>
@@ -173,6 +174,12 @@
     <string name="e2e_account_state_off">ปิด</string>
     <string name="e2e_account_state_ready">ใช้งานอยู่</string>
     <string name="e2e_account_title">การเข้ารหัสแบบต้นทางถึงปลายทาง</string>
+    <string name="e2e_ask_agree">เขียนแบบไม่เข้ารหัส</string>
+    <string name="e2e_ask_key_member">สมาชิกคนอื่นในห้องแชร์คีย์ให้คุณได้ โดยต้องออนไลน์อยู่</string>
+    <string name="e2e_ask_key_password">หากต้องการเขียนแบบเข้ารหัส ให้ป้อนรหัสผ่าน E2E แล้วคุณจะได้คีย์</string>
+    <string name="e2e_ask_no_key">ห้องนี้เข้ารหัสอยู่ แต่อุปกรณ์นี้ไม่มีคีย์ของห้อง สิ่งที่คุณส่งตอนนี้จะไม่ถูกเข้ารหัส ผู้ที่ควบคุมเซิร์ฟเวอร์จะอ่านได้</string>
+    <string name="e2e_ask_room_off">ห้องนี้ถูกปิดการเข้ารหัสแล้ว นับจากนี้ผู้ที่ควบคุมเซิร์ฟเวอร์จะอ่านข้อความที่คุณเขียนและไฟล์ที่คุณส่งที่นี่ได้</string>
+    <string name="e2e_ask_server_off">การเข้ารหัสบนเซิร์ฟเวอร์ถูกปิดแล้ว นับจากนี้ผู้ที่ควบคุมเซิร์ฟเวอร์จะอ่านข้อความที่คุณเขียนและไฟล์ที่คุณส่งในห้องนี้ได้</string>
     <string name="e2e_banner_disabled_by_admin">ผู้ดูแลระบบปิดใช้การเข้ารหัสแบบต้นทางถึงปลายทาง แล้ว: ข้อความที่เข้ารหัสยังคงอ่านได้ แต่ข้อความใหม่จะไม่ถูกเข้ารหัส</string>
     <string name="e2e_banner_enter_password">ป้อนรหัสผ่าน E2E เพื่ออ่านและส่งข้อความที่เข้ารหัส</string>
     <string name="e2e_banner_enter_password_action">ป้อนรหัสผ่าน</string>
@@ -227,6 +234,7 @@
     <string name="e2e_msg_key_error">ไม่สามารถถอดรหัสข้อความนี้ด้วยคีย์ของห้องได้</string>
     <string name="e2e_msg_locked">ข้อความนี้เข้ารหัสแบบต้นทางถึงปลายทาง ป้อนรหัสผ่าน E2E ของคุณเพื่ออ่าน</string>
     <string name="e2e_msg_no_key">ไม่สามารถถอดรหัสข้อความนี้ได้: คีย์หายไปหลังจากรีเซ็ตคีย์ของห้อง</string>
+    <string name="e2e_msg_not_encrypted">ไม่ได้เข้ารหัส</string>
     <string name="e2e_msg_plaintext_edit">ข้อความนี้มีเนื้อหาที่ไม่ได้เข้ารหัสด้วย</string>
     <string name="e2e_msg_unsupported">ข้อความนี้ใช้การเข้ารหัสที่ไม่สามารถถอดรหัสได้</string>
     <string name="e2e_msg_waiting">กำลังรอคีย์เข้ารหัสของห้อง…</string>
@@ -414,6 +422,7 @@
     <string name="mobile_details_unknown_outcome">ไม่ทราบว่าดำเนินการสำเร็จหรือไม่ โปรดดูที่รายการห้อง</string>
     <string name="mobile_directory_ascending">จากน้อยไปมาก</string>
     <string name="mobile_directory_descending">จากมากไปน้อย</string>
+    <string name="mobile_e2e_answer_first">ยังไม่ได้ส่ง โปรดตัดสินใจในห้องก่อนว่าจะเขียนที่นั่นแบบไม่เข้ารหัสหรือไม่</string>
     <string name="mobile_e2e_change_failed">ไม่สามารถเปลี่ยนรหัสผ่าน E2E ได้</string>
     <string name="mobile_e2e_change_maybe_applied">ไม่ได้รับคำตอบ: การเปลี่ยนอาจมีผลแล้ว ลองใช้รหัสผ่าน E2E ใหม่ หรือเปลี่ยนอีกครั้ง</string>
     <string name="mobile_e2e_changing_password">กำลังเปลี่ยนรหัสผ่าน…</string>
@@ -423,6 +432,7 @@
     <string name="mobile_e2e_files_unencrypted">ไฟล์และข้อความที่ส่งพร้อมไฟล์จะถูกส่งแบบไม่เข้ารหัสในห้องนี้</string>
     <string name="mobile_e2e_lost_password_hint">ทำรหัสผ่านนี้หาย? รีเซ็ตคีย์การเข้ารหัสในแอปเว็บหรือแอปเดสก์ท็อป หลังจากนั้นจะอ่านข้อความที่เข้ารหัสก่อนหน้านี้ไม่ได้</string>
     <string name="mobile_e2e_lost_password_reset_hint">ทำรหัสผ่านนี้หาย? ทางเดียวที่จะกลับมาใช้งานได้คือรีเซ็ตคีย์การเข้ารหัส หลังจากนั้นจะอ่านข้อความที่เข้ารหัสก่อนหน้านี้ไม่ได้</string>
+    <string name="mobile_e2e_only_encrypted">ข้อความนี้เขียนเพื่อส่งแบบเข้ารหัส และจะไม่ถูกส่งแบบไม่เข้ารหัส</string>
     <string name="mobile_e2e_remove_signed_out_body">อุปกรณ์นี้ยังเก็บรหัสผ่านการเข้ารหัสที่ไม่เคยบันทึกไว้ และรหัสผ่านนั้นจะถูกลบ หากต้องการดูและบันทึก ให้ยกเลิกแล้วลงชื่อเข้าใช้อีกครั้ง</string>
     <string name="mobile_e2e_remove_unsure">รหัสผ่านการเข้ารหัสแบบต้นทางถึงปลายทางของเวิร์กสเปซนี้อาจยังไม่ได้บันทึก และไม่สามารถแสดงได้ในขณะนี้ รหัสผ่านจะถูกลบออกจากอุปกรณ์นี้เมื่อคุณนำเวิร์กสเปซนี้ออก และหากไม่มีรหัสผ่านนี้ คุณจะอ่านข้อความที่เข้ารหัสไม่ได้หลังจากเพิ่มเวิร์กสเปซและลงชื่อเข้าใช้อีกครั้ง</string>
     <string name="mobile_e2e_reset_done">%1$s %2$s</string>
@@ -611,7 +621,9 @@
     <string name="mobile_refusal_app_command">ยังเรียกใช้คำสั่งนี้ในแอปนี้ไม่ได้</string>
     <string name="mobile_refusal_call_over">การโทรนี้สิ้นสุดแล้วหรือไม่พร้อมใช้งานอีกต่อไป</string>
     <string name="mobile_refusal_command_not_sent">ไม่สามารถส่งคำสั่งเป็นข้อความได้</string>
+    <string name="mobile_refusal_edit_start_unknown">แอปเริ่มทำงานใหม่ระหว่างการแก้ไขนี้ โปรดคัดลอกข้อความของคุณ ยกเลิก แล้วแก้ไขข้อความอีกครั้ง</string>
     <string name="mobile_refusal_encrypted">ใช้ไม่ได้กับข้อความที่เข้ารหัส</string>
+    <string name="mobile_refusal_encryption_changed">การเข้ารหัสเพิ่งเปลี่ยนไป โปรดดูข้อความที่แสดงในห้องตอนนี้</string>
     <string name="mobile_refusal_encryption_passphrase_weak">รหัสผ่านการเข้ารหัสไม่ตรงตามข้อกำหนด</string>
     <string name="mobile_refusal_file_too_large">ไฟล์นี้ใหญ่เกินไป</string>
     <string name="mobile_refusal_file_type_not_allowed">ไม่สามารถส่งไฟล์ประเภทนี้ที่นี่ได้</string>
@@ -903,6 +915,8 @@
     <string name="room_composer_join">เข้าร่วม</string>
     <string name="room_composer_join_code">รหัสเข้าร่วม</string>
     <string name="room_composer_placeholder">ข้อความ</string>
+    <string name="room_composer_placeholder_room_readable">ไม่เข้ารหัส: ส่งข้อความถึง %1$s</string>
+    <string name="room_composer_placeholder_thread_readable">ไม่เข้ารหัส: ตอบกลับในเธรด</string>
     <string name="room_composer_quoting">อ้างอิงข้อความของ %1$s</string>
     <string name="room_composer_save">บันทึก</string>
     <string name="room_composer_send">ส่ง</string>
@@ -912,6 +926,7 @@
     <string name="room_composer_upload_disabled">การอัปโหลดไฟล์ถูกปิดใช้งานที่นี่</string>
     <string name="room_composer_upload_empty">ไฟล์ว่างเปล่า</string>
     <string name="room_composer_upload_message_hint">ข้อความพร้อมไฟล์ (ไม่บังคับ)</string>
+    <string name="room_composer_upload_send_readable">ส่งแบบไม่เข้ารหัส</string>
     <string name="room_composer_upload_too_large">ไฟล์ใหญ่เกินไป (ไม่เกิน %1$s)</string>
     <string name="room_header_room_info">ข้อมูลห้อง</string>
     <string name="room_header_search">ค้นหาข้อความ</string>

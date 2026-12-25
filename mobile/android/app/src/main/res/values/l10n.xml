@@ -94,6 +94,7 @@
     <string name="app_yesterday">Yesterday</string>
     <string name="cache_updating">Showing saved data while connecting…</string>
     <string name="cache_updating_from">Showing data saved at %1$s while connecting…</string>
+    <string name="cache_waiting_ask">Sent once you agree below to write unencrypted; lost when you quit the app</string>
     <string name="connection_connecting">Connecting…</string>
     <string name="connection_failed">Cannot connect: %1$s</string>
     <string name="connection_offline">Offline</string>
@@ -173,6 +174,12 @@
     <string name="e2e_account_state_off">Off</string>
     <string name="e2e_account_state_ready">Active</string>
     <string name="e2e_account_title">End-to-end encryption</string>
+    <string name="e2e_ask_agree">Write unencrypted</string>
+    <string name="e2e_ask_key_member">Another member of the room can give you the key: they need to be online.</string>
+    <string name="e2e_ask_key_password">To write encrypted, enter your E2E password: it brings the key.</string>
+    <string name="e2e_ask_no_key">This room is encrypted, but this device does not have its key. What you send now goes out unencrypted: whoever runs the server can read it.</string>
+    <string name="e2e_ask_room_off">Encryption was switched off in this room. Whoever runs the server can read what you write and the files you send here from now on.</string>
+    <string name="e2e_ask_server_off">Encryption was switched off on the server. Whoever runs it can read what you write and the files you send in this room from now on.</string>
     <string name="e2e_banner_disabled_by_admin">End-to-end encryption was disabled by the administrator: encrypted messages stay readable, new messages are not encrypted</string>
     <string name="e2e_banner_enter_password">Enter your E2E password to read and send encrypted messages</string>
     <string name="e2e_banner_enter_password_action">Enter password</string>
@@ -227,6 +234,7 @@
     <string name="e2e_msg_key_error">This message cannot be decrypted with the room key.</string>
     <string name="e2e_msg_locked">This message is end-to-end encrypted. Enter your E2E password to read it.</string>
     <string name="e2e_msg_no_key">This message cannot be decrypted: its key is missing after room key resets.</string>
+    <string name="e2e_msg_not_encrypted">Not encrypted</string>
     <string name="e2e_msg_plaintext_edit">This message also contains unencrypted content</string>
     <string name="e2e_msg_unsupported">This message uses an encryption that cannot be decrypted.</string>
     <string name="e2e_msg_waiting">Waiting for the room\'s encryption key…</string>
@@ -416,6 +424,7 @@
     <string name="mobile_details_unknown_outcome">It is not known whether this was done. Look at the room list.</string>
     <string name="mobile_directory_ascending">Ascending</string>
     <string name="mobile_directory_descending">Descending</string>
+    <string name="mobile_e2e_answer_first">Not sent. First decide in the room whether to write there unencrypted.</string>
     <string name="mobile_e2e_change_failed">The E2E password could not be changed</string>
     <string name="mobile_e2e_change_maybe_applied">The answer was lost: the change may have been applied. Try the new E2E password, or change it again.</string>
     <string name="mobile_e2e_changing_password">Changing the password…</string>
@@ -425,6 +434,7 @@
     <string name="mobile_e2e_files_unencrypted">Files and the message with them are sent unencrypted in this room</string>
     <string name="mobile_e2e_lost_password_hint">Lost this password? Reset your encryption keys in the web or desktop app. Older encrypted messages will then be unreadable.</string>
     <string name="mobile_e2e_lost_password_reset_hint">Lost this password? The only way back is to reset your encryption keys. Older encrypted messages will then be unreadable.</string>
+    <string name="mobile_e2e_only_encrypted">It was written to be sent encrypted and is never sent unencrypted</string>
     <string name="mobile_e2e_remove_signed_out_body">An encryption password that was never saved is still stored on this device and will be deleted. To see and save it, cancel and sign in again.</string>
     <string name="mobile_e2e_remove_unsure">An end-to-end encryption password of this workspace may not be saved yet, and it cannot be shown now. It is deleted from this device when you remove this workspace, and without it encrypted messages cannot be read after you add the workspace and sign in again.</string>
     <string name="mobile_e2e_reset_done">%1$s. %2$s</string>
@@ -617,7 +627,9 @@
     <string name="mobile_refusal_app_command">This command cannot be run in this app yet.</string>
     <string name="mobile_refusal_call_over">This call has ended or is no longer available.</string>
     <string name="mobile_refusal_command_not_sent">Commands cannot be sent as a message.</string>
+    <string name="mobile_refusal_edit_start_unknown">The app was restarted during this edit. Copy your text, cancel, and edit the message again.</string>
     <string name="mobile_refusal_encrypted">Not available for encrypted messages.</string>
+    <string name="mobile_refusal_encryption_changed">The encryption has just changed. Look at what the room says now.</string>
     <string name="mobile_refusal_encryption_passphrase_weak">The encryption password does not meet the rules.</string>
     <string name="mobile_refusal_file_too_large">This file is too large.</string>
     <string name="mobile_refusal_file_type_not_allowed">Files of this type cannot be sent here.</string>
@@ -918,6 +930,8 @@
     <string name="room_composer_join">Join</string>
     <string name="room_composer_join_code">Join code</string>
     <string name="room_composer_placeholder">Message</string>
+    <string name="room_composer_placeholder_room_readable">Not encrypted: message %1$s</string>
+    <string name="room_composer_placeholder_thread_readable">Not encrypted: reply in thread</string>
     <string name="room_composer_quoting">Quote of %1$s</string>
     <string name="room_composer_save">Save</string>
     <string name="room_composer_send">Send</string>
@@ -928,6 +942,7 @@
     <string name="room_composer_upload_disabled">File uploads are disabled here.</string>
     <string name="room_composer_upload_empty">The file is empty.</string>
     <string name="room_composer_upload_message_hint">Optional message with the file</string>
+    <string name="room_composer_upload_send_readable">Send unencrypted</string>
     <string name="room_composer_upload_too_large">The file is too large (at most %1$s).</string>
     <string name="room_header_room_info">Room information</string>
     <string name="room_header_search">Search messages</string>

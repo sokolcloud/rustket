@@ -100,6 +100,7 @@ final class RoomScreenTests: XCTestCase {
         XCTAssertNil(RoomEnd.reason(nil))
         XCTAssertNil(RoomEnd.reason(Records.header()))
         XCTAssertNil(RoomEnd.reason(Records.header().with(send: .encryptionRequired(block: .settingsUnknown))))
+        XCTAssertNil(RoomEnd.reason(Records.header().with(send: .askUnencrypted(why: .roomOff, keyLocked: false))))
         let reasons: [(SendAvailability, LocalizedText)] = [
             (.notJoined, L10n.room_composer_block_not_subscribed), (.archived, L10n.room_composer_block_archived),
             (.muted, L10n.room_composer_block_muted), (.readOnly, L10n.room_composer_block_read_only),

@@ -4,6 +4,7 @@ import io.github.sokolcloud.rustket.ffi.RoomEncryption
 import io.github.sokolcloud.rustket.ffi.RoomKeyState
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.SendEncryption
+import io.github.sokolcloud.rustket.ffi.UnencryptedReason
 import io.github.sokolcloud.rustket.ffi.UploadAvailability
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -34,7 +35,8 @@ class FileRouteTest {
                             UploadAvailability.ENCRYPTED -> FileRoute.Refused(text("e2e.files_unencrypted_refused"))
                             UploadAvailability.ALLOWED -> when {
                                 files -> FileRoute.Encrypted
-                                encrypted -> FileRoute.PlainInEncryptedRoom
+                                encrypted || sending == SendEncryption.AGREED || sending == SendEncryption.NOT_ENCRYPTED ->
+                                    FileRoute.PlainInEncryptedRoom
                                 else -> FileRoute.Plain
                             }
                         }
@@ -78,6 +80,26 @@ class FileRouteTest {
         assertNull(FileRoute.warning(FileRoute.Refused(text("e2e.files_unencrypted_refused"))))
         assertNull(FileRoute.warning(null))
         assertResolvable(warning)
+    }
+
+    /** Where Send says yes to something it is armed for just that; a file that goes readable without a question needs it too. */
+    @Test
+    fun sendAgreesToTheQuestionOrToAReadableFile() {
+        for (route in listOf(FileRoute.Plain, FileRoute.Encrypted, FileRoute.Refused(text("e2e.files_unencrypted_refused")), null)) {
+            assertNull("$route", FileRoute.agreedBySend(route, null))
+        }
+        val readable = FileRoute.agreedBySend(FileRoute.PlainInEncryptedRoom, null)
+        val answers = UnencryptedReason.entries.map { FileRoute.agreedBySend(FileRoute.PlainInEncryptedRoom, it) }
+        assertEquals("each is another thing to agree to", 1 + answers.size, (answers + readable).filterNotNull().toSet().size)
+    }
+
+    /** The yes to a switched-off encryption does not outlive it, whether this button gives it or gave it before: no flag on the files. */
+    @Test
+    fun onlyAFileOfAnEncryptedRoomIsSentAsReadable() {
+        assertEquals(listOf(SendEncryption.AGREED), SendEncryption.entries.filterNot { FileRoute.readableBySend(null, it) })
+        for (sending in SendEncryption.entries) {
+            assertEquals(listOf(UnencryptedReason.NO_KEY), UnencryptedReason.entries.filter { FileRoute.readableBySend(it, sending) })
+        }
     }
 
     @Test
@@ -131,13 +153,13 @@ class FileRouteTest {
         val room = ui("RoomScreen.kt")
         assertTrue(room.contains("val fileRoute = snapshot?.header?.let(FileRoute::of)"))
         assertTrue(room.contains("AttachSheet(attach, FileRoute.warning(fileRoute))"))
-        assertTrue(room.contains("SendFilesSheet(session, fileRoute)"))
+        assertTrue(room.contains("SendFilesSheet(session, fileRoute, snapshot?.header?.send?.let(EncryptionRules::question), snapshot?.header?.encryption?.sending, core.clock)"))
         val files = ui("SendFiles.kt")
         val attach = function(files, "fun AttachSheet(attach: Attach, warning: LocalizedText?, onDismiss: () -> Unit) {")
         assertTrue(attach.contains("if (warning != null) {"))
         assertTrue(attach.contains("tr(warning),"))
-        val sheet = function(files, "fun SendFilesSheet(session: RoomSession, route: FileRoute?) {")
-        assertTrue(sheet.contains("FileRoute.sheetRefusal(route)?.let { ErrorLine(tr(it)) }"))
+        val sheet = function(files, "fun SendFilesSheet(session: RoomSession, route: FileRoute?, question: EncryptionQuestion?, encryption: SendEncryption?, clock: () -> Long) {")
+        assertTrue(sheet.contains("if (question != null) QuestionText(question) else FileRoute.sheetRefusal(route)?.let { ErrorLine(tr(it)) }"))
         assertTrue(sheet.contains("SheetLine(item, route, enabled = !state.sending)"))
         val line = function(files, "private fun SheetLine(item: SheetItem, route: FileRoute?, enabled: Boolean, onRemove: () -> Unit) {")
         assertTrue(line.contains("FileRoute.lineWarning(route, item)?.let {"))

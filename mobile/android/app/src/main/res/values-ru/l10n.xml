@@ -94,6 +94,7 @@
     <string name="app_yesterday">Вчера</string>
     <string name="cache_updating">Показаны сохранённые данные, идёт подключение…</string>
     <string name="cache_updating_from">Показаны данные от %1$s, идёт подключение…</string>
+    <string name="cache_waiting_ask">Отправится, когда вы ниже согласитесь писать без шифрования; пропадёт при выходе из приложения</string>
     <string name="connection_connecting">Подключение…</string>
     <string name="connection_failed">Не удаётся подключиться: %1$s</string>
     <string name="connection_offline">Нет соединения</string>
@@ -173,6 +174,12 @@
     <string name="e2e_account_state_off">Выключено</string>
     <string name="e2e_account_state_ready">Активно</string>
     <string name="e2e_account_title">Сквозное шифрование</string>
+    <string name="e2e_ask_agree">Писать без шифрования</string>
+    <string name="e2e_ask_key_member">Ключ может передать другой участник комнаты: для этого он должен быть в сети.</string>
+    <string name="e2e_ask_key_password">Чтобы писать с шифрованием, введите пароль E2E: с ним появится и ключ.</string>
+    <string name="e2e_ask_no_key">Комната зашифрована, но на этом устройстве нет её ключа. Всё, что вы сейчас отправите, уйдёт без шифрования: тот, кто управляет сервером, сможет это прочитать.</string>
+    <string name="e2e_ask_room_off">В этой комнате выключили шифрование. С этого момента тот, кто управляет сервером, сможет читать всё, что вы здесь напишете, и файлы, которые отправите.</string>
+    <string name="e2e_ask_server_off">На сервере выключили шифрование. С этого момента тот, кто управляет сервером, сможет читать всё, что вы напишете в этой комнате, и файлы, которые отправите.</string>
     <string name="e2e_banner_disabled_by_admin">Администратор отключил сквозное шифрование: зашифрованные сообщения остаются доступны, новые не шифруются</string>
     <string name="e2e_banner_enter_password">Введите пароль E2E, чтобы читать и отправлять зашифрованные сообщения</string>
     <string name="e2e_banner_enter_password_action">Ввести пароль</string>
@@ -227,6 +234,7 @@
     <string name="e2e_msg_key_error">Сообщение не удаётся расшифровать ключом комнаты.</string>
     <string name="e2e_msg_locked">Сообщение защищено сквозным шифрованием. Введите пароль E2E, чтобы прочитать его.</string>
     <string name="e2e_msg_no_key">Сообщение нельзя расшифровать: после сброса ключей комнаты его ключ недоступен.</string>
+    <string name="e2e_msg_not_encrypted">Без шифрования</string>
     <string name="e2e_msg_plaintext_edit">Это сообщение содержит и незашифрованные данные</string>
     <string name="e2e_msg_unsupported">Сообщение зашифровано способом, который не поддерживается.</string>
     <string name="e2e_msg_waiting">Ожидание ключа шифрования комнаты…</string>
@@ -420,6 +428,7 @@
     <string name="mobile_details_unknown_outcome">Неизвестно, выполнено ли действие. Проверьте список комнат.</string>
     <string name="mobile_directory_ascending">По возрастанию</string>
     <string name="mobile_directory_descending">По убыванию</string>
+    <string name="mobile_e2e_answer_first">Не отправлено. Сначала решите в комнате, писать ли туда без шифрования.</string>
     <string name="mobile_e2e_change_failed">Не удалось изменить пароль E2E</string>
     <string name="mobile_e2e_change_maybe_applied">Ответ не получен: пароль мог быть изменён. Попробуйте новый пароль E2E или измените его ещё раз.</string>
     <string name="mobile_e2e_changing_password">Смена пароля…</string>
@@ -429,6 +438,7 @@
     <string name="mobile_e2e_files_unencrypted">Файлы и сообщение к ним отправляются в эту комнату без шифрования</string>
     <string name="mobile_e2e_lost_password_hint">Потеряли пароль? Сбросьте ключи шифрования в веб- или настольном приложении. После этого старые зашифрованные сообщения прочитать не получится.</string>
     <string name="mobile_e2e_lost_password_reset_hint">Потеряли пароль? Вернуть доступ можно только сбросом ключей шифрования. После этого старые зашифрованные сообщения прочитать не получится.</string>
+    <string name="mobile_e2e_only_encrypted">Сообщение написано для отправки с шифрованием и без него не уйдёт</string>
     <string name="mobile_e2e_remove_signed_out_body">На этом устройстве хранится пароль шифрования, который так и не был сохранён, и он будет удалён. Чтобы увидеть и сохранить его, отмените удаление и войдите снова.</string>
     <string name="mobile_e2e_remove_unsure">Пароль сквозного шифрования для этого рабочего пространства, возможно, ещё не сохранён, а показать его сейчас нельзя. При удалении рабочего пространства он будет удалён с этого устройства, а без него после повторного добавления рабочего пространства и входа зашифрованные сообщения прочитать не получится.</string>
     <string name="mobile_e2e_reset_done">%1$s. %2$s</string>
@@ -629,7 +639,9 @@
     <string name="mobile_refusal_app_command">Эту команду пока нельзя выполнить в этом приложении.</string>
     <string name="mobile_refusal_call_over">Этот звонок завершён или больше недоступен.</string>
     <string name="mobile_refusal_command_not_sent">Команды нельзя отправлять как сообщение.</string>
+    <string name="mobile_refusal_edit_start_unknown">Приложение перезапустилось во время этой правки. Скопируйте текст, отмените правку и начните её снова.</string>
     <string name="mobile_refusal_encrypted">Недоступно для зашифрованных сообщений.</string>
+    <string name="mobile_refusal_encryption_changed">Шифрование только что изменилось. Посмотрите, что написано в комнате сейчас.</string>
     <string name="mobile_refusal_encryption_passphrase_weak">Пароль шифрования не соответствует требованиям.</string>
     <string name="mobile_refusal_file_too_large">Этот файл слишком большой.</string>
     <string name="mobile_refusal_file_type_not_allowed">Файлы этого типа сюда отправлять нельзя.</string>
@@ -948,6 +960,8 @@
     <string name="room_composer_join">Присоединиться</string>
     <string name="room_composer_join_code">Код для входа</string>
     <string name="room_composer_placeholder">Сообщение</string>
+    <string name="room_composer_placeholder_room_readable">Без шифрования: сообщение в %1$s</string>
+    <string name="room_composer_placeholder_thread_readable">Без шифрования: ответить в треде</string>
     <string name="room_composer_quoting">Цитата %1$s</string>
     <string name="room_composer_save">Сохранить</string>
     <string name="room_composer_send">Отправить</string>
@@ -960,6 +974,7 @@
     <string name="room_composer_upload_disabled">Загрузка файлов здесь отключена.</string>
     <string name="room_composer_upload_empty">Файл пустой.</string>
     <string name="room_composer_upload_message_hint">Необязательное сообщение к файлу</string>
+    <string name="room_composer_upload_send_readable">Отправить без шифрования</string>
     <string name="room_composer_upload_too_large">Файл слишком большой (не более %1$s).</string>
     <string name="room_header_room_info">Информация о комнате</string>
     <string name="room_header_search">Поиск сообщений</string>

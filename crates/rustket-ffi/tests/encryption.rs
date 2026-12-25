@@ -17,7 +17,7 @@ use rustket_core::secrets::SERVICE;
 use rustket_ffi::{
     Account, AccountPhase, AccountSnapshot, EncryptedMark, EncryptedReason, Encryption,
     EncryptionFailure, FfiError, HostDirs, MessageBody, MessageRow, Refusal, Rustket,
-    SignedOutReason, TimelineSnapshot,
+    SignedOutReason, TimelineSnapshot, UnencryptedReason,
 };
 use serde_json::{Value, json};
 use support::account::*;
@@ -929,6 +929,7 @@ fn encrypted_rows_turn_into_text_after_the_passphrase() {
             can_toggle: false,
             can_reset_key: false,
             files_encrypted: false,
+            marked: true,
         }
     );
     assert_eq!(
@@ -967,6 +968,7 @@ fn encrypted_rows_turn_into_text_after_the_passphrase() {
             can_toggle: false,
             can_reset_key: false,
             files_encrypted: true,
+            marked: true,
         }
     );
     assert_eq!(open_rows.header.send, SendAvailability::Allowed);
@@ -2285,6 +2287,7 @@ fn a_send_into_an_encrypted_room_is_encrypted() {
             can_toggle: false,
             can_reset_key: false,
             files_encrypted: true,
+            marked: true,
         }
     );
     let marker = "plumtree-4411";
@@ -2556,8 +2559,8 @@ fn sends_without_usable_keys_are_refused_with_their_reason() {
 }
 
 /// Where the server allows unencrypted messages and the room's key is not
-/// usable, a text goes out as plain text, as the desktop sends it, and the
-/// header says so; files stay refused. Seen red with `send_how` refusing
+/// usable, the person is asked; after the yes a text goes out as plain text,
+/// as the desktop sends it, and the header says so. Seen red with `send_how` refusing
 /// `Unencrypted`.
 #[test]
 fn unencrypted_messages_where_the_server_allows_them() {
@@ -2577,9 +2580,12 @@ fn unencrypted_messages_where_the_server_allows_them() {
     wait_encryption(&s.rec, "the keys", Encryption::Ready);
     let obs = RoomRec::new();
     let room = open(&s.account, ENC, &obs).unwrap();
-    let t = obs.wait_timeline("writable unencrypted", |t| {
-        t.header.encryption.sending == SendEncryption::NotEncrypted
-    });
+    obs.wait_timeline("asked", |t| asked(t) == Some(UnencryptedReason::NoKey));
+    assert_eq!(send(&room, "too early"), Err(FfiError::EncryptionRequired));
+    assert_eq!(agree(&room, UnencryptedReason::NoKey), Ok(()));
+    let t = room.snapshot();
+    assert_eq!(t.header.encryption.sending, SendEncryption::NotEncrypted);
+    assert!(t.header.encryption.encrypted && !t.header.encryption.marked);
     assert_eq!(t.header.send, SendAvailability::Allowed);
     // Files follow the web's rule: as texts, unencrypted where allowed.
     assert_eq!(t.header.upload, UploadAvailability::Allowed);
@@ -2855,9 +2861,13 @@ fn a_row_accepted_for_encryption_never_goes_out_plain() {
             )
         ]),
     );
-    let t = w.obs.wait_timeline("the key gone", |t| {
-        t.header.encryption.sending == SendEncryption::NotEncrypted
+    w.obs.wait_timeline("the key gone", |t| {
+        asked(t) == Some(UnencryptedReason::NoKey)
     });
+    assert_eq!(retry(&w.room, &id), Err(FfiError::EncryptionRequired));
+    assert_eq!(agree(&w.room, UnencryptedReason::NoKey), Ok(()));
+    let t = w.room.snapshot();
+    assert_eq!(t.header.encryption.sending, SendEncryption::NotEncrypted);
     assert_eq!(t.header.send, SendAvailability::Allowed);
     assert_eq!(retry(&w.room, &id), Err(FfiError::EncryptionRequired));
     assert_eq!(sent_messages(&w.mock).len(), 1);
@@ -2900,6 +2910,7 @@ fn commands_stay_refused_and_files_go_encrypted_in_encrypted_rooms() {
             let options = FileOptions {
                 text: Some(format!("hedgewick-{case} text")),
                 description: Some(format!("hedgewick-{case} caption")),
+                readable: false,
             };
             let r = room.clone();
             let sent = call("send_file", async move { r.send_file(f, options).await });
@@ -2935,9 +2946,13 @@ fn commands_stay_refused_and_files_go_encrypted_in_encrypted_rooms() {
     wait_encryption(&s.rec, "the keys", Encryption::Ready);
     let obs = RoomRec::new();
     let room = open(&s.account, ENC, &obs).unwrap();
-    obs.wait_timeline("writable unencrypted", |t| {
-        t.header.encryption.sending == SendEncryption::NotEncrypted
-    });
+    obs.wait_timeline("asked", |t| asked(t) == Some(UnencryptedReason::NoKey));
+    try_all(&mock, &room, "asked", false);
+    assert_eq!(agree(&room, UnencryptedReason::NoKey), Ok(()));
+    assert_eq!(
+        room.snapshot().header.encryption.sending,
+        SendEncryption::NotEncrypted
+    );
     try_all(&mock, &room, "unencrypted", false);
     room.detach();
 }
@@ -2993,4 +3008,526 @@ fn a_room_whose_key_is_being_made_sends_no_plain_text() {
     assert_encrypted(&sent[0]);
     assert!(!all_traffic(&mock).contains(marker));
     room.detach();
+}
+
+// --- the question before readable text ------------------------------------------
+
+/// The open question of the room.
+fn asked(t: &TimelineSnapshot) -> Option<UnencryptedReason> {
+    match t.header.send {
+        rustket_ffi::SendAvailability::AskUnencrypted { why, .. } => Some(why),
+        _ => None,
+    }
+}
+
+fn agree(room: &Arc<rustket_ffi::Room>, why: UnencryptedReason) -> Result<(), FfiError> {
+    let r = room.clone();
+    support::rooms::call("write_unencrypted", async move {
+        r.write_unencrypted(why).await
+    })
+}
+
+/// The server says that `ENC` is encrypted, or not, now.
+fn room_says(mock: &MockRc, encrypted: bool) {
+    use std::sync::atomic::AtomicI64;
+    static LATER: AtomicI64 = AtomicI64::new(1);
+    let mut r = support::rooms::room_event(
+        ENC,
+        json!({"encrypted": encrypted, "e2eKeyId": field("room_kid")}),
+    );
+    let at = r["_updatedAt"]["$date"].as_i64().unwrap() + LATER.fetch_add(1, Ordering::SeqCst);
+    r["_updatedAt"] = json!({ "$date": at });
+    mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/rooms-changed"),
+        json!(["updated", r]),
+    );
+}
+
+fn server_says(mock: &MockRc, id: &str, value: bool) {
+    mock.set_setting(id, json!(value));
+    mock.stream(
+        "stream-notify-all",
+        "public-settings-changed",
+        json!(["updated", {"_id": id, "value": value}]),
+    );
+}
+
+fn encrypts(t: &TimelineSnapshot) -> bool {
+    t.header.encryption.sending == rustket_ffi::SendEncryption::Encrypted
+        && t.header.encryption.marked
+}
+
+/// What a person can do with a text while the question is open: nothing of it
+/// leaves the device.
+fn nothing_goes(w: &Writer, word: &str) {
+    use support::rooms::{call, send};
+    assert_eq!(send(&w.room, word), Err(FfiError::EncryptionRequired));
+    assert_eq!(
+        edit(&w.room, "p-1", word),
+        Err(FfiError::EncryptionRequired)
+    );
+    assert!(edit(&w.room, "o-1", word).is_err());
+    let (r, command) = (w.room.clone(), format!("/shrug {word}"));
+    let ran = call("run_command", async move { r.run_command(command).await });
+    assert_eq!(ran, Err(FfiError::EncryptionRequired));
+    assert!(!all_traffic(&w.mock).contains(word));
+}
+
+/// The server says that the room is not encrypted any more: the header stops
+/// saying that it is, nothing readable goes out, and a yes to another reason
+/// is no yes. After the yes, answered once the header shows it, texts go out
+/// as they are, until the encryption is back: the next switch-off asks again.
+/// Seen red with the core taking every question as answered (no question came).
+#[test]
+fn flag_off_asks() {
+    use UnencryptedReason::{NoKey, RoomOff, ServerOff};
+    use rustket_ffi::{SendAvailability, SendEncryption};
+    use support::rooms::{retry, send};
+
+    if proxied() {
+        return;
+    }
+    let w = writer("e2e-ask-room", |_| {});
+    // Accepted while the room encrypts, and not sent.
+    w.rooms.send_fail.store(1, Ordering::SeqCst);
+    let sealed = send(&w.room, "sealed-word").unwrap();
+    w.obs.wait_timeline("failed", |t| failed_row(t, &sealed));
+    assert!(w.room.snapshot().header.encryption.marked);
+
+    room_says(&w.mock, false);
+    let t = w.obs.wait_timeline("asked", |t| asked(t) == Some(RoomOff));
+    assert!(!t.header.encryption.encrypted && !t.header.encryption.marked);
+    assert_eq!(t.header.encryption.sending, SendEncryption::Off);
+    assert_eq!(t.header.upload, rustket_ffi::UploadAvailability::Blocked);
+    nothing_goes(&w, "typed-under-lock");
+    for other in [NoKey, ServerOff] {
+        assert_eq!(refused(agree(&w.room, other)), Refusal::EncryptionChanged);
+    }
+    nothing_goes(&w, "typed-under-lock");
+
+    assert_eq!(agree(&w.room, RoomOff), Ok(()));
+    let t = w.room.snapshot();
+    assert_eq!(t.header.send, SendAvailability::Allowed);
+    assert_eq!(t.header.encryption.sending, SendEncryption::Agreed);
+    assert_eq!(agree(&w.room, RoomOff), Ok(()), "a second tap");
+    let id = send(&w.room, "readable-word").unwrap();
+    w.obs
+        .wait_timeline("sent", |t| support::rooms::is_sent(t, &id));
+    // What was accepted encrypted never follows it.
+    assert_eq!(retry(&w.room, &sealed), Err(FfiError::EncryptionRequired));
+
+    room_says(&w.mock, true);
+    w.obs.wait_timeline("encrypts again", encrypts);
+    assert_eq!(refused(agree(&w.room, RoomOff)), Refusal::EncryptionChanged);
+    room_says(&w.mock, false);
+    w.obs
+        .wait_timeline("asked again", |t| asked(t) == Some(RoomOff));
+    nothing_goes(&w, "typed-under-lock");
+    assert!(!all_traffic(&w.mock).contains("sealed-word"));
+    w.room.detach();
+}
+
+/// The same for the server's setting; its answer is not the one for the room.
+/// Seen red as `flag_off_asks`.
+#[test]
+fn setting_off_asks() {
+    use UnencryptedReason::{RoomOff, ServerOff};
+    use rustket_ffi::SendEncryption;
+    use support::rooms::send;
+
+    if proxied() {
+        return;
+    }
+    let w = writer("e2e-ask-server", |_| {});
+    server_says(&w.mock, "E2E_Enable", false);
+    let t = w
+        .obs
+        .wait_timeline("asked", |t| asked(t) == Some(ServerOff));
+    assert!(t.header.encryption.encrypted && !t.header.encryption.marked);
+    nothing_goes(&w, "typed-under-lock");
+    assert_eq!(refused(agree(&w.room, RoomOff)), Refusal::EncryptionChanged);
+    assert_eq!(agree(&w.room, ServerOff), Ok(()));
+    let t = w.room.snapshot();
+    assert_eq!(t.header.encryption.sending, SendEncryption::Agreed);
+    assert!(!t.header.encryption.marked);
+    let id = send(&w.room, "readable-word").unwrap();
+    w.obs
+        .wait_timeline("sent", |t| support::rooms::is_sent(t, &id));
+    // The room's own switch-off is another question.
+    room_says(&w.mock, false);
+    w.obs
+        .wait_timeline("asked for the room", |t| asked(t) == Some(RoomOff));
+    assert_eq!(
+        refused(agree(&w.room, ServerOff)),
+        Refusal::EncryptionChanged
+    );
+    nothing_goes(&w, "typed-under-lock");
+    w.room.detach();
+}
+
+/// A yes that comes late, after the question changed under the finger, is
+/// refused, and nothing is remembered of it. Seen red without the comparison
+/// with the open question in `write_unencrypted`, the core's own check taken
+/// out too.
+#[test]
+fn a_yes_to_an_old_reason_is_refused() {
+    use UnencryptedReason::{RoomOff, ServerOff};
+
+    if proxied() {
+        return;
+    }
+    let w = writer("e2e-ask-late", |_| {});
+    room_says(&w.mock, false);
+    w.obs.wait_timeline("asked", |t| asked(t) == Some(RoomOff));
+    room_says(&w.mock, true);
+    w.obs.wait_timeline("encrypts again", encrypts);
+    assert_eq!(refused(agree(&w.room, RoomOff)), Refusal::EncryptionChanged);
+    server_says(&w.mock, "E2E_Enable", false);
+    w.obs
+        .wait_timeline("asked", |t| asked(t) == Some(ServerOff));
+    assert_eq!(refused(agree(&w.room, RoomOff)), Refusal::EncryptionChanged);
+    room_says(&w.mock, false);
+    w.obs.wait_timeline("asked", |t| asked(t) == Some(RoomOff));
+    nothing_goes(&w, "typed-under-lock");
+    w.room.detach();
+}
+
+/// The server answers with `ENC` as a room that shows no sign of encryption.
+fn never_encrypted(mock: &MockRc) {
+    let rooms: Vec<Value> = support::rooms::rooms()
+        .into_iter()
+        .map(|mut r| {
+            if r["_id"] == ENC {
+                r["encrypted"] = json!(false);
+            }
+            r
+        })
+        .collect();
+    for (path, list) in [
+        ("rooms.get", rooms),
+        ("subscriptions.get", support::rooms::subscriptions()),
+    ] {
+        mock.route(
+            "GET",
+            &format!("/api/v1/{path}"),
+            Reply::json(200, json!({"update": list, "remove": [], "success": true})),
+        );
+    }
+}
+
+fn memory_file(dirs: &HostDirs, sid: &str) -> std::path::PathBuf {
+    std::path::Path::new(&dirs.config_dir)
+        .join("encrypted-rooms")
+        .join(format!("{sid}.json"))
+}
+
+/// Which rooms were encrypted outlives the process, the offline cache, a
+/// sign-out and a change of the person, and goes with the server; a
+/// suspension leaves it on the disk. A yes is each person's own. Seen red
+/// with `kept::begin` not called (the restarted app sent readable), without
+/// the flush in `suspend_all` (no file, the writer held), and without the
+/// removal in `remove_server`.
+#[test]
+fn the_memory_outlives_the_process() {
+    use UnencryptedReason::RoomOff;
+    use rustket_ffi::SendAvailability;
+    use support::rooms::{RoomRec, open, send};
+
+    if proxied() {
+        return;
+    }
+    let w = writer("e2e-ask-memory", |_| {});
+    let rk = w.s.rk.clone();
+    block_on_foreign(async move { rk.suspend().await }).unwrap();
+    let (dirs, sid) = (w.s.dirs.clone(), w.s.sid.clone());
+    let file = memory_file(&dirs, &sid);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains(ENC), "{text}");
+    for word in ["secret", "alice", "bob"] {
+        assert!(!text.contains(word), "{text}");
+    }
+    let Writer {
+        mock,
+        store,
+        s,
+        room,
+        ..
+    } = w;
+    room.detach();
+    drop((room, s));
+    never_encrypted(&mock);
+
+    // Another start: no saved data, and a server that never says a word of
+    // encryption.
+    let run = |user: &str, sign_in_anew: bool| {
+        let _ = std::fs::remove_dir_all(&dirs.data_dir);
+        let rk = start_with_store(&dirs, &store);
+        let account = rk.account(sid.clone()).unwrap();
+        let rec = Recorder::new();
+        account.set_observer(Some(rec.clone()));
+        if sign_in_anew {
+            rec.wait_state("restored", online);
+            logout(&account).unwrap();
+            let a = account.clone();
+            block_on_foreign(async move { a.reload_login_options().await }).unwrap();
+            mock.set_user(user);
+            sign_in(&account, &rec);
+        }
+        rec.wait_state("online", online);
+        let obs = RoomRec::new();
+        let room = open(&account, ENC, &obs).unwrap();
+        (rk, room, obs)
+    };
+    {
+        let (_rk, room, obs) = run(UID, false);
+        obs.wait_timeline("asked after a restart", |t| asked(t) == Some(RoomOff));
+        assert_eq!(send(&room, "early-word"), Err(FfiError::EncryptionRequired));
+        assert_eq!(agree(&room, RoomOff), Ok(()));
+        room.detach();
+    }
+    {
+        let (_rk, room, obs) = run(UID, false);
+        let t = obs.wait_timeline("the answer holds", |t| {
+            t.header.send == SendAvailability::Allowed
+        });
+        assert_eq!(
+            t.header.encryption.sending,
+            rustket_ffi::SendEncryption::Agreed
+        );
+        room.detach();
+    }
+    let (rk, room, obs) = run("u-other", true);
+    obs.wait_timeline("the other person is asked", |t| asked(t) == Some(RoomOff));
+    assert_eq!(send(&room, "early-word"), Err(FfiError::EncryptionRequired));
+    assert!(!all_traffic(&mock).contains("early-word"));
+    room.detach();
+    remove_server(&rk, &sid);
+    drop(rk);
+    assert!(!file.exists(), "it goes with the server");
+}
+
+/// A memory that got lost or damaged asks: the app knows from its config that
+/// there was one. The file of a server that is not in the config goes at the
+/// start. Seen red without `kept::mark_kept` and with `kept_before` answering
+/// no (the restarted app sent readable), and without `kept::sweep`.
+#[test]
+fn a_lost_or_damaged_memory_asks() {
+    use support::rooms::{RoomRec, open, send};
+
+    if proxied() {
+        return;
+    }
+    for damaged in [false, true] {
+        let w = writer("e2e-ask-lost", |_| {});
+        let rk = w.s.rk.clone();
+        block_on_foreign(async move { rk.suspend().await }).unwrap();
+        let (dirs, sid) = (w.s.dirs.clone(), w.s.sid.clone());
+        let Writer {
+            mock,
+            store,
+            s,
+            room,
+            ..
+        } = w;
+        room.detach();
+        drop((room, s));
+        never_encrypted(&mock);
+        std::fs::remove_dir_all(&dirs.data_dir).unwrap();
+        let file = memory_file(&dirs, &sid);
+        if damaged {
+            std::fs::write(&file, "{\"rooms\":").unwrap();
+        } else {
+            std::fs::remove_file(&file).unwrap();
+        }
+        let removed = memory_file(&dirs, "removed-server");
+        std::fs::write(&removed, "{}").unwrap();
+        let rk = start_with_store(&dirs, &store);
+        let account = rk.account(sid).unwrap();
+        let rec = Recorder::new();
+        account.set_observer(Some(rec.clone()));
+        rec.wait_state("online", online);
+        let obs = RoomRec::new();
+        let room = open(&account, ENC, &obs).unwrap();
+        obs.wait_timeline("asked", |t| asked(t) == Some(UnencryptedReason::RoomOff));
+        assert_eq!(send(&room, "early-word"), Err(FfiError::EncryptionRequired));
+        assert!(!all_traffic(&mock).contains("early-word"));
+        wait_until("the removed server's file gone", || !removed.exists());
+        room.detach();
+    }
+}
+
+/// A memory that cannot be read asks in every room, and is read again after a
+/// suspension that ended the attempts. Seen red without the read in
+/// `kept::after_batch`: the room asked for ever.
+#[test]
+fn an_unread_memory_is_read_after_a_suspension() {
+    use support::rooms::{RoomRec, open};
+
+    if proxied() {
+        return;
+    }
+    let (mock, _rooms) = mock(true);
+    never_encrypted(&mock);
+    let store = Arc::new(HostStore::default());
+    let (rk, account, dirs) = account_with_store(&mock, "e2e-ask-unread", &store);
+    // What stands there is no file.
+    let file = memory_file(&dirs, &account.server_id());
+    std::fs::create_dir_all(&file).unwrap();
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    sign_in(&account, &rec);
+    let obs = RoomRec::new();
+    let room = open(&account, ENC, &obs).unwrap();
+    obs.wait_timeline("asked", |t| asked(t) == Some(UnencryptedReason::RoomOff));
+    let r = rk.clone();
+    block_on_foreign(async move { r.suspend().await }).unwrap();
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, "{}").unwrap();
+    rk.resume();
+    obs.wait_timeline("no question", |t| {
+        t.header.send == rustket_ffi::SendAvailability::Allowed
+    });
+    room.detach();
+}
+
+/// While the account's keys could not be loaded nobody is asked for a missing
+/// room key: it may be on the device. Seen red without `no_key_here` in
+/// `dto::encryption::question` (the header asked, and the yes changed nothing).
+#[test]
+fn a_failure_of_the_keys_is_no_question() {
+    use support::rooms::{RoomRec, open};
+
+    if proxied() {
+        return;
+    }
+    let (mock, _rooms) = mock(true);
+    keyed(&mock, true, json!({}));
+    mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
+    mock.route(
+        "GET",
+        "/api/v1/e2e.fetchMyKeys",
+        Reply::json(500, json!({"success": false, "error": "broken"})),
+    );
+    let store = Arc::new(HostStore::default());
+    let s = signed_in(&mock, "e2e-ask-failed", &store);
+    s.rec.wait_state("the failure", |x| failed(x).is_some());
+    let obs = RoomRec::new();
+    let room = open(&s.account, ENC, &obs).unwrap();
+    assert_eq!(
+        refused(agree(&room, UnencryptedReason::NoKey)),
+        Refusal::EncryptionChanged
+    );
+    let t = room.snapshot();
+    assert!(
+        matches!(
+            t.header.send,
+            rustket_ffi::SendAvailability::EncryptionRequired { .. }
+        ),
+        "{:?}",
+        t.header.send
+    );
+    room.detach();
+}
+
+/// An edit begun on a message shown decrypted goes out encrypted or not at
+/// all, also when the server put a plain copy in its place and the person
+/// agreed to readable text since; so does one whose beginning is not known.
+/// Seen red without `Edits::check_plain`: the new text went out readable.
+#[test]
+fn an_edit_of_a_swapped_message_is_refused() {
+    use UnencryptedReason::RoomOff;
+    use support::rooms::{T0, message, push_message};
+
+    if proxied() {
+        return;
+    }
+    let w = writer("e2e-edit-swapped", |_| {});
+    assert_eq!(edit_source(&w.room, "o-1").unwrap(), "my secret");
+    room_says(&w.mock, false);
+    w.obs.wait_timeline("asked", |t| asked(t) == Some(RoomOff));
+    assert_eq!(agree(&w.room, RoomOff), Ok(()));
+    let mut m = message(ENC, "o-1", T0 + 2_000, (UID, "alice"), "planted words");
+    m["ts"] = json!({ "$date": T0 + 2_000 });
+    m["_updatedAt"] = json!({ "$date": rocketchat::RcDate::now().timestamp_millis() });
+    push_message(&w.mock, m);
+    w.obs.wait_timeline("the plain copy", |t| {
+        enc_row(t, "o-1").is_some_and(|r| format!("{:?}", r.body).contains("planted words"))
+    });
+    let new = "my secret, longer";
+    assert_eq!(refused(edit(&w.room, "o-1", new)), Refusal::EditUnavailable);
+    // Not begun in this process.
+    assert_eq!(
+        refused(edit(&w.room, "p-1", new)),
+        Refusal::EditStartUnknown
+    );
+    assert!(w.mock.requests_to("POST", "/api/v1/chat.update").is_empty());
+    // A message that was plain when its edit began.
+    assert_eq!(edit_source(&w.room, "p-1").unwrap(), "said in plain");
+    assert_eq!(edit(&w.room, "p-1", "said in plain again"), Ok(()));
+    assert!(!all_traffic(&w.mock).contains(new));
+    w.room.detach();
+}
+
+/// In a room encrypted now each message of a person that did not come
+/// encrypted carries the open lock, one from before it was encrypted and one
+/// whose marker field says "decrypted" too; a decrypted, an undecrypted and a
+/// system row, an own message on its way and one the server shows to this user
+/// alone carry none, nor does any row once the room is not encrypted. Seen red
+/// without the field's line in `row_of`, and without its `is_ephemeral`.
+#[test]
+fn plain_messages_carry_the_open_lock() {
+    use support::rooms::{BOB, T0, message, push_message, send};
+
+    if proxied() {
+        return;
+    }
+    let w = writer("e2e-open-lock", |_| {});
+    let mut marked = message(ENC, "b-2", T0 + 6_000, (BOB, "bob"), "a marked one");
+    marked["e2e"] = json!("rustket:ok");
+    push_message(&w.mock, marked);
+    let mut joined = message(ENC, "b-3", T0 + 7_000, (BOB, "bob"), "bob");
+    joined["t"] = json!("uj");
+    push_message(&w.mock, joined);
+    // The server's own word to this user alone.
+    let only_here = message(ENC, "b-4", T0 + 8_000, (BOB, "bob"), "not allowed here");
+    w.mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/message"),
+        json!([only_here]),
+    );
+    let gate = Gate::new();
+    *w.rooms.send_gate.lock().unwrap() = Some(gate.clone());
+    let own = send(&w.room, "on its way").unwrap();
+    let t = w.obs.wait_timeline("all rows", |t| {
+        ["b-2", "b-3", "b-4", &own]
+            .iter()
+            .all(|id| enc_row(t, id).is_some())
+    });
+    assert!(enc_row(&t, "b-4").unwrap().ephemeral);
+    for (id, lock) in [
+        ("p-1", true),
+        ("b-1", true),
+        ("b-2", true),
+        ("b-3", false),
+        ("b-4", false),
+        ("e-1", false),
+        ("o-1", false),
+        ("o-bad", false),
+        (own.as_str(), false),
+    ] {
+        let row = enc_row(&t, id).unwrap();
+        assert_eq!(row.open_lock, lock, "{id}");
+        assert!(!(row.open_lock && row.encrypted.is_some()), "{id}");
+    }
+    gate.open();
+    let t = w
+        .obs
+        .wait_timeline("sent", |t| support::rooms::is_sent(t, &own));
+    assert!(!enc_row(&t, &own).unwrap().open_lock);
+    room_says(&w.mock, false);
+    w.obs.wait_timeline("no lock in a room without", |t| {
+        asked(t).is_some() && t.rows.iter().all(|r| !r.open_lock)
+    });
+    w.room.detach();
 }

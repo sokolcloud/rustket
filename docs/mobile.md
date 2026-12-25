@@ -175,7 +175,9 @@ has succeeded, network calls return `NotInitialized`.
    over a token read later.
 
 Config edits go to one writer thread (`rustket-config`) that coalesces them
-and saves atomically (temp file and rename); `suspend` flushes it.
+and saves atomically (temp file and rename); `suspend` flushes it. The memory
+of encrypted rooms has a writer thread of its own (`rooms_kept`, Writing into
+encrypted rooms), flushed after it within the same bound.
 
 #### App settings
 
@@ -887,13 +889,15 @@ the notice.
   takes no files, `FileUpload_Enabled`), `OffInDirectMessages`
   (`FileUpload_Enabled_Direct` off and this is a direct message) or
   `Blocked` (the room takes no messages from the user: `send` says why) or
-  `Encrypted` (an end-to-end encrypted room: this version sends no files
-  there, `send_file` is refused `EncryptionRequired`).
+  `Encrypted` (files may not go unencrypted into this encrypted room and this
+  device cannot encrypt them: `send_file` is refused
+  `FilesMustBeEncrypted`).
   `RoomHeader.upload_max_bytes`: the server's `FileUpload_MaxFileSize`,
   `None` without a limit (Sending files, below).
 - `RoomHeader.send` (`SendAvailability`): `Allowed`, or why the composer is
-  disabled: `EncryptionRequired { block }`, `NotJoined`, `Archived`, `Muted`,
-  `ReadOnly`, `YouBlocked`, `BlockedByPartner`. `block` (`EncryptionBlock`)
+  disabled: `EncryptionRequired { block }`, `AskUnencrypted { why, key_locked }`
+  (a question to the person: Writing into encrypted rooms, below), `NotJoined`,
+  `Archived`, `Muted`, `ReadOnly`, `YouBlocked`, `BlockedByPartner`. `block` (`EncryptionBlock`)
   says what an encrypted room waits for, as the desktop's composer says it:
   `SettingsUnknown`, `RoomUnknown`, `Locked` (the passphrase), `WaitingKeys`
   (the room's key), `Unavailable`. `RoomHeader.encryption` (`RoomEncryption`):
@@ -913,7 +917,9 @@ the notice.
   `Decrypted`, or `DecryptedPlaintextEdited` (the server's copy also
   carries plain text, an edit made by a client that does not encrypt, or
   the row quotes a message that was not encrypted);
-  `None` on every other row. `MessageRow.collapsed` (`Collapsed`) is set
+  `None` on every other row. `MessageRow.open_lock` is the opposite mark: in
+  a room that is encrypted now, a person's message that did not come
+  encrypted (`docs/e2e.md` §7.6.1, The open lock). `MessageRow.collapsed` (`Collapsed`) is set
   on a row whose author the user ignores in this room (`IgnoredAuthor`,
   the subscription's `ignored` list) or is the partner the user blocked in
   this direct room (`BlockedAuthor`, the subscription's `blocker`); never
@@ -2076,8 +2082,9 @@ document into the cache first), the
 name the room shows (empty: the path's last component), the type when
 the host knows it, and a picture's sides as it is shown, turned by its EXIF data
 (they go only into an encrypted message's payload as `image_dimensions`; the server
-measures the files it can read). `FileOptions { text, description }`: the message sent
-with the file (`msg`) and its caption (`description`). The call answers the
+measures the files it can read). `FileOptions { text, description, readable }`: the message sent
+with the file (`msg`), its caption (`description`), and the person's yes to a
+file that goes out readable although the room is encrypted (Encrypted files, below). The call answers the
 upload's id once its row is in the uploads.
 
 - Refused with nothing registered (no request, no row), in this order:
@@ -4191,10 +4198,11 @@ What a host reads:
   are built from the quoted messages (at most 16 KiB of each, then "…"),
   never from what the sender put into the message (`docs/e2e.md` §7.7).
 - `RoomHeader.encryption` (`RoomEncryption { encrypted, key, body, sending,
-  can_toggle, can_reset_key, files_encrypted }`; `can_toggle` and
+  can_toggle, can_reset_key, files_encrypted, marked }`; `can_toggle` and
   `can_reset_key`: Changing the keys, below; `files_encrypted`: Encrypted
   files, below):
-  `encrypted` the room is end-to-end encrypted (show a lock in the header);
+  `encrypted` the room is end-to-end encrypted; `marked` show its key in the
+  header (false while the question below is open, and after a yes to it);
   `key` (`RoomKeyState`): `Off` (not encrypted, or the server has
   encryption off), `Locked` (the account's keys are not loaded),
   `Establishing`, `WaitingKeys`, `Ready`, `Failed`; `body`
@@ -4225,14 +4233,40 @@ read when the call is made:
 - `RoomHeader.encryption.sending` (`SendEncryption`) says at each moment
   what a send would do: `Encrypted` (texts are encrypted), `NotEncrypted`
   (the server allows unencrypted messages, `E2E_Allow_Unencrypted_Messages`,
-  and the room's key is not usable: texts go as plain text, as on the
-  desktop; say so near the composer, and send nothing until it does) or
+  the room's key is not usable and the person agreed: texts go as plain
+  text; say so near the composer, and send nothing until it does),
+  `Agreed` (plain text into a room that was encrypted, or whose server
+  switched encryption off, because the person agreed: the empty field says
+  `room_composer.placeholder_room_readable`) or
   `Off` (not an encrypted room, or nothing can be sent: `send` says why;
   also where the user may not post at all).
 - `RoomHeader.send` is `Allowed` when a text can be sent, else
-  `EncryptionRequired { block }` with what the room waits for. A call made
-  then is refused `EncryptionRequired` with nothing sent.
-- `NotEncrypted` holds only once the device knows it has no key for the
+  `EncryptionRequired { block }` with what the room waits for, or
+  `AskUnencrypted { why, key_locked }`: the question before unencrypted text
+  goes into a room that was encrypted (the core's rule, `docs/e2e.md`
+  §7.6.1). A call made then is refused `EncryptionRequired` with nothing
+  sent.
+- The question: `why` (`UnencryptedReason`) is `RoomOff` (`e2e.ask_room_off`),
+  `ServerOff` (`e2e.ask_server_off`) or `NoKey` (`e2e.ask_no_key`, with
+  `e2e.ask_key_password` where `key_locked`, else `e2e.ask_key_member`).
+  Show it where the composer stands, with what is typed still in sight, and
+  one button (`e2e.ask_agree`) that takes no tap in its first 800 ms in
+  sight, nor in the 800 ms after something stood over it.
+  `Room.write_unencrypted(why)`, of a room or a thread, is the yes. It names
+  the reason the person saw: one that is not open any more is
+  `Refused { EncryptionChanged }` and changes nothing. The answer comes with
+  the header that allows sending. It holds for the room and all its threads
+  and is remembered (below); encryption that comes back takes it back.
+- The yes sends nothing that was accepted encrypted: such a row's
+  `retry_send` stays `EncryptionRequired`, such a file stays `Failed`. A file
+  accepted as it is that failed on the question (`UploadRow.asks`) starts
+  again by itself. The facade keeps no other text waiting: a row fails or is
+  sent, and the person retries it.
+- The person's own `Room.set_encrypted(false)` is the answer for that
+  switch-off once the server took it (its confirmation says what follows);
+  `set_encrypted(true)` and a room created encrypted count as encrypted from
+  the server's answer on.
+- `NotEncrypted`, and the question `NoKey`, hold only once the device knows it has no key for the
   room: the account's keys wait for the passphrase, or they are loaded and
   the room's own handshake ended without a key (it waits for another
   member, or failed). While the app is suspended, after a session start
@@ -4253,20 +4287,49 @@ read when the call is made:
   `EncryptionRequired` while the room's key is not usable, also where the
   server allows unencrypted messages (a message accepted as plain text may
   be encrypted by a later retry).
+- An edit keeps what it began with. `edit_source` notes for the account
+  whether the message was shown decrypted then (`account::actions::Edits`, the
+  newest 64); if it was, `edit` encrypts or is
+  refused `EditUnavailable`, whatever copy of the message the server sent
+  since and whatever was agreed. Without a note (a host that kept its field
+  over a restart, or never asked) an `edit` of a message that is not shown
+  decrypted is refused `EditStartUnknown` in a room known to have been
+  encrypted: the person copies the text, cancels and begins the edit again
+  (`edit_source`). The host passes nothing and is not relied on.
 - `edit` and `edit_source` of an encrypted message: only one's own message
   this account shows decrypted, in the room it belongs to; refused
   `EditUnreadable` (not decrypted here), `EditUnavailable` (the room's key
-  is not usable), `EditPlaintextRefused` (a plaintext message in a room
-  whose server does not allow unencrypted messages), `EncryptedTooLarge`,
+  is not usable), `EditPlaintextRefused` (a plaintext message where a new
+  one would not go out unencrypted), `EncryptedTooLarge`,
   `EncryptionRequired` (the room waits for its keys). The new text is
   encrypted before anything is sent; the row shows the decrypted edit.
 - A quote of a decrypted message travels inside the ciphertext; a quote of
   one that is not decrypted is `InvalidArgument`. `message_actions` offers
   edit and quote of decrypted messages where the call would go, never a
   link, a forward or a selection of an encrypted message.
-- Slash commands and their suggestions stay refused in every encrypted
-  room (`EncryptionRequired`), also where the server allows unencrypted
-  messages. Files follow the web's rule (Encrypted files below).
+- Slash commands and their suggestions are refused wherever messages go out
+  encrypted, wait for a key or wait for the question (`EncryptionRequired`):
+  they run only where a message would go out readable too, so also after a
+  yes. Files follow the web's rule (Encrypted files below).
+
+What is remembered (`account/kept.rs`): the core's memory of encrypted rooms
+(`e2e::memory`) in `<HostDirs.config_dir>/encrypted-rooms/<server id>.json`,
+in the desktop's format, for all accounts of the server. It is read when an
+account signs in or is restored, on a blocking thread, and until that read
+ended the actor takes nothing from its session and opens no offline cache, so
+no room is shown or decided without it. A file that cannot be read now is
+tried again every 5 s; every readable room asks meanwhile. Writes go to one
+thread of the app (`rustket_core::e2e::keeper::Keeper`,
+`AppShared::rooms_kept`), which `suspend` waits for beside the config's flush
+and the end of the app finishes, at most 5 s. A sign-out and a purge keep the
+file, `remove_server` deletes it (the next start, where the app ended before
+that: files of servers not in the config go), and `encrypted_rooms_kept` in the config says that
+there was one: missing then, it counts as lost and every room asks.
+`clean_first_start` has nothing to do with it: the file goes with the app's
+directory, and a server added again has a new id. The Android app takes part
+in no backup and no transfer to another device (`allowBackup="false"` and the
+extraction rules), so the file never reaches another installation without
+the rest.
 
 The typed text of an encrypted room is never written anywhere: a pending
 or failed row lives in memory only (the offline cache saves no pending
@@ -4378,21 +4441,38 @@ What the host shows (from `RoomHeader`, before a file is picked):
 
 | header | a file sent now | show |
 |---|---|---|
-| `encryption.encrypted` false | as it is (not an encrypted room) | nothing |
+| `encryption.encrypted` false | as it is (not an encrypted room) | nothing; after a yes (`sending` `Agreed`) the warning below |
 | encrypted, `upload` `Allowed`, `files_encrypted` true | encrypted | "files are sent encrypted" |
-| encrypted, `upload` `Allowed`, `files_encrypted` false | **as it is**: the server keeps files unencrypted and allows unencrypted messages (texts may still go encrypted, `sending` `Encrypted`), or the key is not usable here (`sending` `NotEncrypted`), or encryption is off on the server (`sending` `Off`) | a warning before a file is picked and beside each file in the confirmation: "files, and the message sent with them, are sent unencrypted in this room" |
+| encrypted, `upload` `Allowed`, `files_encrypted` false | **as it is**: the server keeps files unencrypted and allows unencrypted messages (texts may still go encrypted, `sending` `Encrypted`), or the key is not usable here (`sending` `NotEncrypted`), or encryption is off on the server (`sending` `Agreed`). In the first two cases refused `EncryptionChanged` without `FileOptions.readable` | a warning before a file is picked and beside each file in the confirmation: "files, and the message sent with them, are sent unencrypted in this room"; the confirmation's button says "Send unencrypted" (`room_composer.upload.send_readable`), takes a tap only once it was in sight, and alone passes `readable` |
 | encrypted, `upload` `Encrypted` | refused `FilesMustBeEncrypted` | no attach; `e2e.files_unencrypted_refused` |
+| `send` `AskUnencrypted`, `upload` `Blocked` | refused `EncryptionRequired` | no attach; an open confirmation shows the question, and its button ("Send unencrypted") is the yes and sends |
 | encrypted, `upload` `Blocked` | refused (`send` says why: `EncryptionRequired { block }`, or the room's own refusal) | no attach; the composer's notice |
 | `upload` `Off`, `OffInDirectMessages` | refused `UploadsOff` | no attach |
 
-The desktop warns in none of these: its upload dialog says nothing about
-encryption, and only where texts go unencrypted (`sending` `NotEncrypted`)
-its composer shows "Messages are sent unencrypted until the room key is
+The desktop's upload dialog warns and has such a button where a file goes
+readable although the room encrypts or this device has no key
+(`outgoing::file_goes_readable`); where texts go unencrypted (`sending`
+`NotEncrypted`) its composer shows "Messages are sent unencrypted until the room key is
 available" (`e2e.composer_unencrypted`, above the editor, `e2e::room::composer_hint`).
 The header and the decision are read from one state, so the header the
-host last got matches what `send_file` does then; a setting that changes
-between the host's reading and its call is not caught (a file then
-accepted unencrypted is not sealed).
+host last got matches what `send_file` does then. A setting that changes
+between the host's reading and its call is caught by `FileOptions.readable`
+(default false), which a host passes only from the button "Send
+unencrypted": without it a file that would go out readable by the same rule
+(`outgoing::file_goes_readable`) is `Refused { EncryptionChanged }` when it is
+accepted, at its start and at a retry, its texts with it. The yes stays with
+the upload: a retry of an agreed file goes on, one that was not agreed to is
+discarded and sent anew from the confirmation. `Room.write_unencrypted` agrees
+for the files its question stopped (`UploadRow.asks`), and after a yes to a
+switched-off encryption (`sending` `Agreed`) files go as texts do, with or
+without `readable`: that question names them. Send those without it: that yes
+ends when encryption is back, and a file still waiting then is asked about anew.
+`readable` never makes a file go out readable that can go encrypted.
+
+The iPhone app has no composer yet. The one it gets shows the warning and its
+own button by this table, with the time the question's button takes, and sends
+with `readable` from there only; until then such a file ends with the sentence
+of `EncryptionChanged`.
 
 An encrypted upload (`e2e::files::upload`):
 
@@ -4529,6 +4609,8 @@ server's removal (a failed or slow ask counts as `true`). `Loading` is no
 change of state for these screens: every suspension and session restart
 passes through it. `SearchHit` and the thread list's rows carry no
 decrypted mark, so the message lists show no lock.
+The question stands in the composer's place (`QuestionPanel`) and in the send
+sheet, and an open lock beside the time of a row with `open_lock`.
 
 #### Refusals
 
@@ -4552,8 +4634,10 @@ have no default branch that would hide one. `Refusal`, with the sentence each wa
 | `Encrypted` | the message is end-to-end encrypted and this version does not give its link; `Room.search` in an encrypted room (the server cannot search it) | "Not available for encrypted messages." (for a search: "Messages of encrypted rooms cannot be searched.") |
 | `EncryptedTooLarge` | `send`, `retry_send`, `edit` in an encrypted room: the encrypted message would be larger than a client keeps | "This message is too long to send." |
 | `EditUnreadable` | `edit`, `edit_source`: the encrypted message is not decrypted on this device | the desktop's "This encrypted message cannot be edited here" |
-| `EditUnavailable` | `edit`, `edit_source`: the room's key is not usable for an edit | the desktop's "Encrypted messages can't be edited until the room's encryption key is available" |
-| `EditPlaintextRefused` | `edit`, `edit_source`: a plaintext message in an encrypted room whose server does not allow unencrypted messages | the desktop's "This message was sent unencrypted and cannot be edited in an encrypted room" |
+| `EditUnavailable` | `edit`, `edit_source`: the room's key is not usable for an edit; `edit` of a message that was shown decrypted when its edit began and is not any more | the desktop's "Encrypted messages can't be edited until the room's encryption key is available" |
+| `EditStartUnknown` | `edit` of a message that is not shown decrypted, whose beginning is not known (the app was restarted under it), in a room that was encrypted | "The app was restarted during this edit. Copy your text, cancel, and edit the message again." |
+| `EncryptionChanged` | `Room.write_unencrypted`: the question the person answered is not the open one any more; `send_file`, `retry_upload`, an upload's start: the file would go out readable in an encrypted room and `FileOptions.readable` was not set | "The encryption has just changed. Look at what the room says now." |
+| `EditPlaintextRefused` | `edit`, `edit_source`: a plaintext message in an encrypted room where new messages do not go out unencrypted | the desktop's "This message was sent unencrypted and cannot be edited in an encrypted room" |
 | `FileHashMismatch` | `download`, `fetch_asset`: a decrypted encrypted file does not match its hash; nothing kept | the desktop's "The decrypted file does not match its checksum" |
 | `FileKeyMissing` | `download`, `fetch_asset`: an encrypted file's address whose key this account does not hold; no request | the desktop's "The key of this encrypted file is not available" |
 | `ImageTooLarge` | `fetch_asset`: an encrypted picture over 8 MiB (use `download`) | the desktop's "The image is too large" |
@@ -5758,6 +5842,23 @@ the browser or in the provider's own app. The rules are the core's
    reports as usual, and `reading` and `first_unread_id` say so (Marking
    read, above).
 
+#### Changes for hosts in the question slice
+
+1. `SendAvailability.AskUnencrypted { why, key_locked }` (new): the question
+   before unencrypted text goes into a room that was encrypted. A host whose
+   `when` or `switch` has a default would show no reason and no way out: show
+   the question and call `Room.write_unencrypted(why)` (new) on its button.
+2. `SendEncryption.Agreed` (new) and `RoomEncryption.marked` (new; draw the
+   header's key by it, no longer by `encrypted`).
+3. `Refusal.EncryptionChanged` (new), `UploadRow.asks` (new: say that the file
+   goes out after the yes) and `MessageRow.open_lock` (new).
+4. `edit` of an unencrypted message may be refused `EditUnavailable`, or
+   `EditStartUnknown` (new), where it went out before: `edit_source` begins
+   every edit.
+5. `FileOptions.readable` (new, default false): a file that goes out readable
+   although the room is encrypted is refused `EncryptionChanged` without it.
+   Set it only from a button that says so (Encrypted files, above).
+
 #### Signing out and removing a server
 
 - `logout(everywhere)`: allowed while `SignedIn`, `Suspended`, `Restoring`
@@ -6113,7 +6214,10 @@ encrypted with a key that never leaves the device.
   too: the actor replaces an `Arc` under it, the call clones the `Arc`, and
   the old copy is dropped after the lock. The password policy that
   `Account.check_password` reads (`AccountShared`'s `password_policy`) is
-  such a leaf lock as well.
+  such a leaf lock as well. The writer of the encrypted rooms' memory
+  (`AppShared::rooms_kept`) has no lock: it is fed through a channel, which a
+  caller may do under any lock. Its file is read and its flush waited for on a
+  blocking thread with no lock held.
   The core's `retry_keyring` follows the same rule (Secrets, Fallback).
 - **A login that succeeds is used or revoked.** A login superseded or
   cancelled while its request ran, a poll result that comes after its
@@ -6504,7 +6608,8 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `signout.rs` | Logout and revoking, the purge with a failing store, removing a server |
 | `files.rs` | `Account.download`: the path's layout and modes (Unix), the account's credentials and not the address's, an answer from the disk (no request, the same type, the file marked as used), hostile names (separators, `..`, a bidi override, 300 Cyrillic letters cut with the extension, an empty name, over 4 KiB refused), foreign addresses (no request, no address in the error), signed out, `max_bytes` by `Content-Length`, by the body and on the disk, progress (`(0, total)` first, the final count last, before the answer), a refusing listener (`Cancelled`), a Kotlin cancellation and a body cut short (no part file), an unwritable directory (`Storage { Denied }`, Unix), four at once (the fifth asks once one ended; a sixth cancelled while it waits never asks), a sign-out during a transfer (`NotSignedIn`, no file left), the account stopping (`AccountStopped`), `remove_server`, the start's sweep |
 | `uploads.rs` | `Room.send_file`: every refusal with nothing registered (no request, no row; no path or name in an error), uploads off and off in a direct message (the header agrees), a file's row listed before the answer and showing the whole file sent while the server holds its answer, then gone, `msg` and `description` in the confirm body and no `tmid` or `tshow`, the message shown once (also when the stream brings it), a thread's file with `tmid` and only in the thread's list, failures of step 1 and step 2 (the row stays, a retry sends both steps, discard), the server's refusal codes as kinds, a file removed before a retry (`InvalidArgument`, no request; the host's file untouched), two at once (the others wait, start once one ends), cancel while waiting and while running (no request, nothing posted), a handle opened later lists the upload, `UploadFailed` once with no handle open, a sign-out stops the uploads (nothing posted after it, an empty list after the next sign-in), at most 50 unfinished, nothing of the file in a log line; `uploads_active` and `uploads_summary` through every end (posted, failed, a retry, cancels, a room that went, a sign-out, a removed server), which name nothing; `cancel_uploads` (the waiting one does not start, the failed one stays), also beside sends and a retry; plain files that finish while suspended with no session opened |
-| `encryption_files.rs` | Encrypted files (Encrypted files): a received file's row (decrypted name, type, size, an opaque address with no key in its `Debug`), its download decrypted into the cache with its type and answered again from the disk, no ciphertext kept; a hash mismatch, a body cut short and a refused transfer keep nothing; a changed token and another account's address refused `FileKeyMissing` with no request; a cancel and a sign-out mid-download keep no part file; no file from a message not decrypted or from a plain message naming a marked address; a picture previewed in memory and one over 8 MiB `ImageTooLarge`; the files list's readable, unreadable and plain uploads; an encrypted upload whose requests, log and files hold no name, text, description or plaintext byte, with the confirm's fields and the posted row decrypted; the temporary file gone after a failure, a retry (new key) and a cancel; a left temporary file swept at the next start; `FilesMustBeEncrypted`, locked keys and the unencrypted-files mode sending nothing; a file accepted encrypted that waits while files turn plain failing `EncryptionRequired` with nothing sent, one accepted plain going encrypted when files turn encrypted before its start, a sealed retry refused; marked addresses only at the top of decrypted messages (not a plain quote's avatar, not nested, no marker kept on an unencrypted payload attachment, none for an unreadable key); file keys forgotten at a sign-out; a tampered picture not previewed; the header's three cases of an encrypted room against what `send_file` does; a suspension: the running upload posts encrypted, a waiting one starts under the key it holds (also with unencrypted messages allowed, and while a resume still loads the keys), a retry is refused until the resume, a server that came to keep files unencrypted fails the sealed file, a file accepted plain goes out encrypted when the room asks for it, a sign-out leaves nothing |
+| `encryption.rs`, the question | The room's switch-off, the server's and a missing key: nothing goes out before the yes, a yes to another or an old reason refused, what was accepted encrypted never follows; its memory over a restart, a suspension, a sign-out and a second person, gone with the server; an edit whose message was replaced by an unencrypted copy refused; `MessageRow.open_lock` per row |
+| `encryption_files.rs` | Encrypted files (Encrypted files): a received file's row (decrypted name, type, size, an opaque address with no key in its `Debug`), its download decrypted into the cache with its type and answered again from the disk, no ciphertext kept; a hash mismatch, a body cut short and a refused transfer keep nothing; a changed token and another account's address refused `FileKeyMissing` with no request; a cancel and a sign-out mid-download keep no part file; no file from a message not decrypted or from a plain message naming a marked address; a picture previewed in memory and one over 8 MiB `ImageTooLarge`; the files list's readable, unreadable and plain uploads; an encrypted upload whose requests, log and files hold no name, text, description or plaintext byte, with the confirm's fields and the posted row decrypted; the temporary file gone after a failure, a retry (new key) and a cancel; a left temporary file swept at the next start; `FilesMustBeEncrypted`, locked keys and the unencrypted-files mode sending nothing; a file accepted encrypted that waits while files turn plain failing `EncryptionRequired` with nothing sent, one accepted plain going encrypted when files turn encrypted before its start, a sealed retry refused; marked addresses only at the top of decrypted messages (not a plain quote's avatar, not nested, no marker kept on an unencrypted payload attachment, none for an unreadable key); file keys forgotten at a sign-out; a tampered picture not previewed; the header's three cases of an encrypted room against what `send_file` does; a suspension: the running upload posts encrypted, a waiting one starts under the key it holds (also with unencrypted messages allowed, and while a resume still loads the keys), a retry is refused until the resume, a server that came to keep files unencrypted fails the sealed file, a file accepted plain goes out encrypted when the room asks for it, a sign-out leaves nothing; the question: a file accepted encrypted stays failed also after the yes, one accepted as it is waits with it and goes by itself |
 | `find.rs` | The find slice's reads: `find` (an empty text with no request, the own rooms merged with the server's rows in the switcher's order, hidden and archived rooms marked, a person whose direct room is hidden, a failed, refused or rate-limited server part keeping the own rooms, one request at a time with a newer call replacing the waiting one, a Kotlin cancellation freeing the search, two accounts searching on their own), `directory` (each kind against the dev server's payloads in `tests/fixtures/f7/`, the ability gate with no request, joined rows, the service room left out, rows over the bounds), `check_room_name` (each answer, `rooms.nameExists` only for a valid name), `abilities` following the permissions stream, the refusals before a request (long texts, sorts a kind does not offer, signed out, cleartext refused while the session runs), no search text in a log line; the writes: `open_target` of a known room and by name with no request, an unjoined room as a preview (its header's `join` with a code, not listed, its history, forgotten once detached), a hidden room shown again (`rooms.open`), a person's hidden direct room shown again and a new one made after `users.info` (`im.create` once), the refusals (an unknown room and name, an over-long id with no request, empty targets, a user nobody has with no `im.create`, the server refusing `im.create`, `create-d` missing with no request), a Kotlin cancellation leaving no handle (a preview not kept, a direct room made kept), `create_room` of both kinds as the server gets them (a group not asked to be encrypted says `encrypted: false`) and in the room list and openable at the answer, its refusals (the local name rule and the bounds with no request, `NameTaken` and `NameInvalid` from the dev server's answers without their text, `create-c` missing), `join` (a missing code with no request, a wrong one, the right one trimmed, the header turned at the answer, no code in a log line, a channel with no code, after `detach`), a sign-out answering a creation and an open in flight `NotSignedIn`; and: the directory's `next_offset` counted from the rows the server sent (the service room in the middle of a page, the last page, an empty one) and `NotConnected` before the first load, a hostile search answer capped at 50 and 50, a sign-out and a suspension answering a running and a waiting `find` at once, a failed subscription read never taken for "not joined" (an unjoined room, a hidden room with no `rooms.open`, a person's new direct room), a creation and a join waiting for the subscription the stream brings (and a join asked meanwhile answered with it), ending with the read's error, a suspension and a sign-out during the wait, `join` and `create_room` read in the reply's continuation, two joins with different codes, a room that cannot be joined (no offer, no request), a preview the server does not let the user read, a thread's header with no join, a name never opening a direct room, the `Users` rules (own name, repeats, the limit by default and by the server's setting, the exact user name, a rate-limited lookup), the bounds of a code, a member and a user name, the writes' cleartext check |
 | `links.rs` | `Account.link_target` and `Room.locate` (the search slice): permalinks on the server's address and on `Site_Url` of a room the account has (by name, by id, a `direct` path of a known room) and of a channel or group it does not have (by name, percent-decoded), with no request; `None` for a `direct` path of an unknown room, a foreign host, a host that only starts like the server's, no or an empty `msg`, another path kind, a `rocketchat://` link, an empty text and a link over 8 KiB (8 KiB read), before the first sign-in and after a sign-out; `locate` of a room's message (time, no thread, the request's `msgId`), of a thread reply on the room's and on the thread's handle, of the thread's parent, of a reply also sent to the room (its thread); an empty `tmid` and the message's own id as no thread; a group name over 255 bytes answering `None` (255 read); `MessageGone` for another room's message, a missing one, a removed one, an answer about another message and one the server refuses (without its text), `RateLimited` with its wait; ids empty or over 255 bytes refused with no request, `UnknownRoom` after `detach`, a signed-out account; a Kotlin cancellation of a held request and the next call answered; no link or id in a log line or an error |
 | `reveal.rs` | `Room.reveal` (the search slice), each history page held behind the mock's gate: a loaded message shown at once with no request; the first of 120 messages found on the third page, the pages asked one at a time and the row in the snapshot at the answer; `ts_ms` reached without the message (at once, and after one page); no more history without `ts_ms`; the cap (2,000 messages: 20 pages, then nothing more asked); pages that show nothing (3,000 thread replies) waited for without counting toward the 20, and a message behind 40 such pages shown; the bound of 100 requests in all on a room and on a thread (hidden replies); the thread's own cap of 20 pages, a failed thread page ending the seek; a loaded message the timeline does not show `NotLoaded`; a time equal to the oldest loaded message's reached with no page; a thread's parent whose fetch is in flight waited for (`Shown`; `NotLoaded` when it fails); a seek through an endless history of thread replies (ended at 100 requests, its chain at 200 pages, nothing more asked), a seek started in the middle of a chain going over the chain's end and on a thread that repeats a page (20 pages of its own); a failed page ending it with its error and a retry; a newer reveal answering the running one `Cancelled` (and no further page); a `load_older` during a seek (answered `false`, one request a page); `detach` of one of two handles, a sign-out and a suspension during a seek; a Kotlin cancellation asking no further page; a reveal before the first page waiting for it (a live message older than the page's window not taken for loaded), a removed message `Gone`; a thread handle (the parent by the thread's id, a reply two pages back) and a reply that is no row of the room; ids empty or over 255 bytes refused without echo, and `UnknownRoom` after `detach` |
@@ -7969,7 +8074,8 @@ whose first page is loaded and where no page is loading, not in a thread:
   `Other`. Only `server` has a reason, which is not shown. `refusal`: a
   `Refusal` beside `"refused"`, else null.
 - `send`: the header's `SendAvailability`, `{"encryptionRequired": block}` with
-  an `EncryptionBlock`, or null without a header.
+  an `EncryptionBlock`, `{"askUnencrypted": why}` with an `UnencryptedReason`,
+  or null without a header.
 - `quoting`: the message quotes; `notLoaded`: as in `older`.
 - `key`: the sentence's key, without its arguments.
 - Not in the table, because the two apps say something else there:

@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +48,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentDataType
@@ -55,6 +57,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -84,14 +87,18 @@ import io.github.sokolcloud.rustket.app.EncryptedRoomBody
 import io.github.sokolcloud.rustket.app.EncryptionBannerKind
 import io.github.sokolcloud.rustket.app.EncryptionLine
 import io.github.sokolcloud.rustket.app.EncryptionModel
+import io.github.sokolcloud.rustket.app.EncryptionQuestion
 import io.github.sokolcloud.rustket.app.EncryptionRules
 import io.github.sokolcloud.rustket.app.KeyRules
 import io.github.sokolcloud.rustket.app.KeysModel
 import io.github.sokolcloud.rustket.app.LeaveStep
+import io.github.sokolcloud.rustket.app.QuestionArming
+import io.github.sokolcloud.rustket.app.RoomSession
 import io.github.sokolcloud.rustket.app.SubmitRules
 import io.github.sokolcloud.rustket.app.TimedSnapshot
 import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.Encryption
+import io.github.sokolcloud.rustket.ffi.UnencryptedReason
 import kotlinx.coroutines.launch
 
 /**
@@ -749,6 +756,60 @@ fun EncryptionComposerLine(core: AppCore, serverId: String, line: EncryptionLine
             }
         }
     }
+}
+
+/**
+ * The question in the composer's place ([EncryptionRules.question]): why, the one button, and
+ * under them what is [typed], which stays as it is. A screen reader reads it in this order. A low
+ * window scrolls it.
+ */
+@Composable
+fun QuestionPanel(question: EncryptionQuestion, typed: String, session: RoomSession, clock: () -> Long) {
+    val takesTap = rememberQuestionArming(question.why, clock)
+    val busy by session.agreeing.collectAsStateWithLifecycle()
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+            QuestionText(question)
+            Button(
+                onClick = { if (takesTap()) session.writeUnencrypted(question.why) },
+                enabled = !busy,
+                modifier = Modifier.align(Alignment.End).padding(top = 8.dp).heightIn(min = 48.dp),
+            ) { Text(str(R.string.e2e_ask_agree)) }
+            if (typed.isNotBlank()) {
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text(
+                    typed,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = TYPED_LINES,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** How much of the typed text the question leaves in sight. */
+private const val TYPED_LINES = 4
+
+/** The question's words, read as one before its button. */
+@Composable
+fun QuestionText(question: EncryptionQuestion) {
+    Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+        Text(tr(question.text), style = MaterialTheme.typography.bodyMedium)
+        question.help?.let {
+            Text(tr(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+        }
+    }
+}
+
+/** Whether a tap on the button of the question [why] (or of another thing it says yes to) counts now ([QuestionArming]): the window it stands in has had the user long enough. */
+@Composable
+fun rememberQuestionArming(why: Any?, clock: () -> Long): () -> Boolean {
+    val window = LocalWindowInfo.current
+    val arming = remember(why, window) { QuestionArming(clock) }
+    LaunchedEffect(arming) { snapshotFlow { window.isWindowFocused }.collect(arming::seen) }
+    return arming::takesTap
 }
 
 /** The key mark of an encrypted room's header, said as "Encrypted". */

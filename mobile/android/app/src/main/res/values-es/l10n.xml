@@ -94,6 +94,7 @@
     <string name="app_yesterday">Ayer</string>
     <string name="cache_updating">Mostrando datos guardados mientras se conecta…</string>
     <string name="cache_updating_from">Mostrando datos guardados (%1$s) mientras se conecta…</string>
+    <string name="cache_waiting_ask">Se enviará cuando aceptes abajo escribir sin cifrar; se perderá al salir de la aplicación</string>
     <string name="connection_connecting">Conectando…</string>
     <string name="connection_failed">No se puede conectar: %1$s</string>
     <string name="connection_offline">Sin conexión</string>
@@ -173,6 +174,12 @@
     <string name="e2e_account_state_off">Desactivado</string>
     <string name="e2e_account_state_ready">Activo</string>
     <string name="e2e_account_title">Cifrado de extremo a extremo</string>
+    <string name="e2e_ask_agree">Escribir sin cifrar</string>
+    <string name="e2e_ask_key_member">Otro miembro de la sala puede darte la clave: tiene que estar conectado.</string>
+    <string name="e2e_ask_key_password">Para escribir cifrado, introduce tu contraseña E2E: con ella llega la clave.</string>
+    <string name="e2e_ask_no_key">Esta sala está cifrada, pero este dispositivo no tiene su clave. Lo que envíes ahora saldrá sin cifrar: quien controla el servidor puede leerlo.</string>
+    <string name="e2e_ask_room_off">Se ha desactivado el cifrado en esta sala. A partir de ahora, quien controla el servidor puede leer lo que escribas y los archivos que envíes aquí.</string>
+    <string name="e2e_ask_server_off">Se ha desactivado el cifrado en el servidor. A partir de ahora, quien lo controla puede leer lo que escribas y los archivos que envíes en esta sala.</string>
     <string name="e2e_banner_disabled_by_admin">El administrador desactivó el cifrado de extremo a extremo: los mensajes cifrados siguen siendo legibles, los mensajes nuevos no se cifran</string>
     <string name="e2e_banner_enter_password">Introduce tu contraseña E2E para leer y enviar mensajes cifrados</string>
     <string name="e2e_banner_enter_password_action">Introducir contraseña</string>
@@ -227,6 +234,7 @@
     <string name="e2e_msg_key_error">Este mensaje no se puede descifrar con la clave de la sala.</string>
     <string name="e2e_msg_locked">Este mensaje está cifrado de extremo a extremo. Introduce tu contraseña E2E para leerlo.</string>
     <string name="e2e_msg_no_key">Este mensaje no se puede descifrar: falta su clave tras restablecer las claves de la sala.</string>
+    <string name="e2e_msg_not_encrypted">Sin cifrar</string>
     <string name="e2e_msg_plaintext_edit">Este mensaje también contiene contenido sin cifrar</string>
     <string name="e2e_msg_unsupported">Este mensaje usa un cifrado que no se puede descifrar.</string>
     <string name="e2e_msg_waiting">Esperando la clave de cifrado de la sala…</string>
@@ -418,6 +426,7 @@
     <string name="mobile_details_unknown_outcome">No se sabe si se realizó. Revisa la lista de salas.</string>
     <string name="mobile_directory_ascending">Ascendente</string>
     <string name="mobile_directory_descending">Descendente</string>
+    <string name="mobile_e2e_answer_first">No enviado. Primero decide en la sala si quieres escribir allí sin cifrar.</string>
     <string name="mobile_e2e_change_failed">No se pudo cambiar la contraseña E2E</string>
     <string name="mobile_e2e_change_maybe_applied">Se perdió la respuesta: puede que el cambio se haya aplicado. Prueba la nueva contraseña E2E o cámbiala de nuevo.</string>
     <string name="mobile_e2e_changing_password">Cambiando la contraseña…</string>
@@ -427,6 +436,7 @@
     <string name="mobile_e2e_files_unencrypted">Los archivos y el mensaje que los acompaña se envían sin cifrar en esta sala</string>
     <string name="mobile_e2e_lost_password_hint">¿Has perdido esta contraseña? Restablece tus claves de cifrado en la aplicación web o de escritorio. Después, los mensajes cifrados anteriores no se podrán leer.</string>
     <string name="mobile_e2e_lost_password_reset_hint">¿Has perdido esta contraseña? La única salida es restablecer tus claves de cifrado. Después, los mensajes cifrados anteriores no se podrán leer.</string>
+    <string name="mobile_e2e_only_encrypted">Se escribió para enviarse cifrado y nunca se envía sin cifrar</string>
     <string name="mobile_e2e_remove_signed_out_body">En este dispositivo sigue guardada una contraseña de cifrado que nunca se guardó en otro lugar, y se borrará. Para verla y guardarla, cancela e inicia sesión de nuevo.</string>
     <string name="mobile_e2e_remove_unsure">Puede que una contraseña de cifrado de extremo a extremo de este espacio de trabajo aún no esté guardada, y ahora no se puede mostrar. Se borra de este dispositivo al quitar este espacio de trabajo y, sin ella, los mensajes cifrados no se podrán leer cuando vuelvas a añadirlo e iniciar sesión.</string>
     <string name="mobile_e2e_reset_done">%1$s. %2$s</string>
@@ -623,7 +633,9 @@
     <string name="mobile_refusal_app_command">Este comando todavía no se puede ejecutar en esta aplicación.</string>
     <string name="mobile_refusal_call_over">Esta llamada ha finalizado o ya no está disponible.</string>
     <string name="mobile_refusal_command_not_sent">Los comandos no se pueden enviar como mensaje.</string>
+    <string name="mobile_refusal_edit_start_unknown">La aplicación se reinició durante esta edición. Copia tu texto, cancela y vuelve a editar el mensaje.</string>
     <string name="mobile_refusal_encrypted">No disponible para mensajes cifrados.</string>
+    <string name="mobile_refusal_encryption_changed">El cifrado acaba de cambiar. Mira lo que dice ahora la sala.</string>
     <string name="mobile_refusal_encryption_passphrase_weak">La contraseña de cifrado no cumple los requisitos.</string>
     <string name="mobile_refusal_file_too_large">Este archivo es demasiado grande.</string>
     <string name="mobile_refusal_file_type_not_allowed">Aquí no se pueden enviar archivos de este tipo.</string>
@@ -933,6 +945,8 @@
     <string name="room_composer_join">Unirse</string>
     <string name="room_composer_join_code">Código de acceso</string>
     <string name="room_composer_placeholder">Mensaje</string>
+    <string name="room_composer_placeholder_room_readable">Sin cifrar: mensaje a %1$s</string>
+    <string name="room_composer_placeholder_thread_readable">Sin cifrar: responder en el hilo</string>
     <string name="room_composer_quoting">Cita de %1$s</string>
     <string name="room_composer_save">Guardar</string>
     <string name="room_composer_send">Enviar</string>
@@ -944,6 +958,7 @@
     <string name="room_composer_upload_disabled">La subida de archivos está desactivada aquí.</string>
     <string name="room_composer_upload_empty">El archivo está vacío.</string>
     <string name="room_composer_upload_message_hint">Mensaje opcional con el archivo</string>
+    <string name="room_composer_upload_send_readable">Enviar sin cifrar</string>
     <string name="room_composer_upload_too_large">El archivo es demasiado grande (máximo %1$s).</string>
     <string name="room_header_room_info">Información de la sala</string>
     <string name="room_header_search">Buscar mensajes</string>

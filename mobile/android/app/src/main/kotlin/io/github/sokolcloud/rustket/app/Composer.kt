@@ -6,7 +6,9 @@ import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.Refusal
+import io.github.sokolcloud.rustket.ffi.RoomHeader
 import io.github.sokolcloud.rustket.ffi.SendAvailability
+import io.github.sokolcloud.rustket.ffi.SendEncryption
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,6 +20,7 @@ object SendText {
     fun blocked(send: SendAvailability): LocalizedText? = when (send) {
         SendAvailability.Allowed -> null
         is SendAvailability.EncryptionRequired -> EncryptionRules.blockText(send.block)
+        is SendAvailability.AskUnencrypted -> EncryptionRules.questionText(send.why)
         SendAvailability.NotJoined -> text("room_composer.block.not_subscribed")
         SendAvailability.Archived -> text("room_composer.block.archived")
         SendAvailability.Muted -> text("room_composer.block.muted")
@@ -28,12 +31,14 @@ object SendText {
 
     /**
      * Why a send was refused as `EncryptionRequired`: the header's block when it says one, else
-     * that encryption is not ready (the keys went while the message was on its way: it was not
-     * sent, never as plain text).
+     * that the question in the composer's place comes first, else that encryption is not ready
+     * (the keys went while the message was on its way: it was not sent, never as plain text).
      */
-    fun encryptionRequired(send: SendAvailability?): LocalizedText =
-        (send as? SendAvailability.EncryptionRequired)?.let { EncryptionRules.blockText(it.block) }
-            ?: text("e2e.composer_unavailable")
+    fun encryptionRequired(send: SendAvailability?): LocalizedText = when (send) {
+        is SendAvailability.EncryptionRequired -> EncryptionRules.blockText(send.block)
+        is SendAvailability.AskUnencrypted -> text("mobile.e2e.answer_first")
+        else -> text("e2e.composer_unavailable")
+    }
 
     /**
      * Why `send` or `retry_send` refused (thrown), or why a row failed (`Delivery.Failed`).
@@ -78,10 +83,19 @@ object SendText {
         is FfiException.InvalidArgument -> text("mobile.composer.command_bad_params")
         is FfiException.UnknownRoom -> text("room_timeline.not_sent")
         // Commands never run in an end-to-end encrypted room; a header that refuses sending says why.
-        is FfiException.EncryptionRequired ->
-            (send as? SendAvailability.EncryptionRequired)?.let { EncryptionRules.blockText(it.block) } ?: text("mobile.e2e.slash_unavailable")
+        is FfiException.EncryptionRequired -> when (send) {
+            is SendAvailability.EncryptionRequired, is SendAvailability.AskUnencrypted -> encryptionRequired(send)
+            else -> text("mobile.e2e.slash_unavailable")
+        }
         is FfiException -> failure(e, send)
         else -> text("room_timeline.not_sent")
+    }
+
+    /** Why "Retry" of a message was refused: one accepted encrypted never goes out otherwise, also after a yes in the room ([header]). */
+    fun retryRefused(e: FfiException, header: RoomHeader?): LocalizedText {
+        val encrypts = header?.encryption?.sending == SendEncryption.ENCRYPTED
+        val only = e is FfiException.EncryptionRequired && header?.send == SendAvailability.Allowed && !encrypts
+        return if (only) text("mobile.e2e.only_encrypted") else failure(e, header?.send)
     }
 
     fun failure(

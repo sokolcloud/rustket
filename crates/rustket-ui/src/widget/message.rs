@@ -41,6 +41,9 @@ pub struct MessageRowProps<'a, Message> {
     /// Role/bot chips next to the author name.
     pub author_badges: Vec<Element<'a, Message>>,
     pub timestamp: String,
+    /// An open lock beside the time: the message came unencrypted into an
+    /// encrypted room.
+    pub open_lock: bool,
     pub edited: bool,
     pub pinned: bool,
     pub starred: bool,
@@ -70,7 +73,8 @@ pub struct MessageRowProps<'a, Message> {
     pub is_failed: bool,
     pub failed_label: String,
     pub retry: Option<(String, Message)>,
-    /// Tooltips for the edited/pinned/starred markers (i18n).
+    /// Tooltips for the open lock and the edited/pinned/starred markers (i18n).
+    pub open_lock_label: String,
     pub edited_label: String,
     pub pinned_label: String,
     pub starred_label: String,
@@ -92,6 +96,7 @@ impl<'a, Message> MessageRowProps<'a, Message> {
             author: author.into(),
             author_badges: Vec::new(),
             timestamp: timestamp.into(),
+            open_lock: false,
             edited: false,
             pinned: false,
             starred: false,
@@ -110,6 +115,7 @@ impl<'a, Message> MessageRowProps<'a, Message> {
             is_failed: false,
             failed_label: "Message not sent".into(),
             retry: None,
+            open_lock_label: "Not encrypted".into(),
             edited_label: "Edited".into(),
             pinned_label: "Pinned".into(),
             starred_label: "Starred".into(),
@@ -125,6 +131,11 @@ fn marker<'a, Message: 'a>(i: Icon, label: &str) -> Element<'a, Message> {
         label.to_owned(),
         TooltipPosition::Top,
     )
+}
+
+/// The open lock beside a time, in its grey, with `label` as its tooltip.
+pub fn open_lock<'a, Message: 'a>(label: &str) -> Element<'a, Message> {
+    marker(Icon::LockOpen, label)
 }
 
 /// A read mark under `look`: one check ([`ReadMark::NotEveryone`]) or two,
@@ -232,6 +243,9 @@ pub fn message_row<'a, Message: Clone + 'a>(
         ]
         .spacing(SPACE_2)
         .align_y(Alignment::Center);
+        if p.open_lock {
+            when = when.push(open_lock(&p.open_lock_label));
+        }
         if p.edited {
             when = when.push(marker(Icon::Pencil, &p.edited_label));
         }
@@ -264,6 +278,9 @@ pub fn message_row<'a, Message: Clone + 'a>(
         .align_y(Alignment::Start);
     // Sequential rows show their markers at the end of the body.
     if p.is_sequential {
+        if p.open_lock {
+            body_row = body_row.push(open_lock(&p.open_lock_label));
+        }
         if p.edited {
             body_row = body_row.push(marker(Icon::Pencil, &p.edited_label));
         }
@@ -834,6 +851,21 @@ mod overflow_tests {
         let line = &o.node.children()[0].children()[1].children()[0];
         let last = line.children().len() - 1;
         bounds_at(&o.node, &[0, 1, 0, last]).unwrap_or_else(|| panic!("{sequential}"))
+    }
+
+    #[test]
+    fn an_open_lock_makes_no_row_taller() {
+        let r = &mut renderer();
+        for sequential in [false, true] {
+            let mut height = |open_lock: bool| {
+                let mut p = props("Alice", "alice", "ok");
+                p.is_sequential = sequential;
+                p.open_lock = open_lock;
+                check(r, message_row(p), 440.0, 400.0).node.size().height
+            };
+            let plain = height(false);
+            assert!((height(true) - plain).abs() < 0.5, "{sequential}");
+        }
     }
 
     #[test]

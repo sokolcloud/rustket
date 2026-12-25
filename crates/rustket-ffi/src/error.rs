@@ -291,11 +291,24 @@ pub enum Refusal {
     /// edited until the room's encryption key is available"
     /// (`e2e.edit_unavailable`).
     EditUnavailable,
+    /// `edit` of an unencrypted message in a room that was encrypted: this
+    /// process does not know what the message was as the edit began (the app
+    /// was restarted under it). Nothing was sent: keep the text, and let the
+    /// person copy it and begin the edit again (`edit_source`). Sentence:
+    /// `mobile.refusal.edit_start_unknown`.
+    EditStartUnknown,
     /// `edit`, `edit_source`: a message sent unencrypted, in a room that
     /// must stay encrypted (it cannot become an encrypted one). Sentence:
     /// "This message was sent unencrypted and cannot be edited in an
     /// encrypted room" (`e2e.edit_plaintext_refused`).
     EditPlaintextRefused,
+    /// `Room.write_unencrypted`: the reason the person agreed to is not the
+    /// open question any more. Nothing was agreed to; the header says what
+    /// holds now. `Room.send_file`, `retry_upload` and a failed upload's row:
+    /// the file would go out readable although the room is encrypted, and
+    /// `FileOptions.readable` did not say that the person agreed. Sentence:
+    /// `mobile.refusal.encryption_changed`.
+    EncryptionChanged,
     /// `Account.encryption_change_passphrase`: the new passphrase misses a
     /// rule of `encryption_passphrase_rules`. Nothing was sent. Sentence:
     /// "The passphrase does not meet the rules."

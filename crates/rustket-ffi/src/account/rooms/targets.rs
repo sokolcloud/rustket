@@ -36,8 +36,8 @@ use std::time::Duration;
 use rocketchat::RestClient;
 use rocketchat::models::{Room as RcRoom, RoomType, Subscription};
 use rocketchat::rest::{CreateRoom, UserLookup};
-use rustket_core::create_room::extra_data;
 use rustket_core::create_room::names::check_room_name;
+use rustket_core::create_room::{extra_data, private_encryption};
 use rustket_core::open::{Opened, Target, local, local_dm};
 use rustket_core::permissions;
 use rustket_core::workspace::RoomEntry;
@@ -114,8 +114,9 @@ pub(crate) enum TargetDone {
 pub(in crate::account) struct Targets {
     /// `open_target` calls, by handle.
     opening: HashMap<u64, Pending>,
-    /// `create_room` calls, by number.
-    creating: HashMap<u64, Reply<String>>,
+    /// `create_room` calls, by number, and whether the room was asked for as
+    /// encrypted.
+    creating: HashMap<u64, (Reply<String>, bool)>,
     /// The join running for a room, by room.
     joining: HashMap<String, JoinRun>,
     /// Creations and joins the server carried out, waiting for the user's
@@ -181,14 +182,19 @@ pub(super) fn done(actor: &mut Actor, done: TargetDone) {
             }
         }
         TargetDone::Created { epoch, seq, result } => {
-            let Some(reply) = actor.rooms.targets.creating.remove(&seq) else {
+            let Some((reply, encrypted)) = actor.rooms.targets.creating.remove(&seq) else {
                 return;
             };
             if epoch != actor.epoch || !actor.is_signed_in() {
                 return answer(actor, reply, Err(FfiError::NotSignedIn));
             }
             match *result {
-                Ok(made) if valid_id(&made.room.id) => settle(actor, made, Waiting::Created(reply)),
+                Ok(made) if valid_id(&made.room.id) => {
+                    if encrypted {
+                        actor.ws.switched_room_on(&made.room.id);
+                    }
+                    settle(actor, made, Waiting::Created(reply));
+                }
                 Ok(_) => answer(actor, reply, Err(refused(Refusal::Other))),
                 Err(e) => {
                     let e = FfiError::of_action(&e);
@@ -230,7 +236,7 @@ pub(super) fn workspace_replaced(actor: &mut Actor) {
     for (_, p) in t.opening {
         answer(actor, p.reply, Err(FfiError::NotSignedIn));
     }
-    for (_, r) in t.creating {
+    for (_, (r, _)) in t.creating {
         answer(actor, r, Err(FfiError::NotSignedIn));
     }
     for (_, run) in t.joining {
@@ -693,13 +699,16 @@ fn resolved(actor: &mut Actor, handle: u64, result: Result<Opened, FfiError>) {
 
 /// `RoomCmd::Create`.
 pub(super) fn create(actor: &mut Actor, room: NewRoom, reply: Reply<String>) {
+    // As the core's `create_room::asks_encrypted`: one that comes otherwise
+    // asks before readable text.
+    let encrypted = room.private && (room.encrypted || private_encryption(&actor.ws).forced);
     match create_request(actor, room) {
         Err(e) => answer(actor, reply, Err(e)),
         Ok((rest, private, params)) => {
             let t = &mut actor.rooms.targets;
             t.next += 1;
             let seq = t.next;
-            t.creating.insert(seq, reply);
+            t.creating.insert(seq, (reply, encrypted));
             let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
             tokio::spawn(async move {
                 let result = Box::new(make_room(&rest, private, &params).await);
@@ -1139,7 +1148,7 @@ mod tests {
         let (mut actor, _cmd_tx) = bare_actor(&app, ServerId("s1".into()), "http://127.0.0.1:1");
         actor.credentials = Some(Credentials::new("u1", "token-1"));
         let (reply, mut created) = tokio::sync::oneshot::channel();
-        actor.rooms.targets.creating.insert(1, reply);
+        actor.rooms.targets.creating.insert(1, (reply, false));
         done(
             &mut actor,
             TargetDone::Created {
@@ -1193,7 +1202,7 @@ mod tests {
         let (mut actor, _cmd_tx) = bare_actor(&app, ServerId("s1".into()), "http://127.0.0.1:1");
         actor.credentials = Some(Credentials::new("u1", "token-1"));
         let (reply, mut created) = tokio::sync::oneshot::channel();
-        actor.rooms.targets.creating.insert(1, reply);
+        actor.rooms.targets.creating.insert(1, (reply, false));
         done(
             &mut actor,
             TargetDone::Created {

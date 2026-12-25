@@ -9,8 +9,8 @@ use rustket_core::e2e::files::{self, UploadError};
 use rustket_core::e2e::memory::Why;
 use rustket_core::e2e::outgoing::{self, Blocked, EditRefusal, SendRefusal, UploadRefusal};
 pub use rustket_core::e2e::outgoing::{
-    Mode, file_goes_readable, held_by_seal, held_for, is_group, message_mode, mode, room_known,
-    settings, settings_loaded, slash_commands_blocked, takes_readable_text,
+    Mode, file_goes_readable, held_by_seal, held_for, is_group, message_mode, mode, open_question,
+    room_known, settings, settings_loaded, slash_commands_blocked, takes_readable_text,
 };
 use rustket_core::e2e::{E2eManager, OutgoingEncrypted};
 
@@ -31,14 +31,6 @@ fn blocked_kind_text(b: Blocked) -> String {
         Blocked::RoomUnknown => t!("e2e.composer_room_unknown").into_owned(),
         Blocked::NoKey => t!("e2e.send_blocked").into_owned(),
         Blocked::Ask(why) => ask_text(why),
-    }
-}
-
-/// The question of `rid` that is open before readable text goes into it.
-pub fn open_question(ws: &Workspace, rid: &str) -> Option<Why> {
-    match outgoing::blocked(ws, rid) {
-        Blocked::Ask(why) if matches!(mode(ws, rid), Mode::Blocked) => Some(why),
-        _ => None,
     }
 }
 

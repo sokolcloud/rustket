@@ -296,6 +296,9 @@ public enum L10n {
         LocalizedText(key: "cache.updating_from", args: [TextArg(name: "time", value: time.textValue)])
     }
 
+    /// Sent once you agree below to write unencrypted; lost when you quit the app
+    public static let cache_waiting_ask = LocalizedText(key: "cache.waiting_ask", args: [])
+
     /// Connecting…
     public static let connection_connecting = LocalizedText(key: "connection.connecting", args: [])
 
@@ -547,6 +550,24 @@ public enum L10n {
     /// End-to-end encryption
     public static let e2e_account_title = LocalizedText(key: "e2e.account_title", args: [])
 
+    /// Write unencrypted
+    public static let e2e_ask_agree = LocalizedText(key: "e2e.ask_agree", args: [])
+
+    /// Another member of the room can give you the key: they need to be online.
+    public static let e2e_ask_key_member = LocalizedText(key: "e2e.ask_key_member", args: [])
+
+    /// To write encrypted, enter your E2E password: it brings the key.
+    public static let e2e_ask_key_password = LocalizedText(key: "e2e.ask_key_password", args: [])
+
+    /// This room is encrypted, but this device does not have its key. What you send now goes out unencrypted: whoever runs the server can read it.
+    public static let e2e_ask_no_key = LocalizedText(key: "e2e.ask_no_key", args: [])
+
+    /// Encryption was switched off in this room. Whoever runs the server can read what you write and the files you send here from now on.
+    public static let e2e_ask_room_off = LocalizedText(key: "e2e.ask_room_off", args: [])
+
+    /// Encryption was switched off on the server. Whoever runs it can read what you write and the files you send in this room from now on.
+    public static let e2e_ask_server_off = LocalizedText(key: "e2e.ask_server_off", args: [])
+
     /// End-to-end encryption was disabled by the administrator: encrypted messages stay readable, new messages are not encrypted
     public static let e2e_banner_disabled_by_admin = LocalizedText(key: "e2e.banner_disabled_by_admin", args: [])
 
@@ -712,6 +733,9 @@ public enum L10n {
 
     /// This message cannot be decrypted: its key is missing after room key resets.
     public static let e2e_msg_no_key = LocalizedText(key: "e2e.msg_no_key", args: [])
+
+    /// Not encrypted
+    public static let e2e_msg_not_encrypted = LocalizedText(key: "e2e.msg_not_encrypted", args: [])
 
     /// This message also contains unencrypted content
     public static let e2e_msg_plaintext_edit = LocalizedText(key: "e2e.msg_plaintext_edit", args: [])
@@ -1336,6 +1360,9 @@ public enum L10n {
     /// Descending
     public static let mobile_directory_descending = LocalizedText(key: "mobile.directory.descending", args: [])
 
+    /// Not sent. First decide in the room whether to write there unencrypted.
+    public static let mobile_e2e_answer_first = LocalizedText(key: "mobile.e2e.answer_first", args: [])
+
     /// The E2E password could not be changed
     public static let mobile_e2e_change_failed = LocalizedText(key: "mobile.e2e.change_failed", args: [])
 
@@ -1362,6 +1389,9 @@ public enum L10n {
 
     /// Lost this password? The only way back is to reset your encryption keys. Older encrypted messages will then be unreadable.
     public static let mobile_e2e_lost_password_reset_hint = LocalizedText(key: "mobile.e2e.lost_password_reset_hint", args: [])
+
+    /// It was written to be sent encrypted and is never sent unencrypted
+    public static let mobile_e2e_only_encrypted = LocalizedText(key: "mobile.e2e.only_encrypted", args: [])
 
     /// An encryption password that was never saved is still stored on this device and will be deleted. To see and save it, cancel and sign in again.
     public static let mobile_e2e_remove_signed_out_body = LocalizedText(key: "mobile.e2e.remove_signed_out_body", args: [])
@@ -1973,8 +2003,14 @@ public enum L10n {
     /// Commands cannot be sent as a message.
     public static let mobile_refusal_command_not_sent = LocalizedText(key: "mobile.refusal.command_not_sent", args: [])
 
+    /// The app was restarted during this edit. Copy your text, cancel, and edit the message again.
+    public static let mobile_refusal_edit_start_unknown = LocalizedText(key: "mobile.refusal.edit_start_unknown", args: [])
+
     /// Not available for encrypted messages.
     public static let mobile_refusal_encrypted = LocalizedText(key: "mobile.refusal.encrypted", args: [])
+
+    /// The encryption has just changed. Look at what the room says now.
+    public static let mobile_refusal_encryption_changed = LocalizedText(key: "mobile.refusal.encryption_changed", args: [])
 
     /// The encryption password does not meet the rules.
     public static let mobile_refusal_encryption_passphrase_weak = LocalizedText(key: "mobile.refusal.encryption_passphrase_weak", args: [])
@@ -2910,6 +2946,14 @@ public enum L10n {
     /// Message
     public static let room_composer_placeholder = LocalizedText(key: "room_composer.placeholder", args: [])
 
+    /// Not encrypted: message %{room}
+    public static func room_composer_placeholder_room_readable(room: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "room_composer.placeholder_room_readable", args: [TextArg(name: "room", value: room.textValue)])
+    }
+
+    /// Not encrypted: reply in thread
+    public static let room_composer_placeholder_thread_readable = LocalizedText(key: "room_composer.placeholder_thread_readable", args: [])
+
     /// Quote of %{user}
     public static func room_composer_quoting(user: some TextArgument) -> LocalizedText {
         LocalizedText(key: "room_composer.quoting", args: [TextArg(name: "user", value: user.textValue)])
@@ -2935,6 +2979,9 @@ public enum L10n {
 
     /// Optional message with the file
     public static let room_composer_upload_message_hint = LocalizedText(key: "room_composer.upload.message_hint", args: [])
+
+    /// Send unencrypted
+    public static let room_composer_upload_send_readable = LocalizedText(key: "room_composer.upload.send_readable", args: [])
 
     /// The file is too large (at most %{max}).
     public static func room_composer_upload_too_large(max: some TextArgument) -> LocalizedText {

@@ -66,6 +66,7 @@ class EncryptedWritingTest {
         Refusal.ENCRYPTED_TOO_LARGE to "room_composer.cannot_send_too_long",
         Refusal.EDIT_UNREADABLE to "e2e.edit_unreadable",
         Refusal.EDIT_UNAVAILABLE to "e2e.edit_unavailable",
+        Refusal.EDIT_START_UNKNOWN to "mobile.refusal.edit_start_unknown",
         Refusal.EDIT_PLAINTEXT_REFUSED to "e2e.edit_plaintext_refused",
     )
 

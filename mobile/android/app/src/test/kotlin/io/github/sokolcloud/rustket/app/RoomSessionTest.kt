@@ -32,6 +32,7 @@ import io.github.sokolcloud.rustket.ffi.Suggestions
 import io.github.sokolcloud.rustket.ffi.ThreadFilter
 import io.github.sokolcloud.rustket.ffi.ThreadListObserver
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
+import io.github.sokolcloud.rustket.ffi.UnencryptedReason
 import io.github.sokolcloud.rustket.ffi.UploadRow
 import io.github.sokolcloud.rustket.ffi.UploadState
 import io.github.sokolcloud.rustket.ffi.WhoReacted
@@ -118,6 +119,14 @@ class FakeRoom : RoomHandle {
         retryAnswer?.await()
     }
 
+    /** What `write_unencrypted` waits for before it answers. */
+    var agreeAnswer: suspend () -> Unit = {}
+
+    override suspend fun writeUnencrypted(why: UnencryptedReason) {
+        calls += "agree:$why"
+        agreeAnswer()
+    }
+
     override fun discard(id: String) {
         calls += "discard:$id"
     }
@@ -152,8 +161,8 @@ class FakeRoom : RoomHandle {
     var fileAnswer: suspend (String, String?) -> String = { name, _ -> "up-$name" }
     var uploadAnswer: suspend (String) -> Unit = {}
 
-    override suspend fun sendFile(path: String, name: String, mime: String?, text: String?, sides: Pair<Int, Int>?): String {
-        calls += "file:$name|$text" + sides?.let { "|${it.first}x${it.second}" }.orEmpty()
+    override suspend fun sendFile(path: String, name: String, mime: String?, text: String?, sides: Pair<Int, Int>?, readable: Boolean): String {
+        calls += "file:$name|$text" + sides?.let { "|${it.first}x${it.second}" }.orEmpty() + if (readable) "|readable" else ""
         check()
         // As the facade: the row is published before the id is answered.
         return fileAnswer(name, text).also { id -> uploads = uploads + UploadRow(id, name, 0u, 0u, UploadState.Waiting) }

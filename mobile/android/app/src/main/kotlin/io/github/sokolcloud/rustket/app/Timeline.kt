@@ -2,6 +2,7 @@ package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.ffi.Delivery
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
+import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.MessageRow
@@ -261,9 +262,16 @@ object RowTexts {
     fun moreReactions(more: UInt): LocalizedText? =
         if (more == 0u) null else text("mobile.room.more_reactions", "count" to more.toString())
 
-    /** A failed row's two lines: "not sent" and why ([send]: the room's header now). */
-    fun failed(delivery: Delivery, send: SendAvailability? = null): List<LocalizedText> = when (delivery) {
-        is Delivery.Failed -> listOf(text("room_timeline.not_sent"), SendText.failure(delivery.error, send))
+    /**
+     * A failed row's two lines: "not sent" and why ([send]: the room's header now; [encrypts]: what
+     * is sent there now goes out encrypted). A message accepted encrypted never goes out otherwise.
+     */
+    fun failed(delivery: Delivery, send: SendAvailability? = null, encrypts: Boolean = true): List<LocalizedText> = when (delivery) {
+        is Delivery.Failed -> {
+            val only = delivery.error.kind == ErrorKind.EncryptionRequired &&
+                (send is SendAvailability.AskUnencrypted || send == SendAvailability.Allowed && !encrypts)
+            listOf(text("room_timeline.not_sent"), if (only) text("mobile.e2e.only_encrypted") else SendText.failure(delivery.error, send))
+        }
         Delivery.Sending, Delivery.Sent -> emptyList()
     }
 }

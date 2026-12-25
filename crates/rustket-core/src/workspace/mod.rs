@@ -377,8 +377,6 @@ pub struct Workspace {
     e2e: Option<crate::e2e::E2eManager>,
     /// The rooms seen encrypted and where readable text was agreed to.
     encryption: crate::e2e::memory::Memory,
-    /// The app does not ask before readable text (the mobile apps).
-    readable_unasked: bool,
     /// Shows the offline cache ([`Self::apply_cached`]) until the first
     /// initial load from the server.
     from_cache: bool,

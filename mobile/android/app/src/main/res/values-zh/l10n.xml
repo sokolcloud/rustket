@@ -94,6 +94,7 @@
     <string name="app_yesterday">昨天</string>
     <string name="cache_updating">正在连接，显示已保存的数据…</string>
     <string name="cache_updating_from">正在连接，显示 %1$s 保存的数据…</string>
+    <string name="cache_waiting_ask">在你于下方同意以未加密方式书写后发出；退出应用时会丢失</string>
     <string name="connection_connecting">正在连接…</string>
     <string name="connection_failed">无法连接：%1$s</string>
     <string name="connection_offline">离线</string>
@@ -173,6 +174,12 @@
     <string name="e2e_account_state_off">关闭</string>
     <string name="e2e_account_state_ready">已启用</string>
     <string name="e2e_account_title">端到端加密</string>
+    <string name="e2e_ask_agree">以未加密方式发送</string>
+    <string name="e2e_ask_key_member">聊天室的其他成员可以与你共享密钥，但需要在线。</string>
+    <string name="e2e_ask_key_password">如需加密发送，请输入你的 E2EE 密码，即可获得密钥。</string>
+    <string name="e2e_ask_no_key">此聊天室已加密，但此设备没有它的密钥。你现在发送的内容不会加密：控制服务器的人可以读取。</string>
+    <string name="e2e_ask_room_off">此聊天室的加密已被关闭。从现在起，控制服务器的人可以读取你在此发送的消息和文件。</string>
+    <string name="e2e_ask_server_off">服务器上的加密已被关闭。从现在起，控制服务器的人可以读取你在此聊天室发送的消息和文件。</string>
     <string name="e2e_banner_disabled_by_admin">管理员已禁用端到端加密：已加密的消息仍可读取，新消息将不再加密</string>
     <string name="e2e_banner_enter_password">输入你的 E2EE 密码以读取和发送加密消息</string>
     <string name="e2e_banner_enter_password_action">输入密码</string>
@@ -227,6 +234,7 @@
     <string name="e2e_msg_key_error">无法用聊天室密钥解密此消息。</string>
     <string name="e2e_msg_locked">此消息已进行端到端加密。请输入你的 E2EE 密码以读取。</string>
     <string name="e2e_msg_no_key">无法解密此消息：聊天室密钥重置后，其密钥已丢失。</string>
+    <string name="e2e_msg_not_encrypted">未加密</string>
     <string name="e2e_msg_plaintext_edit">此消息还包含未加密的内容</string>
     <string name="e2e_msg_unsupported">此消息使用了无法解密的加密方式。</string>
     <string name="e2e_msg_waiting">正在等待聊天室的加密密钥…</string>
@@ -414,6 +422,7 @@
     <string name="mobile_details_unknown_outcome">不确定操作是否已完成。请查看聊天室列表。</string>
     <string name="mobile_directory_ascending">升序</string>
     <string name="mobile_directory_descending">降序</string>
+    <string name="mobile_e2e_answer_first">未发送。请先在聊天室中决定是否以未加密方式发送消息。</string>
     <string name="mobile_e2e_change_failed">无法更改 E2EE 密码</string>
     <string name="mobile_e2e_change_maybe_applied">未收到响应：更改可能已经生效。请尝试新的 E2EE 密码，或再次更改。</string>
     <string name="mobile_e2e_changing_password">正在更改密码…</string>
@@ -423,6 +432,7 @@
     <string name="mobile_e2e_files_unencrypted">在此聊天室中，文件及随附的消息将以未加密方式发送</string>
     <string name="mobile_e2e_lost_password_hint">丢失了此密码？请在网页版或桌面应用中重置你的加密密钥。之后将无法读取以前的加密消息。</string>
     <string name="mobile_e2e_lost_password_reset_hint">丢失了此密码？唯一的办法是重置你的加密密钥。之后将无法读取以前的加密消息。</string>
+    <string name="mobile_e2e_only_encrypted">此消息是为加密发送而写的，不会以未加密方式发送</string>
     <string name="mobile_e2e_remove_signed_out_body">此设备上仍存有一个从未保存过的加密密码，它将被删除。要查看并保存它，请取消并重新登录。</string>
     <string name="mobile_e2e_remove_unsure">此工作区的端到端加密密码可能尚未保存，且现在无法显示。移除此工作区时它将从此设备上删除，没有它，重新添加工作区并登录后将无法读取加密消息。</string>
     <string name="mobile_e2e_reset_done">%1$s。%2$s</string>
@@ -611,7 +621,9 @@
     <string name="mobile_refusal_app_command">暂时无法在本应用中执行此命令。</string>
     <string name="mobile_refusal_call_over">此通话已结束或不再可用。</string>
     <string name="mobile_refusal_command_not_sent">命令不能作为消息发送。</string>
+    <string name="mobile_refusal_edit_start_unknown">编辑期间应用重新启动了。请复制您的文字，取消编辑，然后重新编辑该消息。</string>
     <string name="mobile_refusal_encrypted">不适用于加密消息。</string>
+    <string name="mobile_refusal_encryption_changed">加密状态刚刚发生了变化。请查看房间现在的提示。</string>
     <string name="mobile_refusal_encryption_passphrase_weak">加密密码不符合要求。</string>
     <string name="mobile_refusal_file_too_large">此文件太大。</string>
     <string name="mobile_refusal_file_type_not_allowed">此处不能发送此类型的文件。</string>
@@ -903,6 +915,8 @@
     <string name="room_composer_join">加入</string>
     <string name="room_composer_join_code">加入码</string>
     <string name="room_composer_placeholder">消息</string>
+    <string name="room_composer_placeholder_room_readable">未加密：发送消息到 %1$s</string>
+    <string name="room_composer_placeholder_thread_readable">未加密：在讨论串中回复</string>
     <string name="room_composer_quoting">引用 %1$s</string>
     <string name="room_composer_save">保存</string>
     <string name="room_composer_send">发送</string>
@@ -912,6 +926,7 @@
     <string name="room_composer_upload_disabled">此处已禁用文件上传。</string>
     <string name="room_composer_upload_empty">文件为空。</string>
     <string name="room_composer_upload_message_hint">随文件发送的消息（可选）</string>
+    <string name="room_composer_upload_send_readable">以未加密方式发送</string>
     <string name="room_composer_upload_too_large">文件过大（最大 %1$s）。</string>
     <string name="room_header_room_info">聊天室信息</string>
     <string name="room_header_search">搜索消息</string>

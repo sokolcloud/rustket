@@ -75,8 +75,8 @@ class SendSheet(
     private val sendScope: CoroutineScope,
     /** Stages one picked item (off the main thread), within the server's limit [maxBytes]; [active] false stops it. */
     private val stage: suspend (item: PickedItem, maxBytes: Long?, active: () -> Boolean) -> StagedCopy,
-    /** `send_file` of [copy] with the message [text] (null: none); the upload's id. Throws the facade's refusal. */
-    private val send: suspend (copy: StagedCopy, text: String?) -> String,
+    /** `send_file` of [copy] with the message [text] (null: none), [readable] as `FileOptions.readable`; the upload's id. Throws the facade's refusal. */
+    private val send: suspend (copy: StagedCopy, text: String?, readable: Boolean) -> String,
     /** A copy the facade took as upload [id]. */
     private val taken: (id: String, copy: StagedCopy) -> Unit,
     /** The server's limit now ([io.github.sokolcloud.rustket.ffi.RoomHeader.uploadMaxBytes]) and the room's send state, for a refusal's sentence. */
@@ -199,8 +199,10 @@ class SendSheet(
      * sentence and the others go on; a refusal of the text (too long, a slash command) stops
      * there with the text kept. The sheet closes by itself once every file went. A cancel of
      * everything being sent ([cancels]) ends it too: the files not handed over stay in the sheet.
+     * [readable]: the person tapped "Send unencrypted"; without it a file that would go out
+     * readable in an encrypted room is refused and stays.
      */
-    fun send() {
+    fun send(readable: Boolean = false) {
         val began = cancels()
         synchronized(lock) {
             if (closed || !flow.value.canSend) return
@@ -219,7 +221,7 @@ class SendSheet(
                         item.copy
                     } ?: continue
                     val outcome = try {
-                        Result.success(send(copy, message))
+                        Result.success(send(copy, message, readable))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: FfiException) {

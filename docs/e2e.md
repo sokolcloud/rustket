@@ -931,8 +931,9 @@ the previous key under its old kid to the room's old keys immediately (the serve
   edited into an encrypted one (`chat.update {content}` → "Only encrypted messages can have content
   updated." [live]; the 8.9 web hits this): Rustket hides Edit where the room encrypts and refuses
   before the edit text is dropped, also when `E2E_Allow_Unencrypted_Messages` is on. It edits such a
-  message with `text` where a new message would go out readable too (§7.6.1). The mobile apps still
-  follow the setting.
+  message with `text` where a new message would go out readable too (§7.6.1). An edit keeps what it
+  began with: a message shown decrypted when its edit was opened goes out encrypted or is refused,
+  whatever copy of it the server sent since.
 - If the room is encrypted but not `READY`, the web sends plaintext (server rejects unless
   unencrypted messages are allowed; the composer shows `E2EE_Composer_Unencrypted_Message` when
   they are allowed, `RC:apps/meteor/client/views/room/composer/messageBox/MessageBoxHint.tsx`).
@@ -1065,7 +1066,9 @@ The rooms the offline cache shows as encrypted are added when it is read.
   it: it does not say which of them were encrypted once, nor which rooms it leaves out or another
   account has, and what the server says later is just what this memory does not rely on.
 - What is learnt in the last moment is written before the app ends; a write that fails then is logged
-  and tried once more.
+  and tried once more. The end waits at most five seconds for the writer.
+- Where the app ended between taking a server out of the config and removing its file, the phones' next
+  start removes it (`Store::sweep`).
 
 **When nobody is asked although the room was encrypted.** The client has no sign of it:
 
@@ -1084,9 +1087,15 @@ goes. In a room with only a sign, or while the memory cannot tell, nothing new i
 yes and what is on the disk stays; after it the room is like any other. An upload cut by quitting is
 reported at the next start without the file's name when the name may not be written down.
 
-**The mobile apps** do not ask yet: `Workspace::set_asks_before_readable(false)`, set where the
-facade makes an account's workspace, keeps the rule they had (`outgoing::mode` without the memory,
-and the facade's own `send_mode` over it). Nothing is remembered there then.
+**The mobile apps** ask by the same rule and keep the same file, under the host's config directory
+(`docs/mobile.md`, Writing into encrypted rooms). The facade is stricter in one thing: with
+`E2E_Allow_Unencrypted_Messages` on, the question for a missing key waits until this device knows
+that it has none (`dto::encryption::no_key_here`).
+
+**The open lock.** In a room that is encrypted now, every message of a person that did not come
+encrypted carries a small open lock beside its time, "Not encrypted" (`e2e::shown::came_unencrypted`):
+also in a group of messages, also one from before the encryption was switched on. A system message,
+a removed one, one the server shows to this person only and an own one still waiting carry none.
 
 ### 7.7 Receiving and decrypting
 

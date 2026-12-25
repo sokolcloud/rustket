@@ -786,6 +786,16 @@ fn ended(actor: &mut Actor, rid: String, result: rocketchat::Result<()>) {
                 return;
             };
             run.confirmed = true;
+            let switched = match run.action {
+                Act::Encrypted(on) => Some(on),
+                _ => None,
+            };
+            match switched {
+                Some(true) => actor.ws.switched_room_on(&rid),
+                // The person was told what follows as they confirmed it.
+                Some(false) => actor.ws.switched_room_off(&rid),
+                None => {}
+            }
             if run_shown(actor, &rid).is_some() {
                 return;
             }

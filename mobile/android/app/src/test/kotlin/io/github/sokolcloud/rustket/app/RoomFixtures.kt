@@ -31,6 +31,7 @@ import io.github.sokolcloud.rustket.ffi.TextSpan
 import io.github.sokolcloud.rustket.ffi.ThreadInfo
 import io.github.sokolcloud.rustket.ffi.ThreadSummary
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
+import io.github.sokolcloud.rustket.ffi.UnencryptedReason
 import io.github.sokolcloud.rustket.ffi.UploadAvailability
 import io.github.sokolcloud.rustket.ffi.VideoCallCard
 import io.github.sokolcloud.rustket.ffi.VideoCallOffer
@@ -122,6 +123,7 @@ fun header(
 val allSendAvailability: List<SendAvailability> = listOf(
     SendAvailability.Allowed,
     SendAvailability.EncryptionRequired(EncryptionBlock.UNAVAILABLE),
+    SendAvailability.AskUnencrypted(UnencryptedReason.ROOM_OFF, keyLocked = false),
     SendAvailability.NotJoined,
     SendAvailability.Archived,
     SendAvailability.Muted,

@@ -142,6 +142,14 @@ pub fn is_stub(m: &Message) -> bool {
     m.t.as_deref() == Some("e2e") && m.content.is_none() && m.msg.is_empty()
 }
 
+/// Whether `m` is a person's message (no system message, not removed) that did
+/// not come encrypted: in an encrypted room its row carries an open lock. It
+/// asks what the message is, never a marker: one decrypted here keeps its type
+/// and envelope, so it is none of these.
+pub fn came_unencrypted(m: &Message) -> bool {
+    !m.is_encrypted() && !m.is_system() && m.t.as_deref() != Some("rm")
+}
+
 /// The marks of `b` that stay true of an encrypted message once its
 /// decrypted payload replaced its text and attachments: the envelope's and
 /// those of the membership and mention lists. What `cache::sanitize` keeps

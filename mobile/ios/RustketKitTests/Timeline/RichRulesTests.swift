@@ -181,8 +181,10 @@ final class RichRulesTests: XCTestCase {
             attachments: [
                 R.image(caption: text),
                 Attachment(
-                    depth: 0, content: .quote(author: "Priya", avatarUrl: nil, tsMs: nil, text: text, messageId: nil)),
-                Attachment(depth: 0, content: .card(title: "x", link: nil, author: nil, text: text)),
+                    depth: 0,
+                    content: .quote(
+                        author: "Priya", avatarUrl: nil, tsMs: nil, text: text, messageId: nil, linkHost: nil)),
+                Attachment(depth: 0, content: .card(title: "x", link: nil, author: nil, text: text, linkHost: nil)),
             ])
         let face = RowValue(row, in: R.context()).face(startsGroup: true)
         let said = strings(in: face).joined().unicodeScalars

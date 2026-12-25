@@ -904,6 +904,8 @@ impl Messages {
             .clone()
             .filter(|a| !a.is_empty())
             .unwrap_or_else(|| common::user_display(ws, use_real, &username, m.u.name.as_deref()));
+        let unlocked = crate::e2e::view::open_lock(ws, ctx.rid, m)
+            .then(|| rustket_ui::widget::open_lock(&t!("e2e.msg_not_encrypted")));
         let head = row![
             mouse_area(ellipsis(name.clone()).size(TEXT_BODY).font(font_semibold()))
                 .interaction(iced::mouse::Interaction::Pointer)
@@ -912,6 +914,7 @@ impl Messages {
                 .size(TEXT_CAPTION)
                 .style(style::text_hint),
         ]
+        .push(unlocked)
         .spacing(SPACE_2)
         .align_y(Alignment::Center);
         let content = if self.mode == Mode::Threads {

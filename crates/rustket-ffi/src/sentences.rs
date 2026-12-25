@@ -283,7 +283,9 @@ fn refused(refusal: Refusal) -> &'static str {
         Refusal::EncryptedTooLarge => "room_composer.cannot_send_too_long",
         Refusal::EditUnreadable => "e2e.edit_unreadable",
         Refusal::EditUnavailable => "e2e.edit_unavailable",
+        Refusal::EditStartUnknown => "mobile.refusal.edit_start_unknown",
         Refusal::EditPlaintextRefused => "e2e.edit_plaintext_refused",
+        Refusal::EncryptionChanged => "mobile.refusal.encryption_changed",
         Refusal::EncryptionPassphraseWeak => "mobile.refusal.encryption_passphrase_weak",
         Refusal::EncryptionRoomNoKey => "e2e.reset_no_key",
         Refusal::FileHashMismatch => "e2e.file_hash_mismatch",
@@ -334,8 +336,8 @@ mod tests {
             FileTypeNotAllowed, TooManyUploads, ThreadsOff, NameTaken, NameInvalid,
             WrongJoinCode, UnknownUser, LastOwner, UnknownCommand, AppCommand, NotInRoom,
             NoChange, PasswordRejected, SecondFactorRequired, EncryptionNotWaiting,
-            EncryptionPassphraseWrong, EncryptedTooLarge, EditUnreadable, EditUnavailable,
-            EditPlaintextRefused, EncryptionPassphraseWeak, EncryptionRoomNoKey,
+            EncryptionPassphraseWrong, EncryptedTooLarge, EditUnreadable, EditUnavailable, EditStartUnknown,
+            EditPlaintextRefused, EncryptionChanged, EncryptionPassphraseWeak, EncryptionRoomNoKey,
             FileHashMismatch, FileKeyMissing, ImageTooLarge, FilesMustBeEncrypted,
             CallsNoProvider, CallsNotEnabled, CallOver, CallLinkRefused, Other)
     }

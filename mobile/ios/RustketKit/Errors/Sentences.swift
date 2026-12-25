@@ -27,8 +27,11 @@ public enum Sentences {
         switch info.kind {
         case .messageTooLong(let max): return L10n.room_composer_too_long(count: Int64(max))
         case .encryptionRequired:
-            guard case .encryptionRequired = send else { return L10n.e2e_composer_unavailable }
-            return blocked(send) ?? L10n.e2e_composer_unavailable
+            switch send {
+            case .askUnencrypted: return L10n.mobile_e2e_answer_first
+            case .encryptionRequired: return blocked(send) ?? L10n.e2e_composer_unavailable
+            default: return L10n.e2e_composer_unavailable
+            }
         case .refused(.roomNotWritable): return blocked(send) ?? inRoom(info)
         case .unknownRoom: return L10n.mobile_room_closed_gone
         // Not of a message; their sentences speak of an address or the sign-in.
@@ -48,6 +51,12 @@ public enum Sentences {
             case .locked: return L10n.e2e_composer_locked
             case .waitingKeys: return L10n.e2e_composer_waiting
             case .unavailable: return L10n.e2e_composer_unavailable
+            }
+        case .askUnencrypted(let why, _):
+            switch why {
+            case .roomOff: return L10n.e2e_ask_room_off
+            case .serverOff: return L10n.e2e_ask_server_off
+            case .noKey: return L10n.e2e_ask_no_key
             }
         case .notJoined: return L10n.room_composer_block_not_subscribed
         case .archived: return L10n.room_composer_block_archived

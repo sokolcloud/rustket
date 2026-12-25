@@ -28,6 +28,7 @@ use super::cache::{self, CacheDone, CacheState, OfflineShared};
 use super::calls::{self, CallCmd, CallDone, CallsState};
 use super::e2e::{self, E2eCmd, E2eDone, E2eState};
 use super::find::{self, FindCmd, FindDone, FindState};
+use super::kept::{self, KeptDone, KeptState};
 use super::lifecycle::{self, LifeCmd, LifeDone, LifeState};
 use super::login::{self, LoginCmd, LoginDone, LoginState};
 use super::own::{self, OwnCmd, OwnDone, OwnState};
@@ -85,6 +86,7 @@ pub(crate) enum Done {
     Cache(CacheDone),
     E2e(E2eDone),
     Call(CallDone),
+    Kept(KeptDone),
     // No sign-out work posts a result: the revoke answers its caller itself.
     #[allow(dead_code)]
     SignOut(SignOutDone),
@@ -145,6 +147,8 @@ pub(super) struct Actor {
     pub(super) e2e: E2eState,
     /// The video calls (`calls`).
     pub(super) calls: CallsState,
+    /// The memory of encrypted rooms (`kept`).
+    pub(super) kept: KeptState,
     /// The app's offline caches, kept for `Drop` (the app may be gone).
     pub(super) offline: Arc<OfflineShared>,
     /// The last state published, without its revision.
@@ -189,7 +193,7 @@ pub(super) fn spawn(
         cmd_rx,
         done_tx,
         done_rx,
-        ws: workspace(),
+        ws: Workspace::new(),
         phase: AccountPhase::SignedOut { reason: None },
         credentials: None,
         rest: None,
@@ -208,6 +212,7 @@ pub(super) fn spawn(
         cache: CacheState::default(),
         e2e: E2eState::default(),
         calls: CallsState::default(),
+        kept: KeptState::default(),
         offline: app.offline.clone(),
         last_state: None,
     };
@@ -261,14 +266,6 @@ async fn sleep_until(at: Option<Instant>) {
     }
 }
 
-/// An account's empty workspace. The apps have no question before readable
-/// text goes into a room that was encrypted: the core decides without it.
-pub(crate) fn workspace() -> Workspace {
-    let mut ws = Workspace::new();
-    ws.set_asks_before_readable(false);
-    ws
-}
-
 impl Actor {
     async fn run(mut self, mode: StartMode) {
         restore::start(&mut self, mode);
@@ -298,7 +295,7 @@ impl Actor {
             biased;
             cmd = self.cmd_rx.recv() => cmd.map_or(Input::Closed, Input::Cmd),
             Some(done) = self.done_rx.recv() => Input::Done(done),
-            ev = recv_runner(&mut self.session.runner) => Input::Runner(ev),
+            ev = recv_runner(&mut self.session.runner), if !kept::is_reading(self) => Input::Runner(ev),
             () = sleep_until(typing) => Input::TypingTick,
             () = sleep_until(self.calls.wake) => Input::CallsTick,
         }
@@ -315,7 +312,9 @@ impl Actor {
         if let Ok(done) = self.done_rx.try_recv() {
             return Some(Input::Done(done));
         }
-        if let Some((_, rx)) = self.session.runner.as_mut() {
+        if !kept::is_reading(self)
+            && let Some((_, rx)) = self.session.runner.as_mut()
+        {
             match rx.try_recv() {
                 Ok(ev) => return Some(Input::Runner(Some(ev))),
                 Err(TryRecvError::Disconnected) => return Some(Input::Runner(None)),
@@ -357,6 +356,7 @@ impl Actor {
             Input::Done(Done::Cache(d)) => cache::done(self, d),
             Input::Done(Done::E2e(d)) => e2e::done(self, d),
             Input::Done(Done::Call(d)) => calls::done(self, d),
+            Input::Done(Done::Kept(d)) => kept::done(self, d),
             Input::Runner(Some(ev)) => session::on_runner(self, ev),
             Input::Runner(None) => session::runner_closed(self),
             Input::TypingTick => self.ws.expire_typing(Instant::now()),
@@ -368,12 +368,14 @@ impl Actor {
     }
 
     /// The desktop's `after_update`: the encryption keys' step (it feeds
-    /// the manager with the pending changes, `e2e::after_batch`), the offline
+    /// the manager with the pending changes, `e2e::after_batch`), the memory
+    /// of encrypted rooms (`kept::after_batch`), the offline
     /// cache's pass (it reads the pending changes), then takes the changes,
     /// lets the areas react, publishes the state and the room list; last, a
     /// suspension held for the batch is answered.
     pub(super) fn after_batch(&mut self) {
         e2e::after_batch(self);
+        kept::after_batch(self);
         cache::pass(self);
         let changes = self.ws.take_changes();
         rooms::after_changes(self, &changes);
@@ -475,8 +477,9 @@ impl Actor {
         push::workspace_replaced(self);
         e2e::files::workspace_replaced(self);
         calls::workspace_replaced(self);
+        kept::workspace_replaced(self);
         self.epoch += 1;
-        self.ws = workspace();
+        self.ws = Workspace::new();
         self.timers.abort_all();
         session::stop(self);
     }
@@ -550,41 +553,6 @@ pub(super) mod tests {
     use crate::dto::room_list::RoomListSnapshot;
     use crate::{HostDirs, Rustket};
     use rustket_core::secrets::{SecretStore as _, secret_key};
-
-    /// The apps have no button for the question before readable text: a room
-    /// whose encryption was switched off is written as it is now.
-    #[test]
-    fn an_accounts_workspace_does_not_ask() {
-        use rocketchat::models::{Room, Setting, Subscription};
-        use rustket_core::Change;
-        use rustket_core::e2e::outgoing::{Mode, mode};
-        let mut ws = workspace();
-        ws.apply_setting(
-            Change::Updated,
-            Setting {
-                id: "E2E_Enable".into(),
-                value: true.into(),
-                ..Default::default()
-            },
-        );
-        let sub = Subscription {
-            rid: "r".into(),
-            ..Default::default()
-        };
-        ws.apply_subscription(Change::Inserted, sub);
-        for encrypted in [true, false] {
-            let room = Room {
-                id: "r".into(),
-                encrypted: Some(encrypted),
-                ..Default::default()
-            };
-            ws.apply_room(Change::Updated, room);
-        }
-        // Nobody takes what is remembered: nothing is.
-        let memory = ws.encryption_memory();
-        assert!(!memory.holds("r") && memory.changes().is_empty());
-        assert!(matches!(mode(&ws, "r"), Mode::Plain));
-    }
 
     struct States(Mutex<Sender<AccountSnapshot>>);
 
@@ -889,6 +857,26 @@ pub(super) mod tests {
             .unwrap()
     }
 
+    /// What the actor's loop takes of the events its session queued: the waiting
+    /// step's and the ready step's.
+    pub(in crate::account) fn takes_from_the_session(
+        actor: &mut Actor,
+        window: Duration,
+    ) -> [bool; 2] {
+        use rustket_core::session::runner::RunnerEvent;
+        let rt = runtime::runtime().unwrap();
+        let (tx, rx) = mpsc::channel(2);
+        actor.session.runner.as_mut().unwrap().1 = rx;
+        for _ in 0..2 {
+            assert!(tx.try_send(RunnerEvent::Ended).is_ok());
+        }
+        let waited = rt.block_on(async { tokio::time::timeout(window, actor.next()).await });
+        [
+            matches!(waited, Ok(Input::Runner(_))),
+            matches!(actor.try_next(), Some(Input::Runner(_))),
+        ]
+    }
+
     /// The next result spawned work of `actor` posts within `window`, if any
     /// (a window in which nothing must be posted).
     pub(in crate::account) fn done_within(actor: &mut Actor, window: Duration) -> Option<Done> {
@@ -917,7 +905,7 @@ pub(super) mod tests {
             cmd_rx,
             done_tx,
             done_rx,
-            ws: workspace(),
+            ws: Workspace::new(),
             phase: AccountPhase::SignedOut { reason: None },
             credentials: None,
             rest: None,
@@ -936,6 +924,7 @@ pub(super) mod tests {
             cache: CacheState::default(),
             e2e: E2eState::default(),
             calls: CallsState::default(),
+            kept: KeptState::default(),
             offline: app.offline.clone(),
             last_state: None,
         };

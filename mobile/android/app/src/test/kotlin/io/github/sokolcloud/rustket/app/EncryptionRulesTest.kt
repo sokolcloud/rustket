@@ -150,7 +150,7 @@ class EncryptionRulesTest {
         assertEquals(text("e2e.msg_plaintext_edit"), EncryptionRules.note(edited))
         // A placeholder is not a decrypted row.
         assertFalse(EncryptionRules.locked(message("b", 2, body = MessageBody.Encrypted(EncryptedReason.LOCKED))))
-        listOf(EncryptionRules.lockLabel(), EncryptionRules.note(edited)!!).forEach(::assertResolvable)
+        listOf(EncryptionRules.lockLabel(RowLock.CLOSED), EncryptionRules.note(edited)!!).forEach(::assertResolvable)
     }
 
     @Test
@@ -316,8 +316,8 @@ class EncryptionRulesTest {
         for (banned in listOf("rememberSaveable", "rememberTextFieldState", "SavedStateHandle", "Log.", "println(", "Timber", "Saver")) {
             assertFalse("$banned in the encryption screens", code.contains(banned))
         }
-        // `rememberReaderStop`: a place on screen for a screen reader, without a text.
-        val remembers = setOf("remember", "rememberScrollState", "rememberSheetState", "rememberReaderStop", "rememberCoroutineScope")
+        // `rememberReaderStop`: a place on screen for a screen reader, without a text; `rememberQuestionArming`: a time.
+        val remembers = setOf("remember", "rememberScrollState", "rememberSheetState", "rememberReaderStop", "rememberCoroutineScope", "rememberQuestionArming")
         val called = Regex("""\b(remember\w*)\s*[({]""").findAll(code).map { it.groupValues[1] }.toSet()
         assertTrue("remember calls outside the allowed list: ${called - remembers}", (called - remembers).isEmpty())
         val (saving, target) = SourceGuard.savingFunctions(java.io.File(file.path.substringBefore("io${java.io.File.separator}github")))

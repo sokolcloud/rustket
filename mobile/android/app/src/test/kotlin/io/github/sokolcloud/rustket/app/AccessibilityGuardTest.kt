@@ -80,7 +80,7 @@ class AccessibilityGuardTest {
         }
         assertEquals(9, hinted)
         // The composer says that a message is being edited.
-        assertTrue(ui("RoomScreen.kt").contains(".fieldHint(value.text, str(if (editing != null) R.string.room_composer_editing else R.string.room_composer_placeholder))"))
+        assertTrue(ui("RoomScreen.kt").contains(".fieldHint(value.text, if (editing != null) str(R.string.room_composer_editing) else hint)"))
         assertTrue(function(ui("Common.kt"), "fun Modifier.fieldHint(").contains("semantics { hintText = said }"))
     }
 
@@ -563,7 +563,7 @@ class AccessibilityGuardTest {
         assertTrue(composer.contains("val chosen = remember(suggestions?.items) { ChosenSuggestion() }"))
         // So does what the bars' buttons do.
         assertTrue(composer.contains(".focusGoesOn(editing?.id to state.quotes.map { it.id }) { composerFocus.goOn() }"))
-        assertEquals(3, Regex("""UploadsStrip\(session, header, uploadsMax\) \{ composerFocus\.goOn\(\) \}""").findAll(composer).count())
+        assertEquals(4, Regex("""UploadsStrip\(session, header, uploadsMax\) \{ composerFocus\.goOn\(\) \}""").findAll(composer).count())
         assertTrue(function(ui("RoomScreen.kt"), "private fun Room(").contains(Regex("""Box\(Modifier\.focusGoesOn\(\(bar != null\) to \(bar\?\.canJump == true\)\) \{\s+if \(visible\) if \(jumped\) composerFocus\.take\(\) else composerFocus\.goOn\(\)\s+jumped = false\s+\}\) \{\s+bar\?\.let""")))
         val goes = function(ui("Common.kt"), "fun Modifier.focusGoesOn(")
         assertTrue(goes.contains("val had = inside\n    LaunchedEffect(content) {\n        if (!had || input.inputMode != InputMode.Keyboard) return@LaunchedEffect\n        withFrameNanos {}\n        if (inside) return@LaunchedEffect\n        if (field == null || fieldKeys()) goOn()\n        field?.takeSettled()"))
@@ -581,7 +581,7 @@ class AccessibilityGuardTest {
         assertTrue(send.contains("Modifier = onPreviewKeyEvent { e ->"))
         assertTrue(send.contains("if (!FocusKeys.sends(e.isCtrlPressed, e.isShiftPressed, e.isAltPressed, e.isMetaPressed)) return@onPreviewKeyEvent false"))
         assertTrue(send.contains("e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0"))
-        assertTrue(function(ui("SendFiles.kt"), "fun SendFilesSheet(").contains(".ctrlEnter(sheet::send).tabLeaves()"))
+        assertTrue(function(ui("SendFiles.kt"), "fun SendFilesSheet(").contains(".ctrlEnter { if (agreed == null) sheet.send() }.tabLeaves()"))
     }
 
     @Test
@@ -616,12 +616,12 @@ class AccessibilityGuardTest {
         val sheet = function(files, "fun SendFilesSheet(")
         val order = listOf(
             "Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {", "str(R.string.mobile_send_files_title),\n", "FileRoute.sheetRefusal(route)",
-            "key(item.key) { SheetLine(", "state.textProblem?.let", "TextField(", "if (buttonsScroll) SheetButtons(state, sheet)\n            }\n            if (!buttonsScroll) SheetButtons(state, sheet)",
+            "key(item.key) { SheetLine(", "state.textProblem?.let", "TextField(", "if (buttonsScroll) SheetButtons(state, sheet, unencrypted = agreed != null, submit)\n            }\n            if (!buttonsScroll) SheetButtons(state, sheet, unencrypted = agreed != null, submit)",
         ).map { sheet.indexOf(it) }
         assertTrue("$order", order.first() >= 0 && order == order.sorted())
         assertFalse(files.contains("LazyColumn("))
         val buttons = function(files, "private fun SheetButtons(")
-        assertTrue(buttons.contains("onClick = { if (SubmitRules.takesTap(state.sending, state.canSend)) sheet.send() },\n            enabled = SubmitRules.enabled(state.sending, state.canSend),"))
+        assertTrue(buttons.contains("onClick = { if (SubmitRules.takesTap(state.sending, state.canSend)) submit() },\n            enabled = SubmitRules.enabled(state.sending, state.canSend),"))
         assertTrue(function(files, "fun AttachSheet(").contains("modifier = Modifier.sheetTitle(str(R.string.mobile_attach_button)), "))
         val line = function(files, "private fun UploadLineView(")
         // Live the first time; refused again on "Retry" a screen reader goes to it, also to the same sentence.

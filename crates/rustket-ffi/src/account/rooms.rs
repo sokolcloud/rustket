@@ -57,6 +57,7 @@ mod uploads;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod walk;
 
+use crate::dto::encryption::UnencryptedReason;
 use crate::dto::letter_avatar::LetterAvatar;
 use crate::dto::text::{MAX_ID_LEN, cut_at};
 use crate::dto::thread_list::ThreadFilter;
@@ -152,6 +153,12 @@ pub(crate) enum RoomCmd {
     Discard {
         handle: u64,
         id: String,
+    },
+    /// `Room.write_unencrypted`.
+    WriteUnencrypted {
+        handle: u64,
+        why: UnencryptedReason,
+        reply: Reply<()>,
     },
     /// `Room.send_file`. No `Debug`: the file and the texts are the user's.
     SendFile {
@@ -467,10 +474,6 @@ pub(super) struct RoomsState {
     /// Failed sends by room, then message id; kept after a room closes (its
     /// pending messages stay in the workspace) while the message is failed.
     failed: HashMap<String, HashMap<String, FailedSend>>,
-    /// Pending messages accepted for encryption, by room then id: sent only
-    /// encrypted ([`retry`] refuses them while the room's mode is not
-    /// `Encrypt`). Kept while the message is pending.
-    sealed: Marks,
     /// Pending messages an attempt of which ended without the server's word
     /// on it ([`rocketchat::Error::may_have_arrived`]), by room then id: they may have arrived
     /// (`MessageRow::maybe_sent`). Kept while the message is pending, also
@@ -485,6 +488,8 @@ pub(super) struct RoomsState {
     viewings: u64,
     /// The shared settings read for `prefs_rev`.
     prefs: Option<(u64, Prefs)>,
+    /// The edits begun, and how their messages were shown then (`actions`).
+    pub(super) edits: super::actions::Edits,
     /// The account's uploads, by room and thread (`uploads`).
     uploads: uploads::Uploads,
     /// Opens, creations and joins whose request runs (`targets`).
@@ -839,6 +844,10 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
         }
         RoomCmd::Retry { handle, id, reply } => {
             let r = retry(actor, handle, &id);
+            answer(actor, reply, r);
+        }
+        RoomCmd::WriteUnencrypted { handle, why, reply } => {
+            let r = write_unencrypted(actor, handle, why);
             answer(actor, reply, r);
         }
         RoomCmd::Discard { handle, id } => {
@@ -1417,7 +1426,7 @@ pub(super) fn workspace_replaced(actor: &mut Actor) {
     actor.rooms.handles.clear();
     actor.rooms.lists.clear();
     actor.rooms.failed.clear();
-    actor.rooms.sealed.clear();
+    actor.rooms.edits = super::actions::Edits::default();
     actor.rooms.unsure.clear();
     uploads::clear(actor);
     targets::workspace_replaced(actor);
@@ -2089,8 +2098,8 @@ fn send(
     };
     let m = actor.ws.new_local_message(&rid, &text, tmid, also_to_room);
     let id = m.id.clone();
-    seal(actor, &rid, &id, &how);
     spawn_send(actor, rest, &m, how);
+    // Sealed there in a room that encrypts (`Workspace::is_sealed`).
     actor.ws.add_pending(m);
     if let Some(tmid) = tmid {
         threads::sent_here(actor, &rid, tmid);
@@ -2207,12 +2216,36 @@ pub(super) fn send_how(actor: &Actor, rid: &str) -> Result<SendHow, FfiError> {
     }
 }
 
-/// Remembers that pending message `id` of `rid` goes out encrypted, so that
-/// no retry ever sends it as plain text.
-fn seal(actor: &mut Actor, rid: &str, id: &str, how: &SendHow) {
-    if matches!(how, SendHow::Encrypt(_)) {
-        mark(&mut actor.rooms.sealed, rid, id);
+/// `Room.write_unencrypted` on `handle`: the person agreed to write readable
+/// text into the room for `why`, the reason they were shown
+/// (`Workspace::agree_to_readable`; kept over a restart by `super::kept`).
+/// Refused when that question is not the open one. Files accepted as they
+/// are that the question stopped go on; a message that failed under it is
+/// sent again by the person's `retry_send`.
+fn write_unencrypted(
+    actor: &mut Actor,
+    handle: u64,
+    why: UnencryptedReason,
+) -> Result<(), FfiError> {
+    let (rid, _) = handle_of(actor, handle)?;
+    if !actor.is_signed_in() {
+        return Err(FfiError::NotSignedIn);
     }
+    let asked = crate::dto::encryption::question(&actor.ws, &rid);
+    // A second tap: this very yes was given and holds.
+    if asked.is_none()
+        && outgoing::readable_by_answer(&actor.ws, &rid)
+        && actor.ws.encryption_memory().answered(&rid, why.why())
+    {
+        return Ok(());
+    }
+    if asked != Some(why) || !actor.ws.agree_to_readable(&rid, why.why()) {
+        return Err(FfiError::Refused {
+            refusal: Refusal::EncryptionChanged,
+        });
+    }
+    uploads::agreed(actor, &rid);
+    Ok(())
 }
 
 fn mark(marks: &mut Marks, rid: &str, id: &str) {
@@ -2237,7 +2270,6 @@ fn is_marked(marks: &Marks, rid: &str, id: &str) -> bool {
 /// Message `id` of `rid` is settled: nothing is kept of its sends.
 fn forget_send(actor: &mut Actor, rid: &str, id: &str) {
     set_failed(actor, rid, id, None);
-    unmark(&mut actor.rooms.sealed, rid, id);
     unmark(&mut actor.rooms.unsure, rid, id);
 }
 
@@ -2435,20 +2467,18 @@ fn set_failed(actor: &mut Actor, rid: &str, id: &str, record: Option<FailedSend>
 
 /// Keeps only the failed-send records whose message is still failed (one
 /// confirmed by a page or the stream, or dropped with its room, goes), and
-/// the sealed and the unsure ids whose message is still pending.
+/// the unsure ids whose message is still pending.
 fn prune_failed(actor: &mut Actor) {
     let ws = &actor.ws;
-    for marks in [&mut actor.rooms.sealed, &mut actor.rooms.unsure] {
-        marks.retain(|rid, ids| {
-            let pending: HashSet<&str> = ws
-                .pending_messages(rid)
-                .into_iter()
-                .map(|i| i.message.id.as_str())
-                .collect();
-            ids.retain(|id| pending.contains(id.as_str()));
-            !ids.is_empty()
-        });
-    }
+    actor.rooms.unsure.retain(|rid, ids| {
+        let pending: HashSet<&str> = ws
+            .pending_messages(rid)
+            .into_iter()
+            .map(|i| i.message.id.as_str())
+            .collect();
+        ids.retain(|id| pending.contains(id.as_str()));
+        !ids.is_empty()
+    });
     if actor.rooms.failed.is_empty() {
         return;
     }
@@ -2544,16 +2574,16 @@ fn retry(actor: &mut Actor, handle: u64, id: &str) -> Result<(), FfiError> {
     let how = send_how(actor, &rid)?;
     // Accepted for encryption once: never as plain text, also where the
     // server allows unencrypted messages and the key is now missing.
-    if matches!(how, SendHow::Plain) && is_marked(&actor.rooms.sealed, &rid, id) {
+    if matches!(how, SendHow::Plain) && actor.ws.is_sealed(id) {
         return Err(FfiError::EncryptionRequired);
     }
     fits_encrypted(actor, &rid, &how, &p.message.msg)?;
     let Some(rest) = actor.rest.clone() else {
         return Err(FfiError::NotConnected);
     };
+    // Sealed there when it goes out encrypted now.
     actor.ws.mark_pending_sending(&rid, p.tmid.as_deref(), id);
     set_failed(actor, &rid, id, None);
-    seal(actor, &rid, id, &how);
     spawn_send(actor, rest, &p.message, how);
     Ok(())
 }
