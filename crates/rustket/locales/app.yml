@@ -173,12 +173,6 @@ app.remove_confirm:
   es: "Quitar"
   th: "นำออก"
   zh: "移除"
-app.keyring_unavailable:
-  en: "The system keyring is unavailable: %{reason}"
-  ru: "Системное хранилище паролей недоступно: %{reason}"
-  es: "El llavero del sistema no está disponible: %{reason}"
-  th: "ที่เก็บรหัสผ่านของระบบไม่พร้อมใช้งาน: %{reason}"
-  zh: "系统密钥环不可用：%{reason}"
 app.keyring_unreachable:
   en: "Login tokens and E2E keys saved in the system keyring cannot be read now; sign in again or unlock the keyring."
   ru: "Токены входа и ключи E2E, сохранённые в системном хранилище паролей, сейчас недоступны; войдите снова или разблокируйте хранилище."

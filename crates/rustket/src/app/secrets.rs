@@ -344,10 +344,16 @@ fn pending_in_store(store: &dyn SecretStore, sids: &[ServerId]) -> Vec<ServerId>
         .collect()
 }
 
-fn notice_text(n: &SecretNotice) -> String {
-    match n {
-        SecretNotice::KeyringUnavailable(why) => {
-            t!("app.keyring_unavailable", reason = why).into_owned()
+/// What the user is told of `n`, the store being `backend`; none where the
+/// backend has a notice of its own ([`App::on_secrets_ready`]).
+fn notice_text(n: &SecretNotice, backend: SecretBackend) -> Option<String> {
+    let text = match n {
+        // Why is in the log only (`rustket_core::secrets`).
+        SecretNotice::KeyringUnavailable(_) => {
+            if backend != SecretBackend::Memory {
+                return None;
+            }
+            t!("settings.secrets_memory").into_owned()
         }
         SecretNotice::KeyringTokensUnreachable => t!("app.keyring_unreachable").into_owned(),
         SecretNotice::MigratedToKeyring { count } => {
@@ -365,7 +371,8 @@ fn notice_text(n: &SecretNotice) -> String {
         SecretNotice::FileRecovered { moved_to } => {
             t!("app.secret_file_recovered", path = moved_to.display()).into_owned()
         }
-    }
+    };
+    Some(text)
 }
 
 /// Opens the secret store and reads the tokens (blocking).
@@ -381,7 +388,9 @@ pub(super) fn open_secrets(
         ),
         SecretsMode::System => {
             let (store, notices) = SwitchableStore::opened(secrets::open_default_report(policy));
-            (store, notices.iter().map(notice_text).collect())
+            let backend = store.backend();
+            let texts = notices.iter().filter_map(|n| notice_text(n, backend));
+            (store, texts.collect())
         }
     };
     let tokens = read_tokens(&store, wanted);
@@ -395,6 +404,39 @@ pub(super) fn open_secrets(
 #[cfg(test)]
 mod policy_tests {
     use super::*;
+
+    /// Without a keyring the user is told once, in the interface language,
+    /// where the secrets are kept; the keyring's own error is not shown.
+    #[tokio::test]
+    async fn a_missing_keyring_is_told_by_what_it_means() {
+        use crate::app::Flags;
+
+        let why = "no secret service provider: org.freedesktop.DBus.Error";
+        for (backend, says) in [
+            (SecretBackend::File, t!("app.keyring_file")),
+            (SecretBackend::Memory, t!("settings.secrets_memory")),
+            (
+                SecretBackend::MemoryForced,
+                t!("settings.secrets_keychain_memory"),
+            ),
+        ] {
+            let (mut app, _) = App::new(Flags {
+                ephemeral: true,
+                secrets: SecretsMode::Memory,
+                open_urls: false,
+                ..Flags::default()
+            });
+            let store = SwitchableStore::new(Box::new(MemoryStore::new()), backend, None);
+            let notice = SecretNotice::KeyringUnavailable(why.into());
+            let _ = app.on_secrets_ready(SecretsReady {
+                store: Arc::new(store),
+                tokens: Vec::new(),
+                notices: notice_text(&notice, backend).into_iter().collect(),
+            });
+            let bodies: Vec<&str> = app.toasts.iter().map(|t| t.body.as_str()).collect();
+            assert_eq!(bodies, [&*says], "{backend:?}");
+        }
+    }
 
     /// The store flavor never falls back to the plaintext file; the others
     /// follow the preference.
