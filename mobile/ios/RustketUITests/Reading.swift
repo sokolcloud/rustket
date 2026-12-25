@@ -129,10 +129,10 @@ extension Walk {
     /// The bar over the messages is there and says how many are unread; nil: that some are.
     func needBar(_ count: Int?, file: StaticString = #filePath, line: UInt = #line) async throws {
         try await need(element("bar.unread"), "bar.unread")
-        let words =
+        let said =
             try count.map { try words("room_timeline.unread_count", count: $0) } ?? words("room_timeline.unread")
         XCTAssertTrue(
-            element("bar.unread").staticTexts[words].exists, "the bar does not say: \(words)", file: file, line: line)
+            element("bar.unread").staticTexts[said].exists, "the bar does not say: \(said)", file: file, line: line)
     }
 
     func needNoBar() async throws {
