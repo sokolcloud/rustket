@@ -477,7 +477,7 @@ final class RoomComposerTests: XCTestCase {
         other.makeKeyAndVisible()
         try agree()
         stage.window.makeKeyAndVisible()
-        other.isHidden = true
+        other.leave()
         try agree()
         try await settle()
         XCTAssertEqual(room.count("agree"), 0, "a tap that was meant for the window")

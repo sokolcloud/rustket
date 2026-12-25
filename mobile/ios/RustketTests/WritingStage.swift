@@ -17,8 +17,7 @@ class WritingTestCase: XCTestCase {
         // It waits for frames.
         if window?.windowScene?.interfaceOrientation.isLandscape == true { try await turn(.portrait) }
         recorder?.stop()
-        window?.rootViewController = nil
-        window?.isHidden = true
+        window?.leave()
         window = nil
         room = nil
         page = nil
@@ -33,7 +32,7 @@ class WritingTestCase: XCTestCase {
         change: ((inout MadeRow) -> Void)? = nil
     ) async throws {
         recorder?.stop()
-        window?.isHidden = true
+        window?.leave()
         room = MadeRoom(numbers, change: change)
         page = WritingController(room.controller)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first

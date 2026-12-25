@@ -103,8 +103,7 @@ final class RoomStage {
         // test of this process.
         try await waitUntil("no page on its way") { !self.isSliding }
         if window.windowScene?.interfaceOrientation.isLandscape == true { try await turn(.portrait) }
-        window.rootViewController = nil
-        window.isHidden = true
+        window.leave()
         await app.close()
     }
 

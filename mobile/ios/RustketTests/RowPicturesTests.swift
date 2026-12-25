@@ -266,7 +266,7 @@ final class RowPicturesTests: XCTestCase {
     ) async throws {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = UIWindow(windowScene: try XCTUnwrap(scene))
-        defer { window.isHidden = true }
+        defer { window.leave() }
         window.isHidden = false
         for look in looks {
             window.overrideUserInterfaceStyle = look.style

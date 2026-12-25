@@ -144,8 +144,7 @@ final class WritingPageTests: WritingTestCase {
         weak var gone = page
         weak var list = page.timeline
         recorder.stop()
-        window.rootViewController = nil
-        window.isHidden = true
+        window.leave()
         (window, room, page, recorder) = (nil, nil, nil, nil)
         try await waitUntil("the page goes") { gone == nil && list == nil }
     }

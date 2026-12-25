@@ -10,7 +10,7 @@ final class TouchWatchTests: XCTestCase {
     func testEveryTouchWithinThePanelIsHeard() async throws {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = UIWindow(windowScene: try XCTUnwrap(scene))
-        defer { window.isHidden = true }
+        defer { window.leave() }
         var heard = 0
         let panel = Button(String()) {}.disabled(true).frame(width: 200, height: 120).onEveryTouch { heard += 1 }
         window.rootViewController = UIHostingController(rootView: panel)

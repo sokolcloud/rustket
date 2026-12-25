@@ -15,8 +15,7 @@ final class LostSessionTests: XCTestCase {
     override func setUp() async throws { try Ear.listen() }
 
     override func tearDown() async throws {
-        window?.rootViewController = nil
-        window?.isHidden = true
+        window?.leave()
         window = nil
         await app?.close()
         app = nil
@@ -79,7 +78,7 @@ final class LostSessionTests: XCTestCase {
             let file = URL(fileURLWithPath: folder).appendingPathComponent("login-lost-\(name).png")
             try XCTUnwrap(picture.pngData()).write(to: file)
             await app.close()
-            window.isHidden = true
+            window.leave()
         }
     }
 }

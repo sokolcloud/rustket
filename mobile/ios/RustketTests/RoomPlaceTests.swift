@@ -134,8 +134,7 @@ final class RoomPlaceTests: XCTestCase {
     }
 
     private func close() {
-        window?.rootViewController = nil
-        window?.isHidden = true
+        window?.leave()
         window = nil
         bar = nil
         controller = nil

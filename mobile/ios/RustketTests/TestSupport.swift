@@ -43,6 +43,16 @@ extension UIWindowScene {
     }
 }
 
+extension UIWindow {
+    /// The test is done with it. The scene keeps a window that is only hidden: after a hundred tests each step of the
+    /// keyboard would reach a hundred windows, and those that count its frames would see too few.
+    func leave() {
+        rootViewController = nil
+        isHidden = true
+        windowScene = nil
+    }
+}
+
 struct TimedOut: Error, CustomStringConvertible {
     let what: String
     var description: String { "timed out waiting for \(what)" }

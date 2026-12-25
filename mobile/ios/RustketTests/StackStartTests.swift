@@ -51,7 +51,7 @@ final class StackStartTests: XCTestCase {
         for (number, (wait, isDrawn, next, rest)) in ways.enumerated() {
             let way = Way([1])
             let window = UIWindow(windowScene: try XCTUnwrap(scene))
-            defer { window.isHidden = true }
+            defer { window.leave() }
             window.rootViewController = UIHostingController(rootView: Screen(way: way))
             window.makeKeyAndVisible()
             try await waitUntil("the page") { self.stack(in: window.rootViewController)?.viewControllers.count == 2 }

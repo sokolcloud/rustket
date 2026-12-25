@@ -101,7 +101,7 @@ final class RoomCoveredTests: RoomReadingTestCase {
         other.frame = CGRect(x: 0, y: 0, width: 100, height: 100)
         other.rootViewController = UIViewController()
         try await expectUnseen("another key window") { other.makeKeyAndVisible() }
-        other.isHidden = true
+        other.leave()
         stage.window.makeKey()
         try await expectSeen("the key window")
     }

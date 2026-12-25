@@ -71,8 +71,7 @@ final class RoomPicturesTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        window?.rootViewController = nil
-        window?.isHidden = true
+        window?.leave()
         window = nil
         server.stop()
         loader?.close()

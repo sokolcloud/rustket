@@ -60,8 +60,7 @@ final class RoomSearchTests: XCTestCase {
 
     override func tearDown() async throws {
         window?.endEditing(true)
-        window?.rootViewController = nil
-        window?.isHidden = true
+        window?.leave()
         window = nil
         list = nil
     }

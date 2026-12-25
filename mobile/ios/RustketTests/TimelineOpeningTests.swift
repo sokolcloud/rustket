@@ -16,8 +16,7 @@ final class TimelineOpeningTests: XCTestCase {
     override func tearDown() async throws { close() }
 
     private func close() {
-        window?.rootViewController = nil
-        window?.isHidden = true
+        window?.leave()
         window = nil
         room = nil
     }

@@ -12,8 +12,7 @@ final class TimelineControllerTests: XCTestCase {
     private var room: MadeRoom!
 
     override func tearDown() async throws {
-        window?.rootViewController = nil
-        window?.isHidden = true
+        window?.leave()
         window = nil
         room = nil
     }

@@ -40,7 +40,7 @@ final class ScrollToTypedTests: XCTestCase {
     private func show() async throws { try await show(Screen(form: form)) }
 
     private func show(_ screen: some View, text: UIContentSizeCategory = .large) async throws {
-        window?.isHidden = true
+        window?.leave()
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window = UIWindow(windowScene: try XCTUnwrap(scene))
         window.frame = CGRect(x: 0, y: 0, width: 402, height: 402)
@@ -57,8 +57,7 @@ final class ScrollToTypedTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        window?.rootViewController = nil
-        window?.isHidden = true
+        window?.leave()
         window = nil
     }
 

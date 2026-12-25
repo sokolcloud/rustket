@@ -17,7 +17,7 @@ final class ReadRuleTests: XCTestCase {
     override func tearDown() async throws {
         try await stage?.close()
         stage = nil
-        window?.isHidden = true
+        window?.leave()
         window = nil
     }
 
@@ -83,7 +83,7 @@ final class ReadRuleTests: XCTestCase {
             XCTAssertEqual(frames(), before)
             XCTAssertEqual(core.savedRules, [], "a tap before it was read")
             rule.close()
-            window.isHidden = true
+            window.leave()
         }
     }
 }

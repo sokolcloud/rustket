@@ -288,7 +288,7 @@ final class RoomWayTests: RoomReadingTestCase {
         window.isHidden = false
         CATransaction.flush()
         look(ground)
-        window.isHidden = true
+        window.leave()
     }
 
     /// Also grey ones, and an error's.

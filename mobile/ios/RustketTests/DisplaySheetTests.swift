@@ -12,8 +12,7 @@ final class DisplaySheetTests: XCTestCase {
     private var window: UIWindow?
 
     override func tearDown() async throws {
-        window?.rootViewController = nil
-        window?.isHidden = true
+        window?.leave()
         window = nil
     }
 

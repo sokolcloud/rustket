@@ -151,8 +151,7 @@ final class StripTextSizeTests: XCTestCase {
         window.overrideUserInterfaceStyle = .light
         window.isHidden = false
         defer {
-            window.rootViewController = nil
-            window.isHidden = true
+            window.leave()
         }
         func line(_ step: Int) -> StatusLine {
             StatusLine(

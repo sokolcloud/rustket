@@ -20,8 +20,7 @@ final class TimelineTests: XCTestCase {
     override func tearDown() async throws {
         recorder?.stop()
         if window?.windowScene?.interfaceOrientation.isLandscape == true { try await turn(.portrait) }
-        window?.rootViewController = nil
-        window?.isHidden = true
+        window?.leave()
         window = nil
         room = nil
         recorder = nil
@@ -33,7 +32,7 @@ final class TimelineTests: XCTestCase {
         _ numbers: Range<Int> = 100_000..<101_000, change: ((inout MadeRow) -> Void)? = nil
     ) async throws {
         recorder?.stop()
-        window?.isHidden = true
+        window?.leave()
         room = MadeRoom(numbers, change: change)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window = UIWindow(windowScene: try XCTUnwrap(scene))
