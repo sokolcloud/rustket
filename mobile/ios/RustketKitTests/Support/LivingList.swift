@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import RustketCore
 
 @testable import RustketKit
