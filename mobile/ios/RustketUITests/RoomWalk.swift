@@ -152,8 +152,8 @@ final class RoomWalk: WalkCase {
             let above = page.map { number < $0 ? "top" : "m:l" } ?? "d:d"
             let highest = room.flatMap { number + 1 == page ? 100 - $0 : nil } ?? top - 40
             let frame = """
-                {"number": \(number), "time": \(time / 60), "movement": "fling", "free": [100, 800],
-                "lines": [{"id": "\(above)", "top": \(highest), "bottom": \(top)},
+                {"number": \(number), "time": \(time / 60), "movement": "fling", "isActive": true,
+                "free": [100, 800], "lines": [{"id": "\(above)", "top": \(highest), "bottom": \(top)},
                 {"id": "m:m", "top": \(top), "bottom": \(bottom)}, {"id": "end", "top": 5000, "bottom": 5020}]}
                 """
             frames.append(try JSONDecoder().decode(FrameLog.Frame.self, from: Data(frame.utf8)))
