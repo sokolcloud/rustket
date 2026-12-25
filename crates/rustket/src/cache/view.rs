@@ -6,6 +6,7 @@ use iced::widget::{column, row};
 use iced::{Alignment, Element, Length};
 use rocketchat::models::md::TimestampValue;
 use rustket_core::workspace::ConnectionState;
+use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_3, TEXT_BODY, TEXT_CAPTION};
 use rustket_ui::widget::{BannerKind, secondary_button, spinner, status_strip, text};
@@ -72,7 +73,8 @@ pub fn strip<'a, M: Clone + 'a>(
                 }
                 None => offline().into_owned(),
             },
-            Some(spinner(12.0)),
+            // Nothing runs until the next attempt.
+            Some(icon::sized(Icon::Clock, 14.0).into()),
             retry,
         )),
         ConnectionState::Disconnected => {
@@ -159,6 +161,8 @@ mod tests {
             assert!(line.is_some(), "attempt {attempt}: {texts:?}");
             assert_eq!(line.unwrap().contains(&shown), want, "{texts:?}");
             assert!(!texts.iter().any(|t| t.contains("SECRET")), "{texts:?}");
+            // Waiting, it draws no frames.
+            assert!(crate::tree_probe::at_rest(strip(&s, true, ()).unwrap()));
         }
     }
 

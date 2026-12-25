@@ -15,7 +15,7 @@ use crate::emoji::owned_spans;
 use crate::theme::{TEXT_BODY, font_regular};
 use crate::widget::text::{LineHeight, Shaping, Wrapping, label_cow, shown_cow, shown_label};
 
-type FontVersion = iced::advanced::graphics::text::Version;
+pub(super) type FontVersion = iced::advanced::graphics::text::Version;
 type Paragraph = <iced::Renderer as adv_text::Renderer>::Paragraph;
 type ColorFn<'a> = Box<dyn Fn(&Theme) -> Option<Color> + 'a>;
 
@@ -249,7 +249,7 @@ fn hash_str(s: &str) -> u64 {
 }
 
 /// Changes whenever fonts are loaded, so cached shaping is redone.
-fn font_version() -> FontVersion {
+pub(super) fn font_version() -> FontVersion {
     iced::advanced::graphics::text::font_system()
         .read()
         .map_or(FontVersion::default(), |fs| fs.version())

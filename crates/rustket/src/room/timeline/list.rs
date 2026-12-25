@@ -19,7 +19,7 @@ use rustket_core::timeline::{
     DeliveryState, Timeline as CoreTimeline, TimelineItem, WaitFor, is_new_day, is_sequential,
 };
 use rustket_core::workspace::Dirty;
-use rustket_ui::widget::{date_separator, unread_separator};
+use rustket_ui::widget::{date_separator, off_screen, unread_separator};
 
 use super::interact::Msg;
 use super::row::{self, Env, RowFlags};
@@ -474,7 +474,8 @@ pub(crate) fn row<'a>(
     };
     let unread_before = r.unread_before;
     let now = common.now;
-    lazy(dep, move |_| {
+    let key = off_screen_key(&dep, env.prefs.zoom);
+    let row = lazy(dep, move |_| {
         let row = row::build(&env, item, flags, collapse, now);
         if day.is_none() && !unread_before {
             return row;
@@ -487,8 +488,17 @@ pub(crate) fn row<'a>(
             c = c.push(unread_separator(t!("room_timeline.unread").into_owned()));
         }
         c.push(row).into()
-    })
-    .into()
+    });
+    off_screen(row, key)
+}
+
+/// The key of a row that rests out of sight: that of its content (`dep`) and
+/// the window's zoom.
+fn off_screen_key(dep: &impl Hash, zoom: f32) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    dep.hash(&mut h);
+    zoom.to_bits().hash(&mut h);
+    h.finish()
 }
 
 /// The part of a row's key for its delivery state: a failed row draws the
@@ -947,6 +957,15 @@ pub(crate) fn with_jump_button<'a, M: Clone + 'a>(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// Another content and another zoom end a kept layout.
+    #[test]
+    fn the_key_of_a_resting_row() {
+        let key = off_screen_key(&1, 1.0);
+        assert_eq!(key, off_screen_key(&1, 1.0));
+        assert_ne!(key, off_screen_key(&2, 1.0));
+        assert_ne!(key, off_screen_key(&1, 1.25));
+    }
 
     /// The highlighted (jumped-to) row keeps the list width: wrapped in a
     /// plain `container` it collapsed to its side padding and grew very

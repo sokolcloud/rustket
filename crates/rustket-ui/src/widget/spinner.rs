@@ -44,7 +44,8 @@ pub fn spinner_colored<'a, Message: 'a>(size: f32, color: Color) -> Element<'a, 
 
 const DOTS: usize = 8;
 const PERIOD: Duration = Duration::from_millis(900);
-const FRAME: Duration = Duration::from_millis(33);
+/// How long the ring stands still: nothing between two steps is drawn.
+const STEP: Duration = Duration::from_micros(PERIOD.as_micros() as u64 / DOTS as u64);
 
 struct Spinner {
     size: f32,
@@ -54,6 +55,18 @@ struct Spinner {
 struct SpinnerState {
     start: Instant,
     now: Instant,
+}
+
+impl SpinnerState {
+    /// The steps made so far.
+    fn steps(&self) -> u32 {
+        let elapsed = self.now.saturating_duration_since(self.start);
+        (elapsed.as_micros() / STEP.as_micros()) as u32
+    }
+
+    fn next_step(&self) -> Instant {
+        self.start + STEP * (self.steps() + 1)
+    }
 }
 
 impl<Message> Widget<Message, Theme, iced::Renderer> for Spinner {
@@ -95,7 +108,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spinner {
             state.now = *now;
             // Animate only while visible; scrolling it back into view redraws anyway.
             if !RESTING.get() && layout.bounds().intersects(viewport) {
-                shell.request_redraw_at(window::RedrawRequest::At(*now + FRAME));
+                shell.request_redraw_at(window::RedrawRequest::At(state.next_step()));
             }
         }
     }
@@ -112,12 +125,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spinner {
     ) {
         use iced::advanced::Renderer as _;
         let state = tree.state.downcast_ref::<SpinnerState>();
-        let elapsed = state
-            .now
-            .saturating_duration_since(state.start)
-            .as_secs_f32();
-        let phase = (elapsed / PERIOD.as_secs_f32()).fract();
-        let head = (phase * DOTS as f32).floor() as usize;
+        let head = state.steps() as usize % DOTS;
         let color = self.color.unwrap_or(style.text_color);
         let bounds = layout.bounds();
         let center = bounds.center();
@@ -190,6 +198,50 @@ mod tests {
     use iced_runtime::user_interface::{Cache, State, UserInterface};
 
     use super::*;
+
+    /// The next frame is asked for at the next step, however late the frames
+    /// come: drawn then the ring stands one step further, and not a moment
+    /// earlier.
+    #[test]
+    fn the_next_frame_is_the_next_step() {
+        let start = Instant::now();
+        let mut state = SpinnerState { start, now: start };
+        let mut renderer = crate::probe::renderer();
+        let mut ui = UserInterface::build(
+            spinner::<()>(20.0),
+            Size::new(100.0, 100.0),
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut asked = |now| {
+            let (state, _) = ui.update(
+                &[Event::Window(window::Event::RedrawRequested(now))],
+                mouse::Cursor::Unavailable,
+                &mut renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut Vec::new(),
+            );
+            match state {
+                State::Updated {
+                    redraw_request: window::RedrawRequest::At(at),
+                    ..
+                } => at,
+                _ => panic!("stands still"),
+            }
+        };
+        let first = asked(Instant::now());
+        assert_eq!(asked(first - Duration::from_millis(1)), first);
+        assert_eq!(asked(first), first + STEP);
+        for late in [0, 1, 40, 112, 300, 2_000] {
+            let (steps, next) = (state.steps(), state.next_step());
+            state.now = next - Duration::from_micros(1);
+            assert_eq!(state.steps(), steps);
+            state.now = next;
+            assert_eq!(state.steps(), steps + 1);
+            state.now += Duration::from_millis(late);
+        }
+        assert_eq!(STEP * DOTS as u32, PERIOD);
+    }
 
     /// A spinner asks for its next frame only while the window is shown.
     #[test]

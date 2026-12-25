@@ -8,7 +8,7 @@ use iced::{Alignment, Element, Length};
 use rustket_core::config::IndicatorScheme;
 use rustket_core::room_list;
 use rustket_core::workspace::ConnectionState;
-use rustket_ui::icon::Icon;
+use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{
     SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_CAPTION,
@@ -460,7 +460,8 @@ impl App {
             ConnectionState::Reconnecting { attempt, reason } => Some(status_strip(
                 BannerKind::Warning,
                 crate::error::reconnecting_text(*attempt, reason.as_ref()),
-                Some(spinner(12.0)),
+                // Nothing runs until the next attempt.
+                Some(icon::sized(Icon::Clock, 14.0).into()),
                 retry(),
             )),
             ConnectionState::Disconnected => Some(status_strip(
@@ -870,7 +871,14 @@ mod tests {
             assert_eq!(strip.unwrap().contains(&shown), want, "{texts:?}");
             assert!(texts.contains(&retry), "{texts:?}");
             assert!(!texts.iter().any(|t| t.contains("SECRET")), "{texts:?}");
+            // Waiting, it draws no frames.
+            assert!(crate::tree_probe::at_rest(
+                app.connection_strip(&s).unwrap()
+            ));
         }
+        s.workspace.apply_connection(ConnectionState::Connecting);
+        let connecting = app.connection_strip(&s).unwrap();
+        assert!(!crate::tree_probe::at_rest(connecting));
         s.workspace.apply_connection(ConnectionState::Connected);
         assert!(app.connection_strip(&s).is_none());
     }

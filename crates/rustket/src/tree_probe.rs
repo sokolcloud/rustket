@@ -244,6 +244,34 @@ pub fn texts<M>(view: Element<'_, M>) -> Vec<String> {
     texts.0
 }
 
+/// Whether `view`, drawn once, asks for no further frame.
+pub fn at_rest<M>(view: Element<'_, M>) -> bool {
+    use iced::{Event, mouse, window};
+    use iced_runtime::user_interface::State;
+
+    let (mut ui, mut renderer) = probe_ui(view);
+    let mut frame = || {
+        let now = std::time::Instant::now();
+        let (state, _) = ui.update(
+            &[Event::Window(window::Event::RedrawRequested(now))],
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut Vec::new(),
+        );
+        matches!(
+            state,
+            State::Updated {
+                redraw_request: window::RedrawRequest::Wait,
+                ..
+            }
+        )
+    };
+    // The first frame may ask for one more (a button learns its state).
+    frame();
+    frame()
+}
+
 /// Everything `view`, laid out at 600x4000, holds to draw: the plain texts,
 /// the labels iced draws itself, and what a selection of all would copy.
 pub fn drawn<M>(mut view: Element<'_, M>) -> Vec<String> {
