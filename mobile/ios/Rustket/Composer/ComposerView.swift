@@ -84,6 +84,7 @@ final class ComposerView: UIView {
         showRow()
         registerForTraitChanges([
             UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self, UITraitPreferredContentSizeCategory.self,
+            UITraitLegibilityWeight.self,
         ]) { (self: Self, _) in self.look() }
     }
 
@@ -195,12 +196,14 @@ final class ComposerView: UIView {
     /// As high as it is to be; its frame gets there with the next layout.
     var fitted: CGFloat { height.constant }
 
-    /// What gives way to nothing: the row or the answer to the question, and the line. `lineFits`: it is shown.
+    /// What gives way to nothing: the row, with a field of one line, or the answer to the question and what was typed, if
+    /// that has room; and the line. `lineFits`: it is shown.
     private(set) var least: CGFloat = 0
     var lineFits: Bool { value.line == nil || heights.line > 0 }
 
     /// The row goes first, then the line, then what lies over the list, then the list, then a line that gives way, then
-    /// who is typing. True: something has another height than before.
+    /// who is typing. All of it is decided by `least`: a field of more lines, too, leaves the list the row that it has
+    /// beside one line. True: something has another height than before.
     func fit(_ room: Room) -> Bool {
         guard bounds.width > 0 else { return false }
         var new = Heights(isStacked: isStacked)
@@ -209,7 +212,6 @@ final class ComposerView: UIView {
         if asks { new.answer = answer.size(width: bounds.width).height.rounded(.up) }
         let hasRow = hasRow
         let row = hasRow ? max(Self.button, field.leastHeight) + rest : 0
-        // What was typed gives way to the question and its answer.
         var least = asks ? new.answer : row
         let givesWay = value.line?.givesWay == true
         if value.line != nil, !givesWay {
@@ -219,6 +221,9 @@ final class ComposerView: UIView {
             if given >= min(whole, Self.button) { new.line = given }
         }
         least += new.line
+        // What was typed gives way to the question and its answer.
+        let isRowShown = hasRow && (!asks || room.height - least >= row)
+        if asks, isRowShown { least += row }
         self.least = least
         topFits = room.height - room.top >= least
         if room.isTopOptional, topFits, room.height - room.top - least < room.list {
@@ -226,8 +231,11 @@ final class ComposerView: UIView {
             topFits = room.height - least < room.list
         }
         var left = room.height - (topFits ? room.top : 0) - new.line - new.answer
-        if hasRow, !asks || left >= row {
+        if isRowShown {
             new.field = max(Self.button, field.height(width: fieldWidth(new.isStacked), room: left))
+            if left - row >= room.list {
+                new.field = max(row - rest, min(new.field, (left - rest - room.list).rounded(.down)))
+            }
             left -= new.field + rest
         }
         if givesWay {

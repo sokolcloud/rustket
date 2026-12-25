@@ -47,6 +47,7 @@ struct RoomPage: View, Unprinted {
     @State private var noteHeight: CGFloat = 0
     /// As the page tells it, after its layout.
     @State private var composer = ComposerPlace(height: 0, topFits: true)
+    @State private var fieldEnd = FieldEnd()
 
     /// What the rows are made with. Another one makes them all anew.
     private struct Look: Equatable {
@@ -129,11 +130,16 @@ struct RoomPage: View, Unprinted {
         .onChange(of: model.writing.composer.failures) {
             if phase == .active, let error = model.writing.composer.error { Say.sentence(error, in: texts) }
         }
+        .onChange(of: ComposerLine.of(model.header), initial: true) { _, line in
+            // The app forgets a room whose page slides away.
+            let isSeen = phase == .active && app.room(model.rid) === model
+            if let reason = fieldEnd.next(line, isSeen: isSeen) { Say.sentence(reason, in: texts) }
+        }
         .onChange(of: model.writing.said) { _, said in
             if let said { Say.words(said.words(texts), in: texts) }
         }
         .onChange(of: model.writing.composer.sent) {
-            if model.reading.toNewest != nil { model.reading.goToNewest() }
+            model.reading.sent()
         }
         .onChange(of: look(formats), initial: true) { _, look in draw(look) }
         .onChange(of: model.reading.said) { _, said in

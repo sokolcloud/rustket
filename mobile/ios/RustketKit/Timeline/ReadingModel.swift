@@ -70,6 +70,8 @@ public final class ReadingModel {
     @ObservationIgnored private var movements = 0
     @ObservationIgnored private var sayings = 0
     @ObservationIgnored private var isMarking = false
+    /// A message was sent from an older place while the list was not on screen.
+    @ObservationIgnored private var hasSent = false
 
     private struct Sought: Unprinted {
         let message: String
@@ -138,6 +140,15 @@ public final class ReadingModel {
         stopJump()
         stopSeek()
         go(to: .newest)
+    }
+
+    /// The person has sent a message: the list goes to its end, or does so once it is on screen again, unless the person
+    /// goes elsewhere first.
+    public func sent() {
+        guard isAway else { return }
+        stopJump()
+        stopSeek()
+        if isOnScreen { go(to: .newest, isAsked: false) } else { hasSent = true }
     }
 
     /// The bar's "mark as read". One at a time. The threads stay as they are.
@@ -261,8 +272,10 @@ public final class ReadingModel {
     /// It has not come there yet.
     var seeks: Bool { sought != nil }
 
-    /// The person went elsewhere: nothing leads to the message any more.
-    func stopSeek() {
+    /// The person went elsewhere: nothing leads to the message any more. `isLeft`: only the app was left; what they have
+    /// sent is still shown when they are back.
+    func stopSeek(isLeft: Bool = false) {
+        if !isLeft { hasSent = false }
         seek?.cancel()
         seek = nil
         if sought != nil { found = nil }
@@ -332,6 +345,7 @@ public final class ReadingModel {
         if again != nil { sought = nil }
         if let movement { moved(movement) }
         if let again { show(again.message, isQuote: again.isQuote) }
+        hasSent = false
         counter = BelowCounter()
         arrivals = ArrivalsSaid()
         // Whatever the old lines stood at.
@@ -358,6 +372,10 @@ public final class ReadingModel {
         if isOnScreen {
             if let newest { arrivals.seen(newest) }
             goToFound()
+            if hasSent {
+                hasSent = false
+                go(to: .newest, isAsked: false)
+            }
         } else {
             if sought == nil { stopJump() }
             movement = nil
@@ -461,8 +479,8 @@ public final class ReadingModel {
         go(to: .line(found.line))
     }
 
-    private func go(to place: ScrollTarget.Place) {
-        target = ScrollTarget(number: move(), place: place)
+    private func go(to place: ScrollTarget.Place, isAsked: Bool = true) {
+        target = ScrollTarget(number: move(), place: place, isAsked: isAsked)
         settle()
     }
 

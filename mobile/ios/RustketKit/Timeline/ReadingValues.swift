@@ -28,6 +28,8 @@ public struct ScrollTarget: Equatable, Sendable, Unprinted {
 
     public let number: Int
     public let place: Place
+    /// The person wants to stand there: VoiceOver goes along. Not after a message of their own: they are still writing.
+    public var isAsked = true
 }
 
 /// Something to be said by VoiceOver, once for each id.

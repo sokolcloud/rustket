@@ -232,6 +232,25 @@ final class TimelineControllerTests: XCTestCase {
         XCTAssertGreaterThan(room.tops.count, told, "not told when it is back")
     }
 
+    /// What a person reads stays, and no line keeps the height of the other letters.
+    func testBoldText() async throws {
+        try await open(size: .extraExtraExtraLarge)
+        scroll { list.contentSize.height / 2 }
+        try await still()
+        let before = try XCTUnwrap(TimelineRecorder.frame(of: room.controller))
+        let first = try XCTUnwrap(
+            before.lines.filter { $0.key.hasPrefix("m:") && $0.value.lowerBound >= before.free.lowerBound }
+                .min { $0.value.lowerBound < $1.value.lowerBound })
+        let known = room.controller.heightsKnown
+        XCTAssertGreaterThan(known, 0)
+        window.traitOverrides.legibilityWeight = .bold
+        window.layoutIfNeeded()
+        XCTAssertLessThan(room.controller.heightsKnown, known, "heights of the other letters")
+        try await still()
+        let after = try XCTUnwrap(TimelineRecorder.frame(of: room.controller))
+        XCTAssertEqual(try XCTUnwrap(after.lines[first.key]).lowerBound, first.value.lowerBound, accuracy: 1)
+    }
+
     /// Something that goes on for good must not hold the list for good.
     func testAnotherSizeHoldsTheListForAWhileOnly() async throws {
         try await open()

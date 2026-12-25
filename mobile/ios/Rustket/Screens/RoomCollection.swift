@@ -106,7 +106,8 @@ final class RoomCollectionController: UIViewController, UICollectionViewDelegate
     override func viewDidLoad() {
         super.viewDidLoad()
         setContentScrollView(list)
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self]) {
+            (self: Self, _) in
             // The lines still stand as they were.
             let standing = self.resized ?? self.standing
             self.list.collectionViewLayout.invalidateLayout()

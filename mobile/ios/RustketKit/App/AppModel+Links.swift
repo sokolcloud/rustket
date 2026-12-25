@@ -103,7 +103,7 @@ extension AppModel {
             // The room is there already: only its message is gone to.
             roomRequest = RoomRequest(server: request.server, rid: rid, path: nil, message: request.message)
         }
-        reading.stopSeek()
+        reading.stopSeek(isLeft: true)
     }
 
     // From outside

@@ -125,6 +125,56 @@ final class RoomComposerTests: XCTestCase {
         XCTAssertEqual(heard, 0)
     }
 
+    /// From an older place the list goes to its end, and VoiceOver goes there only by the button.
+    func testVoiceOverStaysInTheFieldFromAnOlderPlace() async throws {
+        stage = try await RoomStage()
+        let room = try await stage.open(Records.timeline(rows(0..<60)))
+        let list = try XCTUnwrap(stage.controller?.view as? UICollectionView)
+        func goBack() async throws {
+            list.contentOffset.y = list.contentSize.height / 2
+            try await waitUntil("the way to the newest message") { self.part("button.newest") != nil }
+        }
+        var heard = 0
+        Say.heard = { _ in heard += 1 }
+        write("hello")
+        try await goBack()
+        tapSend()
+        try await waitUntil("the row") { self.stage.model?.view.lines.filter(\.isMessage).count == 61 }
+        try await waitUntil("the list's end") { self.stage.model?.reading.toNewest == nil }
+        try room.settle("own-1")
+        try await settle()
+        XCTAssertEqual(heard, 0, "VoiceOver was taken out of the field")
+        try await goBack()
+        try XCTUnwrap(part("button.newest")).activate()
+        try await waitUntil("the list's end") { self.stage.model?.reading.toNewest == nil }
+        try await settle()
+        XCTAssertEqual(heard, 1)
+    }
+
+    /// The keyboard covers all of the list, and the message is sent from an older place: the list goes to its end as
+    /// soon as there is one.
+    func testASendWhileTheListHasNoRoom() async throws {
+        stage = try await RoomStage(size: .accessibilityExtraExtraExtraLarge)
+        let room = try await stage.open(Records.timeline(rows(0..<60)))
+        try await stage.turn(.landscapeRight)
+        let list = try XCTUnwrap(stage.controller?.view as? UICollectionView)
+        list.contentOffset.y = list.contentSize.height / 2
+        try await waitUntil("an older place") { self.stage.model?.reading.toNewest != nil }
+        var heard = 0
+        Say.heard = { _ in heard += 1 }
+        try await openKeyboard()
+        try await waitUntil("no room for the list") { self.stage.controller?.isCovered == true }
+        write("hello")
+        tapSend()
+        try await waitUntil("the row") { self.stage.model?.view.lines.filter(\.isMessage).count == 61 }
+        try room.settle("own-1")
+        XCTAssertNotNil(stage.model?.reading.toNewest)
+        field.resignFirstResponder()
+        try await waitUntil("the list") { self.stage.controller?.isCovered == false }
+        try await waitUntil("the list's end") { self.stage.model?.reading.toNewest == nil }
+        XCTAssertEqual(heard, 0)
+    }
+
     func testARefusalBringsTheTextBackWithWhy() async throws {
         stage = try await RoomStage()
         let told = listen()
@@ -338,6 +388,57 @@ final class RoomComposerTests: XCTestCase {
         XCTAssertFalse(isKeyboardUp || field.isFirstResponder)
     }
 
+    /// Whoever writes hears that the field has gone, once each time.
+    func testTheEndOfTheFieldIsSaid() async throws {
+        for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+            stage = try await RoomStage(size: size)
+            let told = listen()
+            let timeline = Records.timeline(rows(0..<30))
+            // Closed from the beginning: whoever comes finds it there.
+            stage.account.opens(with: timeline.with(header: Records.header(send: .muted)))
+            let room = try await stage.open()
+            try await waitUntil("no field") { !self.field.isEditable }
+            func publish(_ send: SendAvailability) async throws {
+                try room.publish(timeline.with(header: Records.header(send: send)))
+                try await waitUntil("the header") { self.stage.model?.header?.send == send }
+            }
+            try await settle()
+            XCTAssertEqual(told.sentences, [])
+            try await publish(.allowed)
+            try await waitUntil("the field") { self.field.isEditable }
+            try await openKeyboard()
+            write("so and so")
+            try await publish(.readOnly)
+            try await waitUntil("it is said") { !told.sentences.isEmpty }
+            XCTAssertEqual(told.sentences, [reasonNotToWrite])
+            try await publish(.archived)
+            try await settle()
+            XCTAssertEqual(told.sentences.count, 1, "another reason for the same")
+            try await publish(.allowed)
+            try await waitUntil("the field") { self.field.isEditable }
+            try await publish(.muted)
+            try await waitUntil("it is said again") { told.sentences.count == 2 }
+            XCTAssertEqual(told.sentences.last, L10n.room_composer_block_muted)
+            try await publish(.allowed)
+            try await waitUntil("the field") { self.field.isEditable }
+            // The question is said, and nothing else.
+            try await publish(.askUnencrypted(why: .roomOff, keyLocked: false))
+            try await waitUntil("the question") { told.sentences.count >= 3 }
+            try await settle()
+            XCTAssertEqual(told.sentences.dropFirst(2), [L10n.e2e_ask_room_off])
+            // Nobody has looked at the page when it was closed.
+            try await publish(.allowed)
+            try await waitUntil("the field") { self.field.isEditable }
+            stage.shown.phase = .inactive
+            try await publish(.readOnly)
+            try await waitUntil("no field") { !self.field.isEditable }
+            try await settle()
+            XCTAssertEqual(told.sentences.count, 3)
+            try await stage.close()
+            stage = nil
+        }
+    }
+
     /// It is the list's last line then, and not said twice.
     func testAClosedRoomAtTheLargestText() async throws {
         stage = try await RoomStage(size: .accessibilityExtraExtraExtraLarge)
@@ -412,11 +513,22 @@ final class RoomComposerTests: XCTestCase {
 
     // The question
 
+    /// The time by which the question's button waits.
+    private final class Hand {
+        var now = ContinuousClock.now
+    }
+
+    private let hand = Hand()
+
+    /// The question has been before the person's eyes for so long.
+    private func pass(_ time: Duration) { hand.now += time }
+
     private var asks: RoomHeader { Records.header(send: .askUnencrypted(why: .roomOff, keyLocked: false)) }
 
     private func openQuestion(_ text: String = "so and so", typed: Bool = false) async throws -> FakeRoom {
         let timeline = Records.timeline(rows(0..<30))
         let room = try await stage.open(timeline)
+        page.gate.now = { [hand] in hand.now }
         if typed { try await openKeyboard() }
         write(text)
         // At the largest text the question leaves the list no room.
@@ -438,10 +550,11 @@ final class RoomComposerTests: XCTestCase {
         XCTAssertEqual(part("composer.question")?.label, label(L10n.e2e_ask_room_off))
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(part("composer.agree")).object.accessibilityFrame.height, 44)
         try await waitUntil("it is told") { !told.sentences.isEmpty }
+        pass(QuestionGate.delay - .milliseconds(1))
         try agree()
         try await settle()
         XCTAssertEqual(room.count("agree"), 0, "a tap that was meant for something else")
-        try await Task.sleep(for: .milliseconds(900))
+        pass(QuestionGate.delay)
         let gate = Gate()
         room.onAgree { await gate.pass() }
         try agree()
@@ -462,13 +575,15 @@ final class RoomComposerTests: XCTestCase {
 
     func testNoYesRightAfterSomethingStoodOverTheQuestion() async throws {
         stage = try await RoomStage()
+        let told = listen()
         let room = try await openQuestion()
-        try await Task.sleep(for: .milliseconds(1000))
+        try await waitUntil("it is seen") { !told.sentences.isEmpty }
+        pass(QuestionGate.delay)
         let sheet = UIViewController()
         let host = try XCTUnwrap(stage.window.rootViewController)
         host.present(sheet, animated: false)
         try await waitUntil("the sheet") { sheet.viewIfLoaded?.window != nil }
-        try await Task.sleep(for: .milliseconds(1000))
+        pass(QuestionGate.delay)
         try agree()
         try await settle()
         XCTAssertEqual(room.count("agree"), 0, "under the sheet")
@@ -478,7 +593,8 @@ final class RoomComposerTests: XCTestCase {
         try await settle()
         XCTAssertEqual(room.count("agree"), 0, "a tap that was meant for the sheet")
         // Another window, as the one of the sign-in.
-        try await Task.sleep(for: .milliseconds(900))
+        page.gate.look()
+        pass(QuestionGate.delay)
         let other = UIWindow(windowScene: try XCTUnwrap(stage.window.windowScene))
         other.makeKeyAndVisible()
         try agree()
@@ -487,7 +603,8 @@ final class RoomComposerTests: XCTestCase {
         try agree()
         try await settle()
         XCTAssertEqual(room.count("agree"), 0, "a tap that was meant for the window")
-        try await Task.sleep(for: .milliseconds(900))
+        page.gate.look()
+        pass(QuestionGate.delay)
         try agree()
         try await waitUntil("the yes") { room.count("agree") == 1 }
     }
@@ -507,13 +624,28 @@ final class RoomComposerTests: XCTestCase {
                 page.view.layoutIfNeeded()
                 XCTAssertEqual(page.composer.fitted, height, "the height of another width")
                 try await stage.turn(turn)
-                try await Task.sleep(for: .seconds(1))
-                XCTAssertEqual(isKept, !text.isEmpty)
-                XCTAssertEqual(stage.controller?.isCovered, false)
+                try await waitUntil("the text and the list") {
+                    self.isKept == !text.isEmpty && self.stage.controller?.isCovered == false
+                }
             }
             try await stage.close()
             stage = nil
         }
+    }
+
+    /// Bold text has other lines.
+    func testTheQuestionInBoldText() async throws {
+        stage = try await RoomStage(size: .extraExtraExtraLarge)
+        stage.window.frame.size.width = 360
+        _ = try await openQuestion("")
+        try await waitUntil("a page at rest") { !self.page.isUnderWay }
+        let before = page.composer.fitted
+        stage.window.traitOverrides.legibilityWeight = .bold
+        try await waitUntil("another height") { self.page.composer.fitted > before }
+        let now = page.composer.fitted
+        page.view.setNeedsLayout()
+        page.view.layoutIfNeeded()
+        XCTAssertEqual(page.composer.fitted, now)
     }
 
     /// The question and its answer are there before what was typed.

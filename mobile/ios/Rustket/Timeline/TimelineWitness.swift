@@ -148,11 +148,11 @@ final class TimelineWitness {
     func begins() { running = reading?.moves() }
 
     /// Each target once; nil: there is nothing new to go to.
-    func takes(_ target: RustketKit.ScrollTarget?) -> ScrollTarget.Place? {
+    func takes(_ target: RustketKit.ScrollTarget?) -> RustketKit.ScrollTarget? {
         guard let target, target.number != lastTarget else { return nil }
         lastTarget = target.number
         running = target.number
-        return target.place
+        return target
     }
 
     /// Nobody but a fling moves the list any more, wherever it stands.

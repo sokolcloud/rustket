@@ -534,6 +534,68 @@ final class ReadingModelTests: XCTestCase {
         XCTAssertEqual(messages, [])
     }
 
+    /// A message is sent from an older place while the list has no room, or is not looked at.
+    private func sendCovered() async throws {
+        try await start(timeline(1...50, .olderMessages))
+        try list.put("20")
+        try await list.stand()
+        XCTAssertNotNil(reading.toNewest)
+        list.place.hasAppeared = false
+        list.lay()
+        reading.sent()
+        XCTAssertNil(reading.target)
+    }
+
+    func testASendWaitsForTheList() async throws {
+        try await sendCovered()
+        list.lay()
+        // The app goes to the background.
+        reading.stopSeek(isLeft: true)
+        XCTAssertNil(reading.target)
+        list.place.hasAppeared = true
+        list.lay()
+        XCTAssertEqual(reading.target?.place, .newest)
+        XCTAssertEqual(reading.target?.isAsked, false)
+        try await list.go()
+        XCTAssertNil(reading.toNewest)
+        // Once.
+        try list.put("20")
+        for isThere in [false, true] {
+            list.place.hasAppeared = isThere
+            list.lay()
+        }
+        XCTAssertNil(reading.target)
+    }
+
+    func testASendThatWaitsEndsWithAnotherWay() async throws {
+        let ways: [(String, () -> Void)] = [
+            ("a finger", { self.reading.touched() }), ("the status bar", { _ = self.reading.moves() }),
+            ("a message", { self.reading.show("5") }), ("another room", { self.reading.stopSeek() }),
+            ("the room is left", { self.reading.end() }),
+        ]
+        for (what, way) in ways {
+            try await sendCovered()
+            way()
+            list.place.hasAppeared = true
+            list.lay()
+            XCTAssertNotEqual(reading.target?.place, .newest, what)
+            model.close()
+            told = 0
+        }
+    }
+
+    func testASendAtTheListsEndGoesNowhere() async throws {
+        try await start(timeline(1...50, .olderMessages))
+        reading.sent()
+        XCTAssertNil(reading.target)
+        try list.put("20")
+        try await list.stand()
+        reading.sent()
+        XCTAssertEqual(reading.target?.isAsked, false)
+        reading.goToNewest()
+        XCTAssertEqual(reading.target?.isAsked, true)
+    }
+
     func testAJumpThatFails() async throws {
         let network = ErrorInfo(kind: .network, reason: nil)
         try await start(timeline(101...150, .olderMessages, more: true))

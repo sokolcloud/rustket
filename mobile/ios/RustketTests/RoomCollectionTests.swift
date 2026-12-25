@@ -145,6 +145,16 @@ final class RoomCollectionTests: XCTestCase {
         }
     }
 
+    func testBoldTextMovesNoSeenLine() throws {
+        window.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
+        window.layoutIfNeeded()
+        scrollToTheMiddle()
+        let before = try top()
+        window.traitOverrides.legibilityWeight = .bold
+        window.layoutIfNeeded()
+        XCTAssertEqual(try XCTUnwrap(y(of: before.key)), before.y, accuracy: 1)
+    }
+
     func testTheStripMovesNothingAndAtTheTopHidesNothing() throws {
         controller.show(input(covered: 60))
         XCTAssertEqual(view.contentOffset.y, -view.adjustedContentInset.top, accuracy: 0.5)

@@ -71,6 +71,8 @@ final class WritingController: UIViewController {
     /// The composer's upper end: its animations are those of nothing else.
     private let edge = UIView()
     private var isFitting = false
+    /// The list came just now, and where it stands is not known yet.
+    private var hasComeNow = false
 
     init(_ timeline: TimelineController? = nil) {
         self.timeline = timeline
@@ -137,7 +139,8 @@ final class WritingController: UIViewController {
             composer.hairline.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             composer.hairline.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self]) {
+            (self: Self, _) in
             self.view.setNeedsLayout()
         }
     }
@@ -193,6 +196,7 @@ final class WritingController: UIViewController {
             list.trailingAnchor.constraint(equalTo: holder.trailingAnchor),
         ])
         timeline.didMove(toParent: self)
+        hasComeNow = true
         timeline.isUnderWay = { [weak self] in self?.isUnderWay ?? false }
         timeline.hasGone = { [weak self] in self?.listHasGone() }
         self.list?.keyboardDismissMode = .interactive
@@ -207,13 +211,11 @@ final class WritingController: UIViewController {
         timeline.isUnderWay = { false }
         timeline.hasGone = {}
         setContentScrollView(nil)
-        // The way it went is not the next one's.
-        link?.invalidate()
-        link = nil
-        share = nil
+        // The composer's way goes on, for the next one too; what this list had of its own does not.
+        if share != nil { share = 1 }
         lift = 0
         putHolder()
-        holder.layer.removeAllAnimations()
+        holder.layer.removeAnimation(forKey: slack)
         upperCover.isHidden = true
     }
 
@@ -346,7 +348,8 @@ final class WritingController: UIViewController {
         UIFontMetrics(forTextStyle: .body).scaledValue(for: LayoutRules.row, compatibleWith: traitCollection)
     }
 
-    private var hasNoRoom: Bool { composer.frame.minY - bottom - upperEnd < leastList }
+    /// Views stand on whole pixels, and the composer counts to the row's exact height.
+    private var hasNoRoom: Bool { composer.frame.minY - bottom - upperEnd < leastList - 0.5 }
 
     private func putList() {
         // A list that goes is seen until all has arrived.
@@ -367,10 +370,19 @@ final class WritingController: UIViewController {
     private var isAnimated: Bool { UIView.areAnimationsEnabled && UIView.inheritedAnimationDuration > 0 }
 
     private func coverList() {
-        guard let timeline else { return }
-        let covered = covered
         // The system turns the lines by themselves; with the composer's way on top they would be further off.
         guard isAnimated || isUnderWay, !isTurning else { return settle() }
+        guard let timeline else {
+            // A list that comes on the way finds the copies that began together with it: later ones would be ahead.
+            goAlong(0)
+            return watch()
+        }
+        let covered = covered
+        if hasComeNow, timeline.isPlaced {
+            hasComeNow = false
+            // It stands somewhere else, and there it stays.
+            if !timeline.followsNewest { goAlone() }
+        }
         let old = list?.contentInset.bottom ?? 0
         if timeline.followsNewest {
             // Gone to the end on the way, it stands with what is covered in the end: not all of it is, on screen.
@@ -435,6 +447,13 @@ final class WritingController: UIViewController {
         }
     }
 
+    /// The list goes no longer as the composer does.
+    private func goAlone() {
+        share = nil
+        holder.layer.removeAllAnimations()
+        UIView.performWithoutAnimation { putHolder() }
+    }
+
     /// The next system may move its keyboard in another way: the log is where that is seen first.
     private func tellFallback() {
         log?("The keyboard moves in an unknown way: the list follows by the frame")
@@ -486,6 +505,7 @@ final class WritingController: UIViewController {
             upperCover.isHidden = true
             timeline?.cover(top: isTopShown ? top : 0, bottom: covered, lift: was)
             timeline?.isCovered = hasNoRoom
+            hasComeNow = false
         }
     }
 
@@ -515,8 +535,13 @@ extension WritingController: CustomReflectable {
     nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
 }
 
-/// Tells by ear what stands on it in an order of its own.
-private final class SpokenView: UIView {
+/// Tells by ear what stands on it in an order of its own. Not on iOS 17: nobody asks there what is under a finger, and
+/// by an order the system would find a message that lies under "Send".
+final class SpokenView: UIView {
+    /// A test can see here how it is there.
+    var isOrdered: Bool = {
+        if #available(iOS 18.0, *) { true } else { false }
+    }()
     private let parts: () -> [UIView]
 
     init(_ parts: @escaping () -> [UIView]) {
@@ -528,7 +553,7 @@ private final class SpokenView: UIView {
     required init?(coder: NSCoder) { nil }
 
     override var accessibilityElements: [Any]? {
-        get { parts() }
+        get { isOrdered ? parts() : nil }
         set {}
     }
 
@@ -536,7 +561,7 @@ private final class SpokenView: UIView {
     /// under the button or the composer.
     @available(iOS 18.0, *)
     override func accessibilityHitTest(_ point: CGPoint, event: UIEvent?) -> Any? {
-        let over = parts().last { $0.bounds.contains(convert(point, to: $0)) }
+        let over = !isOrdered ? nil : parts().last { $0.bounds.contains(convert(point, to: $0)) }
         guard let over else { return super.accessibilityHitTest(point, event: event) }
         return over.accessibilityHitTest(convert(point, to: over), event: event)
     }

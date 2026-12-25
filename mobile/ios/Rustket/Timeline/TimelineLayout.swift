@@ -20,7 +20,8 @@ final class TimelineLayout: UICollectionViewLayout {
         table.fit(
             HeightTable.Space(
                 width: Int((column.width * scale).rounded()),
-                textSize: list.traitCollection.preferredContentSizeCategory.rawValue))
+                textSize: list.traitCollection.preferredContentSizeCategory.rawValue
+                    + (list.traitCollection.legibilityWeight == .bold ? " bold" : "")))
         lead = currentLead
     }
 

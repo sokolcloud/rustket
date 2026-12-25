@@ -356,6 +356,25 @@ final class WritingComposerTests: WritingTestCase {
 
     // By ear
 
+    /// As on iOS 17, where nobody asks the page what is under a finger: without an order of its own the system finds
+    /// what is seen there.
+    func testAFingerFindsWhatIsSeenWithoutAnOrder() async throws {
+        try await open()
+        try await goToTheMiddle()
+        page.show(value())
+        let view = try XCTUnwrap(page.view as? SpokenView)
+        view.isOrdered = false
+        XCTAssertNil(view.accessibilityElements)
+        for (part, id) in [(page.sendButton, "composer.send"), (field, "composer.field")] as [(UIView, String)] {
+            let point = part.convert(CGPoint(x: part.bounds.midX, y: part.bounds.midY), to: view)
+            guard #available(iOS 18.0, *) else { throw XCTSkip("nobody can ask") }
+            let found = try XCTUnwrap(view.accessibilityHitTest(point, event: nil) as? NSObject, id)
+            XCTAssertEqual(found.value(forKey: "accessibilityIdentifier") as? String, id)
+        }
+        let ids = Ear.elements(view).map(\.id)
+        for id in ["composer.field", "composer.send"] { XCTAssertTrue(ids.contains(id), id) }
+    }
+
     func testTheOrderByEar() async throws {
         try await open()
         try await openKeyboard()
@@ -452,6 +471,28 @@ final class WritingComposerTests: WritingTestCase {
         XCTAssertNil(page.timeline)
         XCTAssertTrue(field.isFirstResponder)
         XCTAssertFalse(page.isUnderWay)
+    }
+
+    /// Between the two there is no list for some frames.
+    func testAListGoesAndAnotherComesOnTheWay() async throws {
+        try await open()
+        let new = MadeRoom(100_000..<100_100)
+        recorder.clear()
+        midway {
+            self.page.show(nil)
+            let goes = self.recorder.ticks
+            self.recorder.beforeFrame = { [unowned self] in
+                guard recorder.ticks >= goes + 3, page.timeline == nil else { return }
+                XCTAssertTrue(page.isUnderWay, "it comes too late")
+                room = new
+                page.show(new.controller)
+            }
+        }
+        try await openKeyboard()
+        recorder.beforeFrame = nil
+        XCTAssertTrue(page.timeline === new.controller)
+        recorder.drop(try XCTUnwrap(recorder.frames.lastIndex { !$0.hasList }) + 1)
+        try checkEnd("another list on the way")
     }
 
     /// The new one knows nothing of the way that the last one went: its lines stand still where they are put.

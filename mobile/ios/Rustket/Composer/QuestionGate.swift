@@ -14,7 +14,8 @@ final class QuestionGate {
     var seen: () -> Void = {}
 
     private let isInSight: @MainActor () -> Bool
-    private let now: @MainActor () -> ContinuousClock.Instant
+    /// A test has a clock of its own.
+    var now: @MainActor () -> ContinuousClock.Instant
     private var gate = ConfirmGate(delay: QuestionGate.delay)
     private var question: UInt64 = 0
     private var isAsked = false

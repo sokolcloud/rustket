@@ -55,6 +55,7 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     private var openedRooms: [FakeRoom] = []
     private var askedRooms: [String] = []
     private var openAnswer: (@Sendable (_ rid: String) async throws -> Void)?
+    private var firstTimeline: TimelineSnapshot?
     private var askedTargets: [AskedRoom] = []
     private var targetAnswer: (@Sendable (_ room: AskedRoom) async throws -> TimelineSnapshot)?
     private var askedLinks: [String] = []
@@ -160,6 +161,9 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     func onOpen(_ answer: @escaping @Sendable (_ rid: String) async throws -> Void) {
         lock.withLock { openAnswer = answer }
     }
+
+    /// What a room shows from the beginning, in place of an empty one that still loads.
+    func opens(with timeline: TimelineSnapshot) { lock.withLock { firstTimeline = timeline } }
 
     /// What the room of a link shows once it is there. Without an answer there is no such room.
     func onTarget(_ answer: @escaping @Sendable (_ room: AskedRoom) async throws -> TimelineSnapshot) {
@@ -311,13 +315,13 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     }
 
     func openRoom(_ rid: String, observer: any RoomObserver) async throws -> any RoomCalls {
-        let answer = lock.withLock {
+        let (answer, first) = lock.withLock {
             askedRooms.append(rid)
-            return openAnswer
+            return (openAnswer, firstTimeline)
         }
         try await answer?(rid)
         let room = FakeRoom(rid, observer: observer)
-        try room.publish(room.snapshot())
+        try room.publish(first ?? room.snapshot())
         lock.withLock { openedRooms.append(room) }
         return room
     }

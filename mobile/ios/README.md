@@ -310,7 +310,7 @@ there are and what stays in place, the views only draw.
   message. While a room opens an unknown line counts as high as the screen: they are made one after the other, only
   as many as are seen (`cellsDrawn` counts them; the tests hold counts, not times).
 - **What a person reads stays where it is**: a page above, a new message, a line that grows, a bar that comes,
-  another width, language or text size. `TimelineAnchor` in the Kit names the line and its edge, and the
+  another width, language, text size or bold text. `TimelineAnchor` in the Kit names the line and its edge, and the
   controller keeps it there, in the same layout. At the end the end is kept; a line that somebody taps keeps its
   own top. At large text there may be no message between the bars: then the next one below stays, though nobody sees
   it, and below the newest message the last line. A line of which nothing was measured before is held by nothing: a
@@ -515,7 +515,10 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
 - `ComposerView` stands on the keyboard: hairline, who is typing, `composer.line`, the row. What stands in it is one
   `ComposerValue` of words that are resolved already; for a room `RoomComposer.swift` makes it. Where the height is low the
   parts give way in this order: who is typing, a line that says so of itself (`givesWay`), the list, what lies over the
-  list, the line, and never field and buttons.
+  list, the line, and never field and buttons. All of it is decided by what the row has with one line (`least`), and a
+  field that grows leaves the list the row that it has beside one line: were the list covered by a longer text, the bar
+  over it would go with it, make room, and come again, for ever (`ComposerFitTests`). What was typed and stands over a
+  question counts as the row while it has room under the question.
 - No view keeps a text. `FieldLink` writes the model's text into the field and hears of each change, in the same turn; of
   two pages of a room, one sliding away, it does so for the newer one alone.
 - Without a field its place holds nothing, or a question: what was typed, the question, one button. A text that stood in the
@@ -525,6 +528,18 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
   a menu, an alert, another page or the way out of the app stood over it (`QuestionGate`): a tap that was meant for "Send"
   is not the yes. A finger that comes down meanwhile makes it wait again. The same holds for VoiceOver's double tap. Known:
   the button looks the same while it waits.
+- When the field of the room on screen goes and no question comes in its place, VoiceOver hears why, once for each field
+  that was there (`FieldEnd`). A room that is closed when it is opened says nothing, nor does another reason.
+- After a message of one's own the list goes to its end and VoiceOver stays in the field (`ScrollTarget.isAsked`). While
+  the list has no room or is not looked at, that waits until it is on screen again, and is given up when the person goes
+  elsewhere first (`ReadingModel.sent`).
+- By ear the page has an order of its own, list, button to the newest, composer, and says itself what is under a finger
+  (`SpokenView`), for the list goes on under the others. iOS 17 asks nobody for the latter and by the order would find the
+  message under "Send": there the page has no order and the system goes by what is seen. Not tried on iOS 17: there is no
+  such simulator here.
+- The list goes with the keyboard by copies of the composer's animations. They are made when the way begins, also while
+  there is no list: one that comes on the way finds them. Known: one that comes after a list that stood at an older
+  message, on the same way of the keyboard, can be some points beside the composer until both arrive.
 - An error that has no room above the keyboard closes it, once, when it comes: the person has sent and waits, and the text is
   in the field again. A wait or a note closes nothing. VoiceOver hears each error (`ComposerModel.failures`).
 - What has no room in the field (`FieldRules.most`) is cut, and `composer.line` and VoiceOver say so each time, with

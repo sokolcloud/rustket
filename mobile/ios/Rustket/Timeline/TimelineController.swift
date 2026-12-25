@@ -32,7 +32,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     /// Where the list begins.
     private let start: TimelineHold
     /// The list has been on screen: before that nothing of it is measured.
-    private var isPlaced = false
+    private(set) var isPlaced = false
     private var isPutting = false
     /// There is no room for the list: it shows nothing and tells nothing.
     var isCovered = false {
@@ -55,7 +55,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         }
     }
     /// Where the list goes once the finger that rests on it is lifted.
-    private var held: RustketKit.ScrollTarget.Place?
+    private var held: RustketKit.ScrollTarget?
     /// The line it went to last, and its offset then, until something else moves it.
     private var went: (line: String, offset: CGFloat)?
     /// How often a line was drawn into a cell: what the list costs, on any phone.
@@ -92,7 +92,8 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         super.viewDidLoad()
         setContentScrollView(list)
         layout.isMoving = { [weak self] in self.map { $0.movement != .none } ?? false }
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self]) {
+            (self: Self, _) in
             self.resize()
             self.layout.invalidateLayout()
         }
@@ -216,6 +217,9 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         tellTop()
         watch()
     }
+
+    /// For a test: how many lines have been measured.
+    var heightsKnown: Int { layout.table.lines.indices.count(where: layout.table.isMeasured) }
 
     /// The line at this place of the list.
     func line(_ item: Int) -> TimelineLine? {
@@ -372,13 +376,14 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     /// keeps it; one that rests on it is waited for.
     func go(to target: RustketKit.ScrollTarget?) {
         if target == nil { held = nil }
-        guard let place = witness.takes(target) else { return }
-        held = place
+        guard let target = witness.takes(target) else { return }
+        held = target
         goOn()
     }
 
     private func goOn() {
-        guard let place = held else { return }
+        guard let target = held else { return }
+        let place = target.place
         defer { watch() }
         if witness.finger() != nil, movement != .finger { return }
         held = nil
@@ -396,7 +401,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
             }
             went = place == .newest ? nil : (line, list.contentOffset.y)
         }
-        if let cell = cell(line) { Say.changed(cell) }
+        if target.isAsked, let cell = cell(line) { Say.changed(cell) }
         hasGone()
     }
 

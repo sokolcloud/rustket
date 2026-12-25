@@ -39,6 +39,7 @@ public struct HeightTable: Sendable, Unprinted {
     public struct Space: Hashable, Sendable {
         /// In pixels.
         public let width: Int
+        /// With the weight of the letters.
         public let textSize: String
 
         public init(width: Int, textSize: String) {
