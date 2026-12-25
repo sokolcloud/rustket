@@ -25,7 +25,7 @@ public final class AppModel {
             let top = navigator.path?.places.last
             if oldValue.path?.places.last != top || oldValue.path?.server != navigator.path?.server { way.end() }
             if let old = oldValue.path { account(old.server)?.rooms.open(nil) }
-            openRooms.follow(navigator.path, make: opened)
+            openRooms.follow(navigator.path, make: opened, leave: letGo)
             openRooms.covered(by: top)
         }
     }
@@ -52,6 +52,7 @@ public final class AppModel {
     @ObservationIgnored private let network: NetworkLink
     @ObservationIgnored let pictures: (any AccountPictures)?
     @ObservationIgnored let clock: ModelClock
+    @ObservationIgnored private let sendingTime: (any SendingTime)?
     @ObservationIgnored private let log: @Sendable (String) -> Void
     @ObservationIgnored private var scenes = SceneTracker()
     @ObservationIgnored private var lastSettings: AppSettings
@@ -83,15 +84,17 @@ public final class AppModel {
     /// is the caller's, for its views; this model tells it of the accounts and closes it.
     public convenience init<Picture>(
         log: @escaping @Sendable (String) -> Void, window: any BrowserWindow, pictures: PictureLoader<Picture>,
-        makeCore: () throws -> Rustket
+        sendingTime: (any SendingTime)? = nil, makeCore: () throws -> Rustket
     ) throws {
-        self.init(core: FacadeCore(try makeCore()), window: window, pictures: pictures, log: log)
+        self.init(
+            core: FacadeCore(try makeCore()), window: window, pictures: pictures, sendingTime: sendingTime,
+            log: log)
     }
 
     /// Without a window a browser sign-in cannot open.
     init(
         core: any CoreCalls, window: (any BrowserWindow)? = nil, pictures: (any AccountPictures)? = nil,
-        clock: ModelClock = .system,
+        clock: ModelClock = .system, sendingTime: (any SendingTime)? = nil,
         log: @escaping @Sendable (String) -> Void
     ) {
         let owner = Owner()
@@ -99,6 +102,7 @@ public final class AppModel {
         self.core = core
         self.tracker = tracker
         self.clock = clock
+        self.sendingTime = sendingTime
         self.log = log
         self.pictures = pictures
         network = NetworkLink(core)
@@ -350,7 +354,10 @@ public final class AppModel {
     private func model(_ calls: any AccountCalls) -> AccountModel {
         let id = calls.serverId()
         let account = AccountModel(
-            calls: calls, tracker: tracker, browser: browser, clock: clock,
+            calls: calls, tracker: tracker, browser: browser, clock: clock, sendingTime: sendingTime,
+            isOpen: { [weak self] in
+                self?.navigator.path?.holds(room: $0, of: id) == true && self?.openRooms.model($0)?.phase == .open
+            },
             onShow: { [weak self] in
                 self?.leave.screenChanged()
                 self?.settle()

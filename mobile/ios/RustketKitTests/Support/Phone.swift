@@ -17,6 +17,8 @@ final class Phone {
     private(set) var window: FakeWindow!
     /// The avatars of the running app; a picture is its bytes.
     private(set) var pictures: PictureLoader<Data>!
+    /// Of every app that ran here.
+    let sendingTime = FakeTime()
     /// Of the pauses between tries for a picture, and of nothing else.
     let pictureClock = ManualClock()
     /// What the models of every app that ran here logged; it holds no address and no secret.
@@ -37,7 +39,8 @@ final class Phone {
         self.core = core
         window = FakeWindow()
         pictures = PictureLoader(clock: pictureClock.model) { asset, _ in asset.bytes }
-        app = AppModel(core: core, window: window, pictures: pictures, log: { [log] in log.write($0) })
+        app = AppModel(
+            core: core, window: window, pictures: pictures, sendingTime: sendingTime, log: { [log] in log.write($0) })
         app.launch()
         app.scene(.active)
         try await waitUntil("started, it is \(startWord), log \(log.lines)") { app.lifecycle.state == .started }

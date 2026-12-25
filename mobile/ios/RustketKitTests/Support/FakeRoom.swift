@@ -18,6 +18,12 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private var readAnswer: (@Sendable () async throws -> Void)?
     private var locateAnswer: (@Sendable (_ message: String) async throws -> MessagePlace)?
     private var revealAnswer: (@Sendable (_ message: String) async throws -> Reveal)?
+    private var sendAnswer: (@Sendable (_ text: String) async throws -> Void)?
+    private var sentAnswer: (@Sendable () async -> Void)?
+    private var retryAnswer: (@Sendable (_ id: String) async throws -> Void)?
+    private var agreeAnswer: (@Sendable () async throws -> Void)?
+    private var given: [String] = []
+    private var most = 5000
     private var quoteAnswer: (@Sendable (_ quoted: String) async throws -> LinkTarget?)?
 
     init(_ rid: String, observer: any RoomObserver) {
@@ -27,7 +33,8 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     }
 
     /// "older", "visible", "hidden", "renewed", "shown <id>", "markRead", "locate <id>", "reveal <id>",
-    /// "quote <id>", "detach", in order. What the core would drop is "late <id>".
+    /// "quote <id>", "send", "retry <id>", "discard <id>", "agree", "detach", in order. What the core
+    /// would drop is "late <id>".
     var calls: [String] { lock.withLock { made } }
 
     var isShown: Bool { lock.withLock { isVisible } }
@@ -89,6 +96,41 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
 
     func end(_ reason: RoomClosedReason) throws {
         if count("detach") == 0 { try observer.onClosed(reason: reason) }
+    }
+
+    /// The texts of the sends, also of those that were refused.
+    var texts: [String] { lock.withLock { given } }
+
+    /// The longest message in UTF-16 units.
+    func limit(_ units: Int) { lock.withLock { most = units } }
+
+    /// Runs with each send before the fake looks at it, and can throw in its place.
+    func onSend(_ answer: @escaping @Sendable (_ text: String) async throws -> Void) {
+        lock.withLock { sendAnswer = answer }
+    }
+
+    /// Runs once a send has made its row, before the call returns.
+    func onSent(_ answer: @escaping @Sendable () async -> Void) { lock.withLock { sentAnswer = answer } }
+
+    /// As `onSend`, with each retry.
+    func onRetry(_ answer: @escaping @Sendable (_ id: String) async throws -> Void) {
+        lock.withLock { retryAnswer = answer }
+    }
+
+    /// As `onSend`, with each yes to the question.
+    func onAgree(_ answer: @escaping @Sendable () async throws -> Void) { lock.withLock { agreeAnswer = answer } }
+
+    /// The end of a message that was on its way.
+    func settle(_ id: String, _ delivery: Delivery = .sent, maybeSent: Bool = false) throws {
+        let now = snapshot()
+        let rows = now.rows.map { $0.id == id ? Self.row($0, delivery, maybeSent: maybeSent) : $0 }
+        try publish(Records.changed(now, rows: rows))
+    }
+
+    private static func row(_ row: MessageRow, _ delivery: Delivery, maybeSent: Bool = false) -> MessageRow {
+        Records.message(
+            row.id, at: row.tsMs, revision: row.revision + 1, body: row.body, mine: row.author.isMe,
+            delivery: delivery, maybeSent: maybeSent)
     }
 
     func rid() -> String { id }
@@ -163,6 +205,79 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
             return quoteAnswer
         }
         return try await answer?(quoted)
+    }
+
+    /// Refuses what the core refuses, in its order, and then leaves no row.
+    func send(_ text: String, quoting: [String]) async throws -> String {
+        let answer = lock.withLock {
+            made.append("send")
+            given.append(text)
+            return sendAnswer
+        }
+        try await answer?(text)
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard count("detach") == 0 else { throw FfiError.UnknownRoom }
+        guard !words.isEmpty else { throw FfiError.InvalidArgument(reason: "no text") }
+        let command = words.dropFirst().prefix { !$0.isWhitespace }
+        if words.hasPrefix("/"), !command.isEmpty, !command.contains("/") {
+            throw FfiError.Refused(refusal: .commandNotSent)
+        }
+        try refuse()
+        let most = lock.withLock { self.most }
+        guard words.utf16.count <= most else { throw FfiError.MessageTooLong(max: UInt32(most)) }
+        let now = snapshot()
+        let id = "own-\(texts.count)"
+        let row = Records.message(id, body: RowRecords.plain(words), mine: true, delivery: .sending)
+        try publish(Records.changed(now, rows: now.rows + [row]))
+        await lock.withLock { sentAnswer }?()
+        return id
+    }
+
+    private func refuse() throws {
+        switch snapshot().header.send {
+        case .allowed: return
+        case .encryptionRequired, .askUnencrypted: throw FfiError.EncryptionRequired
+        case .notJoined, .archived, .muted, .readOnly, .youBlocked, .blockedByPartner:
+            throw FfiError.Refused(refusal: .roomNotWritable)
+        }
+    }
+
+    func retrySend(_ id: String) async throws {
+        let answer = lock.withLock {
+            made.append("retry \(id)")
+            return retryAnswer
+        }
+        try await answer?(id)
+        guard count("detach") == 0 else { throw FfiError.UnknownRoom }
+        switch snapshot().rows.first(where: { $0.id == id })?.delivery {
+        case .sent?, nil: throw FfiError.InvalidArgument(reason: "not a message that failed")
+        case .sending?: return
+        case .failed?:
+            try refuse()
+            try settle(id, .sending)
+        }
+    }
+
+    /// Refused as in the core when the room does not ask this.
+    func writeUnencrypted(_ why: UnencryptedReason) async throws {
+        let answer = lock.withLock {
+            made.append("agree")
+            return agreeAnswer
+        }
+        try await answer?()
+        guard count("detach") == 0 else { throw FfiError.UnknownRoom }
+        let now = snapshot()
+        guard case .askUnencrypted(why, _) = now.header.send else {
+            throw FfiError.Refused(refusal: .encryptionChanged)
+        }
+        try publish(Records.changed(now, header: Records.header(now.header.name, sending: .agreed)))
+    }
+
+    func discard(_ id: String) {
+        lock.withLock { made.append("discard \(id)") }
+        let now = snapshot()
+        let rows = now.rows.filter { $0.id != id || $0.delivery == .sent }
+        if rows.count < now.rows.count { try? publish(Records.changed(now, rows: rows)) }
     }
 
     func detach() { lock.withLock { made.append("detach") } }

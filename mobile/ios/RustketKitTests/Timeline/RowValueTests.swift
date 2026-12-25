@@ -125,63 +125,67 @@ final class RowValueTests: XCTestCase {
         XCTAssertEqual([other.id, String(other.revision), String(other.atMs)], ["m", "7", String(R.at)])
     }
 
-    /// The row stays when the server is back: it says how it was.
-    func testAServerThatWasNotThereIsToldAsItWas() {
-        let error = ErrorInfo(kind: .server, reason: "the server failed (HTTP 502)")
-        XCTAssertEqual(Sentences.notSent(error, send: .allowed), L10n.errors_send_unavailable(status: "502"))
-        XCTAssertEqual(Sentences.inRoom(error), L10n.mobile_error_server_generic)
+    private func failed(_ kind: ErrorKind, maybe: Bool = false, in context: RowContext = R.context()) -> FailedLine? {
+        let row = R.row(delivery: .failed(error: ErrorInfo(kind: kind, reason: "their-own-words")), maybeSent: maybe)
+        guard case .failed(let line)? = face(row, context).parts.last else { return nil }
+        return line
     }
 
-    /// Android's `SendText.failure`, but for what speaks of the sign-in there.
+    /// Every kind is in `SendFailureTests`. As Android's `aFailedEncryptedRowSaysEncryptionIsNotReady` and
+    /// `aServerErrorInTheRoomIsThePlainSentence`.
     func testWhyAMessageWasNotSent() {
-        func why(_ kind: ErrorKind, _ send: SendAvailability = .allowed) -> String? {
-            let row = R.row(delivery: .failed(error: ErrorInfo(kind: kind, reason: "their-own-words")))
-            guard case .failed(let line)? = face(row, R.context(send: send)).parts.last else { return nil }
-            return line.reason
-        }
         let cases: [(ErrorKind, SendAvailability, LocalizedText)] = [
             (.server, .allowed, L10n.mobile_error_server_generic), (.network, .allowed, L10n.errors_send_network),
-            (.rateLimited(retryAfterMs: 5000), .allowed, L10n.errors_send_rate_limited),
-            (.timeout, .allowed, L10n.errors_timeout), (.tls, .allowed, L10n.mobile_error_tls),
-            (.internal, .allowed, L10n.mobile_error_internal), (.invalidUrl, .allowed, L10n.mobile_error_internal),
-            (.messageTooLong(max: 5000), .allowed, L10n.room_composer_too_long(count: 5000)),
             (.messageTooLong(max: .max), .allowed, L10n.room_composer_too_long(count: Int64(UInt32.max))),
-            (.unknownRoom, .allowed, L10n.mobile_room_closed_gone),
-            (.notConnected, .allowed, L10n.mobile_invite_not_connected),
-            (.unauthorized(rejection: .invalidCredentials), .allowed, L10n.mobile_refusal_other),
-            (.notSignedIn, .allowed, L10n.mobile_error_internal),
+            (.notConnected, .allowed, L10n.mobile_composer_not_connected),
             (.encryptionRequired, .allowed, L10n.e2e_composer_unavailable),
-            (.encryptionRequired, .muted, L10n.e2e_composer_unavailable),
-            (.encryptionRequired, .encryptionRequired(block: .locked), L10n.e2e_composer_locked),
             (.encryptionRequired, .encryptionRequired(block: .waitingKeys), L10n.e2e_composer_waiting),
-            (.encryptionRequired, .encryptionRequired(block: .roomUnknown), L10n.e2e_composer_room_unknown),
-            (.encryptionRequired, .encryptionRequired(block: .settingsUnknown), L10n.e2e_composer_settings_unknown),
-            (.encryptionRequired, .encryptionRequired(block: .unavailable), L10n.e2e_composer_unavailable),
             (.encryptionRequired, .askUnencrypted(why: .roomOff, keyLocked: false), L10n.mobile_e2e_answer_first),
-            (.encryptionRequired, .askUnencrypted(why: .serverOff, keyLocked: false), L10n.mobile_e2e_answer_first),
-            (.encryptionRequired, .askUnencrypted(why: .noKey, keyLocked: true), L10n.mobile_e2e_answer_first),
-            (
-                .refused(refusal: .roomNotWritable), .askUnencrypted(why: .roomOff, keyLocked: false),
-                L10n.e2e_ask_room_off
-            ),
-            (
-                .refused(refusal: .roomNotWritable), .askUnencrypted(why: .serverOff, keyLocked: false),
-                L10n.e2e_ask_server_off
-            ),
-            (.refused(refusal: .roomNotWritable), .askUnencrypted(why: .noKey, keyLocked: false), L10n.e2e_ask_no_key),
             (.refused(refusal: .encryptionChanged), .allowed, L10n.mobile_refusal_encryption_changed),
+            (.refused(refusal: .commandNotSent), .allowed, L10n.mobile_refusal_command_not_sent),
             (.refused(refusal: .roomNotWritable), .allowed, L10n.mobile_refusal_room_not_writable),
             (.refused(refusal: .roomNotWritable), .muted, L10n.room_composer_block_muted),
-            (.refused(refusal: .roomNotWritable), .archived, L10n.room_composer_block_archived),
-            (.refused(refusal: .roomNotWritable), .notJoined, L10n.room_composer_block_not_subscribed),
-            (.refused(refusal: .roomNotWritable), .readOnly, L10n.room_composer_block_read_only),
-            (.refused(refusal: .roomNotWritable), .youBlocked, L10n.room_composer_block_you_blocked),
-            (.refused(refusal: .roomNotWritable), .blockedByPartner, L10n.room_composer_block_blocked),
             (.refused(refusal: .notAllowed), .muted, L10n.admin_not_allowed),
         ]
         for (index, (kind, send, text)) in cases.enumerated() {
-            XCTAssertEqual(why(kind, send), Texts.english.resolve(text), "case \(index)")
+            let line = failed(kind, in: R.context(send: send))
+            XCTAssertEqual(line?.text, "Message not sent", "case \(index)")
+            XCTAssertEqual(line?.reason, Texts.english.resolve(text), "case \(index)")
         }
+    }
+
+    func testAMessageThatMayHaveBeenSentIsNeverCalledNotSent() {
+        for kind in [ErrorKind.network, .timeout, .refused(refusal: .other)] {
+            let line = failed(kind, maybe: true)
+            XCTAssertEqual(line?.text, Texts.english.resolve(L10n.mobile_room_maybe_sent))
+            XCTAssertEqual(line?.reason, Texts.english.resolve(L10n.mobile_room_maybe_sent_why))
+            XCTAssertEqual(line?.actions.map(\.kind), [.retry, .discard])
+        }
+        let row = R.row(delivery: .failed(error: ErrorInfo(kind: .network, reason: nil)), maybeSent: true)
+        XCTAssertTrue(face(row).spoken.label.contains("may have been sent"))
+        XCTAssertFalse(strings(in: face(row)).contains { $0.contains("not sent") })
+    }
+
+    /// Android's `aFailedRowHasItsLinesAndASentOrPendingRowNone`.
+    func testOnlyAFailedRowHasItsLinesAndActions() {
+        for delivery in [Delivery.sent, .sending] {
+            XCTAssertFalse(face(R.row(delivery: delivery, maybeSent: true)).names.contains("failed"))
+        }
+        XCTAssertEqual(failed(.network)?.actions.map(\.name), ["Retry", "Discard"])
+    }
+
+    func testNoRetryWhereNobodyMayWrite() {
+        let closed = [
+            R.context(encrypted: true), R.context(send: .readOnly), R.context(send: .notJoined),
+            R.context(send: .encryptionRequired(block: .roomUnknown)),
+            R.context(send: .askUnencrypted(why: .roomOff, keyLocked: false)),
+        ]
+        for context in closed {
+            for maybe in [false, true] {
+                XCTAssertEqual(failed(.network, maybe: maybe, in: context)?.actions.map(\.kind), [.discard])
+            }
+        }
+        XCTAssertNotEqual(R.context(), R.context(encrypted: true), "its rows are built anew")
     }
 
     func testATimeNoCalendarIsMeantForIsLeftOut() {

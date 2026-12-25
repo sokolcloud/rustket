@@ -46,6 +46,8 @@ final class MockServer: Sendable {
     let url: String
     /// What a web page of the server would open the app with after a sign-in there. Never printed.
     let link: String
+    private let user: String
+    private let token: String
     private let id: Int
     private let control: String
 
@@ -53,6 +55,7 @@ final class MockServer: Sendable {
         self.control = control
         url = started.url
         link = "rocketchat://auth?host=\(started.url)&userId=\(started.user)&token=\(started.token)"
+        (user, token) = (started.user, started.token)
         id = started.id
     }
 
@@ -102,12 +105,16 @@ final class MockServer: Sendable {
     /// As `revoke`, and the live sessions are told that the server ended them: only once the app is online.
     func forceLogout() async throws { let _: Nothing = try await ask("POST", "force-logout") }
 
-    enum Asked: String { case options, login, code, mail, me, rooms, avatars, history, read, sync, info, message }
+    enum Asked: String { case options, login, code, mail, me, rooms, avatars, history, read, sync, info, message, send }
     enum Answer: String {
         case ok, hold, cut, error
         /// The next request only: it is asked to come again after 2 s.
         case limit
         case notFound = "not-found"
+        /// Of a send only: done, and never answered.
+        case lost
+        /// Of a send only.
+        case refused
     }
 
     /// How the server answers these requests from now on; `ok` also lets go what is held.
@@ -167,6 +174,62 @@ final class MockServer: Sendable {
     private func rooms(_ change: String, _ values: [String: String?]) async throws {
         let query = Self.query(values.merging(["do": change]) { value, _ in value })
         let _: Nothing = try await ask("POST", "rooms", query)
+    }
+
+    enum Echo: String { case after, before, never }
+
+    /// When the sockets hear of a message that the app sent.
+    func echo(_ how: Echo) async throws { let _: Nothing = try await ask("POST", "echo", "&how=\(how.rawValue)") }
+
+    /// Closed: no connection can be made. Open again it is the same port.
+    func port(open: Bool) async throws { let _: Nothing = try await ask("POST", "port", "&open=\(open ? 1 : 0)") }
+
+    /// The longest message, in UTF-16 units.
+    func longest(_ units: Int) async throws {
+        let _: Nothing = try await ask("POST", "setting", "&key=Message_MaxAllowedSize&value=\(units)")
+    }
+
+    enum RoomState: String { case ro, archived, muted, encrypted }
+
+    func state(_ rid: String, _ state: RoomState, _ on: Bool) async throws {
+        try await rooms("state", ["rid": rid, state.rawValue: on ? "1" : "0"])
+    }
+
+    /// A request that sends a message, in order of arrival.
+    struct Outgoing: Decodable, Sendable {
+        let rid: String
+        let id: String
+        let text: String
+        /// It put the message into the room.
+        let stored: Bool
+    }
+
+    private struct AllOutgoing: Decodable { let sent: [Outgoing] }
+
+    func sent() async throws -> [Outgoing] {
+        let all: AllOutgoing = try await ask("GET", "sent")
+        return all.sent
+    }
+
+    struct Stored: Decodable, Sendable {
+        let id: String
+        let msg: String
+
+        private enum CodingKeys: String, CodingKey {
+            case id = "_id"
+            case msg
+        }
+    }
+
+    private struct Page: Decodable { let messages: [Stored] }
+
+    /// What the room holds, oldest first, as another client reads it.
+    func history(_ rid: String) async throws -> [Stored] {
+        let query = Self.query(["roomId": rid, "count": "100"]).dropFirst()
+        var request = URLRequest(url: try XCTUnwrap(URL(string: "\(url)/api/v1/rooms.history?\(query)")))
+        request.setValue(user, forHTTPHeaderField: "x-user-id")
+        request.setValue(token, forHTTPHeaderField: "x-auth-token")
+        return try JSONDecoder().decode(Page.self, from: try await Self.data(request)).messages.reversed()
     }
 
     enum Presence: String { case online, away, busy, offline }

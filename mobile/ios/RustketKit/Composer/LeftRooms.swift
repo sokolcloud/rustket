@@ -1,0 +1,105 @@
+import RustketCore
+
+/// The rooms of one account that were left while something of them was on its way. Each keeps its handle until that
+/// has settled, at most `OutLine.longest`; then one message tells of what did not go out.
+@MainActor
+final class LeftRooms {
+    @MainActor
+    private final class Left {
+        let opened: OpenedRoom
+        let exit: RoomExit
+        /// The page was open and has said that the room is gone.
+        var isSaidGone = false
+        init(_ opened: OpenedRoom, _ exit: RoomExit) { (self.opened, self.exit) = (opened, exit) }
+    }
+
+    private var rooms: [Left] = []
+    private let isOpen: @MainActor (String) -> Bool
+    private let tell: @MainActor (LocalizedText) -> Void
+
+    /// `isOpen`: the room has a page again on which it is open, which says it itself.
+    init(isOpen: @escaping @MainActor (String) -> Bool, tell: @escaping @MainActor (LocalizedText) -> Void) {
+        self.isOpen = isOpen
+        self.tell = tell
+    }
+
+    var count: Int { rooms.count }
+
+    /// Closes the model, and the room when nothing of it is on its way.
+    func take(_ model: RoomModel) {
+        guard model.writing.isWaitedFor, let opened = model.handOver(), let exit = opened.exit else {
+            return model.close()
+        }
+        let left = Left(opened, exit)
+        rooms.append(left)
+        exit.leaveRoom { [weak self, weak left] isOver in
+            if let left { self?.look(left, isOver: isOver) }
+        }
+        opened.feed.listen(
+            onTimeline: { [weak exit] in exit?.take($0) },
+            onClosed: { [weak self, weak left] reason in
+                guard let self, let left else { return }
+                if reason == .gone { return self.gone(left) }
+                left.exit.ended(isGone: false)
+                self.letGo(left)
+            })
+        look(left)
+    }
+
+    /// The page of the room has said that it is gone.
+    func saidGone(_ rid: String) {
+        for left in rooms where left.opened.calls.rid() == rid { left.isSaidGone = true }
+    }
+
+    /// The core has ended the room, as it says or a call has found, and what was on its way there goes with it. Each
+    /// handle would hear of it; it is told once.
+    private func gone(_ left: Left) {
+        let rid = left.opened.calls.rid()
+        let all = rooms.filter { $0.opened.calls.rid() == rid }
+        let name = left.exit.endOfRoom().name
+        let isLost = all.contains { !$0.isSaidGone && $0.exit.endOfRoom().end != nil }
+        // Before the first is closed, which the line tells the others.
+        rooms.removeAll { $0.opened.calls.rid() == rid }
+        for one in all {
+            one.exit.ended(isGone: true)
+            one.opened.close()
+        }
+        guard isLost, !isOpen(rid) else { return }
+        tell(L10n.mobile_room_left_gone(room: name))
+    }
+
+    private func look(_ left: Left, isOver: Bool = false) {
+        guard rooms.contains(where: { $0 === left }), isOver || left.exit.isThrough else { return }
+        if left.exit.knowsOfEnd { return gone(left) }
+        let room = left.exit.snapshot()
+        // Told already: the line has heard of that timeline and has asked here.
+        guard rooms.contains(where: { $0 === left }) else { return }
+        let end = left.exit.end()
+        // Before this one is let go of, which the line tells the other.
+        let other = rooms.last { $0 !== left && $0.opened.calls.rid() == room.rid }
+        if let end { other?.exit.inherit(end) }
+        letGo(left)
+        guard let end, other == nil, !isOpen(room.rid) else { return }
+        switch end {
+        case .notSent: tell(L10n.mobile_room_left_not_sent(room: room.header.name))
+        case .maybeSent: tell(L10n.mobile_room_left_maybe_sent(room: room.header.name))
+        }
+    }
+
+    private func letGo(_ left: Left) {
+        guard let index = rooms.firstIndex(where: { $0 === left }) else { return }
+        rooms.remove(at: index)
+        left.opened.close()
+    }
+
+    /// Whoever wrote there is not signed in any more, or the account ends: nothing is waited for or told.
+    func drop() {
+        let all = rooms
+        rooms = []
+        for left in all { left.opened.close() }
+    }
+}
+
+extension LeftRooms: CustomReflectable {
+    nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
+}

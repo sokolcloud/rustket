@@ -605,7 +605,7 @@ mobile.room_mark.thread:
   es: "Mensajes no leídos en hilos"
   th: "มีข้อความที่ยังไม่ได้อ่านในเธรด"
   zh: "讨论串中有未读消息"
-# The next three are shown by the iPhone's app only, in its own words
+# The next five are shown by the iPhone's app only, in its own words
 # (`mobile.ios.room.*`).
 mobile.room.not_yet:
   en: "Messages cannot be shown here yet. Nothing is marked as read."
@@ -625,6 +625,18 @@ mobile.room.encryption_later:
   es: "Aquí todavía no se pueden desbloquear los mensajes cifrados."
   th: "ยังปลดล็อกข้อความที่เข้ารหัสที่นี่ไม่ได้"
   zh: "此处暂时无法解锁加密消息。"
+mobile.room.no_encrypted_writing:
+  en: "Writing in encrypted rooms is not possible here yet."
+  ru: "Писать в зашифрованных комнатах здесь пока нельзя."
+  es: "Aquí todavía no se puede escribir en salas cifradas."
+  th: "ยังเขียนข้อความในห้องที่เข้ารหัสที่นี่ไม่ได้"
+  zh: "此处暂时无法在加密聊天室中发送消息。"
+mobile.room.in_thread_later:
+  en: "This message is in a thread. Threads cannot be opened here yet."
+  ru: "Это сообщение в треде. Открывать треды здесь пока нельзя."
+  es: "Este mensaje está en un hilo. Aquí todavía no se pueden abrir hilos."
+  th: "ข้อความนี้อยู่ในเธรด ยังเปิดเธรดที่นี่ไม่ได้"
+  zh: "此消息在讨论串中。此处暂时无法打开讨论串。"
 mobile.room.mark_read_failed:
   en: "The room is still unread on the server: %{error}"
   ru: "На сервере комната осталась непрочитанной: %{error}"
@@ -736,6 +748,12 @@ mobile.room.left_maybe_sent:
   es: "%{room}: puede que tu mensaje se haya enviado. Abre la sala para comprobarlo."
   th: "%{room}: ข้อความของคุณอาจถูกส่งไปแล้ว เปิดห้องเพื่อตรวจสอบ"
   zh: "%{room}：你的消息可能已发送。请打开聊天室查看。"
+mobile.room.left_gone:
+  en: "%{room} is not available any more. Your message there may not have been sent."
+  ru: "Комната %{room} больше недоступна. Возможно, ваше сообщение не отправлено."
+  es: "%{room} ya no está disponible. Es posible que tu mensaje no se haya enviado."
+  th: "%{room} ใช้งานไม่ได้อีกต่อไป ข้อความของคุณอาจยังไม่ถูกส่ง"
+  zh: "%{room} 已不可用。你的消息可能未发送。"
 mobile.room.marked_read:
   en: "Marked as read"
   ru: "Отмечено прочитанным"

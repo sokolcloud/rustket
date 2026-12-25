@@ -754,6 +754,8 @@
     <string name="mobile_room_discarded">Сообщение удалено</string>
     <string name="mobile_room_encryption_later">Зашифрованные сообщения здесь пока нельзя открыть.</string>
     <string name="mobile_room_image_failed">Изображение не загрузилось. Нажмите, чтобы повторить.</string>
+    <string name="mobile_room_in_thread_later">Это сообщение в треде. Открывать треды здесь пока нельзя.</string>
+    <string name="mobile_room_left_gone">Комната %1$s больше недоступна. Возможно, ваше сообщение не отправлено.</string>
     <string name="mobile_room_left_maybe_sent">%1$s: возможно, ваше сообщение отправлено. Откройте комнату, чтобы проверить.</string>
     <string name="mobile_room_left_not_sent">%1$s: ваше сообщение не отправлено. Откройте комнату, чтобы повторить.</string>
     <string name="mobile_room_link_action">Ссылка: %1$s</string>
@@ -765,6 +767,7 @@
     <string name="mobile_room_maybe_sent_why">Сервер этого не подтвердил. Повтор не отправит его дважды.</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">Нет приложения, чтобы открыть эту ссылку.</string>
+    <string name="mobile_room_no_encrypted_writing">Писать в зашифрованных комнатах здесь пока нельзя.</string>
     <string name="mobile_room_not_sent_count">Не отправлено сообщений: %1$s</string>
     <string name="mobile_room_not_yet">Сообщения здесь пока не показываются. Ничего не отмечается прочитанным.</string>
     <string name="mobile_room_only_reading">Здесь пока нельзя присоединяться к комнатам, открывать треды, отправлять файлы и звонить.</string>

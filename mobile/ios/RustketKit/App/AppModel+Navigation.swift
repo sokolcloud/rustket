@@ -37,6 +37,12 @@ extension AppModel {
             onGone: { [weak self] in self?.leaveGoneRoom(rid, of: id) })
     }
 
+    /// The model of a room that is not among `places` any more.
+    func letGo(_ server: String, _ room: RoomModel) {
+        guard let account = account(server) else { return room.close() }
+        account.leave(room)
+    }
+
     /// The room that is before the person's eyes as far as the app knows; nil: none. A sheet of a view is the
     /// list's to know.
     var roomInFront: String? {
@@ -99,6 +105,7 @@ extension AppModel {
         }
         let places = path.places.filter { $0 != .room(rid: rid) }
         navigator.path = places.isEmpty ? nil : HomePath(server: id, places: places)
+        account(id)?.saidGone(rid)
         messages.post(L10n.mobile_room_closed_gone)
     }
 

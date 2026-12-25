@@ -99,6 +99,16 @@ protocol RoomCalls: AnyObject, Sendable {
     func reveal(_ messageId: String, atMs: Int64) async throws -> Reveal
     /// Of a quote in the message. Nil: what it quotes is in this room, if anywhere.
     func quoteTarget(_ messageId: String, quoted: String) async throws -> LinkTarget?
+    /// The id of the row, which is there before this returns; the network comes after it. A refusal leaves no row.
+    /// Only `SendCall` calls it. `quoting`: ids of messages of the room.
+    func send(_ text: String, quoting: [String]) async throws -> String
+    /// The same message once more, by the same id. Nothing for one that is on its way. Only `SendCall` calls it.
+    func retrySend(_ id: String) async throws
+    /// The person agreed to write readable text into a room that was encrypted, for the reason they were shown. The
+    /// room takes messages when this returns; it sends nothing by itself. Only `SendCall` calls it.
+    func writeUnencrypted(_ why: UnencryptedReason) async throws
+    /// Takes a message that failed or is on its way from the timeline. One on its way can still arrive.
+    func discard(_ id: String)
     /// No callback begins afterwards.
     func detach()
 }

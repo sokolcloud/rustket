@@ -1,0 +1,96 @@
+import RustketCore
+import XCTest
+
+@testable import RustketKit
+
+/// A whole app over fakes, with two workspaces, in which somebody writes in the room "general" of the first.
+@MainActor
+class WritingAppTestCase: XCTestCase {
+    let log = FakeLog()
+    let clock = ManualClock()
+    let time = FakeTime()
+    var a: FakeAccount!
+    var core: FakeCore!
+    var app: AppModel!
+
+    override func setUp() async throws {
+        a = FakeAccount("a")
+        let b = FakeAccount("b")
+        for account in [a!, b] {
+            account.set(Records.state(2, id: account.id, phase: .signedIn, connection: .online, user: "alice"))
+            account.set(list(2, "general", "random"))
+        }
+        core = FakeCore([a, b])
+        app = AppModel(core: core, clock: clock.model, sendingTime: time, log: { [log] in log.write($0) })
+        app.launch()
+        app.scene(.active)
+        try await waitUntil("started") { app.screen == .home(id: "a") }
+    }
+
+    override func tearDown() async throws {
+        try await closeInTime(app)
+        app = nil
+        XCTAssertFalse(time.isRunning)
+    }
+
+    func list(_ revision: UInt64, _ rids: String...) -> RoomListSnapshot {
+        let rooms = rids.map { Records.row($0) }
+        return RoomListSnapshot(
+            revision: revision, filter: "", loaded: true,
+            sections: [
+                RoomSection(id: "channels", kind: nil, title: .verbatim(text: "x"), rooms: rooms, folded: nil)
+            ])
+    }
+
+    /// `version`: every handle of a room shows the same timeline.
+    func open(_ rows: MessageRow..., version: UInt64? = nil) async throws -> (model: RoomModel, room: FakeRoom) {
+        let before = a.opened.count
+        app.open(.room(rid: "general"))
+        let model = try XCTUnwrap(app.room("general"))
+        try await waitUntil("open") { model.phase == .open && a.opened.count == before + 1 }
+        let room = try XCTUnwrap(a.opened.last)
+        try room.publish(Records.timeline(rows, version: version ?? 2 + UInt64(before) * 100))
+        // Else a text from before is at its call.
+        if model.writing.composer.state != .taking {
+            try await waitUntil("its rows") { model.writing.composer.state == (rows.sending ? .waiting : .ready) }
+        }
+        return (model, room)
+    }
+
+    func leave() { app.setPath([], for: "a") }
+
+    func hold(_ room: FakeRoom, _ error: FfiError? = nil) -> Gate {
+        let gate = Gate()
+        room.onSend { _ in
+            await gate.pass()
+            if let error { throw error }
+        }
+        return gate
+    }
+
+    func detached(_ room: FakeRoom, _ times: Int = 1, line: UInt = #line) {
+        XCTAssertEqual(room.count("detach"), times, line: line)
+    }
+
+    /// The one message there is.
+    func said() throws -> LocalizedText {
+        let message = try XCTUnwrap(app.messages.current)
+        app.messages.close(message.id)
+        XCTAssertNil(app.messages.current)
+        return message.text
+    }
+
+    static let failure = Delivery.failed(error: ErrorInfo(kind: .network, reason: nil))
+
+    func failed(_ id: String) -> MessageRow {
+        Records.message(id, body: RowRecords.plain("words"), mine: true, delivery: Self.failure)
+    }
+
+    func sending(_ id: String, _ words: String = "words") -> MessageRow {
+        Records.message(id, body: RowRecords.plain(words), mine: true, delivery: .sending)
+    }
+}
+
+extension [MessageRow] {
+    fileprivate var sending: Bool { contains { $0.delivery == .sending } }
+}

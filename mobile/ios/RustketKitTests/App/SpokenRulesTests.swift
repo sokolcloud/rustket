@@ -100,6 +100,14 @@ final class SpokenRulesTests: XCTestCase {
         XCTAssertEqual(SpokenRules.rooms(workspace: " \n", texts: .english), "Rooms")
     }
 
+    /// Android's `aFieldsHintIsSaidOnceSomethingIsTyped`.
+    func testAFieldsHintIsSaidOnceSomethingIsTyped() {
+        XCTAssertNil(SpokenRules.hint("", "Message"))
+        XCTAssertEqual(SpokenRules.hint("a", "Message"), "Message")
+        // A blank is typed text: the placeholder is gone.
+        XCTAssertEqual(SpokenRules.hint(" ", "Message"), "Message")
+    }
+
     // "Add a workspace"
 
     func testAnAnsweredProbeLeadsToTheAnswer() {

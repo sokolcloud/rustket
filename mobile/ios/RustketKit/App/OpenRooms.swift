@@ -20,13 +20,16 @@ final class OpenRooms {
     func model(_ rid: String) -> RoomModel? { models[rid] }
 
     /// Closes the rooms that have left the path and opens those that are new there. `make` gives nil where no
-    /// room can be opened.
-    func follow(_ path: HomePath?, make: (String) -> RoomModel?) {
+    /// room can be opened. `leave` closes a room of this workspace, or keeps it while something of it is on its way.
+    func follow(
+        _ path: HomePath?, make: (String) -> RoomModel?,
+        leave: (String, RoomModel) -> Void = { $1.close() }
+    ) {
         let rids = (path?.places ?? []).compactMap { if case .room(let rid) = $0 { rid } else { nil } }
         let isSame = path?.server == server
         for (rid, model) in models where !isSame || !rids.contains(rid) {
-            model.close()
             models[rid] = nil
+            if let server { leave(server, model) } else { model.close() }
         }
         server = path?.server
         self.rids = rids
@@ -76,7 +79,10 @@ final class OpenRooms {
 
     /// Whether a room is in front may have changed.
     func refresh() {
-        for model in models.values { model.reading.refresh() }
+        for model in models.values {
+            model.reading.refresh()
+            model.writing.refresh()
+        }
     }
 
     /// What lies over a room comes and goes in models that know nothing of rooms. `front` reads it.

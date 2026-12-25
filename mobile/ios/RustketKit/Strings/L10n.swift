@@ -2348,6 +2348,14 @@ public enum L10n {
     /// The picture did not load. Tap to try again.
     public static let mobile_room_image_failed = LocalizedText(key: "mobile.room.image_failed", args: [])
 
+    /// This message is in a thread. This test version cannot open threads yet.
+    public static let mobile_room_in_thread_later = LocalizedText(key: "mobile.room.in_thread_later", args: [])
+
+    /// %{room} is not available any more. Your message there may not have been sent.
+    public static func mobile_room_left_gone(room: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.room.left_gone", args: [TextArg(name: "room", value: room.textValue)])
+    }
+
     /// %{room}: your message may have been sent. Open the room to look.
     public static func mobile_room_left_maybe_sent(room: some TextArgument) -> LocalizedText {
         LocalizedText(key: "mobile.room.left_maybe_sent", args: [TextArg(name: "room", value: room.textValue)])
@@ -2392,6 +2400,9 @@ public enum L10n {
 
     /// No app can open this link.
     public static let mobile_room_no_app_for_link = LocalizedText(key: "mobile.room.no_app_for_link", args: [])
+
+    /// This test version cannot write in encrypted rooms yet.
+    public static let mobile_room_no_encrypted_writing = LocalizedText(key: "mobile.room.no_encrypted_writing", args: [])
 
     /// Messages not sent: %{count}
     public static func mobile_room_not_sent_count(count: some TextArgument) -> LocalizedText {

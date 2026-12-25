@@ -1,0 +1,234 @@
+import Observation
+import RustketCore
+
+/// The turn came too long after the tap, as with a phone that was in the pocket meanwhile: no request was made.
+struct TooLate: Error {}
+
+/// The one line of a room for all that goes out of it: a send or a retry starts only when the one before it has
+/// settled, or two of them could overtake each other in the core. It outlives the room's page and is the same for
+/// every handle of the room, each of which has a `RoomExit`.
+@MainActor
+@Observable
+final class OutLine {
+    /// How long a message is waited for. The longest is a retry of one that may have been sent: 2 s for the disk, twice
+    /// 10 s to ask the server for it, 60 s for the request, 10 s to look into a refusal: 92 s, and a little more.
+    static let longest = Duration.seconds(95)
+    /// Then a person is told what they wait for.
+    static let patience = Duration.seconds(2)
+
+    /// A place in the line, from the tap until its row is known.
+    private struct Turn {
+        let place: Int
+        let exit: RoomExit
+        /// The message that is tried again.
+        let retry: String?
+        let tapped: ContinuousClock.Instant
+        var go: CheckedContinuation<Void, any Error>?
+    }
+
+    /// The first one is at its call, or is the next.
+    private var turns: [Turn] = []
+    /// On their way in the newest timeline.
+    private var sending: Set<String> = []
+    /// It has been busy for a while.
+    private(set) var isSlow = false
+
+    @ObservationIgnored private var newest: (epoch: UInt64, version: UInt64)?
+    @ObservationIgnored private var places = 0
+    @ObservationIgnored private var exits: [Weak] = []
+    @ObservationIgnored private var isDropped = false
+    @ObservationIgnored private var limit: Task<Void, Never>?
+    @ObservationIgnored private var slow: Task<Void, Never>?
+    @ObservationIgnored private var span: Int?
+    /// The system wanted its time back: it is not asked again before the next tap or the return to the app.
+    @ObservationIgnored private var isTakenBack = false
+    /// When a message was let go last.
+    @ObservationIgnored private var started: ContinuousClock.Instant?
+    @ObservationIgnored private var isInFront: Bool
+    @ObservationIgnored private let clock: ModelClock
+    @ObservationIgnored private let time: (any SendingTime)?
+
+    private struct Weak { weak var exit: RoomExit? }
+
+    init(clock: ModelClock = .system, time: (any SendingTime)? = nil, isInFront: Bool = true) {
+        self.isInFront = isInFront
+        self.clock = clock
+        self.time = time
+    }
+
+    var isBusy: Bool { !turns.isEmpty || !sending.isEmpty }
+
+    /// It waits for its turn, or its call is under way.
+    func isRetrying(_ id: String) -> Bool { turns.contains { $0.retry == id } }
+
+    func isSending(_ id: String) -> Bool { sending.contains(id) }
+
+    var onItsWay: Set<String> { sending }
+
+    // The exits
+
+    func add(_ exit: RoomExit) {
+        guard !isDropped else { return }
+        exits = exits.filter { $0.exit != nil } + [Weak(exit: exit)]
+    }
+
+    /// What waits there does not go out any more.
+    func remove(_ exit: RoomExit) {
+        let gone = turns.filter { $0.exit === exit }
+        if !gone.isEmpty { turns.removeAll { $0.exit === exit } }
+        exits.removeAll { $0.exit == nil || $0.exit === exit }
+        // Nobody would hear of their end.
+        if exits.isEmpty, !sending.isEmpty { sending = [] }
+        for turn in gone { turn.go?.resume(throwing: FfiError.UnknownRoom) }
+        changed()
+    }
+
+    /// Whether something of it waits or is at its call.
+    func holds(_ exit: RoomExit) -> Bool { turns.contains { $0.exit === exit } }
+
+    /// A timeline of the room, by whichever exit. An older one than the newest says nothing.
+    func saw(_ room: TimelineSnapshot) {
+        guard !isDropped, newest.map({ $0 <= (room.epoch, room.version) }) ?? true else { return }
+        newest = (room.epoch, room.version)
+        let next = room.onItsWay
+        guard next != sending else { return }
+        sending = next
+        changed()
+    }
+
+    // The turns
+
+    /// At the tap: the taps go out in their order.
+    func takePlace(_ exit: RoomExit, retry: String? = nil) -> Int {
+        places += 1
+        guard !isDropped else { return places }
+        turns.append(Turn(place: places, exit: exit, retry: retry, tapped: clock.now()))
+        isTakenBack = false
+        startTime()
+        startLimit()
+        changed()
+        return places
+    }
+
+    /// Returns when it is this one's turn, which it stays until `leave`. Throws when its exit has been closed, and
+    /// `TooLate`.
+    func turn(_ place: Int) async throws {
+        try await withCheckedThrowingContinuation { (go: CheckedContinuation<Void, any Error>) in
+            guard let index = turns.firstIndex(where: { $0.place == place }) else {
+                return go.resume(throwing: FfiError.UnknownRoom)
+            }
+            turns[index].go = go
+            next()
+        }
+    }
+
+    func leave(_ place: Int) {
+        guard let index = turns.firstIndex(where: { $0.place == place }) else { return }
+        turns.remove(at: index).go?.resume(throwing: FfiError.UnknownRoom)
+        changed()
+    }
+
+    /// The message is discarded.
+    func leave(retry id: String) {
+        if let turn = turns.first(where: { $0.retry == id }) { leave(turn.place) }
+    }
+
+    private func next() {
+        guard !isDropped, sending.isEmpty, let go = turns.first?.go else { return }
+        turns[0].go = nil
+        // Asked now, of the clock: a timer may fire later, and nothing goes out hours after its tap.
+        let (now, tapped) = (clock.now(), turns[0].tapped)
+        guard now <= max(started ?? tapped, tapped) + Self.longest else { return go.resume(throwing: TooLate()) }
+        started = now
+        startTime()
+        startLimit()
+        go.resume()
+    }
+
+    private func changed() {
+        if isBusy {
+            watch()
+        } else {
+            limit?.cancel()
+            limit = nil
+            slow?.cancel()
+            slow = nil
+            if isSlow { isSlow = false }
+            endTime()
+        }
+        next()
+        for exit in exits.compactMap(\.exit) { exit.onChange(false) }
+    }
+
+    // How long
+
+    /// The room is left while it is busy: it is not waited for without an end.
+    func waitsWithoutPage() { if limit == nil { startLimit() } }
+
+    /// Back in front the messages on their way get their time anew: the core has been asleep, and the clock has not.
+    /// A tap that waits gets no younger by it.
+    func scene(inFront: Bool) {
+        guard inFront != isInFront, !isDropped else { return }
+        isInFront = inFront
+        guard inFront else { return }
+        isTakenBack = false
+        guard isBusy else { return }
+        startTime()
+        startLimit()
+    }
+
+    private func startLimit() {
+        limit?.cancel()
+        limit = after(Self.longest) { line in
+            line.limit = nil
+            line.endTime()
+            guard line.isInFront else { return }
+            for exit in line.exits.compactMap(\.exit) { exit.onChange(true) }
+        }
+    }
+
+    private func watch() {
+        guard slow == nil else { return }
+        slow = after(Self.patience) { $0.isSlow = true }
+    }
+
+    private func after(_ time: Duration, _ then: @escaping @MainActor (OutLine) -> Void) -> Task<Void, Never> {
+        let until = clock.now() + time
+        return Task { [weak self, clock] in
+            do { try await clock.wait(until) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            then(self)
+        }
+    }
+
+    private func startTime() {
+        guard span == nil, !isTakenBack, let time else { return }
+        span = time.start { [weak self] in
+            self?.isTakenBack = true
+            self?.endTime()
+        }
+    }
+
+    private func endTime() {
+        guard let span else { return }
+        self.span = nil
+        time?.end(span)
+    }
+
+    /// Whoever wrote here is not signed in any more, or the account ends: nothing goes out from now on.
+    func drop() {
+        isDropped = true
+        for exit in exits.compactMap(\.exit) { exit.close() }
+        exits = []
+        let left = turns
+        turns = []
+        sending = []
+        for turn in left { turn.go?.resume(throwing: FfiError.UnknownRoom) }
+        changed()
+    }
+}
+
+extension OutLine: CustomReflectable {
+    /// `dump` would print ids of messages.
+    nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
+}

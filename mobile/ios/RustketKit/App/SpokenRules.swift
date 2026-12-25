@@ -66,6 +66,9 @@ public enum SpokenRules {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    /// What a field is for, once something stands in it, also a blank: until then its placeholder is read.
+    public static func hint(_ text: String, _ hint: String) -> String? { text.isEmpty ? nil : hint }
+
     /// The voice a text of this language needs (BCP 47). The app's Chinese is Simplified.
     public static func voice(_ language: TextLanguage) -> String {
         switch language {

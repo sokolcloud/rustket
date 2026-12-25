@@ -47,6 +47,8 @@ public struct RowContext: Equatable, Sendable, Unprinted {
     let isExplained: Bool
     /// Whether the reader can write here now: it says why a message was not sent.
     let send: SendAvailability
+    /// Only then a message can be tried again.
+    let line: ComposerLine
     /// The start of the day it is.
     private let today: Date
 
@@ -57,6 +59,7 @@ public struct RowContext: Equatable, Sendable, Unprinted {
         self.me = me
         isExplained = header.encryption.body != nil
         send = header.send
+        line = ComposerLine.of(header)
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = formats.zone
         today = calendar.startOfDay(for: now)
@@ -64,7 +67,8 @@ public struct RowContext: Equatable, Sendable, Unprinted {
 
     public static func == (one: RowContext, other: RowContext) -> Bool {
         one.texts.language == other.texts.language && one.formats == other.formats && one.me == other.me
-            && one.isExplained == other.isExplained && one.send == other.send && one.today == other.today
+            && one.isExplained == other.isExplained && one.send == other.send
+            && one.line == other.line && one.today == other.today
     }
 
     /// The time of day today, else with the date.
@@ -151,9 +155,20 @@ public struct ThreadLine: Equatable, Sendable, Unprinted {
     public let unread: ThreadDot?
 }
 
+/// What the person can do with a message that did not go out.
+public struct FailedAction: Equatable, Sendable, Unprinted {
+    public enum Kind: Hashable, CaseIterable, Sendable { case retry, discard }
+
+    public let kind: Kind
+    public let name: String
+}
+
 public struct FailedLine: Equatable, Sendable, Unprinted {
+    /// That it was not sent, or that nobody knows it.
     public let text: String
     public let reason: String
+    /// No "Retry" where nobody may write.
+    public let actions: [FailedAction]
 }
 
 /// What a row is made of, each drawn below the one before it.
@@ -428,9 +443,13 @@ private struct RowBuilding {
 
     private var failed: FailedLine? {
         guard case .failed(let error) = row.delivery else { return nil }
+        let texts = context.texts
+        let lines = SendFailure.lines(error, maybeSent: row.maybeSent, send: context.send)
+        let retry = FailedAction(kind: .retry, name: texts.resolve(L10n.room_timeline_retry))
+        let discard = FailedAction(kind: .discard, name: texts.resolve(L10n.room_timeline_discard))
         return FailedLine(
-            text: context.texts.resolve(L10n.room_timeline_not_sent),
-            reason: context.texts.resolve(Sentences.notSent(error, send: context.send)))
+            text: texts.resolve(lines.text), reason: texts.resolve(lines.why),
+            actions: context.line == .field ? [retry, discard] : [discard])
     }
 
     private static func text(_ reason: EncryptedReason, isExplained: Bool) -> LocalizedText {

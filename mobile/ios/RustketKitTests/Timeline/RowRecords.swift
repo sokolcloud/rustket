@@ -15,19 +15,23 @@ enum RowRecords {
         RowFormats(locale: Locale(identifier: locale), calendar: Calendar(identifier: .gregorian), zone: zone)
     }
 
-    static func header(body: EncryptedBody? = nil, send: SendAvailability = .allowed) -> RoomHeader {
+    static func header(
+        body: EncryptedBody? = nil, send: SendAvailability = .allowed, encrypted: Bool = false
+    ) -> RoomHeader {
         RoomHeader(
             name: "general", kind: .channel, avatarUrl: "", topic: nil, send: send, canReact: true, dmStatus: nil,
             threads: true, threadsUnread: nil, unreadThreads: [], upload: .allowed, uploadMaxBytes: nil, join: nil,
-            detailsDigest: 0, encryption: RoomEncryption(encrypted: body != nil, key: .off, body: body, sending: .off))
+            detailsDigest: 0,
+            encryption: RoomEncryption(
+                encrypted: encrypted || body != nil, key: .off, body: body, sending: .off))
     }
 
     static func context(
         me: String? = "maya", body: EncryptedBody? = nil, formats: RowFormats = formats(), texts: Texts = .english,
-        now: Int64 = at, send: SendAvailability = .allowed
+        now: Int64 = at, send: SendAvailability = .allowed, encrypted: Bool = false
     ) -> RowContext {
         RowContext(
-            header(body: body, send: send), formats: formats, texts: texts, me: me,
+            header(body: body, send: send, encrypted: encrypted), formats: formats, texts: texts, me: me,
             now: Date(timeIntervalSince1970: Double(now) / 1000))
     }
 
@@ -40,13 +44,13 @@ enum RowRecords {
         thread: ThreadSummary? = nil, inThread: String? = nil, attachments: [Attachment] = [],
         moreAttachments: UInt32 = 0, partHidden: Bool = false, reactions: [ReactionStub] = [],
         moreReactions: UInt32 = 0, delivery: Delivery = .sent, encrypted: EncryptedMark? = nil,
-        collapsed: Collapsed? = nil, call: VideoCallCard? = nil
+        collapsed: Collapsed? = nil, call: VideoCallCard? = nil, maybeSent: Bool = false
     ) -> MessageRow {
         MessageRow(
             id: "m", revision: 7, tsMs: atMs, author: author, body: body, edited: edited, thread: thread, tmid: nil,
             inThread: inThread, attachments: attachments, moreAttachments: moreAttachments, partHidden: partHidden,
             reactions: reactions, moreReactions: moreReactions, delivery: delivery, ephemeral: false,
-            encrypted: encrypted, collapsed: collapsed, call: call)
+            encrypted: encrypted, collapsed: collapsed, call: call, maybeSent: maybeSent)
     }
 
     static func plain(_ text: String) -> MessageBody { rich(block(.paragraph, span(text))) }
@@ -203,7 +207,7 @@ func strings(in value: Any) -> [String] {
         case .reactions(let reactions):
             return reactions.chips.flatMap { [$0.emoji, $0.count] } + [reactions.more ?? ""]
         case .thread(let line): return [line.replies, line.lastReply ?? "", line.unread?.words ?? ""]
-        case .failed(let line): return [line.text, line.reason]
+        case .failed(let line): return [line.text, line.reason] + line.actions.map(\.name)
         }
     case let block as RichBlock:
         return strings(in: block.kind) + block.runs.flatMap { [$0.text, $0.link?.absoluteString ?? ""] }

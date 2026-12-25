@@ -1,0 +1,202 @@
+import Observation
+import RustketCore
+
+/// What became of a text that a composer took.
+enum OutEnd {
+    /// It is a row, or nobody wants it any more. `row`: one that the call did not name.
+    case gone(row: String? = nil)
+    /// It is in the field again. `isCertain`: it was not sent.
+    case cameBack(isCertain: Bool)
+}
+
+/// What a composer needs of its open room: whether something is on its way there, and somebody who makes the call.
+@MainActor
+protocol RoomOut: AnyObject {
+    /// A message or a retry of the room is on its way or waits for its turn. Observed; true from `takePlace` until the
+    /// row has settled.
+    var isBusy: Bool { get }
+    /// It has been so for a while. Observed.
+    var isSlow: Bool { get }
+    /// The core has said that the room is not there any more.
+    var isGone: Bool { get }
+    /// The room as last published.
+    func snapshot() -> TimelineSnapshot
+    /// At the tap: what is tapped later goes out later.
+    func takePlace() -> Int
+    /// Through `SendCall`, once it is this one's turn, also when the room is left meanwhile.
+    func send(_ text: String, at place: Int) async throws -> String
+    /// Once for each `takePlace`, when the text is where it belongs.
+    func leave(_ place: Int, _ end: OutEnd)
+}
+
+/// The text typed in one room. It outlives the room's page. A text leaves it only when it is in the timeline; one that
+/// does not get there stands in front of what was typed since.
+///
+/// The field owns the text while somebody types and tells of each change. Whoever owns the field writes `text` with
+/// `version` into it, in the same turn in which `version` grew, and calls `fieldIsNew()` first for each new field.
+@MainActor
+@Observable
+public final class ComposerModel {
+    public enum State: Hashable, Sendable {
+        case ready
+        /// A message was taken from the field and is not in the timeline yet.
+        case taking
+        /// Something of the room is on its way.
+        case waiting
+    }
+
+    /// Why the last message came back. It stays until the text is another one.
+    public private(set) var error: LocalizedText?
+    /// Grows with each message that is in the timeline now: the list goes to its end.
+    public private(set) var sent = 0
+
+    private var content = ComposerText()
+    private var isTaking = false
+    private var out: (any RoomOut)?
+
+    /// The message that was taken, until the call has returned.
+    @ObservationIgnored private(set) var inFlight: String?
+    /// Another one after each send and after `drop()`: the answer to an older one counts no more.
+    @ObservationIgnored private var number = 0
+    @ObservationIgnored private let before: @MainActor () async -> Void
+    @ObservationIgnored private let log: @Sendable (String) -> Void
+
+    /// `before` is awaited after a text was taken and before its call.
+    init(before: @escaping @MainActor () async -> Void = {}, log: @escaping @Sendable (String) -> Void) {
+        self.before = before
+        self.log = log
+    }
+
+    public var text: String { content.text }
+    public var version: UInt64 { content.version }
+
+    public var state: State {
+        if isTaking { return .taking }
+        return out?.isBusy == true ? .waiting : .ready
+    }
+
+    public var canSend: Bool { out != nil && state == .ready && !FieldRules.isBlank(text) }
+
+    /// The line over the field: why the last message came back, else what a text that stands there waits for.
+    public var note: LocalizedText? {
+        if let error { return error }
+        return out?.isSlow == true && !FieldRules.isBlank(text) ? L10n.mobile_composer_waits : nil
+    }
+
+    // The room
+
+    func open(_ out: any RoomOut) { self.out = out }
+
+    /// The room was left. Nothing when it is open again already.
+    func leave(_ out: any RoomOut) {
+        if self.out === out { self.out = nil }
+    }
+
+    // The field
+
+    public func fieldIsNew() { content.fieldIsNew() }
+
+    /// The person changed the text of a field that was written last with the version `base`.
+    public func typed(_ text: String, base: UInt64) {
+        if content.typed(text, base: base) { error = nil }
+    }
+
+    /// The tap on "Send". The field has given its text away and is empty. What may not go out now, or was not seen as a
+    /// whole, is written into it again.
+    public func send(_ text: String, base: UInt64) {
+        let (old, room) = (content.text, out?.snapshot())
+        let mayGo = state == .ready && !FieldRules.isBlank(text) && ComposerLine.of(room?.header) == .field
+        if let back = content.sent(text, base: base, mayGo: mayGo) {
+            if back != old { error = nil }
+            return
+        }
+        guard let out, let room else { return }
+        error = nil
+        inFlight = text
+        isTaking = true
+        number += 1
+        let (number, known, place) = (number, Set(room.rows.map(\.id)), out.takePlace())
+        Task { out.leave(place, await take(text, out, place, known, number)) }
+    }
+
+    private func take(
+        _ text: String, _ out: any RoomOut, _ place: Int, _ known: Set<String>, _ number: Int
+    ) async -> OutEnd {
+        await before()
+        // Dropped meanwhile: nothing of it goes out.
+        guard number == self.number else { return .gone() }
+        do {
+            _ = try await out.send(text, at: place)
+            guard number == self.number else { return .gone() }
+            settle()
+            sent += 1
+            return .gone()
+        } catch {
+            guard number == self.number else { return .gone() }
+            settle()
+            return failed(error, text, out, known)
+        }
+    }
+
+    private func settle() {
+        inFlight = nil
+        isTaking = false
+    }
+
+    private func failed(_ error: any Error, _ text: String, _ out: any RoomOut, _ known: Set<String>) -> OutEnd {
+        if error is NotWritable {
+            content.comesBack(text)
+            return .cameBack(isCertain: true)
+        }
+        if error is TooLate {
+            self.error = L10n.room_timeline_not_sent
+            content.comesBack(text)
+            return .cameBack(isCertain: true)
+        }
+        log("message not taken: \(ErrorName.of(error))")
+        let (room, isCertain) = (out.snapshot(), SendFailure.isCertain(error))
+        if isCertain, Self.isSaidByLine(error, room.header) {
+            self.error = nil
+        } else if isCertain {
+            self.error = SendFailure.text(error, send: room.header.send, isGone: out.isGone)
+        } else if let row = room.rows.first(where: { !known.contains($0.id) && Self.isMade($0, of: text) }) {
+            sent += 1
+            return .gone(row: row.id)
+        } else {
+            self.error = L10n.mobile_composer_came_back_unsure
+        }
+        content.comesBack(text)
+        return .cameBack(isCertain: isCertain)
+    }
+
+    /// What the encryption asks for stands in place of the field, as the question does. Over the field, which is there
+    /// again only once that is done, it would be wrong.
+    private static func isSaidByLine(_ error: any Error, _ header: RoomHeader) -> Bool {
+        guard case .encryptionRequired? = (error as? FfiError)?.info().kind else { return false }
+        return ComposerLine.of(header) != .field
+    }
+
+    /// An own message that has not settled can only be from here. In doubt it is another one: a text that stands there
+    /// twice is no harm, one that is gone is.
+    private static func isMade(_ row: MessageRow, of text: String) -> Bool {
+        guard row.author.isMe, row.delivery != .sent, case .rich(let rich, _) = row.body else { return false }
+        func words(_ text: String) -> [Unicode.Scalar] {
+            text.unicodeScalars.filter { !$0.properties.isWhitespace }
+        }
+        return words(rich.blocks.flatMap(\.spans).map(\.text).joined()) == words(text)
+    }
+
+    /// Nobody may see the text any more, as after a sign-out. A message whose call was not made yet does not go out.
+    func drop() {
+        number += 1
+        settle()
+        error = nil
+        out = nil
+        content.clear()
+    }
+}
+
+extension ComposerModel: CustomReflectable {
+    /// `dump` would print what was typed.
+    public nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
+}

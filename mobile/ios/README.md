@@ -506,6 +506,71 @@ What the walks find on the pages by its identifier:
 `room.title`, `room.opening`, `room.typing` and `room.bottom` begin like the row of a room: a walk that looks for
 rows by `room.` does so on the page of the rooms.
 
+### Writing in a room
+
+In `RustketKit/Composer/`. No page shows it yet. `RoomModel.writing` is what a page needs of it: the room's composer,
+"Retry" and "Discard" of a row, and what VoiceOver says.
+
+- **Whether one may write** is decided by `ComposerLine.of` alone, with the newest header, in this order: the person's
+  rights (no member, archived, muted, read-only, blocked) with their sentence; an encrypted room, which has no field
+  whatever `send` says, also where the core would encrypt or the server take plain text; what the encryption waits for;
+  the question; else the field. `SendCall` alone calls `send`, `retrySend` and `writeUnencrypted`, and asks the line once
+  more directly before.
+- **The question.** A room whose encryption was switched off asks before anything readable goes out
+  (`SendAvailability.askUnencrypted(roomOff)`): `ComposerLine.question` stands in place of the field, with
+  `ComposerLine.text(of:)` and the button `L10n.e2e_ask_agree`. The yes is `RoomWriting.agree(why)`, one at a time
+  (`isAgreeing`), and only while the newest header asks exactly this. It sends nothing: what was typed stays, and goes
+  out by the next tap. Until then nobody can send or retry. A refused yes is told as a message, but not of a room that
+  was left or has ended. The core remembers the yes until encryption is back. The empty field then says that it is not
+  encrypted (`ComposerLine.placeholder`). The other two reasons belong to rooms that are encrypted: no field.
+- **The field owns the text while somebody types.** It tells each change with the version it was written from last, and is
+  written only with a greater one, in the same turn of the main actor. A new field is announced first
+  (`ComposerModel.fieldIsNew`), or the first key in it would take a kept text away; what an older field still tells or
+  sends counts no more. `ComposerText` does to a text that was told with an older version what the app has done since:
+  what came back stays in front, what went out is cut off.
+- **A text is in one place that a person can reach.** At the tap the field has emptied itself, and the model keeps the
+  text until the call has returned: then it is a row, or stands in front of what was typed since. What may not go out,
+  and what nobody has seen as a whole, comes back at once and makes no call.
+- **Three endings.** Sent: the server gave the message back. "Not sent": it refused it, or it never left the phone. All
+  else is "may have been sent" (`MessageRow.maybeSent`), and so is a call that ends without the core's own refusal
+  (`SendFailure.isCertain`): its text comes back with that sentence, unless a new row of ours with these words is
+  there. In doubt the text stands twice.
+- Nothing is sent by itself: each request follows a tap. "Retry" is offered only where there is a field, "Discard"
+  always (`FailedLine.actions`). A refused retry is told only of a row that is still failed.
+- **One line for each room** (`OutLine`): a send or a retry starts only when no message of ours is on its way in the
+  newest timeline, or two of them could overtake each other in the core. The place in the line is taken at the tap and
+  given back when the row is known, so there is no gap before the first timeline that shows it. `SendCall` looks once
+  more directly before the call. While the line is busy the button waits; a retry waits in it, in the order of the taps.
+- **Nothing goes out hours after its tap.** When its turn comes more than `OutLine.longest` (95 s) after the last start
+  in the line, or after its own tap if that was later, no call is made. A retry is given up without a word: its row is as
+  before, with its buttons. A text comes back as "not sent". The clock decides at the moment of the turn. 95 s is what one
+  retry can take in the core and a little more: 2 s for the disk, 10 s each to ask for the message and for its
+  deletion, 60 s for the request, 10 s to look into a refusal.
+- `Composers` holds a composer and a line for each room of an account: both outlive the page. `RoomExit` is the way out
+  of one handle; a room that is left and opened again has two, in the same line.
+- **A room that is left** while its line is busy keeps its handle (`LeftRooms`, by `RoomModel.handOver`) until its
+  messages have settled, at most `OutLine.longest` after the last start: without the handle "Send" and at once Back would
+  send nothing. One message then names the room if something was not sent or may have been, also a retry that was given
+  up; none if the room is open again. That time runs out only while the app is in front and begins anew when it comes
+  back there: in the pocket the core sleeps and the clock does not. It makes no old tap young.
+- **A room that ends after it was left** takes its messages with it: `mobile.room.left_gone` says so, once, if something
+  of it was not known to be sent. So does a call that is answered with `UnknownRoom`, which mostly comes before the
+  room's own word. Not when its page was open and has said that the room is gone, and not at the end of a session.
+- Known: a person who is removed from a room at the moment of the tap may read "Open the room to try again": for a moment
+  the core refuses the message as in a room where they may not write, and says only then that the room is gone.
+- `SendingTime` is the system's time in the background, one for each busy line; the app implements it. Each start asks for
+  it, but not after the system took it back, until the next tap or the return to the app.
+- `Composers.drop()` and `LeftRooms.drop()` take all away at once: at the tap on "Sign out", when a session ends, when a
+  workspace is removed, and in `AppModel.close()`. A removal that fails takes nothing.
+- `mobile/rules/composer.json` holds what the apps share. `ComposerTable` reads the lists `back` and `failure`; the others
+  are about quotes. Not in it, since the apps differ: no connection, no session, a room whose handle is gone.
+- Known: a refused text that comes back while the first word behind it is composed stands before that word without a line
+  break: the field had nothing in it when it was written.
+- Known: what was typed lives as long as the app's process. A text like `/word` cannot be sent, since commands do not run
+  here. Nobody counts the letters: the limit is known only from the refusal. A row may change its place when it is
+  sent, for it then has the server's time. A message that the server has stored and refused all the same reads "not
+  sent" until its copy comes. The server marks a room as read when one writes in it, so the unread line may go.
+
 ## Build
 
 ```sh
@@ -872,6 +937,11 @@ the rules below that can be read there.
 - A link to a room that lies under the one on screen goes back to it, and the pages over it are gone.
 - A reply in a thread is gone to only when it stands in the room too: there are no threads yet.
 - There is no button to join a room that is only looked at.
+- A failed message can also say that it may have been sent, and "Retry" is not offered where nobody may write.
+- Without a connection or a session a message says "Not connected to the server: the message was not sent."
+- An encrypted room has no field, also where Android writes in it.
+- The messages and retries of a room go out one after the other, and a room that is left waits for its own and says when
+  one was not sent.
 - An international host is compared in ASCII: where a server's own address is set in other letters, its links open in
   the browser.
 - An avatar that is a HEIC, an AVIF or a BMP stays a letter.

@@ -18,6 +18,8 @@ public final class AccountModel: Identifiable {
     public let login: LoginModel
     public private(set) var signingOut = false
 
+    @ObservationIgnored private let composers: Composers
+    @ObservationIgnored private let leftRooms: LeftRooms
     @ObservationIgnored private let tracker: CallTracker
     @ObservationIgnored private let clock: ModelClock
     /// Which sign-out `signingOut` belongs to.
@@ -42,9 +44,11 @@ public final class AccountModel: Identifiable {
     /// `onLeft` when whoever was signed in no longer is, `onReachable` when somebody has signed in or the
     /// connection is back, `onList` after each list of rooms, `onSearch` when the person opens the search;
     /// `onNotice` gets the notices once the state from before each is shown; `onLink` the address that the
-    /// account's browser window gave back, with the window's number; `tell` posts a message.
+    /// account's browser window gave back, with the window's number; `tell` posts a message; `isOpen`: a page
+    /// has this room open.
     init(
         calls: any AccountCalls, tracker: CallTracker, browser: BrowserDriver, clock: ModelClock = .system,
+        sendingTime: (any SendingTime)? = nil, isOpen: @escaping @MainActor (String) -> Bool = { _ in false },
         onShow: @escaping @MainActor () -> Void, onLeft: @escaping @MainActor () -> Void = {},
         onReachable: @escaping @MainActor () -> Void = {}, onList: @escaping @MainActor () -> Void = {},
         onSearch: @escaping @MainActor () -> Void = {},
@@ -58,6 +62,8 @@ public final class AccountModel: Identifiable {
         self.calls = calls
         self.tracker = tracker
         self.clock = clock
+        composers = Composers(clock: clock, time: sendingTime, log: log)
+        leftRooms = LeftRooms(isOpen: isOpen, tell: tell)
         self.onShow = onShow
         self.onLeft = onLeft
         self.onReachable = onReachable
@@ -96,6 +102,7 @@ public final class AccountModel: Identifiable {
     public func signOut() async {
         guard let calls, !signingOut else { return }
         signingOut = true
+        dropTexts()
         signOuts += 1
         let number = signOuts
         var failure: LocalizedText?
@@ -164,14 +171,31 @@ public final class AccountModel: Identifiable {
             clock: clock, isInFront: isInFront,
             row: { [rooms] in if case .shown(let row) = rooms.place(rid) { row } else { nil } }, tell: tell)
         if let opened {
-            return RoomModel(opened, account: calls, tracker: tracker, around: around, onGone: onGone, log: log)
+            return RoomModel(
+                opened, account: calls, tracker: tracker, around: around, desk: composers.desk(rid), onGone: onGone,
+                log: log)
         }
-        return RoomModel(rid: rid, account: calls, tracker: tracker, around: around, onGone: onGone, log: log)
+        return RoomModel(
+            rid: rid, account: calls, tracker: tracker, around: around, desk: composers.desk(rid), onGone: onGone,
+            log: log)
+    }
+
+    /// Closes the model of a room whose page is gone. The room itself stays while something of it is on its way.
+    func leave(_ room: RoomModel) { leftRooms.take(room) }
+
+    /// The page of the room has said that it is not there any more.
+    func saidGone(_ rid: String) { leftRooms.saidGone(rid) }
+
+    /// Whoever wrote here leaves: nothing that was typed stays, and no room is waited for.
+    private func dropTexts() {
+        composers.drop()
+        leftRooms.drop()
     }
 
     /// The app came to the front or went to the background.
     func scene(inFront: Bool) {
         if !inFront { rooms.letGo() }
+        composers.scene(inFront: inFront)
         strip.scene(inFront: inFront)
     }
 
@@ -182,6 +206,7 @@ public final class AccountModel: Identifiable {
     }
 
     func close() {
+        dropTexts()
         feed?.close()
         feed = nil
         login.close()
@@ -210,6 +235,7 @@ public final class AccountModel: Identifiable {
         if session == .left || session == .replaced {
             strip.drop()
             said.drop()
+            dropTexts()
             onLeft()
         }
         if session != .left, [.signedIn, .suspended].contains(state.phase) { strip.show(state, at: stateSince) }

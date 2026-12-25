@@ -170,5 +170,15 @@ final class FacadeRoom: RoomCalls {
         try await room.quoteTarget(messageId: messageId, quotedMessageId: quoted)
     }
 
+    func send(_ text: String, quoting: [String]) async throws -> String {
+        try await room.send(text: text, options: SendOptions(quoting: quoting))
+    }
+
+    func retrySend(_ id: String) async throws { try await room.retrySend(messageId: id) }
+
+    func writeUnencrypted(_ why: UnencryptedReason) async throws { try await room.writeUnencrypted(why: why) }
+
+    func discard(_ id: String) { room.discard(messageId: id) }
+
     func detach() { room.detach() }
 }

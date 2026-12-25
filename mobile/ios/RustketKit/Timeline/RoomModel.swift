@@ -23,10 +23,13 @@ public enum RoomContent: Equatable, Sendable {
 struct OpenedRoom: Unprinted {
     let calls: any RoomCalls
     let feed: RoomFeed
+    /// Of the model that had it.
+    var exit: RoomExit?
 
     /// Nobody wants it any more.
     @MainActor
     func close() {
+        exit?.close()
         calls.detach()
         feed.close()
     }
@@ -65,6 +68,9 @@ public final class RoomModel {
 
     /// What of the room is read, and the ways through its unread messages.
     public let reading: ReadingModel
+
+    /// The composer, and what becomes of the person's own messages.
+    public let writing: RoomWriting
 
     /// How the list stood when it went off the screen, for `view.epoch`; nil: at its end.
     @ObservationIgnored public private(set) var place: TimelineHold?
@@ -113,9 +119,11 @@ public final class RoomModel {
     /// The number of the lines whose top was reached while a page was asked for.
     @ObservationIgnored private var waitingTop: Int?
 
-    /// `onGone`: the room is not there any more; called once, after `phase` says so.
+    /// `onGone`: the room is not there any more; called once, after `phase` says so. `desk`: the account's for this
+    /// room.
     init(
         rid: String, account: any AccountCalls, tracker: CallTracker, around: RoomSurroundings = RoomSurroundings(),
+        desk: Composers.Desk? = nil,
         onGone: @escaping @MainActor () -> Void, log: @escaping @Sendable (String) -> Void
     ) {
         self.rid = rid
@@ -125,6 +133,8 @@ public final class RoomModel {
         self.log = log
         phase = .opening
         reading = ReadingModel(around: around, tracker: tracker, log: log)
+        writing = RoomWriting(
+            desk ?? Composers(log: log).desk(rid), around: around, tracker: tracker, log: log)
         connect()
         open()
     }
@@ -132,7 +142,8 @@ public final class RoomModel {
     /// Goes on with a room that is open already: nothing that came for it meanwhile is lost.
     init(
         _ opened: OpenedRoom, account: any AccountCalls, tracker: CallTracker,
-        around: RoomSurroundings = RoomSurroundings(), onGone: @escaping @MainActor () -> Void,
+        around: RoomSurroundings = RoomSurroundings(), desk: Composers.Desk? = nil,
+        onGone: @escaping @MainActor () -> Void,
         log: @escaping @Sendable (String) -> Void
     ) {
         rid = opened.calls.rid()
@@ -144,8 +155,11 @@ public final class RoomModel {
         calls = opened.calls
         feed = opened.feed
         reading = ReadingModel(around: around, tracker: tracker, log: log)
+        writing = RoomWriting(
+            desk ?? Composers(log: log).desk(rid), around: around, tracker: tracker, log: log)
         connect()
         reading.begin(opened.calls)
+        writing.begin(opened.calls, opened.exit)
         listen(to: opened.feed)
     }
 
@@ -236,6 +250,7 @@ public final class RoomModel {
 
     func close() {
         reading.end()
+        writing.end()
         calls?.detach()
         end()
     }
@@ -244,10 +259,11 @@ public final class RoomModel {
     func handOver() -> OpenedRoom? {
         guard let calls, let feed else { return nil }
         reading.end(isGivenAway: true)
+        let exit = writing.handOver()
         feed.pause()
         self.feed = nil
         end()
-        return OpenedRoom(calls: calls, feed: feed)
+        return OpenedRoom(calls: calls, feed: feed, exit: exit)
     }
 
     private func end() {
@@ -277,6 +293,7 @@ public final class RoomModel {
                 calls = room
                 phase = .open
                 reading.begin(room)
+                writing.begin(room)
                 listen(to: feed)
             } catch {
                 self?.failed(error, number)
@@ -305,6 +322,7 @@ public final class RoomModel {
 
     /// The core has ended the room, or never had it.
     private func closed(_ reason: RoomClosedReason) {
+        writing.ended(isGone: reason == .gone)
         close()
         if reason == .signedOut {
             phase = .closed(L10n.mobile_room_closed_signed_out)
@@ -317,6 +335,7 @@ public final class RoomModel {
     // The timeline
 
     private func take(_ snapshot: TimelineSnapshot) {
+        writing.take(snapshot)
         isHeld = newest.map { ResetRules.keeps($0, over: snapshot) } ?? false
         guard !isHeld else {
             reading.hold()

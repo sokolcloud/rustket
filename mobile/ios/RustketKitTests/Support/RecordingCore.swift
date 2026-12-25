@@ -212,6 +212,26 @@ private final class RecordingRoom: RoomCalls {
         try await real.quoteTarget(messageId, quoted: quoted)
     }
 
+    func send(_ text: String, quoting: [String]) async throws -> String {
+        record("send")
+        return try await real.send(text, quoting: quoting)
+    }
+
+    func retrySend(_ id: String) async throws {
+        record("retry \(id)")
+        try await real.retrySend(id)
+    }
+
+    func writeUnencrypted(_ why: UnencryptedReason) async throws {
+        record("agree")
+        try await real.writeUnencrypted(why)
+    }
+
+    func discard(_ id: String) {
+        record("discard \(id)")
+        real.discard(id)
+    }
+
     func detach() {
         record("detach")
         real.detach()

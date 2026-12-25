@@ -1,0 +1,133 @@
+import Observation
+import RustketCore
+
+/// What an open room needs for writing: the composer, which outlives it, and what the person does with the messages
+/// of theirs that did not go out.
+@MainActor
+@Observable
+public final class RoomWriting {
+    public let composer: ComposerModel
+    public private(set) var said: WritingSaid?
+    /// The yes to the question is under way: its button waits.
+    public private(set) var isAgreeing = false
+
+    @ObservationIgnored private let line: OutLine
+    @ObservationIgnored private let around: RoomSurroundings
+    @ObservationIgnored private let tracker: CallTracker
+    @ObservationIgnored private let log: @Sendable (String) -> Void
+    /// Nil until the room is open and once it is not.
+    @ObservationIgnored private var exit: RoomExit?
+    @ObservationIgnored private var newest: TimelineSnapshot?
+    @ObservationIgnored private var failures = FailedSaid()
+    @ObservationIgnored private var sayings = 0
+
+    init(
+        _ desk: Composers.Desk, around: RoomSurroundings, tracker: CallTracker,
+        log: @escaping @Sendable (String) -> Void
+    ) {
+        (composer, line) = (desk.composer, desk.line)
+        self.around = around
+        self.tracker = tracker
+        self.log = log
+    }
+
+    /// "Retry" of a failed row was tapped and waits for its turn: a ring stands in place of its buttons.
+    public func isRetrying(_ id: String) -> Bool { line.isRetrying(id) }
+
+    public func retry(_ id: String) { exit?.retry(id) }
+
+    /// Asks nothing. One that is on its way may still arrive.
+    public func discard(_ id: String) {
+        if exit?.discard(id) == true { say(L10n.mobile_room_discarded) }
+    }
+
+    /// The yes to the question of `ComposerLine.question(why)`. It sends nothing: what was typed stays, and goes out by
+    /// the next tap.
+    public func agree(_ why: UnencryptedReason) {
+        guard let exit, !isAgreeing else { return }
+        isAgreeing = true
+        Task {
+            do {
+                try await exit.agree(why)
+            } catch {
+                refused(error, exit)
+            }
+            isAgreeing = false
+        }
+    }
+
+    private func refused(_ error: any Error, _ exit: RoomExit) {
+        // The header says what holds now; and whoever has left is not told of it.
+        guard !(error is NotAsked), self.exit === exit, !exit.isClosed else { return }
+        switch (error as? FfiError)?.info().kind {
+        // The page is about to close and says it itself.
+        case .unknownRoom, .notSignedIn, .accountStopped, .cancelled: return
+        default: break
+        }
+        log("unencrypted writing refused: \(ErrorName.of(error))")
+        around.tell(Sentences.inRoom(error))
+    }
+
+    // From the room's model
+
+    func begin(_ calls: any RoomCalls, _ opened: RoomExit? = nil) {
+        let exit = opened ?? RoomExit(calls, line: line, tracker: tracker, log: log)
+        exit.page = RoomExit.Page(
+            tell: around.tell,
+            sent: { [weak self] in self?.say(L10n.mobile_room_sending) },
+            retried: { [weak self] in
+                self?.failures.retried($0, before: $1, after: $2)
+                self?.sayFailures()
+            })
+        self.exit = exit
+        composer.open(exit)
+    }
+
+    func take(_ room: TimelineSnapshot) {
+        newest = room
+        exit?.take(room)
+        sayFailures()
+    }
+
+    /// Whether the room is before the person's eyes may have changed.
+    func refresh() { sayFailures() }
+
+    /// The core has ended the room.
+    func ended(isGone: Bool) { exit?.ended(isGone: isGone) }
+
+    var isWaitedFor: Bool { exit?.isWaitedFor ?? false }
+
+    /// Gives the way out away with the room.
+    func handOver() -> RoomExit? {
+        guard let exit else { return nil }
+        composer.leave(exit)
+        self.exit = nil
+        newest = nil
+        exit.page = nil
+        return exit
+    }
+
+    func end() { handOver()?.close() }
+
+    // By ear
+
+    /// While nobody looks they wait, but for those that were there from the start.
+    private func sayFailures() {
+        guard let newest, !failures.hasBegun || around.isInFront() else { return }
+        let failed = failures.next(newest)
+        guard let next = WritingSaid(id: sayings + 1, failed: failed, send: newest.header.send) else { return }
+        sayings += 1
+        said = next
+    }
+
+    private func say(_ text: LocalizedText) {
+        guard around.isInFront() else { return }
+        sayings += 1
+        said = WritingSaid(id: sayings, text)
+    }
+}
+
+extension RoomWriting: CustomReflectable {
+    /// `dump` would print the messages.
+    public nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
+}

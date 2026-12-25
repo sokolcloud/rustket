@@ -54,3 +54,15 @@ mobile.ios.room.encryption_later:
   es: "Esta versión de prueba todavía no puede desbloquear los mensajes cifrados."
   th: "เวอร์ชันทดสอบนี้ยังปลดล็อกข้อความที่เข้ารหัสไม่ได้"
   zh: "此测试版本暂时无法解锁加密消息。"
+mobile.ios.room.no_encrypted_writing:
+  en: "This test version cannot write in encrypted rooms yet."
+  ru: "Эта тестовая версия пока не может писать в зашифрованных комнатах."
+  es: "Esta versión de prueba todavía no puede escribir en salas cifradas."
+  th: "เวอร์ชันทดสอบนี้ยังเขียนข้อความในห้องที่เข้ารหัสไม่ได้"
+  zh: "此测试版本暂时无法在加密聊天室中发送消息。"
+mobile.ios.room.in_thread_later:
+  en: "This message is in a thread. This test version cannot open threads yet."
+  ru: "Это сообщение в треде. Эта тестовая версия пока не может открывать треды."
+  es: "Este mensaje está en un hilo. Esta versión de prueba todavía no puede abrir hilos."
+  th: "ข้อความนี้อยู่ในเธรด เวอร์ชันทดสอบนี้ยังเปิดเธรดไม่ได้"
+  zh: "此消息在讨论串中。此测试版本暂时无法打开讨论串。"

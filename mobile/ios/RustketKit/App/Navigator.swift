@@ -26,6 +26,10 @@ public enum HomePlace: Hashable, Sendable, Unprinted {
 public struct HomePath: Equatable, Sendable, Unprinted {
     public let server: String
     public let places: [HomePlace]
+
+    func holds(room rid: String, of server: String) -> Bool {
+        self.server == server && places.contains(.room(rid: rid))
+    }
 }
 
 public enum Screen: Equatable, Sendable {
