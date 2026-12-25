@@ -106,6 +106,8 @@ pub struct Flags {
     /// Whether the window was opened with system decorations (`main.rs`);
     /// `None`: as `UiPrefs::system_title_bar` says.
     pub window_decorated: Option<bool>,
+    /// The window was made hidden (`window::Opening::hidden`); the app shows it.
+    pub window_hidden: bool,
     /// Base directory of the offline cache (`crate::cache`); `None`: off.
     pub offline_cache: Option<PathBuf>,
     /// Starts with this indicator scheme instead of the config's (ephemeral
@@ -398,11 +400,7 @@ impl App {
         let mut locales =
             crate::locales::Locales::new(config_dir.as_deref().map(crate::locales::locales_dir));
         locales.reload(&config.ui.language);
-        // Pending terms and a blocked policy keep the window on screen: they
-        // block everything else that would tell the user Rustket is waiting.
-        let start_minimized = config.ui.start_minimized
-            && !crate::legal::terms_pending(&config)
-            && !policy.is_blocked();
+        let start_minimized = window::starts_minimized(&config, &policy);
         let mut desktop = if flags.desktop {
             crate::desktop::Desktop::system(&rustket_core::config::UiPrefs {
                 start_minimized,
@@ -411,7 +409,13 @@ impl App {
         } else {
             crate::desktop::Desktop::new()
         };
-        desktop.maximized = window::maximized(&config);
+        desktop.kept = window::kept(&config);
+        let window_hidden = flags.desktop && flags.window_hidden;
+        let first_show = if window_hidden {
+            desktop.start_hidden().map(Message::Desktop)
+        } else {
+            Task::none()
+        };
         // A window that starts hidden may never report losing the focus.
         let focused = !(flags.desktop && start_minimized);
         crate::room::emoji_picker::set_recent(&config.recent_emoji);
@@ -551,7 +555,11 @@ impl App {
         } else {
             Task::none()
         };
-        let window = app.open_as_saved();
+        let window = if window_hidden {
+            first_show
+        } else {
+            app.open_as_saved()
+        };
         // Image disk cache cap (Settings → Storage).
         images::set_disk_cap_mb(app.config.ui.image_cache_mb);
         let trim = images::trim_task(app.images.disk_dir(), Message::Noop);

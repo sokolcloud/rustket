@@ -33,6 +33,17 @@ pub struct Opening {
     /// In units of the zoom, as iced takes it.
     pub size: Size,
     pub maximized: bool,
+    /// It is not shown before the tray has answered: a start into the tray.
+    pub hidden: bool,
+}
+
+/// Whether the program starts minimized: into the tray where there is one.
+/// Pending terms and a blocked policy keep the window on screen: they block
+/// everything else that would tell the user Rustket is waiting.
+pub(super) fn starts_minimized(config: &AppConfig, policy: &Policy) -> bool {
+    policy.apply(&config.ui).start_minimized
+        && !crate::legal::terms_pending(config)
+        && !policy.is_blocked()
 }
 
 /// The saved window, read without side effects like
@@ -42,16 +53,17 @@ pub fn saved(dir: Option<&Path>, policy: &Policy) -> Opening {
         .and_then(|d| std::fs::read_to_string(d.join(CONFIG_FILE)).ok())
         .and_then(|text| AppConfig::parse(&text).ok())
         .unwrap_or_default();
+    opening(&config, policy, crate::desktop::wayland_session())
+}
+
+/// `wayland`: a window cannot be hidden, it is minimized instead.
+fn opening(config: &AppConfig, policy: &Policy, wayland: bool) -> Opening {
     let zoom = policy.apply(&config.ui).zoom;
-    let Some(g) = config.window else {
-        return Opening {
-            size: DEFAULT_SIZE,
-            maximized: false,
-        };
-    };
+    let g = config.window;
     Opening {
-        size: Plain::of(g, zoom).size,
-        maximized: g.maximized,
+        size: g.map_or(DEFAULT_SIZE, |g| Plain::of(g, zoom).size),
+        maximized: g.is_some_and(|g| g.maximized),
+        hidden: !wayland && starts_minimized(config, policy),
     }
 }
 
@@ -62,10 +74,67 @@ pub struct Plain {
     zoom: f32,
 }
 
-/// The size a window saved maximized goes back to.
-pub(super) fn maximized(config: &AppConfig) -> Option<Plain> {
-    let g = config.window.filter(|g| g.maximized)?;
-    Some(Plain::of(g, config.ui.zoom))
+/// The window as it was seen last, or is saved.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Kept {
+    /// The size it has, or goes back to.
+    plain: Plain,
+    maximized: bool,
+}
+
+pub(super) fn kept(config: &AppConfig) -> Option<Kept> {
+    let g = config.window?;
+    Some(Kept {
+        plain: Plain::of(g, config.ui.zoom),
+        maximized: g.maximized,
+    })
+}
+
+impl Kept {
+    /// The size a maximized window goes back to.
+    pub fn maximized(self) -> Option<Plain> {
+        self.maximized.then_some(self.plain)
+    }
+
+    /// Runs `show` on a window that was not on screen yet and finishes it
+    /// ([`Self::finish`]).
+    pub fn show_first<T: Send + 'static>(self, show: Task<T>, x11: bool) -> Task<T> {
+        match self.maximized().filter(|_| x11) {
+            Some(plain) => plain.show_maximized(show),
+            None => show.chain(self.finish()),
+        }
+    }
+
+    /// Finishes what the window's settings could not do: a window larger than
+    /// its monitor is cut to it, and a maximized one is maximized again, since
+    /// on X11 the request of the settings goes out before the window is mapped
+    /// and is lost. Elsewhere the window is maximized already and winit does
+    /// nothing.
+    fn finish<T: Send + 'static>(self) -> Task<T> {
+        let Self { plain, maximized } = self;
+        window::latest().and_then(move |id| {
+            // The saved size counts, not the window's: the window manager may
+            // have cut that to the whole monitor.
+            let fit = window::monitor_size(id).then(move |monitor| {
+                if monitor.and_then(|m| plain.cut(m)).is_none() {
+                    return Task::none();
+                }
+                window::is_maximized(id).then(move |maximized| {
+                    if maximized {
+                        // The size it goes back to.
+                        window::maximize(id, false).chain(plain.fit(id, MOVES))
+                    } else {
+                        plain.fit(id, MOVES)
+                    }
+                })
+            });
+            if maximized {
+                fit.chain(window::maximize(id, true))
+            } else {
+                fit
+            }
+        })
+    }
 }
 
 impl Plain {
@@ -114,7 +183,7 @@ impl Plain {
 
     /// Cuts the window to its monitor. `moved`: it goes to the corner of the
     /// primary monitor too and is cut to that one.
-    fn fit(self, id: window::Id, moved: bool) -> Task<Message> {
+    fn fit<T: Send + 'static>(self, id: window::Id, moved: bool) -> Task<T> {
         window::monitor_size(id).and_then(move |monitor| {
             let Some(plain) = self.cut(monitor) else {
                 return Task::none();
@@ -174,42 +243,13 @@ fn seen(
 }
 
 impl App {
-    /// Finishes what the window's settings could not do: a window larger than
-    /// its monitor is cut to it, and a maximized one is maximized again, since
-    /// on X11 the request of the settings goes out before the window is mapped
-    /// and is lost. Elsewhere the window is maximized already and winit does
-    /// nothing, so one that starts hidden is not shown by this. A Wayland
-    /// compositor decides the size itself and takes the settings' request.
+    /// Finishes the window ([`Kept::finish`]). A Wayland compositor decides
+    /// the size itself and takes the settings' request.
     pub(super) fn open_as_saved(&self) -> Task<Message> {
-        let Some(g) = self.config.window else {
-            return Task::none();
-        };
-        if self.desktop.wayland {
-            return Task::none();
+        match kept(&self.config) {
+            Some(kept) if !self.desktop.wayland => kept.finish(),
+            _ => Task::none(),
         }
-        let plain = Plain::of(g, self.config.ui.zoom);
-        window::latest().and_then(move |id| {
-            // The saved size counts, not the window's: the window manager may
-            // have cut that to the whole monitor.
-            let fit = window::monitor_size(id).then(move |monitor| {
-                if monitor.and_then(|m| plain.cut(m)).is_none() {
-                    return Task::none();
-                }
-                window::is_maximized(id).then(move |maximized| {
-                    if maximized {
-                        // The size it goes back to.
-                        window::maximize(id, false).chain(plain.fit(id, MOVES))
-                    } else {
-                        plain.fit(id, MOVES)
-                    }
-                })
-            });
-            if g.maximized {
-                fit.chain(window::maximize(id, true))
-            } else {
-                fit
-            }
-        })
     }
 
     pub(super) fn on_window_resized(&mut self) -> Task<Message> {
@@ -265,6 +305,7 @@ mod tests {
 
     use super::*;
     use crate::app::{Flags, SecretsMode};
+    use crate::desktop::{Desktop, Message as Told, tray};
 
     fn app(dir: &Path) -> App {
         let (app, _) = App::new(Flags {
@@ -286,11 +327,13 @@ mod tests {
         asked: Vec<Asked>,
     }
 
-    #[derive(Debug, PartialEq)]
+    #[derive(Debug, Clone, PartialEq)]
     enum Asked {
         Size(Size),
         Maximized(bool),
         Shown,
+        Hidden,
+        Minimized,
         At(Point),
     }
 
@@ -336,7 +379,15 @@ mod tests {
                         self.asked.push(Asked::Maximized(maximized));
                     }
                     Ask::Move(_, at) => self.asked.push(Asked::At(at)),
-                    Ask::SetMode(_, Mode::Windowed) => self.asked.push(Asked::Shown),
+                    Ask::SetMode(_, mode) => {
+                        self.mode = mode;
+                        self.asked.push(if mode == Mode::Hidden {
+                            Asked::Hidden
+                        } else {
+                            Asked::Shown
+                        });
+                    }
+                    Ask::Minimize(_, true) => self.asked.push(Asked::Minimized),
                     _ => {}
                 }
             }
@@ -385,14 +436,17 @@ mod tests {
         let size = Size::new(1000.0, 700.0);
         resize(&mut app, Mode::Windowed, size, false).await;
         app.flush_config();
-        let maximized = false;
-        assert_eq!(opens(), Opening { size, maximized });
+        let opening = |maximized| Opening {
+            size,
+            maximized,
+            hidden: false,
+        };
+        assert_eq!(opens(), opening(false));
 
         let screen = MONITOR;
         resize(&mut app, Mode::Windowed, screen, true).await;
         app.flush_config();
-        let maximized = true;
-        assert_eq!(opens(), Opening { size, maximized });
+        assert_eq!(opens(), opening(true));
 
         // Neither the full screen, also one the window manager made and iced
         // does not know of, nor hidden, nor minimized.
@@ -556,7 +610,7 @@ mod tests {
     async fn a_window_shown_again_is_maximized_again() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = app_with(dir.path(), (1000, 700), true);
-        assert!(app.desktop.maximized.is_some());
+        assert!(app.desktop.kept.is_some_and(|k| k.maximized));
         let plain = Asked::Size(Size::new(1000.0, 700.0));
         for (hidden, maximized, asked) in [
             (
@@ -578,6 +632,161 @@ mod tests {
             let mut window = Fake::new(Mode::Hidden, MONITOR, false);
             let show = app.desktop.show_window().map(Message::Desktop);
             let _ = window.answer(show).await;
+            assert_eq!(window.asked, asked);
+        }
+    }
+
+    /// A start into the tray does not show the window, but for what the
+    /// person has to see first; on Wayland a window cannot be hidden.
+    #[test]
+    fn a_start_into_the_tray_opens_hidden() {
+        let config = |minimized| {
+            let mut c = AppConfig::default();
+            crate::legal::accept_terms(&mut c);
+            c.ui.start_minimized = minimized;
+            c
+        };
+        let policy = Policy::default();
+        assert!(opening(&config(true), &policy, false).hidden);
+        assert!(!opening(&config(true), &policy, true).hidden);
+        assert!(!opening(&config(false), &policy, false).hidden);
+        let mut pending = config(true);
+        pending.accepted_terms = Default::default();
+        assert!(!opening(&pending, &policy, false).hidden);
+        // Not a config that cannot be read either.
+        assert!(!saved(None, &policy).hidden);
+    }
+
+    /// Runs `messages` and what they bring on `desktop`, whose window does
+    /// what it is told.
+    async fn tell(
+        desktop: &mut Desktop,
+        window: &mut Fake,
+        messages: impl IntoIterator<Item = Told>,
+    ) {
+        for m in messages {
+            let (task, asks) = desktop.update(m);
+            let _ = window.answer(task.map(Message::Desktop)).await;
+            for r in asks {
+                assert!(matches!(r, crate::desktop::Request::ShowWindow));
+                let show = desktop.show_window().map(Message::Desktop);
+                let _ = window.answer(show).await;
+            }
+        }
+    }
+
+    /// A window that starts hidden comes on screen as it was saved: when
+    /// something shows it, before or after the tray answered, or even before
+    /// it exists; minimized when there is no tray or no answer of it.
+    #[tokio::test]
+    async fn a_window_that_started_hidden_is_shown_as_it_was_saved() {
+        use tray::Message::{Activate, Ready};
+        let tray = |m| Told::Tray(m);
+        let made = || Told::WindowMade;
+        let size = Size::new(1000.0, 700.0);
+        let max = Asked::Maximized;
+        let kept = |width: f32, maximized| Kept {
+            plain: Plain {
+                size: Size::new(width, 700.0),
+                zoom: 1.0,
+            },
+            maximized,
+        };
+        let raised = [
+            vec![made(), tray(Ready(true)), tray(Activate)],
+            vec![made(), tray(Activate), tray(Ready(true))],
+            vec![tray(Activate), made(), tray(Ready(true))],
+            vec![tray(Ready(true)), tray(Activate), made()],
+            vec![made(), tray(Activate), tray(Ready(false)), Told::TrayWaited],
+        ];
+        let minimized = [
+            vec![made(), tray(Ready(false))],
+            vec![tray(Ready(false)), made(), Told::TrayWaited],
+            vec![made(), Told::TrayWaited, tray(Ready(false))],
+            vec![made(), Told::TrayWaited, tray(Ready(true))],
+        ];
+        let cut = || Asked::Size(Size::new(1728.0, 700.0));
+        for (x11, saved, asked) in [
+            (true, None, vec![Asked::Shown]),
+            (true, Some(kept(1000.0, false)), vec![Asked::Shown]),
+            (
+                true,
+                Some(kept(1000.0, true)),
+                vec![Asked::Size(size), Asked::Shown, max(true)],
+            ),
+            (
+                false,
+                Some(kept(1000.0, true)),
+                vec![Asked::Shown, max(true)],
+            ),
+            (true, Some(kept(3800.0, false)), vec![Asked::Shown, cut()]),
+        ] {
+            let ways = raised.iter().map(|w| (w, false));
+            for (way, small) in ways.chain(minimized.iter().map(|w| (w, true))) {
+                let (mut d, _) = Desktop::hidden_start(saved, x11, true);
+                let mut window = Fake::new(Mode::Hidden, size, false);
+                tell(&mut d, &mut window, way.iter().cloned()).await;
+                window.asked.retain(|a| !matches!(a, Asked::At(_)));
+                let mut asked = asked.clone();
+                asked.extend(small.then_some(Asked::Minimized));
+                window.asked.dedup_by(|a, b| a == b && *a == Asked::Shown);
+                assert_eq!(window.asked, asked, "{way:?} x11 {x11}");
+                assert!(!d.hidden, "{way:?}");
+            }
+        }
+    }
+
+    /// With a tray the window stays hidden and is never touched; the next
+    /// close hides it as any other.
+    #[tokio::test]
+    async fn a_start_into_the_tray_never_shows_the_window() {
+        let ready = || Told::Tray(tray::Message::Ready(true));
+        for way in [
+            [Told::WindowMade, ready(), Told::TrayWaited],
+            [ready(), Told::WindowMade, Told::TrayWaited],
+        ] {
+            let (mut d, _) = Desktop::hidden_start(None, true, true);
+            assert!(d.hidden && !d.in_use(), "from the first moment");
+            let mut window = Fake::new(Mode::Hidden, MONITOR, false);
+            tell(&mut d, &mut window, way).await;
+            assert_eq!(window.asked, []);
+            assert!(d.hidden && !d.in_use());
+            tell(
+                &mut d,
+                &mut window,
+                [Told::Tray(tray::Message::Activate), ready()],
+            )
+            .await;
+            assert_eq!(window.asked, [Asked::Shown]);
+            let prefs = rustket_core::config::UiPrefs {
+                close_to_tray: true,
+                ..Default::default()
+            };
+            let hide = d.on_close_requested(&prefs).unwrap();
+            let _ = window.answer(hide.map(Message::Desktop)).await;
+            assert_eq!(window.asked, [Asked::Shown, Asked::Hidden]);
+        }
+    }
+
+    /// The first task of the program says that the window exists, and later
+    /// that the tray had its time: a window nobody can bring back is not
+    /// left hidden. One hidden for nothing is shown at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_hidden_window_does_not_wait_for_ever() {
+        for (minimized, asked) in [
+            (true, vec![Asked::Shown, Asked::Minimized]),
+            (false, vec![Asked::Shown]),
+        ] {
+            let (mut d, first) = Desktop::hidden_start(None, true, minimized);
+            let mut window = Fake::new(Mode::Hidden, MONITOR, false);
+            let told = window.answer(first.map(Message::Desktop)).await;
+            assert_eq!(told.len(), 2);
+            for m in told {
+                let Message::Desktop(m) = m else {
+                    panic!("{m:?}");
+                };
+                tell(&mut d, &mut window, [m]).await;
+            }
             assert_eq!(window.asked, asked);
         }
     }

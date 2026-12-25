@@ -14,6 +14,14 @@ pub fn show<T: Send + 'static>() -> Task<T> {
     })
 }
 
+/// Shows the window without raising it.
+pub fn reveal<T: Send + 'static>() -> Task<T> {
+    window::latest().then(|id| match id {
+        Some(id) => window::set_mode(id, Mode::Windowed),
+        None => Task::none(),
+    })
+}
+
 /// Hides the window (it lives on in the tray).
 pub fn hide<T: Send + 'static>() -> Task<T> {
     window::latest().then(|id| match id {

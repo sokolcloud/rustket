@@ -53,6 +53,10 @@ pub enum Message {
     X11Window(u64),
     /// The window has the focus: the answer to this question.
     FocusFound(u64),
+    /// The window that starts hidden exists: it can be shown from now on.
+    WindowMade,
+    /// The tray had [`TRAY_WAIT`] to answer.
+    TrayWaited,
     /// Alt(+Shift)+Up/Down.
     RoomStep(shortcuts::RoomStep),
     /// The macOS main menu.
@@ -215,6 +219,29 @@ pub struct TraySupport {
     pub can_hide: bool,
 }
 
+/// How long a window that starts hidden waits for the tray's first answer.
+/// The tray gives one within about 10 s (its connection, the start of its
+/// service and the question for a host, `tray::sni`), at once on Windows and
+/// macOS; this holds whatever becomes of it.
+const TRAY_WAIT: Duration = Duration::from_secs(12);
+
+/// How a window comes on screen for the first time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum First {
+    /// Nothing in the tray could bring it back.
+    Minimized,
+    Raised,
+}
+
+/// A window that started hidden, until it is on screen for the first time.
+#[derive(Debug, Default)]
+struct Unseen {
+    /// The window exists ([`Message::WindowMade`]).
+    made: bool,
+    /// It was to be shown before it existed.
+    wanted: Option<First>,
+}
+
 #[derive(Debug, Default)]
 pub struct Desktop {
     pub notifications: notifications::Notifications,
@@ -225,9 +252,10 @@ pub struct Desktop {
     enabled: bool,
     /// The window is hidden to the tray.
     pub hidden: bool,
-    /// The window was maximized when it was last seen, or is saved so: the
-    /// size it goes back to.
-    pub maximized: Option<crate::app::window::Plain>,
+    /// The window as it was last seen, or is saved.
+    pub kept: Option<crate::app::window::Kept>,
+    /// The window started hidden and was not on screen yet.
+    unseen: Option<Unseen>,
     pub focused: bool,
     /// An X11 session: the focus is asked for ([`focus`]).
     x11: bool,
@@ -274,6 +302,24 @@ impl Desktop {
         d
     }
 
+    /// A program whose window was made hidden, with its first task.
+    #[cfg(test)]
+    pub(crate) fn hidden_start(
+        kept: Option<crate::app::window::Kept>,
+        x11: bool,
+        minimized: bool,
+    ) -> (Self, Task<Message>) {
+        let mut d = Self {
+            enabled: true,
+            x11,
+            kept,
+            start_minimized: minimized,
+            ..Self::new()
+        };
+        let first = d.start_hidden();
+        (d, first)
+    }
+
     /// Answers the question about the focus that is asked now, if one is.
     #[cfg(test)]
     pub(crate) fn focus_answer(&self) -> Option<Message> {
@@ -292,7 +338,8 @@ impl Desktop {
             sound: sound::Sound::system(),
             enabled: true,
             hidden: false,
-            maximized: None,
+            kept: None,
+            unseen: None,
             focused: true,
             x11: cfg!(target_os = "linux") && !wayland_session(),
             x11_window: None,
@@ -306,6 +353,23 @@ impl Desktop {
             dock_badge: None,
             window_art: tray::TrayArt::Plain,
         }
+    }
+
+    /// The window was made hidden. It stays so until the tray says that there
+    /// is none (then it is shown minimized) or something shows it; one that
+    /// was not to start minimized is shown as soon as it exists.
+    pub(crate) fn start_hidden(&mut self) -> Task<Message> {
+        self.hidden = true;
+        self.doubt_focus();
+        self.unseen = Some(Unseen::default());
+        if !self.start_minimized {
+            let _ = self.show_window();
+        }
+        // The app's first task runs once the window is open.
+        Task::batch([
+            Task::done(Message::WindowMade),
+            Task::perform(tokio::time::sleep(TRAY_WAIT), |()| Message::TrayWaited),
+        ])
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -345,22 +409,16 @@ impl Desktop {
             }
             Message::Tray(tray::Message::Ready(ok)) => {
                 let (task, requests) = self.tray.update(tray::Message::Ready(ok));
+                if std::mem::take(&mut self.start_minimized) {
+                    return (Task::batch([task, self.minimize_start(ok)]), requests);
+                }
                 if !ok && self.hidden {
                     // The tray went away, for a moment (a panel that restarts)
                     // or for good: nothing there could bring the window back,
                     // so it shows itself.
                     return (Task::batch([task, self.show_window()]), requests);
                 }
-                if !std::mem::take(&mut self.start_minimized) {
-                    return (task, requests);
-                }
-                let start = if ok {
-                    self.hide_window()
-                } else {
-                    self.doubt_focus();
-                    window::minimize()
-                };
-                (Task::batch([task, start]), requests)
+                (task, requests)
             }
             Message::Tray(m) => self.tray.update(m),
             Message::Idle(m) => self.idle.update(m),
@@ -370,6 +428,24 @@ impl Desktop {
                     self.doubt_focus();
                 }
                 (Task::none(), Vec::new())
+            }
+            Message::WindowMade => {
+                let Some(unseen) = &mut self.unseen else {
+                    return (Task::none(), Vec::new());
+                };
+                unseen.made = true;
+                let task = match unseen.wanted {
+                    Some(how) => self.show_first(how),
+                    None => self.find_x11_window(),
+                };
+                (task, Vec::new())
+            }
+            Message::TrayWaited => {
+                if !std::mem::take(&mut self.start_minimized) {
+                    return (Task::none(), Vec::new());
+                }
+                tracing::warn!("the tray does not answer; the window is shown minimized");
+                (self.minimize_start(false), Vec::new())
             }
             Message::X11Window(id) => {
                 self.x11_window = u32::try_from(id).ok();
@@ -479,15 +555,62 @@ impl Desktop {
         if !self.enabled {
             return Task::none();
         }
+        if self.unseen.is_some() {
+            // Asked for: the tray's answer does not hide it any more.
+            self.start_minimized = false;
+            return self.show_first(First::Raised);
+        }
         // An X11 window manager forgets the state of a window that is hidden,
         // and the size it goes back to.
         if hidden
             && self.x11
-            && let Some(plain) = self.maximized
+            && let Some(plain) = self.kept.and_then(|k| k.maximized())
         {
             return plain.show_maximized(window::show());
         }
         window::show()
+    }
+
+    /// Shows the window that started hidden as it was saved, now or as soon
+    /// as it exists.
+    fn show_first(&mut self, how: First) -> Task<Message> {
+        self.hidden = false;
+        let Some(unseen) = &mut self.unseen else {
+            return Task::none();
+        };
+        if !unseen.made {
+            unseen.wanted = unseen.wanted.max(Some(how));
+            return Task::none();
+        }
+        self.unseen = None;
+        let show = match how {
+            First::Raised => window::show(),
+            First::Minimized => window::reveal(),
+        };
+        let shown = match self.kept {
+            Some(kept) => kept.show_first(show, self.x11),
+            None => show,
+        };
+        match how {
+            First::Raised => shown,
+            First::Minimized => shown.chain(window::minimize()),
+        }
+    }
+
+    /// The end of a start "minimized", once the tray answered (`tray`: there
+    /// is one) or did not in time.
+    fn minimize_start(&mut self, tray: bool) -> Task<Message> {
+        self.doubt_focus();
+        match (tray, self.unseen.is_some()) {
+            // It was never shown.
+            (true, true) => {
+                self.hidden = true;
+                self.find_x11_window()
+            }
+            (true, false) => self.hide_window(),
+            (false, true) => self.show_first(First::Minimized),
+            (false, false) => window::minimize(),
+        }
     }
 
     /// Hides the window to the tray; on Wayland, where a window cannot be
@@ -497,6 +620,9 @@ impl Desktop {
             return window::minimize();
         }
         self.hidden = true;
+        if let Some(unseen) = &mut self.unseen {
+            unseen.wanted = None;
+        }
         self.doubt_focus();
         Task::batch([self.find_x11_window(), window::hide()])
     }
