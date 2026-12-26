@@ -85,13 +85,23 @@ fun ConnectionStrip(core: AppCore, entry: AccountEntry, timed: TimedSnapshot, sa
 
 @Composable
 private fun Sentence(line: StatusLine, modifier: Modifier = Modifier) {
+    // In the middle, as the button is: a shorter sentence stands together with its detail.
+    Box(modifier, contentAlignment = Alignment.CenterStart) {
+        // Holds the room of the reason that joins the sentence at the second attempt.
+        line.textRoom?.let { Words(tr(it), line, Modifier.alpha(0f).clearAndSetSemantics {}) }
+        Words(tr(line.text), line)
+    }
+}
+
+@Composable
+private fun Words(sentence: String, line: StatusLine, modifier: Modifier = Modifier) {
     Column(modifier) {
-        val lines = LargeFont.stripLines(LocalDensity.current.fontScale)
-        Box {
-            // Holds the room of the reason that joins the sentence at the second attempt.
-            line.textRoom?.let { Text(tr(it), style = MaterialTheme.typography.bodyMedium, maxLines = lines, modifier = Modifier.alpha(0f).clearAndSetSemantics {}) }
-            Text(tr(line.text), style = MaterialTheme.typography.bodyMedium, maxLines = lines, overflow = TextOverflow.Ellipsis)
-        }
+        Text(
+            sentence,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = LargeFont.stripLines(LocalDensity.current.fontScale),
+            overflow = TextOverflow.Ellipsis,
+        )
         line.detail?.let { detail ->
             Box {
                 // Holds the room of the longest countdown: the strip has one height from try to try.

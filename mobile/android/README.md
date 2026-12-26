@@ -2640,7 +2640,8 @@ helpers are in `ui/Common.kt`:
   goes below the connection's line (the time it was saved: time of day today, else date and
   time; none when the facade gives none). A lost connection's detail has the room of the longest
   countdown (`StatusLine.detailRoom`) and its sentence, at the first attempt, that of the one
-  with the reason (`StatusLine.textRoom`), so the strip has one height from try to try. While `saved_rows` is set the room shows the saved rows
+  with the reason (`StatusLine.textRoom`), so the strip has one height from try to try; the shorter sentence stands in the
+  middle of that room together with its detail, since an empty line between the two looks like a hole. While `saved_rows` is set the room shows the saved rows
   instead of the first page's spinner (`TimelineRules.loadingFirst`; the top line loads, then
   fails with retry offline) and no unread bar; the first page comes with another `viewing`, so the
   rows on screen are reported again (the facade ignored the reports meanwhile). Nothing

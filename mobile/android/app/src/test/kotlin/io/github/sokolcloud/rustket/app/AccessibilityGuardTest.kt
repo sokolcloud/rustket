@@ -778,11 +778,13 @@ class AccessibilityGuardTest {
         // At a large font the button goes under the sentence, whole and at the end side.
         assertTrue(strip.contains("if (line.retry && LargeFont.wraps(LocalDensity.current.fontScale)) {"))
         assertTrue(strip.contains(Regex("""FlowRow\([^\n]+\{\s+Sentence\(line\)\s+Box\(contentAlignment = Alignment\.CenterEnd, modifier = Modifier\.weight\(1f\)\) \{\s+RetryButton\(core, entry, Modifier\.width\(IntrinsicSize\.Max\)\)""")))
-        assertTrue(strip.contains("val lines = LargeFont.stripLines(LocalDensity.current.fontScale)\n"))
         val sentence = function(strip, "private fun Sentence(")
-        // The sentence with its reason holds the sentence's room, the longest countdown the detail's: in the same place and style, neither seen nor read.
-        assertTrue(sentence.contains(Regex("""Box \{\s+line\.textRoom\?\.let \{ Text\(tr\(it\), style = MaterialTheme\.typography\.bodyMedium, maxLines = lines, modifier = Modifier\.alpha\(0f\)\.clearAndSetSemantics \{\}\) \}\s+Text\(tr\(line\.text\), style = MaterialTheme\.typography\.bodyMedium, maxLines = lines, overflow = TextOverflow\.Ellipsis\)""")))
-        assertTrue(sentence.contains(Regex("""line\.detail\?\.let \{ detail ->\s+Box \{\s+line\.detailRoom\?\.let \{ Text\(tr\(it\), style = MaterialTheme\.typography\.bodySmall, modifier = Modifier\.alpha\(0f\)\.clearAndSetSemantics \{\}\) \}\s+Text\(tr\(detail\), style = MaterialTheme\.typography\.bodySmall\)""")))
+        // The sentence with its reason, drawn by the same function, holds the room of the words, which stand together in its middle.
+        assertTrue(sentence.contains(Regex("""Box\(modifier, contentAlignment = Alignment\.CenterStart\) \{[^{]+line\.textRoom\?\.let \{ Words\(tr\(it\), line, Modifier\.alpha\(0f\)\.clearAndSetSemantics \{\}\) \}\s+Words\(tr\(line\.text\), line\)\s+\}""")))
+        val words = function(strip, "private fun Words(")
+        assertTrue(words.contains("maxLines = LargeFont.stripLines(LocalDensity.current.fontScale),"))
+        // The longest countdown holds the detail's: in the same place and style, neither seen nor read.
+        assertTrue(words.contains(Regex("""line\.detail\?\.let \{ detail ->\s+Box \{\s+[^\n]*\n\s+line\.detailRoom\?\.let \{ Text\(tr\(it\), style = MaterialTheme\.typography\.bodySmall, modifier = Modifier\.alpha\(0f\)\.clearAndSetSemantics \{\}\) \}\s+Text\(tr\(detail\), style = MaterialTheme\.typography\.bodySmall\)""")))
     }
 
     @Test
