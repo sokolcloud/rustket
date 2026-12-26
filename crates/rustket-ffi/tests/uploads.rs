@@ -17,13 +17,13 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rocketchat::RcDate;
 use rustket_ffi::{
-    AccountNotice, AccountPhase, ErrorKind, FailedUpload, FfiError, FileOptions, FileToSend,
-    Refusal, Room, RoomClosedReason, SendAvailability, UploadAvailability, UploadRow, UploadState,
-    UploadsSummary,
+    AccountNotice, AccountPhase, Connection, ErrorKind, FailedUpload, FfiError, FileOptions,
+    FileToSend, Refusal, Room, RoomClosedReason, SendAvailability, UploadAvailability, UploadRow,
+    UploadState, UploadsSummary,
 };
 use serde_json::{Value, json};
 use support::account::*;
@@ -1555,6 +1555,374 @@ fn a_room_that_encrypts_during_a_suspension_gets_no_plain_file() {
     assert_eq!((confirms(&s, QUIET).len(), reads(QUIET)), (1, 1));
     let sent = s.mock.requests();
     assert!(sent.iter().all(|r| !r.body.contains("hedgewick")));
+}
+
+/// `rooms.info` of a server that limits it: `Some` is refused naming that many
+/// milliseconds, else the room is encrypted or not, or cannot be read.
+#[derive(Clone, Copy)]
+enum Says {
+    Limited(i64),
+    Encrypted(bool),
+    Broken,
+}
+
+/// Answers `rooms.info` by what `says` holds for the room.
+fn room_says(s: &Setup, says: impl Fn(&str) -> Says + Send + Sync + 'static) {
+    s.mock.route_fn("GET", "/api/v1/rooms.info", move |r| {
+        let rid = r.query_param("roomId").unwrap();
+        match says(&rid) {
+            Says::Limited(ms) => Reply::rate_limited(ms),
+            Says::Encrypted(e) => Reply::json(
+                200,
+                json!({"room": {"_id": rid, "t": "c", "encrypted": e}, "success": true}),
+            ),
+            Says::Broken => Reply::json(500, json!({"success": false, "error": "broken"})),
+        }
+    });
+}
+
+/// `rooms.info` requests so far.
+fn reads(s: &Setup) -> usize {
+    s.mock.requests_to("GET", "/api/v1/rooms.info").len()
+}
+
+/// The connection is gone and stays so.
+fn cut(s: &Setup) {
+    s.mock.refuse_websocket(true);
+    s.mock.kill();
+    wait_until("the connection gone", || {
+        s.account.state().connection != Connection::Online
+    });
+}
+
+/// A file that waits while the account loses its session (suspended, or the
+/// connection gone) gets its turn by the room as the server has it then: of
+/// one that is encrypted by now, or cannot be read, neither bytes nor name
+/// leave the device, at a retry neither. A room that could not be read sends
+/// it at a retry once it is plain there. Seen red without the question before
+/// the file.
+#[test]
+fn a_waiting_file_starts_by_the_room_of_the_server_without_a_session() {
+    if proxied() {
+        return;
+    }
+    for (suspended, encrypts) in [(true, true), (true, false), (false, true), (false, false)] {
+        let s = setup(&format!("up-late-{suspended}-{encrypts}"));
+        s.mock.set_setting("E2E_Enable", json!(true));
+        s.mock
+            .set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
+        let up = Up::install(&s.mock, &[MAIN, QUIET]);
+        let (room, obs) = open_main(&s);
+        let quiet = open(&s.account, QUIET, &RoomRec::new()).unwrap();
+        let path = host_file("n.txt", 100);
+        let gates = [up.hold(), up.hold()];
+        for _ in &gates {
+            plain(&quiet, &path).unwrap();
+        }
+        wait_until("two at the server", || medias(&s, QUIET) == 2);
+        let secret = host_file("hedgewick.txt", 100);
+        std::fs::write(&secret, "hedgewick bytes").unwrap();
+        let id = send_file(
+            &room,
+            file(&secret, "hedgewick.txt"),
+            FileOptions::default(),
+        )
+        .unwrap();
+        let (first, kind) = if encrypts {
+            let refusal = Refusal::EncryptionChanged;
+            (Says::Encrypted(true), ErrorKind::Refused { refusal })
+        } else {
+            (Says::Broken, ErrorKind::Server)
+        };
+        let main = Arc::new(Mutex::new(first));
+        let says = main.clone();
+        room_says(&s, move |rid| match rid {
+            MAIN => *says.lock().unwrap(),
+            _ => Says::Encrypted(false),
+        });
+        if suspended {
+            suspend(&s);
+        } else {
+            cut(&s);
+        }
+        gates.iter().for_each(Gate::open);
+        let nothing_left = || {
+            assert_eq!(medias(&s, MAIN), 0);
+            let sent = s.mock.requests();
+            assert!(sent.iter().all(|r| !r.body.contains("hedgewick")));
+        };
+        obs.wait_uploads("refused", |u| failed_kind(u, &id) == Some(kind.clone()));
+        nothing_left();
+        // The count of failures is there before the row says so.
+        let before = summary(&s).failures;
+        retry_up(&room, &id).unwrap();
+        wait_until("failed again", || {
+            summary(&s).failures == before + 1
+                && failed_kind(&room.uploads(), &id).as_ref() == Some(&kind)
+        });
+        nothing_left();
+        if !encrypts {
+            *main.lock().unwrap() = Says::Encrypted(false);
+            retry_up(&room, &id).unwrap();
+            wait_active(&s, 0);
+            wait_until("sent", || room.uploads().is_empty());
+            assert_eq!((medias(&s, MAIN), confirms(&s, MAIN).len()), (1, 1));
+        }
+        wait_until("the others sent", || confirms(&s, QUIET).len() == 2);
+    }
+}
+
+/// The server allows ten reads of a room at a time and names when the next
+/// may come: every file goes all the same, two of them at the server when the
+/// app is suspended, also where others used most of the reads. The question
+/// before a file costs at most one read per file started together (two) beside
+/// the one before each confirm. Seen red without the kept word (the reads) and
+/// without the wait (files fail).
+#[test]
+fn the_servers_limit_of_reads_fails_no_file() {
+    if proxied() {
+        return;
+    }
+    for (files, used) in [(6, 0), (8, 0), (10, 0), (10, 8)] {
+        let case = format!("{files} files, {used} used");
+        let s = setup(&format!("up-limit-{files}-{used}"));
+        let up = Up::install(&s.mock, &[MAIN]);
+        let (room, _obs) = open_main(&s);
+        let path = host_file("n.txt", 100);
+        let gates = [up.hold(), up.hold()];
+        for _ in 0..files {
+            plain(&room, &path).unwrap();
+        }
+        wait_until("two at the server", || medias(&s, MAIN) == 2);
+        suspend(&s);
+        // The reads allowed so far, those refused, and until when.
+        let window = Arc::new(Mutex::new((used, 0, None::<Instant>)));
+        let w = window.clone();
+        room_says(&s, move |_| {
+            const NEXT: Duration = Duration::from_millis(200);
+            let mut w = w.lock().unwrap();
+            if w.2.is_some_and(|t| t <= Instant::now()) {
+                (w.0, w.2) = (0, None);
+            }
+            if w.0 < 10 {
+                w.0 += 1;
+                return Says::Encrypted(false);
+            }
+            w.1 += 1;
+            let next = *w.2.get_or_insert_with(|| Instant::now() + NEXT);
+            let left = next.saturating_duration_since(Instant::now());
+            Says::Limited(i64::try_from(left.as_millis()).unwrap())
+        });
+        let start = Instant::now();
+        gates.iter().for_each(Gate::open);
+        wait_active(&s, 0);
+        assert!(room.uploads().is_empty(), "{case}: {:?}", room.uploads());
+        assert_eq!(confirms(&s, MAIN).len(), files, "{case}");
+        let refused = window.lock().unwrap().1;
+        assert!(used == 0 || refused > 0, "{case}: nothing was limited");
+        // A kept word serves for 10 s: on a machine slower than that there
+        // are more reads.
+        if start.elapsed() < Duration::from_secs(10) {
+            let n = reads(&s) - refused;
+            assert!((files..=files + 2).contains(&n), "{case}: {n} reads");
+        }
+    }
+}
+
+/// A file whose question waits for the server's limit ends as one that waits
+/// for the answer: cancelled, all cancelled, signed out, its room left; the
+/// room is read no more and nothing of the file leaves. Seen red with a task
+/// that outlives its row.
+#[test]
+fn a_file_waiting_for_the_limit_ends_with_its_row() {
+    if proxied() {
+        return;
+    }
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum End {
+        Cancel,
+        CancelAll,
+        SignOut,
+        Leave,
+    }
+    for end in [End::Cancel, End::CancelAll, End::SignOut, End::Leave] {
+        let s = setup(&format!("up-limit-{end:?}"));
+        let _up = Up::install(&s.mock, &[MAIN]);
+        let (room, obs) = open_main(&s);
+        room_says(&s, |_| Says::Limited(100));
+        if end == End::Leave {
+            // Connected again without the stream that brings the rooms.
+            s.mock
+                .refuse_subs(|f| f["params"][0] == format!("{UID}/rooms-changed"));
+            let before = s.mock.ddp_connections();
+            s.mock.kill();
+            wait_until("connected again", || {
+                s.mock.ddp_connections() > before
+                    && s.account.state().connection == Connection::Online
+            });
+        } else {
+            suspend(&s);
+        }
+        let id = plain(&room, &host_file("n.txt", 100)).unwrap();
+        wait_until("it waits", || reads(&s) >= 2);
+        assert_eq!(state_of(&room.uploads(), &id), Some(UploadState::Uploading));
+        match end {
+            End::Cancel => assert_eq!(cancel(&room, &id), Ok(())),
+            End::CancelAll => assert_eq!(cancel_uploads(&s), Ok(())),
+            End::SignOut => {
+                let a = s.account.clone();
+                call("logout", async move { a.logout(false).await }).unwrap();
+            }
+            End::Leave => {
+                s.mock.stream(
+                    "stream-notify-user",
+                    &format!("{UID}/subscriptions-changed"),
+                    json!(["removed", sub_event(MAIN)]),
+                );
+                obs.wait("on_closed", |s| s.closed.first().copied());
+            }
+        }
+        assert!(room.uploads().is_empty(), "{end:?}");
+        // One may have been on its way; a task that goes on would read again
+        // after 0.2 and 0.6 s.
+        let before = reads(&s);
+        std::thread::sleep(5 * WINDOW);
+        assert!(reads(&s) <= before + 1, "{end:?}: still reading");
+        assert_eq!(medias(&s, MAIN), 0, "{end:?}");
+        assert_eq!(summary(&s).active, 0, "{end:?}");
+    }
+}
+
+/// A file whose question waits for the server's limit goes on once the account
+/// is live again, before it leaves and before its confirm, and the room is not
+/// read again. Seen red with a wait that asks nobody.
+#[test]
+fn a_file_waiting_for_the_limit_goes_on_with_the_session() {
+    if proxied() {
+        return;
+    }
+    for confirm in [false, true] {
+        let s = setup(&format!("up-limit-live-{confirm}"));
+        let up = Up::install(&s.mock, &[MAIN]);
+        let (room, _obs) = open_main(&s);
+        room_says(&s, |_| Says::Limited(50_000));
+        let path = host_file("n.txt", 100);
+        if confirm {
+            let gate = up.hold();
+            plain(&room, &path).unwrap();
+            wait_until("at the server", || medias(&s, MAIN) == 1);
+            suspend(&s);
+            gate.open();
+        } else {
+            suspend(&s);
+            plain(&room, &path).unwrap();
+        }
+        wait_until("it waits", || reads(&s) == 1);
+        assert_eq!(medias(&s, MAIN), usize::from(confirm));
+        s.rk.resume();
+        wait_until("sent", || confirms(&s, MAIN).len() == 1);
+        wait_active(&s, 0);
+        assert!(room.uploads().is_empty(), "{:?}", room.uploads());
+        assert_eq!((medias(&s, MAIN), reads(&s)), (1, 1), "{confirm}");
+    }
+}
+
+/// A file whose question waits for the server's limit fails once an event says
+/// that its room is encrypted, and the room is not read again. Seen red with a
+/// wait that asks nobody.
+#[test]
+fn a_file_waiting_for_the_limit_fails_once_its_room_encrypts() {
+    if proxied() {
+        return;
+    }
+    let s = setup("up-limit-encrypts");
+    s.mock.set_setting("E2E_Enable", json!(true));
+    s.mock
+        .set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
+    let _up = Up::install(&s.mock, &[MAIN]);
+    let (room, obs) = open_main(&s);
+    room_says(&s, |_| Says::Limited(50_000));
+    // Connected again, the rooms' stream back, without that of the
+    // subscriptions.
+    s.mock
+        .refuse_subs(|f| f["params"][0] == format!("{UID}/subscriptions-changed"));
+    let before = s.mock.ddp_connections();
+    s.mock.kill();
+    s.mock.wait_ddp(|n, f| {
+        n >= before && f["msg"] == "sub" && f["params"][0] == format!("{UID}/rooms-changed")
+    });
+    wait_until("connected again", || {
+        s.account.state().connection == Connection::Online
+    });
+    let id = plain(&room, &host_file("n.txt", 100)).unwrap();
+    wait_until("it waits", || reads(&s) == 1);
+    assert_eq!(state_of(&room.uploads(), &id), Some(UploadState::Uploading));
+    s.mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/rooms-changed"),
+        json!(["updated", room_event(MAIN, json!({"encrypted": true}))]),
+    );
+    obs.wait_uploads("refused", |u| {
+        failed_kind(u, &id) == Some(ErrorKind::EncryptionRequired)
+    });
+    assert_eq!((medias(&s, MAIN), reads(&s)), (0, 1));
+}
+
+/// An answer about a room that comes after one asked for later goes by the
+/// stricter of the two: of two files at the server when the app is suspended,
+/// the first read's answer comes after the second's, and its file is not
+/// confirmed, whichever of the two says "encrypted". Seen red with either
+/// answer alone.
+#[test]
+fn an_older_answer_about_a_room_confirms_no_file() {
+    if proxied() {
+        return;
+    }
+    for later_encrypted in [true, false] {
+        let s = setup(&format!("up-older-answer-{later_encrypted}"));
+        s.mock.set_setting("E2E_Enable", json!(true));
+        s.mock
+            .set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
+        let up = Up::install(&s.mock, &[MAIN]);
+        let (room, _obs) = open_main(&s);
+        let path = host_file("n.txt", 100);
+        let gates = [up.hold(), up.hold()];
+        let ids = gates.each_ref().map(|_| plain(&room, &path).unwrap());
+        wait_until("two at the server", || medias(&s, MAIN) == 2);
+        suspend(&s);
+        let first = Gate::new();
+        let (held, n) = (first.clone(), AtomicUsize::new(0));
+        s.mock.route_fn("GET", "/api/v1/rooms.info", move |_| {
+            let later = n.fetch_add(1, Ordering::SeqCst) > 0;
+            let encrypted = later == later_encrypted;
+            let reply = Reply::json(
+                200,
+                json!({"room": {"_id": MAIN, "t": "c", "encrypted": encrypted}, "success": true}),
+            );
+            if later { reply } else { reply.held(&held) }
+        });
+        let changed = Some(ErrorKind::Refused {
+            refusal: Refusal::EncryptionChanged,
+        });
+        let failed = || {
+            let rows = room.uploads();
+            ids.iter()
+                .filter(|id| failed_kind(&rows, id) == changed)
+                .count()
+        };
+        // The later answer refuses its file or has it confirmed.
+        let (refused, confirmed) = if later_encrypted { (1, 0) } else { (0, 1) };
+        gates[0].open();
+        wait_until("the first read", || reads(&s) == 1);
+        gates[1].open();
+        wait_until("the later answer decides", || {
+            (failed(), confirms(&s, MAIN).len()) == (refused, confirmed)
+        });
+        first.open();
+        wait_active(&s, 0);
+        wait_until("the older one refuses", || failed() == refused + 1);
+        assert_eq!((confirms(&s, MAIN).len(), reads(&s)), (confirmed, 2));
+    }
 }
 
 /// The summary names no file: not its name, path, text or description, also

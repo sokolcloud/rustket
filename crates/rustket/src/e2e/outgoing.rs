@@ -9,8 +9,9 @@ use rustket_core::e2e::files::{self, UploadError};
 use rustket_core::e2e::memory::Why;
 use rustket_core::e2e::outgoing::{self, Blocked, EditRefusal, SendRefusal, UploadRefusal};
 pub use rustket_core::e2e::outgoing::{
-    Mode, file_goes_readable, held_by_seal, held_for, is_group, message_mode, mode, open_question,
-    room_known, settings, settings_loaded, slash_commands_blocked, takes_readable_text,
+    Mode, PlainNext, PlainStep, RoomSaid, ask_plain, file_goes_readable, held_by_seal, held_for,
+    is_group, message_mode, mode, open_question, room_known, settings, settings_loaded,
+    slash_commands_blocked, takes_readable_text,
 };
 use rustket_core::e2e::{E2eManager, OutgoingEncrypted};
 
@@ -230,30 +231,19 @@ pub fn upload_mode(ws: &Workspace, rid: &str) -> UploadMode {
     }
 }
 
-/// What a file that went to the server as it is does next.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlainConfirm {
-    Confirm,
-    /// The room may have changed unseen: it is read from the server first,
-    /// and the question asked again with what that says.
-    ReadRoom,
-}
-
-/// Whether a file that went to the server as it is may be confirmed in `rid`
-/// now (`outgoing::confirms_plain`), else why not. `server`: whether the room
-/// is encrypted as the server just said ([`PlainConfirm::ReadRoom`]).
-pub fn confirm_plain(
-    ws: &Workspace,
+/// Whether a file that goes as it is may be sent to `rid`, or confirmed there
+/// (`step`), now (`outgoing::plain_next`), else why not. `said`: what the server
+/// just said of the room ([`PlainNext::ReadRoom`]).
+pub fn goes_plain(
+    ws: &mut Workspace,
     rid: &str,
     readable: bool,
-    server: Option<bool>,
-) -> Result<PlainConfirm, String> {
-    if outgoing::confirms_plain(ws, rid, &outgoing::upload_mode(ws, rid), readable, server) {
-        return Ok(if server.is_none() && !ws.rooms_are_live() {
-            PlainConfirm::ReadRoom
-        } else {
-            PlainConfirm::Confirm
-        });
+    step: PlainStep,
+    said: Option<RoomSaid>,
+) -> Result<PlainNext, String> {
+    let (mode, live) = (outgoing::upload_mode(ws, rid), ws.rooms_are_live());
+    if let Some(next) = outgoing::plain_next(ws, rid, &mode, readable, step, said, live) {
+        return Ok(next);
     }
     Err(match upload_mode(ws, rid) {
         UploadMode::Refused(why) => why,

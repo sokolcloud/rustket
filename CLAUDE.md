@@ -177,7 +177,9 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
   room is never written anywhere (no outbox, no saved pending row, no log or error text).
   A file likewise: only `e2e::outgoing::upload_mode` (the facade's `dto::encryption::upload_mode`),
   read when the file is accepted, at its start and at each retry (for a file that goes as it is
-  once more before its confirm: `outgoing::confirms_plain`), the stricter decision winning:
+  again before its first byte leaves and before its confirm: `outgoing::plain_next`; without a live
+  session by the server's word on the room, which for 10 s also serves the next file's first byte,
+  never a confirm), the stricter decision winning:
   a file accepted (or once started) encrypted is sealed and goes out encrypted or fails, never
   plain; one accepted plain goes encrypted when its start finds the room asking for it. Where that
   decision refuses only for want of a running manager (`outgoing::kept_key_serves`), a waiting file

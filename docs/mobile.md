@@ -4574,16 +4574,28 @@ unencrypted": without it a file that would go out readable by the same rule
 accepted, at its start and at a retry, its texts with it. Each of these reads the mode
 once and goes by that value alone: the keys' manager changes beside the account's
 actor, so a second look may tell another moment. A file that goes as it
-is is decided on once more when its bytes are at the server, before
-`rooms.mediaConfirm` posts it with its texts (`uploads::confirm_plain`): in a room
-that encrypts files by then (a retry goes encrypted), or where it would go out
-readable unasked, nothing is confirmed and the upload fails
+is is decided on twice more (`uploads::goes_plain`): before its first byte leaves
+the device, and when it is at the server, before `rooms.mediaConfirm` posts it with
+its texts. In a room that encrypts files by then (a retry goes encrypted), or where
+it would go out readable unasked, nothing is sent, or confirmed, and the upload fails
 `Refused { EncryptionChanged }`; in one that is blocked or asks first,
 `EncryptionRequired`. While no live session keeps the room current (suspended,
-reconnecting, not caught up yet) the upload first reads the room (`rooms.info`), and
-one the server says is encrypted by then refuses the file the same way
+reconnecting, not caught up yet) the upload reads the room first (`rooms.info`),
+and one the server says is encrypted by then refuses the file the same way
 (`EncryptionChanged`), a retry too until the account has caught up; a room that cannot
-be read fails it as a failed confirm does. The yes stays with
+be read fails it as a failed confirm does. The server allows few of these reads
+(`docs/protocol.md`, Uploads and downloads), so by `outgoing::plain_next` its answer
+serves the question before a file leaves for 10 s (by the wall clock too, for a device
+that slept), whichever file of the room asked, until
+the next session is ready: a room encrypted within that time may still get the bytes of
+a readable file, never its confirm, which always reads anew. Of two answers the one
+requested later is kept; the file the older was read for goes by the stricter of the two.
+A read the server limits
+waits as long as that says, at most 120 s in all, in the upload's own task: the row
+stays `Uploading`, and a cancel, a sign-out and leaving the room end it. Every 2 s it
+asks the account's actor again: the file goes on once the account is live, and fails
+once the room refuses it. A file that waits so keeps its place among the uploads that
+run. The yes stays with
 the upload: a retry of an agreed file goes on, one that was not agreed to is
 discarded and sent anew from the confirmation. `Room.write_unencrypted` agrees
 for the files its question stopped (`UploadRow.asks`), and after a yes to a

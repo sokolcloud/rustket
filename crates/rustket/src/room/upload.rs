@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use crate::e2e::outgoing::PlainConfirm;
+use crate::e2e::outgoing::{PlainNext, PlainStep, RoomSaid};
 use crate::i18n::t;
 use futures::StreamExt;
 use futures::channel::oneshot;
@@ -252,7 +252,7 @@ fn finish(id: u64) -> Option<String> {
 pub fn orphan_result(msg: Message, ws: &mut rustket_core::Workspace) -> Option<Effect> {
     match msg {
         Message::Done(_, name, r) => done_effect(name, r, ws),
-        Message::Uploaded(q) => {
+        Message::AsksPlain(q) => {
             q.answer(ws);
             None
         }
@@ -260,42 +260,44 @@ pub fn orphan_result(msg: Message, ws: &mut rustket_core::Workspace) -> Option<E
     }
 }
 
-/// The question of a transfer whose file went to the server as it is: may it
-/// be confirmed, with its texts? Dropped unanswered, it may not.
+/// The question of a transfer that goes as it is: may its file be sent, and
+/// later be confirmed with its texts? Dropped unanswered, it may not.
 #[derive(Clone)]
-pub struct ConfirmPlain {
+pub struct AskPlain {
     rid: String,
     /// The person agreed that this file goes out readable from an encrypted
     /// room.
     readable: bool,
-    /// Whether the room is encrypted, once it was read from the server.
-    server: Option<bool>,
-    reply: Arc<Mutex<Option<ConfirmReply>>>,
+    step: PlainStep,
+    /// What the server said of the room, once it was read.
+    said: Option<RoomSaid>,
+    reply: Arc<Mutex<Option<PlainReply>>>,
 }
 
 /// Yes (or the room is to be read first), or why not.
-type ConfirmReply = oneshot::Sender<Result<PlainConfirm, String>>;
+type PlainReply = oneshot::Sender<Result<PlainNext, String>>;
 
-impl std::fmt::Debug for ConfirmPlain {
+impl std::fmt::Debug for AskPlain {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ConfirmPlain").finish_non_exhaustive()
+        f.debug_struct("AskPlain").finish_non_exhaustive()
     }
 }
 
-impl ConfirmPlain {
+impl AskPlain {
     /// Answers by the room as it is now, with why not.
-    fn answer(&self, ws: &rustket_core::Workspace) {
+    fn answer(&self, ws: &mut rustket_core::Workspace) {
         let reply = self
             .reply
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(reply) = reply {
-            let _ = reply.send(crate::e2e::outgoing::confirm_plain(
+            let _ = reply.send(crate::e2e::outgoing::goes_plain(
                 ws,
                 &self.rid,
                 self.readable,
-                self.server,
+                self.step,
+                self.said,
             ));
         }
     }
@@ -361,8 +363,9 @@ pub enum Message {
     Close,
     /// Progress of a transfer (the registry is updated by the upload).
     Progress(u64, u64, u64),
-    /// The file of a transfer that goes as it is is at the server.
-    Uploaded(ConfirmPlain),
+    /// A transfer that goes as it is is about to send its file, or to
+    /// confirm it.
+    AsksPlain(AskPlain),
     /// A transfer finished (id, file name, result).
     Done(u64, String, Res<Box<rocketchat::models::Message>>),
     Cancel(u64),
@@ -627,7 +630,7 @@ impl Uploads {
             }
             // Only redraws: the upload keeps the registry up to date.
             Message::Progress(..) => Action::none(),
-            Message::Uploaded(q) => {
+            Message::AsksPlain(q) => {
                 q.answer(ctx.workspace);
                 Action::none()
             }
@@ -1022,6 +1025,9 @@ fn start(
             .await
             .map_err(crate::e2e::outgoing::local_error);
         }
+        // Before the file leaves, and again before its confirm.
+        let may_go = |step| ask_plain(&ask, &rest, &rid, readable, step);
+        may_go(PlainStep::Leaves).await?;
         let source = match &file.source {
             Source::Bytes(b) => UploadSource::Bytes(Bytes::from(b.as_ref().clone())),
             Source::Path(p) => {
@@ -1039,33 +1045,8 @@ fn start(
         req.msg = message;
         req.tmid = tmid;
         req.progress = Some(progress);
-        let (room, reader) = (rid.clone(), rest.clone());
-        let may_confirm = async move {
-            let mut server = None;
-            loop {
-                let (reply, answer) = oneshot::channel();
-                let _ = ask.unbounded_send(Message::Uploaded(ConfirmPlain {
-                    rid: room.clone(),
-                    readable,
-                    server,
-                    reply: Arc::new(Mutex::new(Some(reply))),
-                }));
-                let not_now = |_| t!("room_composer.upload.not_connected").into_owned();
-                let next = answer
-                    .await
-                    .map_err(not_now)
-                    .and_then(|r| r)
-                    .map_err(crate::e2e::outgoing::local_error)?;
-                match next {
-                    PlainConfirm::Confirm => return Ok(()),
-                    PlainConfirm::ReadRoom => {
-                        let read = reader.rooms_info(&room).await?;
-                        server = Some(read.encrypted == Some(true));
-                    }
-                }
-            }
-        };
-        rest.upload_file_asking(&rid, req, may_confirm).await
+        rest.upload_file_asking(&rid, req, may_go(PlainStep::Confirm))
+            .await
     };
     let progress_stream = rx.map(move |(s, t)| Message::Progress(id, s, t));
     let done = futures::stream::once(async move {
@@ -1078,6 +1059,38 @@ fn start(
         futures::stream::select(progress_stream, asked),
         done,
     ))
+}
+
+/// Asks whether a transfer that goes as it is may take its next step
+/// ([`AskPlain`]), reading its room from the server when told to. A read the
+/// server limits waits here, in the transfer's own task, and asks again
+/// meanwhile (`outgoing::ask_plain`).
+async fn ask_plain(
+    ask: &futures::channel::mpsc::UnboundedSender<Message>,
+    rest: &RestClient,
+    rid: &str,
+    readable: bool,
+    step: PlainStep,
+) -> rocketchat::Result<()> {
+    let ask = |said| {
+        let (reply, answer) = oneshot::channel();
+        let _ = ask.unbounded_send(Message::AsksPlain(AskPlain {
+            rid: rid.to_owned(),
+            readable,
+            step,
+            said,
+            reply: Arc::new(Mutex::new(Some(reply))),
+        }));
+        async {
+            let not_now = |_| t!("room_composer.upload.not_connected").into_owned();
+            let next = answer.await.map_err(not_now).and_then(|r| r);
+            match next.map_err(crate::e2e::outgoing::local_error)? {
+                PlainNext::Go => Ok(None),
+                PlainNext::ReadRoom => Ok(Some(())),
+            }
+        }
+    };
+    crate::e2e::outgoing::ask_plain(ask, |()| rest.rooms_info(rid)).await
 }
 
 fn file_stream(file: tokio::fs::File) -> BoxStream<'static, std::io::Result<Bytes>> {
@@ -1436,10 +1449,19 @@ mod tests {
         assert!(crate::tree_probe::key_captured(view, "none", enter));
     }
 
-    /// A server that takes files and confirms them, and says whether the room
-    /// is encrypted (refused without `encrypted`); the paths and bodies of its
-    /// requests.
-    fn file_server(encrypted: Option<bool>) -> (rocketchat::ServerUrl, Arc<Mutex<Vec<String>>>) {
+    /// What a [`file_server`] says of the room: whether it is encrypted, or a
+    /// refusal; the first `limited` reads are refused, naming a time that is
+    /// over, or one `after` from now.
+    #[derive(Clone, Default)]
+    struct Says {
+        encrypted: Option<bool>,
+        limited: Arc<AtomicU64>,
+        after: Option<std::time::Duration>,
+    }
+
+    /// A server that takes files and confirms them, and says of the room what
+    /// `says` holds; the paths and bodies of its requests.
+    fn file_server(says: Says) -> (rocketchat::ServerUrl, Arc<Mutex<Vec<String>>>) {
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1447,7 +1469,7 @@ mod tests {
         let log = got.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
-                let (mut s, log) = (stream.unwrap(), log.clone());
+                let (mut s, log, says) = (stream.unwrap(), log.clone(), says.clone());
                 std::thread::spawn(move || {
                     let (mut got, mut buf) = (String::new(), [0; 4096]);
                     loop {
@@ -1467,10 +1489,20 @@ mod tests {
                             Ok(n) => got.push_str(&String::from_utf8_lossy(&buf[..n])),
                         }
                     }
-                    let mut status = "200 OK";
-                    let answer = if got.contains("rooms.info") {
+                    let mut status = "200 OK".to_owned();
+                    let encrypted = says.encrypted;
+                    let limited = |n: u64| n.checked_sub(1);
+                    let order = Ordering::SeqCst;
+                    let answer = if got.contains("rooms.info")
+                        && says.limited.try_update(order, order, limited).is_ok()
+                    {
+                        let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap();
+                        let reset = says.after.map_or(1, |t| (now + t).as_millis());
+                        status = format!("429 Too Many Requests\r\nx-ratelimit-reset: {reset}");
+                        json!({"success": false, "error": "error-too-many-requests"})
+                    } else if got.contains("rooms.info") {
                         if encrypted.is_none() {
-                            status = "400 Bad Request";
+                            status = "400 Bad Request".to_owned();
                         }
                         json!({"success": encrypted.is_some(),
                             "room": {"_id": "g", "t": "c", "encrypted": encrypted}})
@@ -1494,14 +1526,15 @@ mod tests {
         (rocketchat::ServerUrl::parse(&url).unwrap(), got)
     }
 
-    /// A room that begins to encrypt while a file goes up gets neither the
-    /// file nor its caption; a room that stays as it was gets both. The
-    /// question is answered also where the composer is gone, and one nobody
-    /// answers is a no. Without a live connection the room is read from the
-    /// server first: one that is encrypted there, or cannot be read, gets
-    /// nothing.
+    /// A room that begins to encrypt before a file leaves gets nothing of it,
+    /// and one that does while the file goes up neither the file nor its
+    /// caption; a room that stays as it was gets both. The question is
+    /// answered also where the composer is gone, and one nobody answers is a
+    /// no. Without a live connection the room is read from the server first:
+    /// one that is encrypted there, or cannot be read, gets nothing. Seen red
+    /// without the question before the file.
     #[tokio::test]
-    async fn a_plain_file_asks_again_before_its_confirm() {
+    async fn a_plain_file_asks_before_it_leaves_and_before_its_confirm() {
         use rocketchat::models::Room;
         use rustket_core::Change;
         use rustket_core::workspace::ConnectionState;
@@ -1519,17 +1552,24 @@ mod tests {
             /// The connection is gone; what the server says of the room.
             Offline(Option<bool>),
         }
-        for then in [
+        let all = [
             Then::Nothing,
             Then::Encrypts,
             Then::Unanswered,
             Then::Offline(Some(false)),
             Then::Offline(Some(true)),
             Then::Offline(None),
-        ] {
-            let (url, got) = file_server(match then {
+        ];
+        // It happens before the question `at`: the file's, or the confirm's.
+        for (then, at) in all.into_iter().flat_map(|t| [(t, 1), (t, 2)]) {
+            let case = format!("{then:?} at {at}");
+            let encrypted = match then {
                 Then::Offline(encrypted) => encrypted,
                 _ => Some(true),
+            };
+            let (url, got) = file_server(Says {
+                encrypted,
+                ..Says::default()
             });
             let mut ws = rustket_core::Workspace::new();
             ws.apply_setting(
@@ -1565,23 +1605,24 @@ mod tests {
                 false,
             );
             let mut stream = iced_runtime::task::into_stream(task).unwrap();
-            let mut end = None;
+            let (mut end, mut asked) = (None, 0);
             while let Some(action) = stream.next().await {
                 let iced_runtime::Action::Output(m) = action else {
                     continue;
                 };
                 match m {
-                    m @ Message::Uploaded(_) => {
-                        if then == Then::Encrypts {
+                    m @ Message::AsksPlain(_) => {
+                        asked += 1;
+                        if then == Then::Encrypts && asked == at {
                             let (mgr, ..) =
                                 crate::e2e::shown::tests::ready_manager_with_key("g").await;
                             ws.set_e2e(Some(mgr));
                             ws.apply_room(Change::Updated, room(true));
                         }
-                        if matches!(then, Then::Offline(_)) {
+                        if matches!(then, Then::Offline(_)) && asked == at {
                             ws.apply_connection(ConnectionState::Disconnected);
                         }
-                        if then != Then::Unanswered {
+                        if then != Then::Unanswered || asked < at {
                             assert!(orphan_result(m, &mut ws).is_none());
                         }
                     }
@@ -1589,20 +1630,22 @@ mod tests {
                     _ => {}
                 }
             }
-            let confirms = got
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|r| r.contains("rooms.mediaConfirm") || r.contains("hedgewick"))
-                .count();
-            let reads = got
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|r| r.contains("rooms.info"))
-                .count();
-            let offline = matches!(then, Then::Offline(_));
-            assert_eq!(reads, usize::from(offline), "{then:?}");
+            let count = |what: &[&str]| {
+                let got = got.lock().unwrap();
+                got.iter()
+                    .filter(|r| what.iter().any(|w| r.contains(w)))
+                    .count()
+            };
+            let confirms = count(&["rooms.mediaConfirm", "hedgewick"]);
+            let reads = match then {
+                Then::Offline(Some(false)) => 3 - at,
+                Then::Offline(_) => 1,
+                _ => 0,
+            };
+            assert_eq!(count(&["rooms.info"]), reads, "{case}");
+            let goes = at == 2 || matches!(then, Then::Nothing | Then::Offline(Some(false)));
+            let sent = count(&["rooms.media/", "a.txt"]);
+            assert_eq!(sent, usize::from(goes), "{case}");
             match (then, end.unwrap()) {
                 (Then::Nothing | Then::Offline(Some(false)), Ok(_)) => assert_eq!(confirms, 1),
                 (Then::Offline(None), Err(_)) => assert_eq!(confirms, 0),
@@ -1611,9 +1654,259 @@ mod tests {
                     assert_eq!(e.user_text(), t!("e2e.upload_encryption_changed"));
                 }
                 (Then::Unanswered, Err(_)) => assert_eq!(confirms, 0),
-                (then, r) => panic!("{then:?}: {r:?}"),
+                (_, r) => panic!("{case}: {r:?}"),
             }
         }
+    }
+
+    /// The transfer of a file named `a.txt` to the room `g`, as it is.
+    fn plain_transfer(url: rocketchat::ServerUrl) -> Task<Message> {
+        let rest = RestClient::new(url, &rocketchat::TlsConfig::new().build().unwrap()).unwrap();
+        let bytes = Arc::new(b"bytes".to_vec());
+        let file = load_bytes("a.txt".into(), "text/plain".into(), bytes, &settings(&[]));
+        let id = NEXT_TRANSFER.fetch_add(1, Ordering::Relaxed);
+        let (room, name) = ("g".to_owned(), "a.txt".to_owned());
+        start(id, rest, room, None, file, name, None, None, None, false)
+    }
+
+    /// The room `g`, not encrypted, without a connection.
+    fn offline() -> rustket_core::Workspace {
+        let mut ws = rustket_core::Workspace::new();
+        ws.apply_room(
+            rustket_core::Change::Inserted,
+            rocketchat::models::Room {
+                id: "g".into(),
+                encrypted: Some(false),
+                ..Default::default()
+            },
+        );
+        ws
+    }
+
+    /// Files sent one after the other without a connection, and a server that
+    /// limits the reads of a room: all arrive, the first with a read for each
+    /// question, the next with the one before its confirm alone. Seen red
+    /// without the kept word and without the wait.
+    #[tokio::test]
+    async fn files_without_a_connection_wait_for_the_servers_limit() {
+        let limited = Arc::new(AtomicU64::new(2));
+        let (url, got) = file_server(Says {
+            encrypted: Some(false),
+            limited: limited.clone(),
+            after: None,
+        });
+        let count = |what: &str| {
+            let got = got.lock().unwrap();
+            got.iter().filter(|r| r.contains(what)).count()
+        };
+        let start = std::time::Instant::now();
+        let mut ws = offline();
+        for n in 1..=3 {
+            let mut stream = iced_runtime::task::into_stream(plain_transfer(url.clone())).unwrap();
+            let mut end = None;
+            while let Some(action) = stream.next().await {
+                match action {
+                    iced_runtime::Action::Output(Message::Done(_, _, r)) => end = Some(r),
+                    iced_runtime::Action::Output(m) => {
+                        assert!(orphan_result(m, &mut ws).is_none());
+                    }
+                    _ => {}
+                }
+            }
+            assert!(matches!(end, Some(Ok(_))), "{n}: {end:?}");
+            assert_eq!(count("rooms.mediaConfirm"), n);
+            // A slower machine outlives the kept word.
+            if start.elapsed() < std::time::Duration::from_secs(10) {
+                assert_eq!(count("rooms.info"), 2 + 1 + n, "{n}");
+            }
+        }
+    }
+
+    /// A transfer whose question waits for the server's limit ends when it is
+    /// cancelled and at a sign-out: nothing of it leaves once the server would
+    /// answer. Seen red without either's abort.
+    #[tokio::test]
+    async fn a_transfer_waiting_for_the_limit_ends_when_it_is_stopped() {
+        for signs_out in [false, true] {
+            let limited = Arc::new(AtomicU64::new(u64::MAX));
+            let (url, got) = file_server(Says {
+                encrypted: Some(false),
+                limited: limited.clone(),
+                after: None,
+            });
+            let (task, handle) = plain_transfer(url.clone()).abortable();
+            let id = NEXT_TRANSFER.fetch_add(1, Ordering::Relaxed);
+            let transfer = Transfer {
+                id,
+                ..transfer("a.txt")
+            };
+            register("srv-limit", "g", None, transfer, handle);
+            let mut stream = iced_runtime::task::into_stream(task).unwrap();
+            let mut ws = offline();
+            // The server has refused it twice: it waits.
+            while got.lock().unwrap().len() < 2 {
+                let step = std::time::Duration::from_millis(10);
+                match tokio::time::timeout(step, stream.next()).await {
+                    Ok(Some(iced_runtime::Action::Output(m))) => {
+                        assert!(!matches!(m, Message::Done(..)));
+                        assert!(orphan_result(m, &mut ws).is_none());
+                    }
+                    Ok(None) => panic!("ended"),
+                    _ => {}
+                }
+            }
+            if signs_out {
+                cancel_server("srv-limit");
+            } else {
+                let mut ctx = UpdateCtx {
+                    server_id: &rustket_core::ServerId("srv-limit".into()),
+                    server: &url,
+                    rid: "g",
+                    workspace: &mut ws,
+                    session: None,
+                    images: &crate::images::Images::new(None),
+                    prefs: &rustket_core::config::UiPrefs::default(),
+                };
+                let mut up = Uploads::default();
+                let _ = up.update(Message::Cancel(id), &mut ctx, None);
+            }
+            limited.store(0, Ordering::SeqCst);
+            assert!(transfers("srv-limit", "g", None).is_empty());
+            assert!(stream.next().await.is_none(), "{signs_out}");
+            let got = got.lock().unwrap();
+            assert!(got.iter().all(|r| r.contains("rooms.info")));
+        }
+    }
+
+    /// A transfer whose question waits for the server's limit goes on once the
+    /// workspace is live again, and fails once an event says that its room is
+    /// encrypted; the room is read once. Seen red with a wait that asks nobody.
+    #[tokio::test]
+    async fn a_transfer_waiting_for_the_limit_goes_by_the_workspace() {
+        use rocketchat::models::{Room, Setting};
+        use rustket_core::workspace::ConnectionState;
+        rust_i18n::set_locale("en");
+        for encrypts in [false, true] {
+            let (url, got) = file_server(Says {
+                encrypted: Some(false),
+                limited: Arc::new(AtomicU64::new(u64::MAX)),
+                after: Some(std::time::Duration::from_secs(50)),
+            });
+            let count = |what: &str| {
+                let got = got.lock().unwrap();
+                got.iter().filter(|r| r.contains(what)).count()
+            };
+            let mut ws = offline();
+            ws.apply_setting(
+                rustket_core::Change::Updated,
+                Setting {
+                    id: "E2E_Enable".into(),
+                    value: json!(true),
+                    ..Default::default()
+                },
+            );
+            let mut stream = iced_runtime::task::into_stream(plain_transfer(url)).unwrap();
+            let (mut end, mut changed) = (None, false);
+            let run = async {
+                loop {
+                    let step = std::time::Duration::from_millis(10);
+                    match tokio::time::timeout(step, stream.next()).await {
+                        Ok(Some(iced_runtime::Action::Output(Message::Done(_, _, r)))) => {
+                            end = Some(r);
+                        }
+                        Ok(Some(iced_runtime::Action::Output(m))) => {
+                            assert!(orphan_result(m, &mut ws).is_none());
+                        }
+                        Ok(None) => break,
+                        _ => {}
+                    }
+                    // The server refused the read: it waits.
+                    if !changed && count("rooms.info") == 1 {
+                        changed = true;
+                        if encrypts {
+                            let room = Room {
+                                id: "g".into(),
+                                encrypted: Some(true),
+                                ..Default::default()
+                            };
+                            let change = rustket_core::Change::Updated;
+                            ws.apply_room(change, room);
+                        } else {
+                            ws.apply_connection(ConnectionState::Connected);
+                            assert!(ws.rooms_are_live());
+                        }
+                    }
+                }
+            };
+            let limit = std::time::Duration::from_secs(30);
+            tokio::time::timeout(limit, run).await.expect("still waits");
+            let end = end.unwrap();
+            assert_eq!(end.is_ok(), !encrypts, "{end:?}");
+            assert_eq!(count("rooms.info"), 1, "{encrypts}");
+            assert_eq!(count("rooms.media/"), usize::from(!encrypts));
+            assert_eq!(count("rooms.mediaConfirm"), usize::from(!encrypts));
+        }
+    }
+
+    /// The kept word on the desktop: 10 s for the next file, "encrypted" too,
+    /// never for a confirm, another room or the next session; and a stream that
+    /// brings the rooms down on a live connection has the room read.
+    #[tokio::test(start_paused = true)]
+    async fn the_servers_word_serves_the_next_file_and_no_confirm() {
+        use crate::e2e::outgoing::goes_plain;
+        use rocketchat::SessionEvent;
+        use rocketchat::models::{Room, Setting};
+        use rustket_core::session::apply_event;
+        use rustket_core::workspace::ConnectionState;
+        const LEAVES: PlainStep = PlainStep::Leaves;
+        const CONFIRM: PlainStep = PlainStep::Confirm;
+        const READ: Result<PlainNext, String> = Ok(PlainNext::ReadRoom);
+        rust_i18n::set_locale("en");
+        let secs = std::time::Duration::from_secs;
+        for encrypted in [false, true] {
+            let mut ws = offline();
+            ws.apply_setting(
+                rustket_core::Change::Updated,
+                Setting {
+                    id: "E2E_Enable".into(),
+                    value: json!(true),
+                    ..Default::default()
+                },
+            );
+            let ask = |ws: &mut _, rid, step, said| goes_plain(ws, rid, false, step, said);
+            let room = Room {
+                encrypted: Some(encrypted),
+                ..Default::default()
+            };
+            let read = || RoomSaid::read(std::future::ready(Ok(room.clone())));
+            let word = if encrypted {
+                Err(t!("e2e.upload_encryption_changed").into_owned())
+            } else {
+                Ok(PlainNext::Go)
+            };
+            assert_eq!(ask(&mut ws, "g", LEAVES, None), READ);
+            let said = read().await.ok();
+            assert_eq!(ask(&mut ws, "g", CONFIRM, said), word);
+            assert_eq!(ask(&mut ws, "h", LEAVES, None), READ, "another room");
+            tokio::time::advance(secs(9)).await;
+            assert_eq!(ask(&mut ws, "g", LEAVES, None), word, "at 9 s");
+            assert_eq!(ask(&mut ws, "g", CONFIRM, None), READ);
+            tokio::time::advance(secs(2)).await;
+            assert_eq!(ask(&mut ws, "g", LEAVES, None), READ, "at 11 s");
+            let said = read().await.ok();
+            assert_eq!(ask(&mut ws, "g", LEAVES, said), word);
+            tokio::time::advance(secs(1)).await;
+            let ready = SessionEvent::Ready { me: Box::default() };
+            apply_event(&mut ws, &ready);
+            assert_eq!(ask(&mut ws, "g", LEAVES, None), READ, "a new session");
+        }
+        let mut ws = offline();
+        ws.apply_connection(ConnectionState::Connected);
+        let ask = |ws: &mut _| goes_plain(ws, "g", false, CONFIRM, None);
+        assert_eq!(ask(&mut ws), Ok(PlainNext::Go));
+        let streams = vec!["stream-notify-user:u/rooms-changed".to_owned()];
+        apply_event(&mut ws, &SessionEvent::Degraded { streams });
+        assert_eq!(ask(&mut ws), READ);
     }
 
     #[test]

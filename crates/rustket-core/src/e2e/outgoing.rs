@@ -2,7 +2,11 @@
 //! and the encrypted forms of messages and edits. Refusals are kinds; the
 //! apps word them.
 
-use rocketchat::models::Message;
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
+
+use rocketchat::models::{Message, Room};
+use tokio::time::Instant;
 
 use crate::Workspace;
 use crate::actions::{EditBlock, check_edit, plain_edit_block};
@@ -297,19 +301,220 @@ pub fn file_goes_readable(ws: &Workspace, rid: &str) -> bool {
     matches!(upload_mode(ws, rid), UploadMode::Readable)
 }
 
-/// Whether a file that went to the server as it is may be confirmed, with its
-/// texts, now that it is there: `mode`, the upload mode of `rid` read again,
-/// is [`UploadMode::Plain`], or [`UploadMode::Readable`] and the person agreed
-/// (`readable`) that this file goes out readable although the room is
-/// encrypted. The yes holds while nothing but a running manager is missing (a
-/// suspension stopped it), where files were not encrypted or the person
-/// answered for a missing key.
+/// How long the server's word on a room lets another file leave
+/// ([`PlainStep::Leaves`]), from the start of the request that got it.
+const SAID_FOR: Duration = Duration::from_secs(10);
+/// The age at which the server's word serves no question, not even the one it
+/// was read for: no request takes that long while the device is awake.
+const ANSWER_FOR: Duration = Duration::from_secs(60);
+
+/// The wait before a room is read again when the server limits the reads and
+/// names no time.
+const LIMITED_WAIT: Duration = Duration::from_secs(10);
+/// The least first wait; it doubles with each, up to [`LIMITED_WAIT`]. The
+/// server's time is by its own clock and may seem over at once here.
+const LIMITED_WAIT_MIN: Duration = Duration::from_millis(100);
+/// The longest wait.
+const LIMITED_WAIT_MAX: Duration = Duration::from_secs(60);
+/// All waits of one question.
+const LIMITED_WAITS: Duration = Duration::from_secs(120);
+/// How often a waiting question is asked again: the workspace may be live
+/// again or refuse the file by now.
+const ASKED_EVERY: Duration = Duration::from_secs(2);
+
+/// A moment by both clocks: `awake` may stand still while the device sleeps,
+/// `wall` may be set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Moment {
+    awake: Instant,
+    wall: SystemTime,
+}
+
+impl Moment {
+    fn now() -> Self {
+        Self {
+            awake: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+
+    /// Less than `span` has passed until `now` by both clocks; not if the wall
+    /// clock is before this moment.
+    fn within(self, span: Duration, now: Self) -> bool {
+        let wall = now.wall.duration_since(self.wall);
+        now.awake.saturating_duration_since(self.awake) < span && wall.is_ok_and(|d| d < span)
+    }
+}
+
+/// What the server said of a room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoomSaid {
+    encrypted: bool,
+    /// When the request started.
+    asked: Moment,
+}
+
+impl RoomSaid {
+    /// The answer of `read` (`rooms.info`), which starts now.
+    pub async fn read(
+        read: impl Future<Output = rocketchat::Result<Room>>,
+    ) -> rocketchat::Result<Self> {
+        let asked = Moment::now();
+        let encrypted = read.await?.encrypted == Some(true);
+        Ok(Self { encrypted, asked })
+    }
+}
+
+/// What the server last said of each room, by the start of the requests.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RoomsSaid {
+    rooms: BTreeMap<String, RoomSaid>,
+    /// The start of the session: what was asked before it lets no file leave.
+    since: Option<Instant>,
+}
+
+impl RoomsSaid {
+    pub(crate) fn new_session(&mut self) {
+        self.since = Some(Instant::now());
+    }
+
+    /// Keeps `said` unless the word kept was asked for later; whether the
+    /// room is encrypted by either. Requests that overlap may reach the server
+    /// in any order, so a later "no" takes nothing back.
+    fn keep(&mut self, rid: &str, said: RoomSaid) -> bool {
+        let last = self.rooms.entry(rid.to_owned()).or_insert(said);
+        if said.asked.awake >= last.asked.awake {
+            *last = said;
+        }
+        last.encrypted || said.encrypted
+    }
+
+    /// The word of this session, for [`SAID_FOR`].
+    fn encrypted(&self, rid: &str) -> Option<bool> {
+        let said = self.rooms.get(rid)?;
+        let ours = self.since.is_none_or(|t| said.asked.awake >= t);
+        (ours && said.asked.within(SAID_FOR, Moment::now())).then_some(said.encrypted)
+    }
+}
+
+/// Asks ([`plain_next`]) until a file that goes as it is may take its step, or
+/// is refused: `ask` gives what to read the room with ([`PlainNext::ReadRoom`]),
+/// `None` for yes, and `read` reads it (`rooms.info`). While the server limits
+/// the reads this waits as long as that says and reads again, within
+/// [`LIMITED_WAITS`]; it asks every [`ASKED_EVERY`] meanwhile and before each
+/// read. An answer older than [`ANSWER_FOR`] (the device slept while the
+/// request ran) is read again, within the same limit. Any other failure of a
+/// read is one at once.
+pub async fn ask_plain<C, E, A, R>(
+    ask: impl Fn(Option<RoomSaid>) -> A,
+    read: impl Fn(C) -> R,
+) -> Result<(), E>
+where
+    E: From<rocketchat::Error>,
+    A: Future<Output = Result<Option<C>, E>>,
+    R: Future<Output = rocketchat::Result<Room>>,
+{
+    let (mut least, mut left) = (LIMITED_WAIT_MIN, LIMITED_WAITS);
+    let (mut said, mut wait) = (None, Duration::ZERO);
+    loop {
+        let Some(by) = ask(said.take()).await? else {
+            return Ok(());
+        };
+        if wait.is_zero() {
+            match RoomSaid::read(read(by)).await {
+                Ok(word) if word.asked.within(ANSWER_FOR, Moment::now()) => {
+                    said = Some(word);
+                    continue;
+                }
+                Ok(_) if left.is_zero() => {
+                    return Err(rocketchat::Error::Timeout("rooms.info").into());
+                }
+                Ok(_) => {
+                    wait = least.min(left);
+                    left -= wait;
+                    least = (least * 2).min(LIMITED_WAIT);
+                }
+                Err(rocketchat::Error::RateLimited { retry_after, .. }) if !left.is_zero() => {
+                    wait = retry_after
+                        .unwrap_or(LIMITED_WAIT)
+                        .max(least)
+                        .min(LIMITED_WAIT_MAX)
+                        .min(left);
+                    tracing::debug!(?wait, "reading a room is rate limited");
+                    left -= wait;
+                    least = (least * 2).min(LIMITED_WAIT);
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let nap = wait.min(ASKED_EVERY);
+        tokio::time::sleep(nap).await;
+        wait -= nap;
+    }
+}
+
+/// The two moments a file that goes as it is is asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlainStep {
+    /// Before its first byte leaves.
+    Leaves,
+    /// Once it is at the server, before it is posted with its texts.
+    Confirm,
+}
+
+/// What a file that goes as it is does next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlainNext {
+    Go,
+    /// The room may have changed unseen: it is read from the server first, and
+    /// the question asked again with what that says ([`ask_plain`]).
+    ReadRoom,
+}
+
+/// Whether a file that goes as it is may take `step` in `rid`; `None`: refused.
+/// `mode` and `readable` as for [`confirms_plain`]. `live`: the workspace
+/// follows its rooms ([`Workspace::rooms_are_live`]); without it, or where it
+/// does not know the room, a yes needs the server's word, `said`, read for this
+/// question.
 ///
-/// `server`: whether the room is encrypted by the server's own word of this
-/// moment, asked for where the workspace may be behind
-/// ([`Workspace::rooms_are_live`]). The stricter wins: it refuses a room the
+/// That word is kept: for [`SAID_FOR`] it lets the next files of the room
+/// leave, or refuses them. So a room encrypted within that time may still get
+/// the bytes of a readable file, never its confirm, which reads the room anew
+/// each time. The word asked for later is kept, also where the older arrives
+/// last; the question the older was read for goes by the stricter of the two.
+pub fn plain_next(
+    ws: &mut Workspace,
+    rid: &str,
+    mode: &UploadMode,
+    readable: bool,
+    step: PlainStep,
+    said: Option<RoomSaid>,
+    live: bool,
+) -> Option<PlainNext> {
+    let live = live && ws.room(rid).is_some();
+    let mut server = said.map(|s| ws.rooms_said.keep(rid, s));
+    if server.is_none() && !live && step == PlainStep::Leaves {
+        server = ws.rooms_said.encrypted(rid);
+    }
+    confirms_plain(ws, rid, mode, readable, server).then_some(if live || server.is_some() {
+        PlainNext::Go
+    } else {
+        PlainNext::ReadRoom
+    })
+}
+
+/// Whether a file that goes as it is may be sent to the server and, once it is
+/// there, confirmed with its texts ([`plain_next`] asks before each): `mode`,
+/// the upload mode of `rid` read again, is [`UploadMode::Plain`], or
+/// [`UploadMode::Readable`] and the person agreed (`readable`) that this file
+/// goes out readable although the room is encrypted. The yes holds while
+/// nothing but a running manager is missing (a suspension stopped it), where
+/// files were not encrypted or the person answered for a missing key.
+///
+/// `server`: whether the room is encrypted by the server's own word, asked for
+/// where the workspace may be behind. The stricter wins: it refuses a room the
 /// workspace does not know to be encrypted, and allows none.
-pub fn confirms_plain(
+fn confirms_plain(
     ws: &Workspace,
     rid: &str,
     mode: &UploadMode,
@@ -1457,6 +1662,326 @@ mod tests {
             set_key(&mut w, &mgr, key);
             assert!(!confirms_plain(&w, "r", &taken, false, None), "{key:?}");
             assert!(confirms_plain(&w, "r", &taken, true, None), "{key:?}");
+        }
+    }
+
+    const LEAVES: PlainStep = PlainStep::Leaves;
+    const CONFIRM: PlainStep = PlainStep::Confirm;
+
+    /// The question of a file nobody agreed to send readable, while no session
+    /// keeps the rooms current.
+    fn unseen(
+        w: &mut Workspace,
+        rid: &str,
+        step: PlainStep,
+        said: Option<RoomSaid>,
+    ) -> Option<PlainNext> {
+        let mode = upload_mode(w, rid);
+        plain_next(w, rid, &mode, false, step, said, false)
+    }
+
+    fn said(encrypted: bool) -> Option<RoomSaid> {
+        Some(RoomSaid {
+            encrypted,
+            asked: Moment::now(),
+        })
+    }
+
+    /// What the server said of a room lets its next files leave for 10 s from
+    /// the start of the request, whoever asked, and refuses them; another room
+    /// and a confirm read anew. Seen red without the kept word, with 12 s, with
+    /// a confirm that takes it, and with one word for every room.
+    #[tokio::test(start_paused = true)]
+    async fn the_servers_word_serves_the_next_files_for_ten_seconds() {
+        const GO: Option<PlainNext> = Some(PlainNext::Go);
+        const READ: Option<PlainNext> = Some(PlainNext::ReadRoom);
+        let secs = Duration::from_secs;
+        for first in [LEAVES, CONFIRM] {
+            let mut w = ws(Some((true, true)), RoomIs::Plain);
+            assert_eq!(unseen(&mut w, "r", first, None), READ);
+            // Its answer takes 4 s.
+            let word = said(false);
+            tokio::time::advance(secs(4)).await;
+            assert_eq!(unseen(&mut w, "r", first, word), GO);
+            assert_eq!(unseen(&mut w, "r", LEAVES, None), GO);
+            assert_eq!(unseen(&mut w, "r", CONFIRM, None), READ);
+            assert_eq!(unseen(&mut w, "other", LEAVES, None), READ);
+            tokio::time::advance(secs(5)).await;
+            assert_eq!(unseen(&mut w, "r", LEAVES, None), GO, "at 9 s");
+            assert_eq!(unseen(&mut w, "r", CONFIRM, None), READ);
+            tokio::time::advance(secs(2)).await;
+            assert_eq!(unseen(&mut w, "r", LEAVES, None), READ, "at 11 s");
+        }
+        let mut w = ws(Some((true, true)), RoomIs::Plain);
+        let older = said(false);
+        tokio::time::advance(secs(1)).await;
+        assert_eq!(unseen(&mut w, "r", CONFIRM, said(true)), None);
+        assert_eq!(unseen(&mut w, "r", LEAVES, None), None, "kept");
+        assert_eq!(unseen(&mut w, "r", LEAVES, older), None, "the newer word");
+        assert_eq!(unseen(&mut w, "r", LEAVES, None), None, "it stays");
+        // A live session goes by what it knows.
+        let mode = upload_mode(&w, "r");
+        let live = plain_next(&mut w, "r", &mode, false, LEAVES, None, true);
+        assert_eq!(live, GO);
+    }
+
+    /// The kept word ends by either clock: 10 s after the start of its request,
+    /// also where one of them stood still since, and with a wall clock that is
+    /// before that start. Seen red with each clock alone.
+    #[tokio::test(start_paused = true)]
+    async fn the_servers_word_ends_by_both_clocks() {
+        let start = Moment::now();
+        let secs = Duration::from_secs;
+        let later = |awake, wall| Moment {
+            awake: start.awake + secs(awake),
+            wall: start.wall + secs(wall),
+        };
+        for (awake, wall, holds) in [
+            (0, 0, true),
+            (9, 9, true),
+            (9, 0, true),
+            (0, 9, true),
+            (0, 10, false),
+            (10, 0, false),
+            (1, 3600, false),
+            (3600, 1, false),
+        ] {
+            let now = later(awake, wall);
+            assert_eq!(start.within(SAID_FOR, now), holds, "{awake} {wall}");
+        }
+        let set_back = Moment {
+            wall: start.wall - secs(1),
+            ..start
+        };
+        assert!(!start.within(SAID_FOR, set_back));
+        // The question goes by it: a device that slept an hour, and one whose
+        // wall clock was set back by one.
+        let hour = secs(3600);
+        for wall in [start.wall - hour, start.wall + hour] {
+            let mut w = ws(Some((true, true)), RoomIs::Plain);
+            let word = RoomSaid {
+                encrypted: false,
+                asked: Moment { wall, ..start },
+            };
+            assert_eq!(unseen(&mut w, "r", LEAVES, Some(word)), Some(PlainNext::Go));
+            let next = unseen(&mut w, "r", LEAVES, None);
+            assert_eq!(next, Some(PlainNext::ReadRoom));
+        }
+    }
+
+    /// A word that arrives after one asked for later goes by the stricter of
+    /// the two, for a confirm too, long after and in the next session; the
+    /// later one stays kept. Seen red with either word alone, and with a later
+    /// word dropped after its 10 s or at a new session.
+    #[tokio::test(start_paused = true)]
+    async fn an_older_word_allows_nothing_and_still_refuses() {
+        const GO: Option<PlainNext> = Some(PlainNext::Go);
+        let cases = [LEAVES, CONFIRM].map(|s| [(s, true), (s, false)]);
+        for (step, encrypted) in cases.into_iter().flatten() {
+            for (held, next_session) in [(1, false), (30, false), (1, true)] {
+                let case = format!("{step:?} {encrypted} {held} {next_session}");
+                let mut w = ws(Some((true, true)), RoomIs::Plain);
+                let older = said(!encrypted);
+                tokio::time::advance(Duration::from_secs(1)).await;
+                let end = if encrypted { None } else { GO };
+                assert_eq!(unseen(&mut w, "r", CONFIRM, said(encrypted)), end);
+                tokio::time::advance(Duration::from_secs(held)).await;
+                if next_session {
+                    w.session_ready();
+                }
+                assert_eq!(unseen(&mut w, "r", step, older), None, "{case}");
+                if (held, next_session) == (1, false) {
+                    assert_eq!(unseen(&mut w, "r", LEAVES, None), end, "{case}: kept");
+                }
+                assert_eq!(
+                    unseen(&mut w, "other", step, older),
+                    if encrypted { GO } else { None }
+                );
+                // A confirm needs a word read for it, whatever is kept.
+                let read = Some(PlainNext::ReadRoom);
+                assert_eq!(unseen(&mut w, "r", CONFIRM, None), read, "{case}");
+            }
+        }
+    }
+
+    /// A live workspace that no longer knows the room asks the server. Seen red
+    /// without that.
+    #[test]
+    fn an_unknown_room_is_read_on_a_live_connection_too() {
+        for (room, next) in [
+            (RoomIs::Plain, PlainNext::Go),
+            (RoomIs::Absent, PlainNext::ReadRoom),
+        ] {
+            let mut w = ws(Some((true, true)), room);
+            for step in [LEAVES, CONFIRM] {
+                let mode = upload_mode(&w, "r");
+                let live = plain_next(&mut w, "r", &mode, false, step, None, true);
+                assert_eq!(live, Some(next), "{step:?}");
+            }
+        }
+    }
+
+    /// Nothing the server was asked before a new session lets a file leave in
+    /// it, whether the answer came before or after.
+    #[tokio::test(start_paused = true)]
+    async fn the_servers_word_goes_with_its_session() {
+        let mut w = ws(Some((true, true)), RoomIs::Plain);
+        let word = said(false);
+        assert_eq!(unseen(&mut w, "r", LEAVES, word), Some(PlainNext::Go));
+        assert_eq!(unseen(&mut w, "r", LEAVES, None), Some(PlainNext::Go));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        w.session_ready();
+        let read = Some(PlainNext::ReadRoom);
+        assert_eq!(unseen(&mut w, "r", LEAVES, None), read);
+        assert_eq!(unseen(&mut w, "r", LEAVES, word), Some(PlainNext::Go));
+        assert_eq!(unseen(&mut w, "r", LEAVES, None), read);
+    }
+
+    /// A file nobody lets go without the server's word asks [`ask_plain`] here:
+    /// the end, when each read came and when each question (ms), and the word
+    /// the last question had. `limits`: the times the server names before it
+    /// answers. `end`: what the questions from that moment (ms) on are told.
+    #[allow(clippy::type_complexity)]
+    async fn asking(
+        limits: impl Fn(usize) -> Option<Option<u64>>,
+        end: Option<(u128, Result<(), &'static str>)>,
+    ) -> (
+        rocketchat::Result<()>,
+        Vec<u128>,
+        Vec<u128>,
+        Option<RoomSaid>,
+    ) {
+        use std::cell::{Cell, RefCell};
+        let start = Instant::now();
+        let (reads, asks) = (RefCell::new(vec![]), RefCell::new(vec![]));
+        let word = Cell::new(None);
+        let ask = |said: Option<RoomSaid>| {
+            let now = start.elapsed().as_millis();
+            asks.borrow_mut().push(now);
+            word.set(said);
+            std::future::ready(match end {
+                Some((at, Ok(()))) if now >= at => Ok(None),
+                Some((at, Err(why))) if now >= at => Err(rocketchat::Error::Timeout(why)),
+                _ => Ok(said.is_none().then_some(())),
+            })
+        };
+        let read = |()| {
+            let n = reads.borrow().len();
+            reads.borrow_mut().push(start.elapsed().as_millis());
+            std::future::ready(match limits(n) {
+                Some(ms) => Err(rocketchat::Error::RateLimited {
+                    retry_after: ms.map(Duration::from_millis),
+                    message: None,
+                }),
+                None => Ok(Room {
+                    encrypted: Some(true),
+                    ..Default::default()
+                }),
+            })
+        };
+        let r = ask_plain(ask, read).await;
+        (r, reads.into_inner(), asks.into_inner(), word.get())
+    }
+
+    /// A read the server limits waits as long as that says, 10 s without a
+    /// number, at most 60 s at once and 120 s in all, and then fails as it is;
+    /// another failure waits for nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_limited_read_waits_within_its_limits() {
+        // What the server names before it answers; when each read came (ms).
+        for (named, reads) in [
+            (vec![], vec![0]),
+            (vec![Some(4_000)], vec![0, 4_000]),
+            (vec![None, None], vec![0, 10_000, 20_000]),
+            (vec![Some(300_000)], vec![0, 60_000]),
+            // A time that is over by this clock.
+            (vec![Some(0); 3], vec![0, 100, 300, 700]),
+        ] {
+            let start = Moment::now();
+            let (end, times, _, word) = asking(|n| named.get(n).copied(), None).await;
+            assert!(end.is_ok());
+            assert_eq!(times, reads, "{named:?}");
+            let word = word.unwrap();
+            assert!(word.encrypted);
+            let last = Duration::from_millis(u64::try_from(*reads.last().unwrap()).unwrap());
+            let asked = word.asked.awake;
+            assert_eq!(asked, start.awake + last, "{named:?}: of the last request");
+        }
+        for (ms, reads) in [
+            (Some(50_000), 4),
+            (Some(300_000), 3),
+            (None, 13),
+            (Some(0), 19),
+        ] {
+            let start = Instant::now();
+            let (end, times, ..) = asking(|_| Some(ms), None).await;
+            assert!(matches!(end, Err(rocketchat::Error::RateLimited { .. })));
+            let n = times.len();
+            assert_eq!((n, start.elapsed().as_secs()), (reads, 120), "{ms:?}");
+        }
+        let start = Instant::now();
+        let end = ask_plain(
+            |_| std::future::ready(Ok::<_, rocketchat::Error>(Some(()))),
+            |()| std::future::ready(Err(rocketchat::Error::Timeout("test"))),
+        )
+        .await;
+        assert!(matches!(end, Err(rocketchat::Error::Timeout(_))));
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    /// An answer that took an hour (the device slept) is read again, and fails
+    /// the question once that has gone on for 120 s. Seen red with an answer
+    /// that is taken at any age.
+    #[tokio::test(start_paused = true)]
+    async fn an_outdated_answer_is_read_again() {
+        for slow in [0, 1, 3, usize::MAX] {
+            let (reads, words) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+            let end = ask_plain(
+                |said: Option<RoomSaid>| {
+                    words.set(words.get() + usize::from(said.is_some()));
+                    std::future::ready(Ok::<_, rocketchat::Error>(said.is_none().then_some(())))
+                },
+                |()| {
+                    let n = reads.replace(reads.get() + 1);
+                    async move {
+                        if n < slow {
+                            tokio::time::advance(Duration::from_secs(3600)).await;
+                        }
+                        Ok(Room::default())
+                    }
+                },
+            )
+            .await;
+            if slow == usize::MAX {
+                assert!(matches!(end, Err(rocketchat::Error::Timeout(_))));
+                assert_eq!((words.get(), reads.get()), (0, 19));
+            } else {
+                assert!(end.is_ok());
+                assert_eq!((words.get(), reads.get()), (1, slow + 1));
+            }
+        }
+    }
+
+    /// A question that waits for the server's limit is asked again at least
+    /// every 2 s and right before each read, and ends by that answer without
+    /// another read. Seen red with a wait that asks nobody.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_question_is_asked_again() {
+        for ms in [None, Some(0), Some(4_500), Some(300_000)] {
+            let (_, reads, asks, _) = asking(|_| Some(ms), None).await;
+            let gap = asks.windows(2).map(|w| w[1] - w[0]).max();
+            assert!(gap <= Some(2_000), "{ms:?}: {asks:?}");
+            assert!(reads.iter().all(|t| asks.contains(t)), "{ms:?}");
+        }
+        for (answer, at) in [(Ok(()), 3_000), (Err("no"), 3_000), (Ok(()), 60_000)] {
+            let (end, reads, asks, _) = asking(|_| Some(Some(60_000)), Some((at, answer))).await;
+            match answer {
+                Ok(()) => assert!(end.is_ok()),
+                Err(_) => assert!(matches!(end, Err(rocketchat::Error::Timeout("no")))),
+            }
+            assert_eq!(reads, [0], "{answer:?} at {at}");
+            let last = *asks.last().unwrap();
+            assert!((at..=at + 2_000).contains(&last), "{asks:?}");
         }
     }
 

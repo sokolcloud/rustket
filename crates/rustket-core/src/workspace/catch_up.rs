@@ -55,6 +55,17 @@ pub(super) struct CatchUp {
     /// `link` as of the last sign that stands for another connection: not
     /// that of a `Reconnected` sent again once the streams are whole.
     made: u64,
+    /// Number of signs so far that a change of some room may have been missed:
+    /// a connection lost, a new session, every `Resync`, a stream that brings
+    /// the rooms ([`brings_rooms`]) down or back.
+    missed: u64,
+    /// `missed` when the last initial load or resync started, and when the
+    /// last one that arrived did.
+    missed_asked: u64,
+    missed_arrived: u64,
+    /// The session's last `Degraded` named a stream that brings the rooms;
+    /// cleared as `down` is.
+    rooms_down: bool,
     /// The connection's `Reconnected` came before its streams were whole:
     /// another one follows on the same connection.
     announced: bool,
@@ -66,6 +77,7 @@ impl Workspace {
     /// after the streams are whole again brings it up to date.
     pub(crate) fn connection_lost(&mut self) {
         self.catch_up.renewing = true;
+        self.catch_up.missed += 1;
         self.new_link();
         self.catch_up_sign(true);
     }
@@ -75,6 +87,11 @@ impl Workspace {
     /// alone; the end of it is not a sign (the session's `Resync` follows
     /// when a stream is back).
     pub(crate) fn streams_down(&mut self, streams: &[String]) {
+        let rooms_down = streams.iter().any(|s| brings_rooms(s));
+        if rooms_down || self.catch_up.rooms_down {
+            self.catch_up.missed += 1;
+        }
+        self.catch_up.rooms_down = rooms_down;
         self.catch_up.down = false;
         self.catch_up.down_rooms.clear();
         for s in streams {
@@ -117,6 +134,7 @@ impl Workspace {
     /// (`complete: false`, or none since the loss for a `Lagged`, `Overflow`
     /// or `TokenRefused` one) or the stream of every room's messages is down.
     pub(crate) fn resync_sign(&mut self, reason: &ResyncReason, complete: bool) {
+        self.catch_up.missed += 1;
         if !complete {
             self.catch_up.renewing = true;
         } else if matches!(
@@ -144,6 +162,9 @@ impl Workspace {
         self.catch_up.down = false;
         self.catch_up.down_rooms.clear();
         self.catch_up.behind.clear();
+        self.catch_up.rooms_down = false;
+        self.catch_up.missed += 1;
+        self.rooms_said.new_session();
         self.new_link();
         self.catch_up_sign(false);
     }
@@ -172,25 +193,40 @@ impl Workspace {
     /// [`crate::sync::driver::room_marks`] notes it).
     pub fn note_sync_started(&mut self) {
         self.catch_up.asked = self.catch_up.link;
+        self.catch_up.missed_asked = self.catch_up.missed;
     }
 
     /// The initial load or the resync's delta arrived.
     pub(crate) fn note_sync_arrived(&mut self) {
         self.catch_up.arrived = self.catch_up.asked;
+        self.catch_up.missed_arrived = self.catch_up.missed_asked;
     }
 
     /// The rooms are as the server had them after this connection was made:
     /// a load or resync that started since has arrived. What is decided by
     /// a room's state with nobody watching (whether a message goes out
-    /// encrypted) waits for it.
+    /// encrypted) waits for it. Events missed on a connection that lasts do
+    /// not count: [`Self::rooms_are_live`].
     pub fn is_up_to_date(&self) -> bool {
         self.catch_up.arrived == self.catch_up.link
     }
 
     /// A live connection keeps the rooms current, and what was missed before
-    /// it has arrived. Otherwise a room may have changed unseen.
+    /// it or on it has arrived: no stream that brings the rooms is down, and a
+    /// load or resync that started after the last sign of missed events (a
+    /// `Resync`, such a stream back) has arrived, the subscriptions of the
+    /// connection renewed. Otherwise a room may have changed unseen. Another
+    /// stream counts while it is down after a reconnect, until all are renewed,
+    /// and on a connection that lasts once one came back before it: the session
+    /// does not name those still pending. Only for a decision that can ask the
+    /// server instead: a stream may stay down for long.
     pub fn rooms_are_live(&self) -> bool {
-        *self.connection() == super::ConnectionState::Connected && self.is_up_to_date()
+        let c = &self.catch_up;
+        *self.connection() == super::ConnectionState::Connected
+            && self.is_up_to_date()
+            && !c.renewing
+            && !c.rooms_down
+            && c.missed_arrived == c.missed
     }
 
     fn catch_up_sign(&mut self, missing: bool) {
@@ -270,6 +306,23 @@ impl Workspace {
         if ends {
             t.release();
         }
+    }
+}
+
+/// Whether stream `name` (as in `Degraded`) brings what the rooms of the
+/// workspace and their encryption go by: the rooms, the subscriptions, the
+/// settings.
+fn brings_rooms(name: &str) -> bool {
+    let Some((stream, event)) = name.split_once(':') else {
+        return false;
+    };
+    match stream {
+        streams::NOTIFY_USER => matches!(
+            event.rsplit_once('/'),
+            Some((_, "rooms-changed" | "subscriptions-changed"))
+        ),
+        streams::NOTIFY_ALL => event == "public-settings-changed",
+        _ => false,
     }
 }
 
@@ -384,6 +437,90 @@ mod tests {
         ws.apply_connection(C::Connected);
         ws.connection_lost();
         assert!(!ws.rooms_are_live());
+    }
+
+    /// Events missed on a connection that lasts: the rooms are live again once
+    /// a sync that started after the last sign has arrived and no stream that
+    /// brings them is down. `is_up_to_date`, which sends wait for, stays.
+    /// Seen red with the connection alone.
+    #[test]
+    fn rooms_are_not_live_while_events_may_be_missing() {
+        use super::super::ConnectionState as C;
+        let live = || {
+            let mut ws = Workspace::new();
+            ws.session_ready();
+            ws.apply_connection(C::Connected);
+            ws.note_sync_started();
+            ws.note_sync_arrived();
+            assert!(ws.rooms_are_live());
+            ws
+        };
+        let sync = |ws: &mut Workspace| {
+            ws.note_sync_started();
+            ws.note_sync_arrived();
+        };
+        for reason in [
+            ResyncReason::Overflow,
+            ResyncReason::Lagged {
+                stream: "s".into(),
+                dropped: 1,
+            },
+            ResyncReason::StreamsRestored,
+            ResyncReason::TokenRefused,
+        ] {
+            let mut ws = live();
+            // One that runs already does not count.
+            ws.note_sync_started();
+            ws.resync_sign(&reason, true);
+            assert!(!ws.rooms_are_live(), "{reason:?}");
+            ws.note_sync_arrived();
+            assert!(!ws.rooms_are_live(), "{reason:?}");
+            assert!(ws.is_up_to_date(), "{reason:?}");
+            sync(&mut ws);
+            assert!(ws.rooms_are_live(), "{reason:?}");
+        }
+        // Resynced before the subscriptions were all renewed: once more after.
+        let mut ws = live();
+        ws.connection_lost();
+        ws.resync_sign(&ResyncReason::Reconnected, false);
+        sync(&mut ws);
+        assert!(ws.is_up_to_date() && !ws.rooms_are_live());
+        ws.resync_sign(&ResyncReason::Reconnected, true);
+        assert!(!ws.rooms_are_live());
+        sync(&mut ws);
+        assert!(ws.rooms_are_live());
+        for name in [
+            "stream-notify-user:me/rooms-changed",
+            "stream-notify-user:me/subscriptions-changed",
+            "stream-notify-all:public-settings-changed",
+        ] {
+            let mut ws = live();
+            ws.streams_down(&[name.to_owned()]);
+            assert!(!ws.rooms_are_live(), "{name}");
+            sync(&mut ws);
+            assert!(!ws.rooms_are_live(), "{name} is still down");
+            ws.streams_down(&[]);
+            assert!(!ws.rooms_are_live(), "{name}: before its resync");
+            assert!(ws.is_up_to_date(), "{name}");
+            ws.resync_sign(&ResyncReason::StreamsRestored, true);
+            sync(&mut ws);
+            assert!(ws.rooms_are_live(), "{name}");
+            ws.streams_down(&[name.to_owned()]);
+            ws.session_ready();
+            sync(&mut ws);
+            assert!(ws.rooms_are_live(), "{name}: a new session");
+        }
+        for name in [
+            "stream-room-messages:__my_messages__",
+            "stream-room-messages:r1",
+            "stream-notify-room:r1/deleteMessage",
+            "stream-notify-user:me/notification",
+            "stream-notify-logged:user-status",
+        ] {
+            let mut ws = live();
+            ws.streams_down(&[name.to_owned()]);
+            assert!(ws.rooms_are_live(), "{name}");
+        }
     }
 
     /// The bulk unset of `messagesRead` moves `_updatedAt`, so a sync from a

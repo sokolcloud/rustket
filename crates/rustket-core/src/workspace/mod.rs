@@ -366,6 +366,8 @@ pub struct Workspace {
     owed: crate::sync::Owed,
     /// Signs of missed events for the open rooms' catch-up times.
     catch_up: catch_up::CatchUp,
+    /// What the server just said of rooms, for the files that go as they are.
+    pub(crate) rooms_said: crate::e2e::outgoing::RoomsSaid,
     changes: Changes,
     revisions: [u64; Dirty::BITS],
     /// Ids of messages per room whose shown version arrived as an ephemeral

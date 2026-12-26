@@ -378,11 +378,11 @@ e2e.files_unencrypted_refused:
   th: "ไม่สามารถส่งไฟล์แบบไม่เข้ารหัสในห้องที่เข้ารหัสได้"
   zh: "在加密聊天室中不能发送未加密的文件"
 e2e.upload_encryption_changed:
-  en: "The room's encryption changed while the file was being uploaded, so it was not sent. Send it again."
-  ru: "Пока файл загружался, шифрование комнаты изменилось, поэтому он не отправлен. Отправьте его ещё раз."
-  es: "El cifrado de la sala cambió mientras se subía el archivo, por lo que no se envió. Envíalo de nuevo."
-  th: "การเข้ารหัสของห้องเปลี่ยนไประหว่างอัปโหลดไฟล์ จึงไม่ได้ส่งไฟล์ โปรดส่งอีกครั้ง"
-  zh: "上传文件期间聊天室的加密状态发生了变化，因此文件未发送。请重新发送。"
+  en: "The encryption of this room has changed, so the file was not sent. Send it again."
+  ru: "Шифрование комнаты изменилось, поэтому файл не отправлен. Отправьте его ещё раз."
+  es: "El cifrado de la sala ha cambiado, por lo que el archivo no se envió. Envíalo de nuevo."
+  th: "การเข้ารหัสของห้องเปลี่ยนไปแล้ว จึงไม่ได้ส่งไฟล์ โปรดส่งอีกครั้ง"
+  zh: "聊天室的加密状态已发生变化，因此文件未发送。请重新发送。"
 e2e.send_blocked:
   en: "The room's encryption key is not available yet, so nothing can be sent"
   ru: "Ключ шифрования комнаты пока недоступен, отправка невозможна"

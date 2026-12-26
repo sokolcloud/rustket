@@ -248,9 +248,15 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   - `title_link_download: true`.
 
   A file without step 2 is never posted: the server keeps it with `expiresAt` 24 h ahead and a
-  job deletes it after that. So the client asks once more before step 2 of a file sent as it is
-  whether the room still takes it so, by `GET rooms.info?roomId=` (`room.encrypted`) when no live
-  session keeps the room current.
+  job deletes it after that. So the client asks before step 1 and again before step 2 of a file
+  sent as it is whether the room still takes it so, by `GET rooms.info?roomId=`
+  (`room.encrypted`) when no live session keeps the room current. The server limits each of the
+  three endpoints by default to 10 requests a minute for one address. So an answer also serves
+  the question before step 1 of the room's next files, for 10 s from its request (before step 2
+  the room is always read anew; an answer that arrives after a newer one goes by the stricter of
+  the two), and a limited read
+  is repeated after the time the server names (10 s without one, at most 60 s at once and 120 s in
+  all), unless a live session answers the question before.
 - `/file-upload/...` without auth → 403. It works with the `X-User-Id` / `X-Auth-Token` headers,
   with `rc_uid` / `rc_token` cookies, or with `?rc_uid=&rc_token=` query params. The client sends the
   headers, and only to its own server.

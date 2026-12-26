@@ -15,9 +15,11 @@
 //! (which stops the keys' manager) does not take it away; the running
 //! attempt owns it then. Whether it may go out is still decided at its start
 //! ([`room_checks`]), and the key of its confirm once the file is at the
-//! server ([`confirm_key`]). An upload that goes as it is asks once more at
-//! that point whether it still may ([`confirm_plain`]); where no live session
-//! keeps the room current, its task reads the room from the server first.
+//! server ([`confirm_key`]). An upload that goes as it is asks twice more
+//! whether it still may ([`goes_plain`]): before its first byte leaves and
+//! before its confirm; where no live session keeps the room current, its task
+//! reads the room from the server (`outgoing::plain_next`: a word of the last
+//! seconds serves the first question, never the second).
 //!
 //! Nothing of the user's file (path, name, type, text, description) reaches
 //! a log line, an error text or a `Debug` output.
@@ -32,7 +34,7 @@ use rocketchat::rest::{Bytes, ProgressFn, UploadRequest, UploadSource};
 use rustket_core::Workspace;
 use rustket_core::e2e::UploadSealer;
 use rustket_core::e2e::outgoing::{
-    self, Blocked, UploadMode, UploadRefusal, confirms_plain, kept_key_serves, newer_key_known,
+    self, Blocked, PlainStep, RoomSaid, UploadMode, UploadRefusal, kept_key_serves, newer_key_known,
 };
 use rustket_core::files::{UploadBlock, direct_uploads_off, mime_for, upload_block};
 
@@ -210,15 +212,16 @@ pub(crate) enum UpDone {
         held: UploadSealer,
         reply: oneshot::Sender<Result<UploadSealer, FfiError>>,
     },
-    /// The file of an upload that goes as it is is at the server: `reply`
-    /// says whether it may be confirmed. `server`: whether the room is
-    /// encrypted, once the upload read it ([`PlainConfirm::ReadRoom`]).
-    UploadedPlain {
+    /// An upload that goes as it is is about to send its file, or to confirm
+    /// it (`step`): `reply` says whether it may. `said`: what the server said
+    /// of the room, once the upload read it ([`PlainNext::ReadRoom`]).
+    AsksPlain {
         epoch: u64,
         id: String,
         attempt: u64,
-        server: Option<bool>,
-        reply: oneshot::Sender<Result<PlainConfirm, FfiError>>,
+        step: PlainStep,
+        said: Option<RoomSaid>,
+        reply: oneshot::Sender<Result<PlainNext, FfiError>>,
     },
     Ended {
         epoch: u64,
@@ -228,9 +231,9 @@ pub(crate) enum UpDone {
     },
 }
 
-/// What an upload whose file went as it is does next.
-pub(crate) enum PlainConfirm {
-    Confirm,
+/// What an upload that goes as it is does next.
+pub(crate) enum PlainNext {
+    Go,
     /// The room may have changed unseen: the upload reads it over this client
     /// and asks again with what the server says.
     ReadRoom(RestClient),
@@ -729,16 +732,13 @@ fn start(actor: &mut Actor, i: usize, rest: RestClient) {
     req.tmid = e.tmid.clone();
     req.progress = Some(progress(tx.clone(), epoch, id.clone(), attempt));
     let path = e.path.clone();
-    let may_confirm = ask_confirm_plain(tx.clone(), epoch, rid.clone(), id.clone(), attempt);
+    let ask = {
+        let (tx, rid, id) = (tx.clone(), rid.clone(), id.clone());
+        move |step| ask_plain(tx.clone(), epoch, rid.clone(), id.clone(), attempt, step)
+    };
     e.state = State::Uploading {
         sent: 0,
-        _task: spawn(
-            tx,
-            epoch,
-            id,
-            attempt,
-            run(rest, rid, path, req, may_confirm),
-        ),
+        _task: spawn(tx, epoch, id, attempt, run(rest, rid, path, req, ask)),
     };
 }
 
@@ -815,56 +815,66 @@ fn confirm_key(actor: &Actor, i: usize, held: UploadSealer) -> Result<UploadSeal
     outgoing::confirm_key(&actor.ws, &e.rid, held, e.suspended).ok_or(FfiError::EncryptionRequired)
 }
 
-/// Asks the actor whether an upload that went as it is may be confirmed
-/// ([`confirm_plain`]), reading its room from the server when told to. A room
-/// that cannot be read fails the upload as a failed confirm does.
-async fn ask_confirm_plain(
+/// Asks the actor whether an upload that goes as it is may take its next step
+/// ([`goes_plain`]), reading its room from the server when told to. A read the
+/// server limits waits here, in the upload's own task, and asks the actor again
+/// meanwhile (`outgoing::ask_plain`); a room that cannot be read fails the
+/// upload as a failed confirm does.
+async fn ask_plain(
     tx: tokio::sync::mpsc::UnboundedSender<Done>,
     epoch: u64,
     rid: String,
     id: String,
     attempt: u64,
+    step: PlainStep,
 ) -> Result<(), Fail> {
-    let mut server = None;
-    loop {
+    let ask = |said| {
         let (reply, answer) = oneshot::channel();
-        let _ = tx.send(Done::Room(RoomDone::Upload(UpDone::UploadedPlain {
+        let _ = tx.send(Done::Room(RoomDone::Upload(UpDone::AsksPlain {
             epoch,
             id: id.clone(),
             attempt,
-            server,
+            step,
+            said,
             reply,
         })));
-        let next = answer
-            .await
-            .unwrap_or(Err(FfiError::AccountStopped))
-            .map_err(Fail::Error)?;
-        match next {
-            PlainConfirm::Confirm => return Ok(()),
-            PlainConfirm::ReadRoom(rest) => {
-                server = Some(rest.rooms_info(&rid).await?.encrypted == Some(true));
+        async {
+            let next = answer.await.unwrap_or(Err(FfiError::AccountStopped));
+            match next.map_err(Fail::Error)? {
+                PlainNext::Go => Ok(None),
+                PlainNext::ReadRoom(rest) => Ok(Some(rest)),
             }
         }
-    }
+    };
+    let rid = &rid;
+    let read = |rest: RestClient| async move { rest.rooms_info(rid).await };
+    outgoing::ask_plain(ask, read).await
 }
 
-/// Whether running upload `i`, whose file went as it is, may be confirmed
-/// (`outgoing::confirms_plain`), else the refusal its start would give now. A
-/// room that encrypts files by now refuses too: a retry sends it encrypted.
+/// Whether running upload `i`, which goes as it is, may send its file, or
+/// confirm it (`outgoing::plain_next`), else the refusal its start would
+/// give now. A room that encrypts files by now refuses too: a retry sends it
+/// encrypted.
 /// Without a session that keeps the room current (suspended, reconnecting, not
 /// caught up yet) a yes waits for the room as the server has it; what that
-/// says (`server`) serves this decision only, the workspace learns the room by
-/// its next sync.
-fn confirm_plain(actor: &Actor, i: usize, server: Option<bool>) -> Result<PlainConfirm, FfiError> {
+/// says (`said`) serves these questions only, the workspace learns the room by
+/// its next sync. `is_catching_up` waits for more than the core's
+/// `rooms_are_live`: also after a stream went down that brings no room.
+fn goes_plain(
+    actor: &mut Actor,
+    i: usize,
+    step: PlainStep,
+    said: Option<RoomSaid>,
+) -> Result<PlainNext, FfiError> {
+    let live = actor.ws.rooms_are_live() && !is_catching_up(actor);
     let e = &actor.rooms.uploads.entries[i];
     let mode = crate::dto::encryption::upload_mode(&actor.ws, &e.rid);
-    if confirms_plain(&actor.ws, &e.rid, &mode, e.readable, server) {
-        let live = actor.ws.rooms_are_live() && !is_catching_up(actor);
-        return if live || server.is_some() {
-            Ok(PlainConfirm::Confirm)
-        } else {
-            asset_client(actor).map(PlainConfirm::ReadRoom)
-        };
+    match outgoing::plain_next(&mut actor.ws, &e.rid, &mode, e.readable, step, said, live) {
+        Some(outgoing::PlainNext::Go) => return Ok(PlainNext::Go),
+        Some(outgoing::PlainNext::ReadRoom) => {
+            return asset_client(actor).map(PlainNext::ReadRoom);
+        }
+        None => {}
     }
     Err(match mode {
         UploadMode::Plain | UploadMode::Readable | UploadMode::Encrypt(_) => {
@@ -902,13 +912,16 @@ fn spawn(
     Task(task.abort_handle())
 }
 
-async fn run(
+/// Sends the file and confirms it. `ask`, whether it may go as it is, is
+/// asked before each of the two.
+async fn run<F: Future<Output = Result<(), Fail>>>(
     rest: RestClient,
     rid: String,
     path: PathBuf,
     mut req: UploadRequest,
-    may_confirm: impl Future<Output = Result<(), Fail>>,
+    ask: impl Fn(PlainStep) -> F,
 ) -> Result<Message, Fail> {
+    ask(PlainStep::Leaves).await?;
     // Looked at again before it is opened (a start comes later than the
     // check, a retry reads the path again): opening a pipe would wait.
     if !tokio::fs::metadata(&path)
@@ -928,7 +941,8 @@ async fn run(
         stream: file_stream(file, len),
         len,
     };
-    rest.upload_file_asking(&rid, req, may_confirm).await
+    rest.upload_file_asking(&rid, req, ask(PlainStep::Confirm))
+        .await
 }
 
 /// The first `len` bytes of `file` in chunks of [`CHUNK`].
@@ -1101,11 +1115,12 @@ pub(super) fn done(actor: &mut Actor, done: UpDone) {
                 let _ = reply.send(confirm_key(actor, i, held));
             }
         }
-        UpDone::UploadedPlain {
+        UpDone::AsksPlain {
             epoch,
             id,
             attempt,
-            server,
+            step,
+            said,
             reply,
         } => {
             // As above.
@@ -1117,7 +1132,7 @@ pub(super) fn done(actor: &mut Actor, done: UpDone) {
                     .iter()
                     .position(|e| e.id == id && e.attempt == attempt)
             {
-                let _ = reply.send(confirm_plain(actor, i, server));
+                let _ = reply.send(goes_plain(actor, i, step, said));
             }
         }
         UpDone::Ended {
@@ -1604,6 +1619,20 @@ mod tests {
             match &self.only().state {
                 State::Failed(error) => Some(error.kind.clone()),
                 _ => None,
+            }
+        }
+
+        /// The results of the actor's work, applied, up to the answer that
+        /// lets the only upload send its file.
+        fn until_the_file_goes(&mut self) {
+            loop {
+                if let Done::Room(RoomDone::Upload(d)) = next_done(&mut self.actor) {
+                    let asked = matches!(d, UpDone::AsksPlain { .. });
+                    done(&mut self.actor, d);
+                    if asked {
+                        return;
+                    }
+                }
             }
         }
 
@@ -2212,6 +2241,7 @@ mod tests {
             r.actor.rooms.uploads.entries.push(e);
             pump(&mut r.actor);
             assert!(matches!(r.only().state, State::Uploading { .. }));
+            r.until_the_file_goes();
         };
         let changed = K::Refused {
             refusal: Refusal::EncryptionChanged,
@@ -2338,6 +2368,7 @@ mod tests {
             r.actor.rooms.uploads.entries.push(e);
             pump(&mut r.actor);
             assert!(matches!(r.only().state, State::Uploading { .. }));
+            r.until_the_file_goes();
             *r.server.room.lock().unwrap() = room;
             match link {
                 Link::Live => {}
@@ -2375,6 +2406,209 @@ mod tests {
                 assert!(r.actor.rooms.uploads.entries.is_empty(), "{case}");
                 assert_eq!(r.server.to("rooms.mediaconfirm").len(), 1);
             }
+            drop(r.rk);
+        }
+    }
+
+    /// A file that goes as it is and gets its turn while no live session keeps
+    /// the room current leaves the device only by the room as the server has
+    /// it: nothing of one that is encrypted there by now (which a retry soon
+    /// after takes from the first answer) or cannot be read, at a retry
+    /// neither, unless the person agreed to this file. A live session reads
+    /// nothing. Seen red without the question before the file.
+    #[test]
+    fn a_plain_file_is_sent_by_the_room_of_the_server_without_a_session() {
+        use crate::ErrorKind as K;
+        use rustket_core::e2e::memory::Why;
+        if crate::tests::proxied() {
+            return;
+        }
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Link {
+            Live,
+            Suspended,
+            Reconnecting,
+            CatchingUp,
+        }
+        let cut = |r: &mut Ready, link: Link| match link {
+            Link::Live => {}
+            Link::Suspended => r.suspend(),
+            Link::Reconnecting => {
+                let state = ConnectionState::Reconnecting {
+                    attempt: 1,
+                    reason: None,
+                };
+                r.actor.ws.apply_connection(state);
+            }
+            Link::CatchingUp => start_catch_up(&mut r.actor),
+        };
+        let steps = |r: &Ready| {
+            let got = r.server.got();
+            let step = |g: &Got| {
+                ["rooms.info", "rooms.media/", "rooms.mediaconfirm"]
+                    .into_iter()
+                    .find(|s| g.1.contains(s))
+            };
+            got.iter().filter_map(step).collect::<Vec<_>>()
+        };
+        const INFO: &str = "rooms.info";
+        const SENT: [&str; 4] = [INFO, "rooms.media/", INFO, "rooms.mediaconfirm"];
+        let changed = K::Refused {
+            refusal: Refusal::EncryptionChanged,
+        };
+        for link in [
+            Link::Live,
+            Link::Suspended,
+            Link::Reconnecting,
+            Link::CatchingUp,
+        ] {
+            for room in [Some(true), Some(false), None] {
+                let case = format!("{link:?} {room:?}");
+                let mut r = ready();
+                let _rt = runtime::runtime().unwrap().enter();
+                let path = host_file("s.txt", b"hedgewick bytes");
+                set(&mut r.actor, "E2E_Allow_Unencrypted_Messages", true);
+                let mut off = encrypted_room(&r.key.kid);
+                off.encrypted = Some(false);
+                r.actor.ws.apply_room(Change::Updated, off);
+                assert!(r.actor.ws.agree_to_readable(RID, Why::RoomOff));
+                cut(&mut r, link);
+                *r.server.room.lock().unwrap() = room;
+                r.server.got().clear();
+                let e = r.entry(&path, None);
+                r.actor.rooms.uploads.entries.push(e);
+                pump(&mut r.actor);
+                r.until_the_end();
+                if link == Link::Live {
+                    assert_eq!(steps(&r), [SENT[1], SENT[3]], "{case}");
+                    drop(r.rk);
+                    continue;
+                }
+                if room != Some(false) {
+                    for tries in 1..=2 {
+                        let reads = if room.is_some() { 1 } else { tries };
+                        assert_eq!(steps(&r), vec![INFO; reads], "{case}");
+                        let why = r.failure().unwrap();
+                        assert_eq!(why == changed, room.is_some(), "{case}: {why:?}");
+                        for (_, path, body) in r.server.got().iter() {
+                            let body = String::from_utf8_lossy(body);
+                            for word in ["hedgewick", "secret-name"] {
+                                assert!(!path.contains(word) && !body.contains(word));
+                            }
+                        }
+                        if tries == 2 {
+                            if room.is_some() {
+                                break;
+                            }
+                            *r.server.room.lock().unwrap() = Some(false);
+                            r.server.got().clear();
+                        }
+                        run_op(&mut r.actor, RID, None, "upload-x", UploadOp::Retry).unwrap();
+                        r.until_the_end();
+                    }
+                }
+                if room == Some(true) {
+                    drop(r.rk);
+                    continue;
+                }
+                assert!(r.actor.rooms.uploads.entries.is_empty(), "{case}");
+                assert_eq!(steps(&r), SENT, "{case}");
+                drop(r.rk);
+            }
+            // Agreed to: it goes readable into the encrypted room.
+            let mut r = ready();
+            let _rt = runtime::runtime().unwrap().enter();
+            let path = host_file("y.txt", b"plain bytes");
+            set(&mut r.actor, "E2E_Allow_Unencrypted_Messages", true);
+            set(&mut r.actor, "E2E_Enable_Encrypt_Files", false);
+            if link != Link::Suspended {
+                cut(&mut r, link);
+            }
+            *r.server.room.lock().unwrap() = Some(true);
+            let mut e = r.entry(&path, None);
+            e.readable = true;
+            r.actor.rooms.uploads.entries.push(e);
+            pump(&mut r.actor);
+            if link == Link::Suspended {
+                // Its turn came just before; the question comes after.
+                cut(&mut r, link);
+            }
+            r.until_the_end();
+            assert!(r.actor.rooms.uploads.entries.is_empty(), "{link:?}");
+            assert_eq!(r.server.to("rooms.mediaconfirm").len(), 1, "{link:?}");
+            drop(r.rk);
+        }
+    }
+
+    /// What the server said of a room without a session answers the next files
+    /// of that room for 10 s, "encrypted" too, and never a confirm, another
+    /// room's file or a file of the next session. Seen red without the kept
+    /// word, and with a confirm that takes it.
+    #[test]
+    fn the_servers_word_serves_the_next_file_and_no_confirm() {
+        const LEAVES: PlainStep = PlainStep::Leaves;
+        const CONFIRM: PlainStep = PlainStep::Confirm;
+        for encrypted in [false, true] {
+            let mut r = ready();
+            let path = host_file("w.txt", b"plain bytes");
+            {
+                let _rt = runtime::runtime().unwrap().enter();
+                set(&mut r.actor, "E2E_Allow_Unencrypted_Messages", true);
+                let mut off = encrypted_room(&r.key.kid);
+                off.encrypted = Some(false);
+                r.actor.ws.apply_room(Change::Updated, off.clone());
+                off.id = "r2".into();
+                r.actor.ws.apply_room(Change::Updated, off);
+                let why = rustket_core::e2e::memory::Why::RoomOff;
+                assert!(r.actor.ws.agree_to_readable(RID, why));
+                r.suspend();
+            }
+            let e = r.entry(&path, None);
+            r.actor.rooms.uploads.entries.push(e);
+            let mut other = r.entry(&path, None);
+            other.rid = "r2".into();
+            r.actor.rooms.uploads.entries.push(other);
+            let actor = &mut r.actor;
+            let secs = Duration::from_secs;
+            let said = async || {
+                let room = RcRoom {
+                    encrypted: Some(encrypted),
+                    ..Default::default()
+                };
+                let read = RoomSaid::read(std::future::ready(Ok(room))).await;
+                Some(read.unwrap())
+            };
+            let reads = |r| matches!(r, Ok(PlainNext::ReadRoom(_)));
+            let by_word = |r: Result<PlainNext, FfiError>| match r {
+                Ok(PlainNext::Go) => !encrypted,
+                Ok(PlainNext::ReadRoom(_)) => false,
+                Err(e) => encrypted && e == refused(Refusal::EncryptionChanged),
+            };
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap()
+                .block_on(async {
+                    assert!(reads(goes_plain(actor, 0, LEAVES, None)));
+                    let word = said().await;
+                    assert!(by_word(goes_plain(actor, 0, CONFIRM, word)));
+                    assert!(by_word(goes_plain(actor, 0, LEAVES, None)));
+                    assert!(reads(goes_plain(actor, 1, LEAVES, None)), "another room");
+                    tokio::time::advance(secs(9)).await;
+                    assert!(by_word(goes_plain(actor, 0, LEAVES, None)), "at 9 s");
+                    assert!(reads(goes_plain(actor, 0, CONFIRM, None)));
+                    tokio::time::advance(secs(2)).await;
+                    assert!(reads(goes_plain(actor, 0, LEAVES, None)), "at 11 s");
+                    let word = said().await;
+                    assert!(by_word(goes_plain(actor, 0, LEAVES, word)));
+                    assert!(by_word(goes_plain(actor, 0, LEAVES, None)));
+                    tokio::time::advance(secs(1)).await;
+                    let ready = rocketchat::SessionEvent::Ready { me: Box::default() };
+                    rustket_core::session::apply_event(&mut actor.ws, &ready);
+                    let again = goes_plain(actor, 0, LEAVES, None);
+                    assert!(reads(again), "a new session");
+                });
             drop(r.rk);
         }
     }
