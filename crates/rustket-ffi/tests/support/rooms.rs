@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use rocketchat::RcDate;
 use rustket_ffi::room::{Room, RoomObserver};
 use rustket_ffi::{
-    Account, Delivery, FfiError, MessageRow, RoomClosedReason, Rustket, TimelineSnapshot, UploadRow,
+    Account, Delivery, FfiError, MessageRow, RoomClosedReason, Rustket, TimelineSnapshot,
+    UploadRow, UploadState,
 };
 use rustket_ffi::{ThreadFilter, ThreadList, ThreadListObserver, ThreadListSnapshot};
 use serde_json::{Value, json};
@@ -520,6 +521,16 @@ impl RoomRec {
 
     /// Waits (at most [`WAIT`]) until `f` finds something in what was seen.
     pub fn wait<R>(&self, what: &str, f: impl Fn(&RoomSeen) -> Option<R>) -> R {
+        self.wait_or(what, f, |_| String::new())
+    }
+
+    /// [`Self::wait`]; its failure also says what `last` tells of what was seen.
+    fn wait_or<R>(
+        &self,
+        what: &str,
+        f: impl Fn(&RoomSeen) -> Option<R>,
+        last: impl Fn(&RoomSeen) -> String,
+    ) -> R {
         let deadline = Instant::now() + WAIT;
         let mut seen = self.seen.lock().unwrap();
         loop {
@@ -528,7 +539,7 @@ impl RoomRec {
             }
             let left = deadline
                 .checked_duration_since(Instant::now())
-                .unwrap_or_else(|| panic!("timed out waiting for {what}"));
+                .unwrap_or_else(|| panic!("timed out waiting for {what}{}", last(&seen)));
             seen = self.changed.wait_timeout(seen, left).unwrap().0;
         }
     }
@@ -542,9 +553,18 @@ impl RoomRec {
         self.wait(what, |s| s.timelines.last().filter(|t| pred(t)).cloned())
     }
 
-    /// The newest upload list received, once it satisfies `pred`.
+    /// The newest upload list received, once it satisfies `pred`. A wait that
+    /// fails says what the last lists were, by ids and states only.
     pub fn wait_uploads(&self, what: &str, pred: impl Fn(&[UploadRow]) -> bool) -> Vec<UploadRow> {
-        self.wait(what, |s| s.uploads.last().filter(|u| pred(u)).cloned())
+        self.wait_or(
+            what,
+            |s| s.uploads.last().filter(|u| pred(u)).cloned(),
+            |s| {
+                let from = s.uploads.len().saturating_sub(LISTS_TOLD);
+                let lists = s.uploads[from..].iter().map(|u| upload_states(u));
+                format!("; the last lists: {}", lists.collect::<Vec<_>>().join(" "))
+            },
+        )
     }
 
     pub fn closed(&self) -> Vec<RoomClosedReason> {
@@ -554,6 +574,23 @@ impl RoomRec {
     pub fn timelines(&self) -> usize {
         self.seen.lock().unwrap().timelines.len()
     }
+}
+
+/// How many upload lists a failed [`RoomRec::wait_uploads`] tells.
+const LISTS_TOLD: usize = 6;
+
+/// `rows` by ids and states: no name of a file, no text of an error.
+fn upload_states(rows: &[UploadRow]) -> String {
+    let row = |u: &UploadRow| {
+        let state = match &u.state {
+            UploadState::Waiting => "waiting".to_owned(),
+            UploadState::Uploading => "uploading".to_owned(),
+            UploadState::Failed { error } => format!("failed {:?}", error.kind),
+        };
+        let asks = if u.asks { ", asks" } else { "" };
+        format!("{} {state}{asks}", u.id)
+    };
+    format!("[{}]", rows.iter().map(row).collect::<Vec<_>>().join("; "))
 }
 
 impl RoomObserver for RoomRec {

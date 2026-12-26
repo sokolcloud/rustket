@@ -60,6 +60,17 @@ fn ok() -> Reply {
 /// The mock with the test rooms, E2E on, the interop keys on the server and
 /// `ENC` keyed (its key wrapped in the subscription).
 fn mock() -> (MockRc, Arc<RoomsMock>) {
+    mock_with(true)
+}
+
+/// [`mock`]; `ENC` is encrypted, or was once and is not any more.
+///
+/// The keys' manager hears of a room's changes a moment after the workspace.
+/// While it is behind with a room that goes off and on again, a header can
+/// show files allowed by what the manager knew before, and a file that starts
+/// a moment later is refused `EncryptionRequired`. A test that waits for a
+/// room to encrypt begins with one that does not.
+fn mock_with(encrypted: bool) -> (MockRc, Arc<RoomsMock>) {
     let mock = MockRc::start();
     let rooms = RoomsMock::install(&mock);
     mock.set_setting("E2E_Enable", json!(true));
@@ -82,6 +93,7 @@ fn mock() -> (MockRc, Arc<RoomsMock>) {
         .map(|mut r| {
             if r["_id"] == ENC {
                 r["e2eKeyId"] = json!(field("room_kid"));
+                r["encrypted"] = json!(encrypted);
             }
             r
         })
@@ -2418,11 +2430,10 @@ fn a_waiting_file_does_not_go_readable_into_an_encrypted_room() {
     if proxied() {
         return;
     }
-    let (mock, _rooms) = mock();
+    let (mock, _rooms) = mock_with(false);
     let gate = Gate::new();
     upload_routes(&mock, Some(held_media(&gate)));
     let r = reader(&mock, "e2e-files-turned", true);
-    room_says(&mock, false, 1);
     r.obs.wait_timeline("asked", asks_room_off);
     assert_eq!(agree_room_off(&r.room), Ok(()));
     let file = |name: &str, word: &str| {
@@ -2434,7 +2445,7 @@ fn a_waiting_file_does_not_go_readable_into_an_encrypted_room() {
     let waiting = file("b3.bin", "plainword");
     live_setting(&mock, "E2E_Enable_Encrypt_Files", false);
     live_setting(&mock, "E2E_Allow_Unencrypted_Messages", true);
-    room_says(&mock, true, 2);
+    room_says(&mock, true, 1);
     r.obs.wait_timeline("files go readable", |t| {
         t.header.encryption.marked
             && t.header.upload == UploadAvailability::Allowed

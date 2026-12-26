@@ -4570,8 +4570,10 @@ host last got matches what `send_file` does then. A setting that changes
 between the host's reading and its call is caught by `FileOptions.readable`
 (default false), which a host passes only from the button "Send
 unencrypted": without it a file that would go out readable by the same rule
-(`outgoing::file_goes_readable`) is `Refused { EncryptionChanged }` when it is
-accepted, at its start and at a retry, its texts with it. A file that goes as it
+(`UploadMode::Readable`) is `Refused { EncryptionChanged }` when it is
+accepted, at its start and at a retry, its texts with it. Each of these reads the mode
+once and goes by that value alone: the keys' manager changes beside the account's
+actor, so a second look may tell another moment. A file that goes as it
 is is decided on once more when its bytes are at the server, before
 `rooms.mediaConfirm` posts it with its texts (`uploads::confirm_plain`): in a room
 that encrypts files by then (a retry goes encrypted), or where it would go out

@@ -491,10 +491,11 @@ impl Uploads {
                 let Some(d) = &mut self.dialog else {
                     return Action::none();
                 };
+                // One look for the whole step: the keys' manager changes
+                // beside it.
+                let mode = crate::e2e::outgoing::upload_mode(ctx.workspace, ctx.rid);
                 // The dialog shows the warning and its button from now on.
-                if !d.readable_ok
-                    && crate::e2e::outgoing::file_goes_readable(ctx.workspace, ctx.rid)
-                {
+                if !d.readable_ok && matches!(mode, crate::e2e::outgoing::UploadMode::Readable) {
                     return Action::none();
                 }
                 let Some(file) = d.current().cloned() else {
@@ -511,10 +512,8 @@ impl Uploads {
                 // the whole message again before the file goes out).
                 if super::composer::text::too_many_bytes(&text)
                     || super::composer::text::too_many_bytes(d.description.trim())
-                    || (matches!(
-                        crate::e2e::outgoing::upload_mode(ctx.workspace, ctx.rid),
-                        crate::e2e::outgoing::UploadMode::Encrypt(_)
-                    ) && crate::e2e::outgoing::too_large(ctx.workspace, ctx.rid, &text))
+                    || (matches!(mode, crate::e2e::outgoing::UploadMode::Encrypt(_))
+                        && crate::e2e::outgoing::too_large(ctx.workspace, ctx.rid, &text))
                 {
                     return Action::effect(super::composer::too_many_bytes());
                 }
@@ -540,12 +539,13 @@ impl Uploads {
                     return Action::task(task);
                 }
                 // Encrypted rooms: encrypted upload, or refused (§7.8).
-                let e2e = match crate::e2e::outgoing::upload_mode(ctx.workspace, ctx.rid) {
+                let e2e = match mode {
                     crate::e2e::outgoing::UploadMode::Refused(why) => {
                         return Action::effect(toast_error(why));
                     }
                     crate::e2e::outgoing::UploadMode::Encrypt(m) => Some(m),
-                    crate::e2e::outgoing::UploadMode::Plain => None,
+                    crate::e2e::outgoing::UploadMode::Plain
+                    | crate::e2e::outgoing::UploadMode::Readable => None,
                 };
                 // Keep the file (and the edited fields) when it cannot go out now.
                 let Some(rest) = ctx.rest() else {

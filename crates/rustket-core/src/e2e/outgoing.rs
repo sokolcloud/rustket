@@ -237,9 +237,18 @@ pub fn edit_refusal(ws: &Workspace, rid: &str, block: EditBlock) -> EditRefusal 
 }
 
 /// What the upload path does in a room (§2.1 `E2E_Enable_Encrypt_Files`).
+///
+/// One answer from one look at the keys' manager, which changes beside the
+/// workspace: whoever decides about a file asks once and goes by this value.
 #[derive(Debug, Clone)]
 pub enum UploadMode {
+    /// As it is: the room does not encrypt, or encryption is off on the
+    /// server and the person has agreed to that.
     Plain,
+    /// As it is although the room is encrypted: the server does not encrypt
+    /// files, or this device cannot. It needs a warning and a button of its
+    /// own, and goes out only by them.
+    Readable,
     Encrypt(E2eManager),
     /// Refused, with the reason.
     Refused(UploadRefusal),
@@ -266,37 +275,35 @@ pub fn upload_mode(ws: &Workspace, rid: &str) -> UploadMode {
 pub fn upload_mode_with(ws: &Workspace, rid: &str, mode: Mode) -> UploadMode {
     let s = settings(ws);
     match mode {
-        Mode::Plain | Mode::Unencrypted => {
-            // Files are refused even with E2E off when the room is encrypted
-            // and files must not be sent unencrypted (web behaviour).
-            if room_encrypted(ws, rid) && !s.encrypt_files && !s.allow_unencrypted {
-                UploadMode::Refused(UploadRefusal::FilesMustBeEncrypted)
-            } else {
-                UploadMode::Plain
-            }
+        // Files are refused even with E2E off when the room is encrypted
+        // and files must not be sent unencrypted (web behaviour).
+        Mode::Plain | Mode::Unencrypted
+            if room_encrypted(ws, rid) && !s.encrypt_files && !s.allow_unencrypted =>
+        {
+            UploadMode::Refused(UploadRefusal::FilesMustBeEncrypted)
         }
+        Mode::Plain => UploadMode::Plain,
+        Mode::Unencrypted => UploadMode::Readable,
         Mode::Encrypt(m) if s.encrypt_files => UploadMode::Encrypt(m),
-        Mode::Encrypt(_) if s.allow_unencrypted => UploadMode::Plain,
+        Mode::Encrypt(_) if s.allow_unencrypted => UploadMode::Readable,
         Mode::Encrypt(_) => UploadMode::Refused(UploadRefusal::FilesMustBeEncrypted),
         Mode::Blocked => UploadMode::Refused(UploadRefusal::Blocked(blocked(ws, rid))),
     }
 }
 
 /// Whether a file sent to `rid` now goes out readable although the room is
-/// encrypted (the server does not encrypt files, or this device cannot): it
-/// needs a warning and a button of its own.
+/// encrypted ([`UploadMode::Readable`]), for what is shown.
 pub fn file_goes_readable(ws: &Workspace, rid: &str) -> bool {
-    matches!(mode(ws, rid), Mode::Encrypt(_) | Mode::Unencrypted)
-        && matches!(upload_mode(ws, rid), UploadMode::Plain)
+    matches!(upload_mode(ws, rid), UploadMode::Readable)
 }
 
 /// Whether a file that went to the server as it is may be confirmed, with its
 /// texts, now that it is there: `mode`, the upload mode of `rid` read again,
-/// is still [`UploadMode::Plain`]. `readable`: the person agreed that this
-/// file goes out readable although the room is encrypted; without it such a
-/// file is not confirmed ([`file_goes_readable`]). The yes holds while nothing
-/// but a running manager is missing (a suspension stopped it), where files
-/// were not encrypted or the person answered for a missing key.
+/// is [`UploadMode::Plain`], or [`UploadMode::Readable`] and the person agreed
+/// (`readable`) that this file goes out readable although the room is
+/// encrypted. The yes holds while nothing but a running manager is missing (a
+/// suspension stopped it), where files were not encrypted or the person
+/// answered for a missing key.
 ///
 /// `server`: whether the room is encrypted by the server's own word of this
 /// moment, asked for where the workspace may be behind
@@ -313,7 +320,8 @@ pub fn confirms_plain(
         return false;
     }
     match mode {
-        UploadMode::Plain => readable || !file_goes_readable(ws, rid),
+        UploadMode::Plain => true,
+        UploadMode::Readable => readable,
         UploadMode::Refused(UploadRefusal::Blocked(Blocked::NoKey)) => {
             let s = settings(ws);
             readable
@@ -730,7 +738,7 @@ mod tests {
                                 (UploadMode::Plain, Plain) => {
                                     assert!(!file_goes_readable(&w, "r"), "{case}");
                                 }
-                                (UploadMode::Plain, Hinted) => {
+                                (UploadMode::Readable, Hinted) => {
                                     assert!(encrypted && file_goes_readable(&w, "r"), "{case}");
                                 }
                                 (UploadMode::Encrypt(_), Encrypted) => {}
@@ -1438,6 +1446,18 @@ mod tests {
             assert!(!confirms(&w, false), "{key:?}");
             assert_eq!(confirms(&w, true), yes, "{key:?}");
         }
+        // The decision is of one moment: that the file goes readable needs
+        // the yes also when the manager has changed since the mode was read.
+        // Seen red with `mode` read again for it.
+        for key in [Key::Loading, Key::Locked, Key::Waiting] {
+            let mut w = ws(Some((true, true)), RoomIs::Encrypted);
+            set_key(&mut w, &mgr, Key::Ready);
+            files(&mut w, false);
+            let taken = upload_mode(&w, "r");
+            set_key(&mut w, &mgr, key);
+            assert!(!confirms_plain(&w, "r", &taken, false, None), "{key:?}");
+            assert!(confirms_plain(&w, "r", &taken, true, None), "{key:?}");
+        }
     }
 
     /// The upload modes as the web decides them, refusals as kinds: blocked
@@ -1507,7 +1527,7 @@ mod tests {
             Some(UploadRefusal::FilesMustBeEncrypted)
         );
         set(&mut w, "E2E_Allow_Unencrypted_Messages", true);
-        assert!(matches!(upload_mode(&w, "r"), UploadMode::Plain));
+        assert!(matches!(upload_mode(&w, "r"), UploadMode::Readable));
         assert!(file_goes_readable(&w, "r"), "a warning and its own button");
     }
 

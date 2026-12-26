@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Desktop and Android apps: a file sent in the moment in which an encrypted
+  room's keys changed could, rarely, be uploaded unencrypted without the
+  question that comes first on a server that does not encrypt files.
 - Desktop and Android apps: a link beside a spoiler names the host it opens
   whether the spoiler is open or not, and the host stands on the same side of
   the spoiler as its link.

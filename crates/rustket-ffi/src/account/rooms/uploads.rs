@@ -392,8 +392,7 @@ fn sealer(how: &UploadHow, rid: &str) -> Result<Option<UploadSealer>, FfiError> 
 /// room asking for it. `kept`: the key a waiting upload holds at its start;
 /// it stands in for a manager that does not run, never for the decision.
 /// `readable`: the person agreed that this file goes out as it is where the
-/// room encrypts (`outgoing::file_goes_readable`); without it such a file is
-/// refused.
+/// room encrypts (`UploadMode::Readable`); without it such a file is refused.
 fn room_checks(
     actor: &Actor,
     rid: &str,
@@ -405,8 +404,23 @@ fn room_checks(
         threads::accepts_reply(actor, rid, tmid)?;
     }
     room_writable(actor, rid)?;
-    let how = match crate::dto::encryption::upload_mode(&actor.ws, rid) {
-        UploadMode::Plain => UploadHow::Plain,
+    let mode = crate::dto::encryption::upload_mode(&actor.ws, rid);
+    by_mode(actor, rid, mode, kept, readable)
+}
+
+/// [`room_checks`] by `mode`, the one look at how the room takes files: the
+/// keys' manager changes beside the actor, so a second look could tell
+/// another moment.
+fn by_mode(
+    actor: &Actor,
+    rid: &str,
+    mode: UploadMode,
+    kept: Option<&UploadSealer>,
+    readable: bool,
+) -> Result<UploadHow, FfiError> {
+    let unasked = matches!(mode, UploadMode::Readable) && !readable;
+    let how = match mode {
+        UploadMode::Plain | UploadMode::Readable => UploadHow::Plain,
         UploadMode::Encrypt(m) => UploadHow::Encrypt(m),
         UploadMode::Refused(UploadRefusal::FilesMustBeEncrypted) => {
             return Err(refused(Refusal::FilesMustBeEncrypted));
@@ -423,8 +437,7 @@ fn room_checks(
     if !actor.ws.settings().file_upload_enabled() || direct_uploads_off(&actor.ws, rid) {
         return Err(refused(Refusal::UploadsOff));
     }
-    if matches!(how, UploadHow::Plain) && !readable && outgoing::file_goes_readable(&actor.ws, rid)
-    {
+    if unasked {
         return Err(refused(Refusal::EncryptionChanged));
     }
     Ok(how)
@@ -854,7 +867,9 @@ fn confirm_plain(actor: &Actor, i: usize, server: Option<bool>) -> Result<PlainC
         };
     }
     Err(match mode {
-        UploadMode::Plain | UploadMode::Encrypt(_) => refused(Refusal::EncryptionChanged),
+        UploadMode::Plain | UploadMode::Readable | UploadMode::Encrypt(_) => {
+            refused(Refusal::EncryptionChanged)
+        }
         UploadMode::Refused(UploadRefusal::FilesMustBeEncrypted) => {
             refused(Refusal::FilesMustBeEncrypted)
         }
@@ -1848,7 +1863,7 @@ mod tests {
         assert!(r.actor.ws.agree_to_readable(RID, why));
         assert!(matches!(
             crate::dto::encryption::upload_mode(&r.actor.ws, RID),
-            UploadMode::Plain
+            UploadMode::Readable
         ));
         pump(&mut r.actor);
         assert_eq!(r.failure(), Some(crate::ErrorKind::EncryptionRequired));
@@ -1875,6 +1890,83 @@ mod tests {
         pump(&mut r.actor);
         assert_eq!(r.failure(), Some(crate::ErrorKind::EncryptionRequired));
         assert!(r.server.to("rooms.media").is_empty());
+        drop(r.rk);
+    }
+
+    /// The room encrypts again and the manager has not heard of it yet: a
+    /// file accepted while it did not, whose turn comes in that moment, is
+    /// refused and nothing of it is sent. Once the manager knows, a retry goes
+    /// by what the room does with files: refused where they would go out
+    /// readable, encrypted where they are.
+    #[test]
+    fn a_start_before_the_manager_knows_the_room_encrypts_sends_nothing() {
+        use crate::ErrorKind as K;
+        if crate::tests::proxied() {
+            return;
+        }
+        for files_encrypted in [false, true] {
+            let mut r = ready();
+            let _rt = runtime::runtime().unwrap().enter();
+            let path = host_file("b.txt", b"hedgewick");
+            set(&mut r.actor, "E2E_Allow_Unencrypted_Messages", true);
+            set(&mut r.actor, "E2E_Enable_Encrypt_Files", files_encrypted);
+            let key = r.key.clone();
+            let mut off = encrypted_room(&key.kid);
+            off.encrypted = Some(false);
+            // The workspace has heard of both changes, the manager of one.
+            let mgr = r.mgr.clone();
+            runtime::runtime().unwrap().block_on(mgr.update_room(&off));
+            assert!(!r.mgr.can_encrypt(RID));
+            let e = r.entry(&path, None);
+            r.actor.rooms.uploads.entries.push(e);
+            pump(&mut r.actor);
+            assert_eq!(r.failure(), Some(K::EncryptionRequired));
+            assert!(!r.only().asks);
+
+            r.give_key(&key);
+            let retry = run_op(&mut r.actor, RID, None, "upload-x", UploadOp::Retry);
+            if files_encrypted {
+                assert_eq!(retry, Ok(()));
+                r.until_the_end();
+                assert!(r.actor.rooms.uploads.entries.is_empty());
+                assert_eq!(r.server.to("rooms.mediaconfirm").len(), 1);
+            } else {
+                assert_eq!(retry, Err(refused(Refusal::EncryptionChanged)));
+                assert!(r.server.to("rooms.media").is_empty());
+            }
+            for (_, path, body) in r.server.got().iter() {
+                let body = String::from_utf8_lossy(body);
+                assert!(!path.contains("hedgewick") && !body.contains("hedgewick"));
+            }
+            drop(r.rk);
+        }
+    }
+
+    /// How a file goes out is one look at the keys' manager: one that would go
+    /// readable unasked is refused also when the manager changes before the
+    /// refusal is made. Seen red with a second look for it: the file was let
+    /// out as it is.
+    #[test]
+    fn a_manager_that_changes_meanwhile_lets_no_file_out() {
+        if crate::tests::proxied() {
+            return;
+        }
+        let mut r = ready();
+        set(&mut r.actor, "E2E_Allow_Unencrypted_Messages", true);
+        set(&mut r.actor, "E2E_Enable_Encrypt_Files", false);
+        let taken = || crate::dto::encryption::upload_mode(&r.actor.ws, RID);
+        let (unasked, agreed) = (taken(), taken());
+        let mut off = encrypted_room(&r.key.kid);
+        off.encrypted = Some(false);
+        let mgr = r.mgr.clone();
+        runtime::runtime().unwrap().block_on(mgr.update_room(&off));
+        assert!(!r.mgr.can_encrypt(RID));
+        assert_eq!(
+            by_mode(&r.actor, RID, unasked, None, false).err(),
+            Some(refused(Refusal::EncryptionChanged))
+        );
+        let how = by_mode(&r.actor, RID, agreed, None, true);
+        assert!(matches!(how, Ok(UploadHow::Plain)));
         drop(r.rk);
     }
 

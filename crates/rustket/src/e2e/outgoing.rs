@@ -208,6 +208,9 @@ pub async fn send(
 #[derive(Debug, Clone)]
 pub enum UploadMode {
     Plain,
+    /// As it is although the room is encrypted: only by the warning's button
+    /// (`outgoing::UploadMode::Readable`).
+    Readable,
     Encrypt(E2eManager),
     /// Refused, with the reason.
     Refused(String),
@@ -216,6 +219,7 @@ pub enum UploadMode {
 pub fn upload_mode(ws: &Workspace, rid: &str) -> UploadMode {
     match outgoing::upload_mode(ws, rid) {
         outgoing::UploadMode::Plain => UploadMode::Plain,
+        outgoing::UploadMode::Readable => UploadMode::Readable,
         outgoing::UploadMode::Encrypt(m) => UploadMode::Encrypt(m),
         outgoing::UploadMode::Refused(UploadRefusal::FilesMustBeEncrypted) => {
             UploadMode::Refused(t!("e2e.files_unencrypted_refused").into_owned())
@@ -254,7 +258,7 @@ pub fn confirm_plain(
     Err(match upload_mode(ws, rid) {
         UploadMode::Refused(why) => why,
         // It would go out encrypted now, or only after a warning.
-        UploadMode::Encrypt(_) | UploadMode::Plain => {
+        UploadMode::Encrypt(_) | UploadMode::Plain | UploadMode::Readable => {
             t!("e2e.upload_encryption_changed").into_owned()
         }
     })
