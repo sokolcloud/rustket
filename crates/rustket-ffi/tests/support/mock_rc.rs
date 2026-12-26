@@ -445,6 +445,38 @@ impl State {
         exact.or_else(by_prefix).cloned()
     }
 
+    /// For a wait that failed: every DDP socket with the kinds of its last
+    /// frames, and the last requests. Names only, no token.
+    fn seen(&self) -> String {
+        let ago = |t: &Instant| format!("{:.1} s ago", t.elapsed().as_secs_f32());
+        let last = |all: Vec<String>| all[all.len().saturating_sub(8)..].join(", ");
+        let sockets = self.spans.iter().enumerate().map(|(idx, (opened, ended))| {
+            let frames = self.frames.iter().filter(|(i, _)| *i == idx);
+            let kinds: Vec<_> = frames
+                .map(|(_, v)| match v["msg"].as_str().unwrap_or_default() {
+                    "method" => format!("method {}", v["method"]),
+                    "sub" => format!("sub {}", v["params"][0]),
+                    other => other.to_owned(),
+                })
+                .collect();
+            let end = ended.as_ref().map_or("open".into(), ago);
+            let n = kinds.len();
+            format!(
+                "socket {idx} from {}, end {end}, {n} frames: {}",
+                ago(opened),
+                last(kinds)
+            )
+        });
+        let requests = self.requests.iter();
+        let requests = requests.map(|r| format!("{} {} {}", r.method, r.path, ago(&r.at)));
+        format!(
+            "{} sockets [{}]; requests: {}",
+            self.ddp_connections,
+            sockets.collect::<Vec<_>>().join("; "),
+            last(requests.collect())
+        )
+    }
+
     fn accepts(&self, token: &str) -> bool {
         (self.token_ok && token == TOKEN) || self.tokens.iter().any(|t| t == token)
     }
@@ -553,7 +585,14 @@ impl MockRc {
                         let stream = tokio::select! {
                             r = listener.accept() => match r {
                                 Ok((stream, _)) => stream,
-                                Err(_) => return,
+                                // Said, and on: a mock that ends without a
+                                // word looks like an app that does not come
+                                // back.
+                                Err(e) => {
+                                    eprintln!("mock: a connection was not accepted: {e}");
+                                    tokio::time::sleep(Duration::from_millis(10)).await;
+                                    continue;
+                                }
                             },
                             _ = async { listening.wait_for(|on| !on).await.is_ok() } => {
                                 // New connections are refused by the system;
@@ -1048,7 +1087,10 @@ impl MockRc {
     /// Waits (at most [`WAIT`]) for a client DDP frame matching `pred`.
     pub fn wait_ddp(&self, pred: impl Fn(usize, &Value) -> bool) -> (usize, Value) {
         self.wait(|st| st.frames.iter().find(|(i, v)| pred(*i, v)).cloned())
-            .expect("timed out waiting for a DDP frame")
+            .unwrap_or_else(|| {
+                let seen = self.shared.lock().seen();
+                panic!("timed out waiting for a DDP frame; {seen}")
+            })
     }
 
     fn wait<R>(&self, f: impl Fn(&State) -> Option<R>) -> Option<R> {
