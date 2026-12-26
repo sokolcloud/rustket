@@ -122,8 +122,12 @@ class WritingTestCase: XCTestCase {
     }
 
     /// In every frame that was noted the newest message ends where the composer begins, and no line is missing.
-    func checkEnd(_ what: String, moves: Bool = true, line: UInt = #line) throws {
-        try check(what, moves, line) { frame in newest(frame).map { $0.upperBound - frame.composer.lowerBound } }
+    /// `isSentThere`: the list was sent there on the way. Then it goes by a copy made later than the composer's own
+    /// movement, and where that one's first frame came late the two are some milliseconds apart: less than a frame.
+    func checkEnd(_ what: String, moves: Bool = true, isSentThere: Bool = false, line: UInt = #line) throws {
+        try check(what, moves, line, late: isSentThere ? steps() : nil) { frame in
+            newest(frame).map { $0.upperBound - frame.composer.lowerBound }
+        }
         let id = try XCTUnwrap(room.rows.last).id
         XCTAssertNotNil(try now().list.lines[id], "\(what): not the newest line", line: line)
     }
@@ -134,9 +138,18 @@ class WritingTestCase: XCTestCase {
         try check(what, moves, line) { frame in frame.list.lines[id].map { $0.lowerBound - place } }
     }
 
-    /// `away`: how far the line is from its place; nil: it is not on screen.
+    /// How far the composer goes in a frame's time, for each frame: the longest way from the one before to the second
+    /// one after. The next one can be noted right after a frame that took long, and shows nearly the same place.
+    private func steps() -> [CGFloat] {
+        let places = recorder.frames.map(\.composer.lowerBound)
+        let ways = zip(places, places.dropFirst()).map { abs($0 - $1) }
+        return places.indices.map { ways[max(0, $0 - 1)..<max($0, min($0 + 2, ways.count))].max() ?? 0 }
+    }
+
+    /// `away`: how far the line is from its place; nil: it is not on screen. `late`: how far it may be in each frame.
     func check(
-        _ what: String, _ moves: Bool, _ line: UInt, away: (WritingRecorder.Frame) -> CGFloat?
+        _ what: String, _ moves: Bool, _ line: UInt, late: [CGFloat]? = nil,
+        away: (WritingRecorder.Frame) -> CGFloat?
     ) throws {
         let ways = recorder.frames.map(away)
         let gone = ways.filter { $0 == nil }.count
@@ -148,8 +161,16 @@ class WritingTestCase: XCTestCase {
                 format: "writing: %@: away %.2f pt, empty %.2f pt, gone in %d of %d frames, composer in %d places",
                 what, worst, hole, gone, recorder.frames.count, places))
         XCTAssertEqual(gone, 0, "\(what): the line is not on screen", line: line)
-        XCTAssertLessThanOrEqual(worst, most, what, line: line)
-        XCTAssertLessThanOrEqual(hole, most, "\(what): an empty place", line: line)
+        if let late {
+            for (index, frame) in recorder.frames.enumerated() {
+                let allowed = max(most, late[index])
+                XCTAssertLessThanOrEqual(abs(ways[index] ?? 0), allowed, "\(what), frame \(index)", line: line)
+                XCTAssertLessThanOrEqual(frame.hole, allowed, "\(what), frame \(index): an empty place", line: line)
+            }
+        } else {
+            XCTAssertLessThanOrEqual(worst, most, what, line: line)
+            XCTAssertLessThanOrEqual(hole, most, "\(what): an empty place", line: line)
+        }
         if moves { XCTAssertGreaterThan(places, 5, "\(what): nothing was seen to move", line: line) }
     }
 

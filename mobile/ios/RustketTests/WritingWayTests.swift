@@ -121,7 +121,7 @@ final class WritingWayTests: WritingTestCase {
             }
             if closes { try await closeKeyboard() } else { try await openKeyboard() }
             recorder.drop(try XCTUnwrap(from))
-            try checkEnd("1 it goes to the end while the keyboard \(closes ? "closes" : "opens")")
+            try checkEnd("1 it goes to the end while the keyboard \(closes ? "closes" : "opens")", isSentThere: true)
         }
     }
 
