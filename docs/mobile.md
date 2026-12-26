@@ -7226,16 +7226,17 @@ weekly and by hand; the same log and annotations):
   the app is linked with it there, unsigned. On a branch nothing compiles the C
   code or links for the device (the clippy above writes empty files for the C
   code): such a break shows on `main`, or earlier in a device build on a Mac.
-- **Three Macs** share the walks (the matrix of the job `app`): the tests and
+- **Four Macs** share the walks (the matrix of the job `app`): the tests and
   the passes 1 to 7 and 17 on one, the rooms with the passes 8 to 11 on the
-  second, a room with 12 to 16 on the third, whose time is full. A new pass gets
-  a step, its number in one of the three lists and room under that part's limit.
-- The artifacts `ios-pictures-1`, `-2` and `-3` (14 days, uploaded also after a
+  second, a room with 12 to 16 on the third, whose time is full, writing with 18
+  to 20 on the fourth. A new pass gets a step, its number in one of the four lists
+  and room under that part's limit.
+- The artifacts `ios-pictures-1` to `-4` (14 days, uploaded also after a
   failure): the walks' pictures and trees, where the lines of a room stood in
-  each frame (ids and numbers), `test.log`, `sizes.txt` (the library, the app, the
-  cache entry) and `facts.txt` (what this Xcode and simulator do). Artifacts of
-  a public repository are public: only the mock server's invented workspace may
-  show in a picture.
+  each frame (ids and numbers), `test.log`, `sizes.txt` (the library, the app,
+  the cache entry) and `facts.txt` (what this Xcode and simulator do).
+  Artifacts of a public repository are public: only the mock server's invented
+  workspace may show in a picture.
 
 ## Releasing for Android
 
