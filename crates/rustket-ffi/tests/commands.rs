@@ -19,7 +19,6 @@ use support::account::*;
 use support::details::{asked, page, posted};
 use support::find::{Scripted, extra_rooms, serve_rooms};
 use support::mock_rc::{Gate, MockRc, Reply, UID, WAIT};
-use support::proxied;
 use support::rooms::*;
 
 const COMMANDS_PATH: &str = "/api/v1/commands.list";
@@ -150,9 +149,6 @@ fn refused(refusal: Refusal) -> Result<(), FfiError> {
 /// call answers after the server.
 #[test]
 fn a_built_in_command_runs() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_commands("cmd-runs");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let gate = Gate::new();
@@ -182,9 +178,6 @@ fn a_built_in_command_runs() {
 /// On a thread's handle the command runs in the thread (`tmid`).
 #[test]
 fn a_thread_runs_it_in_the_thread() {
-    if proxied() {
-        return;
-    }
     let (s, _threads) = thread_setup("cmd-thread");
     let _routes = Routes::install(&s.mock);
     let tmid = mid(THREADS, 0);
@@ -200,9 +193,6 @@ fn a_thread_runs_it_in_the_thread() {
 /// Every refusal of the facade comes before anything is run.
 #[test]
 fn refusals_run_nothing() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_commands("cmd-refused");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     for text in ["hello", "", "  ", "/", "x /shrug", "//shrug"] {
@@ -244,9 +234,6 @@ fn refusals_run_nothing() {
 /// offers nothing in it.
 #[test]
 fn no_command_in_an_encrypted_room_that_allows_plain_text() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_commands_with("cmd-enc-allow", |mock, _, _| {
         mock.set_setting("E2E_Enable", json!(true));
         mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
@@ -272,9 +259,6 @@ fn no_command_in_an_encrypted_room_that_allows_plain_text() {
 /// run (the room's rule is asked at the call's turn, not when it came).
 #[test]
 fn a_room_encrypted_while_the_call_waits_is_refused_at_its_turn() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_commands_with("cmd-enc-late", |mock, _, _| {
         mock.set_setting("E2E_Enable", json!(true));
         mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
@@ -302,9 +286,6 @@ fn a_room_encrypted_while_the_call_waits_is_refused_at_its_turn() {
 /// subscription (no room object, no key): refused, nothing run.
 #[test]
 fn a_room_known_by_its_subscription_only_is_refused() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_commands_with("cmd-subonly", |mock, subs, _| {
         mock.set_setting("E2E_Enable", json!(true));
         mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
@@ -320,9 +301,6 @@ fn a_room_known_by_its_subscription_only_is_refused() {
 /// refused as `send` refuses a reply there, nothing more is run.
 #[test]
 fn a_thread_refuses_the_command_once_threads_are_off() {
-    if proxied() {
-        return;
-    }
     let (s, _threads) = thread_setup("cmd-thread-off");
     let _routes = Routes::install(&s.mock);
     let tmid = mid(THREADS, 0);
@@ -350,9 +328,6 @@ fn a_thread_refuses_the_command_once_threads_are_off() {
 /// suggestions).
 #[test]
 fn the_list_is_loaded_on_demand_and_again_after_a_failure() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_commands("cmd-list");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     routes.list.push(page("commands", Vec::new()));
@@ -393,9 +368,6 @@ fn the_list_is_loaded_on_demand_and_again_after_a_failure() {
 /// offline).
 #[test]
 fn a_list_that_cannot_be_loaded_offline_is_not_connected() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_commands("cmd-list-offline");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     s.mock.close();
@@ -408,9 +380,6 @@ fn a_list_that_cannot_be_loaded_offline_is_not_connected() {
 /// and the server's text reach no log line.
 #[test]
 fn server_refusals_by_code() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (s, routes) = setup_commands("cmd-server");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
@@ -469,9 +438,6 @@ fn server_refusals_by_code() {
 /// request runs to its end, and the room's next command runs after it.
 #[test]
 fn a_cancelled_call_still_runs() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_commands("cmd-cancel");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let gate = Gate::new();
@@ -495,9 +461,6 @@ fn a_cancelled_call_still_runs() {
 /// and runs after it; another room's command does not wait.
 #[test]
 fn two_calls_on_one_room_run_in_turn() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_commands("cmd-two");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let quiet = open(&s.account, QUIET, &RoomRec::new()).unwrap();
@@ -526,9 +489,6 @@ fn two_calls_on_one_room_run_in_turn() {
 /// it, and one waiting for the list.
 #[test]
 fn a_sign_out_ends_the_waiting_calls() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_commands("cmd-signout");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let quiet = open(&s.account, QUIET, &RoomRec::new()).unwrap();
@@ -557,9 +517,6 @@ fn a_sign_out_ends_the_waiting_calls() {
 /// whose request runs answers as usual; while suspended nothing is sent.
 #[test]
 fn a_suspension_ends_the_calls_not_sent() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_commands("cmd-suspend");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let gate = Gate::new();
@@ -584,9 +541,6 @@ fn a_suspension_ends_the_calls_not_sent() {
 /// request leaves the outcome unknown (`Network`).
 #[test]
 fn a_connection_never_made_is_not_connected_and_a_cut_answer_is_network() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_commands("cmd-transport");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     // The list is kept: the next calls go straight to `commands.run`.

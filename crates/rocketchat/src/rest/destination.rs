@@ -8,7 +8,7 @@
 //! private ones, a workspace on loopback reaches everything. [`Rule`] says which of
 //! several addresses of the workspace counts.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::io;
@@ -26,6 +26,7 @@ use tokio::time::Instant;
 use url::{Host, Url};
 
 use crate::error::{Error, Result};
+use crate::proxy::{Entry, Rules};
 use crate::server_url::ServerUrl;
 
 /// Time limit of the DNS lookup that classifies the workspace host.
@@ -41,9 +42,6 @@ const ANSWER_KEPT: Duration = Duration::from_secs(30);
 /// The most answers kept at a time, and addresses of one.
 const ANSWERS_MAX: usize = 256;
 const ADDRESSES_MAX: usize = 64;
-
-/// The most requested names a guard remembers.
-const REQUESTED_MAX: usize = 4096;
 
 /// How long a destination that only a workspace on a private network allows
 /// waits for the workspace's first answer since the last renewal.
@@ -130,47 +128,16 @@ pub(crate) fn classify(ip: IpAddr) -> Reach {
 }
 
 /// Host name as used for comparisons: lowercase, no trailing dot.
-fn normalize_host(host: &str) -> String {
+pub(crate) fn normalize_host(host: &str) -> String {
     host.trim_end_matches('.').to_ascii_lowercase()
 }
 
-fn is_localhost_name(host: &str) -> bool {
+pub(crate) fn is_localhost_name(host: &str) -> bool {
     let h = normalize_host(host);
     h == "localhost" || h.ends_with(".localhost")
 }
 
 type Found = io::Result<Vec<SocketAddr>>;
-
-/// Whether reqwest may send a request through a proxy. Which proxy, and for
-/// which addresses, only reqwest knows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProxyHint {
-    None,
-    /// The system's settings may name one; they are not read here.
-    Possible,
-    /// The environment names one.
-    Set,
-}
-
-/// What reqwest finds, given whether it reads the system's settings and which
-/// variables have a value.
-fn proxy_hint(settings: bool, has: impl Fn(&str) -> bool) -> ProxyHint {
-    let set = [
-        "ALL_PROXY",
-        "all_proxy",
-        "HTTPS_PROXY",
-        "https_proxy",
-        "HTTP_PROXY",
-        "http_proxy",
-    ]
-    .into_iter()
-    .any(has);
-    match (set, settings) {
-        (true, _) => ProxyHint::Set,
-        (false, true) => ProxyHint::Possible,
-        (false, false) => ProxyHint::None,
-    }
-}
 
 /// Whether this machine has a route to `peer`. A connected UDP socket tells it
 /// and no packet is sent. Never binds, which the sandbox of the Mac App Store
@@ -186,10 +153,9 @@ fn has_route(peer: SocketAddr) -> bool {
 pub(crate) struct Net {
     lookup: Arc<dyn Fn(String) -> BoxFuture<'static, Found> + Send + Sync>,
     routed: Arc<dyn Fn(SocketAddr) -> bool + Send + Sync>,
-    proxy: ProxyHint,
-    /// The proxy and the names of the tests' clients instead of the system's.
+    /// Clients find names through `lookup` instead of the system.
     #[cfg(test)]
-    test: tests::TestClients,
+    named: bool,
 }
 
 impl Net {
@@ -199,18 +165,19 @@ impl Net {
                 Box::pin(async move { Ok(tokio::net::lookup_host((host, 0)).await?.collect()) })
             }),
             routed: Arc::new(has_route),
-            proxy: proxy_hint(cfg!(any(windows, target_os = "macos")), |name| {
-                std::env::var_os(name).is_some_and(|v| !v.is_empty())
-            }),
             #[cfg(test)]
-            test: tests::TestClients::System,
+            named: false,
         }
     }
 
     /// `builder` for this network (the system's needs nothing).
     pub(crate) fn applied(&self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
         #[cfg(test)]
-        let builder = self.test.apply(self, builder);
+        let builder = if self.named {
+            builder.dns_resolver(WorkspaceResolver(self.clone()))
+        } else {
+            builder
+        };
         builder
     }
 }
@@ -442,65 +409,70 @@ impl Place {
     }
 }
 
-/// What a guard remembers of names, by hash.
-#[derive(Default)]
-struct Names {
-    /// Requested from its client, at most [`REQUESTED_MAX`]. Kept as long as
-    /// the guard: a connection may be opened after its request has ended.
-    requested: HashSet<u64>,
-    /// Resolved without being requested, so the proxy's. Past the bound of
-    /// `requested` no other name is taken for it.
-    proxies: HashSet<u64>,
-    lookups: HashMap<u64, Lookup>,
-}
-
 /// Filter shared by the anonymous downloads of one [`Rule`] (URL checks) and the
 /// DNS resolver of their HTTP client (resolved addresses). One lives as long as
 /// its client.
 pub(crate) struct DestinationGuard {
     place: Arc<Place>,
     rule: Rule,
-    names: Mutex<Names>,
+    /// Those the client was built over.
+    rules: Rules,
+    /// The names of their proxies.
+    proxies: Vec<String>,
+    /// By the hash of the name.
+    lookups: Mutex<HashMap<u64, Lookup>>,
     hasher: RandomState,
 }
 
 impl DestinationGuard {
-    pub(crate) fn new(place: Arc<Place>, rule: Rule) -> Self {
+    pub(crate) fn new(place: Arc<Place>, rule: Rule, rules: &Rules) -> Self {
         Self {
             place,
             rule,
-            names: Mutex::default(),
+            rules: rules.clone(),
+            proxies: rules
+                .vias()
+                .map(|via| normalize_host(&via.proxy().host))
+                .collect(),
+            lookups: Mutex::default(),
             hasher: RandomState::new(),
         }
     }
 
     /// Validates one hop of an anonymous download and returns the URL to
-    /// request. A name that a proxy may resolve is looked up here first: with a
-    /// proxy set it is refused when one of its addresses is more local than
-    /// allowed, where one is only possible when all are. A name not found here
-    /// in time passes. Every address the client connects to itself is checked
-    /// again when it is resolved ([`FilteringResolver`]).
+    /// request. A name that a proxy will resolve is looked up here first and
+    /// refused when one of its addresses is more local than allowed; one not
+    /// found here in time passes, as only the proxy may know it. Every address
+    /// the client connects to itself is checked when it is resolved
+    /// ([`FilteringResolver`]), but for the names of the proxies: a direct
+    /// request to one of them is judged here, and refused also when it is not
+    /// found.
     pub(crate) async fn admit(&self, url: Url) -> Result<Url> {
         self.settle(&url).await;
         let allowed = self.place.allowed(self.rule);
         let url = self.check(url, allowed)?;
-        let hint = self.place.net.proxy;
-        if hint == ProxyHint::None || self.place.is_workspace(&url) {
+        let Some(Host::Domain(host)) = url.host() else {
+            return Ok(url);
+        };
+        if self.place.is_workspace(&url) {
             return Ok(url);
         }
-        if let Some(Host::Domain(host)) = url.host() {
-            let found = self.lookup(host).within(NAME_LOOKUP_TIMEOUT).await;
-            let local = |a: &SocketAddr| classify(a.ip()) > allowed;
-            let refused = found.is_some_and(|addrs| match hint {
-                ProxyHint::Set => addrs.iter().any(local),
-                _ => !addrs.is_empty() && addrs.iter().all(local),
-            });
-            if refused {
-                return Err(Error::Destination);
-            }
-            self.request(host);
+        let unknown_passes = match self.rules.entry(&url) {
+            Entry::Via(_) => true,
+            Entry::Direct if self.is_proxy(host) => false,
+            // Filtered when it is resolved; refused when it is sent.
+            Entry::Direct | Entry::Unusable => return Ok(url),
+        };
+        let found = self.lookup(host).within(NAME_LOOKUP_TIMEOUT).await;
+        let passes = match found.filter(|addrs| !addrs.is_empty()) {
+            Some(addrs) => addrs.iter().all(|a| classify(a.ip()) <= allowed),
+            None => unknown_passes,
+        };
+        if passes {
+            Ok(url)
+        } else {
+            Err(Error::Destination)
         }
-        Ok(url)
     }
 
     /// Asks for the workspace's position. Where only the peer of its first
@@ -575,56 +547,29 @@ impl DestinationGuard {
 
     /// The lookup of `host` that runs or ran lately, else a new one.
     fn lookup(&self, host: &str) -> Lookup {
-        let key = self.key(host);
-        let mut names = self.names();
-        if let Some(l) = names.lookups.get(&key).filter(|l| l.is_fresh()) {
+        let key = self.hasher.hash_one(host.to_ascii_lowercase());
+        let mut lookups = self.lookups();
+        if let Some(l) = lookups.get(&key).filter(|l| l.is_fresh()) {
             return l.clone();
         }
-        if names.lookups.len() >= ANSWERS_MAX {
-            names.lookups.retain(|_, l| l.is_fresh());
-            if names.lookups.len() >= ANSWERS_MAX {
-                names.lookups.clear();
+        if lookups.len() >= ANSWERS_MAX {
+            lookups.retain(|_, l| l.is_fresh());
+            if lookups.len() >= ANSWERS_MAX {
+                lookups.clear();
             }
         }
         let new = Lookup::start(&self.place.net, host.to_owned());
-        names.lookups.insert(key, new.clone());
+        lookups.insert(key, new.clone());
         new
     }
 
-    fn names(&self) -> MutexGuard<'_, Names> {
-        self.names.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lookups(&self) -> MutexGuard<'_, HashMap<u64, Lookup>> {
+        self.lookups.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn key(&self, host: &str) -> u64 {
-        self.hasher.hash_one(host.to_ascii_lowercase())
-    }
-
-    /// Remembers `host` as a destination.
-    fn request(&self, host: &str) {
-        let key = self.key(host);
-        let mut names = self.names();
-        names.proxies.remove(&key);
-        if names.requested.len() < REQUESTED_MAX {
-            names.requested.insert(key);
-        }
-    }
-
-    /// Whether `host` is the proxy's name. The client follows no redirects, so
-    /// it resolves only names that were requested and the proxy's; a requested
-    /// name counts as a destination for good. In doubt it is none.
+    /// Whether `host` is the name of a proxy.
     fn is_proxy(&self, host: &str) -> bool {
-        if self.place.net.proxy == ProxyHint::None {
-            return false;
-        }
-        let key = self.key(host);
-        let mut names = self.names();
-        if names.requested.contains(&key) {
-            return false;
-        }
-        if names.requested.len() < REQUESTED_MAX {
-            names.proxies.insert(key);
-        }
-        names.proxies.contains(&key)
+        self.proxies.contains(&normalize_host(host))
     }
 
     /// Addresses of `host` that may be connected to: those that are not more
@@ -692,33 +637,10 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
+    use crate::proxy::SignIn;
     use crate::rest::{Credentials, Download, Query, RestClient, RestConfig};
 
-    /// How the clients under test find names and a proxy.
-    #[derive(Clone)]
-    pub(crate) enum TestClients {
-        System,
-        /// The test's names, the proxy as reqwest finds it.
-        SystemProxy,
-        Direct,
-        Behind(String),
-    }
-
-    impl TestClients {
-        pub(crate) fn apply(
-            &self,
-            net: &Net,
-            builder: reqwest::ClientBuilder,
-        ) -> reqwest::ClientBuilder {
-            let builder = match self {
-                Self::System => return builder,
-                Self::SystemProxy => builder,
-                Self::Direct => builder.no_proxy(),
-                Self::Behind(url) => builder.proxy(reqwest::Proxy::all(url).unwrap()),
-            };
-            builder.dns_resolver(WorkspaceResolver(net.clone()))
-        }
-    }
+    type Ways = (Net, Rules);
 
     /// Invented names and their addresses, which names were asked for, how
     /// long an answer takes and which addresses have no route.
@@ -760,9 +682,10 @@ mod tests {
             state.log.iter().filter(|n| *n == name).count()
         }
 
-        fn net(&self, proxy: ProxyHint, test: TestClients) -> Net {
+        /// These names, and the rules the clients go by.
+        fn over(&self, rules: Rules) -> Ways {
             let (names, routes) = (self.clone(), self.clone());
-            Net {
+            let net = Net {
                 lookup: Arc::new(move |host| {
                     let mut state = names.0.lock().unwrap();
                     let found = state
@@ -783,28 +706,33 @@ mod tests {
                     assert_ne!(a.port(), 0);
                     !routes.0.lock().unwrap().unrouted.contains(&a.ip())
                 }),
-                proxy,
-                test,
-            }
+                named: true,
+            };
+            (net, rules)
         }
 
-        fn direct(&self) -> Net {
-            self.net(ProxyHint::None, TestClients::Direct)
+        fn direct(&self) -> Ways {
+            self.over(Rules::direct())
         }
 
-        fn behind(&self, port: u16) -> Net {
+        /// The proxy, on this machine, for everything but `exceptions`.
+        fn behind_but(&self, port: u16, exceptions: &str) -> Ways {
             self.set("proxy.test", &["127.0.0.1"]);
             let proxy = format!("http://proxy.test:{port}");
-            self.net(ProxyHint::Set, TestClients::Behind(proxy))
+            self.over(Rules::manual(&proxy, exceptions, SignIn::None))
+        }
+
+        fn behind(&self, port: u16) -> Ways {
+            self.behind_but(port, "")
         }
     }
 
-    fn rest(server: &str, net: Net) -> RestClient {
-        rest_with(server, net, RestConfig::default())
+    fn rest(server: &str, ways: Ways) -> RestClient {
+        rest_with(server, ways, RestConfig::default())
     }
 
-    fn rest_with(server: &str, net: Net, config: RestConfig) -> RestClient {
-        let tls = crate::tls::TlsConfig::new().build().unwrap();
+    fn rest_with(server: &str, (net, rules): Ways, config: RestConfig) -> RestClient {
+        let tls = crate::tls::TlsConfig::new().proxy(rules).build().unwrap();
         let server = ServerUrl::parse(server).unwrap();
         let c = RestClient::with_net(server, &tls, config, net).unwrap();
         c.set_credentials(Some(Credentials::new("u", "t")));
@@ -842,7 +770,7 @@ mod tests {
 
     fn guard(server: &str) -> DestinationGuard {
         let place = Place::new(&ServerUrl::parse(server).unwrap(), Net::system());
-        DestinationGuard::new(Arc::new(place), Rule::Content)
+        DestinationGuard::new(Arc::new(place), Rule::Content, &Rules::direct())
     }
 
     fn check(g: &DestinationGuard, url: &str, allowed: Reach) -> Result<Url> {
@@ -1250,10 +1178,7 @@ mod tests {
             ("nas.test", &["10.0.0.7"]),
             ("here.test", &["127.0.0.1"]),
         ]);
-        let c = rest(
-            "http://chat.test",
-            names.net(ProxyHint::Set, TestClients::Direct),
-        );
+        let c = rest("http://chat.test", names.behind(9));
         for (url, passes, waits) in [
             ("http://cdn.test/a", true, 0),
             ("http://203.0.113.7/a", true, 0),
@@ -1393,6 +1318,30 @@ mod tests {
         tokio::time::timeout(limit, waiting).await.unwrap();
     }
 
+    /// Other rules that leave the server's way alone end no wait, and the picture then goes the
+    /// way they have for it.
+    #[tokio::test]
+    async fn a_waiting_picture_goes_by_the_new_rules() {
+        let (port, log) = serve(|_| IMG.into()).await;
+        let names = TestNames::new(&[("chat.test", &["127.0.0.1"]), ("nas.test", &["127.0.0.1"])]);
+        let c = rest("http://chat.test", names.direct());
+        let place = c.anonymous().place;
+        let url = format!("http://nas.test:{port}/a.png");
+        let changed = async {
+            until_waiting(&c).await;
+            let rules = Rules::manual("socks4://x", "chat.test", crate::proxy::SignIn::None);
+            c.renew_over(&crate::proxy::Installed { rules, revision: 1 }, false);
+            assert!(Arc::ptr_eq(&c.anonymous().place, &place));
+            place.heard(Some("127.0.0.1:443".parse().unwrap()));
+        };
+        let both = async { futures::join!(c.download(&url), changed) };
+        let limit = Duration::from_secs(15);
+        let (picture, ()) = tokio::time::timeout(limit, both).await.unwrap();
+        assert!(matches!(picture, Err(Error::Proxy(_))));
+        assert!(log.lock().unwrap().is_empty());
+        assert_eq!(allowed(&c, Rule::Content).await, Reach::Local);
+    }
+
     /// A picture that waits while the place is renewed goes on with the new one
     /// and its answer.
     #[tokio::test]
@@ -1481,29 +1430,48 @@ mod tests {
         }
     }
 
-    /// Past the bound of requested names none is taken for the proxy's but the
-    /// one that was resolved as such before.
+    /// Only the names of the proxies are resolved unfiltered; a request to one
+    /// of them that goes direct is judged before.
     #[tokio::test]
-    async fn requested_names_are_bounded() {
-        let names = TestNames::new(&[
-            ("proxy.test", &["127.0.0.1"]),
-            ("late.test", &["127.0.0.1"]),
-        ]);
+    async fn only_a_proxys_name_is_not_filtered() {
+        let names = TestNames::new(&[("late.test", &["127.0.0.1"])]);
         let c = rest(
             "http://203.0.113.9",
-            names.net(ProxyHint::Set, TestClients::Direct),
+            names.behind_but(9, "proxy.test, late.test"),
         );
         let guard = guard_of(&c, Rule::Content);
-        assert!(guard.resolve("proxy.test".into()).await.is_ok());
-        for i in 0..=REQUESTED_MAX {
-            guard.request(&format!("n{i}.test"));
+        for (name, passes) in [
+            ("proxy.test", true),
+            ("PROXY.test.", true),
+            ("late.test", false),
+        ] {
+            names.set(name, &["127.0.0.1"]);
+            assert_eq!(guard.resolve(name.into()).await.is_ok(), passes, "{name}");
         }
-        guard.request("late.test");
-        assert_eq!(guard.names().requested.len(), REQUESTED_MAX);
-        assert!(guard.resolve("late.test".into()).await.is_err());
-        assert!(guard.resolve("proxy.test".into()).await.is_ok());
-        guard.request("proxy.test");
-        assert!(guard.resolve("proxy.test".into()).await.is_err());
+        let forget = || guard.lookups().clear();
+        for (ips, passes) in [
+            (&["127.0.0.1"][..], false),
+            (&["203.0.113.7", "127.0.0.1"], false),
+            (&["203.0.113.7"], true),
+            (&[], false),
+        ] {
+            forget();
+            names.set("proxy.test", ips);
+            for url in ["http://proxy.test:9/x", "http://proxy.test.:9/x"] {
+                names.set("proxy.test.", ips);
+                assert_eq!(
+                    admits(&c, Rule::Content, url).await,
+                    passes,
+                    "{url} {ips:?}"
+                );
+            }
+        }
+        // Not found at all, and not found in time.
+        let c = rest("http://203.0.113.9", {
+            let (net, _) = TestNames::default().direct();
+            (net, Rules::manual("proxy.test", "proxy.test", SignIn::None))
+        });
+        assert!(!admits(&c, Rule::Content, "http://proxy.test/x").await);
     }
 
     /// The workspace's name leads past its own position only on the port the
@@ -1512,13 +1480,15 @@ mod tests {
     async fn only_the_same_port_is_exempt() {
         let (own, own_log) = serve(|_| IMG.into()).await;
         let (other, other_log) = serve(|_| IMG.into()).await;
-        for hint in [ProxyHint::None, ProxyHint::Possible, ProxyHint::Set] {
+        for way in 0..3 {
             // The public address of the two has no server.
             let names = TestNames::new(&[("chat.test", &["203.0.113.9", "127.0.0.1"])]);
-            let c = rest(
-                &format!("http://chat.test:{own}"),
-                names.net(hint, TestClients::Direct),
-            );
+            let ways = match way {
+                0 => names.direct(),
+                1 => names.behind_but(9, "chat.test"),
+                _ => names.behind(own),
+            };
+            let c = rest(&format!("http://chat.test:{own}"), ways);
             heard(&c, "127.0.0.1");
             assert_eq!(allowed(&c, Rule::Content).await, Reach::Public);
             // As when only the local address answers.
@@ -1554,12 +1524,17 @@ mod tests {
     /// asked for has ended.
     #[tokio::test]
     async fn a_late_answer_is_filtered() {
-        for hint in [ProxyHint::None, ProxyHint::Possible, ProxyHint::Set] {
+        for way in 0..3 {
             let names = TestNames::new(&[("chat.test", &["203.0.113.9"])]);
-            let c = rest("http://chat.test", names.net(hint, TestClients::Direct));
+            let ways = match way {
+                0 => names.direct(),
+                1 => names.behind_but(9, "cdn.test"),
+                _ => names.behind(9),
+            };
+            let c = rest("http://chat.test", ways);
             let guard = guard_of(&c, Rule::Content);
-            let forget = || guard.names().lookups.clear();
-            // The request passes: the name is not known yet.
+            let forget = || guard.lookups().clear();
+            // The name is not known yet.
             assert!(c.download("http://cdn.test/a.png").await.is_err());
             forget();
             names.set("cdn.test", &["127.0.0.1", "203.0.113.7", "10.0.0.1"]);
@@ -1569,10 +1544,9 @@ mod tests {
             names.set("cdn.test", &["127.0.0.1"]);
             let e = guard.resolve("cdn.test".into()).await.unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
-            // Without a proxy no name is anything but a destination.
+            // Nor is one that nobody asked for taken for the proxy's.
             names.set("never.test", &["127.0.0.1"]);
-            let never = guard.resolve("never.test".into()).await;
-            assert_eq!(never.is_ok(), hint != ProxyHint::None);
+            assert!(guard.resolve("never.test".into()).await.is_err());
         }
     }
 
@@ -1796,51 +1770,88 @@ mod tests {
         assert!(is_refused(c.download("http://mixed.test/x").await));
     }
 
-    /// Where a proxy is only possible, a name with one allowed address passes
-    /// and its other addresses are filtered when it is connected to.
+    /// A name with one allowed address passes where it goes direct, and its
+    /// other addresses are filtered when it is connected to; a proxy, which
+    /// may choose any, does not get it.
     #[tokio::test]
-    async fn a_mixed_name_passes_where_no_proxy_is_known() {
+    async fn a_mixed_name_passes_where_it_goes_direct() {
         let names = TestNames::new(&[
             ("chat.test", &["203.0.113.9"]),
             ("mixed.test", &["203.0.113.7", "127.0.0.1"]),
             ("local.test", &["10.0.0.7", "127.0.0.1"]),
         ]);
-        for (hint, mixed) in [(ProxyHint::Possible, true), (ProxyHint::Set, false)] {
-            let c = rest("http://chat.test", names.net(hint, TestClients::Direct));
-            assert_eq!(
-                admits(&c, Rule::Content, "http://mixed.test/x").await,
-                mixed
-            );
-            assert!(!admits(&c, Rule::Content, "http://local.test/x").await);
-            if mixed {
-                let guard = guard_of(&c, Rule::Content);
-                let addrs = guard.resolve("mixed.test".into()).await.unwrap();
-                assert_eq!(ips(&addrs), ["203.0.113.7"]);
+        for (ways, direct) in [
+            (names.direct(), true),
+            (names.behind_but(9, "mixed.test, local.test"), true),
+            (names.behind(9), false),
+        ] {
+            let c = rest("http://chat.test", ways);
+            for name in ["mixed.test", "local.test"] {
+                let url = format!("http://{name}/x");
+                assert_eq!(admits(&c, Rule::Content, &url).await, direct, "{name}");
+            }
+            assert!(is_refused(c.download("http://local.test/x").await));
+            let guard = guard_of(&c, Rule::Content);
+            let addrs = guard.resolve("mixed.test".into()).await.unwrap();
+            assert_eq!(ips(&addrs), ["203.0.113.7"]);
+            assert!(guard.resolve("local.test".into()).await.is_err());
+        }
+    }
+
+    /// With each variable that names a proxy the names it is for are looked up
+    /// here first.
+    #[tokio::test]
+    async fn every_variable_of_a_proxy_counts() {
+        let names = TestNames::new(&[
+            ("mixed.test", &["203.0.113.7", "10.0.0.7"]),
+            ("chat.test", &["203.0.113.9"]),
+        ]);
+        for (variable, http, https) in [
+            ("ALL_PROXY", true, true),
+            ("all_proxy", true, true),
+            ("HTTPS_PROXY", false, true),
+            ("https_proxy", false, true),
+            ("HTTP_PROXY", true, false),
+            ("http_proxy", true, false),
+            ("NO_PROXY", false, false),
+        ] {
+            let rules =
+                Rules::from_environment(|v| (v == variable).then(|| "http://proxy.test:9".into()));
+            let c = rest("http://chat.test", names.over(rules));
+            for (url, proxied) in [
+                ("http://mixed.test/x", http),
+                ("https://mixed.test/x", https),
+            ] {
+                let passes = admits(&c, Rule::Content, url).await;
+                assert_eq!(passes, !proxied, "{variable} {url}");
             }
         }
     }
 
-    /// Every variable reqwest reads names a proxy; the system's settings, read
-    /// on Windows and macOS, may.
-    #[test]
-    fn a_proxy_is_looked_for_where_reqwest_does() {
-        for var in [
-            "ALL_PROXY",
-            "all_proxy",
-            "HTTPS_PROXY",
-            "https_proxy",
-            "HTTP_PROXY",
-            "http_proxy",
+    /// While the proxy's address cannot be used nothing is asked, and nothing
+    /// is sent.
+    #[tokio::test]
+    async fn without_a_usable_proxy_nothing_goes_out() {
+        let (port, log) = serve(|_| IMG.into()).await;
+        let names = TestNames::new(&[("chat.test", &["127.0.0.1"]), ("cdn.test", &["127.0.0.1"])]);
+        let rules = Rules::manual("http://proxy corp:80", "<-loopback>", SignIn::None);
+        let c = rest(&format!("http://chat.test:{port}"), names.over(rules));
+        heard(&c, "127.0.0.1");
+        for url in [
+            format!("http://cdn.test:{port}/a.png"),
+            format!("http://chat.test:{port}/a.png"),
+            format!("http://127.0.0.1:{port}/a.png"),
+            "/file-upload/f/a.png".into(),
         ] {
-            for settings in [false, true] {
-                assert_eq!(proxy_hint(settings, |v| v == var), ProxyHint::Set, "{var}");
-            }
+            let e = c.download(&url).await.unwrap_err();
+            let unusable = crate::proxy::ProxyFailure::Unusable;
+            assert!(
+                matches!(e, Error::Proxy(f) if f == unusable),
+                "{url}: {e:?}"
+            );
         }
-        assert_eq!(proxy_hint(false, |v| v == "NO_PROXY"), ProxyHint::None);
-        assert_eq!(proxy_hint(true, |_| false), ProxyHint::Possible);
-        if cfg!(any(windows, target_os = "macos")) {
-            assert_ne!(Net::system().proxy, ProxyHint::None);
-        }
+        assert_eq!(names.asked("cdn.test"), 0);
+        assert!(log.lock().unwrap().is_empty());
     }
 
     /// Where only the proxy knows names, it is asked.
@@ -1861,10 +1872,7 @@ mod tests {
     async fn a_silent_lookup_ends_at_its_limit() {
         let names = TestNames::default();
         names.takes(Duration::from_secs(3600));
-        let c = rest(
-            "http://chat.test",
-            names.net(ProxyHint::Set, TestClients::Direct),
-        );
+        let c = rest("http://chat.test", names.behind(9));
         for (wait, asked) in [(7, 1), (0, 1), (7, 2)] {
             let start = Instant::now();
             let all = (0..12).map(|_| admits(&c, Rule::Content, "http://cdn.test/a"));
@@ -1913,7 +1921,7 @@ mod tests {
         let guard = guard_of(&c, Rule::Content);
         for i in 0..ANSWERS_MAX * 2 {
             let _ = guard.resolve(format!("n{i}.test")).await;
-            assert!(guard.names().lookups.len() <= ANSWERS_MAX);
+            assert!(guard.lookups().len() <= ANSWERS_MAX);
         }
         let mut many = vec!["203.0.113.7:0".parse().unwrap(); 5000];
         many.push("127.0.0.1:0".parse().unwrap());
@@ -1923,20 +1931,22 @@ mod tests {
         assert!(ips(&kept).contains(&"127.0.0.1".to_owned()));
     }
 
-    /// Where a proxy was possible and the request goes direct, the answer of
-    /// the first lookup is the one connected to, and still filtered.
+    /// A request that goes direct is looked up once, also where it had to be
+    /// judged before as it is for the proxy's name.
     #[tokio::test]
     async fn a_direct_request_uses_the_first_answer() {
         let (port, log) = serve(|_| IMG.into()).await;
         let names = TestNames::new(&[("nas.test", &["127.0.0.1"])]);
-        let c = rest(
-            "http://127.0.0.1:9",
-            names.net(ProxyHint::Possible, TestClients::Direct),
-        );
-        let url = format!("http://nas.test:{port}/a.png");
-        assert!(c.download(&url).await.is_ok());
-        assert_eq!(names.asked("nas.test"), 1);
-        assert_eq!(log.lock().unwrap().len(), 1);
+        for (name, ways) in [
+            ("nas.test", names.direct()),
+            ("proxy.test", names.behind_but(9, "proxy.test")),
+        ] {
+            let c = rest("http://127.0.0.1:9", ways);
+            let url = format!("http://{name}:{port}/a.png");
+            assert!(c.download(&url).await.is_ok());
+            assert_eq!(names.asked(name), 1);
+        }
+        assert_eq!(log.lock().unwrap().len(), 2);
     }
 
     /// A server that takes the request and says nothing ends each anonymous
@@ -2007,8 +2017,8 @@ mod tests {
         }
     }
 
-    /// The proxy of the environment, as reqwest reads it, seen from a process
-    /// of its own that has the variables.
+    /// Without rules of its own a client goes by those of the process: here the
+    /// environment's proxy, in a process of its own that has the variables.
     #[tokio::test]
     async fn the_environments_proxy_is_known() {
         const CHILD: &str = "RUSTKET_TEST_ENVIRONMENTS_PROXY";
@@ -2018,14 +2028,19 @@ mod tests {
                 ("cdn.test", &["203.0.113.7"]),
                 ("printer.test", &["10.0.0.7"]),
             ]);
-            let net = Net {
-                proxy: Net::system().proxy,
-                ..names.net(ProxyHint::None, TestClients::SystemProxy)
-            };
-            assert_eq!(net.proxy, ProxyHint::Set);
-            let c = rest("http://203.0.113.9", net);
+            let tls = crate::tls::TlsConfig::new().build().unwrap();
+            let server = ServerUrl::parse("http://203.0.113.9").unwrap();
+            let config = RestConfig::default();
+            let c = RestClient::with_net(server, &tls, config, names.direct().0).unwrap();
             assert!(is_refused(c.download("http://printer.test/x").await));
             assert!(c.download("http://cdn.test/a.png").await.is_ok());
+            // Rules without a proxy: the variable is not read again.
+            let (own, log) = serve(|_| IMG.into()).await;
+            names.set("direct.test", &["127.0.0.1"]);
+            let c = rest(&format!("http://direct.test:{own}"), names.direct());
+            let url = format!("http://direct.test:{own}/a.png");
+            assert!(c.download(&url).await.is_ok());
+            assert_eq!(first_lines(&log), ["GET /a.png HTTP/1.1"]);
             return;
         }
         let (port, log) = serve(|_| IMG.into()).await;
@@ -2036,9 +2051,7 @@ mod tests {
         for var in ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"] {
             child.env_remove(var).env_remove(var.to_ascii_lowercase());
         }
-        child
-            .env_remove("REQUEST_METHOD")
-            .env("HTTP_PROXY", format!("http://proxy.test:{port}"));
+        child.env("HTTP_PROXY", format!("http://proxy.test:{port}"));
         let out = tokio::task::spawn_blocking(move || child.output())
             .await
             .unwrap()

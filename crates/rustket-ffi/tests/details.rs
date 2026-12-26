@@ -17,7 +17,6 @@ use support::account::*;
 use support::details::*;
 use support::find::{DM_JONAS, extra_rooms, permission_changed, serve_rooms};
 use support::mock_rc::{Gate, MockRc, Reply, UID, WAIT};
-use support::proxied;
 use support::rooms::*;
 
 fn refused(refusal: Refusal) -> FfiError {
@@ -98,9 +97,6 @@ fn setup_details(name: &str, except: &'static [&'static str]) -> (Setup, Details
 /// broadcast room is marked; a thread's handle answers for its room.
 #[test]
 fn details_of_rooms() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_details("details-rooms", &[]);
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();
@@ -173,9 +169,6 @@ fn details_of_rooms() {
 /// Without the permission to leave a channel, `leave` is not offered.
 #[test]
 fn actions_follow_the_permissions() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_details("details-perms", &["leave-c"]);
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let d = details(&room).unwrap();
@@ -188,9 +181,6 @@ fn actions_follow_the_permissions() {
 /// `details_digest`, and `details` then answers the change.
 #[test]
 fn details_follow_changes() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_details("details-changes", &[]);
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();
@@ -239,9 +229,6 @@ fn details_follow_changes() {
 /// user's subscription) and an action withdrawn with its permission.
 #[test]
 fn every_field_reaches_the_digest() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_details("details-every-field", &[]);
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();
@@ -299,9 +286,6 @@ fn every_field_reaches_the_digest() {
 /// line of at most 300.
 #[test]
 fn details_are_bounded() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("details-bounds", |mock| {
         permissions(mock, &[]);
         let mut all = rooms();
@@ -333,9 +317,6 @@ fn details_are_bounded() {
 /// server; a direct message asks `im.members`.
 #[test]
 fn a_page_of_members() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_details("details-members", &[]);
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     routes.members.push(captured("members.json", MAIN));
@@ -396,9 +377,6 @@ fn a_page_of_members() {
 /// most 300 characters, the row's roles only the desktop's three.
 #[test]
 fn members_are_bounded() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_details("details-members-bounds", &[]);
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     real_names(&s);
@@ -446,9 +424,6 @@ fn members_are_bounded() {
 /// of 25 with three rows left out still has a next page.
 #[test]
 fn next_offset_counts_the_servers_page() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_details("details-next-offset", &[]);
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let mut all: Vec<Value> = (0..22)
@@ -469,9 +444,6 @@ fn next_offset_counts_the_servers_page() {
 /// a bare failure), a rate limit with its wait.
 #[test]
 fn members_refusals() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_details("details-members-refusals", &[]);
     let room = open(&s.account, CAST, &RoomRec::new()).unwrap();
     assert!(matches!(
@@ -518,9 +490,6 @@ fn members_refusals() {
 /// answer the pages `Room.search` builds from the same answer.
 #[test]
 fn message_lists_are_search_pages() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_details("details-lists", &[]);
     let search = support::search::install(&s.mock);
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
@@ -587,9 +556,6 @@ fn message_lists_are_search_pages() {
 #[test]
 fn heavy_message_lists_are_reached_to_the_end() {
     const N: usize = 40;
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_details("details-heavy-lists", &[]);
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let chain = format!("{}0{}", r#"{"a":"#.repeat(12), "}".repeat(12));
@@ -639,9 +605,6 @@ fn heavy_message_lists_are_reached_to_the_end() {
 /// server; a private group asks `groups.files`.
 #[test]
 fn a_page_of_files() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_details("details-files", &[]);
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     routes.channel_files.push(captured("files.json", MAIN));
@@ -699,9 +662,6 @@ fn a_page_of_files() {
 /// A file's shape follows its type before the server's type group.
 #[test]
 fn a_files_shape_follows_its_type() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_details("details-file-shape", &[]);
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     routes.channel_files.push(page(
@@ -721,9 +681,6 @@ fn a_files_shape_follows_its_type() {
 /// encrypted one without an address.
 #[test]
 fn files_are_bounded() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_details("details-files-bounds", &[]);
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let file = |id: &str, name: &str, path: &str| {
@@ -766,9 +723,6 @@ fn files_are_bounded() {
 /// room and bad arguments refused.
 #[test]
 fn user_cards() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_details("details-cards", &[]);
     routes
         .channel_roles
@@ -873,9 +827,6 @@ fn user_cards() {
 /// refused with nothing asked.
 #[test]
 fn user_cards_by_id() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_details("details-cards-by-id", &[]);
     routes.channel_roles.push(Reply::json(
         200,
@@ -920,9 +871,6 @@ fn user_cards_by_id() {
 /// roles are those of the user the server answered.
 #[test]
 fn a_card_by_a_name_in_another_case() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_details("details-card-case", &[]);
     routes.channel_roles.push(Reply::json(
         200,
@@ -938,9 +886,6 @@ fn a_card_by_a_name_in_another_case() {
 /// roles, asked at the same time, are not waited for.
 #[test]
 fn a_failed_record_does_not_wait_for_the_roles() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_details("details-card-fails", &[]);
     let gate = Gate::new();
     routes
@@ -962,9 +907,6 @@ fn a_failed_record_does_not_wait_for_the_roles() {
 /// roles longer than 255 bytes; a room roles answer of 10,000 holders.
 #[test]
 fn cards_are_bounded() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_details("details-cards-bounds", &[]);
     let mut roles: Vec<Value> = vec![json!("r".repeat(256)), json!("")];
     roles.extend((0..10_000).map(|i| json!(format!("role-{i}"))));
@@ -1004,9 +946,6 @@ fn cards_are_bounded() {
 /// closes the request that never answers. Each of the four reads.
 #[test]
 fn cancelled_reads_stop_their_requests() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_details("details-cancel", &[]);
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     routes.members.push(Reply::hang());
@@ -1097,9 +1036,6 @@ fn cancelled_reads_stop_their_requests() {
 /// A sign-out answers a read in flight at once (`NotSignedIn`).
 #[test]
 fn a_sign_out_ends_the_reads() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_details("details-signout", &[]);
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     routes.members.push(Reply::hang());
@@ -1134,9 +1070,6 @@ fn a_sign_out_ends_the_reads() {
 /// text and no `Debug` output of the records that carry them.
 #[test]
 fn texts_are_not_logged() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (s, routes) = setup_with_secret_room("details-logs");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();

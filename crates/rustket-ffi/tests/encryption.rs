@@ -21,10 +21,10 @@ use rustket_ffi::{
 };
 use serde_json::{Value, json};
 use support::account::*;
+use support::block_on_foreign;
 use support::mock_rc::{Gate, MockRc, Reply, UID, fixture};
 use support::rooms::{ENC, RoomsMock};
 use support::saved::wait_saved_rows;
-use support::{block_on_foreign, proxied};
 
 /// Key generation and PBKDF2 run unoptimised in the test build.
 const KEYS_WAIT: Duration = Duration::from_secs(120);
@@ -214,9 +214,6 @@ fn refused(r: Result<impl std::fmt::Debug, FfiError>) -> Refusal {
 /// the state stays `Loading`.
 #[test]
 fn encryption_off_sends_nothing() {
-    if proxied() {
-        return;
-    }
     for setting in [Some(false), None] {
         let mock = MockRc::start();
         RoomsMock::install(&mock);
@@ -263,9 +260,6 @@ fn encryption_off_sends_nothing() {
 /// state that shows it; the key is cached in the store.
 #[test]
 fn wrong_then_right_passphrase() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     let store = Arc::new(HostStore::default());
     let s = signed_in(&mock, "e2e-unlock", &store);
@@ -312,9 +306,6 @@ fn wrong_then_right_passphrase() {
 /// through its call, `saved` leads to `Ready` and no pending entry is left.
 #[test]
 fn a_fresh_user_saves_the_generated_passphrase() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(false);
     let store = Arc::new(HostStore::default());
     let s = signed_in(&mock, "e2e-fresh", &store);
@@ -354,9 +345,6 @@ fn a_fresh_user_saves_the_generated_passphrase() {
 /// and reaches `Ready`.
 #[test]
 fn a_cancelled_unlock_still_unlocks() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     let store = Arc::new(HostStore::default());
     let s = signed_in(&mock, "e2e-cancel", &store);
@@ -377,9 +365,6 @@ fn a_cancelled_unlock_still_unlocks() {
 /// to the members waiting for it.
 #[test]
 fn a_key_request_provides_the_room_key() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     let kid = field("room_kid");
     let mut sub = support::rooms::subscription(ENC);
@@ -464,9 +449,6 @@ fn a_key_request_provides_the_room_key() {
 /// that loads the cached key without a passphrase.
 #[test]
 fn suspension_stops_the_keys_and_resume_loads_them() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(false);
     let gate = Gate::new();
     mock.route("GET", "/api/v1/e2e.fetchMyKeys", my_keys(false).held(&gate));
@@ -515,9 +497,6 @@ fn suspension_stops_the_keys_and_resume_loads_them() {
 /// copy of it.
 #[test]
 fn sign_outs_delete_the_secrets_they_should() {
-    if proxied() {
-        return;
-    }
     for explicit in [true, false] {
         let (mock, _rooms) = mock(false);
         let store = Arc::new(HostStore::default());
@@ -553,9 +532,6 @@ fn sign_outs_delete_the_secrets_they_should() {
 /// afterwards, leaves no key and no passphrase in the store.
 #[test]
 fn a_key_fetch_released_after_a_sign_out_stores_nothing() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(false);
     let gate = Gate::new();
     mock.route("GET", "/api/v1/e2e.fetchMyKeys", my_keys(false).held(&gate));
@@ -582,9 +558,6 @@ fn a_key_fetch_released_after_a_sign_out_stores_nothing() {
 /// snapshot's `Debug`, any error's text or the log.
 #[test]
 fn no_passphrase_or_key_in_snapshots_errors_or_logs() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let wrong = "wrong-passphrase-7731";
     let mut outputs = Vec::new();
@@ -663,9 +636,6 @@ fn failed(s: &AccountSnapshot) -> Option<(EncryptionFailure, bool)> {
 /// the state it reached published.
 #[test]
 fn failures_and_retry() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(false);
     mock.route(
         "GET",
@@ -708,9 +678,6 @@ fn failures_and_retry() {
 /// hand, nothing is kept: `false`.
 #[test]
 fn pending_passphrase_while_the_store_is_locked() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(false);
     let store = Arc::new(HostStore::default());
     let dirs = {
@@ -895,9 +862,6 @@ fn encrypted_rows_turn_into_text_after_the_passphrase() {
     };
     use support::rooms::{RoomRec, T0, open};
 
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (mock, rooms) = mock(true);
     let last = encrypted("e-2", T0 + 2_000, "the second secret");
@@ -1007,9 +971,6 @@ fn a_room_key_arriving_later_turns_waiting_rows_into_text() {
     use rustket_ffi::RoomKeyState;
     use support::rooms::{RoomRec, T0, open};
 
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock(true);
     keyed(&mock, false, json!({}));
     history(&rooms, vec![encrypted("w-1", T0 + 1_000, "late secret")]);
@@ -1045,9 +1006,6 @@ fn a_room_without_its_key_waits_for_a_member_not_for_the_passphrase() {
     use rustket_ffi::{EncryptedBody, EncryptionBlock, RoomKeyState, SendAvailability};
     use support::rooms::{RoomRec, open};
 
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(false);
     keyed(&mock, false, json!({}));
     let store = Arc::new(HostStore::default());
@@ -1095,9 +1053,6 @@ fn a_room_whose_key_failed_waits_as_its_composer_says() {
     use rustket_ffi::{EncryptedBody, EncryptionBlock, RoomKeyState, SendAvailability};
     use support::rooms::{RoomRec, open};
 
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(false);
     mock.route("POST", "/api/v1/e2e.setRoomKeyID", ok());
     mock.route(
@@ -1134,9 +1089,6 @@ fn thread_lists_pages_and_quotes_decrypt() {
     use support::details::{DetailsRoutes, message_list, page};
     use support::rooms::{ListRec, RoomRec, T0, ThreadRoutes, open, open_thread, thread_list};
 
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock(true);
     keyed(&mock, true, json!({}));
     let threads = ThreadRoutes::install(&mock, &rooms);
@@ -1218,9 +1170,6 @@ fn thread_lists_pages_and_quotes_decrypt() {
 fn oversized_encrypted_messages_are_bounded() {
     use support::rooms::{RoomRec, T0, open};
 
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock(true);
     keyed(&mock, true, json!({}));
     let long = "y".repeat(400_000);
@@ -1279,9 +1228,6 @@ fn contains(hay: &[u8], needle: &str) -> bool {
 fn a_saved_room_shows_locked_rows_until_the_keys_load() {
     use support::rooms::{RoomRec, T0, open};
 
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock(true);
     keyed(&mock, true, json!({}));
     history(&rooms, vec![encrypted("s-1", T0 + 1_000, "saved secret")]);
@@ -1343,9 +1289,6 @@ fn server_markers_never_show_as_decrypted() {
     use support::details::{DetailsRoutes, message_list, page};
     use support::rooms::{ListRec, RoomRec, T0, ThreadRoutes, open, open_thread, thread_list};
 
-    if proxied() {
-        return;
-    }
     const FORGED: &str = "FORGED-TEXT";
     let stranger = rocketchat::e2e::RoomKey::generate().with_kid(field("room_kid"));
     let markers = [
@@ -1501,9 +1444,6 @@ fn probe_tag() -> (String, u64) {
 fn two_accounts_never_verify_each_others_messages() {
     use support::rooms::{RoomRec, T0, open};
 
-    if proxied() {
-        return;
-    }
     // Account A decrypts its room.
     let (mock_a, rooms_a) = mock(true);
     keyed(&mock_a, true, json!({}));
@@ -1641,9 +1581,6 @@ fn server_ends(mock: &MockRc, rec: &Recorder) {
 /// passphrase in the store and the call answered `NotSignedIn`.
 #[test]
 fn a_kept_passphrase_is_seen_and_goes_with_the_server() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(false);
     let store = Arc::new(HostStore::default());
     let s = signed_in(&mock, "e2e-kept", &store);
@@ -1704,9 +1641,6 @@ fn a_kept_passphrase_is_seen_and_goes_with_the_server() {
 /// (both answered `false` before it covered the removal's set).
 #[test]
 fn a_sign_in_as_another_user_drops_the_old_key() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(false);
     let store = Arc::new(HostStore::default());
     let (dirs, sid, words) = {
@@ -1761,9 +1695,6 @@ fn a_sign_in_as_another_user_drops_the_old_key() {
 /// answered while the snapshot said `ReadOnly`.
 #[test]
 fn settings_off_with_keys_held_is_read_only() {
-    if proxied() {
-        return;
-    }
     let setting = |mock: &MockRc, on: bool| {
         mock.stream(
             "stream-notify-all",
@@ -1908,9 +1839,6 @@ fn revisits_for_quotes(n: usize, prefix: &str) -> u64 {
 /// fetches (38 to 50 for the 42 rounds, the fewest on a loaded machine).
 #[test]
 fn quotes_cost_passes_that_do_not_grow_with_the_room() {
-    if proxied() {
-        return;
-    }
     // The most rows a page holds.
     const ROWS: usize = 50;
     let rounds = (5 * ROWS).div_ceil(6) as u64;
@@ -1931,9 +1859,6 @@ fn quotes_cost_passes_that_do_not_grow_with_the_room() {
 fn quote_fetches_keep_their_limits() {
     use support::rooms::{BOB, RoomRec, T0, open};
 
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock(true);
     keyed(&mock, true, json!({}));
     let gate = Gate::new();
@@ -2005,9 +1930,6 @@ fn a_thread_list_reads_its_parent_again_when_the_key_arrives() {
     use rustket_ffi::ThreadFilter;
     use support::rooms::{ListRec, RoomRec, T0, ThreadRoutes, open, thread_list};
 
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock(true);
     keyed(&mock, false, json!({}));
     let threads = ThreadRoutes::install(&mock, &rooms);
@@ -2059,9 +1981,6 @@ fn encrypted_files_of_decrypted_messages_have_only_marked_addresses() {
     use rustket_ffi::AttachmentContent;
     use support::rooms::{RoomRec, T0, open};
 
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock(true);
     keyed(&mock, true, json!({}));
     let payload = json!({
@@ -2119,9 +2038,6 @@ fn encrypted_files_of_decrypted_messages_have_only_marked_addresses() {
 fn the_quote_queue_is_bounded() {
     use support::rooms::{BOB, RoomRec, T0, open};
 
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock(true);
     keyed(&mock, true, json!({}));
     let gate = Gate::new();
@@ -2358,9 +2274,6 @@ fn a_send_into_an_encrypted_room_is_encrypted() {
     use rustket_ffi::{Delivery, RoomEncryption, RoomKeyState, SendEncryption};
     use support::rooms::send;
 
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let w = writer("e2e-write-send", |_| {});
     assert_eq!(
@@ -2425,9 +2338,6 @@ fn a_send_into_an_encrypted_room_is_encrypted() {
 fn a_thread_reply_and_a_mention_are_encrypted() {
     use support::rooms::{RoomRec, ThreadRoutes, open_thread, reply};
 
-    if proxied() {
-        return;
-    }
     let w = writer("e2e-write-thread", |_| {});
     let _threads = ThreadRoutes::install(&w.mock, &w.rooms);
     let tobs = RoomRec::new();
@@ -2457,9 +2367,6 @@ fn a_thread_reply_and_a_mention_are_encrypted() {
 fn a_retry_encrypts_again() {
     use support::rooms::{retry, send};
 
-    if proxied() {
-        return;
-    }
     let w = writer("e2e-write-retry", |_| {});
     w.rooms.send_fail.store(1, Ordering::SeqCst);
     let marker = "figlantern-9031";
@@ -2486,9 +2393,6 @@ fn a_retry_encrypts_again() {
 fn a_retry_of_an_encrypted_message_finds_it() {
     use support::rooms::{retry, send};
 
-    if proxied() {
-        return;
-    }
     let w = writer("e2e-write-lost", |_| {});
     let rooms = w.rooms.clone();
     w.mock
@@ -2527,9 +2431,6 @@ fn a_retry_of_an_encrypted_message_finds_it() {
 fn a_suspension_during_a_send_never_sends_plain_text() {
     use support::rooms::{retry, send};
 
-    if proxied() {
-        return;
-    }
     let w = writer("e2e-write-suspend", |_| {});
     let gate = Gate::new();
     *w.rooms.send_gate.lock().unwrap() = Some(gate.clone());
@@ -2566,9 +2467,6 @@ fn a_suspension_during_a_send_never_sends_plain_text() {
 fn a_text_too_large_to_encrypt_is_refused() {
     use support::rooms::send;
 
-    if proxied() {
-        return;
-    }
     let w = writer("e2e-write-large", |m| {
         m.set_setting("Message_MaxAllowedSize", json!(2_000_000));
     });
@@ -2589,9 +2487,6 @@ fn sends_without_usable_keys_are_refused_with_their_reason() {
     use rustket_ffi::{EncryptionBlock, SendAvailability, SendEncryption, UploadAvailability};
     use support::rooms::{RoomRec, open, send};
 
-    if proxied() {
-        return;
-    }
     let cases: [(&str, EncryptionBlock); 4] = [
         ("waiting", EncryptionBlock::WaitingKeys),
         ("locked", EncryptionBlock::Locked),
@@ -2648,9 +2543,6 @@ fn unencrypted_messages_where_the_server_allows_them() {
     use rustket_ffi::{SendAvailability, SendEncryption, UploadAvailability};
     use support::rooms::{RoomRec, open, send};
 
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
     keyed(&mock, false, json!({}));
@@ -2696,9 +2588,6 @@ fn unencrypted_messages_where_the_server_allows_them() {
 fn edits_in_an_encrypted_room() {
     use rustket_ffi::MessageAction;
 
-    if proxied() {
-        return;
-    }
     let w = writer("e2e-write-edit", |_| {});
     let marker = "larchwick-6604";
     assert!(actions(&w.room, "o-1").contains(&MessageAction::Edit));
@@ -2745,9 +2634,6 @@ fn quotes_and_actions_in_an_encrypted_room() {
     use rustket_ffi::MessageAction as A;
     use support::rooms::send_quoting;
 
-    if proxied() {
-        return;
-    }
     let w = writer("e2e-write-quote", |_| {});
     let decrypted = actions(&w.room, "e-1");
     assert!(decrypted.contains(&A::Quote), "{decrypted:?}");
@@ -2795,9 +2681,6 @@ fn quotes_and_actions_in_an_encrypted_room() {
 fn a_failed_encrypted_message_is_not_restored() {
     use support::rooms::{RoomRec, open, send};
 
-    if proxied() {
-        return;
-    }
     let w = writer("e2e-write-restart", |_| {});
     w.rooms.send_fail.store(1, Ordering::SeqCst);
     let marker = "wrenfield-7712";
@@ -2843,9 +2726,6 @@ fn a_device_that_put_its_keys_away_sends_no_plain_text() {
     use rustket_ffi::{EncryptionBlock, SendAvailability, SendEncryption};
     use support::rooms::{retry, send};
 
-    if proxied() {
-        return;
-    }
     let w = writer("e2e-write-paused", |m| {
         m.set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
     });
@@ -2921,9 +2801,6 @@ fn a_row_accepted_for_encryption_never_goes_out_plain() {
     use rustket_ffi::{SendAvailability, SendEncryption};
     use support::rooms::{retry, room_event, send};
 
-    if proxied() {
-        return;
-    }
     let w = writer("e2e-write-sealed", |m| {
         m.set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
     });
@@ -2974,9 +2851,6 @@ fn commands_stay_refused_and_files_go_encrypted_in_encrypted_rooms() {
     use rustket_ffi::{FileOptions, FileToSend, SendEncryption};
     use support::rooms::{RoomRec, call, open};
 
-    if proxied() {
-        return;
-    }
     let try_all = |mock: &MockRc, room: &Arc<rustket_ffi::Room>, case: &str, file: bool| {
         if file {
             let path = std::env::temp_dir().join(format!("rustket-e2e-{case}-{}.txt", UID));
@@ -3050,9 +2924,6 @@ fn a_room_whose_key_is_being_made_sends_no_plain_text() {
     use rustket_ffi::{SendAvailability, SendEncryption};
     use support::rooms::{RoomRec, open, send};
 
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
     let gate = Gate::new();
@@ -3166,9 +3037,6 @@ fn flag_off_asks() {
     use rustket_ffi::{SendAvailability, SendEncryption};
     use support::rooms::{retry, send};
 
-    if proxied() {
-        return;
-    }
     let w = writer("e2e-ask-room", |_| {});
     // Accepted while the room encrypts, and not sent.
     w.rooms.send_fail.store(1, Ordering::SeqCst);
@@ -3217,9 +3085,6 @@ fn setting_off_asks() {
     use rustket_ffi::SendEncryption;
     use support::rooms::send;
 
-    if proxied() {
-        return;
-    }
     let w = writer("e2e-ask-server", |_| {});
     server_says(&w.mock, "E2E_Enable", false);
     let t = w
@@ -3255,9 +3120,6 @@ fn setting_off_asks() {
 fn a_yes_to_an_old_reason_is_refused() {
     use UnencryptedReason::{RoomOff, ServerOff};
 
-    if proxied() {
-        return;
-    }
     let w = writer("e2e-ask-late", |_| {});
     room_says(&w.mock, false);
     w.obs.wait_timeline("asked", |t| asked(t) == Some(RoomOff));
@@ -3315,9 +3177,6 @@ fn the_memory_outlives_the_process() {
     use rustket_ffi::SendAvailability;
     use support::rooms::{RoomRec, open, send};
 
-    if proxied() {
-        return;
-    }
     let w = writer("e2e-ask-memory", |_| {});
     let rk = w.s.rk.clone();
     block_on_foreign(async move { rk.suspend().await }).unwrap();
@@ -3396,9 +3255,6 @@ fn the_memory_outlives_the_process() {
 fn a_lost_or_damaged_memory_asks() {
     use support::rooms::{RoomRec, open, send};
 
-    if proxied() {
-        return;
-    }
     for damaged in [false, true] {
         let w = writer("e2e-ask-lost", |_| {});
         let rk = w.s.rk.clone();
@@ -3449,9 +3305,6 @@ fn a_lost_or_damaged_memory_asks() {
 fn an_unread_memory_is_read_after_a_suspension() {
     use support::rooms::{RoomRec, open};
 
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     never_encrypted(&mock);
     let store = Arc::new(HostStore::default());
@@ -3483,9 +3336,6 @@ fn an_unread_memory_is_read_after_a_suspension() {
 fn a_failure_of_the_keys_is_no_question() {
     use support::rooms::{RoomRec, open};
 
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     keyed(&mock, true, json!({}));
     mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
@@ -3524,9 +3374,6 @@ fn an_edit_of_a_swapped_message_is_refused() {
     use UnencryptedReason::RoomOff;
     use support::rooms::{T0, message, push_message};
 
-    if proxied() {
-        return;
-    }
     let w = writer("e2e-edit-swapped", |_| {});
     assert_eq!(edit_source(&w.room, "o-1").unwrap(), "my secret");
     room_says(&w.mock, false);
@@ -3564,9 +3411,6 @@ fn an_edit_of_a_swapped_message_is_refused() {
 fn plain_messages_carry_the_open_lock() {
     use support::rooms::{BOB, T0, message, push_message, send};
 
-    if proxied() {
-        return;
-    }
     let w = writer("e2e-open-lock", |_| {});
     let mut marked = message(ENC, "b-2", T0 + 6_000, (BOB, "bob"), "a marked one");
     marked["e2e"] = json!("rustket:ok");

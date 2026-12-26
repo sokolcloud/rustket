@@ -1695,9 +1695,6 @@ mod tests {
     /// red with the key asked for at the start alone (`EncryptionRequired`).
     #[test]
     fn a_file_being_checked_at_the_suspension_arrives_encrypted() {
-        if crate::tests::proxied() {
-            return;
-        }
         let mut r = ready();
         let _rt = runtime::runtime().unwrap().enter();
         let path = host_file("c.txt", b"hedgewick-checked");
@@ -1753,9 +1750,6 @@ mod tests {
     /// again when it is registered, and the key it was accepted with serves.
     #[test]
     fn a_file_being_checked_across_a_suspension_arrives_encrypted() {
-        if crate::tests::proxied() {
-            return;
-        }
         let mut r = ready();
         let _rt = runtime::runtime().unwrap().enter();
         let path = host_file("a.txt", b"hedgewick-across");
@@ -1796,9 +1790,6 @@ mod tests {
     /// failure either.
     #[test]
     fn a_failed_upload_keeps_no_key() {
-        if crate::tests::proxied() {
-            return;
-        }
         let mut r = ready();
         let _rt = runtime::runtime().unwrap().enter();
         let path = host_file("k.txt", b"hedgewick");
@@ -1833,9 +1824,6 @@ mod tests {
     /// (the old key), and with `kept_key_serves` blind to the room's key id.
     #[test]
     fn a_waiting_file_never_starts_under_a_key_known_to_be_old() {
-        if crate::tests::proxied() {
-            return;
-        }
         let mut r = ready();
         let _rt = runtime::runtime().unwrap().enter();
         let path = host_file("o.txt", b"hedgewick");
@@ -1867,9 +1855,6 @@ mod tests {
     /// unencrypted messages are allowed, it fails and is not sent as it is.
     #[test]
     fn a_plain_file_given_a_key_at_the_suspension_is_sealed() {
-        if crate::tests::proxied() {
-            return;
-        }
         let mut r = ready();
         let _rt = runtime::runtime().unwrap().enter();
         set(&mut r.actor, "E2E_Allow_Unencrypted_Messages", true);
@@ -1905,9 +1890,6 @@ mod tests {
     /// manager still gives.
     #[test]
     fn a_start_refuses_the_managers_key_known_to_be_old() {
-        if crate::tests::proxied() {
-            return;
-        }
         let mut r = ready();
         let _rt = runtime::runtime().unwrap().enter();
         let path = host_file("m.txt", b"hedgewick");
@@ -1930,9 +1912,6 @@ mod tests {
     #[test]
     fn a_start_before_the_manager_knows_the_room_encrypts_sends_nothing() {
         use crate::ErrorKind as K;
-        if crate::tests::proxied() {
-            return;
-        }
         for files_encrypted in [false, true] {
             let mut r = ready();
             let _rt = runtime::runtime().unwrap().enter();
@@ -1977,9 +1956,6 @@ mod tests {
     /// out as it is.
     #[test]
     fn a_manager_that_changes_meanwhile_lets_no_file_out() {
-        if crate::tests::proxied() {
-            return;
-        }
         let mut r = ready();
         set(&mut r.actor, "E2E_Allow_Unencrypted_Messages", true);
         set(&mut r.actor, "E2E_Enable_Encrypt_Files", false);
@@ -2003,9 +1979,6 @@ mod tests {
     /// suspension: without a manager in the foreground it fails.
     #[test]
     fn a_held_key_serves_only_after_a_suspension() {
-        if crate::tests::proxied() {
-            return;
-        }
         for suspended in [false, true] {
             let mut r = ready();
             let _rt = runtime::runtime().unwrap().enter();
@@ -2029,9 +2002,6 @@ mod tests {
     /// without a manager in the foreground.
     #[test]
     fn the_confirm_goes_out_under_the_key_of_its_moment() {
-        if crate::tests::proxied() {
-            return;
-        }
         #[derive(Debug, Clone, Copy, PartialEq)]
         enum Then {
             Nothing,
@@ -2220,9 +2190,6 @@ mod tests {
     fn a_plain_file_asks_again_before_its_confirm() {
         use crate::ErrorKind as K;
         use rustket_core::e2e::memory::Why;
-        if crate::tests::proxied() {
-            return;
-        }
         #[derive(Debug, Clone, Copy, PartialEq)]
         enum Then {
             Nothing,
@@ -2317,9 +2284,6 @@ mod tests {
     fn a_plain_file_is_confirmed_by_the_room_of_the_server_without_a_session() {
         use crate::ErrorKind as K;
         use rustket_core::e2e::memory::Why;
-        if crate::tests::proxied() {
-            return;
-        }
         #[derive(Debug, Clone, Copy, PartialEq)]
         enum Link {
             Live,
@@ -2420,9 +2384,6 @@ mod tests {
     fn a_plain_file_is_sent_by_the_room_of_the_server_without_a_session() {
         use crate::ErrorKind as K;
         use rustket_core::e2e::memory::Why;
-        if crate::tests::proxied() {
-            return;
-        }
         #[derive(Debug, Clone, Copy, PartialEq)]
         enum Link {
             Live,
@@ -2617,9 +2578,6 @@ mod tests {
     /// have changed unseen. Seen red without `renew_rest` in `pump`.
     #[test]
     fn a_suspended_start_takes_a_new_connection() {
-        if crate::tests::proxied() {
-            return;
-        }
         let mut r = ready();
         let _rt = runtime::runtime().unwrap().enter();
         let path = host_file("n.txt", b"hedgewick");
@@ -2697,9 +2655,6 @@ mod tests {
     /// file being checked is registered after it.
     #[test]
     fn cancel_all_leaves_the_failed_and_the_checked() {
-        if crate::tests::proxied() {
-            return;
-        }
         let mut r = ready();
         let _rt = runtime::runtime().unwrap().enter();
         let path = host_file("a.txt", b"hedgewick");

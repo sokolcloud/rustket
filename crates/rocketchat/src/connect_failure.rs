@@ -2,6 +2,7 @@
 //! log.
 
 use crate::Error;
+use crate::proxy::ProxyFailure;
 
 /// The kind of a failed connection attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -16,6 +17,8 @@ pub enum ConnectFailureKind {
     /// that is down behind its proxy. ([`crate::Session::start`] returns no
     /// other HTTP status.)
     HttpStatus(u16),
+    /// The proxy on the way to the server ended the attempt.
+    Proxy(ProxyFailure),
     /// The server asked to slow down.
     RateLimited,
     /// The server refuses every sign-in over the live connection
@@ -62,10 +65,32 @@ impl ConnectFailure {
         })
     }
 
+    /// The failure of an attempt that the proxy ended.
+    pub fn of_proxy(failure: ProxyFailure) -> Self {
+        use ProxyFailure as F;
+        let text = match failure {
+            F::Unusable => "proxy: address not usable",
+            F::Unreachable => "proxy: not reachable",
+            F::NoAnswer => "proxy: no answer",
+            F::Timeout => "proxy: timed out",
+            F::SignIn { refused: true } => "proxy: sign-in not accepted",
+            F::SignIn { refused: false } => "proxy: sign-in needed",
+            F::NoBasic => "proxy: kind of sign-in not supported",
+            F::Refused => "proxy: did not connect to the server",
+            F::BadAnswer => "proxy: unexpected answer",
+        };
+        Self::new(ConnectFailureKind::Proxy(failure), text)
+    }
+
     /// Whether it does not pass by itself, so that it is said after the first
     /// failed attempt already.
     pub fn is_standing(&self) -> bool {
-        self.kind == ConnectFailureKind::SignInsRefused
+        use ProxyFailure as F;
+        matches!(
+            self.kind,
+            ConnectFailureKind::SignInsRefused
+                | ConnectFailureKind::Proxy(F::Unusable | F::SignIn { .. } | F::NoBasic)
+        )
     }
 
     /// The failure that `e`, an error of [`crate::Session::start`],
@@ -85,6 +110,7 @@ impl ConnectFailure {
                 K::HttpStatus(*status),
                 format!("WebSocket handshake answered with HTTP {status}"),
             ),
+            Error::Proxy(failure) => Self::of_proxy(*failure),
             Error::RateLimited { .. } => Self::new(K::RateLimited, "rate limited"),
             Error::Method(m) => m
                 .code()

@@ -7,7 +7,8 @@
 //! The heartbeat finds a dead connection only after 40 s, on a clock that
 //! stands still while a laptop sleeps, and until then it is shown as up. So
 //! [`run_watched`] asks a [`Watcher`] every 5 s whether the machine slept or
-//! left for another network. On either:
+//! left for another network, or the settings of the proxy lead another way.
+//! On any of them:
 //!
 //! - a session that runs reconnects at once ([`Session::reconnect_now`]): the
 //!   REST client gets new connections, a wait for the next try ends, and the
@@ -73,7 +74,9 @@ async fn run_with(spec: SessionSpec, out: mpsc::Sender<RunnerEvent>, mut watcher
         }
     };
     let tls = &tls;
-    let started = start_with_retry(&spec.url, &out, &mut watcher, || {
+    // The live connection goes the way of the server's address.
+    let route = || tls.way_of(spec.url.url());
+    let started = start_with_retry(&spec.url, &out, &mut watcher, &route, || {
         let spec = &spec;
         async move {
             let rest = RestClient::with_config(spec.url.clone(), tls, spec.config.rest)?;
@@ -106,20 +109,24 @@ async fn run_with(spec: SessionSpec, out: mpsc::Sender<RunnerEvent>, mut watcher
     // Beside the forwarding, which may wait for its consumer.
     tokio::select! {
         () = forward => {}
-        () = reconnect_on_signal(&watched, &mut watcher) => {}
+        () = reconnect_on_signal(&watched, &mut watcher, &route) => {}
     }
 }
 
 /// Reconnects `session` at every signal; never returns.
-async fn reconnect_on_signal(session: &Weak<Session>, watcher: &mut Option<Watcher>) {
+async fn reconnect_on_signal(
+    session: &Weak<Session>,
+    watcher: &mut Option<Watcher>,
+    route: &impl Fn() -> u64,
+) {
     loop {
         let signal = next_signal(watcher, || {
-            session
-                .upgrade()
-                .map_or_else(Watched::default, |s| Watched {
-                    link: s.link(),
-                    connected: s.connection_state().is_connected(),
-                })
+            let session = session.upgrade();
+            Watched {
+                link: session.as_ref().and_then(|s| s.link()),
+                connected: session.is_some_and(|s| s.connection_state().is_connected()),
+                route: route(),
+            }
         })
         .await;
         if let Some(session) = session.upgrade() {
@@ -168,12 +175,17 @@ async fn start_with_retry<T, F, Fut>(
     url: &ServerUrl,
     out: &mpsc::Sender<RunnerEvent>,
     watcher: &mut Option<Watcher>,
+    route: &impl Fn() -> u64,
     mut start: F,
 ) -> Option<T>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = rocketchat::Result<T>>,
 {
+    let offline = || Watched {
+        route: route(),
+        ..Watched::default()
+    };
     let mut attempt: u32 = 0;
     loop {
         if out
@@ -190,7 +202,7 @@ where
         // (Windows) a dropped tick would lose it.
         let result = tokio::select! {
             biased;
-            signal = next_signal(watcher, Watched::default) => {
+            signal = next_signal(watcher, offline) => {
                 tracing::info!(server = %url.as_str(), ?signal, "starting the session anew");
                 attempt = 0;
                 continue;
@@ -221,7 +233,7 @@ where
                 }
                 tokio::select! {
                     biased;
-                    signal = next_signal(watcher, Watched::default) => {
+                    signal = next_signal(watcher, offline) => {
                         tracing::info!(server = %url.as_str(), ?signal, "not waiting for the next try");
                         attempt = 0;
                     }
@@ -274,6 +286,7 @@ mod tests {
             (E::Tls("x".into()), false),
             (E::Url("x".into()), false),
             (E::Timeout("connect"), true),
+            (E::Proxy(rocketchat::proxy::ProxyFailure::NoBasic), true),
             (E::Protocol("closed".into()), true),
             (
                 E::Status {
@@ -330,7 +343,7 @@ mod tests {
         let t0 = Instant::now();
         let (tx, mut rx) = mpsc::channel(EVENT_BUFFER);
         let url = url();
-        let runner = async move { start_with_retry(&url, &tx, &mut None, start).await };
+        let runner = async move { start_with_retry(&url, &tx, &mut None, &|| 0, start).await };
         let collect = async {
             let mut seen = Vec::new();
             while let Some(ev) = rx.recv().await {
@@ -382,7 +395,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(EVENT_BUFFER);
         let mut watcher = Some(Watcher::new(machine.senses()));
         let runner = async move {
-            start_with_retry(&url(), &tx, &mut watcher, || {
+            start_with_retry(&url(), &tx, &mut watcher, &|| 0, || {
                 std::future::ready(if t0.elapsed().as_secs() < ready {
                     Err(rocketchat::Error::Timeout("connect"))
                 } else {
@@ -431,6 +444,39 @@ mod tests {
         assert!((69..=75).contains(&at), "{at}");
     }
 
+    /// The proxy is set or put right while the start waits a minute for its
+    /// next try, or hangs at the old one.
+    #[tokio::test(start_paused = true)]
+    async fn another_proxy_ends_the_wait_for_the_next_start() {
+        let machine = crate::session::watch::tests::Machine::at("192.168.1.7");
+        // Tries at 0, 2, 6, 14, 30 and 62 s; the last one hangs until 82 s.
+        for (changed, ends) in [(35, 35), (64, 65)] {
+            let t0 = Instant::now();
+            let way = || {
+                if t0.elapsed().as_secs() < changed {
+                    1
+                } else {
+                    2
+                }
+            };
+            let (tx, rx) = mpsc::channel(64);
+            let mut watcher = Some(Watcher::new(machine.senses()));
+            let url = url();
+            let started = start_with_retry(&url, &tx, &mut watcher, &way, || async {
+                if way() == 2 {
+                    return Ok(());
+                }
+                if t0.elapsed().as_secs() >= 62 {
+                    tokio::time::sleep(Duration::from_secs(20)).await;
+                }
+                Err(rocketchat::Error::Timeout("connect"))
+            });
+            assert_eq!(started.await, Some(()));
+            assert_eq!(t0.elapsed().as_secs(), ends);
+            drop(rx);
+        }
+    }
+
     /// A start under way hangs on a socket of before the sleep.
     #[tokio::test(start_paused = true)]
     async fn a_signal_drops_a_start_in_progress() {
@@ -439,7 +485,7 @@ mod tests {
         let mut watcher = Some(Watcher::new(machine.senses()));
         let mut calls = 0;
         let url = url();
-        let start = start_with_retry(&url, &tx, &mut watcher, || {
+        let start = start_with_retry(&url, &tx, &mut watcher, &|| 0, || {
             calls += 1;
             let first = calls == 1;
             async move {
@@ -476,7 +522,7 @@ mod tests {
                 let mut watcher = Some(Watcher::new(machine.senses_without_clocks()));
                 let (tx, mut rx) = mpsc::channel(EVENT_BUFFER);
                 let url = url();
-                let start = start_with_retry(&url, &tx, &mut watcher, || async move {
+                let start = start_with_retry(&url, &tx, &mut watcher, &|| 0, || async move {
                     tokio::time::sleep(Duration::from_secs(takes)).await;
                     Err::<(), _>(rocketchat::Error::Timeout("connect"))
                 });
@@ -512,7 +558,7 @@ mod tests {
         let mut watcher = Some(Watcher::new(machine.senses()));
         let mut calls = 0;
         let url = url();
-        let start = start_with_retry(&url, &tx, &mut watcher, || {
+        let start = start_with_retry(&url, &tx, &mut watcher, &|| 0, || {
             calls += 1;
             async {
                 tokio::time::sleep(Duration::from_secs(12)).await;
@@ -605,7 +651,7 @@ mod tests {
         let runner = async move {
             tokio::time::timeout(
                 Duration::from_secs(3600),
-                start_with_retry(&url, &tx, &mut None, start),
+                start_with_retry(&url, &tx, &mut None, &|| 0, start),
             )
             .await
         };
@@ -626,7 +672,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(EVENT_BUFFER);
         let start = failing(&calls);
         let handle = RunnerHandle(tokio::runtime::Handle::current().spawn(async move {
-            start_with_retry(&url(), &tx, &mut None, start).await;
+            start_with_retry(&url(), &tx, &mut None, &|| 0, start).await;
         }));
         assert_eq!(label(&rx.recv().await.unwrap()), "connecting");
         assert_eq!(label(&rx.recv().await.unwrap()), "reconnecting 1 2s");

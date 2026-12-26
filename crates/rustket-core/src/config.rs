@@ -762,10 +762,162 @@ pub struct WindowGeometry {
     pub maximized: bool,
 }
 
+/// Which proxy the desktop app uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyMode {
+    /// The one of the environment or of the system's settings.
+    #[default]
+    System,
+    /// None.
+    None,
+    /// [`ProxyPrefs::address`].
+    Manual,
+}
+
+/// Most exceptions of a proxy that count, and most text of them (`rocketchat::proxy::Bypass`).
+pub const MAX_PROXY_EXCEPTIONS: usize = 1000;
+pub const MAX_PROXY_EXCEPTIONS_TEXT: usize = 64 * 1024;
+/// Longest user name and password for a proxy. Percent-encoded they fit into an address, which
+/// takes 64 KiB.
+pub const MAX_PROXY_USER: usize = 1024;
+pub const MAX_PROXY_PASSWORD: usize = 8 * 1024;
+/// Longest address of a proxy that is kept although it cannot be read; one that can is shorter.
+const MAX_PROXY_ADDRESS: usize = 1024;
+
+/// The proxy setting. The password is only in the secret store. Address, exceptions and user
+/// name stay when another mode is chosen.
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProxyPrefs {
+    pub mode: ProxyMode,
+    /// `scheme://host:port`, never with a sign-in in it (`rocketchat::proxy::parse_address`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub address: String,
+    /// Servers reached without it (`rocketchat::proxy::Bypass::parse`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub bypass: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub user: String,
+}
+
+/// The mode alone: an address written by hand can hold a sign-in.
+impl fmt::Debug for ProxyPrefs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProxyPrefs")
+            .field("mode", &self.mode)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProxyPrefs {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The exceptions with the separators of a Chinese or Japanese keyboard as commas.
+    pub fn separated(exceptions: &str) -> String {
+        exceptions.replace(['，', '、', '；'], ",")
+    }
+
+    /// Brings what was written by hand into the form it is saved in: the address as
+    /// `rocketchat::proxy` shows it, without a sign-in (its user name goes into its field, the
+    /// password is dropped), and nothing longer than can be used. An address that cannot be read
+    /// loses all that may be a sign-in. Returns whether the address or the user name changed.
+    fn repair(&mut self) -> bool {
+        use rocketchat::proxy::{SignIn, parse_address};
+        let mut changed = false;
+        if parse_address(&self.address).is_err()
+            && let Some(rest) = without_sign_in(&self.address)
+        {
+            tracing::warn!(
+                "config: the proxy address cannot be read; what stood before its @ was removed, enter user name and password in the settings"
+            );
+            self.address = rest;
+            changed = true;
+        }
+        if let Ok(mut proxy) = parse_address(&self.address) {
+            let sign_in = std::mem::replace(&mut proxy.sign_in, SignIn::None);
+            let address = proxy.to_string();
+            changed |= address != self.address;
+            self.address = address;
+            if let SignIn::Basic { user, .. } = sign_in {
+                tracing::warn!(
+                    "config: the proxy address had a sign-in in it; its password was removed, enter it in the settings"
+                );
+                changed = true;
+                if self.user.is_empty() {
+                    self.user = user;
+                }
+            }
+        } else if self.address.len() > MAX_PROXY_ADDRESS {
+            tracing::warn!("config: the proxy address is too long; ignored");
+            self.address.clear();
+            changed = true;
+        }
+        if self.user.len() > MAX_PROXY_USER {
+            tracing::warn!("config: the user name for the proxy is too long; ignored");
+            self.user.clear();
+            changed = true;
+        }
+        self.bypass = Self::separated(&self.bypass);
+        if self.bypass.len() > MAX_PROXY_EXCEPTIONS_TEXT {
+            tracing::warn!("config: the list of proxy exceptions is too long; its end is ignored");
+            let mut end = MAX_PROXY_EXCEPTIONS_TEXT;
+            while !self.bypass.is_char_boundary(end) {
+                end -= 1;
+            }
+            // The last one may be cut in two.
+            let separates = |c: char| matches!(c, ',' | ';') || c.is_whitespace();
+            let end = self.bypass[..end].rfind(separates).unwrap_or(0);
+            self.bypass.truncate(end);
+        }
+        changed
+    }
+}
+
+/// `address` without what stands before its last `@`, but for the scheme; `None` without an `@`.
+fn without_sign_in(address: &str) -> Option<String> {
+    const SCHEMES: [&str; 7] = [
+        "http", "https", "socks", "socks4", "socks4a", "socks5", "socks5h",
+    ];
+    let address = address.trim();
+    // Also as other keyboards write it, and as addresses encode it.
+    let end = ["@", "\u{ff20}", "\u{fe6b}", "%40"]
+        .iter()
+        .filter_map(|at| Some(address.rfind(at)? + at.len()))
+        .max()?;
+    let (before, rest) = address.split_at(end);
+    let name = before.split(['/', ':', '\\']).next().unwrap_or_default();
+    let marks = before[name.len()..]
+        .chars()
+        .take_while(|c| matches!(c, '/' | ':' | '\\'))
+        .collect::<String>();
+    // "me:/pw@" and "me:pw@" begin with a user name; "http:/" is a scheme written wrong.
+    let is_scheme = match &*marks {
+        "://" => name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')),
+        _ => marks.len() > 1 && SCHEMES.iter().any(|s| name.eq_ignore_ascii_case(s)),
+    };
+    Some(if is_scheme {
+        format!("{name}{marks}{rest}")
+    } else {
+        rest.to_owned()
+    })
+}
+
 /// Parts of the loaded document this version does not understand, written back
 /// on save. Not part of equality.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 struct Unknown(Option<toml::Table>);
+
+/// Not what it holds: it can be anything written by hand.
+impl fmt::Debug for Unknown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Unknown(..)")
+    }
+}
 
 impl PartialEq for Unknown {
     fn eq(&self, _: &Self) -> bool {
@@ -811,6 +963,9 @@ pub struct AppConfig {
     /// Version of the in-app terms of use the user accepted (0: none).
     #[serde(skip_serializing_if = "is_zero")]
     pub accepted_terms: u32,
+    /// The proxy of the desktop app; not used on mobile.
+    #[serde(skip_serializing_if = "ProxyPrefs::is_default")]
+    pub proxy: ProxyPrefs,
     #[serde(skip)]
     unknown: Unknown,
 }
@@ -830,6 +985,7 @@ impl Default for AppConfig {
             secret_leftovers_pending: false,
             pause: crate::quiet::PauseState::default(),
             accepted_terms: 0,
+            proxy: ProxyPrefs::default(),
             unknown: Unknown::default(),
         }
     }
@@ -861,6 +1017,7 @@ const APP_KEYS: &[&str] = &[
     "secret_leftovers_pending",
     "pause",
     "accepted_terms",
+    "proxy",
 ];
 /// `ui` keys earlier versions wrote that no version reads any more: dropped on
 /// save rather than kept like a newer version's keys.
@@ -932,9 +1089,11 @@ const SERVER_KEYS: &[&str] = &[
     "sort_order",
 ];
 const WINDOW_KEYS: &[&str] = &["x", "y", "width", "height", "maximized"];
+const PROXY_KEYS: &[&str] = &["mode", "address", "bypass", "user"];
 
 /// Deserializes a `#[serde(default)]` struct key by key: a key whose value does
-/// not fit keeps the default (with a warning) instead of failing the whole table.
+/// not fit keeps the default (with a warning) instead of failing the whole table. The warning
+/// names the key only: the error's text quotes the value.
 fn lenient<T: serde::de::DeserializeOwned + Default>(t: &toml::Table, what: &str) -> T {
     if let Ok(v) = t.clone().try_into() {
         return v;
@@ -947,8 +1106,8 @@ fn lenient<T: serde::de::DeserializeOwned + Default>(t: &toml::Table, what: &str
             Ok(_) => {
                 good.insert(k.clone(), v.clone());
             }
-            Err(e) => {
-                tracing::warn!(key = %format!("{what}.{k}"), error = %e, "config: invalid value ignored")
+            Err(_) => {
+                tracing::warn!(key = %format!("{what}.{k}"), "config: invalid value ignored")
             }
         }
     }
@@ -962,6 +1121,17 @@ fn merge_unknown(out: &mut toml::Table, raw: &toml::Table, known: &[&str]) {
             out.insert(k.clone(), v.clone());
         }
     }
+}
+
+/// Why `text` is not TOML, without any of it: `Display` of the error quotes the whole line.
+fn syntax_error(text: &str, e: &toml::de::Error) -> String {
+    let message = e.message();
+    let Some(before) = e.span().and_then(|s| text.get(..s.start)) else {
+        return message.to_owned();
+    };
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+    format!("line {line}, column {column}: {message}")
 }
 
 /// Upgrades an older document in place. Each step bumps `version` by one.
@@ -1025,7 +1195,7 @@ impl AppConfig {
         match Self::parse_inner(&text) {
             Ok((c, dirty)) => {
                 if dirty && let Err(e) = c.save(dir) {
-                    tracing::warn!(error = %e, "config: cannot write back repaired server ids");
+                    tracing::warn!(error = %e, "config: cannot write back what was repaired");
                 }
                 Ok(Some(c))
             }
@@ -1037,15 +1207,16 @@ impl AppConfig {
     }
 
     /// Parses a TOML document, running migrations first. Fails only when the
-    /// text is not TOML; invalid values fall back to their defaults.
+    /// text is not TOML, and the error has nothing of the text; invalid values fall back to
+    /// their defaults.
     pub fn parse(text: &str) -> Result<Self, String> {
         Self::parse_inner(text).map(|(cfg, _)| cfg)
     }
 
     /// Like [`Self::parse`]; also reports whether sanitising changed something
-    /// that must be written back (generated server ids).
+    /// that must be written back (generated server ids, a proxy's password taken out).
     fn parse_inner(text: &str) -> Result<(Self, bool), String> {
-        let mut doc: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+        let mut doc: toml::Table = toml::from_str(text).map_err(|e| syntax_error(text, &e))?;
         if doc
             .get("version")
             .and_then(toml::Value::as_integer)
@@ -1059,7 +1230,7 @@ impl AppConfig {
         Ok(Self::from_table(doc))
     }
 
-    fn from_table(doc: toml::Table) -> (Self, bool) {
+    fn from_table(mut doc: toml::Table) -> (Self, bool) {
         let mut cfg = Self::default();
         let mut dirty = false;
         cfg.version = doc
@@ -1145,6 +1316,26 @@ impl AppConfig {
             .get("secret_leftovers_pending")
             .and_then(toml::Value::as_bool)
             .unwrap_or(false);
+        if let Some(t) = doc.get_mut("proxy").and_then(toml::Value::as_table_mut) {
+            let keys = t.len();
+            // An address that is not read can hold a password too.
+            t.retain(|k: &str, v| {
+                !k.eq_ignore_ascii_case("password")
+                    && (!k.eq_ignore_ascii_case("address") || k == "address" && v.is_str())
+            });
+            if t.len() != keys {
+                tracing::warn!(
+                    "config: a proxy password or an address that cannot be read was written into the file; it was removed, enter it in the settings"
+                );
+                dirty = true;
+            }
+            cfg.proxy = lenient(t, "proxy");
+            t.retain(|k: &str, _| !PROXY_KEYS.contains(&k));
+        } else if doc.remove("proxy").is_some() {
+            tracing::warn!("config: `proxy` is not a table; removed");
+            dirty = true;
+        }
+        dirty |= cfg.proxy.repair();
         dirty |= cfg.sanitize();
         cfg.unknown = Unknown(Some(doc));
         (cfg, dirty)
@@ -1227,8 +1418,19 @@ impl AppConfig {
         let mut out = toml::Table::try_from(self)?;
         if let Some(raw) = self.unknown.0.as_ref() {
             merge_unknown(&mut out, raw, APP_KEYS);
+            // Left out when default, but not a newer version's keys in it.
+            if let Some(toml::Value::Table(t)) = raw.get("proxy")
+                && !t.is_empty()
+            {
+                out.entry("proxy")
+                    .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+            }
             let ui_known: Vec<&str> = UI_KEYS.iter().chain(RETIRED_UI_KEYS).copied().collect();
-            for (key, known) in [("ui", ui_known.as_slice()), ("window", WINDOW_KEYS)] {
+            for (key, known) in [
+                ("ui", ui_known.as_slice()),
+                ("window", WINDOW_KEYS),
+                ("proxy", PROXY_KEYS),
+            ] {
                 if let (Some(toml::Value::Table(o)), Some(toml::Value::Table(r))) =
                     (out.get_mut(key), raw.get(key))
                 {
@@ -1484,6 +1686,273 @@ mod tests {
     }
 
     #[test]
+    fn the_proxy_setting_is_kept_and_left_out_when_default() {
+        let text = |c: &AppConfig| toml::to_string_pretty(c).unwrap();
+        assert!(!text(&AppConfig::default()).contains("proxy"));
+        let mut c = AppConfig {
+            proxy: ProxyPrefs {
+                mode: ProxyMode::Manual,
+                address: "socks5://proxy.test:1080".into(),
+                bypass: "a.test, 10.*".into(),
+                user: "me".into(),
+            },
+            ..AppConfig::default()
+        };
+        assert_eq!(AppConfig::parse(&text(&c)).unwrap().proxy, c.proxy);
+        // Off again, with what was entered.
+        c.proxy.mode = ProxyMode::None;
+        assert_eq!(AppConfig::parse(&text(&c)).unwrap().proxy, c.proxy);
+        // A mode of a newer version, and a value of another type.
+        let odd = AppConfig::parse(
+            "[proxy]\nmode = \"script\"\naddress = \"http://a.test:1\"\nuser = 5\n",
+        );
+        let odd = odd.unwrap().proxy;
+        assert_eq!(odd.mode, ProxyMode::System);
+        assert_eq!((&*odd.address, &*odd.user), ("http://a.test:1", ""));
+    }
+
+    /// A newer version's keys stay; an own one that was cleared does not come back.
+    #[test]
+    fn a_proxys_unknown_keys_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(CONFIG_FILE);
+        fs::write(
+            &file,
+            "[proxy]\nmode = \"manual\"\naddress = \"http://a.test:1\"\nuser = \"me\"\nscript = \"x\"\n",
+        )
+        .unwrap();
+        let mut c = AppConfig::load(dir.path()).unwrap();
+        c.proxy.user.clear();
+        c.save(dir.path()).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("script = \"x\""), "{text}");
+        assert!(!text.contains("user"), "{text}");
+
+        // Also beside a setting that is left out.
+        fs::write(&file, "[proxy]\nmode = \"script\"\nscript = \"x\"\n").unwrap();
+        let c = AppConfig::load(dir.path()).unwrap();
+        assert_eq!(c.proxy, ProxyPrefs::default());
+        c.save(dir.path()).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("[proxy]\nscript = \"x\""), "{text}");
+        let again = AppConfig::load(dir.path()).unwrap();
+        assert_eq!(again.proxy, ProxyPrefs::default());
+    }
+
+    /// The password of an address written by hand is gone from the file once it was read, and
+    /// `Debug` shows neither it nor the user name.
+    #[test]
+    fn a_proxys_password_does_not_stay_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(CONFIG_FILE);
+        fs::write(
+            &file,
+            "[proxy]\nmode = \"manual\"\naddress = \"http://nam3:s3cret@a.test:1\"\n",
+        )
+        .unwrap();
+        let c = AppConfig::load(dir.path()).unwrap();
+        assert_eq!(c.proxy.address, "http://a.test:1");
+        assert_eq!(c.proxy.user, "nam3");
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("http://a.test:1"), "{text}");
+        assert!(!text.contains("s3cret"), "{text}");
+        let shown = format!("{c:?}");
+        assert!(!shown.contains("s3cret") && !shown.contains("nam3"));
+        let odd = AppConfig::parse("proxy = \"http://nam3:s3cret@a.test\"\n").unwrap();
+        assert!(!format!("{odd:?}").contains("s3cret"));
+    }
+
+    /// The fields of every line that is logged.
+    #[derive(Clone, Default)]
+    struct Log(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl tracing::field::Visit for Log {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
+            self.0.lock().unwrap().push(format!("{field}={value:?}"));
+        }
+    }
+
+    impl tracing::Subscriber for Log {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            event.record(&mut self.clone());
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// What is logged while `text` is loaded as `config.toml`.
+    fn logged(text: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(CONFIG_FILE), text).unwrap();
+        let log = Log::default();
+        // With one alone, a line first met on another thread would count as switched off.
+        let _second = tracing::Dispatch::new(log.clone());
+        tracing::subscriber::with_default(log.clone(), || AppConfig::load(dir.path()).unwrap());
+        log.0.lock().unwrap().join("\n")
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_quoted() {
+        for line in [
+            "address = \"http://nam3:s3cret@a.test:1",
+            "address = http://nam3:s3cret@a.test:1",
+            "address = \"http://a.test:1\" nam3:s3cret",
+            "address = 'nam3:s3cret@a.test\nuser = \"x\"",
+            "nam3:s3cret@a.test",
+            "address \"nam3:s3cret\"",
+            "s3cret = 1\ns3cret = 2",
+            "s3cret = 1\n[proxy.s3cret]\nx = 1",
+            "address = \"\\s3cret\"",
+            "address = [\"s3cret\", nam3]",
+        ] {
+            let text = format!("version = 1\n[proxy]\n{line}\n");
+            let e = AppConfig::parse(&text).unwrap_err();
+            assert!(e.starts_with("line ") && e.contains(", column "), "{e}");
+            let log = logged(&text);
+            assert!(log.contains(&e) && log.contains("moved aside"), "{log}");
+            for text in [e, log] {
+                assert!(!text.contains("s3cret") && !text.contains("nam3"), "{text}");
+            }
+        }
+        let e = AppConfig::parse("version = 1\n[proxy]\n  mode = = 1\n").unwrap_err();
+        assert!(e.starts_with("line 3, column 10: "), "{e}");
+        // Read, but a value is of another kind.
+        for line in [
+            "mode = \"http://nam3:s3cret@a.test:1\"",
+            "user = [\"nam3\", \"s3cret\"]",
+            "address = { nam3 = \"s3cret\" }",
+        ] {
+            let log = logged(&format!("[proxy]\n{line}\n"));
+            assert!(log.contains("config:") && log.contains("proxy"), "{log}");
+            assert!(!log.contains("s3cret") && !log.contains("nam3"), "{log}");
+        }
+    }
+
+    /// An address that is not read keeps its scheme and its host, and nothing that may be a
+    /// sign-in, in memory, in the file and in what is logged.
+    #[test]
+    fn an_address_that_cannot_be_read_keeps_no_sign_in() {
+        for (written, left) in [
+            ("http://nam3:pw7@a.test:8080/x", "http://a.test:8080/x"),
+            ("nam3:pw7@192.168.1:3128", "192.168.1:3128"),
+            ("socks4://nam3:pw7@a.test", "socks4://a.test"),
+            ("http:/nam3:pw7@a.test", "http:/a.test"),
+            ("HTTPS//nam3:pw7@a.test", "HTTPS//a.test"),
+            ("http:\\\\nam3:pw7@a b", "http:\\\\a b"),
+            ("  socks4://nam3:pw7@a.test", "socks4://a.test"),
+            ("http://nam3:pw@pw7/@a b", "http://a b"),
+            ("nam3:/pw7@a b", "a b"),
+            ("nam3:pw7://x@a b", "a b"),
+            ("http://nam3:pw7@", "http://"),
+            ("nam3:pw7%40192.168.1:3128", "192.168.1:3128"),
+            ("nam3:pw7\u{ff20}a b", "a b"),
+            // What is left can be read, and is then in its normal form.
+            ("http://nam3:pw7 %@A.test", "http://a.test:80"),
+            // Nothing in it.
+            ("http://a.test:8080/x", "http://a.test:8080/x"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(CONFIG_FILE);
+            let text = format!("[proxy]\nmode = \"manual\"\naddress = '{written}'\n");
+            fs::write(&file, &text).unwrap();
+            let c = AppConfig::load(dir.path()).unwrap();
+            assert_eq!(c.proxy.address, left, "{written}");
+            assert_eq!((c.proxy.mode, &*c.proxy.user), (ProxyMode::Manual, ""));
+            let text_left = fs::read_to_string(&file).unwrap();
+            for shown in [text_left, logged(&text)] {
+                assert!(!shown.contains("pw7") && !shown.contains("nam3"), "{shown}");
+            }
+            // Once is enough.
+            let again = fs::read_to_string(&file).unwrap();
+            assert!(!AppConfig::parse_inner(&again).unwrap().1, "{written}");
+        }
+    }
+
+    /// A password in a place of its own is not read, and is gone from the file at once.
+    #[test]
+    fn a_password_written_into_the_file_is_taken_out() {
+        for text in [
+            "[proxy]\nmode = \"manual\"\naddress = \"http://a.test:1\"\npassword = \"s3cret\"\n",
+            "[proxy]\nPassword = \"s3cret\"\n",
+            "proxy = \"http://nam3:s3cret@a.test:1\"\n",
+            "[[proxy]]\naddress = \"http://nam3:s3cret@a.test:1\"\n",
+            "[proxy]\nAddress = \"http://nam3:s3cret@a.test:1\"\n",
+            "[proxy]\naddress = [\"http://nam3:s3cret@a.test:1\"]\n",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(CONFIG_FILE);
+            fs::write(&file, text).unwrap();
+            let c = AppConfig::load(dir.path()).unwrap();
+            assert!(!format!("{c:?}").contains("s3cret"), "{text}");
+            let left = fs::read_to_string(&file).unwrap();
+            assert!(!left.contains("s3cret"), "{left}");
+        }
+        // What this version does not know can be one too.
+        let c = AppConfig::parse("[proxy]\npass = \"s3cret\"\n[more]\nx = \"s3cret\"\n").unwrap();
+        assert!(!format!("{c:?}").contains("s3cret"));
+    }
+
+    /// The saved password is found by the address: both are in the one form.
+    #[test]
+    fn a_proxys_address_is_read_into_its_normal_form() {
+        for (written, address) in [
+            ("a.test", "http://a.test:80"),
+            ("HTTP://A.test:80", "http://a.test:80"),
+            ("http://a.test:80/", "http://a.test:80"),
+            (" socks5h://a.test ", "socks5://a.test:1080"),
+            // Not an address: left for the person to correct.
+            ("a b", "a b"),
+        ] {
+            let text = format!("[proxy]\naddress = \"{written}\"\nuser = \"me\"\n");
+            let (c, dirty) = AppConfig::parse_inner(&text).unwrap();
+            assert_eq!(c.proxy.address, address);
+            assert_eq!(c.proxy.user, "me");
+            assert_eq!(dirty, written != address, "{written}");
+        }
+        // The user name beside it counts before the one in it.
+        let c = AppConfig::parse("[proxy]\naddress = \"you:pw@a.test\"\nuser = \"me\"\n");
+        assert_eq!(c.unwrap().proxy.user, "me");
+        let c = AppConfig::parse("[proxy]\nbypass = \"a.test，b.test、c.test；d.test\"\n");
+        assert_eq!(c.unwrap().proxy.bypass, "a.test,b.test,c.test,d.test");
+    }
+
+    #[test]
+    fn too_long_values_of_a_proxy_are_not_taken() {
+        let read = |key: &str, value: &str| {
+            let text = format!("[proxy]\n{key} = \"{value}\"\n");
+            AppConfig::parse(&text).unwrap().proxy
+        };
+        let long = "x".repeat(MAX_PROXY_ADDRESS + 1);
+        assert_eq!(read("address", &long).address, "");
+        // Also inside an address that can be read.
+        let user = "x".repeat(MAX_PROXY_USER);
+        assert_eq!(read("user", &user).user, user);
+        assert_eq!(read("user", &format!("{user}x")).user, "");
+        let split = read("address", &format!("{user}x:pw@a.test"));
+        assert_eq!((&*split.address, &*split.user), ("http://a.test:80", ""));
+        // Of the exceptions what counts stays; none is cut in two.
+        let list = "a.test, ".repeat(MAX_PROXY_EXCEPTIONS_TEXT / 8);
+        assert_eq!(read("bypass", &list).bypass, list);
+        let kept = read("bypass", &format!("{list}bb.test, c.test")).bypass;
+        assert_eq!(
+            kept.trim_end_matches([',', ' ']),
+            list.trim_end_matches([',', ' '])
+        );
+        assert_eq!(
+            read("bypass", &"ü".repeat(MAX_PROXY_EXCEPTIONS_TEXT)).bypass,
+            ""
+        );
+    }
+
+    #[test]
     fn missing_file_gives_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let c = AppConfig::load(dir.path()).unwrap();
@@ -1717,7 +2186,7 @@ mod tests {
         let path = dir.path().join(CONFIG_FILE);
         let text = fs::read_to_string(&path).unwrap().replace(
             "version = 1",
-            "version = 2\nproxy = \"socks5://x\"\n[future]\nflag = true",
+            "version = 2\nmotto = \"plain\"\n[future]\nflag = true",
         );
         let text = text.replacen("zoom = 1.0", "zoom = 1.0\naccent = \"teal\"", 1);
         let text = text.replacen("sort_order = 0", "sort_order = 0\nnickname = \"work\"", 1);
@@ -1730,7 +2199,7 @@ mod tests {
         let saved = fs::read_to_string(&path).unwrap();
         let doc: toml::Table = toml::from_str(&saved).unwrap();
         assert_eq!(doc["version"].as_integer(), Some(2));
-        assert_eq!(doc["proxy"].as_str(), Some("socks5://x"));
+        assert_eq!(doc["motto"].as_str(), Some("plain"));
         assert_eq!(doc["future"]["flag"].as_bool(), Some(true));
         assert_eq!(doc["ui"]["accent"].as_str(), Some("teal"));
         assert_eq!(doc["ui"]["zoom"].as_float(), Some(1.5));
@@ -1812,6 +2281,12 @@ mod tests {
         c.ui.clock_follows_device = false;
         c.accepted_terms = 1;
         c.secret_leftovers_pending = true;
+        c.proxy = ProxyPrefs {
+            mode: ProxyMode::Manual,
+            address: "http://proxy.test:80".into(),
+            bypass: "a.test".into(),
+            user: "u".into(),
+        };
         crate::sidebar_layout::apply(
             &mut c.ui,
             crate::sidebar_layout::LayoutEdit::AddGroup {
@@ -1848,6 +2323,7 @@ mod tests {
         assert_eq!(keys(&t), sorted(APP_KEYS));
         assert_eq!(keys(t["ui"].as_table().unwrap()), sorted(UI_KEYS));
         assert_eq!(keys(t["window"].as_table().unwrap()), sorted(WINDOW_KEYS));
+        assert_eq!(keys(t["proxy"].as_table().unwrap()), sorted(PROXY_KEYS));
         assert_eq!(
             keys(t["servers"][0].as_table().unwrap()),
             sorted(SERVER_KEYS)
@@ -1894,6 +2370,7 @@ mod tests {
             ("ui", fields_of::<UiPrefs>(), UI_KEYS),
             ("server", fields_of::<ServerEntry>(), SERVER_KEYS),
             ("window", fields_of::<WindowGeometry>(), WINDOW_KEYS),
+            ("proxy", fields_of::<ProxyPrefs>(), PROXY_KEYS),
         ] {
             let mut known = known.to_vec();
             fields.sort_unstable();

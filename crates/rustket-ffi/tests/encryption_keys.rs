@@ -20,9 +20,9 @@ use rustket_ffi::{
 };
 use serde_json::{Value, json};
 use support::account::*;
+use support::block_on_foreign;
 use support::mock_rc::{Gate, MockRc, Reply, UID, fixture};
 use support::rooms::{ENC, MAIN, RoomRec, RoomsMock, open};
-use support::{block_on_foreign, proxied};
 
 /// Key generation and PBKDF2 run unoptimised in the test build.
 const KEYS_WAIT: Duration = Duration::from_secs(120);
@@ -330,9 +330,6 @@ fn sha256_hex(s: &str) -> String {
 /// show them, and `all_met` is exactly what the change accepts.
 #[test]
 fn the_rules_are_the_cores() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     let (_rk, account, _dirs) = account_on(&mock, "keys-rules");
     let kinds: Vec<PassphraseRuleKind> = account
@@ -392,9 +389,6 @@ fn the_rules_are_the_cores() {
 /// weak passphrase was not refused as `EncryptionPassphraseWeak`).
 #[test]
 fn a_changed_passphrase_opens_the_new_backup_only() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (mock, _rooms) = mock(true);
     let store = Arc::new(HostStore::default());
@@ -473,9 +467,6 @@ fn a_changed_passphrase_opens_the_new_backup_only() {
 /// prompt it is refused `EncryptionNotWaiting` with nothing sent.
 #[test]
 fn a_change_without_loaded_keys_is_refused() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     let store = Arc::new(HostStore::default());
     let s = signed_in_with(&mock, "keys-change-locked", &store, |_| {});
@@ -496,9 +487,6 @@ fn a_change_without_loaded_keys_is_refused() {
 /// and the state is `Ready`.
 #[test]
 fn a_change_forgets_the_generated_passphrase() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(false);
     let store = Arc::new(HostStore::default());
     let s = signed_in_with(&mock, "keys-change-fresh", &store, |_| {});
@@ -522,9 +510,6 @@ fn a_change_forgets_the_generated_passphrase() {
 /// `NotConnected`; after the resume the keys load again (`Ready`).
 #[test]
 fn a_suspension_during_a_change() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     let gate = Gate::new();
     mock.route(
@@ -557,9 +542,6 @@ fn a_suspension_during_a_change() {
 /// (a `logout` request went out).
 #[test]
 fn a_reset_takes_its_factor_and_signs_out() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (mock, _rooms) = mock(true);
     let script = support::find::Scripted::install(&mock, "POST", "/api/v1/users.resetE2EKey", ok());
@@ -635,9 +617,6 @@ fn signed_out_plainly(s: &AccountSnapshot) -> bool {
 /// goes with the token and the key, and nothing lists it as kept.
 #[test]
 fn a_reset_deletes_the_generated_passphrase() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(false);
     mock.route("POST", "/api/v1/users.resetE2EKey", ok());
     let store = Arc::new(HostStore::default());
@@ -661,9 +640,6 @@ fn a_reset_deletes_the_generated_passphrase() {
 /// branch of `keys_reset` answering only (the passphrase stayed).
 #[test]
 fn a_reset_the_server_ended_first_still_deletes_the_passphrase() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(false);
     let gate = Gate::new();
     mock.route("POST", "/api/v1/users.resetE2EKey", ok().held(&gate));
@@ -693,9 +669,6 @@ fn a_reset_the_server_ended_first_still_deletes_the_passphrase() {
 /// out all the same.
 #[test]
 fn a_cancelled_reset_still_signs_out() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     let gate = Gate::new();
     mock.route("POST", "/api/v1/users.resetE2EKey", ok().held(&gate));
@@ -715,9 +688,6 @@ fn a_cancelled_reset_still_signs_out() {
 /// without encryption.
 #[test]
 fn refused_resets_send_nothing() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     mock.route("POST", "/api/v1/users.resetE2EKey", ok());
     let store = Arc::new(HostStore::default());
@@ -811,9 +781,6 @@ fn saves(mock: &MockRc) -> Vec<Value> {
 /// `switched_room_off` (the person was asked about their own switch-off).
 #[test]
 fn a_room_switched_on_and_off() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     plain_group(&mock);
     let store = Arc::new(HostStore::default());
@@ -873,9 +840,6 @@ fn asks_room_off(t: &rustket_ffi::TimelineSnapshot) -> bool {
 /// `switched_room_on` in `room_actions.rs` (the room took readable text).
 #[test]
 fn a_room_being_switched_on_takes_nothing_readable() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     plain_group(&mock);
     let store = Arc::new(HostStore::default());
@@ -911,9 +875,6 @@ fn a_room_being_switched_on_takes_nothing_readable() {
 /// a channel (`NotAllowed`).
 #[test]
 fn a_room_key_reset() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     keyed(&mock);
     let store = Arc::new(HostStore::default());
@@ -950,9 +911,6 @@ fn a_room_key_reset() {
 /// (its creation is held): the reset is refused `EncryptionRoomNoKey`.
 #[test]
 fn a_room_without_a_key_has_nothing_to_reset() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     let gate = Gate::new();
     mock.route("POST", "/api/v1/e2e.setRoomKeyID", ok().held(&gate));
@@ -1021,9 +979,6 @@ fn group(name: &str, encrypted: bool) -> NewRoom {
 /// `encrypted: false`, and without `switched_room_on` in `targets.rs`.
 #[test]
 fn new_groups_follow_the_servers_encryption() {
-    if proxied() {
-        return;
-    }
     let s = support::rooms::setup_with("keys-new-rooms", |mock| {
         support::find::permissions(mock, &[]);
         let (subs, all) = support::find::extra_rooms();
@@ -1109,9 +1064,6 @@ fn new_groups_follow_the_servers_encryption() {
 /// out and the room was encrypted).
 #[test]
 fn a_federated_room_is_not_switched() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     let rooms: Vec<Value> = support::rooms::rooms()
         .into_iter()
@@ -1148,9 +1100,6 @@ fn a_federated_room_is_not_switched() {
 /// encrypted (`t: e2e`, no `msg`), the text in no request.
 #[test]
 fn a_default_encrypted_direct_message_is_written_encrypted() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     let w = support::find::install_writes(&mock);
     for r in w.rooms.lock().unwrap().iter_mut() {
@@ -1203,9 +1152,6 @@ fn a_default_encrypted_direct_message_is_written_encrypted() {
 /// removed (the request went out).
 #[test]
 fn a_reset_with_the_settings_unknown_is_refused() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let _rooms = RoomsMock::install(&mock);
     mock.route("POST", "/api/v1/users.resetE2EKey", ok());
@@ -1261,9 +1207,6 @@ fn a_reset_with_the_settings_unknown_is_refused() {
 /// deleting after a sign-out (the new key and passphrase were gone).
 #[test]
 fn a_reset_answered_after_a_new_sign_in_touches_nothing() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(false);
     let gate = Gate::new();
     mock.route("POST", "/api/v1/users.resetE2EKey", ok().held(&gate));
@@ -1323,9 +1266,6 @@ fn a_reset_answered_after_a_new_sign_in_touches_nothing() {
 /// the first and sent a second key).
 #[test]
 fn a_room_key_is_reset_once_at_a_time() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(true);
     keyed(&mock);
     let gate = Gate::new();
@@ -1379,9 +1319,6 @@ fn serve_first_upload(mock: &MockRc) {
 /// no longer opens the server's backup).
 #[test]
 fn a_session_restarted_during_a_change_offers_no_stale_passphrase() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(false);
     let store = Arc::new(HostStore::default());
     let s = signed_in_with(&mock, "keys-change-restart", &store, |_| {});
@@ -1432,9 +1369,6 @@ fn a_session_restarted_during_a_change_offers_no_stale_passphrase() {
 /// and a later session would offer it).
 #[test]
 fn a_failed_delete_of_the_old_passphrase_is_retried() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(false);
     let store = Arc::new(HostStore::default());
     let s = signed_in_with(&mock, "keys-change-faildel", &store, |_| {});
@@ -1525,9 +1459,6 @@ fn started_again(rec: &Recorder, from: usize, what: &str, e: Encryption) {
 /// pending passphrase (each: timed out at `PassphraseToSave`).
 #[test]
 fn a_change_whose_answer_was_lost_offers_no_stale_passphrase() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(false);
     backup_kept_by_server(&mock, true);
     let store = Arc::new(HostStore::default());
@@ -1555,9 +1486,6 @@ fn a_change_whose_answer_was_lost_offers_no_stale_passphrase() {
 /// cached key (`Ready`, nothing pending).
 #[test]
 fn a_refused_change_keeps_offering_the_generated_passphrase() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock(false);
     backup_kept_by_server(&mock, false);
     let store = Arc::new(HostStore::default());

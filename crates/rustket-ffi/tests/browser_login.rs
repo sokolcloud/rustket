@@ -19,7 +19,7 @@ use rustket_ffi::{
 use serde_json::{Value, json};
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, TOKEN, UID, fixture};
-use support::{block_on_foreign, dirs, proxied};
+use support::{block_on_foreign, dirs};
 
 /// States and notices of an account in the order the observer got them.
 #[derive(Debug)]
@@ -246,9 +246,6 @@ fn logouts(mock: &MockRc) -> usize {
 
 #[test]
 fn modern_oauth_token_link_needs_confirmation() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     mock.set_setting("Accounts_OAuth_Use_Modern_Flow", json!(true));
     let store = Arc::new(HostStore::default());
@@ -308,9 +305,6 @@ fn modern_oauth_token_link_needs_confirmation() {
 /// server's web app, and the web app's Token link finishes it.
 #[test]
 fn modern_popup_oauth_starts_in_the_web_app() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     mock.set_setting("Accounts_OAuth_Use_Modern_Flow", json!(true));
     let mut services: Value = serde_json::from_str(&fixture("settings_oauth.json")).unwrap();
@@ -335,9 +329,6 @@ fn modern_popup_oauth_starts_in_the_web_app() {
 
 #[test]
 fn confirmation_declined_keeps_the_account_signed_out() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (rk, account, _dirs) = account_with_store(&mock, "bl-decline", &store);
@@ -380,9 +371,6 @@ fn confirmation_declined_keeps_the_account_signed_out() {
 
 #[test]
 fn token_link_without_pending_login_is_ignored() {
-    if proxied() {
-        return;
-    }
     // Before `start`: not initialised.
     let early = Rustket::with_memory_secrets(dirs("bl-early")).unwrap();
     let mock = MockRc::start();
@@ -457,9 +445,6 @@ fn token_link_without_pending_login_is_ignored() {
 
 #[test]
 fn second_token_link_cancels_login() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "bl-second");
     let rec = Recorder::new();
@@ -498,9 +483,6 @@ fn second_token_link_cancels_login() {
 
 #[test]
 fn legacy_oauth_link_logs_in() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "bl-legacy");
     let rec = Recorder::new();
@@ -540,9 +522,6 @@ fn legacy_oauth_link_logs_in() {
 
 #[test]
 fn link_login_with_two_factor() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "bl-legacy-2fa");
     let req = begin(&account, Some("github")).unwrap();
@@ -574,9 +553,6 @@ fn link_login_with_two_factor() {
 
 #[test]
 fn saml_poll_signs_in_and_notifies() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "bl-saml-poll");
     let rec = Recorder::new();
@@ -647,9 +623,6 @@ fn reload_options(account: &Arc<Account>) -> Result<LoginOptions, FfiError> {
 /// the login options, and a flagged or unflagged SAML login starts and polls as before.
 #[test]
 fn saml_browser_continue_follows_the_modern_flow() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     // No poll succeeds: the login stays pending.
     logins_accept(&mock, None, false);
@@ -711,9 +684,6 @@ fn saml_browser_continue_follows_the_modern_flow() {
 /// The login options fetched after a sign-out show the server's setting at that time.
 #[test]
 fn offer_browser_continue_after_a_sign_out_follows_the_server() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "bl-saml-flag-out");
     let rec = Recorder::new();
@@ -736,9 +706,6 @@ fn offer_browser_continue_after_a_sign_out_follows_the_server() {
 
 #[test]
 fn saml_token_link_needs_confirmation() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     logins_accept(&mock, Some("server-made"), false);
     let (rk, account, _dirs) = account_on(&mock, "bl-saml-link");
@@ -772,9 +739,6 @@ fn saml_token_link_needs_confirmation() {
 
 #[test]
 fn saml_token_link_with_two_factor_needs_confirmation() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     logins_accept(&mock, Some("server-made"), true);
     let (rk, account, _dirs) = account_on(&mock, "bl-saml-2fa");
@@ -816,9 +780,6 @@ fn saml_token_link_with_two_factor_needs_confirmation() {
 
 #[test]
 fn auth_error_link_is_reported_and_keeps_the_pending_login() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "bl-error");
     begin(&account, None).unwrap();
@@ -843,9 +804,6 @@ fn auth_error_link_is_reported_and_keeps_the_pending_login() {
 
 #[test]
 fn room_link_for_known_server() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "bl-room");
     let link = format!(
@@ -882,9 +840,6 @@ fn room_link_for_known_server() {
 
 #[test]
 fn invite_link_is_unsupported() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, _account, _dirs) = account_on(&mock, "bl-invite");
     let link = format!("rocketchat://invite?host={}&path=invite/ABC", mock.url());
@@ -893,9 +848,6 @@ fn invite_link_is_unsupported() {
 
 #[test]
 fn unknown_server_link_offers_to_add_it() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, _account, _dirs) = account_on(&mock, "bl-offer");
     assert_eq!(
@@ -911,9 +863,6 @@ fn unknown_server_link_offers_to_add_it() {
 
 #[test]
 fn other_origin_is_reported() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "bl-origin");
     let port = mock.port();
@@ -936,9 +885,6 @@ fn other_origin_is_reported() {
 /// The host shows the address of these two answers whole: a longer one is ignored.
 #[test]
 fn an_address_of_a_link_is_shown_only_up_to_a_limit() {
-    if proxied() {
-        return;
-    }
     const LIMIT: usize = 8 * 1024;
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "bl-long");
@@ -975,9 +921,6 @@ fn an_address_of_a_link_is_shown_only_up_to_a_limit() {
 
 #[test]
 fn begin_browser_login_replaces_the_previous_one_and_ends_a_password_login() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "bl-replace");
     let rec = Recorder::new();
@@ -1023,9 +966,6 @@ fn begin_browser_login_replaces_the_previous_one_and_ends_a_password_login() {
 
 #[test]
 fn begin_browser_login_refuses_unknown_services_and_signed_in_accounts() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     logins_accept(&mock, None, false);
     let (rk, account, dirs) = account_on(&mock, "bl-refuse");
@@ -1080,9 +1020,6 @@ fn begin_browser_login_refuses_unknown_services_and_signed_in_accounts() {
 
 #[test]
 fn cancel_login_ends_the_browser_login_and_its_confirmation() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     logins_accept(&mock, Some("server-made"), false);
     let (rk, account, _dirs) = account_on(&mock, "bl-cancel");
@@ -1115,9 +1052,6 @@ fn cancel_login_ends_the_browser_login_and_its_confirmation() {
 
 #[test]
 fn remove_server_drops_its_pending_logins() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     logins_accept(&mock, Some("server-made"), false);
     let (rk, account, _dirs) = account_on(&mock, "bl-remove");
@@ -1147,9 +1081,6 @@ fn remove_server_drops_its_pending_logins() {
 
 #[test]
 fn login_screen_shows_the_browser_login_while_it_is_pending() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     logins_accept(&mock, None, false);
     let (_rk, account, _dirs) = account_on(&mock, "bl-screen");
@@ -1176,9 +1107,6 @@ fn login_screen_shows_the_browser_login_while_it_is_pending() {
 
 #[test]
 fn no_link_or_token_in_snapshots_errors_or_logs() {
-    if proxied() {
-        return;
-    }
     const LINK_TOKEN: &str = "LinkTok-5c1e0a7f";
     const OAUTH_SECRET: &str = "OauthSecret-93b2d4";
     const SAML_TOKEN: &str = "SamlTok-7d41aa02";
@@ -1285,9 +1213,6 @@ fn no_link_or_token_in_snapshots_errors_or_logs() {
 /// used, nothing revoked.
 #[test]
 fn saml_return_link_racing_the_poll_signs_in_once() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let poll_gate = Gate::new();
     let logins = Arc::new(AtomicUsize::new(0));
@@ -1335,9 +1260,6 @@ fn saml_return_link_racing_the_poll_signs_in_once() {
 /// running: a link someone else made does not stall it.
 #[test]
 fn failed_saml_link_keeps_the_poll() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     logins_accept(&mock, None, false);
     let (rk, account, _dirs) = account_on(&mock, "bl-saml-keep-poll");
@@ -1366,9 +1288,6 @@ fn failed_saml_link_keeps_the_poll() {
 /// request, notified as `LoginProgress` and then `BrowserLoginEnded`.
 #[test]
 fn saml_poll_with_two_factor() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     logins_accept(&mock, None, false);
     let (_rk, account, _dirs) = account_on(&mock, "bl-saml-poll-2fa");
@@ -1421,9 +1340,6 @@ fn saml_poll_with_two_factor() {
 /// browser login: the link was used, nothing else can finish it.
 #[test]
 fn password_login_during_a_saml_link_prompt_ends_the_browser_login() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     logins_accept(&mock, Some("server-made"), true);
     let (rk, account, _dirs) = account_on(&mock, "bl-saml-password");
@@ -1459,9 +1375,6 @@ fn password_login_during_a_saml_link_prompt_ends_the_browser_login() {
 /// on the server.
 #[test]
 fn sign_in_by_password_ends_the_pending_browser_login() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     mock.route_fn("POST", "/api/v1/login", |r| {
         let body = r.json();
@@ -1513,9 +1426,6 @@ fn sign_in_by_password_ends_the_pending_browser_login() {
 /// silent end.
 #[test]
 fn actor_end_revokes_a_pending_saml_confirmation() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     logins_accept(&mock, Some("server-made"), false);
     let (rk, account, _dirs) = account_on(&mock, "bl-actor-end");
@@ -1535,9 +1445,6 @@ fn actor_end_revokes_a_pending_saml_confirmation() {
 /// login is signed out.
 #[test]
 fn saml_link_login_naming_another_user_is_looked_up() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let mut success: Value =
         serde_json::from_str(&support::mock_rc::fixture("login_success.json")).unwrap();
@@ -1589,9 +1496,6 @@ fn suspended(s: &AccountSnapshot) -> bool {
 /// again, and its success signs in.
 #[test]
 fn saml_poll_pauses_while_suspended_and_signs_in_after_resume() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     // The first poll (after two seconds) is refused once the suspension
     // took effect: until then no second poll can be on its way.
@@ -1670,9 +1574,6 @@ fn saml_poll_pauses_while_suspended_and_signs_in_after_resume() {
 /// begun while suspended does not poll before the resume.
 #[test]
 fn saml_return_while_suspended_signs_in_and_connects_on_resume() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "bl-saml-link-suspended");
     let rec = Recorder::new();
@@ -1702,9 +1603,6 @@ fn saml_return_while_suspended_signs_in_and_connects_on_resume() {
 /// shows the confirmation, and answering it from there signs in.
 #[test]
 fn confirmation_whose_answer_was_lost_shows_in_the_state() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "bl-lost-answer");
     begin(&account, None).unwrap();
@@ -1736,9 +1634,6 @@ fn confirmation_whose_answer_was_lost_shows_in_the_state() {
 /// confirmation; a new browser login replaces both.
 #[test]
 fn new_browser_login_ends_a_pending_confirmation() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "bl-confirmation-replaced");
     begin(&account, None).unwrap();
@@ -1768,9 +1663,6 @@ fn new_browser_login_ends_a_pending_confirmation() {
 /// has the busy state, so no earlier delivery carries the confirmation).
 #[test]
 fn confirmation_state_precedes_its_notice() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let gate = Gate::new();
     let g = gate.clone();
@@ -1825,9 +1717,6 @@ fn confirmation_state_precedes_its_notice() {
 /// accepting it then signs in, and a later sign-out shows none.
 #[test]
 fn confirmation_survives_suspend_and_resume() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "bl-confirmation-suspend");
     let rec = Recorder::new();
@@ -1856,9 +1745,6 @@ fn confirmation_survives_suspend_and_resume() {
 /// confirmation and the old id is not answered.
 #[test]
 fn own_saml_return_replaces_a_waiting_confirmation() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     logins_accept(&mock, Some("server-made"), false);
     let (rk, account, _dirs) = account_on(&mock, "bl-own-return");
@@ -1888,9 +1774,6 @@ fn own_saml_return_replaces_a_waiting_confirmation() {
 /// the login screen shows none and the old id is not answered.
 #[test]
 fn no_confirmation_after_sign_in_and_sign_out() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     mock.route_fn("POST", "/api/v1/login", |r| {
         let body = r.json();
@@ -1940,9 +1823,6 @@ fn ended_after_state(t: &Timeline, from: usize) {
 /// keeping the browser login on a final error.
 #[test]
 fn token_link_lookup_refused_ends_the_browser_login() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     mock.route(
         "GET",
@@ -1981,9 +1861,6 @@ fn token_link_lookup_refused_ends_the_browser_login() {
 /// catch: `user_done` keeping the browser login for another user.
 #[test]
 fn saml_link_lookup_of_another_user_ends_the_browser_login() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let mut success: Value = serde_json::from_str(&fixture("login_success.json")).unwrap();
     success["data"]["me"]["_id"] = json!("someone-else");
@@ -2035,9 +1912,6 @@ fn saml_link_lookup_of_another_user_ends_the_browser_login() {
 /// for a final one (the login ended, the link was `Ignored`).
 #[test]
 fn token_link_lookup_failing_for_now_keeps_the_link() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let failing = Arc::new(AtomicUsize::new(1));
     let f = failing.clone();

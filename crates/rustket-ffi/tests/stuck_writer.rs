@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 use rustket_ffi::{AccountPhase, AccountSnapshot, Connection, FfiError, Rustket, SyncStatus};
 use support::account::*;
 use support::mock_rc::{UNREAD_PEEK, WAIT};
-use support::proxied;
 use support::rooms::*;
 
 fn suspend(rk: &Arc<Rustket>) -> Result<(), FfiError> {
@@ -100,7 +99,7 @@ fn wait_slow(what: &str, cond: impl Fn() -> bool) {
 /// by one of its own limits, which a slow machine only reaches later.
 #[test]
 fn suspend_closes_within_timeout_when_socket_stuck() {
-    if proxied() || !writer_can_be_stuck() {
+    if !writer_can_be_stuck() {
         return;
     }
     // The trace-level sink, installed before the account starts.
@@ -148,7 +147,7 @@ fn suspend_closes_within_timeout_when_socket_stuck() {
 /// `resume_waits_for_the_old_session_to_close`.
 #[test]
 fn resume_waits_for_a_close_that_hangs() {
-    if proxied() || !writer_can_be_stuck() {
+    if !writer_can_be_stuck() {
         return;
     }
     let logs = logs();

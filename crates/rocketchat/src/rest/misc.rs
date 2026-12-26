@@ -16,7 +16,7 @@ use crate::models::{
 fn pages_fail_too(e: &Error) -> bool {
     match e {
         Error::Http(e) => e.is_connect(),
-        Error::Certificate { .. } | Error::Tls(_) => true,
+        Error::Certificate { .. } | Error::Tls(_) | Error::Proxy(_) => true,
         _ => false,
     }
 }

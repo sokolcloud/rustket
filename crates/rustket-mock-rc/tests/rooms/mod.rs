@@ -212,9 +212,6 @@ fn table() -> Vec<Expected> {
 
 #[test]
 fn rooms_has_a_room_of_every_kind_and_mark() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("rooms");
     let (app, _) = App::listed(&url);
@@ -262,9 +259,6 @@ fn rooms_has_a_room_of_every_kind_and_mark() {
 
 #[test]
 fn many_rooms_are_a_minute_apart() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (_, url) = p.server("many-rooms");
     let (app, _) = App::listed(&url);
@@ -302,9 +296,6 @@ fn many_rooms_are_a_minute_apart() {
 /// catch-up: what the events said is what the server has.
 #[test]
 fn a_change_reaches_an_app_that_is_online() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("rooms");
     let (app, observer) = App::listed(&url);
@@ -670,9 +661,6 @@ fn a_sent_message_keeps_its_mention() {
 /// first with a `from` of days ago, then with one of a moment ago.
 #[test]
 fn a_change_while_suspended_comes_with_the_catch_up() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("rooms");
     let (app, observer) = App::listed(&url);
@@ -850,9 +838,6 @@ fn presence_has_three_forms() {
 /// The first load and a catch-up, held, cut and missing.
 #[test]
 fn the_rooms_are_held_back_on_command() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("demo");
     let app = App::new(&url);
@@ -971,9 +956,6 @@ fn the_letters_are_the_servers() {
 
 #[test]
 fn an_avatar_of_each_sort_reaches_the_app() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("rooms");
     let (app, observer) = App::listed(&url);
@@ -1071,9 +1053,6 @@ fn a_change_that_cannot_be_is_refused_and_changes_nothing() {
 /// A list that was empty, and names with every character.
 #[test]
 fn a_room_can_be_added_to_every_scene_with_rows() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("empty");
     let (app, _) = App::listed(&url);

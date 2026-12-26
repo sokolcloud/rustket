@@ -17,7 +17,6 @@ use serde_json::json;
 use support::account::*;
 use support::find::serve_rooms;
 use support::mock_rc::{Gate, Reply, UID};
-use support::proxied;
 use support::rooms::{T0, call, message, setup_with, sub};
 use support::search_all::*;
 
@@ -61,9 +60,6 @@ fn ids(s: &MessageSearchSnapshot, rid: &str) -> Vec<String> {
 /// order taken from the map instead of `order`, the groups came unordered.
 #[test]
 fn a_server_wide_search_asks_once() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-global", 0, |r| r.push_provider(provider(true)));
     let obs = SearchRec::new();
     let search = open_search(&s.account, &obs).unwrap();
@@ -117,9 +113,6 @@ fn a_server_wide_search_asks_once() {
 /// `last_start` not set the gaps were a few milliseconds.
 #[test]
 fn rooms_are_asked_one_by_one_two_at_a_time() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-rooms", 0, |_| {});
     let (g1, g2, g3) = (Gate::new(), Gate::new(), Gate::new());
     routes.search.push(B, found(docs_of(B, 2, T0)).held(&g1));
@@ -170,9 +163,6 @@ fn rooms_are_asked_one_by_one_two_at_a_time() {
 /// asked.
 #[test]
 fn another_provider_is_searched_with_chat_search() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-chat", 0, |r| r.push_provider(other_provider()));
     routes.chat.push(
         A,
@@ -203,9 +193,6 @@ fn another_provider_is_searched_with_chat_search() {
 /// at the next batch.
 #[test]
 fn a_failed_provider_lookup_waits_for_its_back_off() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-lookup", 0, |r| r.push_provider(server_error()));
     routes.chat.push(
         A,
@@ -235,9 +222,6 @@ fn a_failed_provider_lookup_waits_for_its_back_off() {
 /// snapshot showed it.
 #[test]
 fn a_rate_limit_pauses_the_search() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-limit", 0, |_| {});
     routes.search.push(B, rate_limited(60_000));
     routes.search.push(B, found(docs_of(B, 1, T0)));
@@ -267,9 +251,6 @@ fn a_rate_limit_pauses_the_search() {
 /// `run.failed` not counted, `rooms_failed` was 0.
 #[test]
 fn a_room_that_keeps_failing_is_counted() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_search("sa-fail", 0, |r| {
         for _ in 0..3 {
             r.search.push(A, server_error());
@@ -319,9 +300,6 @@ fn a_room_that_keeps_failing_is_counted() {
 /// rooms never asked counted, (4, 4, 4).
 #[test]
 fn three_rejections_in_a_row_stop_the_search() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-rejected", 1, |_| {});
     for rid in [B, A, C] {
         routes.search.push(rid, rejected());
@@ -350,9 +328,6 @@ fn three_rejections_in_a_row_stop_the_search() {
 /// the hung request stayed open.
 #[test]
 fn a_new_query_drops_the_old_one() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-new", 0, |_| {});
     routes.search.push(B, Reply::hang());
     let obs = SearchRec::new();
@@ -375,9 +350,6 @@ fn a_new_query_drops_the_old_one() {
 /// kept for an empty query, the old groups stayed.
 #[test]
 fn an_empty_query_clears_the_results() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-empty", 0, |_| {});
     routes.search.push(B, found(docs_of(B, 3, T0)));
     let obs = SearchRec::new();
@@ -397,9 +369,6 @@ fn an_empty_query_clears_the_results() {
 /// checked, the first query's call gave the second query's two hits.
 #[test]
 fn room_hits_are_of_the_query_on_screen() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-hits-serial", 0, |_| {});
     routes.search.push(B, found(docs_of(B, 3, T0)));
     routes.search.push(B, found(docs_of(B, 2, T0)));
@@ -419,9 +388,6 @@ fn room_hits_are_of_the_query_on_screen() {
 /// `rooms_total` was 208.
 #[test]
 fn at_most_two_hundred_rooms_are_asked() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_search("sa-200", 205, |_| {});
     let obs = SearchRec::new();
     let search = open_search(&s.account, &obs).unwrap();
@@ -440,9 +406,6 @@ fn at_most_two_hundred_rooms_are_asked() {
 /// the third room.
 #[test]
 fn the_bound_of_hits_stops_the_search() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-many", 0, |_| {});
     s.account.set_search_max_hits_for_tests(30);
     routes.search.push(B, found(docs_of(B, 25, T0)));
@@ -469,9 +432,6 @@ fn the_bound_of_hits_stops_the_search() {
 /// dropped without `end_later`, no `on_closed` came.
 #[test]
 fn a_second_search_replaces_the_first() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_search("sa-second", 0, |_| {});
     let (o1, o2) = (SearchRec::new(), SearchRec::new());
     let first = open_search(&s.account, &o1).unwrap();
@@ -489,9 +449,6 @@ fn a_second_search_replaces_the_first() {
 /// observer not released by `detach`, it was never dropped.
 #[test]
 fn detach_drops_the_request_in_flight() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-close", 0, |_| {});
     routes.search.push(B, Reply::hang());
     let (counted, obs, drops) = Counted::new();
@@ -518,9 +475,6 @@ fn detach_drops_the_request_in_flight() {
 /// after. Seen red: with `Drop` doing nothing, the request stayed open.
 #[test]
 fn dropping_the_search_ends_it() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-drop", 0, |_| {});
     routes.search.push(B, Reply::hang());
     let (counted, obs, drops) = Counted::new();
@@ -545,9 +499,6 @@ fn dropping_the_search_ends_it() {
 /// no second lookup came.
 #[test]
 fn a_suspension_stops_the_search() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-suspend", 0, |_| {});
     routes.search.push(B, Reply::hang());
     let obs = SearchRec::new();
@@ -583,9 +534,6 @@ fn a_suspension_stops_the_search() {
 /// lookup came while suspended.
 #[test]
 fn nothing_is_asked_while_suspended() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-suspended", 0, |r| r.push_provider(server_error()));
     routes.chat.push(A, chat_page(Vec::new()));
     let obs = SearchRec::new();
@@ -611,9 +559,6 @@ fn nothing_is_asked_while_suspended() {
 /// with `search::workspace_replaced` not called, no `on_closed` came.
 #[test]
 fn a_sign_out_closes_the_search() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_search("sa-signout", 0, |_| {});
     let obs = SearchRec::new();
     let search = open_search(&s.account, &obs).unwrap();
@@ -647,9 +592,6 @@ fn a_sign_out_closes_the_search() {
 /// runs all the same.
 #[test]
 fn the_caller_of_set_query_may_leave() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-leave", 0, |_| {});
     routes.search.push(B, found(docs_of(B, 1, T0)));
     let obs = SearchRec::new();
@@ -672,9 +614,6 @@ fn the_caller_of_set_query_may_leave() {
 /// room came.
 #[test]
 fn a_hostile_server_wide_answer_is_bounded() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-hostile", 0, |r| r.push_provider(provider(true)));
     let mut docs = vec![
         doc(A, "a-big", T0 + 900_000, &"kumquat ".repeat(131_072)),
@@ -709,9 +648,6 @@ fn a_hostile_server_wide_answer_is_bounded() {
 /// checked, B's group came from A's answer.
 #[test]
 fn a_room_answer_keeps_only_its_own_hits() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-hostile-room", 0, |_| {});
     let mut docs = vec![doc(A, "b-wrong", T0 + 900_000, "found")];
     docs.extend(docs_of(B, 10_000, T0));
@@ -730,9 +666,6 @@ fn a_room_answer_keeps_only_its_own_hits() {
 /// characters.
 #[test]
 fn a_long_query_is_refused() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_search("sa-long", 0, |_| {});
     let obs = SearchRec::new();
     let search = open_search(&s.account, &obs).unwrap();
@@ -746,9 +679,6 @@ fn a_long_query_is_refused() {
 /// a full run not stopped, the phase was `Done` after the other rooms.
 #[test]
 fn the_bound_reached_exactly_stops_the_search() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-bound", 0, |_| {});
     s.account.set_search_max_hits_for_tests(25);
     routes.search.push(B, found(docs_of(B, 25, T0)));
@@ -773,9 +703,6 @@ fn the_bound_reached_exactly_stops_the_search() {
 /// the hung request stayed open.
 #[test]
 fn the_bound_drops_the_other_request() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-bound-other", 0, |_| {});
     s.account.set_search_max_hits_for_tests(25);
     let gate = Gate::new();
@@ -805,9 +732,6 @@ fn the_bound_drops_the_other_request() {
 /// each query, the second request came at once.
 #[test]
 fn the_pacing_outlives_a_run() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-pacing", 0, |_| {});
     routes.search.push(B, Reply::hang());
     let obs = SearchRec::new();
@@ -839,9 +763,6 @@ fn the_pacing_outlives_a_run() {
 /// whatever the update time, the old text stayed.
 #[test]
 fn a_message_brought_again_changed_is_rebuilt() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-edited", 0, |_| {});
     let mut edited = doc(B, "dup", T0 + 5000, "edited words");
     edited["_updatedAt"] = json!({"$date": T0 + 60_000});
@@ -862,9 +783,6 @@ fn a_message_brought_again_changed_is_rebuilt() {
 /// changes, the old name stayed.
 #[test]
 fn a_renamed_room_renames_its_group() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-renamed", 0, |_| {});
     routes.search.push(B, found(docs_of(B, 1, T0)));
     let obs = SearchRec::new();
@@ -893,9 +811,6 @@ fn a_renamed_room_renames_its_group() {
 /// asked while offline.
 #[test]
 fn no_request_while_the_session_is_not_connected() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-offline", 0, |_| {});
     routes.search.push(B, found(docs_of(B, 1, T0)));
     let obs = SearchRec::new();
@@ -916,9 +831,6 @@ fn no_request_while_the_session_is_not_connected() {
 /// for the connection, it was asked while offline.
 #[test]
 fn no_lookup_without_a_connection() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-offline-lookup", 0, |r| {
         r.push_provider(provider(true));
     });
@@ -943,9 +855,6 @@ fn no_lookup_without_a_connection() {
 /// once, the search was `Done` over no room.
 #[test]
 fn a_query_before_the_rooms_are_loaded_waits_for_them() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-unloaded", 0, |_| {});
     routes.search.push(B, found(docs_of(B, 1, T0)));
     let a = s.account.clone();
@@ -975,9 +884,6 @@ fn a_query_before_the_rooms_are_loaded_waits_for_them() {
 /// groups and 3 more. Seen red: with no bound, 103 groups.
 #[test]
 fn at_most_a_hundred_groups_are_shown() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-groups", 100, |_| {});
     let rids = [A, B, C]
         .into_iter()
@@ -1010,9 +916,6 @@ fn at_most_a_hundred_groups_are_shown() {
 /// name taken as it is, 1,001 characters and the line break.
 #[test]
 fn a_long_room_name_is_bounded_in_its_group() {
-    if proxied() {
-        return;
-    }
     let long = format!("{}\n{}", "n".repeat(500), "m".repeat(500));
     let mut routes = None;
     let s = setup_with("sa-long-name", |mock| {
@@ -1043,9 +946,6 @@ fn a_long_room_name_is_bounded_in_its_group() {
 /// so that the new query asks the same room at once.
 #[test]
 fn only_the_hits_of_a_snapshots_query_are_shown() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_search("sa-race", 0, |_| {});
     let answer = |q: u64| {
         found(
@@ -1091,9 +991,6 @@ fn only_the_hits_of_a_snapshots_query_are_shown() {
 /// service room not left out, its group came first.
 #[test]
 fn a_service_room_hit_makes_no_group() {
-    if proxied() {
-        return;
-    }
     const SERVICE: &str = "r-service";
     let mut routes = None;
     let s = setup_with("sa-service", |mock| {

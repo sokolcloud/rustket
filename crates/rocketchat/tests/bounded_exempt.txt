@@ -178,6 +178,7 @@ crates/rustket-core/src/config.rs: Language  LOCAL  the UI language in Rustket's
 crates/rustket-core/src/config.rs: PendingBlob  LOCAL  pending service-blob edits in Rustket's config
 crates/rustket-core/src/config.rs: PendingFlags  LOCAL  pending flag edits in Rustket's config
 crates/rustket-core/src/config.rs: PinnedCertificate  LOCAL  a certificate pin the user approved, in Rustket's config
+crates/rustket-core/src/config.rs: ProxyPrefs  LOCAL  the proxy setting in Rustket's config
 crates/rustket-core/src/config.rs: ServerEntry  LOCAL  a configured server in Rustket's config
 crates/rustket-core/src/config.rs: ServerId  LOCAL  Rustket's local id of a configured server
 crates/rustket-core/src/config.rs: UiPrefs  LOCAL  UI preferences in Rustket's config
@@ -212,6 +213,7 @@ crates/rustket-push-gateway/src/config.rs: RawApnsKey  ADMIN  one Apple key in t
 crates/rustket-push-gateway/src/config.rs: RawConfig  ADMIN  the push gateway's configuration file, written by its operator
 crates/rustket-push-gateway/src/config.rs: RawFcm  ADMIN  the Firebase part of the push gateway's configuration file, written by its operator
 crates/rustket-push-gateway/src/decision.rs: Answer  TRANSPORT  the push gateway (not the client): the reason in Apple's answer, read up to limits::MAX_APPLE_BODY and compared with a list
+crates/rustket/src/proxy/mod.rs: Secret  LOCAL  the proxy's password as Rustket keeps it in the secret store
 crates/rustket/src/screens/account/api.rs: PersonalToken  SELF  users.getPersonalAccessTokens: the user's own tokens
 crates/rustket/src/screens/account/api.rs: TotpSetup  SELF  2fa:enable: the user's own TOTP secret
 crates/rustket/src/screens/account/security.rs: DeviceSession  SELF  sessions/list: the user's own login sessions

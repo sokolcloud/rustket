@@ -5,11 +5,7 @@
 //! refusal shows that nothing was sent (the mock records every request and
 //! socket), while on Linux and macOS a connection to it reaches the mock, so
 //! the same address shows what the switch allows. Windows refuses to
-//! connect to it at once; those parts run on Unix only. They also skip when
-//! a proxy variable is set (`any_proxy`), which would carry the requests
-//! away from the mock: the checks of `signout::rest_with`, of the client
-//! made by `session::start` and of the client dropped by a refused start
-//! or a suspension are then not exercised, so run this file once without them.
+//! connect to it at once; those parts run on Unix only.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -26,26 +22,11 @@ use rustket_ffi::{
 use support::account::*;
 use support::mock_rc::{MockRc, Reply, TOKEN, UID};
 use support::rooms::call;
-use support::{block_on_foreign, dirs, proxied};
+use support::{block_on_foreign, dirs};
 
 /// The mock's port under an address that is not loopback.
 fn elsewhere(mock: &MockRc) -> String {
     format!("http://0.0.0.0:{}", mock.port())
-}
-
-/// A proxy from the environment would carry requests to `0.0.0.0` (no
-/// `NO_PROXY` names it): the parts that expect them to reach the mock skip.
-fn any_proxy() -> bool {
-    [
-        "HTTP_PROXY",
-        "http_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-        "HTTPS_PROXY",
-        "https_proxy",
-    ]
-    .iter()
-    .any(|v| std::env::var(v).is_ok_and(|v| !v.trim().is_empty()))
 }
 
 /// Waits for a state among those `rec` saw from the `from`th on.
@@ -118,9 +99,6 @@ fn connection_refused(s: &AccountSnapshot) -> bool {
 /// `server::fetch` or `server::probe`.
 #[test]
 fn server_info_and_probe_refuse_cleartext_elsewhere() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let rk = start(&dirs("ct-probe"));
     assert!(!rk.allows_cleartext());
@@ -146,9 +124,6 @@ fn server_info_and_probe_refuse_cleartext_elsewhere() {
 
     rk.set_allow_cleartext(true);
     assert!(rk.allows_cleartext());
-    if any_proxy() {
-        return;
-    }
     let before = mock.requests().len();
     let info = server_info(&rk, elsewhere(&mock));
     assert!(!refused(&info), "{info:?}");
@@ -168,9 +143,6 @@ fn server_info_and_probe_refuse_cleartext_elsewhere() {
 /// `login::password_login` (the password login answered `NotConnected`).
 #[test]
 fn configured_signed_out_account_is_refused_until_allowed() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let dirs = dirs("ct-signed-out");
     let sid = configure(&dirs, &elsewhere(&mock), None);
@@ -192,9 +164,6 @@ fn configured_signed_out_account_is_refused_until_allowed() {
     assert!(untouched(&mock));
 
     rk.set_allow_cleartext(true);
-    if any_proxy() {
-        return;
-    }
     let from = rec.seen.lock().unwrap().states.len();
     account.reconnect();
     wait_from(&rec, from, "the options fetched again", |s| {
@@ -243,9 +212,6 @@ fn restored_elsewhere(name: &str) -> (MockRc, Arc<Rustket>, Arc<Account>, Arc<Re
 /// download went out), which `download` shares (`asset_client`).
 #[test]
 fn restored_account_is_refused_until_allowed() {
-    if proxied() {
-        return;
-    }
     let (mock, rk, account, rec) = restored_elsewhere("ct-restored");
     let avatar = format!("{}/avatar/bob", elsewhere(&mock));
     assert!(refused(&fetch(&account, avatar.clone())));
@@ -257,9 +223,6 @@ fn restored_account_is_refused_until_allowed() {
     assert!(untouched(&mock));
 
     rk.set_allow_cleartext(true);
-    if any_proxy() {
-        return;
-    }
     let from = rec.seen.lock().unwrap().states.len();
     account.reconnect();
     if cfg!(unix) {
@@ -276,9 +239,6 @@ fn restored_account_is_refused_until_allowed() {
 /// both work locally and send nothing.
 #[test]
 fn refused_account_signs_out_and_is_removed() {
-    if proxied() {
-        return;
-    }
     let (mock, rk, account, _rec) = restored_elsewhere("ct-remove");
     let a = account.clone();
     let out = block_on_foreign(async move { a.logout(false).await });
@@ -303,9 +263,6 @@ fn refused_account_signs_out_and_is_removed() {
 #[cfg(unix)]
 #[test]
 fn switch_turned_off_keeps_the_running_session_only() {
-    if proxied() || any_proxy() {
-        return;
-    }
     let mock = MockRc::start();
     let rk = start(&dirs("ct-running"));
     rk.set_allow_cleartext(true);
@@ -352,9 +309,6 @@ fn switch_turned_off_keeps_the_running_session_only() {
 #[cfg(unix)]
 #[test]
 fn refused_session_start_drops_the_rest_client() {
-    if proxied() || any_proxy() {
-        return;
-    }
     use support::rooms as r;
     let mock = MockRc::start();
     r::RoomsMock::install(&mock);
@@ -407,9 +361,6 @@ fn refused_session_start_drops_the_rest_client() {
 #[cfg(unix)]
 #[test]
 fn suspension_drops_the_rest_client_of_a_refused_server() {
-    if proxied() || any_proxy() {
-        return;
-    }
     use support::rooms as r;
     let mock = MockRc::start();
     r::RoomsMock::install(&mock);
@@ -462,9 +413,6 @@ fn cleartext_switched_off_fails_the_waiting_upload() {
     use serde_json::json;
     use support::mock_rc::Gate;
     use support::rooms as r;
-    if proxied() || any_proxy() {
-        return;
-    }
     let mock = MockRc::start();
     r::RoomsMock::install(&mock);
     let gate = Gate::new();
@@ -521,9 +469,6 @@ fn cleartext_switched_off_fails_the_waiting_upload() {
 #[cfg(unix)]
 #[test]
 fn sign_out_during_the_running_session_revokes_through_it() {
-    if proxied() || any_proxy() {
-        return;
-    }
     let mock = MockRc::start();
     let rk = start(&dirs("ct-logout-running"));
     rk.set_allow_cleartext(true);
@@ -549,9 +494,6 @@ fn sign_out_during_the_running_session_revokes_through_it() {
 #[cfg(unix)]
 #[test]
 fn sign_out_while_suspended_after_switch_off_is_refused() {
-    if proxied() || any_proxy() {
-        return;
-    }
     let mock = MockRc::start();
     let rk = start(&dirs("ct-logout-suspended"));
     rk.set_allow_cleartext(true);
@@ -582,9 +524,6 @@ fn sign_out_while_suspended_after_switch_off_is_refused() {
 /// redirect was followed to the other mock).
 #[test]
 fn loopback_download_follows_no_redirect_elsewhere() {
-    if proxied() {
-        return;
-    }
     let other = MockRc::start();
     other.route("GET", "/x.png", Reply::raw(200, "image/png", "ELSEWHERE"));
     let target = format!("{}/x.png", elsewhere(&other));
@@ -602,7 +541,7 @@ fn loopback_download_follows_no_redirect_elsewhere() {
         .wait_request(|r| r.is("GET", "/file-upload/f1/r.png"));
     assert!(other.requests().is_empty());
 
-    if !cfg!(unix) || any_proxy() {
+    if !cfg!(unix) {
         return;
     }
     // Allowed before the sign-in: the account's client follows it.
@@ -629,9 +568,6 @@ fn a_return_renews_the_connections_to_the_storage() {
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    if proxied() || any_proxy() {
-        return;
-    }
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let conns = Arc::new(AtomicUsize::new(0));
@@ -694,9 +630,6 @@ fn switch_turned_off_stops_search_and_locate() {
     use support::rooms::{MAIN, RoomRec, RoomsMock, ThreadRoutes, first_page, mid, open};
     use support::search::{captured_page, install, search, searches};
 
-    if proxied() || any_proxy() {
-        return;
-    }
     let mock = MockRc::start();
     let rooms = RoomsMock::install(&mock);
     let _threads = ThreadRoutes::install(&mock, &rooms);
@@ -752,9 +685,6 @@ fn switch_turned_off_stops_the_message_search() {
     use support::rooms::{RoomsMock, T0};
     use support::search_all::*;
 
-    if proxied() || any_proxy() {
-        return;
-    }
     let mock = MockRc::start();
     let _rooms = RoomsMock::install(&mock);
     let (subs, all) = rooms(0);
@@ -820,9 +750,6 @@ fn switch_turned_off_stops_the_room_details() {
     use support::details::*;
     use support::rooms::{MAIN, RoomRec, RoomsMock, T0, first_page, iso, open};
 
-    if proxied() || any_proxy() {
-        return;
-    }
     let mock = MockRc::start();
     let _rooms = RoomsMock::install(&mock);
     let list: Vec<serde_json::Value> = [
@@ -993,9 +920,6 @@ fn switch_turned_off_stops_the_video_calls() {
     use serde_json::json;
     use support::rooms::{BOB, QUIET, RoomRec, RoomsMock, T0, iso, message, open, row};
 
-    if proxied() || any_proxy() {
-        return;
-    }
     let mock = MockRc::start();
     let rooms = RoomsMock::install(&mock);
     let ts = T0 + 1_000_000;
@@ -1079,9 +1003,6 @@ fn switch_turned_off_stops_an_invite_before_its_next_name() {
     use serde_json::json;
     use support::rooms::{MAIN, RoomRec, RoomsMock, T0, first_page, iso, open};
 
-    if proxied() || any_proxy() {
-        return;
-    }
     let mock = MockRc::start();
     let _rooms = RoomsMock::install(&mock);
     let list: Vec<serde_json::Value> = ["view-c-room", "add-user-to-joined-room"]

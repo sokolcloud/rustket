@@ -375,6 +375,91 @@ async fn a_gap_in_the_network_keeps_the_connection() {
     assert_eq!(connected, 1);
 }
 
+/// A SOCKS5 proxy that leads every name to `server`'s port of this machine.
+async fn proxy_to(server: &ServerUrl) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
+    use tokio::net::{TcpListener, TcpStream};
+    let port = server.url().port().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let own = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                // One method, "none"; then the server's name and port.
+                client.read_exact(&mut [0; 3]).await?;
+                client.write_all(&[5, 0]).await?;
+                let mut head = [0; 5];
+                client.read_exact(&mut head).await?;
+                let mut name = vec![0; usize::from(head[4]) + 2];
+                client.read_exact(&mut name).await?;
+                client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+                let mut server = TcpStream::connect(("127.0.0.1", port)).await?;
+                copy_bidirectional(&mut client, &mut server).await
+            });
+        }
+    });
+    own
+}
+
+/// A session through a proxy is at rest while the proxy stays the same, and connects anew when
+/// the settings lead another way.
+#[tokio::test]
+async fn a_session_through_a_proxy_is_at_rest() {
+    use rocketchat::proxy::{Choice, SignIn, set};
+    use rustket_core::session::watch::Senses;
+    let mock = MockServer::start().await;
+    let address = format!("socks5://127.0.0.1:{}", proxy_to(&mock.url).await);
+    // The rules are the process's; the servers of the other tests are on this machine and so
+    // are reached directly in any case.
+    let by_hand = || Choice::Manual {
+        address: address.clone(),
+        bypass: String::new(),
+        sign_in: SignIn::None,
+    };
+    set(by_hand());
+    let (asked_tx, mut asked) = tokio::sync::mpsc::unbounded_channel();
+    let senses = Senses {
+        slept: Box::new(move |_| {
+            let _ = asked_tx.send(());
+            Duration::ZERO
+        }),
+        local: Box::new(|_, _| Some(Ipv4Addr::LOCALHOST.into())),
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(runner::EVENT_BUFFER);
+    let server = ServerUrl::parse("http://chat.test").unwrap();
+    let _runner = tokio::spawn(runner::run_watched(spec(server), tx, senses));
+    let (mut connected, mut ticks, mut changed) = (0, 0, false);
+    let mut handle = None;
+    let watch = async {
+        while connected < 2 {
+            tokio::select! {
+                biased;
+                ev = rx.recv() => {
+                    let ev = ev.expect("the runner ended");
+                    if matches!(connection(&ev), Some(RcConn::Connected)) {
+                        connected += 1;
+                        assert!(connected == 1 || changed, "after {ticks} ticks");
+                    }
+                    if let RunnerEvent::Ready(h) = ev {
+                        handle = Some(h);
+                    }
+                }
+                _ = asked.recv(), if connected == 1 => {
+                    ticks += 1;
+                    if ticks == 4 {
+                        changed = true;
+                        set(by_hand());
+                    }
+                }
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(120), watch)
+        .await
+        .expect("no new connection");
+    assert!(handle.is_some());
+}
+
 #[tokio::test]
 async fn start_failure_ends_without_ended() {
     let mock = MockServer::start().await;

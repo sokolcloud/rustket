@@ -16,7 +16,6 @@ use std::time::{Duration, Instant, SystemTime};
 use rustket_ffi::{Account, DownloadedFile, FfiError, Refusal, SignedOutReason, TransferListener};
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, TOKEN, UID, WAIT};
-use support::proxied;
 use support::rooms::*;
 
 /// How long something that must not happen is waited for.
@@ -150,9 +149,6 @@ fn too_large() -> Result<DownloadedFile, FfiError> {
 /// lost on the second answer, modes left to the umask.
 #[test]
 fn a_file_is_written_privately_and_answered_from_the_disk() {
-    if proxied() {
-        return;
-    }
     let s = setup("dl-write");
     s.mock.route(
         "GET",
@@ -255,9 +251,6 @@ fn a_file_is_written_privately_and_answered_from_the_disk() {
 /// one longer than a file system takes, an empty file name.
 #[test]
 fn hostile_names_stay_inside() {
-    if proxied() {
-        return;
-    }
     let s = setup("dl-names");
     s.mock.route(
         "GET",
@@ -297,9 +290,6 @@ fn hostile_names_stay_inside() {
 /// address through.
 #[test]
 fn foreign_addresses_are_refused() {
-    if proxied() {
-        return;
-    }
     let s = setup("dl-foreign");
     let requests = s.mock.requests().len();
     for url in [
@@ -340,9 +330,6 @@ fn foreign_addresses_are_refused() {
 /// read: `max_bytes_by_the_header_before_the_body`.)
 #[test]
 fn max_bytes_by_header_and_by_body() {
-    if proxied() {
-        return;
-    }
     let s = setup("dl-max");
     let body = "a".repeat(100);
     s.mock.route(
@@ -382,9 +369,6 @@ fn max_bytes_by_header_and_by_body() {
 /// came).
 #[test]
 fn max_bytes_by_the_header_before_the_body() {
-    if proxied() {
-        return;
-    }
     let s = setup("dl-max-header");
     let gate = Gate::new();
     s.mock.route(
@@ -403,9 +387,6 @@ fn max_bytes_by_the_header_before_the_body() {
 /// no report before the body, a last report missing or after the answer.
 #[test]
 fn progress_is_reported_in_order() {
-    if proxied() {
-        return;
-    }
     let s = setup("dl-progress");
     let gate = Gate::new();
     let body = "p".repeat(1000);
@@ -437,9 +418,6 @@ fn progress_is_reported_in_order() {
 /// (the call would wait for the body the gate holds).
 #[test]
 fn a_refusing_listener_cancels() {
-    if proxied() {
-        return;
-    }
     let s = setup("dl-refuse");
     let gate = Gate::new();
     s.mock.route(
@@ -488,9 +466,6 @@ impl TransferListener for BlocksAtTheEnd {
 /// the cut after the final report.
 #[test]
 fn a_sign_out_during_the_final_report_is_not_signed_in() {
-    if proxied() {
-        return;
-    }
     let s = setup("dl-final");
     let root = downloads_dir(&s);
     s.mock.route(
@@ -524,9 +499,6 @@ fn a_sign_out_during_the_final_report_is_not_signed_in() {
 /// file without a guard that removes it on drop.
 #[test]
 fn cancelled_and_failed_transfers_leave_nothing() {
-    if proxied() {
-        return;
-    }
     let s = setup("dl-cancel");
     let root = downloads_dir(&s);
     let gate = Gate::new();
@@ -582,9 +554,6 @@ fn cancelled_and_failed_transfers_leave_nothing() {
 fn an_unwritable_directory_is_denied() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    if proxied() {
-        return;
-    }
     let s = setup("dl-denied");
     s.mock.route(
         "GET",
@@ -619,9 +588,6 @@ fn an_unwritable_directory_is_denied() {
 /// ended.
 #[test]
 fn four_run_at_once() {
-    if proxied() {
-        return;
-    }
     let s = setup("dl-four");
     let gates: Vec<Gate> = (0..5).map(|_| Gate::new()).collect();
     for (i, g) in gates.iter().enumerate() {
@@ -687,9 +653,6 @@ fn four_run_at_once() {
 /// removed.
 #[test]
 fn sign_out_during_a_download_leaves_no_file() {
-    if proxied() {
-        return;
-    }
     let s = setup("dl-signout");
     let root = downloads_dir(&s);
     s.mock.route(
@@ -744,9 +707,6 @@ fn sign_out_during_a_download_leaves_no_file() {
 /// removal beats the revoke's round trip; a step needs a timing hook).
 #[test]
 fn logout_returns_with_the_directory_removed() {
-    if proxied() {
-        return;
-    }
     let s = setup("dl-logout-dir");
     let root = downloads_dir(&s);
     let gate = Gate::new();
@@ -775,9 +735,6 @@ fn logout_returns_with_the_directory_removed() {
 /// the user's sign-out. Catches: no removal on that path.
 #[test]
 fn a_session_the_server_ended_removes_the_downloads() {
-    if proxied() {
-        return;
-    }
     let s = setup("dl-ended");
     let root = downloads_dir(&s);
     s.mock.route(
@@ -805,9 +762,6 @@ fn a_session_the_server_ended_removes_the_downloads() {
 /// download answers `AccountStopped` and leaves no part file.
 #[test]
 fn a_stopping_account_ends_its_downloads() {
-    if proxied() {
-        return;
-    }
     let s = setup("dl-stop");
     let root = downloads_dir(&s);
     let gate = Gate::new();
@@ -840,9 +794,6 @@ fn a_stopping_account_ends_its_downloads() {
 /// `remove_server` removes the account's download directory.
 #[test]
 fn removing_the_server_removes_its_downloads() {
-    if proxied() {
-        return;
-    }
     let s = setup("dl-remove");
     s.mock.route(
         "GET",
@@ -874,9 +825,6 @@ fn removing_the_server_removes_its_downloads() {
 /// in use.
 #[test]
 fn the_start_sweeps_the_downloads() {
-    if proxied() {
-        return;
-    }
     let s = setup("dl-sweep");
     s.mock.route(
         "GET",
@@ -946,9 +894,6 @@ fn the_start_sweeps_the_downloads() {
 /// answered from the disk to another without a request.
 #[test]
 fn another_user_does_not_get_the_files_on_the_disk() {
-    if proxied() {
-        return;
-    }
     for case in ["same", "saved-other", "user-b"] {
         let s = setup(&format!("dl-user-{case}"));
         s.mock.route(

@@ -11,6 +11,8 @@ pub mod error;
 pub mod ids;
 pub mod json_error;
 pub mod models;
+pub mod moment;
+pub mod proxy;
 pub mod rest;
 pub mod server_url;
 pub mod session;

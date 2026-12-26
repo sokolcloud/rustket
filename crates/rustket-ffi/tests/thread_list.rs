@@ -20,7 +20,6 @@ use rustket_ffi::{
 use serde_json::{Value, json};
 use support::account::*;
 use support::mock_rc::{Gate, Reply, UID};
-use support::proxied;
 use support::rooms::*;
 
 /// A window in which something must not happen (never decides a wait).
@@ -162,9 +161,6 @@ fn has_follow(a: &[MessageAction]) -> (bool, bool) {
 /// send.
 #[test]
 fn follow_and_unfollow() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("tl-follow");
     let replies = add_thread(&s, "p1", 2, T0 + 200_000, &[BOB]);
     let room_obs = RoomRec::new();
@@ -298,9 +294,6 @@ fn follow_and_unfollow() {
 /// unfollow that claims `NotFollowing`.
 #[test]
 fn follow_with_followers_cut() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("tl-cut");
     // The user first, then more than the core keeps: the user is cut.
     let mut many: Vec<String> = vec![UID.to_owned()];
@@ -339,9 +332,6 @@ fn follow_with_followers_cut() {
 /// can start.
 #[test]
 fn thread_actions_listed() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("tl-actions");
     let replies = add_thread(&s, "p1", 1, T0 + 200_000, &[BOB]);
     let room_obs = RoomRec::new();
@@ -371,9 +361,6 @@ fn thread_actions_listed() {
 /// a list that pages past its end or keeps a failed page.
 #[test]
 fn thread_list_filters_and_paging() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("tl-paging");
     for i in 0..30 {
         add_thread(
@@ -494,9 +481,6 @@ fn thread_list_filters_and_paging() {
 /// Catches: a list that grows past 500 rows or offers more there.
 #[test]
 fn thread_list_holds_at_most_500() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("tl-cap");
     for i in 0..530 {
         add_thread(&s, &format!("p{i:03}"), 0, T0 + 200_000 + i * 1000, &[BOB]);
@@ -528,9 +512,6 @@ fn thread_list_holds_at_most_500() {
 /// lose their unread mark; a new thread inserted.
 #[test]
 fn thread_list_is_live() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("tl-live");
     add_thread(&s, "p1", 1, T0 + 200_000, &[BOB]);
     add_thread(&s, "p2", 1, T0 + 300_000, &[BOB]);
@@ -586,9 +567,6 @@ fn thread_list_is_live() {
 /// list does not show, or sends for it.
 #[test]
 fn thread_list_follow() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("tl-list-follow");
     // p1 is older than the room's first page: only the list holds it.
     add_thread(&s, "p1", 1, T0 - 1_000_000, &[BOB]);
@@ -634,9 +612,6 @@ fn thread_list_follow() {
 /// waits for a `chat.getMessage` before the open answers.
 #[test]
 fn open_from_the_thread_list_fetches_nothing_first() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("tl-open");
     add_thread(&s, "p1", 2, T0 - 1_000_000, &[BOB]);
     let room_obs = RoomRec::new();
@@ -670,9 +645,6 @@ fn open_from_the_thread_list_fetches_nothing_first() {
 /// sent.
 #[test]
 fn thread_list_search_text_stays_private() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (s, t) = thread_setup("tl-private");
     // A listed parent whose text and author's name must stay out too.
@@ -720,9 +692,6 @@ fn thread_list_search_text_stays_private() {
 /// list's detach.
 #[test]
 fn thread_list_ends() {
-    if proxied() {
-        return;
-    }
     // Detached: the room closes with it; a waiting caller is answered.
     let (s, t) = thread_setup("tl-detach");
     add_thread(&s, "p1", 1, T0 + 200_000, &[BOB]);
@@ -799,9 +768,6 @@ fn thread_list_ends() {
 /// not parse into rows, marks and the bell.
 #[test]
 fn real_payloads_make_list_rows() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("tl-fixtures");
     // Moved into the mock's room, alice as the mock's user.
     let read = |name: &str| -> Value {
@@ -860,9 +826,6 @@ fn real_payloads_make_list_rows() {
 /// under.
 #[test]
 fn list_rows_follow_real_names() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("tl-real-names");
     let mut p = message(THREADS, "p1", T0 + 200_000, (BOB, "bob"), "parent p1");
     p["u"]["name"] = json!("Bob Builder");
@@ -911,9 +874,6 @@ fn list_rows_follow_real_names() {
 /// while the room's timeline holds its removed copy; more than one request.
 #[test]
 fn removed_parent_follows_from_the_list() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("tl-removed");
     // p1 is older than the room's first page, p2 in it: both removed with
     // their replies kept.
@@ -953,9 +913,6 @@ fn removed_parent_follows_from_the_list() {
 /// Catches (L5): a `load_more` sent while the server has threads off.
 #[test]
 fn load_more_refuses_threads_off() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("tl-more-off");
     for i in 0..30 {
         add_thread(
@@ -986,9 +943,6 @@ fn load_more_refuses_threads_off() {
 /// list.
 #[test]
 fn load_more_page_without_rows() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("tl-empty-page");
     for i in 0..30 {
         add_thread(
@@ -1027,9 +981,6 @@ fn load_more_page_without_rows() {
 /// repeats becomes a second row.
 #[test]
 fn bumped_thread_repeats_no_row() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("tl-dedup");
     for i in 0..30 {
         add_thread(
@@ -1065,9 +1016,6 @@ fn bumped_thread_repeats_no_row() {
 /// pages) kept whole.
 #[test]
 fn page_crossing_500_is_cut() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("tl-cap-cross");
     for i in 0..530 {
         add_thread(&s, &format!("p{i:03}"), 0, T0 + 200_000 + i * 1000, &[BOB]);
@@ -1101,9 +1049,6 @@ fn page_crossing_500_is_cut() {
 /// the call returns.
 #[test]
 fn follow_patches_a_parent_outside_the_room_page() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("tl-follow-outside");
     let tmid = mid(THREADS, 0);
     let obs = RoomRec::new();

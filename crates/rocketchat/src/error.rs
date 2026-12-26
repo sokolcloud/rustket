@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::date::RcDate;
+use crate::proxy::ProxyFailure;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -217,6 +218,10 @@ pub enum Error {
         host: Option<String>,
         reason: String,
     },
+    /// The proxy ended the connection: nothing reached the server. Told from the errors of the
+    /// server before anything else is, only where the address goes through a proxy.
+    #[error("{0}")]
+    Proxy(ProxyFailure),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("unexpected response: {0}")]
@@ -374,7 +379,10 @@ impl Error {
                 find_rustls_error(e).is_none()
                     && (e.is_timeout() || e.is_connect() || e.is_request())
             }
-            Error::RateLimited { .. } | Error::Timeout(_) | Error::Destination => true,
+            Error::RateLimited { .. }
+            | Error::Timeout(_)
+            | Error::Destination
+            | Error::Proxy(_) => true,
             Error::Status { status, .. } | Error::Api { status, .. } => *status >= 500,
             _ => false,
         }
@@ -404,6 +412,7 @@ impl Error {
             | Error::Method(_)
             | Error::Url(_)
             | Error::Destination
+            | Error::Proxy(_)
             | Error::Certificate { .. } => false,
             // A proxy's page, a redirect not followed, an answer that broke
             // off or could not be read; `Refused` is the client's own bound on

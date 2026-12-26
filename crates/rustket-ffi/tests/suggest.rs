@@ -20,7 +20,6 @@ use support::account::*;
 use support::details::{IM_MEMBERS_PATH, MEMBERS_PATH, asked, page};
 use support::find::{DM_JONAS, Scripted, extra_rooms, serve_rooms};
 use support::mock_rc::{Gate, MockRc, Reply, WAIT};
-use support::proxied;
 use support::rooms::*;
 
 const USERS_PATH: &str = "/api/v1/users.autocomplete";
@@ -198,9 +197,6 @@ fn members() -> Vec<Value> {
 /// inside a surrogate pair moved back; no trigger; `/` only at the start.
 #[test]
 fn triggers_at_a_cursor_in_utf16_units() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_suggest("suggest-triggers");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let head = "😀 Привет ";
@@ -247,9 +243,6 @@ fn triggers_at_a_cursor_in_utf16_units() {
 /// and `@here` by the room's rule, as the account names people.
 #[test]
 fn the_members_load_once_and_rank() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_suggest("suggest-members");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let gate = Gate::new();
@@ -309,9 +302,6 @@ fn the_members_load_once_and_rank() {
 /// the server after the account's own, with their kind and avatar.
 #[test]
 fn ask_server_merges_the_servers_answer() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_suggest("suggest-merge");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     routes.members.push(page("members", members()));
@@ -371,9 +361,6 @@ fn ask_server_merges_the_servers_answer() {
 /// members.
 #[test]
 fn a_cancelled_call_stops_its_query_and_its_wait() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_suggest("suggest-cancel");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let gate = Gate::new();
@@ -413,9 +400,6 @@ fn a_cancelled_call_stops_its_query_and_its_wait() {
 /// members' five minutes.
 #[test]
 fn a_failed_members_load_waits_for_its_pause() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_suggest("suggest-members-failed");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let gate = Gate::new();
@@ -478,9 +462,6 @@ fn a_failed_members_load_waits_for_its_pause() {
 /// run, by name, with their texts, the server's i18n keys apart.
 #[test]
 fn commands_by_permission_and_their_retry_pause() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_suggest("suggest-commands");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     routes.commands.push(page("commands", Vec::new()));
@@ -524,9 +505,6 @@ fn commands_by_permission_and_their_retry_pause() {
 /// of its names says which; the Unicode ones with their glyph. No request.
 #[test]
 fn emoji_with_the_servers_own_first() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_suggest("suggest-emoji");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     wait_until("the custom emoji", || {
@@ -572,9 +550,6 @@ fn emoji_with_the_servers_own_first() {
 /// read-only channel, an encrypted group (no `/` either); nothing is asked.
 #[test]
 fn nothing_where_the_composer_may_not_send() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_suggest("suggest-refused");
     let before = slice_requests(&s.mock);
     for rid in [RO, ENC] {
@@ -596,9 +571,6 @@ fn nothing_where_the_composer_may_not_send() {
 /// them (`rooms.membersOrderedByRole` refuses direct rooms).
 #[test]
 fn a_direct_message_asks_its_members_by_its_type() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_suggest("suggest-dm");
     let room = open(&s.account, DM_JONAS, &RoomRec::new()).unwrap();
     routes.im_members.push(page(
@@ -617,9 +589,6 @@ fn a_direct_message_asks_its_members_by_its_type() {
 /// A thread's handle suggests for the thread's room.
 #[test]
 fn a_thread_suggests_for_its_room() {
-    if proxied() {
-        return;
-    }
     let (s, _threads) = thread_setup("suggest-thread");
     let routes = Routes::install(&s.mock);
     routes.members.push(page("members", members()));
@@ -637,9 +606,6 @@ fn a_thread_suggests_for_its_room() {
 /// characters answer `None`.
 #[test]
 fn suggestions_are_bounded() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_suggest("suggest-bounds");
     let mut prefs = s.rk.room_list_prefs();
     prefs.real_names = Some(true);
@@ -683,9 +649,6 @@ fn suggestions_are_bounded() {
 /// parked for the commands' load.
 #[test]
 fn a_sign_out_ends_the_waiting_calls() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_suggest("suggest-signout");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     routes.members.push(Reply::hang());
@@ -710,9 +673,6 @@ fn a_sign_out_ends_the_waiting_calls() {
 /// room's load ends first.
 #[test]
 fn a_call_waits_for_its_own_rooms_load() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_suggest("suggest-two-rooms");
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let quiet = open(&s.account, QUIET, &RoomRec::new()).unwrap();
@@ -747,9 +707,6 @@ fn a_call_waits_for_its_own_rooms_load() {
 /// oldest goes (it loads again), the others stay.
 #[test]
 fn the_members_of_at_most_sixty_four_rooms_are_kept() {
-    if proxied() {
-        return;
-    }
     let rids: Vec<String> = (0..65).map(|i| format!("r-k{i:02}")).collect();
     let more = rids.clone();
     let (s, _routes) = setup_suggest_with("suggest-65", move |subs, all| {
@@ -781,9 +738,6 @@ fn the_members_of_at_most_sixty_four_rooms_are_kept() {
 /// its request is dropped.
 #[test]
 fn a_suspension_stops_a_query_in_flight() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_suggest("suggest-suspend-query");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     routes.users.push(Reply::hang());
@@ -806,9 +760,6 @@ fn a_suspension_stops_a_query_in_flight() {
 /// the members and the commands load again and the new lists show.
 #[test]
 fn a_sign_out_drops_the_loads_and_what_is_kept() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_suggest("suggest-relogin");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let quiet = open(&s.account, QUIET, &RoomRec::new()).unwrap();
@@ -847,9 +798,6 @@ fn a_sign_out_drops_the_loads_and_what_is_kept() {
 /// places, also where it sorts first.
 #[test]
 fn a_long_room_name_takes_no_place() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_suggest_with("suggest-long-room", |subs, all| {
         for i in 0..10 {
             let rid = format!("r-kb{i}");
@@ -875,9 +823,6 @@ fn a_long_room_name_takes_no_place() {
 /// for a call that waited when the suspension came.
 #[test]
 fn a_suspension_ends_the_server_part() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_suggest("suggest-suspend");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     routes.commands.push(Reply::hang());
@@ -901,9 +846,6 @@ fn a_suspension_ends_the_server_part() {
 /// no `Debug` output.
 #[test]
 fn texts_are_not_logged() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (s, routes) = setup_suggest("suggest-logs");
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();

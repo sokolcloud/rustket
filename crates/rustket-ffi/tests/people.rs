@@ -22,7 +22,6 @@ use support::account::*;
 use support::details::*;
 use support::find::{DM_JONAS, Scripted, extra_rooms, serve_rooms};
 use support::mock_rc::{Gate, MockRc, Reply, UID};
-use support::proxied;
 use support::rooms::*;
 
 /// Bounds a window in which something must not happen.
@@ -319,9 +318,6 @@ fn offers(room: &Arc<Room>) -> (bool, bool) {
 /// room; on her own card no mute, removal or ignore.
 #[test]
 fn what_is_offered() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, d, _actions) = setup_people("people-offered", false);
     use MuteAction::{Mute, Unmute};
     use RoleAction::{NotOffered, Remove, Set};
@@ -404,9 +400,6 @@ fn what_is_offered() {
 /// role, and may add people to any channel.
 #[test]
 fn an_admin_is_offered_everything() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, d, _actions) = setup_people("people-admin", true);
     assert_eq!(
         bob_in(&s, &d, OTHER, false, &["owner"]),
@@ -425,9 +418,6 @@ fn an_admin_is_offered_everything() {
 /// handle in the thread's room. The call answers after the server.
 #[test]
 fn each_action_sends_its_request() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _d, _actions) = setup_people("people-requests", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     use MemberAction as M;
@@ -509,9 +499,6 @@ fn each_action_sends_its_request() {
 /// with another id), bad arguments, a detached handle.
 #[test]
 fn refused_with_nothing_asked() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _d, _actions) = setup_people("people-refused", false);
     use MemberAction as M;
     let other = open(&s.account, OTHER, &RoomRec::new()).unwrap();
@@ -573,9 +560,6 @@ fn refused_with_nothing_asked() {
 /// again; a connection never made is `NotConnected`.
 #[test]
 fn server_refusals_by_code() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _d, _actions) = setup_people("people-server", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     use MemberAction as M;
@@ -664,9 +648,6 @@ fn server_refusals_by_code() {
 /// the one before it, in order.
 #[test]
 fn the_queue_with_a_favourite_and_a_leave() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _d, actions) = setup_people("people-queue", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let gate = Gate::new();
@@ -745,9 +726,6 @@ fn the_queue_with_a_favourite_and_a_leave() {
 /// room's next call runs.
 #[test]
 fn a_dropped_caller_does_not_stop_the_write() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _d, _actions) = setup_people("people-dropped", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let gate = Gate::new();
@@ -798,9 +776,6 @@ fn suspend(s: &Setup) {
 /// member action `NotSignedIn` and an invite with what it did.
 #[test]
 fn a_suspension_or_a_sign_out_meanwhile() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _d, _actions) = setup_people("people-suspend", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let quiet = open(&s.account, QUIET, &RoomRec::new()).unwrap();
@@ -874,9 +849,6 @@ fn a_suspension_or_a_sign_out_meanwhile() {
 /// endpoint; the bounds and the rule with nothing asked.
 #[test]
 fn invite_outcomes() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _d, _actions) = setup_people("people-invite", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     routes.push(
@@ -982,9 +954,6 @@ fn invite_outcomes() {
 /// the server's refusal by code; the rule with nothing asked.
 #[test]
 fn the_invite_link() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (s, routes, _d, _actions) = setup_people("people-link", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
@@ -1092,9 +1061,6 @@ fn sub_now(s: &Setup, rid: &str, change: impl FnOnce(&mut Value)) {
 /// offers the opposite action.
 #[test]
 fn mute_and_ignore_answer_once_the_card_shows_them() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, d, _actions) = setup_people("people-shown", false);
     s.account
         .set_room_action_wait_for_tests(Duration::from_secs(60));
@@ -1136,9 +1102,6 @@ fn mute_and_ignore_answer_once_the_card_shows_them() {
 /// came meanwhile stands.
 #[test]
 fn at_the_bound_mute_and_ignore_are_applied() {
-    if proxied() {
-        return;
-    }
     let (s, routes, d, _actions) = setup_people("people-member-bound", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let card = || bob_in(&s, &d, MAIN, false, &[]).unwrap();
@@ -1189,9 +1152,6 @@ fn at_the_bound_mute_and_ignore_are_applied() {
 /// stream's copy.
 #[test]
 fn in_a_read_only_room_the_lists_change_as_the_servers() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, d, _actions) = setup_people("people-ro-lists", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     room_now(&s, MAIN, |r| {
@@ -1221,9 +1181,6 @@ fn in_a_read_only_room_the_lists_change_as_the_servers() {
 /// than the one its request started from: that copy stands.
 #[test]
 fn at_the_bound_an_ignore_leaves_a_newer_subscription() {
-    if proxied() {
-        return;
-    }
     let (s, routes, d, _actions) = setup_people("people-ignore-newer", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let gate = Gate::new();
@@ -1264,9 +1221,6 @@ fn at_the_bound_an_ignore_leaves_a_newer_subscription() {
 /// own change.
 #[test]
 fn member_actions_on_one_member_are_each_their_own() {
-    if proxied() {
-        return;
-    }
     let (s, routes, d, _actions) = setup_people("people-member-queue", false);
     s.account
         .set_room_action_wait_for_tests(Duration::from_secs(60));
@@ -1330,9 +1284,6 @@ fn cut_body() -> Reply {
 /// understood; nothing is asked again.
 #[test]
 fn an_answer_cut_or_not_understood_may_have_happened() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _d, _actions) = setup_people("people-cut", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     routes.push(
@@ -1375,9 +1326,6 @@ fn an_answer_cut_or_not_understood_may_have_happened() {
 /// is checked only at the call's turn.
 #[test]
 fn an_invite_goes_on_when_its_handle_is_let_go() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _d, _actions) = setup_people("people-let-go", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let gate = Gate::new();
@@ -1418,9 +1366,6 @@ fn authority(url: &str) -> &str {
 /// addresses are refused.
 #[test]
 fn the_invite_link_is_the_address_checked() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _d, _actions) = setup_people("people-link-parsed", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let port = s.mock.port();
@@ -1476,9 +1421,6 @@ fn the_invite_link_is_the_address_checked() {
 /// not asked.
 #[test]
 fn the_rule_is_asked_before_each_name() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _d, _actions) = setup_people("people-rule-names", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let gate = Gate::new();
@@ -1509,9 +1451,6 @@ fn the_rule_is_asked_before_each_name() {
 /// name not tried (never unsure), the link is `NotConnected`.
 #[test]
 fn nothing_sent_without_a_connection() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _d, _actions) = setup_people("people-unsent", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     s.mock.close();
@@ -1528,9 +1467,6 @@ fn nothing_sent_without_a_connection() {
 /// refused at its turn (an invite's first name too) and asks nothing.
 #[test]
 fn a_handle_closed_before_the_turn() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _d, actions) = setup_people("people-closed-turn", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let gate = Gate::new();
@@ -1567,9 +1503,6 @@ fn a_handle_closed_before_the_turn() {
 /// may add people but not make links is offered no link and asks nothing.
 #[test]
 fn the_link_has_its_own_rule() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("people-link-rule", |mock| {
         permissions(mock);
         let grants: [(&str, &[&str]); 5] = [
@@ -1603,9 +1536,6 @@ fn the_link_has_its_own_rule() {
 /// "Already a leader" and "not an owner" are `NoChange`.
 #[test]
 fn no_change_codes() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _d, _actions) = setup_people("people-no-change", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     for (write, code, action) in [
@@ -1639,9 +1569,6 @@ fn no_change_codes() {
 /// tail: whether he is muted is not known, the card offers both.
 #[test]
 fn an_unknown_mute_offers_either() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, d, _actions) = setup_people("people-mute-either", false);
     let muted: Vec<String> = (0..6_000).map(|i| format!("user{i:0>6}")).collect();
     room_now(&s, MAIN, |r| r["muted"] = json!(muted));

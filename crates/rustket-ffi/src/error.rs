@@ -592,6 +592,9 @@ impl From<&rocketchat::ConnectFailure> for ErrorInfo {
                     .map_or(reason, str::to_owned),
             },
             K::Timeout => FfiError::Timeout,
+            K::Proxy(failure) => FfiError::Network {
+                reason: failure.to_string(),
+            },
             K::RateLimited => FfiError::RateLimited {
                 retry_after_ms: None,
             },
@@ -651,6 +654,10 @@ impl From<&rocketchat::Error> for FfiError {
             E::Url(m) => Self::InvalidUrl {
                 reason: log_safe(m),
             },
+            // A fixed text, without the proxy's address.
+            E::Proxy(failure) => Self::Network {
+                reason: failure.to_string(),
+            },
             E::Destination => Self::Network {
                 reason: "the address is not allowed from this network".into(),
             },
@@ -692,8 +699,14 @@ impl From<rocketchat::Error> for FfiError {
 /// a write did not happen and may be asked again (`NotConnected`). Any other
 /// transport failure (a timeout, also one while connecting, or a failure
 /// after the request was written) leaves the outcome of a write unknown.
+/// A proxy that let nothing through: the same.
 pub(crate) fn never_sent(e: &rocketchat::Error) -> bool {
-    matches!(e, rocketchat::Error::Http(h) if h.is_connect() && !h.is_timeout())
+    use rocketchat::proxy::ProxyFailure;
+    match e {
+        rocketchat::Error::Http(h) => h.is_connect() && !h.is_timeout(),
+        rocketchat::Error::Proxy(failure) => *failure != ProxyFailure::Timeout,
+        _ => false,
+    }
 }
 
 /// Rocket.Chat's failure without a reason: status 400 with neither
@@ -877,7 +890,8 @@ impl FfiError {
     pub(crate) fn of_deletion(e: &rocketchat::Error) -> Self {
         use rocketchat::Error as E;
         const FAILURE: &str = r#"{"success":false"#;
-        if matches!(e, E::Http(h) if h.is_connect()) {
+        // A proxy's failure of any kind comes before the request is passed on.
+        if never_sent(e) || matches!(e, E::Proxy(_)) || matches!(e, E::Http(h) if h.is_connect()) {
             return Self::NotConnected;
         }
         let api = match e {
@@ -940,6 +954,37 @@ mod tests {
                 rejection: AuthRejection::SignInsRefused
             }
         );
+    }
+
+    /// What a proxy did is the network's failure, in a fixed text, for a
+    /// request and for the live connection; a write it ended is known not to
+    /// be done, except when no answer came through it in time. A deletion is
+    /// known not to be done then either, as with a direct connection.
+    #[test]
+    fn a_proxys_failure_is_the_networks() {
+        use rocketchat::proxy::ProxyFailure as F;
+        for failure in [
+            F::Unusable,
+            F::Unreachable,
+            F::NoAnswer,
+            F::Timeout,
+            F::SignIn { refused: false },
+            F::SignIn { refused: true },
+            F::NoBasic,
+            F::Refused,
+            F::BadAnswer,
+        ] {
+            let e = E::Proxy(failure);
+            let network = FfiError::Network {
+                reason: failure.to_string(),
+            };
+            assert_eq!(FfiError::from(&e), network);
+            assert_eq!(FfiError::of_action(&e), network);
+            let info = ErrorInfo::from(&rocketchat::ConnectFailure::of(&e));
+            assert_eq!(info, ErrorInfo::from(&network));
+            assert_eq!(never_sent(&e), failure != F::Timeout);
+            assert_eq!(FfiError::of_deletion(&e), FfiError::NotConnected);
+        }
     }
 
     /// A connection attempt that timed out sent nothing: a deletion says so,

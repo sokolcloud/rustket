@@ -19,10 +19,10 @@ use rustket_ffi::{
 };
 use serde_json::{Value, json};
 use support::account::*;
+use support::block_on_foreign;
 use support::mock_rc::{Gate, MockRc, Reply, UID, WAIT, fixture};
 use support::rooms::shown;
 use support::saved::*;
-use support::{block_on_foreign, proxied};
 
 /// The room the second run's load no longer has.
 const DROPPED: &str = "6aef4adcf7fd70825211750c";
@@ -140,9 +140,6 @@ fn showing_saved(s: &AccountSnapshot) -> bool {
 
 #[test]
 fn saved_rooms_show_before_the_server_answers() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (dirs, _sid, shown) = first_run(&mock, "offline-show", &store);
@@ -166,9 +163,6 @@ fn saved_rooms_show_before_the_server_answers() {
 
 #[test]
 fn the_first_load_replaces_saved_rooms() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (dirs, _sid, shown) = first_run(&mock, "offline-replace", &store);
@@ -213,9 +207,6 @@ fn the_first_load_replaces_saved_rooms() {
 
 #[test]
 fn logout_deletes_the_saved_data_before_it_returns() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, dirs) = account_on(&mock, "offline-logout");
     let rec = Recorder::new();
@@ -236,9 +227,6 @@ fn logout_deletes_the_saved_data_before_it_returns() {
 
 #[test]
 fn removing_a_server_deletes_its_saved_data() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, dirs) = account_on(&mock, "offline-remove");
     let rec = Recorder::new();
@@ -256,9 +244,6 @@ fn removing_a_server_deletes_its_saved_data() {
 
 #[test]
 fn a_rejected_token_deletes_the_saved_data() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (dirs, sid, _shown) = first_run(&mock, "offline-rejected", &store);
@@ -276,9 +261,6 @@ fn a_rejected_token_deletes_the_saved_data() {
 
 #[test]
 fn a_change_after_the_first_write_is_saved() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, dirs) = account_on(&mock, "offline-change");
     let rec = Recorder::new();
@@ -317,9 +299,6 @@ const OTHER_UID: &str = "u-other-user";
 
 #[test]
 fn another_user_never_sees_the_last_users_saved_data() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
@@ -367,9 +346,6 @@ fn saved_messages_never_reach_the_log() {
         MAIN, RoomRec, RoomsMock, T0, first_page, live_message, open, push_message, subscriptions,
     };
 
-    if proxied() {
-        return;
-    }
     const NAME: &str = "saved-room-name-3f9a";
     const BODY: &str = "saved-body-c41e";
     let logs = logs();
@@ -466,9 +442,6 @@ fn suspend_writes_what_is_shown() {
         MAIN, RoomRec, RoomsMock, T0, first_page, live_message, open, push_message,
     };
 
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let mock = MockRc::start();
     let _rooms = RoomsMock::install(&mock);
@@ -513,9 +486,6 @@ fn suspend_writes_what_is_shown() {
 fn a_locked_cache_holds_up_neither_suspend_nor_the_account() {
     use support::rooms::{MAIN, RoomRec, RoomsMock, first_page, open, sub_event};
 
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let mock = MockRc::start();
     let _rooms = RoomsMock::install(&mock);
@@ -658,9 +628,6 @@ fn session_back(account: &Account, mock: &MockRc) {
 fn a_saved_room_opens_with_its_saved_rows() {
     use support::rooms::{MAIN, RoomRec, RoomsMock, first_page, mid, older, open};
 
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let _rooms = RoomsMock::install(&mock);
     let store = Arc::new(HostStore::default());
@@ -790,9 +757,6 @@ fn report_all(room: &Arc<rustket_ffi::room::Room>, t: &rustket_ffi::TimelineSnap
 fn saved_rows_are_never_read() {
     use rustket_ffi::RoomReading;
 
-    if proxied() {
-        return;
-    }
     let d = saved_room_while_down("offline-read-b", false, false);
     let saved = d.room.snapshot();
     assert!(saved.saved_rows);
@@ -821,9 +785,6 @@ fn saved_rows_are_never_read() {
 /// `readable` without the saved-rows guard.
 #[test]
 fn saved_rows_wait_for_the_page_under_rule_a() {
-    if proxied() {
-        return;
-    }
     let d = saved_room_while_down("offline-read-a", true, false);
     d.room.set_visible(true);
     no_mark(&d.room, 0, || room_reads(&d.mock));
@@ -843,9 +804,6 @@ fn saved_rows_wait_for_the_page_under_rule_a() {
 /// loaded while not connected" guard.
 #[test]
 fn a_room_shown_before_its_saved_rows_waits_for_the_page_under_rule_a() {
-    if proxied() {
-        return;
-    }
     let d = saved_room_while_down("offline-read-a-early", true, true);
     no_mark(&d.room, 0, || room_reads(&d.mock));
     session_back(&d.account, &d.mock);
@@ -869,9 +827,6 @@ fn saved_thread_rows_are_never_read() {
         subscription, subscriptions_with,
     };
 
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let rooms = RoomsMock::install(&mock);
     rooms.answer_syncs(&mock);
@@ -1068,9 +1023,6 @@ fn rows_shown_stay(streams: RoomStreams, load_late: bool) {
 /// Seen red (50, 0, 50 rows) with a reload that drops the rows.
 #[test]
 fn rows_shown_at_the_start_stay() {
-    if proxied() {
-        return;
-    }
     use RoomStreams::{AfterTheLoad, AtOnce, Never, Refused};
     std::thread::scope(|s| {
         for streams in [AtOnce, AfterTheLoad, Refused, Never] {
@@ -1091,9 +1043,6 @@ fn rows_shown_at_the_start_stay() {
 fn changes_while_a_room_loads_again_stay_and_nothing_is_read() {
     use support::rooms::{BOB, MAIN, RoomRec, T0, message, mid, open, push_message, row};
 
-    if proxied() {
-        return;
-    }
     let (mock, rooms, dirs, store) = signed_in_before("reload-changes");
     let history = || mock.requests_to("GET", "/api/v1/rooms.history").len();
     mock.refuse_websocket(true);

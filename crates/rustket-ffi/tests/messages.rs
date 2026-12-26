@@ -17,7 +17,6 @@ use rustket_ffi::{
 use serde_json::{Value, json};
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, UID};
-use support::proxied;
 use support::rooms::*;
 
 /// A direct message with bob.
@@ -163,9 +162,6 @@ fn quote(a: &Attachment) -> (u8, String, Option<String>, Option<String>) {
 /// server and free of credentials, and no inline preview in the snapshot.
 #[test]
 fn captured_attachments_over_rest() {
-    if proxied() {
-        return;
-    }
     let s = setup_f1("f1-rest", true, |_| {});
     let (rid, ids) = captured();
     let obs = RoomRec::new();
@@ -407,9 +403,6 @@ fn captured_attachments_over_rest() {
 /// echo of each send and its updates) give the same rows as over REST.
 #[test]
 fn captured_attachments_over_the_stream() {
-    if proxied() {
-        return;
-    }
     let (rid, ids) = captured();
     let rest = setup_f1("f1-rest-cmp", true, |_| {});
     let obs = RoomRec::new();
@@ -465,9 +458,6 @@ fn captured_attachments_over_the_stream() {
 /// captured message's reaction under a custom name of the mock's list.
 #[test]
 fn reactions_carry_keys_and_custom_pictures() {
-    if proxied() {
-        return;
-    }
     let (rid, ids) = captured();
     let s = setup_f1("f1-reactions", true, |m| {
         m.route(
@@ -541,9 +531,6 @@ fn reactions_carry_keys_and_custom_pictures() {
 /// room's own messages are not.
 #[test]
 fn ephemeral_messages_are_marked() {
-    if proxied() {
-        return;
-    }
     let s = setup("f1-ephemeral");
     let obs = RoomRec::new();
     let _room = open(&s.account, QUIET, &obs).unwrap();
@@ -563,9 +550,6 @@ fn ephemeral_messages_are_marked() {
 /// held gives the room a row, yet the page is not loaded until it arrives.
 #[test]
 fn first_page_loaded_is_not_guessed_from_rows() {
-    if proxied() {
-        return;
-    }
     let s = setup("f1-first-page");
     let gate = Gate::new();
     *s.rooms.history_gate.lock().unwrap() = Some(gate.clone());
@@ -601,9 +585,6 @@ fn command() -> FfiError {
 /// takes for a slash command is never posted, whatever comes with it.
 #[test]
 fn commands_are_never_posted() {
-    if proxied() {
-        return;
-    }
     let s = setup("f1-commands");
     let obs = RoomRec::new();
     let room = open(&s.account, QUIET, &obs).unwrap();
@@ -640,9 +621,6 @@ fn commands_are_never_posted() {
 /// code block is closed.
 #[test]
 fn escaped_slashes_and_code_blocks_are_sent_as_the_desktop_sends_them() {
-    if proxied() {
-        return;
-    }
     let s = setup("f1-escaped");
     let obs = RoomRec::new();
     let room = open(&s.account, QUIET, &obs).unwrap();
@@ -676,9 +654,6 @@ fn escaped_slashes_and_code_blocks_are_sent_as_the_desktop_sends_them() {
 /// quote links.
 #[test]
 fn the_limit_counts_the_final_text() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("f1-limit", |m| {
         m.set_setting("Message_MaxAllowedSize", json!(60));
     });
@@ -711,9 +686,6 @@ fn the_limit_counts_the_final_text() {
 /// server's `Site_Url` when it has one; the pending row shows no link line.
 #[test]
 fn quote_replies_as_the_server_gets_them() {
-    if proxied() {
-        return;
-    }
     let s = setup_f1("f1-quotes", false, |_| {});
     let obs = RoomRec::new();
     let room = open(&s.account, QUIET, &obs).unwrap();
@@ -748,9 +720,6 @@ fn quote_replies_as_the_server_gets_them() {
 /// Without `Site_Url` the links name the address the account connects to.
 #[test]
 fn quote_links_without_a_site_url_name_the_connection() {
-    if proxied() {
-        return;
-    }
     let s = setup("f1-quote-base");
     let obs = RoomRec::new();
     let room = open(&s.account, QUIET, &obs).unwrap();
@@ -769,9 +738,6 @@ fn quote_links_without_a_site_url_name_the_connection() {
 /// to catch: the old composer's `Site_Url` rule (review B's mutation M5a).
 #[test]
 fn quote_links_ignore_a_site_url_without_a_scheme() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("f1-quote-bad-site", |m| {
         m.set_setting("Site_Url", json!("chat.example.com"));
     });
@@ -794,9 +760,6 @@ fn quote_links_ignore_a_site_url_without_a_scheme() {
 /// of any open room accepted (review B's mutation M6).
 #[test]
 fn quoting_another_message_is_refused() {
-    if proxied() {
-        return;
-    }
     let s = setup("f1-quote-refused");
     let (sys, removed, encrypted) = ("q-sys", "q-rm", "q-e2e");
     {
@@ -864,9 +827,6 @@ fn quoting_another_message_is_refused() {
 /// A failed quote reply goes out again with the same whole text.
 #[test]
 fn a_failed_quote_reply_is_retried_with_the_same_text() {
-    if proxied() {
-        return;
-    }
     let s = setup("f1-quote-retry");
     let obs = RoomRec::new();
     let room = open(&s.account, QUIET, &obs).unwrap();
@@ -895,9 +855,6 @@ fn a_failed_quote_reply_is_retried_with_the_same_text() {
 /// snapshot or a log line.
 #[test]
 fn server_refusals_carry_no_text() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup("f1-refusals");
     let obs = RoomRec::new();

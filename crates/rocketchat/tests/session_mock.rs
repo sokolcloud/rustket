@@ -2,17 +2,23 @@
 //! `settings.public` plus DDP on the same port). Runs without a live server.
 #![allow(clippy::unwrap_used)]
 
+mod common;
+#[path = "../../meteor-ddp/tests/common/proxy.rs"]
+mod proxy;
+
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
+use proxy::{Manner, TestProxy};
 use rocketchat::models::Message as RcMessage;
+use rocketchat::proxy::{ProxyFailure, Rules, SignIn};
 use rocketchat::session::{
     BackoffConfig, ConnectionState, OmnichannelEvent, ResyncReason, Session, SessionEvent,
     SessionEvents, SessionOptions, global_subscriptions, room_subscriptions, stream_params,
 };
-use rocketchat::{Credentials, Error, ServerUrl, TlsConfig};
+use rocketchat::{ConnectFailure, ConnectFailureKind, Credentials, Error, ServerUrl, TlsConfig};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -137,6 +143,14 @@ impl Mock {
         let n = stream.peek(&mut head).await.unwrap_or(0);
         let head = String::from_utf8_lossy(&head[..n]).to_string();
         let mut rest_conn = None;
+        if head.starts_with("HEAD ") {
+            // What a proxy is asked about its sign-in with.
+            common::read_request(&mut stream).await;
+            let answer = b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n";
+            let _ = stream.write_all(answer).await;
+            let _ = stream.shutdown().await;
+            return;
+        }
         while head.starts_with("GET /api/") {
             let mut req = Vec::new();
             let mut buf = [0u8; 4096];
@@ -1747,7 +1761,6 @@ async fn a_return_renews_the_anonymous_clients() {
 /// nobody is signed out, and once it lets the session in the reason is gone.
 #[tokio::test]
 async fn a_server_that_refuses_every_sign_in_is_named() {
-    use rocketchat::{ConnectFailure, ConnectFailureKind};
     let refuse = |_: usize| {
         json!({"error": {"isClientSafe": true, "error": "error-invalid-login-attempt",
             "reason": "Invalid login attempt",
@@ -1788,6 +1801,209 @@ async fn a_server_that_refuses_every_sign_in_is_named() {
         matches!(e, SessionEvent::Connection(ConnectionState::Connected))
     })
     .await;
+    session.close().await;
+}
+
+/// A session with the server `url` over `rules`, trusting `pin` for `chat.test`.
+async fn start_over(
+    url: &str,
+    rules: &Rules,
+    pin: Option<[u8; 32]>,
+) -> Result<(Session, SessionEvents), Error> {
+    let mut tls = TlsConfig::new().proxy(rules.clone());
+    if let Some(pin) = pin {
+        tls = tls.trust("chat.test", pin);
+    }
+    let (tls, server) = (tls.build().unwrap(), ServerUrl::parse(url).unwrap());
+    let start = Session::start(server, &tls, Credentials::new(UID, "tok"), options());
+    tokio::time::timeout(WAIT, start).await.expect("start")
+}
+
+/// `mock` behind TLS for the name `chat.test`: the port, and the certificate's fingerprint.
+async fn over_tls(mock: &Mock) -> (u16, [u8; 32]) {
+    use tokio_rustls::rustls::{ServerConfig, crypto, pki_types};
+    let (cert, key) = common::self_signed(&["chat.test"]);
+    let pin = rocketchat::tls::fingerprint(&cert);
+    let provider = Arc::new(crypto::aws_lc_rs::default_provider());
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.into()],
+            pki_types::PrivateKeyDer::Pkcs8(key.into()),
+        )
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let to = mock.port;
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let mut tls = acceptor.accept(tcp).await?;
+                let mut plain = TcpStream::connect(("127.0.0.1", to)).await?;
+                tokio::io::copy_bidirectional(&mut tls, &mut plain).await
+            });
+        }
+    });
+    (port, pin)
+}
+
+/// REST and the live connection go the same way: through the proxy, which alone knows the
+/// server's name, or both past it where the server is an exception.
+#[tokio::test]
+async fn rest_and_the_live_connection_go_one_way() {
+    let mock = Mock::start().await;
+    let (secure, pin) = over_tls(&mock).await;
+    let sign_in = || SignIn::Basic {
+        user: "ann".into(),
+        password: "p%41 ü".into(),
+    };
+    for (scheme, url, wanted) in [
+        ("http", "https://chat.test", "CONNECT chat.test:443 "),
+        ("socks5", "https://chat.test", "SOCKS5 chat.test:443"),
+        ("socks5", "http://chat.test", "SOCKS5 chat.test:80"),
+    ] {
+        let port = if url.starts_with("https") {
+            secure
+        } else {
+            mock.port
+        };
+        let proxy = TestProxy::start(&[("chat.test", port)], Manner::SignIn("ann", "p%41 ü")).await;
+        let address = format!("{scheme}://127.0.0.1:{}", proxy.port);
+        let rules = Rules::manual(&address, "", sign_in());
+        let (session, _events) = start_over(url, &rules, Some(pin)).await.unwrap();
+        session.rest().me().await.unwrap();
+        // The questions about the sign-in, the live connection, and REST.
+        let heads = proxy.heads();
+        assert!(heads.len() >= 3, "{heads:?}");
+        assert!(heads.iter().all(|h| h.starts_with(wanted)), "{heads:?}");
+        let right = ("ann".to_owned(), "p%41 ü".to_owned());
+        assert!(proxy.signed().iter().all(|s| *s == right));
+        assert_ne!(session.link().unwrap().route, 0);
+        session.close().await;
+    }
+
+    let proxy = TestProxy::start(&[], Manner::Pass).await;
+    let address = format!("127.0.0.1:{}", proxy.port);
+    for (bypass, past) in [
+        ("<-loopback>", false),
+        ("<-loopback>, 127.0.0.1", true),
+        ("", true),
+    ] {
+        let before = proxy.heads().len();
+        let rules = Rules::manual(&address, bypass, SignIn::None);
+        let url = format!("http://127.0.0.1:{}", mock.port);
+        let (session, _events) = start_over(&url, &rules, None).await.unwrap();
+        session.rest().me().await.unwrap();
+        let heads = proxy.heads().split_off(before);
+        let seen = |what: &str| heads.iter().any(|h| h.starts_with(what));
+        assert_eq!(seen("CONNECT "), !past, "{heads:?}");
+        assert_eq!(seen("GET http://127.0.0.1:"), !past, "{heads:?}");
+        assert_eq!(session.link().unwrap().route == 0, past);
+        session.close().await;
+    }
+}
+
+/// Where nothing can go out neither REST nor the live connection reaches the server.
+#[tokio::test]
+async fn an_unusable_proxy_lets_nothing_out() {
+    let mock = Mock::start().await;
+    let rules = Rules::manual("http://proxy corp:80", "<-loopback>", SignIn::None);
+    let url = format!("http://127.0.0.1:{}", mock.port);
+    let e = start_over(&url, &rules, None).await.unwrap_err();
+    let failure = ConnectFailure::of(&e);
+    let unusable = ConnectFailureKind::Proxy(ProxyFailure::Unusable);
+    assert_eq!(failure.kind, unusable);
+    assert!(failure.is_standing());
+    let tls = TlsConfig::new().proxy(rules).build().unwrap();
+    let rest = rocketchat::RestClient::new(ServerUrl::parse(&url).unwrap(), &tls).unwrap();
+    let e = rest.me().await.unwrap_err();
+    assert!(matches!(e, Error::Proxy(ProxyFailure::Unusable)), "{e:?}");
+    assert_eq!(
+        (mock.conn_count(), mock.state.lock().unwrap().me_calls),
+        (0, 0)
+    );
+}
+
+/// A proxy that carries requests and opens no tunnel: REST works, and the live connection says
+/// why it does not. As an exception the server is reached both ways.
+#[tokio::test]
+async fn a_proxy_without_tunnels_is_named() {
+    let mock = Mock::start().await;
+    let proxy = TestProxy::start(&[], Manner::NoTunnel).await;
+    let address = format!("127.0.0.1:{}", proxy.port);
+    let url = format!("http://127.0.0.1:{}", mock.port);
+    let rules = Rules::manual(&address, "<-loopback>", SignIn::None);
+    let e = start_over(&url, &rules, None).await.unwrap_err();
+    let failure = ConnectFailure::of(&e);
+    assert_eq!(
+        failure.kind,
+        ConnectFailureKind::Proxy(ProxyFailure::Refused)
+    );
+    assert!(!failure.is_standing());
+    let tls = TlsConfig::new().proxy(rules).build().unwrap();
+    let rest = rocketchat::RestClient::new(ServerUrl::parse(&url).unwrap(), &tls).unwrap();
+    rest.me().await.unwrap();
+    assert!(
+        proxy
+            .heads()
+            .last()
+            .unwrap()
+            .starts_with("GET http://127.0.0.1:")
+    );
+
+    let rules = Rules::manual(&address, "<-loopback>, 127.0.0.1", SignIn::None);
+    let (session, _events) = start_over(&url, &rules, None).await.unwrap();
+    session.close().await;
+}
+
+/// A running session says what the proxy does to its reconnects, and comes back with the proxy.
+/// A sign-in that is no longer accepted is sent once more by the live connection and by nobody
+/// after it.
+#[tokio::test]
+async fn a_running_session_names_the_proxys_failure() {
+    let mock = Mock::start().await;
+    let names = [("chat.test", mock.port)];
+    let right = Manner::SignIn("ann", "old");
+    let proxy = TestProxy::start(&names, right.clone()).await;
+    let sign_in = SignIn::Basic {
+        user: "ann".into(),
+        password: "old".into(),
+    };
+    let rules = Rules::manual(&format!("127.0.0.1:{}", proxy.port), "", sign_in);
+    let (session, mut events) = start_over("http://chat.test", &rules, None).await.unwrap();
+    let refused = ProxyFailure::SignIn { refused: true };
+    for (manner, failure) in [
+        (Manner::Status(503), ProxyFailure::Refused),
+        (Manner::SignIn("ann", "new"), refused),
+    ] {
+        let before = proxy.signed().len();
+        proxy.set(manner);
+        proxy.cut();
+        let named = |e: &SessionEvent| {
+            matches!(e, SessionEvent::Connection(ConnectionState::Reconnecting {
+                attempt, failure: Some(f), ..
+            }) if *attempt > 3 && f.kind == ConnectFailureKind::Proxy(failure))
+        };
+        expect(&mut events, named).await;
+        if failure == refused {
+            assert_eq!(proxy.signed().len(), before + 1);
+            let e = session.rest().me().await.unwrap_err();
+            assert!(matches!(e, Error::Proxy(f) if f == refused), "{e:?}");
+            assert!(e.is_transient() && !e.is_unauthorized());
+            assert_eq!(proxy.signed().len(), before + 1);
+            // As `proxy::retry_sign_in` does for the rules of the process.
+            break;
+        }
+        proxy.set(right.clone());
+        expect(&mut events, |e| {
+            matches!(e, SessionEvent::Connection(ConnectionState::Connected))
+        })
+        .await;
+    }
     session.close().await;
 }
 

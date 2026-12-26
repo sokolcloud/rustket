@@ -1052,28 +1052,6 @@ mod tests {
         assert!(bad.is_empty(), "{bad:?}");
     }
 
-    /// reqwest takes the proxy from the environment and does not bypass
-    /// loopback by itself: with a proxy that `NO_PROXY` does not exclude for
-    /// 127.0.0.1, the local test servers are unreachable.
-    pub(crate) fn proxied() -> bool {
-        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-        let proxy = ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
-            .into_iter()
-            .find_map(var);
-        let no_proxy = var("NO_PROXY")
-            .or_else(|| var("no_proxy"))
-            .unwrap_or_default();
-        let bypassed = no_proxy
-            .split(',')
-            .map(str::trim)
-            .any(|e| e == "*" || e == "127.0.0.1" || e.starts_with("127.0.0.1/"));
-        if proxy.is_some() && !bypassed {
-            eprintln!("skipped: a proxy is set in the environment and NO_PROXY lacks 127.0.0.1");
-            return true;
-        }
-        false
-    }
-
     fn server_info(url: String) -> Result<ServerInfo, FfiError> {
         let rk = Rustket::with_memory_secrets(dirs()).unwrap();
         block_on_foreign(async move { rk.server_info(url).await })
@@ -1081,9 +1059,6 @@ mod tests {
 
     #[test]
     fn server_info_reads_the_version() {
-        if proxied() {
-            return;
-        }
         let body = include_str!("../../rocketchat/tests/fixtures/info.json");
         let (port, accepted) = serve(Some(http_response("200 OK", "application/json", body)));
         let info = server_info(format!("  http://127.0.0.1:{port}/chat/?x=1#y ")).unwrap();
@@ -1101,9 +1076,6 @@ mod tests {
 
     #[test]
     fn server_info_prefers_the_full_version() {
-        if proxied() {
-            return;
-        }
         let body = r#"{"version":"8.9","info":{"version":"8.9.1"},"success":true}"#;
         let (port, _) = serve(Some(http_response("200 OK", "application/json", body)));
         let info = server_info(format!("http://127.0.0.1:{port}")).unwrap();
@@ -1112,9 +1084,6 @@ mod tests {
 
     #[test]
     fn server_info_404_is_not_rocketchat() {
-        if proxied() {
-            return;
-        }
         for response in [
             http_response("404 Not Found", "text/html", "<h1>nope</h1>"),
             http_response("200 OK", "application/json", "{}"),
@@ -1134,9 +1103,6 @@ mod tests {
 
     #[test]
     fn server_info_closed_connection_is_network() {
-        if proxied() {
-            return;
-        }
         let (port, accepted) = serve(None);
         let r = server_info(format!("http://127.0.0.1:{port}"));
         assert!(matches!(r, Err(FfiError::Network { .. })), "{r:?}");

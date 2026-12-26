@@ -6707,8 +6707,9 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   `official`) or after a new sign-in.
 - With `RUSTKET_TEST_SERVER=http://localhost:3000` one more flow signs in to
   the dev server.
-- The proxy variables are unset for `swift test`: a proxy would carry the
-  requests to 127.0.0.1 away.
+- The proxy variables are unset for `swift test`: a proxy would carry away the
+  requests to 127.0.0.1 that the tests make themselves (`URLSession`). The
+  library reaches this device without it.
 
 **The Rust code for iOS** can be type-checked on Linux without a Mac, with the
 fake C tools of `dev/cross` and `SDKROOT` set to an existing absolute path
@@ -6772,8 +6773,8 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `mock_rc_session.rs` | The mock against a real `rocketchat` session |
 | `log_sink.rs` | `set_log_sink` under the real global dispatcher |
 
-They skip themselves when a proxy from the environment would carry their
-requests to 127.0.0.1.
+A proxy in the environment does not matter to them: this device is reached
+without it (`rocketchat::proxy`), also when `NO_PROXY` does not name it.
 
 The live tests (`tests/live.rs`) drive the exported API against the dev
 stack of `CLAUDE.md`, one `Rustket` per simulated device, with REST calls
@@ -8802,11 +8803,10 @@ again comes with another `viewing`, which asks for the rows on screen
   backend it gets in an unsigned (ad hoc signed) simulator host; on a device
   it is `platform`.
 - The `server_info` tests (Rust and Kotlin) and the facade's integration
-  tests use servers on 127.0.0.1 and skip themselves only when a proxy set
-  through environment variables would carry those requests (`HTTP_PROXY`,
-  `ALL_PROXY` and the like, with `NO_PROXY` lacking 127.0.0.1). reqwest also
-  uses the macOS and Windows system proxy, which they do not check: on a
-  developer machine with a system-wide proxy they fail instead of skipping.
+  tests use servers on 127.0.0.1, which are reached without a proxy whatever
+  the environment or the system sets. The Rust tests run with any proxy; the
+  Kotlin and Swift ones still skip themselves when a proxy variable is set and
+  `NO_PROXY` lacks 127.0.0.1.
 - Cleartext: decided (Cleartext, above): the facade refuses `http://`
   except loopback unless the host allows it. Android's cleartext policy
   still does not apply to the core's sockets (the manifest has no

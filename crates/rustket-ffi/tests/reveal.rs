@@ -18,7 +18,6 @@ use rustket_ffi::{FfiError, MessageBody, Reveal, Room};
 use serde_json::json;
 use support::account::*;
 use support::mock_rc::{Gate, WAIT};
-use support::proxied;
 use support::rooms::*;
 
 const HISTORY: &str = "/api/v1/rooms.history";
@@ -124,9 +123,6 @@ fn history(rid: &str, n: usize) -> Vec<(i64, serde_json::Value)> {
 /// A loaded message is shown at once, without a request.
 #[test]
 fn a_loaded_message_is_shown_at_once() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-loaded");
     let (room, _obs) = opened(&s, MAIN);
     let id = mid(MAIN, 100);
@@ -141,9 +137,6 @@ fn a_loaded_message_is_shown_at_once() {
 /// row was published.
 #[test]
 fn found_on_the_third_page() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-third");
     let (room, _obs) = opened(&s, MAIN);
     let second = hold(&s);
@@ -170,9 +163,6 @@ fn found_on_the_third_page() {
 /// loaded message is older than its time, at once when it is already.
 #[test]
 fn the_time_reached_without_the_message() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-time");
     let (room, _obs) = opened(&s, MAIN);
     assert_eq!(
@@ -191,9 +181,6 @@ fn the_time_reached_without_the_message() {
 /// Without a time, a message nowhere is looked for to the room's start.
 #[test]
 fn no_more_history() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-start");
     let (room, _obs) = opened(&s, MAIN);
     assert_eq!(reveal(&room, "f7-none", None), Ok(Reveal::NotLoaded));
@@ -208,9 +195,6 @@ fn no_more_history() {
 /// further page is asked.
 #[test]
 fn the_cap_of_twenty_pages() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-cap");
     // 49 new messages a page: 2,000 are more than 21 pages.
     s.rooms
@@ -299,9 +283,6 @@ fn walk<T: std::fmt::Debug>(
 /// answered after 21 requests).
 #[test]
 fn pages_that_show_nothing_do_not_count() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-empty");
     hidden_history(&s, 3000, false);
     let (room, _obs) = opened(&s, THREADS);
@@ -321,9 +302,6 @@ fn pages_that_show_nothing_do_not_count() {
 /// catch: counting the pages that showed nothing (`NotLoaded` after 21).
 #[test]
 fn a_message_behind_forty_pages_of_thread_replies() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-forty");
     hidden_history(&s, 2000, true);
     let (room, _obs) = opened(&s, THREADS);
@@ -342,9 +320,6 @@ fn a_message_behind_forty_pages_of_thread_replies() {
 /// `loading_before` whatever the count).
 #[test]
 fn the_wait_is_bounded() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-bounded");
     hidden_history(&s, 6000, false);
     let (room, _obs) = opened(&s, THREADS);
@@ -361,9 +336,6 @@ fn the_wait_is_bounded() {
 /// timeline's `history_error`); another reveal retries it.
 #[test]
 fn a_failed_page_ends_it() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-fail");
     let (room, obs) = opened(&s, MAIN);
     s.rooms
@@ -382,9 +354,6 @@ fn a_failed_page_ends_it() {
 /// is asked.
 #[test]
 fn a_newer_reveal_replaces_the_running_one() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-newer");
     let (room, obs) = opened(&s, MAIN);
     let gate = hold(&s);
@@ -407,9 +376,6 @@ fn a_newer_reveal_replaces_the_running_one() {
 /// answers `false` at once, as during any page) and the seek goes on.
 #[test]
 fn a_load_older_during_a_reveal() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-older");
     let (room, _obs) = opened(&s, MAIN);
     let second = hold(&s);
@@ -433,9 +399,6 @@ fn a_load_older_during_a_reveal() {
 /// handle keeps the room open; the page in flight still lands.
 #[test]
 fn detach_during_a_reveal() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-detach");
     let (room, _obs) = opened(&s, MAIN);
     let (other, other_obs) = opened(&s, MAIN);
@@ -455,9 +418,6 @@ fn detach_during_a_reveal() {
 /// A sign-out answers a running seek `NotSignedIn`.
 #[test]
 fn sign_out_during_a_reveal() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-signout");
     let (room, _obs) = opened(&s, MAIN);
     let gate = hold(&s);
@@ -473,9 +433,6 @@ fn sign_out_during_a_reveal() {
 /// page is not asked (`NotConnected`).
 #[test]
 fn suspension_during_a_reveal() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-suspend");
     let (room, _obs) = opened(&s, MAIN);
     let gate = hold(&s);
@@ -498,9 +455,6 @@ fn suspension_during_a_reveal() {
 /// and no further page is asked for it.
 #[test]
 fn a_cancelled_caller_asks_no_further_page() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-cancel");
     let (room, obs) = opened(&s, MAIN);
     let gate = hold(&s);
@@ -536,9 +490,6 @@ fn a_cancelled_caller_asks_no_further_page() {
 /// so it is looked for in the history, where it is not.
 #[test]
 fn before_the_first_page() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-first");
     let gate = hold(&s);
     let obs = RoomRec::new();
@@ -566,9 +517,6 @@ fn before_the_first_page() {
 /// waited for, then not found where its time says.
 #[test]
 fn a_live_message_before_the_first_page() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-first-live");
     let gate = hold(&s);
     let obs = RoomRec::new();
@@ -586,9 +534,6 @@ fn a_live_message_before_the_first_page() {
 /// A message the timeline holds as removed answers `Gone`.
 #[test]
 fn a_removed_message_is_gone() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-gone");
     let (room, obs) = opened(&s, MAIN);
     let id = mid(MAIN, 100);
@@ -606,9 +551,6 @@ fn a_removed_message_is_gone() {
 /// to, the parent is shown by the thread's id.
 #[test]
 fn a_thread_handle() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = thread_setup("reveal-thread");
     let parent = mid(THREADS, 0);
     // 100 older replies under the store's 50 (T0 + 10 s .. T0 + 59 s).
@@ -658,9 +600,6 @@ fn a_thread_handle() {
 /// Ids are checked before anything is asked, and never echoed.
 #[test]
 fn ids_are_checked() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-ids");
     let (room, _obs) = opened(&s, MAIN);
     let long = "x".repeat(256);
@@ -717,9 +656,6 @@ fn opened_thread(s: &Setup, parent: &str) -> (Arc<Room>, Arc<RoomRec>) {
 /// thread's pages not counted (the reviewer's mutant R16).
 #[test]
 fn the_cap_of_twenty_pages_in_a_thread() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("reveal-thread-cap");
     let parent = thread_with(&s, 1500);
     let (th, _obs) = opened_thread(&s, &parent);
@@ -736,9 +672,6 @@ fn the_cap_of_twenty_pages_in_a_thread() {
 /// the failing page).
 #[test]
 fn a_failed_thread_page_ends_it() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("reveal-thread-fail");
     let parent = thread_with(&s, 120);
     let (th, obs) = opened_thread(&s, &parent);
@@ -755,9 +688,6 @@ fn a_failed_thread_page_ends_it() {
 /// filter not applied (mutant R13).
 #[test]
 fn a_loaded_hidden_message_is_not_shown() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-hidden");
     let (room, _obs) = opened(&s, SYS);
     assert_eq!(reveal(&room, &mid(SYS, 4), None), Ok(Reveal::NotLoaded));
@@ -769,9 +699,6 @@ fn a_loaded_hidden_message_is_not_shown() {
 /// `<=`: no page. Seen to catch: `<` (mutant R18).
 #[test]
 fn a_time_equal_to_the_oldest_is_reached() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-equal");
     let (room, _obs) = opened(&s, MAIN);
     // The first page holds MAIN's messages 70 to 119.
@@ -788,9 +715,6 @@ fn a_time_equal_to_the_oldest_is_reached() {
 /// fetch is in flight (the reviewer's probe P9).
 #[test]
 fn a_parent_in_flight_is_waited_for() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("reveal-parent");
     let parent = mid(THREADS, 0);
     let g = Gate::new();
@@ -815,9 +739,6 @@ fn a_parent_in_flight_is_waited_for() {
 /// The same with a parent fetch that fails: `NotLoaded` once it failed.
 #[test]
 fn a_parent_whose_fetch_fails_is_not_loaded() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("reveal-parent-fails");
     let parent = mid(THREADS, 0);
     let g = Gate::new();
@@ -847,9 +768,6 @@ fn a_parent_whose_fetch_fails_is_not_loaded() {
 /// toward the bound (`reveal::count` gone from `threads::start_page`).
 #[test]
 fn the_wait_is_bounded_in_a_thread() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("reveal-thread-bounded");
     let parent = mid(THREADS, 0);
     {
@@ -885,9 +803,6 @@ fn the_wait_is_bounded_in_a_thread() {
 /// went on at full speed until the handle closed).
 #[test]
 fn a_seek_through_an_endless_hidden_history() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-endless");
     let (room, _obs) = opened(&s, THREADS);
     let parent = mid(THREADS, 0);
@@ -936,9 +851,6 @@ const CHAIN: usize = 200;
 /// a seek that waits for a chain that ended.
 #[test]
 fn a_seek_goes_over_the_end_of_a_chain() {
-    if proxied() {
-        return;
-    }
     let s = setup("reveal-chain-end");
     let parent = mid(THREADS, 0);
     // The first page holds `T0 - 1` down to `T0 - 50`; each further one
@@ -1002,9 +914,6 @@ fn a_seek_goes_over_the_end_of_a_chain() {
 /// `NotLoaded` and nothing more.
 #[test]
 fn a_seek_on_a_thread_that_repeats_a_page() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("reveal-repeating");
     let parent = mid(THREADS, 0);
     let p = parent.clone();

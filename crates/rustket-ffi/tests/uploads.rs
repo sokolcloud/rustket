@@ -28,7 +28,6 @@ use rustket_ffi::{
 use serde_json::{Value, json};
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, Request, UID};
-use support::proxied;
 use support::rooms::*;
 
 /// How long something that must not happen is waited for.
@@ -198,9 +197,6 @@ fn open_main(s: &Setup) -> (Arc<Room>, Arc<RoomRec>) {
 /// registration, a path or a name in an error text.
 #[test]
 fn refusals_register_nothing() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("up-refusals", |m| {
         m.set_setting("FileUpload_MaxFileSize", json!(10));
         m.set_setting("Message_MaxAllowedSize", json!(20));
@@ -299,9 +295,6 @@ fn refusals_register_nothing() {
 /// missing, a header that allows what the call refuses.
 #[test]
 fn uploads_off_are_refused() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("up-off", |m| {
         m.set_setting("FileUpload_Enabled", json!(false))
     });
@@ -354,9 +347,6 @@ fn uploads_off_are_refused() {
 /// lost, a `tmid` on a room's file.
 #[test]
 fn a_file_goes_up_and_shows_once() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-happy");
     let up = Up::install(&s.mock, &[MAIN]);
     let (room, obs) = open_main(&s);
@@ -412,9 +402,6 @@ fn a_file_goes_up_and_shows_once() {
 /// thread's handle lists it. Catches: a thread's file posted to the room.
 #[test]
 fn a_thread_file_goes_into_the_thread() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("up-thread");
     let mut p = message(THREADS, "p1", T0 + 200_000, (BOB, "bob"), "parent");
     p["tcount"] = json!(1);
@@ -467,9 +454,6 @@ fn a_thread_file_goes_into_the_thread() {
 /// refusal as `Other`, the name, text or path in a log line.
 #[test]
 fn failures_stay_for_retry_or_discard() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup("up-fail");
     let up = Up::install(&s.mock, &[MAIN]);
@@ -555,9 +539,6 @@ fn failures_stay_for_retry_or_discard() {
 /// sends something else, a facade that deletes the file.
 #[test]
 fn a_file_removed_before_a_retry_fails_again() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-removed");
     let up = Up::install(&s.mock, &[MAIN]);
     let (room, obs) = open_main(&s);
@@ -583,9 +564,6 @@ fn a_file_removed_before_a_retry_fails_again() {
 /// once, a waiting one never started, a cancelled one that posts.
 #[test]
 fn two_run_at_once_and_cancel_stops_either() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-two");
     let up = Up::install(&s.mock, &[MAIN]);
     let (room, obs) = open_main(&s);
@@ -651,9 +629,6 @@ fn two_run_at_once_and_cancel_stops_either() {
 /// a late handle without the list, a missing or repeated notice.
 #[test]
 fn uploads_outlive_the_handle() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-outlive");
     let up = Up::install(&s.mock, &[MAIN]);
     let (room, _obs) = open_main(&s);
@@ -707,9 +682,6 @@ fn uploads_outlive_the_handle() {
 /// upload that goes on with the old session.
 #[test]
 fn sign_out_stops_the_uploads() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-signout");
     let up = Up::install(&s.mock, &[MAIN]);
     let (room, obs) = open_main(&s);
@@ -736,9 +708,6 @@ fn sign_out_stops_the_uploads() {
 /// unbounded list.
 #[test]
 fn fifty_unfinished_at_most() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-fifty");
     let up = Up::install(&s.mock, &[MAIN]);
     let (room, obs) = open_main(&s);
@@ -779,9 +748,6 @@ fn fifty_unfinished_at_most() {
 /// published.
 #[test]
 fn send_file_answers_after_the_row_is_listed() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-listed");
     let up = Up::install(&s.mock, &[MAIN]);
     let (room, _obs) = open_main(&s);
@@ -803,9 +769,6 @@ fn send_file_answers_after_the_row_is_listed() {
 /// nothing registered. Catches: an upload that skips the encryption check.
 #[test]
 fn an_encrypted_room_refuses_a_file() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("up-enc", |m| m.set_setting("E2E_Enable", json!(true)));
     Up::install(&s.mock, &[ENC]);
     let obs = RoomRec::new();
@@ -823,9 +786,6 @@ fn an_encrypted_room_refuses_a_file() {
 /// an upload that skips the thread's checks.
 #[test]
 fn a_thread_handle_refuses_a_file_when_the_thread_cannot_take_it() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("up-thread-refused");
     let mut p = message(THREADS, "p1", T0 + 200_000, (BOB, "bob"), "parent");
     p["tcount"] = json!(1);
@@ -878,9 +838,6 @@ fn a_thread_handle_refuses_a_file_when_the_thread_cannot_take_it() {
 /// flight not counted (more than fifty would be registered).
 #[test]
 fn checks_in_flight_count_toward_the_fifty() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-sixty");
     let up = Up::install(&s.mock, &[MAIN]);
     let (room, _obs) = open_main(&s);
@@ -909,9 +866,6 @@ fn checks_in_flight_count_toward_the_fifty() {
 /// shows it. Catches: a notice raised for every failure.
 #[test]
 fn no_notice_while_a_handle_is_open() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-notice");
     let up = Up::install(&s.mock, &[MAIN]);
     let (room, obs) = open_main(&s);
@@ -938,9 +892,6 @@ fn no_notice_while_a_handle_is_open() {
 /// failure (`Server`).
 #[test]
 fn a_retry_in_a_room_that_became_read_only_is_refused() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-retry-ro");
     let up = Up::install(&s.mock, &[MAIN]);
     let (room, obs) = open_main(&s);
@@ -989,9 +940,6 @@ fn a_retry_in_a_room_that_became_read_only_is_refused() {
 /// a refused retry in a thread that leaves the row's old failure (`Server`).
 #[test]
 fn a_retry_in_a_thread_turned_off_is_refused_and_said_on_the_row() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("up-retry-thread-off");
     let mut p = message(THREADS, "p1", T0 + 200_000, (BOB, "bob"), "parent");
     p["tcount"] = json!(1);
@@ -1046,9 +994,6 @@ fn a_retry_in_a_thread_turned_off_is_refused_and_said_on_the_row() {
 /// Catches: a cancel that refuses or keeps a failed row.
 #[test]
 fn cancel_removes_a_failed_upload() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-cancel-failed");
     let up = Up::install(&s.mock, &[MAIN]);
     let (room, obs) = open_main(&s);
@@ -1070,9 +1015,6 @@ fn cancel_removes_a_failed_upload() {
 /// room checks (the file would go up in plain text).
 #[test]
 fn a_waiting_upload_is_checked_again_at_its_start() {
-    if proxied() {
-        return;
-    }
     for encrypted in [true, false] {
         let s = setup_with(
             if encrypted {
@@ -1136,9 +1078,6 @@ fn a_waiting_upload_is_checked_again_at_its_start() {
 /// counted.
 #[test]
 fn uploads_of_a_room_that_went_stop() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-gone");
     let up = Up::install(&s.mock, &[QUIET, MAIN]);
     let quiet_obs = RoomRec::new();
@@ -1186,9 +1125,6 @@ fn uploads_of_a_room_that_went_stop() {
 #[cfg(unix)]
 #[test]
 fn a_file_replaced_by_a_fifo_or_a_directory_fails_at_its_start() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-fifo");
     let up = Up::install(&s.mock, &[MAIN]);
     let (room, obs) = open_main(&s);
@@ -1264,9 +1200,6 @@ fn suspend(s: &Setup) {
 /// before the summary, a cancel counted as a failure.
 #[test]
 fn the_uploads_summary_follows_every_end() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-summary");
     let up = Up::install(&s.mock, &[MAIN, QUIET]);
     let (room, obs) = open_main(&s);
@@ -1379,9 +1312,6 @@ fn the_uploads_summary_follows_every_end() {
 /// answers. Catches: a cancel one by one (the third would start).
 #[test]
 fn cancel_uploads_ends_only_the_unfinished() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-cancel-all");
     let up = Up::install(&s.mock, &[MAIN, QUIET]);
     let (room, obs) = open_main(&s);
@@ -1424,9 +1354,6 @@ fn cancel_uploads_ends_only_the_unfinished() {
 /// is left unfinished and the count ends at 0.
 #[test]
 fn cancel_uploads_beside_sends_and_a_retry_leaves_nothing_active() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-cancel-race");
     let up = Up::install(&s.mock, &[MAIN]);
     let (room, obs) = open_main(&s);
@@ -1477,9 +1404,6 @@ fn cancel_uploads_beside_sends_and_a_retry_leaves_nothing_active() {
 /// published count reaches 0 there.
 #[test]
 fn plain_uploads_finish_while_suspended() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-away");
     let up = Up::install(&s.mock, &[MAIN]);
     let (room, _obs) = open_main(&s);
@@ -1506,9 +1430,6 @@ fn plain_uploads_finish_while_suspended() {
 /// and with a live session not at all. Seen red without the read.
 #[test]
 fn a_room_that_encrypts_during_a_suspension_gets_no_plain_file() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-away-encrypts");
     s.mock.set_setting("E2E_Enable", json!(true));
     s.mock
@@ -1603,9 +1524,6 @@ fn cut(s: &Setup) {
 /// the file.
 #[test]
 fn a_waiting_file_starts_by_the_room_of_the_server_without_a_session() {
-    if proxied() {
-        return;
-    }
     for (suspended, encrypts) in [(true, true), (true, false), (false, true), (false, false)] {
         let s = setup(&format!("up-late-{suspended}-{encrypts}"));
         s.mock.set_setting("E2E_Enable", json!(true));
@@ -1680,9 +1598,6 @@ fn a_waiting_file_starts_by_the_room_of_the_server_without_a_session() {
 /// without the wait (files fail).
 #[test]
 fn the_servers_limit_of_reads_fails_no_file() {
-    if proxied() {
-        return;
-    }
     for (files, used) in [(6, 0), (8, 0), (10, 0), (10, 8)] {
         let case = format!("{files} files, {used} used");
         let s = setup(&format!("up-limit-{files}-{used}"));
@@ -1735,9 +1650,6 @@ fn the_servers_limit_of_reads_fails_no_file() {
 /// that outlives its row.
 #[test]
 fn a_file_waiting_for_the_limit_ends_with_its_row() {
-    if proxied() {
-        return;
-    }
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum End {
         Cancel,
@@ -1798,9 +1710,6 @@ fn a_file_waiting_for_the_limit_ends_with_its_row() {
 /// read again. Seen red with a wait that asks nobody.
 #[test]
 fn a_file_waiting_for_the_limit_goes_on_with_the_session() {
-    if proxied() {
-        return;
-    }
     for confirm in [false, true] {
         let s = setup(&format!("up-limit-live-{confirm}"));
         let up = Up::install(&s.mock, &[MAIN]);
@@ -1832,9 +1741,6 @@ fn a_file_waiting_for_the_limit_goes_on_with_the_session() {
 /// wait that asks nobody.
 #[test]
 fn a_file_waiting_for_the_limit_fails_once_its_room_encrypts() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-limit-encrypts");
     s.mock.set_setting("E2E_Enable", json!(true));
     s.mock
@@ -1875,9 +1781,6 @@ fn a_file_waiting_for_the_limit_fails_once_its_room_encrypts() {
 /// answer alone.
 #[test]
 fn an_older_answer_about_a_room_confirms_no_file() {
-    if proxied() {
-        return;
-    }
     for later_encrypted in [true, false] {
         let s = setup(&format!("up-older-answer-{later_encrypted}"));
         s.mock.set_setting("E2E_Enable", json!(true));
@@ -1929,9 +1832,6 @@ fn an_older_answer_about_a_room_confirms_no_file() {
 /// after a failure.
 #[test]
 fn the_summary_names_nothing() {
-    if proxied() {
-        return;
-    }
     let s = setup("up-summary-names");
     let up = Up::install(&s.mock, &[MAIN]);
     let (room, obs) = open_main(&s);

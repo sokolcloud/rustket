@@ -24,7 +24,6 @@ use serde_json::{Value, json};
 use support::account::*;
 use support::find::{Scripted, serve_rooms};
 use support::mock_rc::{Gate, MockRc, Reply, UID};
-use support::proxied;
 use support::rooms::*;
 use support::saved::wait_saved_rows;
 
@@ -402,9 +401,6 @@ fn invalid<T>(r: &Result<T, FfiError>) -> bool {
 /// stays, and the row's revision follows the card.
 #[test]
 fn a_reported_row_shows_its_call() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-states");
     let users = json!([
         {"_id": "u1", "username": "ann", "name": "Ann", "joined": true},
@@ -472,9 +468,6 @@ fn a_reported_row_shows_its_call() {
 /// A report of a hidden handle asks nothing.
 #[test]
 fn a_hidden_handle_asks_nothing() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-hidden");
     w.call(QUIET, "c1", json!({}));
     let (room, obs) = w.opened(QUIET, "c1");
@@ -491,9 +484,6 @@ fn a_hidden_handle_asks_nothing() {
 /// A saved row (the first page not in yet) has a card and asks nothing.
 #[test]
 fn a_saved_row_asks_nothing() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let rooms = RoomsMock::install(&mock);
     let (infos, _routes) = install(&mock);
@@ -551,9 +541,6 @@ fn a_saved_row_asks_nothing() {
 /// handle it asks, and its row there shows the card.
 #[test]
 fn a_threads_parent_can_be_a_call() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-thread");
     let _t = ThreadRoutes::install(&w.s.mock, &w.s.rooms);
     let (ts, mut parent) = call_message(QUIET, "c1");
@@ -592,9 +579,6 @@ fn a_threads_parent_can_be_a_call() {
 /// by themselves when it is over.
 #[test]
 fn many_calls_share_the_budget() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-budget");
     let ids: Vec<String> = (0..20).map(|i| format!("c{i}")).collect();
     for id in &ids {
@@ -620,9 +604,6 @@ fn many_calls_share_the_budget() {
 /// A passing failure leaves the card loading and is repeated by itself.
 #[test]
 fn a_passing_failure_is_repeated() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-retry");
     w.infos
         .queue("c1", Reply::json(502, json!({"success": false})));
@@ -642,9 +623,6 @@ fn a_passing_failure_is_repeated() {
 /// that ended.
 #[test]
 fn an_event_asks_again() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-event");
     w.call(QUIET, "c1", json!({}));
     w.call(QUIET, "c2", json!({}));
@@ -671,9 +649,6 @@ fn an_event_asks_again() {
 /// about the call, whose card stays and which the next event asks about.
 #[test]
 fn a_passing_refusal_leaves_the_card() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-passing-400");
     w.call(QUIET, "c1", json!({}));
     let (room, obs) = w.opened(QUIET, "c1");
@@ -693,9 +668,6 @@ fn a_passing_refusal_leaves_the_card() {
 /// next report asks, however fresh the answer is.
 #[test]
 fn a_room_opened_again_asks_again() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-reopened");
     w.call(QUIET, "c1", json!({}));
     let (room, obs) = w.opened(QUIET, "c1");
@@ -715,9 +687,6 @@ fn a_room_opened_again_asks_again() {
 /// as fresh at the next look.
 #[test]
 fn an_answer_for_a_closed_room_is_asked_again() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-answered-closed");
     w.call(QUIET, "c1", json!({}));
     let (room, obs) = w.opened(QUIET, "c1");
@@ -739,9 +708,6 @@ fn an_answer_for_a_closed_room_is_asked_again() {
 /// missed.
 #[test]
 fn a_reconnect_asks_for_the_running_calls() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-reconnect");
     for id in ["run", "done", "late"] {
         w.call(QUIET, id, json!({}));
@@ -768,9 +734,6 @@ fn a_reconnect_asks_for_the_running_calls() {
 /// while suspended nothing is asked, and what waited then goes out.
 #[test]
 fn a_resume_asks_for_the_running_calls() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-resume");
     for id in ["run", "held", "late"] {
         w.call(QUIET, id, json!({}));
@@ -801,9 +764,6 @@ fn a_resume_asks_for_the_running_calls() {
 /// names none in the right place has no card.
 #[test]
 fn a_forged_message_shows_no_call() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-forged");
     w.infos.put("elsewhere", doc("elsewhere", OTHER, json!({})));
     w.infos.put("mixed-up", doc("other", QUIET, ended()));
@@ -846,9 +806,6 @@ fn a_forged_message_shows_no_call() {
 /// room is blocked.
 #[test]
 fn direct_calls_join_and_call_again() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-direct");
     let me = json!({"_id": UID, "username": "alice", "name": "Alice"});
     let direct = |extra: Value, mine: bool| {
@@ -915,9 +872,6 @@ fn blocks(w: &World, flag: &str) {
 /// in the row.
 #[test]
 fn a_crowd_leaves_three_names() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-crowd");
     let users: Vec<Value> = (0..1000)
         .map(|i| {
@@ -957,9 +911,6 @@ fn setting(mock: &MockRc, id: &str, value: Value) {
 /// `Available` sends nothing.
 #[test]
 fn the_header_offers_a_call() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-offer");
     let mock = &w.s.mock;
     let (main, dm, ro) = (RoomRec::new(), RoomRec::new(), RoomRec::new());
@@ -1026,9 +977,6 @@ fn the_header_offers_a_call() {
 /// everybody who may read it start one.
 #[test]
 fn a_preview_offers_a_call() {
-    if proxied() {
-        return;
-    }
     use support::find::{PUBLIC, install_writes, open_target};
     let w = world("calls-preview");
     let _writes = install_writes(&w.s.mock);
@@ -1048,9 +996,6 @@ fn a_preview_offers_a_call() {
 /// its way then (which its callers still get).
 #[test]
 fn options_are_asked_once() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-options");
     let obs = RoomRec::new();
     let _room = open(&w.s.account, MAIN, &obs).unwrap();
@@ -1095,9 +1040,6 @@ fn options_are_asked_once() {
 /// since nothing tells when it is cured; a start sends nothing.
 #[test]
 fn options_without_a_provider() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-no-provider");
     let mut asked = 0;
     for (code, refusal) in [
@@ -1137,9 +1079,6 @@ fn options_without_a_provider() {
 /// after the resume asks for the provider again.
 #[test]
 fn a_resume_forgets_the_provider() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-options-resume");
     let obs = RoomRec::new();
     let _room = open(&w.s.account, MAIN, &obs).unwrap();
@@ -1156,9 +1095,6 @@ fn a_resume_forgets_the_provider() {
 /// Nor does an answer kept from before the connection was lost.
 #[test]
 fn a_reconnect_forgets_the_provider() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-options-reconnect");
     w.call(QUIET, "c1", json!({}));
     let (room, obs) = w.opened(QUIET, "c1");
@@ -1181,9 +1117,6 @@ fn a_reconnect_forgets_the_provider() {
 /// nobody and names no title.
 #[test]
 fn a_start_asks_for_the_provider_first() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-start");
     w.caps.push(failed("no-videoconf-provider-app"));
     assert_eq!(w.start(MAIN), refused(Refusal::CallsNoProvider));
@@ -1207,9 +1140,6 @@ fn a_start_asks_for_the_provider_first() {
 /// provider's forgets what was kept), a lost answer without a repetition.
 #[test]
 fn failed_starts() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-start-failed");
     assert!(w.options(MAIN).is_ok());
     let forbidden = json!({"success": false, "error": "error-not-allowed"});
@@ -1233,9 +1163,6 @@ fn failed_starts() {
 /// out. A caller that leaves does not stop its start.
 #[test]
 fn one_start_at_a_time() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-start-twice");
     let gate = Gate::new();
     w.caps.push(provider(true, true, false).held(&gate));
@@ -1267,9 +1194,6 @@ fn one_start_at_a_time() {
 /// sent, also once the answer comes.
 #[test]
 fn a_waiting_start_sends_nothing_later() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-start-waiting");
     let gate = Gate::new();
     w.caps.push(provider(true, true, false).held(&gate));
@@ -1320,9 +1244,6 @@ fn a_waiting_start_sends_nothing_later() {
 /// The addresses a join answers, by the core's rule; each join asks anew.
 #[test]
 fn a_join_answers_an_address() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-join");
     let of = |url: &str| {
         w.joins.push(joins_at(url));
@@ -1370,9 +1291,6 @@ fn a_join_answers_an_address() {
 /// call known as ended is not asked for at all.
 #[test]
 fn a_join_of_a_call_that_is_gone() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-join-gone");
     w.call(QUIET, "c1", json!({}));
     w.call(QUIET, "done", ended());
@@ -1398,9 +1316,6 @@ fn a_join_of_a_call_that_is_gone() {
 /// row shows what was found before the join answers.
 #[test]
 fn a_join_refused_without_a_reason() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-join-bare");
     w.call(QUIET, "c1", json!({}));
     w.call(QUIET, "c2", json!({}));
@@ -1441,9 +1356,6 @@ fn a_join_refused_without_a_reason() {
 /// The other failures of a join are told by their code, with no check.
 #[test]
 fn failed_joins() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-join-failed");
     for (code, refusal) in [
         ("no-videoconf-provider-app", Refusal::CallsNoProvider),
@@ -1475,9 +1387,6 @@ fn failed_joins() {
 /// but not a join that went out; a sign-out ends both.
 #[test]
 fn joins_in_flight() {
-    if proxied() {
-        return;
-    }
     let w = world("calls-join-flight");
     let gate = Gate::new();
     w.joins
@@ -1524,9 +1433,6 @@ fn joins_in_flight() {
 /// A call's id, which anybody can write, reaches the log only escaped.
 #[test]
 fn no_call_address_in_a_log_line() {
-    if proxied() {
-        return;
-    }
     const MARK: &str = "zq7ADDRESSzq7";
     const EVIL: &str = "c\n\u{1b}[31mforged";
     let logs = logs();

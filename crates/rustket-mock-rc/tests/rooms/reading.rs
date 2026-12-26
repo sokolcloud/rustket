@@ -925,9 +925,6 @@ impl App {
 /// The matches have no wildcard: a new kind needs a message there.
 #[test]
 fn formatting_has_every_kind_of_block() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let url = p.server("reading").1;
     let (app, _) = App::listed(&url);
@@ -1094,9 +1091,6 @@ fn formatting_has_every_kind_of_block() {
 
 #[test]
 fn an_unread_room_waits_as_its_table_says() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("reading");
     let (app, _) = App::listed(&url);
@@ -1183,9 +1177,6 @@ fn an_unread_room_waits_as_its_table_says() {
 /// the answer of a short absence.
 #[test]
 fn a_short_absence_is_short_by_the_scenes_clock() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("reading");
     let (app, _) = App::listed(&url);
@@ -1214,9 +1205,6 @@ fn a_short_absence_is_short_by_the_scenes_clock() {
 
 #[test]
 fn a_control_reaches_an_open_room() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("reading");
     let (app, _) = App::listed(&url);
@@ -1241,9 +1229,6 @@ fn a_control_reaches_an_open_room() {
 
 #[test]
 fn a_room_opens_by_its_name_unless_it_is_closed() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (app, _) = App::listed(&p.server("reading").1);
     let named = |name: &str| RoomTarget::Name { name: name.into() };

@@ -21,7 +21,6 @@ use support::account::*;
 use support::details::*;
 use support::find::{Scripted, serve_rooms};
 use support::mock_rc::{Gate, MockRc, Reply, UID, method_path};
-use support::proxied;
 use support::rooms::*;
 
 /// Bounds a window in which something must not happen.
@@ -232,9 +231,6 @@ fn revision(t: &TimelineSnapshot, id: &str) -> u64 {
 /// system message; the bound is 2,000.
 #[test]
 fn the_menu_offers_the_reports() {
-    if proxied() {
-        return;
-    }
     use MessageAction::*;
     let (s, _routes) = world("moderation-menu", None);
     let (main, _obs) = opened(&s, MAIN, &mid(MAIN, 119));
@@ -263,9 +259,6 @@ fn the_menu_offers_the_reports() {
 /// send exactly one request with the id and the trimmed description.
 #[test]
 fn reports_send_the_id_and_the_trimmed_description() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = world("moderation-send", None);
     let (main, _obs) = opened(&s, MAIN, &mid(MAIN, 119));
     let id = mid(MAIN, 119);
@@ -294,9 +287,6 @@ fn reports_send_the_id_and_the_trimmed_description() {
 /// it for, an id that is no row.
 #[test]
 fn refusals_send_nothing() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = world("moderation-refused", None);
     let (main, _obs) = opened(&s, MAIN, &mid(MAIN, 119));
     let id = mid(MAIN, 119);
@@ -345,9 +335,6 @@ fn refusals_send_nothing() {
 /// target); another target goes out.
 #[test]
 fn a_second_report_in_flight_sends_nothing() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = world("moderation-in-flight", None);
     let (main, _obs) = opened(&s, MAIN, &mid(MAIN, 119));
     let id = mid(MAIN, 119);
@@ -379,9 +366,6 @@ fn a_second_report_in_flight_sends_nothing() {
 /// the old request's end changes nothing.
 #[test]
 fn a_sign_out_ends_a_report_in_flight() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = world("moderation-sign-out", None);
     let (main, _obs) = opened(&s, MAIN, &mid(MAIN, 119));
     let id = mid(MAIN, 119);
@@ -407,9 +391,6 @@ fn a_sign_out_ends_a_report_in_flight() {
 /// out.
 #[test]
 fn a_suspended_app_sends_no_report() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = world("moderation-suspended", None);
     let (main, _obs) = opened(&s, MAIN, &mid(MAIN, 119));
     let rk = s.rk.clone();
@@ -428,9 +409,6 @@ fn a_suspended_app_sends_no_report() {
 /// room outside the thread is `MessageGone`, nothing sent.
 #[test]
 fn a_thread_handle_reports_only_its_rows() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("moderation-thread-report");
     let reports = Scripted::install(&s.mock, "POST", REPORT_MESSAGE, ok());
     let tobs = RoomRec::new();
@@ -449,9 +427,6 @@ fn a_thread_handle_reports_only_its_rows() {
 /// request goes out and runs to its end, and the target is free again.
 #[test]
 fn a_cancelled_caller_still_reports() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = world("moderation-cancelled", None);
     let (main, _obs) = opened(&s, MAIN, &mid(MAIN, 119));
     let id = mid(MAIN, 119);
@@ -473,9 +448,6 @@ fn a_cancelled_caller_still_reports() {
 /// its code, an answer that never came as an outcome not known.
 #[test]
 fn a_refusal_and_a_lost_answer_differ() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = world("moderation-failures", None);
     let (main, _obs) = opened(&s, MAIN, &mid(MAIN, 119));
     let id = mid(MAIN, 119);
@@ -514,9 +486,6 @@ fn a_refusal_and_a_lost_answer_differ() {
 /// text and no `Debug` output, whatever the call came to.
 #[test]
 fn the_description_is_never_logged() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (s, routes) = world("moderation-secret", None);
     let (main, _obs) = opened(&s, MAIN, &mid(MAIN, 119));
@@ -558,9 +527,6 @@ fn the_description_is_never_logged() {
 /// "Report user" on anyone's card but the user's own.
 #[test]
 fn the_card_offers_block_and_report() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = world("moderation-card", None);
     let card = bob_card(&s, &routes, Some(DM));
     assert_eq!(card.block, BlockAction::Block);
@@ -588,9 +554,6 @@ fn the_card_offers_block_and_report() {
 /// `YouBlocked`, the card's offer turned).
 #[test]
 fn block_and_unblock_answer_once_the_room_shows_them() {
-    if proxied() {
-        return;
-    }
     use rustket_ffi::MemberAction::{Block, Unblock};
     let (s, routes) = world("moderation-block", None);
     s.account
@@ -642,9 +605,6 @@ fn block_and_unblock_answer_once_the_room_shows_them() {
 /// bound (no stream's copy) the account applies the mark itself.
 #[test]
 fn before_8_6_the_methods_block() {
-    if proxied() {
-        return;
-    }
     use rustket_ffi::MemberAction::{Block, Unblock};
     let (s, routes) = world("moderation-block-old", Some("8.5.0"));
     s.account
@@ -673,9 +633,6 @@ fn before_8_6_the_methods_block() {
 /// A refused block leaves the composer and the card as they were.
 #[test]
 fn a_failed_block_changes_nothing() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = world("moderation-block-failed", None);
     let (dm, _obs) = opened(&s, DM, &mid(DM, 2));
     routes.block.push(Reply::json(
@@ -725,9 +682,6 @@ fn a_failed_block_changes_nothing() {
 /// system messages never.
 #[test]
 fn rows_of_ignored_and_blocked_authors_are_marked() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = world("moderation-marks", None);
     let (main, obs) = opened(&s, MAIN, &mid(MAIN, 119));
     let bob_row = mid(MAIN, 119);
@@ -776,9 +730,6 @@ fn rows_of_ignored_and_blocked_authors_are_marked() {
 /// The rows of a thread carry the mark too.
 #[test]
 fn thread_rows_are_marked() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = thread_setup("moderation-thread");
     let tobs = RoomRec::new();
     let thread = open_thread(&s.account, THREADS, &mid(THREADS, 0), &tobs).unwrap();
@@ -794,9 +745,6 @@ fn thread_rows_are_marked() {
 /// The method's `error-invalid-room` (before 8.6) is a refusal too.
 #[test]
 fn a_method_block_refused_by_the_room() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = world("moderation-block-old-refused", Some("8.5.0"));
     s.mock.route(
         "POST",
@@ -824,9 +772,6 @@ fn a_method_block_refused_by_the_room() {
 /// sent. The direct room with its record offers it.
 #[test]
 fn block_needs_the_rooms_members() {
-    if proxied() {
-        return;
-    }
     let bare = |rid: &str, name: &str| {
         let mut s = sub(rid, "d", 0, None);
         s["name"] = json!(name);

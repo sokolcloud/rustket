@@ -109,36 +109,3 @@ where
     .join()
     .unwrap()
 }
-
-/// reqwest takes the proxy from the environment and does not bypass loopback
-/// by itself: with a proxy that `NO_PROXY` does not exclude for 127.0.0.1 and
-/// localhost, the mock server is unreachable and the test skips itself.
-pub fn proxied() -> bool {
-    let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    let proxy = [
-        "HTTP_PROXY",
-        "http_proxy",
-        "HTTPS_PROXY",
-        "https_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-    ]
-    .into_iter()
-    .find_map(var);
-    let no_proxy = var("NO_PROXY")
-        .or_else(|| var("no_proxy"))
-        .unwrap_or_default();
-    let bypassed = |host: &str| {
-        no_proxy
-            .split(',')
-            .map(str::trim)
-            .any(|e| e == "*" || e == host || e.starts_with(&format!("{host}/")))
-    };
-    if proxy.is_some() && !(bypassed("127.0.0.1") && bypassed("localhost")) {
-        eprintln!(
-            "skipped: a proxy is set in the environment and NO_PROXY lacks 127.0.0.1 or localhost"
-        );
-        return true;
-    }
-    false
-}

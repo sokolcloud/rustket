@@ -127,9 +127,6 @@ fn a_token_has_one_record_and_goes_with_its_login() {
 /// with `push.info` never naming the default gateway.
 #[test]
 fn a_server_answers_about_its_notifications_on_command() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("sign-in");
     let app = App::new(&url);
@@ -167,9 +164,6 @@ fn a_server_answers_about_its_notifications_on_command() {
 /// again. Seen red with `push::login_ended` left out of the facade.
 #[test]
 fn of_two_accounts_the_one_that_stays_gets_the_record() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("sign-in");
     let app = App::new(&url);
@@ -205,9 +199,6 @@ fn of_two_accounts_the_one_that_stays_gets_the_record() {
 /// fixture's own host, and with the ids of the thread and its reply swapped.
 #[test]
 fn a_notification_names_what_happened() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("rooms");
     let app = App::new(&url);

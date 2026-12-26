@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 use support::account::*;
 use support::find::*;
 use support::mock_rc::{Gate, MockRc, Reply, WAIT};
-use support::proxied;
 use support::rooms::*;
 
 /// A window in which something must not happen (never decides a wait).
@@ -74,9 +73,6 @@ fn spotlight_with(rooms: Value) -> Reply {
 /// room.
 #[test]
 fn an_empty_text_lists_the_own_rooms() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_find("find-empty", &[]);
     let r = find(&s.account, "  ").unwrap();
     assert!(r.complete);
@@ -111,9 +107,6 @@ fn an_empty_text_lists_the_own_rooms() {
 /// room is among the rooms.
 #[test]
 fn the_server_rows_are_merged() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_find("find-merge", &[]);
     routes.spotlight.push(spotlight_with(json!([
         // Joined and among the rows: not added again.
@@ -159,9 +152,6 @@ fn the_server_rows_are_merged() {
 /// text carries that room: opening it shows the room again.
 #[test]
 fn a_person_with_a_hidden_direct_room_carries_it() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_find("find-dm", &[]);
     routes
         .spotlight
@@ -194,9 +184,6 @@ fn a_person_with_a_hidden_direct_room_carries_it() {
 /// `complete` false; a rate limit says how long to wait.
 #[test]
 fn a_failed_search_keeps_the_own_rooms() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_find("find-failed", &[]);
     routes.spotlight.push(Reply::json(
         500,
@@ -227,9 +214,6 @@ fn a_failed_search_keeps_the_own_rooms() {
 /// the first ended.
 #[test]
 fn a_newer_find_replaces_a_waiting_one() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_find("find-replace", &[]);
     let gate = Gate::new();
     routes
@@ -276,9 +260,6 @@ fn a_newer_find_replaces_a_waiting_one() {
 /// out at once instead of waiting behind a request nobody reads.
 #[test]
 fn a_cancelled_find_frees_the_search() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_find("find-cancel", &[]);
     routes.spotlight.push(Reply::hang());
     let stop = find_until_dropped(&s.account, "a");
@@ -315,9 +296,6 @@ fn find_until_dropped(account: &Arc<Account>, text: &str) -> impl FnOnce() {
 /// The refusals before anything is read or asked.
 #[test]
 fn find_refusals() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_find("find-refusals", &[]);
     let long = "é".repeat(257);
     assert!(matches!(
@@ -373,11 +351,6 @@ fn find_refusals() {
 #[cfg(unix)]
 #[test]
 fn reads_check_cleartext() {
-    if proxied()
-        || std::env::vars().any(|(k, v)| k.to_lowercase().ends_with("_proxy") && !v.is_empty())
-    {
-        return;
-    }
     let mock = MockRc::start();
     permissions(&mock, &[]);
     let routes = install(&mock);
@@ -410,9 +383,6 @@ fn reads_check_cleartext() {
 /// the account's rooms; Rustket's service room left out.
 #[test]
 fn the_directory_lists_each_kind() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_find("find-directory", &[]);
     let page = directory(&s.account, dir_query(DirectoryKind::Channels, " de ")).unwrap();
     let req = s.mock.wait_request(|r| r.is("GET", "/api/v1/directory"));
@@ -523,9 +493,6 @@ fn the_directory_lists_each_kind() {
 /// none.
 #[test]
 fn the_directory_needs_its_ability() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_find("find-ability", &["view-c-room", "view-d-room"]);
     let abilities = s.account.state().abilities;
     assert!(!abilities.directory_rooms && !abilities.directory_people);
@@ -548,9 +515,6 @@ fn the_directory_needs_its_ability() {
 /// refusal carries none of its text.
 #[test]
 fn directory_rows_are_bounded() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_find("find-bounds", &[]);
     let many: Vec<Value> = (0..40)
         .map(|i| json!({"_id": format!("d-{i}"), "name": format!("room-{i}"), "t": "c"}))
@@ -606,9 +570,6 @@ fn directory_rows_are_bounded() {
 /// for a name the rule passes.
 #[test]
 fn room_names_are_checked() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_find("find-names", &[]);
     assert_eq!(check_name(&s.account, "   "), Ok(NameCheck::Empty));
     assert_eq!(check_name(&s.account, "bad name!"), Ok(NameCheck::Invalid));
@@ -642,9 +603,6 @@ fn room_names_are_checked() {
 /// The abilities follow the server's permissions as they change.
 #[test]
 fn abilities_follow_the_permissions() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_find("find-abilities", &[]);
     let all = Abilities {
         create_channel: true,
@@ -682,9 +640,6 @@ fn abilities_follow_the_permissions() {
 /// The search text, the names and the topics reach no log line.
 #[test]
 fn search_texts_are_not_logged() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (s, routes) = setup_find("find-logs", &[]);
     routes.spotlight.push(Reply::json(
@@ -711,9 +666,6 @@ fn search_texts_are_not_logged() {
 /// Several accounts' searches do not share the one-search rule.
 #[test]
 fn each_account_searches_on_its_own() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_find("find-own", &[]);
     routes.spotlight.push(Reply::hang());
     let stop = find_until_dropped(&s.account, "a");
@@ -763,9 +715,6 @@ fn by_rid(rid: &str) -> RoomTarget {
 /// request; it is no preview.
 #[test]
 fn a_known_room_opens_at_once() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _w) = setup_writes("open-known", &[]);
     let obs = RoomRec::new();
     let room = open_target(&s.account, by_rid(MAIN), &obs).unwrap();
@@ -792,9 +741,6 @@ fn a_known_room_opens_at_once() {
 /// list, and once its handle is detached the account forgets it.
 #[test]
 fn an_unjoined_room_opens_as_a_preview() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _w) = setup_writes("open-preview", &[]);
     let obs = RoomRec::new();
     let room = open_target(
@@ -839,9 +785,6 @@ fn an_unjoined_room_opens_as_a_preview() {
 /// the call returns.
 #[test]
 fn a_hidden_room_is_shown_again() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _w) = setup_writes("open-hidden", &[]);
     assert!(!listed(&s.account.room_list(), HIDDEN));
     let room = open_target(&s.account, by_rid(HIDDEN), &RoomRec::new()).unwrap();
@@ -857,9 +800,6 @@ fn a_hidden_room_is_shown_again() {
 /// without one gets one made, after the user was looked up.
 #[test]
 fn a_person_opens_the_direct_room() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _w) = setup_writes("open-person", &[]);
     let jonas = open_target(
         &s.account,
@@ -905,9 +845,6 @@ fn a_person_opens_the_direct_room() {
 /// What cannot be opened is refused, without the server's text.
 #[test]
 fn open_target_refusals() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, w) = setup_writes("open-refusals", &[]);
     let open = |t: RoomTarget| error_of(open_target(&s.account, t, &RoomRec::new()));
     assert_eq!(open(by_rid("r-nope")), FfiError::UnknownRoom);
@@ -991,9 +928,6 @@ fn open_target_refusals() {
 /// in the account.
 #[test]
 fn a_caller_that_stops_waiting_leaves_nothing_behind() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, w) = setup_writes("open-cancel", &[]);
     let gate = Gate::new();
     *w.info_gate.lock().unwrap() = Some(gate.clone());
@@ -1049,9 +983,6 @@ fn a_caller_that_stops_waiting_leaves_nothing_behind() {
 /// opens.
 #[test]
 fn create_room_makes_both_kinds() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _w) = setup_writes("create-kinds", &[]);
     let rid = create_room(
         &s.account,
@@ -1098,9 +1029,6 @@ fn create_room_makes_both_kinds() {
 /// refused without the server's text.
 #[test]
 fn create_room_refusals() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, w) = setup_writes("create-refusals", &[]);
     let create = |r: NewRoom| create_room(&s.account, r).unwrap_err();
     // The local rule: no request.
@@ -1171,9 +1099,6 @@ fn create_room_refusals() {
 /// the code reaches no log line. A room without a code joins with none.
 #[test]
 fn join_with_and_without_a_code() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (s, _routes, w) = setup_writes("join", &[]);
     let room = open_target(&s.account, by_rid(PUBLIC), &RoomRec::new()).unwrap();
@@ -1257,9 +1182,6 @@ fn room_doc(rid: &str) -> Value {
 /// `NotSignedIn`; their late results change nothing.
 #[test]
 fn a_sign_out_ends_writes_in_flight() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, w) = setup_writes("writes-signout", &[]);
     let gate = Gate::new();
     w.channels.push(
@@ -1316,9 +1238,6 @@ fn open_channel(w: &WriteRoutes) -> &'static str {
 /// the server sent, so that no row comes twice.
 #[test]
 fn the_next_page_counts_the_rows_the_server_sent() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_find("find-next-offset", &[]);
     let mut rows: Vec<Value> = (0..25)
         .map(|i| json!({"_id": format!("r-d{i:02}"), "name": format!("d{i:02}"), "t": "c"}))
@@ -1357,9 +1276,6 @@ fn the_next_page_counts_the_rows_the_server_sent() {
 /// abilities are not known yet), no request.
 #[test]
 fn the_directory_waits_for_the_first_load() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let _rooms = RoomsMock::install(&mock);
     let gate = Gate::new();
@@ -1397,9 +1313,6 @@ fn the_directory_waits_for_the_first_load() {
 /// no long id and no address in the answer.
 #[test]
 fn a_hostile_search_answer_is_bounded() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_find("find-hostile", &[]);
     let mega = |c: char| -> String { std::iter::repeat_n(c, 1 << 20).collect() };
     let mut users = vec![
@@ -1453,9 +1366,6 @@ fn a_hostile_search_answer_is_bounded() {
 /// A server room whose display name is a megabyte: its title is bounded.
 #[test]
 fn a_long_display_name_is_bounded() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_find("find-long-fname", &[]);
     let mega: String = std::iter::repeat_n('f', 1 << 20).collect();
     routes.spotlight.push(Reply::json(
@@ -1471,9 +1381,6 @@ fn a_long_display_name_is_bounded() {
 /// More than 50 of the user's own rooms match: 50 come back.
 #[test]
 fn own_rooms_are_capped() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("find-own-cap", |mock| {
         permissions(mock, &[]);
         let (mut subs, mut all) = extra_rooms();
@@ -1513,9 +1420,6 @@ fn find_in_thread(
 /// not waited for.
 #[test]
 fn a_sign_out_ends_the_searches() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_find("find-signout", &[]);
     routes.spotlight.push(Reply::hang());
     let running = find_in_thread(&s.account, "a");
@@ -1535,9 +1439,6 @@ fn a_sign_out_ends_the_searches() {
 /// resume asks the server again.
 #[test]
 fn a_suspension_ends_the_searches() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_find("find-suspend", &[]);
     routes.spotlight.push(Reply::hang());
     let running = find_in_thread(&s.account, "quiet");
@@ -1578,9 +1479,6 @@ fn a_suspension_ends_the_searches() {
 /// applied, and the next open asks the server again.
 #[test]
 fn a_failed_membership_read_opens_nothing() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, w) = setup_writes("open-read-fails", &[]);
     w.get_one.lock().unwrap().push_back(rate_limited());
     let obs = RoomRec::new();
@@ -1606,9 +1504,6 @@ fn a_failed_membership_read_opens_nothing() {
 /// no `rooms.open` is sent, the room stays out of the list.
 #[test]
 fn a_hidden_room_with_a_failed_read_is_not_opened() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, w) = setup_writes("open-hidden-read-fails", &[]);
     w.get_one.lock().unwrap().push_back(rate_limited());
     let e = error_of(open_target(&s.account, by_rid(HIDDEN), &RoomRec::new()));
@@ -1621,9 +1516,6 @@ fn a_hidden_room_with_a_failed_read_is_not_opened() {
 /// the error passes (the room exists on the server), and a retry finds it.
 #[test]
 fn a_new_direct_room_whose_read_back_fails() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, w) = setup_writes("open-dm-read-fails", &[]);
     w.get_one.lock().unwrap().push_back(rate_limited());
     let bob = || RoomTarget::User {
@@ -1642,9 +1534,6 @@ fn a_new_direct_room_whose_read_back_fails() {
 /// room comes from `channels.create`'s own answer (no `rooms.info`).
 #[test]
 fn a_creation_waits_for_its_subscription() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (s, _routes, w) = setup_writes("create-waits", &[]);
     s.account
@@ -1674,9 +1563,6 @@ fn a_creation_waits_for_its_subscription() {
 /// `NotSignedIn`, a suspension the read's error at once.
 #[test]
 fn a_creation_without_its_subscription_answers_the_error() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (s, _routes, w) = setup_writes("create-wait-ends", &[]);
     s.account
@@ -1722,9 +1608,6 @@ fn a_creation_without_its_subscription_answers_the_error() {
 /// taken: that room is not listed, the creation waits and then fails.
 #[test]
 fn another_rooms_subscription_is_not_taken() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, w) = setup_writes("create-other-sub", &[]);
     s.account
         .set_membership_wait_for_tests(Duration::from_millis(300));
@@ -1744,9 +1627,6 @@ fn another_rooms_subscription_is_not_taken() {
 /// subscription no session will bring: the read's error at once.
 #[test]
 fn a_creation_ending_in_a_suspension_does_not_wait() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, w) = setup_writes("create-ends-suspended", &[]);
     s.account
         .set_membership_wait_for_tests(Duration::from_secs(600));
@@ -1776,9 +1656,6 @@ fn a_creation_ending_in_a_suspension_does_not_wait() {
 /// header still `NotJoined`.
 #[test]
 fn a_join_waits_for_its_subscription() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (s, _routes, w) = setup_writes("join-waits", &[]);
     let rid = open_channel(&w);
@@ -1822,9 +1699,6 @@ fn a_join_waits_for_its_subscription() {
 /// `replies_wait_for_the_publish` checks the order itself).
 #[test]
 fn writes_answer_after_the_state_is_published() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, w) = setup_writes("writes-published", &[]);
     let rid = open_channel(&w);
     let room_h = open_target(&s.account, by_rid(rid), &RoomRec::new()).unwrap();
@@ -1875,9 +1749,6 @@ fn writes_answer_after_the_state_is_published() {
 /// for the first and, the room still not joined, runs with its own code.
 #[test]
 fn two_joins_never_share_a_code() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, w) = setup_writes("join-two-codes", &[]);
     let a = open_target(&s.account, by_rid(PUBLIC), &RoomRec::new()).unwrap();
     let b = open_target(&s.account, by_rid(PUBLIC), &RoomRec::new()).unwrap();
@@ -1909,9 +1780,6 @@ fn two_joins_never_share_a_code() {
 /// preview offers no join, and a join is refused with no request.
 #[test]
 fn a_room_that_cannot_be_joined_offers_no_join() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, w) = setup_writes("join-not-joinable", &[]);
     let rid = "r-grp-preview";
     w.rooms
@@ -1931,9 +1799,6 @@ fn a_room_that_cannot_be_joined_offers_no_join() {
 /// of a preview offers no join.
 #[test]
 fn a_preview_that_cannot_be_read() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _w) = setup_writes("preview-unreadable", &["preview-c-room"]);
     let room_h = open_target(&s.account, by_rid(PUBLIC), &RoomRec::new()).unwrap();
     let t = room_h.snapshot();
@@ -1954,9 +1819,6 @@ fn a_preview_that_cannot_be_read() {
 /// handle does).
 #[test]
 fn a_thread_header_offers_no_join() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _w) = setup_writes("preview-thread", &[]);
     let parent = "pub-parent";
     let mut m = message(PUBLIC, parent, T0, (BOB, "bob"), "a parent");
@@ -1983,9 +1845,6 @@ fn a_thread_header_offers_no_join() {
 /// the server answers by name is `UnknownRoom`.
 #[test]
 fn a_name_never_opens_a_direct_room() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, w) = setup_writes("open-name-not-dm", &[]);
     let dm = open_target(
         &s.account,
@@ -2033,9 +1892,6 @@ fn a_name_never_opens_a_direct_room() {
 /// a rate-limited lookup passes with its wait.
 #[test]
 fn direct_room_users_are_checked() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, w) = setup_writes("open-users", &[]);
     let open = |t: RoomTarget| error_of(open_target(&s.account, t, &RoomRec::new()));
     let names = |n: usize| (0..n).map(|i| format!("u{i}")).collect::<Vec<_>>();
@@ -2089,9 +1945,6 @@ fn direct_room_users_are_checked() {
 /// limit of `Users`.
 #[test]
 fn the_servers_direct_room_limit_counts() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("open-users-limit", |mock| {
         mock.set_setting("DirectMesssage_maxUsers", json!(3));
         permissions(mock, &[]);
@@ -2122,9 +1975,6 @@ fn the_servers_direct_room_limit_counts() {
 /// `@`.
 #[test]
 fn write_bounds() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _w) = setup_writes("write-bounds", &[]);
     let room_h = open_target(&s.account, by_rid(PUBLIC), &RoomRec::new()).unwrap();
     assert!(matches!(
@@ -2162,11 +2012,6 @@ fn write_bounds() {
 #[cfg(unix)]
 #[test]
 fn writes_check_cleartext() {
-    if proxied()
-        || std::env::vars().any(|(k, v)| k.to_lowercase().ends_with("_proxy") && !v.is_empty())
-    {
-        return;
-    }
     let mock = MockRc::start();
     let _rooms = RoomsMock::install(&mock);
     permissions(&mock, &[]);
@@ -2202,9 +2047,6 @@ fn writes_check_cleartext() {
 /// older server's `{"success": true}`) is read as not joined: a preview.
 #[test]
 fn a_missing_subscription_key_is_not_joined() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, w) = setup_writes("open-missing-key", &[]);
     w.get_one
         .lock()
@@ -2218,9 +2060,6 @@ fn a_missing_subscription_key_is_not_joined() {
 /// (`NotSignedIn`): the request that never ends is stopped.
 #[test]
 fn a_sign_out_ends_a_directory_request() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_find("dir-signout", &[]);
     routes.directory.push(Reply::hang());
     let (tx, rx) = std::sync::mpsc::channel();
@@ -2239,9 +2078,6 @@ fn a_sign_out_ends_a_directory_request() {
 /// comes back as one line without the control.
 #[test]
 fn a_remote_title_is_one_line() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_find("find-one-line", &[]);
     routes.spotlight.push(Reply::json(
         200,
@@ -2257,9 +2093,6 @@ fn a_remote_title_is_one_line() {
 /// (as a link names a room) the name is asked of the server.
 #[test]
 fn a_shown_name_opens_a_room_only_as_a_mention() {
-    if proxied() {
-        return;
-    }
     const RID: &str = "r-finance-1";
     let s = setup_with("open-shown-name", |mock| {
         permissions(mock, &[]);

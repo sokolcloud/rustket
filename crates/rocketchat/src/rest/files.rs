@@ -490,16 +490,13 @@ impl RestClient {
         }
         let mut judged = guarded(&to).guard.admit(url.clone()).await;
         let now = self.anonymous();
-        if !Arc::ptr_eq(&to.place, &now.place) {
+        if !Arc::ptr_eq(&guarded(&to).guard, &guarded(&now).guard) {
             to = now;
             judged = guarded(&to).guard.admit(url).await;
         }
         let url = judged?;
-        let http = if to.place.is_workspace(&url) {
-            to.own
-        } else {
-            guarded(&to).http
-        };
-        Ok(Some(http.get(url).send().await?))
+        let own = to.place.is_workspace(&url);
+        let http = if own { to.own } else { guarded(&to).http };
+        Ok(Some(http.get(url).foreign(!own).send().await?))
     }
 }

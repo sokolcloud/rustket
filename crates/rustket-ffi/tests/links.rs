@@ -13,7 +13,6 @@ use rustket_ffi::{Account, FfiError, LinkTarget, MessagePlace, Refusal, Room, Ro
 use serde_json::json;
 use support::account::*;
 use support::mock_rc::{Gate, Reply};
-use support::proxied;
 use support::rooms::*;
 
 const GET_MESSAGE: &str = "/api/v1/chat.getMessage";
@@ -84,9 +83,6 @@ fn setup_links(name: &str) -> Setup {
 /// does not have (by name, decoded); and that nothing is asked.
 #[test]
 fn permalinks_of_this_server() {
-    if proxied() {
-        return;
-    }
     let s = setup_links("links-ours");
     let before = s.mock.requests().len();
     let base = s.mock.url();
@@ -146,9 +142,6 @@ fn permalinks_of_this_server() {
 /// open: `None`, so the host opens the browser.
 #[test]
 fn other_links_answer_nothing() {
-    if proxied() {
-        return;
-    }
     let s = setup_links("links-other");
     let base = s.mock.url();
     let a = &s.account;
@@ -190,9 +183,6 @@ fn other_links_answer_nothing() {
 /// Signed out (before the first sign-in and after a sign-out): `None`.
 #[test]
 fn signed_out_answers_nothing() {
-    if proxied() {
-        return;
-    }
     let mock = support::mock_rc::MockRc::start();
     let _rooms = RoomsMock::install(&mock);
     let (_rk, account, _dirs) = account_on(&mock, "links-before");
@@ -212,9 +202,6 @@ fn signed_out_answers_nothing() {
 /// sent to the room: its thread, as the desktop shows it.
 #[test]
 fn locate_answers_the_place() {
-    if proxied() {
-        return;
-    }
     let s = setup("links-locate");
     let threads = ThreadRoutes::install(&s.mock, &s.rooms);
     let main_obs = RoomRec::new();
@@ -275,9 +262,6 @@ fn locate_answers_the_place() {
 /// rate limit passes with its wait.
 #[test]
 fn locate_refusals() {
-    if proxied() {
-        return;
-    }
     let s = setup("links-gone");
     let threads = ThreadRoutes::install(&s.mock, &s.rooms);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
@@ -329,9 +313,6 @@ fn locate_refusals() {
 /// `UnknownRoom`; a signed-out account `NotSignedIn`.
 #[test]
 fn locate_checks_first() {
-    if proxied() {
-        return;
-    }
     let s = setup("links-ids");
     let _threads = ThreadRoutes::install(&s.mock, &s.rooms);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
@@ -358,9 +339,6 @@ fn locate_checks_first() {
 /// server holds its answer; the next call is answered.
 #[test]
 fn a_cancelled_locate() {
-    if proxied() {
-        return;
-    }
     let s = setup("links-cancel");
     let threads = ThreadRoutes::install(&s.mock, &s.rooms);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
@@ -400,9 +378,6 @@ fn a_cancelled_locate() {
 /// Neither the link nor the message id reaches a log line.
 #[test]
 fn links_are_not_logged() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_links("links-logs");
     let threads = ThreadRoutes::install(&s.mock, &s.rooms);
@@ -434,9 +409,6 @@ fn links_are_not_logged() {
 /// thread "").
 #[test]
 fn locate_an_empty_thread_id_is_no_thread() {
-    if proxied() {
-        return;
-    }
     let s = setup("links-empty-tmid");
     let threads = ThreadRoutes::install(&s.mock, &s.rooms);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
@@ -482,9 +454,6 @@ fn quote_of(link: &str, id: &str, nested: Vec<serde_json::Value>) -> serde_json:
 /// refused.
 #[test]
 fn quote_targets() {
-    if proxied() {
-        return;
-    }
     let s = setup_links("links-quotes");
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();
@@ -554,9 +523,6 @@ fn quote_targets() {
 /// 32nd looked at are not.
 #[test]
 fn quote_targets_are_bounded() {
-    if proxied() {
-        return;
-    }
     let s = setup_links("links-quotes-bounded");
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();
@@ -619,9 +585,6 @@ fn quote_targets_are_bounded() {
 /// (fetched for the thread, the room not open): the parent's quote.
 #[test]
 fn quote_targets_in_a_thread_parent() {
-    if proxied() {
-        return;
-    }
     let s = setup_links("links-quote-parent");
     let threads = ThreadRoutes::install(&s.mock, &s.rooms);
     let base = s.mock.url();

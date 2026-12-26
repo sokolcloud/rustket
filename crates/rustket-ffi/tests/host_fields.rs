@@ -20,7 +20,6 @@ use rustket_ffi::{
 use serde_json::{Value, json};
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, UID};
-use support::proxied;
 use support::rooms::*;
 
 /// How long something that must not happen is waited for.
@@ -73,9 +72,6 @@ fn wait_list_from(
 /// (before the load) or kept after a sign-out.
 #[test]
 fn the_list_says_when_the_first_load_was_applied() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let _rooms = RoomsMock::install(&mock);
     let gate = Gate::new();
@@ -157,9 +153,6 @@ fn the_list_says_when_the_first_load_was_applied() {
 /// A server without rooms: the loaded list is empty and says so.
 #[test]
 fn an_empty_list_can_be_loaded() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let _rooms = RoomsMock::install(&mock);
     mock.route(
@@ -199,9 +192,6 @@ fn hidden_other() -> Vec<Value> {
 /// from the rows' indicators (counts OTHER's mention).
 #[test]
 fn folded_mark_skips_rooms_that_hide_their_unread_state() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("fields-folded-rc", |m| {
         m.route(
             "GET",
@@ -243,9 +233,6 @@ fn folded_mark_skips_rooms_that_hide_their_unread_state() {
 /// summed from the snapshot's rows.
 #[test]
 fn the_unread_total_ignores_the_filter() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("fields-total-filter", |_| {});
     let l = s.rec.wait_list("the list", |l| l.loaded);
     assert_eq!(l.unread_total, 3, "MAIN's 2 and OTHER's 1");
@@ -272,9 +259,6 @@ fn the_unread_total_ignores_the_filter() {
 /// red with the total summed from the rows' indicators.
 #[test]
 fn the_unread_total_ignores_the_threads() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("fields-total-threads", |m| {
         let mut quiet = subscription(QUIET);
         quiet["tunread"] = json!(["t-1", "t-2"]);
@@ -295,9 +279,6 @@ fn the_unread_total_ignores_the_threads() {
 /// subscriptions' numbers simply summed.
 #[test]
 fn the_unread_total_ignores_the_hidden_rooms() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("fields-total-hidden", |m| {
         m.route(
             "GET",
@@ -314,9 +295,6 @@ fn the_unread_total_ignores_the_hidden_rooms() {
 /// rooms. Seen to catch: the Rocket.Chat rule used whatever the scheme.
 #[test]
 fn folded_mark_follows_the_rustket_scheme() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let _rooms = RoomsMock::install(&mock);
     let dirs = support::dirs("fields-folded-rk");
@@ -359,9 +337,6 @@ fn folded_mark_follows_the_rustket_scheme() {
 /// differ from the rooms' own. Seen to catch: the display name.
 #[test]
 fn rows_carry_the_rooms_own_name() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("fields-names", |m| {
         m.set_setting("UI_Allow_room_names_with_special_chars", json!(true));
         m.set_setting("UI_Use_Real_Name", json!(true));
@@ -397,9 +372,6 @@ fn rows_carry_the_rooms_own_name() {
 /// observer runs on another thread): `Actor::publish_state` does it.
 #[test]
 fn the_account_knows_its_servers_version() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let _rooms = RoomsMock::install(&mock);
     let gate = Gate::new();
@@ -487,9 +459,6 @@ fn open_shown(s: &Setup, rid: &str) -> (Arc<Room>, Arc<RoomRec>) {
 /// unread measured without the mark sent from here.
 #[test]
 fn the_timeline_says_what_the_room_waits_for() {
-    if proxied() {
-        return;
-    }
     let s = setup_forty("fields-reading");
     let (room, obs) = open_shown(&s, MAIN);
     let t = obs.wait_timeline("waiting for m080", reading_is(RoomReading::FirstUnread));
@@ -550,9 +519,6 @@ fn the_timeline_says_what_the_room_waits_for() {
 /// to the wrong state, or (a) and (e) never published.
 #[test]
 fn the_reading_state_names_each_wait() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("fields-reading-rows", |m| {
         let mut sub = subscription(MAIN);
         sub["unread"] = json!(110);
@@ -599,9 +565,6 @@ fn the_reading_state_names_each_wait() {
 /// following (the workspace's drafts not changed).
 #[test]
 fn drafts_are_set_through_the_room() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup("fields-drafts");
     let obs = RoomRec::new();
@@ -643,9 +606,6 @@ fn drafts_are_set_through_the_room() {
 /// `AvatarChanged` names them. Seen to catch: only the parent named.
 #[test]
 fn avatar_change_names_the_discussions() {
-    if proxied() {
-        return;
-    }
     let s = setup("fields-avatar");
     for (rid, prid) in [
         ("r-disc", MAIN),
@@ -723,9 +683,6 @@ fn avatar_change_names_the_discussions() {
 /// Seen to catch: a mark without its line, a line without its row.
 #[test]
 fn automatic_marks_say_why() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_forty("fields-mark-lines");
     let sid = s.account.server_id();
@@ -785,9 +742,6 @@ fn automatic_marks_say_why() {
 /// rule-A line.
 #[test]
 fn rule_a_never_waits_also_hidden() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_forty("fields-rule-a");
     s.rk.set_mark_read_on_open(true);
@@ -816,9 +770,6 @@ fn rule_a_never_waits_also_hidden() {
 /// first unread named by `unread > 0 || alert`.
 #[test]
 fn a_room_unread_by_its_threads_names_no_first_unread() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("fields-threads-only", |m| {
         let mut other = subscription(OTHER);
         other["unread"] = json!(0);
@@ -846,9 +797,6 @@ fn a_room_unread_by_its_threads_names_no_first_unread() {
 /// mark's `ls` due kept after a "mark unread".
 #[test]
 fn a_changed_state_after_a_mark_shows_the_wait() {
-    if proxied() {
-        return;
-    }
     let s = setup_forty("fields-mark-changed");
     let (room, obs) = open_shown(&s, MAIN);
     obs.wait_timeline("waiting for m080", reading_is(RoomReading::FirstUnread));
@@ -918,9 +866,6 @@ fn a_network_reason_has_no_address() {
 /// catch: the reason taken from reqwest's text as it is.
 #[test]
 fn a_failed_page_names_no_address() {
-    if proxied() {
-        return;
-    }
     let s = setup("fields-page-error");
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();

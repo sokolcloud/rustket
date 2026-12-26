@@ -21,7 +21,7 @@ use rustket_ffi::{
 use serde_json::json;
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, TOKEN, UID, WAIT};
-use support::{block_on_foreign, dirs, proxied};
+use support::{block_on_foreign, dirs};
 
 fn config(dirs: &HostDirs) -> Option<AppConfig> {
     AppConfig::load(Path::new(&dirs.config_dir)).ok()
@@ -163,9 +163,6 @@ fn restart_shows_login(mock: &MockRc, dirs: &HostDirs, store: &Arc<HostStore>) {
 
 #[test]
 fn logout_revokes_and_purges() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (rk, account, rec, dirs, sid) = signed_in(&mock, "logout", &store);
@@ -202,9 +199,6 @@ fn logout_revokes_and_purges() {
 
 #[test]
 fn logout_answers_after_the_state_is_published() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (_rk, account, rec, _dirs, _sid) = signed_in(&mock, "logout-order", &store);
@@ -231,9 +225,6 @@ fn logout_answers_after_the_state_is_published() {
 /// revoked over REST with the account's credentials.
 #[test]
 fn logout_without_a_session_revokes_over_rest() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "logout-rest");
     mock.stall(true);
@@ -271,9 +262,6 @@ fn restored_with_pat(
 
 #[test]
 fn logout_of_another_token_kind_only_forgets_it() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (_rk, account, _rec, _dirs, sid) = restored_with_pat(&mock, "logout-pat", &store);
@@ -302,9 +290,6 @@ fn logout_of_another_token_kind_only_forgets_it() {
 
 #[test]
 fn revoke_failure_is_returned_and_the_account_is_signed_out() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (_rk, account, _rec, dirs, sid) = signed_in(&mock, "logout-fails", &store);
@@ -333,9 +318,6 @@ fn revoke_failure_is_returned_and_the_account_is_signed_out() {
 /// A token the server no longer knows is revoked already: no error.
 #[test]
 fn revoke_of_a_token_the_server_forgot_is_ok() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (_rk, account, _rec, _dirs, _sid) = signed_in(&mock, "logout-forgotten", &store);
@@ -356,9 +338,6 @@ fn revoke_of_a_token_the_server_forgot_is_ok() {
 
 #[test]
 fn logout_with_failing_store_keeps_pending_deletion() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (rk, account, rec, dirs, sid) = signed_in(&mock, "logout-store-fails", &store);
@@ -412,9 +391,6 @@ fn logout_with_failing_store_keeps_pending_deletion() {
 /// once the store works.
 #[test]
 fn logout_while_waiting_for_secrets_forgets_the_account() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (rk, account, _rec, dirs, sid) = signed_in(&mock, "logout-waiting", &store);
@@ -448,9 +424,6 @@ fn logout_while_waiting_for_secrets_forgets_the_account() {
 /// the login screen.
 #[test]
 fn logout_answers_callers_waiting_for_the_options() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (rk, account, _rec, dirs, _sid) = signed_in(&mock, "logout-options", &store);
@@ -482,9 +455,6 @@ fn logout_answers_callers_waiting_for_the_options() {
 
 #[test]
 fn logout_when_signed_out_is_not_signed_in() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "logout-signed-out");
     assert_eq!(logout(&account, false), Err(FfiError::NotSignedIn));
@@ -496,9 +466,6 @@ fn logout_when_signed_out_is_not_signed_in() {
 /// token; the next start deletes it.
 #[test]
 fn purge_at_start_deletes_tokens_of_signed_out_accounts() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (rk, account, rec, dirs, sid) = signed_in(&mock, "purge-start", &store);
@@ -525,9 +492,6 @@ fn purge_at_start_deletes_tokens_of_signed_out_accounts() {
 
 #[test]
 fn logged_out_by_the_server_purges_the_token() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (rk, account, rec, dirs, sid) = signed_in(&mock, "purge-logged-out", &store);
@@ -589,9 +553,6 @@ fn ended_by_the_server(mock: &MockRc, rec: &Recorder) {
 /// lookup.
 #[test]
 fn a_user_without_a_passphrase_does_not_stay_listed() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (_rk, _account, rec, dirs, sid) = signed_in(&mock, "kept-none", &store);
@@ -606,9 +567,6 @@ fn a_user_without_a_passphrase_does_not_stay_listed() {
 /// the lookup (the older entries) and with a lookup at every start.
 #[test]
 fn a_user_with_a_passphrase_stays_listed_until_the_removal() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (rk, account, _rec, dirs, sid) = signed_in(&mock, "kept-one", &store);
@@ -652,9 +610,6 @@ fn a_user_with_a_passphrase_stays_listed_until_the_removal() {
 /// purge that can read does. Seen red with an error taken for "no entry".
 #[test]
 fn an_unreadable_store_keeps_the_user_listed() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (rk, account, rec, dirs, sid) = signed_in(&mock, "kept-unreadable", &store);
@@ -685,9 +640,6 @@ fn an_unreadable_store_keeps_the_user_listed() {
 /// the memory's answer counted.
 #[test]
 fn secrets_in_memory_take_nobody_off_the_list() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (rk, account, rec, dirs, sid) = signed_in(&mock, "kept-memory", &store);
@@ -717,9 +669,6 @@ fn secrets_in_memory_take_nobody_off_the_list() {
 /// user taken out.
 #[test]
 fn a_user_replaced_stays_listed_only_with_a_passphrase() {
-    if proxied() {
-        return;
-    }
     for (name, passphrase, marked_before) in [
         ("kept-replaced-none", false, false),
         ("kept-replaced", true, false),
@@ -768,9 +717,6 @@ fn a_user_replaced_stays_listed_only_with_a_passphrase() {
 /// `login::tests::token_write_after_a_sign_out_stores_nothing`.)
 #[test]
 fn login_during_a_purge_keeps_the_new_token() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
 
     // The purge first. A key of another account is pending before the
@@ -822,9 +768,6 @@ fn login_during_a_purge_keeps_the_new_token() {
 
 #[test]
 fn remove_server_drops_entry_and_actor() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (rk, account, rec, dirs, sid) = signed_in(&mock, "remove", &store);
@@ -869,9 +812,6 @@ fn remove_server_drops_entry_and_actor() {
 
 #[test]
 fn remove_server_unknown_id() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "remove-unknown");
     assert_eq!(remove(&rk, "no-such-server"), Err(FfiError::UnknownServer));
@@ -893,9 +833,6 @@ fn remove_server_unknown_id() {
 /// notice, an error, the config or a log line (at trace level).
 #[test]
 fn no_token_in_snapshots_errors_or_logs() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());

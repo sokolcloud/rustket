@@ -59,7 +59,8 @@ pub enum ConnectionState {
         /// Why the last attempt failed, when it is known as an error: set
         /// by the start of a session (`rustket_core::session::runner`); by
         /// the reconnects of a running one only where the server refuses
-        /// every sign-in ([`crate::ConnectFailureKind::SignInsRefused`]).
+        /// every sign-in ([`crate::ConnectFailureKind::SignInsRefused`]) or the
+        /// proxy ended the attempt ([`crate::ConnectFailureKind::Proxy`]).
         failure: Option<crate::ConnectFailure>,
     },
     /// Stopped reconnecting (e.g. the server rejected the protocol version).
@@ -86,13 +87,17 @@ impl From<&meteor_ddp::ConnectionState> for ConnectionState {
                 retry_in,
                 reason,
                 hook_code,
+                proxy,
             } => Self::Reconnecting {
                 attempt: *attempt,
                 retry_in: *retry_in,
                 reason: reason.clone(),
-                failure: hook_code
-                    .as_deref()
-                    .and_then(crate::ConnectFailure::of_login_code),
+                failure: match proxy {
+                    Some(failure) => Some(crate::ConnectFailure::of_proxy(*failure)),
+                    None => hook_code
+                        .as_deref()
+                        .and_then(crate::ConnectFailure::of_login_code),
+                },
             },
             D::Failed { reason } => Self::Failed {
                 reason: reason.clone(),

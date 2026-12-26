@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::{Buf, Bytes};
-use reqwest::{Method, RequestBuilder};
+use reqwest::Method;
 use serde::Serialize;
 use serde::de::{
     self, DeserializeOwned, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess,
@@ -64,6 +64,7 @@ use crate::models::{
     SyncMessages, Team, TeamAutocompleteItem, TeamListItem, TeamMember, TeamRoomOfUser,
     UpdatedSince, User, UserSummary, UserTeam, VideoConference,
 };
+use crate::proxy::RequestBuilder;
 
 /// A record response of at most this many bytes is parsed from the collected
 /// bytes; past it the parse moves to a blocking thread.

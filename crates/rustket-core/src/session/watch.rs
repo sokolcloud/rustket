@@ -1,7 +1,8 @@
 //! Tells a session's runner that its connection is likely dead before the
 //! heartbeat finds out (up to 40 s): the machine slept, or the system now
 //! reaches the server from another local address (another Wi-Fi, a dock, a
-//! VPN). What the runner does then is in [`super::runner`].
+//! VPN), or the settings now lead another way (another proxy, or none). What
+//! the runner does then is in [`super::runner`].
 //!
 //! Every [`TICK`] a [`Watcher`] asks its [`Senses`]. Neither question sends
 //! anything. A step of the wall clock is no sleep: it is never read.
@@ -165,6 +166,8 @@ pub struct Watched {
     pub link: Option<Link>,
     /// Whether it is up, as far as the client knows.
     pub connected: bool,
+    /// The way a new one would go ([`rocketchat::TlsContext::way_of`]).
+    pub route: u64,
 }
 
 /// Why a [`Watcher`] gave a signal.
@@ -172,6 +175,8 @@ pub struct Watched {
 pub enum Signal {
     Slept,
     NetworkChanged,
+    /// Another proxy, another sign-in for it, or none.
+    ProxyChanged,
 }
 
 /// Turns what the [`Senses`] say into signals.
@@ -180,6 +185,8 @@ pub struct Watcher {
     senses: Senses,
     next: Instant,
     link: Option<Link>,
+    /// The way in use, or the last one signalled. `None`: not asked yet.
+    route: Option<u64>,
     /// The local address in use; `Some(None)`: no network. `None`: not
     /// asked yet.
     base: Option<Option<IpAddr>>,
@@ -206,6 +213,7 @@ impl Watcher {
             senses,
             next: Instant::now(),
             link: None,
+            route: None,
             base: None,
             other: None,
             signalled: None,
@@ -247,7 +255,7 @@ impl Watcher {
                     self.signalled = seen;
                 }
                 self.left = self
-                    .link
+                    .outward()
                     .filter(|_| signal == Signal::NetworkChanged && watched.connected)
                     .map(|l| l.local.ip());
                 return signal;
@@ -262,18 +270,33 @@ impl Watcher {
             return;
         };
         let own = link.local.ip();
-        if self.left.take() == Some(own) {
-            self.pause = (self.pause * 2).clamp(MIN_INTERVAL * 2, MAX_PAUSE);
-        } else if self.link.is_some_and(|old| old.local.ip() != own) {
-            self.pause = Duration::ZERO;
-        }
+        let left = self.left.take();
+        let old = self.link.replace(link);
+        self.route = Some(link.route);
         if self.due.take() == Some(Signal::NetworkChanged) {
             // Never given, so it has not been tried.
             self.signalled = None;
         }
-        self.link = Some(link);
+        if leads_out(&link).is_none() {
+            // Where the proxy goes from here is what the default route says.
+            if old.as_ref().and_then(leads_out).is_some() {
+                self.base = None;
+                self.other = None;
+            }
+            return;
+        }
+        if left == Some(own) {
+            self.pause = (self.pause * 2).clamp(MIN_INTERVAL * 2, MAX_PAUSE);
+        } else if old.is_some_and(|old| old.local.ip() != own) {
+            self.pause = Duration::ZERO;
+        }
         self.base = Some(Some(own));
         self.other = None;
+    }
+
+    /// The connection, when its addresses tell where this machine is.
+    fn outward(&self) -> Option<Link> {
+        self.link.as_ref().and_then(leads_out)
     }
 
     fn tick(&mut self, late: Duration, watched: Watched) {
@@ -285,19 +308,25 @@ impl Watcher {
             }
             self.due = Some(Signal::Slept);
         }
-        if self.moved(watched) {
-            self.due.get_or_insert(Signal::NetworkChanged);
+        if self.moved(watched) && self.due != Some(Signal::Slept) {
+            self.due = Some(Signal::NetworkChanged);
+        }
+        // One signal for a change, whether or not a connection comes about.
+        if *self.route.get_or_insert(watched.route) != watched.route {
+            self.route = Some(watched.route);
+            self.due.get_or_insert(Signal::ProxyChanged);
         }
     }
 
     /// Whether the system settled on another address than the one in use.
     fn moved(&mut self, watched: Watched) -> bool {
         let own = self.base.flatten();
-        let seen = (self.senses.local)(self.link.map(|l| l.peer), own);
+        let peer = self.outward().map(|l| l.peer);
+        let seen = (self.senses.local)(peer, own);
         let base = *self.base.get_or_insert(seen);
         if seen == base {
             self.other = None;
-            if self.link.map(|l| l.local.ip()) == seen {
+            if self.outward().map(|l| l.local.ip()) == seen {
                 self.signalled = None;
             }
             return false;
@@ -325,6 +354,11 @@ impl Watcher {
         self.signalled = seen;
         seen.is_some()
     }
+}
+
+/// `link`, unless it goes to a proxy on this machine.
+fn leads_out(link: &Link) -> Option<Link> {
+    (link.route == 0 || !link.peer.ip().to_canonical().is_loopback()).then_some(*link)
 }
 
 #[cfg(test)]
@@ -377,6 +411,7 @@ pub(crate) mod tests {
         Link {
             local: SocketAddr::new(local.parse().unwrap(), port),
             peer: "203.0.113.5:443".parse().unwrap(),
+            route: 0,
         }
     }
 
@@ -384,6 +419,7 @@ pub(crate) mod tests {
         Watched {
             link: Some(link(local, port)),
             connected: true,
+            route: 0,
         }
     }
 
@@ -571,6 +607,96 @@ pub(crate) mod tests {
         assert_eq!(within(&mut w, 11, down(HOME, port)).await, None);
         machine.moves(Some("10.0.0.4"));
         assert!(within(&mut w, 11, down(HOME, port)).await.is_some());
+    }
+
+    /// Connected by the way `made`, to a proxy at `peer`, while a new connection would go `now`.
+    fn through(peer: &str, port: u16, made: u64, now: u64) -> Watched {
+        let mut watched = up(HOME, port);
+        let link = watched.link.as_mut().unwrap();
+        link.route = made;
+        link.peer = peer.parse().unwrap();
+        watched.route = now;
+        watched
+    }
+
+    const AFAR: &str = "192.168.1.1:3128";
+    const HERE: &str = "127.0.0.1:3128";
+
+    #[tokio::test(start_paused = true)]
+    async fn another_way_is_told_once() {
+        let machine = Machine::at(HOME);
+        for peer in [AFAR, HERE] {
+            let mut w = Watcher::new(machine.senses());
+            // Changed between the connection and the first tick.
+            let told = within(&mut w, 60, through(peer, 1, 1, 2)).await;
+            assert_eq!(told, Some((Signal::ProxyChanged, 0)), "{peer}");
+            // Once, also when no new connection comes about, or one that went the way of before.
+            assert_eq!(within(&mut w, 3600, through(peer, 1, 1, 2)).await, None);
+            assert_eq!(within(&mut w, 3600, through(peer, 2, 2, 2)).await, None);
+            // To none, and back within the interval.
+            let gone = within(&mut w, 60, through(peer, 2, 2, 0)).await.unwrap();
+            assert_eq!(gone.0, Signal::ProxyChanged);
+            assert!(gone.1 <= 5, "{gone:?}");
+            let back = within(&mut w, 60, through(peer, 2, 2, 3)).await;
+            assert_eq!(back, Some((Signal::ProxyChanged, 10)));
+            assert_eq!(within(&mut w, 3600, through(peer, 3, 3, 3)).await, None);
+        }
+    }
+
+    /// While a start waits for its next try there is no connection to compare with.
+    #[tokio::test(start_paused = true)]
+    async fn another_way_is_told_without_a_connection() {
+        let machine = Machine::at(HOME);
+        let mut w = Watcher::new(machine.senses());
+        let offline = |route| Watched {
+            route,
+            ..Watched::default()
+        };
+        assert_eq!(within(&mut w, 60, offline(4)).await, None);
+        let told = within(&mut w, 60, offline(5)).await.unwrap();
+        assert_eq!(told.0, Signal::ProxyChanged);
+        assert_eq!(within(&mut w, 60, offline(5)).await, None);
+        assert_eq!(within(&mut w, 60, through(AFAR, 1, 5, 5)).await, None);
+    }
+
+    /// The address of a connection to a proxy on this machine is always the same: the way out
+    /// of the machine is watched instead.
+    #[tokio::test(start_paused = true)]
+    async fn behind_a_proxy_on_this_machine_the_network_is_watched() {
+        let machine = Machine::at(HOME);
+        let mut w = Watcher::new(machine.senses());
+        let mut here = through(HERE, 1, 1, 1);
+        here.link.as_mut().unwrap().local = "127.0.0.1:50000".parse().unwrap();
+        // First with a connection that shows an address.
+        assert_eq!(within(&mut w, 60, up(HOME, 1)).await, None);
+        let mut to_proxy = here;
+        to_proxy.route = 1;
+        assert_eq!(within(&mut w, 3600, to_proxy).await, None);
+        for (n, address) in [PHONE, HOME, PHONE].into_iter().enumerate() {
+            machine.moves(Some(address));
+            let told = within(&mut w, 60, here).await.unwrap();
+            assert_eq!(told.0, Signal::NetworkChanged, "{address}");
+            assert!((5..=10).contains(&told.1), "{told:?}");
+            // The next connection looks the same but for its port.
+            let local = &mut here.link.as_mut().unwrap().local;
+            local.set_port(50001 + u16::try_from(n).unwrap());
+            assert_eq!(within(&mut w, 3600, here).await, None);
+        }
+    }
+
+    /// A new connection to a proxy on this machine was made where the machine is now: the address of
+    /// the connection before it counts no more.
+    #[tokio::test(start_paused = true)]
+    async fn a_proxy_on_this_machine_begins_where_the_machine_is() {
+        let machine = Machine::at(HOME);
+        let mut w = Watcher::new(machine.senses());
+        assert_eq!(within(&mut w, 60, up(HOME, 1)).await, None);
+        machine.moves(Some(PHONE));
+        let here = through(HERE, 2, 1, 1);
+        assert_eq!(within(&mut w, 3600, here).await, None);
+        machine.moves(Some(HOME));
+        let told = within(&mut w, 60, here).await.unwrap();
+        assert_eq!(told.0, Signal::NetworkChanged);
     }
 
     /// With a clock that counts sleep only its growth matters; without one a

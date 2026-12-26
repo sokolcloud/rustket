@@ -441,6 +441,8 @@ async fn failure_kind_follows_the_error_state() {
     let kind = |e: E2eManagerError| e.failure_kind();
     assert_eq!(kind(err("error-x").into()), E2eFailureKind::Server);
     assert_eq!(kind(Error::Timeout("t").into()), E2eFailureKind::Network);
+    let proxy = Error::Proxy(rocketchat::proxy::ProxyFailure::Unreachable);
+    assert_eq!(kind(proxy.into()), E2eFailureKind::Network);
     assert_eq!(
         kind(rocketchat::e2e::E2eError::Decrypt.into()),
         E2eFailureKind::KeysUnusable

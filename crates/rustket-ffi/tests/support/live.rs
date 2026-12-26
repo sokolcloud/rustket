@@ -1062,7 +1062,7 @@ pub fn me_status(server: &str, uid: &str, token: &str) -> u16 {
             .await
             .map(|r| r.status().as_u16())
     })
-    .unwrap_or_else(|e| panic!("GET me: {}", e.without_url()))
+    .unwrap_or_else(|e| panic!("GET me: {e}"))
 }
 
 // --- plain HTTP: Mailpit and the browser ---------------------------------------

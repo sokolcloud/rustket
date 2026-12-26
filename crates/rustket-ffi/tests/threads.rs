@@ -19,7 +19,6 @@ use rustket_ffi::{
 use serde_json::{Value, json};
 use support::account::*;
 use support::mock_rc::{Gate, Reply, UID, WAIT};
-use support::proxied;
 use support::rooms::*;
 
 /// A window in which something must not happen (never decides a wait).
@@ -109,9 +108,6 @@ fn mark(room: &Arc<rustket_ffi::Room>) -> Result<(), FfiError> {
 /// pages in the wrong order or size.
 #[test]
 fn open_by_parent_publishes_before_the_answer() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("t-open");
     let replies = add_thread(&s, "p1", 3, T0 + 200_000);
     let room_obs = RoomRec::new();
@@ -152,9 +148,6 @@ fn open_by_parent_publishes_before_the_answer() {
 /// before the answer, `following` / `also_send_default` guessed early.
 #[test]
 fn open_by_reply_opens_its_parent() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("t-reply");
     let replies = add_thread(&s, "p1", 2, T0 + 200_000);
     let parent_gate = Gate::new();
@@ -199,9 +192,6 @@ fn open_by_reply_opens_its_parent() {
 /// Catches: an answer before the fetched parent is in the snapshot.
 #[test]
 fn open_unknown_parent_fetches_it_first() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("t-unknown");
     add_thread(&s, "p1", 0, T0 + 200_000);
     let obs = RoomRec::new();
@@ -218,9 +208,6 @@ fn open_unknown_parent_fetches_it_first() {
 /// and anything opened after a refusal.
 #[test]
 fn open_refusals() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("t-refused");
     add_thread(&s, "p1", 1, T0 + 200_000);
     let obs = RoomRec::new();
@@ -290,9 +277,6 @@ fn open_refusals() {
 /// Catches: an open past threads turned off on the server.
 #[test]
 fn open_refused_when_threads_are_off() {
-    if proxied() {
-        return;
-    }
     let mock = support::mock_rc::MockRc::start();
     let rooms = RoomsMock::install(&mock);
     mock.set_setting("Threads_enabled", json!(false));
@@ -316,9 +300,6 @@ fn open_refused_when_threads_are_off() {
 /// signed out or threads turned off meanwhile; a reply left unanswered.
 #[test]
 fn open_rechecks_after_the_fetch() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("t-recheck");
     add_thread(&s, "p1", 1, T0 + 200_000);
     let spawn_open = |id: &str| {
@@ -380,9 +361,6 @@ fn open_rechecks_after_the_fetch() {
 /// opens after it.
 #[test]
 fn open_answered_by_a_sign_out() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("t-recheck-out");
     add_thread(&s, "p1", 1, T0 + 200_000);
     let g = Gate::new();
@@ -412,9 +390,6 @@ fn open_answered_by_a_sign_out() {
 /// its last thread.
 #[test]
 fn open_without_the_room_keeps_it_open() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("t-kept");
     add_thread(&s, "p1", 1, T0 + 200_000);
     let obs = RoomRec::new();
@@ -437,9 +412,6 @@ fn open_without_the_room_keeps_it_open() {
 /// last room handle goes.
 #[test]
 fn room_handle_closing_keeps_the_threads_room() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("t-kept-room");
     add_thread(&s, "p1", 1, T0 + 200_000);
     let room_obs = RoomRec::new();
@@ -472,9 +444,6 @@ fn room_handle_closing_keeps_the_threads_room() {
 /// room's history is reset (`threads::on_reconnect`, `threads::room_reset`).
 #[test]
 fn reconnect_reloads_the_thread() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("t-reconnect");
     add_thread(&s, "p1", 1, T0 + 200_000);
     let obs = RoomRec::new();
@@ -529,9 +498,6 @@ fn reconnect_reloads_the_thread() {
 /// the thread).
 #[test]
 fn typing_in_a_thread() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("t-typing");
     add_thread(&s, "p1", 1, T0 + 200_000);
     let room_obs = RoomRec::new();
@@ -555,9 +521,6 @@ fn typing_in_a_thread() {
 /// room.
 #[test]
 fn cancelled_open_leaves_nothing() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("t-cancel");
     add_thread(&s, "p1", 1, T0 + 200_000);
     let g = Gate::new();
@@ -596,9 +559,6 @@ fn cancelled_open_leaves_nothing() {
 /// before the publish.
 #[test]
 fn thread_paging() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("t-paging");
     let replies = add_thread(&s, "p1", 120, T0 + 200_000);
     let obs = RoomRec::new();
@@ -628,9 +588,6 @@ fn thread_paging() {
 /// the time of the oldest row.
 #[test]
 fn loaded_from_follows_the_pages_of_a_thread() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("t-loaded-from");
     let p = T0 + 200_000;
     add_thread(&s, "p1", 120, p);
@@ -667,9 +624,6 @@ fn loaded_from_follows_the_pages_of_a_thread() {
 /// when the page is compared with the rows it replaced.
 #[test]
 fn a_thread_loaded_again_keeps_its_rows_and_asks_one_page() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("t-again");
     let replies = add_thread(&s, "p1", 120, T0 + 200_000);
     let obs = RoomRec::new();
@@ -700,9 +654,6 @@ fn a_thread_loaded_again_keeps_its_rows_and_asks_one_page() {
 /// The page of a thread that is loaded again is refused: it is asked again.
 #[test]
 fn a_refused_page_of_a_thread_loaded_again_is_asked_again() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("t-again-refused");
     add_thread(&s, "p1", 5, T0 + 200_000);
     let obs = RoomRec::new();
@@ -723,9 +674,6 @@ fn a_refused_page_of_a_thread_loaded_again_is_asked_again() {
 /// the same, without the deleted reply.
 #[test]
 fn a_thread_loaded_again_outlives_a_deletion() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("t-again-deleted");
     let replies = add_thread(&s, "p1", 20, T0 + 200_000);
     let obs = RoomRec::new();
@@ -761,9 +709,6 @@ fn a_thread_loaded_again_outlives_a_deletion() {
 /// Catches: the server's text in `history_error`, no retry by `load_older`.
 #[test]
 fn page_failure_and_retry() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("t-page-fail");
     add_thread(&s, "p1", 2, T0 + 200_000);
     t.page_fail.store(1, Ordering::SeqCst);
@@ -784,9 +729,6 @@ fn page_failure_and_retry() {
 /// own "no such message" or a parent of another room.
 #[test]
 fn parent_fetch_errors_do_not_end_the_thread() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("t-parent");
     add_thread(&s, "p1", 1, T0 + 200_000);
     let obs = RoomRec::new();
@@ -861,9 +803,6 @@ fn parent_fetch_errors_do_not_end_the_thread() {
 /// before the parent is published.
 #[test]
 fn parent_retry_by_load_older() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("t-parent-retry");
     let replies = add_thread(&s, "p1", 1, T0 + 200_000);
     t.message_reply
@@ -889,9 +828,6 @@ fn parent_retry_by_load_older() {
 /// marks under either scheme.
 #[test]
 fn live_reply_reaches_thread_and_room_row() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("t-live");
     add_thread(&s, "p1", 1, T0 + 200_000);
     let room_obs = RoomRec::new();
@@ -943,9 +879,6 @@ fn live_reply_reaches_thread_and_room_row() {
 /// `also_to_room`, the also-send default not following a send.
 #[test]
 fn reply_send_and_also_to_room() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("t-send");
     add_thread(&s, "p1", 0, T0 + 200_000);
     let room_obs = RoomRec::new();
@@ -989,9 +922,6 @@ fn reply_send_and_also_to_room() {
 /// its text into the error.
 #[test]
 fn reply_failure_retry_discard() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("t-retry");
     add_thread(&s, "p1", 0, T0 + 200_000);
     let room_obs = RoomRec::new();
@@ -1032,9 +962,6 @@ fn reply_failure_retry_discard() {
 /// the thread or offers the bell.
 #[test]
 fn reply_deleted_and_removed_parent() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("t-deleted");
     let replies = add_thread(&s, "p1", 2, T0 + 200_000);
     let obs = RoomRec::new();
@@ -1068,9 +995,6 @@ fn reply_deleted_and_removed_parent() {
 /// read-back fails.
 #[test]
 fn own_parent_delete_keeps_the_row_when_the_read_back_fails() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("t-own-delete", |mock| {
         mock.route(
             "GET",
@@ -1138,9 +1062,6 @@ fn own_parent_delete_keeps_the_row_when_the_read_back_fails() {
 /// signed out, waiters dropped.
 #[test]
 fn room_gone_and_sign_out_end_threads() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("t-ends");
     add_thread(&s, "p1", 1, T0 + 200_000);
     let obs = RoomRec::new();
@@ -1172,9 +1093,6 @@ fn room_gone_and_sign_out_end_threads() {
 /// Catches: two handles that load twice or end each other.
 #[test]
 fn two_handles_one_thread() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("t-two");
     add_thread(&s, "p1", 1, T0 + 200_000);
     let (a_obs, b_obs) = (RoomRec::new(), RoomRec::new());
@@ -1197,9 +1115,6 @@ fn two_handles_one_thread() {
 /// requests at once, or answers before the server.
 #[test]
 fn mark_read_on_a_thread_marks_it_once() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("t-mark");
     add_thread(&s, "p1", 1, T0 + 200_000);
     let obs = RoomRec::new();
@@ -1231,9 +1146,6 @@ fn mark_read_on_a_thread_marks_it_once() {
 /// (`subscriptions.read`), and the room's reading state stays as it was.
 #[test]
 fn thread_read_does_not_mark_the_room() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("t-no-room-mark");
     add_thread(&s, "p1", 2, T0 + 200_000);
     // The room is unread.
@@ -1286,9 +1198,6 @@ fn thread_read_does_not_mark_the_room() {
 /// Catches: reply text, titles or names in a log line or an error.
 #[test]
 fn no_thread_text_in_logs_or_errors() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (s, t) = thread_setup("t-logs");
     const PARENT: &str = "parent-secret-31aa";
@@ -1349,9 +1258,6 @@ fn no_thread_text_in_logs_or_errors() {
 /// server, `fixtures/f4/`) does not parse into.
 #[test]
 fn real_payloads_open_a_thread() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("t-fixtures");
     let read = |name: &str| -> Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1520,9 +1426,6 @@ fn listed(t: &TimelineSnapshot, tmid: &str) -> bool {
 /// in flight, and no second mark for a reply that came meanwhile (d).
 #[test]
 fn thread_read_rule_a_to_d() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-rule-ad");
     s.account.set_unexplained_grace_for_tests(Duration::ZERO);
     add_thread(&s, "p1", 2, T0 + 200_000);
@@ -1586,9 +1489,6 @@ fn thread_read_rule_a_to_d() {
 /// before the subscription change that unlists the thread).
 #[test]
 fn no_second_mark_before_the_subscription_change() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-guard");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -1616,9 +1516,6 @@ fn no_second_mark_before_the_subscription_change() {
 /// the reply is there; a second question or mark.
 #[test]
 fn ordinary_reply_costs_one_question_and_one_mark() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-ordinary");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -1645,9 +1542,6 @@ fn ordinary_reply_costs_one_question_and_one_mark() {
 /// answer although N was reported.
 #[test]
 fn unexplained_listing_asks_the_server() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-asks");
     add_thread(&s, "p1", 2, T0 + 200_000);
     add_thread(&s, "p2", 2, T0 + 250_000);
@@ -1694,9 +1588,6 @@ fn unexplained_listing_asks_the_server() {
 /// `tlm`, and comes only through the question).
 #[test]
 fn delayed_reply_is_never_marked_unseen() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-rule-delayed");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -1729,9 +1620,6 @@ fn delayed_reply_is_never_marked_unseen() {
 /// period after the previous answer).
 #[test]
 fn lr_change_rearms_a_listed_thread() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-lr");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -1769,9 +1657,6 @@ fn lr_change_rearms_a_listed_thread() {
 /// `chat.readThread` sends no subscription change: the test sends it.
 #[test]
 fn stuck_tlm_is_answered_once() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-tlm");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -1812,9 +1697,6 @@ fn stuck_tlm_is_answered_once() {
 /// that page's query.
 #[test]
 fn listing_before_a_first_page_asked_earlier() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-rule-page-before");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let page = Gate::new();
@@ -1842,9 +1724,6 @@ fn listing_before_a_first_page_asked_earlier() {
 /// question.
 #[test]
 fn listing_and_reply_in_one_batch() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-batch");
     add_thread(&s, "p1", 2, T0 + 200_000);
     add_thread(&s, "p2", 2, T0 + 250_000);
@@ -1899,9 +1778,6 @@ fn listing_and_reply_in_one_batch() {
 /// stays unread).
 #[test]
 fn a_reply_that_overtakes_a_failing_mark_is_marked() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-rule-markfail-late");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -1928,9 +1804,6 @@ fn a_reply_that_overtakes_a_failing_mark_is_marked() {
 /// is shown again and at a reconnect.
 #[test]
 fn failed_thread_mark_retry_policy() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-rule-retry");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -1990,9 +1863,6 @@ fn failed_thread_mark_retry_policy() {
 /// counted after the question answered).
 #[test]
 fn reconnect_restarts_the_viewing() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-reconnect");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2023,9 +1893,6 @@ fn reconnect_restarts_the_viewing() {
 /// that does not grow with the reconnect, or grows without a snapshot.
 #[test]
 fn a_reconnected_thread_is_marked_by_the_new_viewing_only() {
-    if proxied() {
-        return;
-    }
     for missed in [false, true] {
         let (s, _t) = rule_setup(&format!("t-rule-viewing-{missed}"));
         add_thread(&s, "p1", 2, T0 + 200_000);
@@ -2066,9 +1933,6 @@ fn a_reconnected_thread_is_marked_by_the_new_viewing_only() {
 /// counted after the resume).
 #[test]
 fn suspension_restarts_the_viewing() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-suspend");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2096,9 +1960,6 @@ fn suspension_restarts_the_viewing() {
 /// the thread is visible (design G5).
 #[test]
 fn only_visible_handles_reports_count() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-handles");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2118,9 +1979,6 @@ fn only_visible_handles_reports_count() {
 /// it was hidden counted once it is shown again).
 #[test]
 fn shown_again_waits_for_a_new_report() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-shown-again");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2146,9 +2004,6 @@ fn shown_again_waits_for_a_new_report() {
 /// mark.
 #[test]
 fn opened_unread_thread_costs_only_its_first_page() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-open-unread");
     add_thread(&s, "p1", 2, T0 + 200_000);
     // The listing is in before the thread is opened (seen through a room
@@ -2221,9 +2076,6 @@ fn overtaken_and_filled_in(s: &Setup, t: &ThreadRoutes) -> (Arc<rustket_ffi::Roo
 /// mark once it is reported, or more than one; another question.
 #[test]
 fn overtaken_delayed_reply_is_not_marked_unseen() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-rule-overtaken");
     let (th, _obs) = overtaken_and_filled_in(&s, &t);
     shown(&th, "p1-link");
@@ -2240,9 +2092,6 @@ fn overtaken_delayed_reply_is_not_marked_unseen() {
 /// or more than one, once both are reported and the answer is in.
 #[test]
 fn overtaken_reply_arriving_live_is_marked_once() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-rule-overtaken-live");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2282,9 +2131,6 @@ fn overtaken_reply_arriving_live_is_marked_once() {
 /// D2: a fill-in deleted before it is reported holds the mark no more.
 #[test]
 fn deleted_fill_in_no_longer_holds_the_mark() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-rule-fill-deleted");
     let (th, obs) = overtaken_and_filled_in(&s, &t);
     s.mock.stream(
@@ -2301,9 +2147,6 @@ fn deleted_fill_in_no_longer_holds_the_mark() {
 /// thread is marked once its newest reply is reported again.
 #[test]
 fn new_viewing_drops_the_fill_ins() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-rule-fill-viewing");
     let (th, _obs) = overtaken_and_filled_in(&s, &t);
     th.set_visible(false);
@@ -2321,9 +2164,6 @@ fn new_viewing_drops_the_fill_ins() {
 /// once it is reported.
 #[test]
 fn reply_filled_in_below_the_report_waits_for_its_report() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-filled");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2363,9 +2203,6 @@ fn reply_filled_in_below_the_report_waits_for_its_report() {
 /// X6: an answer from before the latest re-arm does not count as asked.
 #[test]
 fn answer_before_a_rearm_does_not_count() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-old-answer");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2388,9 +2225,6 @@ fn answer_before_a_rearm_does_not_count() {
 /// X7: a pending own reply reported on screen is not N's report.
 #[test]
 fn pending_reply_report_does_not_count() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-pending");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2414,9 +2248,6 @@ fn pending_reply_report_does_not_count() {
 /// room: none reaches a timeline; the thread is asked and marked.
 #[test]
 fn question_answer_keeps_to_its_thread() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-rule-answer");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let other_obs = RoomRec::new();
@@ -2460,9 +2291,6 @@ fn question_answer_keeps_to_its_thread() {
 /// real short grace period; no input after the listing but the report).
 #[test]
 fn grace_ends_by_its_timer() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-timer");
     s.account
         .set_unexplained_grace_for_tests(Duration::from_millis(400));
@@ -2484,9 +2312,6 @@ fn grace_ends_by_its_timer() {
 /// question is not asked again in a loop, but at a reconnect.
 #[test]
 fn question_spacing_and_failure() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-rule-questions");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2552,9 +2377,6 @@ fn question_spacing_and_failure() {
 /// again) or a newer N, never after a grace period alone.
 #[test]
 fn failed_question_waits_for_an_occasion() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-rule-qfail");
     add_thread(&s, "p1", 2, T0 + 200_000);
     add_thread(&s, "p2", 2, T0 + 250_000);
@@ -2616,9 +2438,6 @@ fn failed_question_waits_for_an_occasion() {
 /// Seen to catch: the failure noted at the N of its answer.
 #[test]
 fn a_reply_that_overtakes_a_failing_question_asks_once_more() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-rule-qfail-late");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2657,9 +2476,6 @@ fn a_reply_that_overtakes_a_failing_question_asks_once_more() {
 /// again, it waits a whole grace period (a hidden thread drops its wait).
 #[test]
 fn no_question_while_hidden() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-hidden");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2684,9 +2500,6 @@ fn no_question_while_hidden() {
 /// R1: no question while the room catches up.
 #[test]
 fn no_question_while_catching_up() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-catchup");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2718,9 +2531,6 @@ fn no_question_while_catching_up() {
 /// held).
 #[test]
 fn older_page_is_not_a_read() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-g-older");
     add_thread(&s, "p1", 60, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2748,9 +2558,6 @@ fn older_page_is_not_a_read() {
 /// back for that reply too.
 #[test]
 fn failed_question_spaces_the_next() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (s, t) = rule_setup("t-g-fail-spacing");
     add_thread(&s, "p1", 2, T0 + 200_000);
@@ -2780,9 +2587,6 @@ fn failed_question_spaces_the_next() {
 /// A fill-in reported through a hidden handle is not settled.
 #[test]
 fn hidden_report_does_not_settle_a_fill_in() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-g-fill-hidden");
     let (th, _obs) = overtaken_and_filled_in(&s, &t);
     let hobs = RoomRec::new();
@@ -2797,9 +2601,6 @@ fn hidden_report_does_not_settle_a_fill_in() {
 /// each holds the mark until reported.
 #[test]
 fn two_fill_ins_each_hold_the_mark() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-g-two-fills");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2828,9 +2629,6 @@ fn two_fill_ins_each_hold_the_mark() {
 /// No question while a mark of the thread from here is in flight.
 #[test]
 fn no_question_while_a_mark_is_in_flight() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-g-mark-flight");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2864,9 +2662,6 @@ fn no_question_while_a_mark_is_in_flight() {
 /// overtaken) brought in below the report holds nothing.
 #[test]
 fn own_fill_in_holds_nothing() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-g-own-fill");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2896,9 +2691,6 @@ fn own_fill_in_holds_nothing() {
 /// fill-in: N's report marks.
 #[test]
 fn reply_brought_above_the_report_is_no_fill_in() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-g-above");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2919,9 +2711,6 @@ fn reply_brought_above_the_report_is_no_fill_in() {
 /// fill-in: N's report marks.
 #[test]
 fn nothing_reported_no_fill_in() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-g-unreported");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -2941,9 +2730,6 @@ fn nothing_reported_no_fill_in() {
 /// reply needs only its own report.
 #[test]
 fn unlisting_drops_the_fill_ins() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-g-fill-unlisted");
     let (th, obs) = overtaken_and_filled_in(&s, &t);
     sub_change(&s, &[], T0 + 301_000, T0 + 600_002);
@@ -2966,9 +2752,6 @@ fn unlisting_drops_the_fill_ins() {
 /// first page was sent while the parent carried that `tlm`.
 #[test]
 fn opened_thread_with_tlm_ahead_costs_only_its_first_page() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-g-open-tlm");
     let mut p = message(THREADS, "p1", T0 + 200_000, (BOB, "bob"), "parent p1");
     p["tcount"] = json!(3);
@@ -3002,9 +2785,6 @@ fn opened_thread_with_tlm_ahead_costs_only_its_first_page() {
 /// The next question waits a whole grace period after the previous answer.
 #[test]
 fn spacing_is_a_whole_grace_period() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-g-spacing");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -3033,9 +2813,6 @@ fn spacing_is_a_whole_grace_period() {
 /// any speed; a slow machine can only miss a defect).
 #[test]
 fn spacing_after_a_question_its_timer_sent() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-g-timer-spacing");
     let grace = Duration::from_millis(800);
     s.account.set_unexplained_grace_for_tests(grace);
@@ -3071,9 +2848,6 @@ fn spacing_after_a_question_its_timer_sent() {
 /// report marks.
 #[test]
 fn suspension_drops_the_fill_ins() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-g-fill-suspend");
     let (th, _obs) = overtaken_and_filled_in(&s, &t);
     let rk = s.rk.clone();
@@ -3099,9 +2873,6 @@ fn suspension_drops_the_fill_ins() {
 /// the number unchanged).
 #[test]
 fn replies_a_resync_fills_in_below_the_report_hold_the_mark() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = rule_setup("t-rule-sync-gap");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let (th, obs) = shown_thread(&s, "p1");
@@ -3146,9 +2917,6 @@ fn replies_a_resync_fills_in_below_the_report_hold_the_mark() {
 /// loads, so the report of N marks (as when the page lands first).
 #[test]
 fn first_page_below_a_live_report_is_not_waited_for() {
-    if proxied() {
-        return;
-    }
     let (s, t) = rule_setup("t-g-page-below");
     add_thread(&s, "p1", 2, T0 + 200_000);
     let room_obs = RoomRec::new();
@@ -3219,9 +2987,6 @@ fn repeating_thread(s: &Setup) -> String {
 /// a second, and the call never answered).
 #[test]
 fn a_thread_page_that_adds_nothing_ends_the_chain() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("threads-repeating");
     let parent = repeating_thread(&s);
     let obs = RoomRec::new();
@@ -3249,9 +3014,6 @@ const CHAIN: usize = 200;
 /// Seen to catch: no bound on a thread's chain.
 #[test]
 fn thread_pages_that_show_nothing_are_asked_two_hundred_in_a_row() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("threads-hidden-chain");
     let parent = mid(THREADS, 0);
     let p = parent.clone();
@@ -3300,9 +3062,6 @@ fn thread_pages_that_show_nothing_are_asked_two_hundred_in_a_row() {
 /// (2 requests, the oldest row unchanged).
 #[test]
 fn a_dropped_thread_page_is_asked_again() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("threads-dropped-page");
     // 50 more replies, older than the store's: the thread holds 100.
     let parent = mid(THREADS, 0);
@@ -3364,9 +3123,6 @@ fn a_dropped_thread_page_is_asked_again() {
 /// an error, and no reply is missing.
 #[test]
 fn ephemeral_messages_in_a_thread_hide_no_reply() {
-    if proxied() {
-        return;
-    }
     let (s, _t) = thread_setup("threads-ephemeral");
     let parent = mid(THREADS, 0);
     {
@@ -3407,9 +3163,6 @@ fn ephemeral_messages_in_a_thread_hide_no_reply() {
 /// same and is taken, without the deleted one.
 #[test]
 fn a_first_thread_page_outlives_a_deletion() {
-    if proxied() {
-        return;
-    }
     let (s, t) = thread_setup("threads-dropped-first");
     let parent = mid(THREADS, 0);
     let g = Gate::new();

@@ -2417,11 +2417,9 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "socket2",
- "system-configuration",
  "tokio",
  "tower-service",
  "tracing",
- "windows-registry",
 ]
 
 [[package]]
@@ -5070,6 +5068,7 @@ dependencies = [
  "futures",
  "hex",
  "hmac",
+ "ipnet",
  "meteor-ddp",
  "pbkdf2",
  "percent-encoding",
@@ -5085,6 +5084,7 @@ dependencies = [
  "sha2 0.11.1",
  "socket2",
  "syn 2.0.119",
+ "system-configuration",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
@@ -5093,6 +5093,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "uuid",
+ "windows-registry",
  "zeroize",
 ]
 

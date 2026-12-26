@@ -892,9 +892,6 @@ impl Open {
 
 #[test]
 fn a_held_send_stays_on_its_way_in_the_app() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("reading");
     let o = Open::new(&url, "demo-quiet");
@@ -926,9 +923,6 @@ fn a_held_send_stays_on_its_way_in_the_app() {
 
 #[test]
 fn a_held_send_that_breaks_off_is_a_doubt_in_the_app() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("reading");
     let o = Open::new(&url, "demo-quiet");
@@ -948,9 +942,6 @@ fn a_held_send_that_breaks_off_is_a_doubt_in_the_app() {
 
 #[test]
 fn a_closed_port_is_a_certain_failure_in_the_app() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("reading");
     let o = Open::new(&url, "demo-quiet");
@@ -973,9 +964,6 @@ fn a_closed_port_is_a_certain_failure_in_the_app() {
 /// so does the look before a retry.
 #[test]
 fn a_lost_answer_is_found_out_by_the_app() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("reading");
     let o = Open::new(&url, "demo-quiet");
@@ -999,9 +987,6 @@ fn a_lost_answer_is_found_out_by_the_app() {
 
 #[test]
 fn the_app_tells_a_refusal_from_a_doubt() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("reading");
     let o = Open::new(&url, "demo-quiet");
@@ -1035,9 +1020,6 @@ fn the_app_tells_a_refusal_from_a_doubt() {
 
 #[test]
 fn the_app_hears_when_a_room_closes_for_writing() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("reading");
     let o = Open::new(&url, "demo-quiet");
@@ -1085,9 +1067,6 @@ fn the_app_hears_when_a_room_closes_for_writing() {
 
 #[test]
 fn a_quote_of_the_app_is_an_attachment() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (_, url) = p.server("reading");
     let o = Open::new(&url, "demo-quiet");

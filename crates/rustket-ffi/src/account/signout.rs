@@ -919,9 +919,6 @@ mod tests {
         use crate::secrets::tests::TestStore;
         use rustket_core::secrets::{SecretStore as _, secret_key};
 
-        if crate::tests::proxied() {
-            return;
-        }
         let store = Arc::new(TestStore::default());
         let rk = Rustket::with_host_secrets(dirs(), store.clone()).unwrap();
         let app = rk.shared.clone();

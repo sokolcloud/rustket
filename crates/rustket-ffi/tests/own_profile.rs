@@ -16,8 +16,8 @@ use rustket_ffi::{
 };
 use serde_json::{Value, json};
 use support::account::*;
+use support::block_on_foreign;
 use support::mock_rc::{Gate, MockRc, Reply, fixture};
-use support::{block_on_foreign, proxied};
 
 const UPDATE: &str = "/api/v1/users.updateOwnBasicInfo";
 const SET_AVATAR: &str = "/api/v1/users.setAvatar";
@@ -49,9 +49,6 @@ fn ok() -> Reply {
 /// (password, one verified address) with `extra` over it; `prepare` runs
 /// before the sign-in. `None` when a proxy hides the mock.
 fn setup(name: &str, extra: Value, prepare: impl FnOnce(&MockRc)) -> Option<Setup> {
-    if proxied() {
-        return None;
-    }
     let mock = MockRc::start();
     let mut me: Value = serde_json::from_str(&fixture("me.json")).unwrap();
     for (k, v) in extra.as_object().unwrap() {

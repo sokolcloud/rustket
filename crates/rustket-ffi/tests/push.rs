@@ -18,7 +18,7 @@ use rustket_ffi::{
 use serde_json::{Value, json};
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, UID};
-use support::{block_on_foreign, dirs, proxied};
+use support::{block_on_foreign, dirs};
 
 const TOKEN_PATH: &str = "/api/v1/push.token";
 const INFO_PATH: &str = "/api/v1/push.info";
@@ -99,9 +99,6 @@ struct Setup {
 /// before the sign-in (skipped when `sign_in` is false). `None` when a
 /// proxy hides the mock.
 fn setup(name: &str, signed_in: bool, prepare: impl FnOnce(&MockRc)) -> Option<Setup> {
-    if proxied() {
-        return None;
-    }
     let mock = MockRc::start();
     let answers = push_routes(&mock);
     prepare(&mock);
@@ -788,9 +785,6 @@ fn named_server(id: &str) -> (MockRc, Answers) {
 /// server taken for the same.
 #[test]
 fn another_account_on_the_server_registers_again() {
-    if proxied() {
-        return;
-    }
     for ending in ["sign-out", "forced", "removal"] {
         let (mock, _answers) = named_server("server-1");
         let (other, _others) = named_server("server-2");
@@ -831,9 +825,6 @@ fn another_account_on_the_server_registers_again() {
 /// Seen red with the mark's time kept by `PushCmd::LoginEnded`.
 #[test]
 fn a_record_lost_while_suspended_is_registered_at_the_next_start() {
-    if proxied() {
-        return;
-    }
     let (mock, _answers) = named_server("server-1");
     let rk = start(&dirs("push-two-suspended"));
     let ends = Signed::new(&rk, &mock, mock.url());
@@ -861,9 +852,6 @@ fn a_record_lost_while_suspended_is_registered_at_the_next_start() {
 /// with `tell_accounts` left out of `register` (the second).
 #[test]
 fn a_registration_in_flight_when_a_login_ends_is_followed_by_another() {
-    if proxied() {
-        return;
-    }
     let (mock, answers) = named_server("server-1");
     let rk = start(&dirs("push-two-in-flight"));
     set_token(&rk, PushTokenKind::Apns, "tok-a".into(), APP.into()).unwrap();
@@ -898,9 +886,6 @@ fn a_registration_in_flight_when_a_login_ends_is_followed_by_another() {
 /// `PushCmd::LoginEnded`.
 #[test]
 fn a_registration_after_anothers_end_is_retried() {
-    if proxied() {
-        return;
-    }
     let (mock, answers) = named_server("server-1");
     let rk = start(&dirs("push-two-retry"));
     set_token(&rk, PushTokenKind::Apns, "tok-a".into(), APP.into()).unwrap();
@@ -930,9 +915,6 @@ fn a_registration_after_anothers_end_is_retried() {
 /// `PushCmd::LoginEnded`.
 #[test]
 fn an_account_on_hold_registers_after_anothers_end() {
-    if proxied() {
-        return;
-    }
     let (mock, _answers) = named_server("server-1");
     let rk = start(&dirs("push-two-hold"));
     set_token(&rk, PushTokenKind::Apns, "tok-a".into(), APP.into()).unwrap();
@@ -1138,9 +1120,6 @@ fn the_gateway_hint_goes_with_the_login() {
 /// Seen red with the actor starting without the app's token.
 #[test]
 fn a_new_account_registers_the_token_set_before_it() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let _answers = push_routes(&mock);
     let rk = start(&dirs("push-new-account"));
@@ -1161,9 +1140,6 @@ fn a_new_account_registers_the_token_set_before_it() {
 #[cfg(unix)]
 #[test]
 fn no_registration_over_cleartext_the_host_switched_off() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let _answers = push_routes(&mock);
     let rk = start(&dirs("push-cleartext"));

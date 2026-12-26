@@ -3,10 +3,14 @@
 #![allow(clippy::unwrap_used)]
 
 mod common;
+#[path = "../../meteor-ddp/tests/common/proxy.rs"]
+mod proxy;
 
 use common::{http_response, json_ok, self_signed, serve, serve_tls};
-use rocketchat::tls::{fingerprint, probe_certificate};
-use rocketchat::{Error, RestClient, ServerUrl, TlsConfig};
+use proxy::{Manner, TestProxy};
+use rocketchat::proxy::{ProxyFailure, Rules, SignIn};
+use rocketchat::tls::{Fingerprint, fingerprint, probe_certificate};
+use rocketchat::{Error, RestClient, ServerUrl, TlsConfig, TlsContext};
 
 const INFO: &str = r#"{"version":"8.9","success":true}"#;
 
@@ -29,7 +33,7 @@ async fn untrusted_then_pinned() {
     assert_eq!(chain[0].sha256, fp);
     assert!(tls.take_rejected_chain("localhost").is_none(), "taken once");
 
-    let probed = probe_certificate(&server).await.unwrap();
+    let probed = probe_certificate(&server, &tls).await.unwrap();
     assert_eq!(probed[0].sha256, fp);
 
     let pinned = TlsConfig::new().trust("localhost", fp).build().unwrap();
@@ -239,4 +243,126 @@ async fn a_silent_http2_connection_is_given_up() {
         (Duration::from_secs(18)..Duration::from_secs(25)).contains(&took),
         "{took:?}"
     );
+}
+
+/// An `https://` proxy with a certificate of its own for `localhost`.
+async fn secure_proxy(names: &[(&str, u16)]) -> (TestProxy, Fingerprint) {
+    let (cert, key) = self_signed(&["localhost"]);
+    let fp = fingerprint(&cert);
+    let provider = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider();
+    let config = tokio_rustls::rustls::ServerConfig::builder_with_provider(provider.into())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.into()],
+            tokio_rustls::rustls::pki_types::PrivateKeyDer::Pkcs8(key.into()),
+        )
+        .unwrap();
+    let proxy = TestProxy::start_tls(names, Manner::Pass, config.into()).await;
+    (proxy, fp)
+}
+
+/// Behind an `https://` proxy the probe gives the server's certificate, and the proxy's own is
+/// checked as any other: nobody is asked to trust it as the server's.
+#[tokio::test]
+async fn behind_a_proxy_the_probe_sees_the_server() {
+    let (cert, key) = self_signed(&["chat.test"]);
+    let fp = fingerprint(&cert);
+    let (port, log) = serve_tls(cert, key, |_| Some(json_ok(INFO))).await;
+    let server = ServerUrl::parse("https://chat.test").unwrap();
+    let names = [("chat.test", port)];
+
+    let (secure, proxy_fp) = secure_proxy(&names).await;
+    let plain = TestProxy::start(&names, Manner::Pass).await;
+    for (address, trusted, reached) in [
+        (format!("https://localhost:{}", secure.port), true, true),
+        (format!("https://localhost:{}", secure.port), false, false),
+        (format!("http://127.0.0.1:{}", plain.port), false, true),
+        (format!("socks5://127.0.0.1:{}", plain.port), false, true),
+    ] {
+        let mut tls = TlsConfig::new().proxy(Rules::manual(&address, "", SignIn::None));
+        if trusted {
+            tls = tls.trust("localhost", proxy_fp);
+        }
+        let context = tls.clone().build().unwrap();
+        let probed = probe_certificate(&server, &context).await;
+        let asked = RestClient::new(server.clone(), &context)
+            .unwrap()
+            .info()
+            .await;
+        if !reached {
+            for e in [probed.unwrap_err(), asked.unwrap_err()] {
+                assert!(
+                    matches!(e, Error::Proxy(ProxyFailure::Unreachable)),
+                    "{e:?}"
+                );
+            }
+            continue;
+        }
+        assert_eq!(probed.unwrap()[0].sha256, fp, "{address}");
+        // The server's certificate is no failure of the proxy.
+        let e = asked.unwrap_err();
+        assert!(
+            matches!(&e, Error::Certificate { host: Some(h), .. } if h == "chat.test"),
+            "{e:?}"
+        );
+        assert_eq!(
+            context.take_rejected_chain("chat.test").unwrap()[0].sha256,
+            fp
+        );
+        let pinned = tls.trust("chat.test", fp).build().unwrap();
+        let info = RestClient::new(server.clone(), &pinned)
+            .unwrap()
+            .info()
+            .await;
+        assert_eq!(info.unwrap().version.as_deref(), Some("8.9"));
+    }
+    assert_eq!(log.lock().unwrap().len(), 3);
+}
+
+/// The same where the proxy has the server's own name, on another port.
+#[tokio::test]
+async fn a_proxy_of_the_servers_name_is_not_taken_for_it() {
+    let (cert, key) = self_signed(&["localhost"]);
+    let fp = fingerprint(&cert);
+    let (port, _) = serve_tls(cert, key, |_| Some(json_ok(INFO))).await;
+    let server = ServerUrl::parse(&format!("https://localhost:{port}")).unwrap();
+    let (proxy, proxy_fp) = secure_proxy(&[]).await;
+    let address = format!("https://LocalHost:{}", proxy.port);
+    for sign_in in [
+        SignIn::None,
+        SignIn::Basic {
+            user: "ann".into(),
+            password: "x".into(),
+        },
+    ] {
+        let rules = Rules::manual(&address, "<-loopback>", sign_in);
+        let tls = TlsConfig::new().proxy(rules);
+        let info = async |tls: &TlsContext| {
+            let c = RestClient::new(server.clone(), tls).unwrap();
+            c.info().await
+        };
+        // Not trusted, it is the proxy that cannot be reached.
+        let context = tls.clone().build().unwrap();
+        for e in [
+            probe_certificate(&server, &context).await.unwrap_err(),
+            info(&context).await.unwrap_err(),
+        ] {
+            assert!(
+                matches!(e, Error::Proxy(ProxyFailure::Unreachable)),
+                "{e:?}"
+            );
+        }
+        assert!(context.take_rejected_chain("localhost").is_none());
+        // Trusted, the server's certificate is the one to ask about.
+        let trusted = tls.trust("localhost", proxy_fp);
+        let context = trusted.clone().build().unwrap();
+        assert!(info(&context).await.unwrap_err().is_certificate_error());
+        assert!(context.take_rejected_chain("localhost").is_none());
+        let probed = probe_certificate(&server, &context).await.unwrap();
+        assert_eq!(probed[0].sha256, fp);
+        let both = trusted.trust("localhost", fp).build().unwrap();
+        assert_eq!(info(&both).await.unwrap().version.as_deref(), Some("8.9"));
+    }
 }

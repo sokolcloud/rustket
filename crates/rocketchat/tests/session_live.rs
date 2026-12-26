@@ -4,17 +4,22 @@
 
 #![allow(clippy::unwrap_used)]
 
+#[path = "../../meteor-ddp/tests/common/proxy.rs"]
+mod proxy;
+
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use proxy::{Manner, TestProxy};
 use rocketchat::models::{OutgoingMessage, UserStatus};
-use rocketchat::rest::CreateRoom;
+use rocketchat::proxy::{ProxyFailure, Rules, SignIn};
+use rocketchat::rest::{CreateRoom, UploadRequest};
 use rocketchat::session::{
     ChangeKind, ConnectionState, ResyncReason, RoomWatch, Session, SessionEvent, SessionEvents,
     SessionOptions, room_subscriptions,
 };
-use rocketchat::{Credentials, RestClient, ServerUrl, TlsConfig, TlsContext};
+use rocketchat::{ConnectFailureKind, Credentials, RestClient, ServerUrl, TlsConfig, TlsContext};
 use serde_json::{Value, json};
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -152,11 +157,19 @@ where
 }
 
 async fn start(server: &ServerUrl, user: &TempUser) -> (Session, SessionEvents) {
+    start_over(server, user, &tls()).await
+}
+
+async fn start_over(
+    server: &ServerUrl,
+    user: &TempUser,
+    tls: &TlsContext,
+) -> (Session, SessionEvents) {
     let (session, mut events) = tokio::time::timeout(
         WAIT,
         Session::start(
             server.clone(),
-            &tls(),
+            tls,
             user.credentials(),
             SessionOptions::default(),
         ),
@@ -549,6 +562,91 @@ async fn reconnect_emits_resync_and_events_keep_flowing() {
         assert!(r["total"].as_u64().unwrap() >= 2, "{r}");
 
         sa.close().await;
+    })
+    .await;
+}
+
+/// Everything goes through a proxy that wants a sign-in: a login, the live connection, a message
+/// each way, a file. What the proxy then refuses is said to be the proxy's, and the session is
+/// back when it lets it through.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_lives_behind_a_proxy() {
+    with_fixture(|server, fx| async move {
+        let a = fx.user("sa").await;
+        let b = fx.user("sb").await;
+        let rid = shared_channel(&fx, &b, &a).await;
+        let url = server.url();
+        let host = url.host_str().unwrap().to_owned();
+        let port = url.port_or_known_default().unwrap();
+        let manner = Manner::SignIn("ann", "s3cret");
+        let proxy = TestProxy::start(&[(&host, port)], manner.clone()).await;
+        let sign_in = SignIn::Basic {
+            user: "ann".into(),
+            password: "s3cret".into(),
+        };
+        let address = format!("http://127.0.0.1:{}", proxy.port);
+        let rules = Rules::manual(&address, "<-loopback>", sign_in);
+        let tls = TlsConfig::new().proxy(rules).build().unwrap();
+
+        let password = format!("{}-pw", a.username);
+        let rest = RestClient::new(server.clone(), &tls).unwrap();
+        rest.login_password(&a.username, &password, None)
+            .await
+            .unwrap();
+        let a = TempUser { rest, ..a };
+        let (sa, mut ea) = start_over(&server, &a, &tls).await;
+        let _watch = sa.watch_room(&rid).await.unwrap();
+        let theirs = post(&b, &rid, "to behind the proxy").await;
+        let mine = post(&a, &rid, "from behind the proxy").await;
+        for id in [&theirs, &mine] {
+            expect_event(
+                &mut ea,
+                |e| matches!(e, SessionEvent::Message { message, .. } if message.id == *id),
+                WAIT,
+            )
+            .await;
+        }
+        let file = UploadRequest::new("note.txt", "text/plain", vec![b'x'; 200_000]);
+        let sent = a.rest.upload_file(&rid, file).await.unwrap();
+        let there = b.rest.get_message(&sent.id).await.unwrap();
+        assert_eq!(there.id, sent.id);
+        let heads = proxy.heads().join("\n");
+        for way in ["CONNECT ", "/api/v1/login ", "/api/v1/rooms.media/"] {
+            assert!(heads.contains(way), "{way} did not go through the proxy");
+        }
+
+        proxy.set(Manner::Status(502));
+        proxy.cut();
+        let refused = |f: &rocketchat::ConnectFailure| {
+            f.kind == ConnectFailureKind::Proxy(ProxyFailure::Refused)
+        };
+        expect_event(
+            &mut ea,
+            |e| {
+                matches!(e, SessionEvent::Connection(ConnectionState::Reconnecting {
+                    failure: Some(f), ..
+                }) if refused(f))
+            },
+            WAIT,
+        )
+        .await;
+        proxy.set(manner);
+        sa.reconnect_now();
+        expect_event(
+            &mut ea,
+            |e| matches!(e, SessionEvent::Connection(ConnectionState::Connected)),
+            WAIT,
+        )
+        .await;
+        let after = post(&b, &rid, "after the refusal").await;
+        expect_event(
+            &mut ea,
+            |e| matches!(e, SessionEvent::Message { message, .. } if message.id == after),
+            WAIT,
+        )
+        .await;
+        sa.close().await;
+        a.rest.logout().await.unwrap();
     })
     .await;
 }

@@ -19,7 +19,6 @@ use rustket_ffi::{
 use serde_json::{Value, json};
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, TOKEN, WAIT};
-use support::proxied;
 
 /// Polls `fut` from a foreign thread, like `support::block_on_foreign`, but
 /// fails after [`WAIT`] instead of hanging when it never resolves.
@@ -217,9 +216,6 @@ fn logins(mock: &MockRc) -> Vec<Value> {
 
 #[test]
 fn email_code_round_signs_in() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (_rk, account, _dirs) = account_with_store(&mock, "2fa-email", &store);
@@ -249,9 +245,6 @@ fn email_code_round_signs_in() {
 
 #[test]
 fn invalid_code_keeps_prompt() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "2fa-invalid");
     let prompt = email_round(&mock, &account);
@@ -269,9 +262,6 @@ fn invalid_code_keeps_prompt() {
 /// the new expiry (none when the answer names none).
 #[test]
 fn invalid_code_that_mailed_a_new_one_updates_the_prompt() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "2fa-invalid-new-code");
     let prompt = email_round(&mock, &account);
@@ -308,9 +298,6 @@ fn invalid_code_that_mailed_a_new_one_updates_the_prompt() {
 /// earlier delivery can carry the refreshed state in its place.
 #[test]
 fn refreshed_prompt_precedes_the_answer() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "2fa-refresh-order");
     let prompt = email_round(&mock, &account);
@@ -352,9 +339,6 @@ fn refreshed_prompt_precedes_the_answer() {
 /// the expiry and keeps `code_sent`; one with neither keeps the prompt.
 #[test]
 fn invalid_code_with_only_an_expiry_takes_the_expiry() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "2fa-invalid-expiry");
     let prompt = email_round(&mock, &account);
@@ -377,9 +361,6 @@ fn invalid_code_with_only_an_expiry_takes_the_expiry() {
 /// it) changes nothing, even when it says a new code was mailed.
 #[test]
 fn late_refusal_leaves_a_newer_prompt_alone() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "2fa-invalid-late");
     email_round(&mock, &account);
@@ -406,9 +387,6 @@ fn late_refusal_leaves_a_newer_prompt_alone() {
 /// new code, shows in the prompt, and the new code signs in.
 #[test]
 fn too_many_wrong_codes_keeps_the_prompt() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "2fa-max-attempts");
     let prompt = email_round(&mock, &account);
@@ -442,9 +420,6 @@ fn too_many_wrong_codes_keeps_the_prompt() {
 
 #[test]
 fn second_challenge_replaces_prompt() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "2fa-second");
     let first = email_round(&mock, &account);
@@ -470,9 +445,6 @@ fn second_challenge_replaces_prompt() {
 
 #[test]
 fn password_method_sends_the_password_digest() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "2fa-password");
     mock.push_login(challenge("password", &["password"]));
@@ -490,9 +462,6 @@ fn password_method_sends_the_password_digest() {
 
 #[test]
 fn resend_email_code() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "2fa-resend");
     assert_eq!(resend(&account), Err(FfiError::NoLoginInProgress));
@@ -535,9 +504,6 @@ fn resend_email_code() {
 /// round it was asked for.
 #[test]
 fn resend_while_a_submission_is_in_flight() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "2fa-resend-busy");
     mock.route(
@@ -570,9 +536,6 @@ fn resend_while_a_submission_is_in_flight() {
 /// the refusal's expiry is that code's and is taken.
 #[test]
 fn failed_resend_keeps_the_refusal_expiry() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "failed-resend");
     mock.route(
@@ -613,9 +576,6 @@ fn failed_resend_keeps_the_refusal_expiry() {
 /// sent after the resend takes its expiry and keeps `code_sent`.
 #[test]
 fn refusal_after_a_resend_keeps_the_resent_prompt() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "2fa-resend-refused");
     mock.route(
@@ -663,9 +623,6 @@ fn refusal_after_a_resend_keeps_the_resent_prompt() {
 /// challenge) returns `Ok` and leaves the prompt shown then alone.
 #[test]
 fn late_resend_leaves_a_newer_prompt_alone() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "2fa-resend-late");
     let resends = || {
@@ -718,9 +675,6 @@ fn late_resend_leaves_a_newer_prompt_alone() {
 
 #[test]
 fn cancel_forgets_request_and_revokes_late_success() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "2fa-cancel");
     let gate = Gate::new();
@@ -754,9 +708,6 @@ fn cancel_forgets_request_and_revokes_late_success() {
 /// signed out again on the server.
 #[test]
 fn login_succeeding_after_the_account_ended_is_revoked() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "2fa-ended");
     let gate = Gate::new();
@@ -775,9 +726,6 @@ fn login_succeeding_after_the_account_ended_is_revoked() {
 
 #[test]
 fn rate_limited_carries_retry_after() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "2fa-rate");
     let prompt = email_round(&mock, &account);
@@ -796,9 +744,6 @@ fn rate_limited_carries_retry_after() {
 
 #[test]
 fn submit_is_refused_without_a_round_with_an_empty_code_and_while_in_flight() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "2fa-refused");
     assert_eq!(submit(&account, "123456"), Err(FfiError::NoLoginInProgress));
@@ -830,9 +775,6 @@ fn submit_is_refused_without_a_round_with_an_empty_code_and_while_in_flight() {
 
 #[test]
 fn code_never_reaches_snapshots_errors_or_logs() {
-    if proxied() {
-        return;
-    }
     const CODE: &str = "580341";
     const PASSWORD_CODE: &str = "Pa55-2fa-7c1d";
     let logs = logs();
@@ -906,9 +848,6 @@ fn code_never_reaches_snapshots_errors_or_logs() {
 
 #[test]
 fn reload_login_options_returns_the_options() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "options-reload");
     let held = account.state().login.unwrap().options.unwrap();
@@ -940,9 +879,6 @@ fn held_info(mock: &MockRc, gate: &Gate) -> Arc<AtomicUsize> {
 
 #[test]
 fn reload_login_options_shares_one_fetch() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "options-shared");
     // Changed after the probe: only the fetch shows it.
@@ -975,9 +911,6 @@ fn reload_login_options_shares_one_fetch() {
 
 #[test]
 fn reload_login_options_returns_the_fetch_error() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "options-error");
     mock.route(
@@ -995,9 +928,6 @@ fn reload_login_options_returns_the_fetch_error() {
 
 #[test]
 fn reload_login_options_is_refused_when_signed_in() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "options-signed-in");
     let rec = Recorder::new();
@@ -1014,9 +944,6 @@ fn reload_login_options_is_refused_when_signed_in() {
 /// The sign-in ends the fetch too. Seen red with it left running.
 #[test]
 fn reload_login_options_is_cancelled_by_a_sign_in() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "options-cancelled");
     let infos = || mock.requests_to("GET", "/api/info").len();
@@ -1037,9 +964,6 @@ fn reload_login_options_is_cancelled_by_a_sign_in() {
 /// ended by the retry, and with its success ending the retry.
 #[test]
 fn success_of_an_older_options_fetch_is_applied_while_none_are_held() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, dirs) = account_on(&mock, "options-older");
     drop((rk, account));

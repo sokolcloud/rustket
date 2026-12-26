@@ -22,7 +22,7 @@ use support::find::Scripted;
 use support::mock_rc::{Gate, MockRc, Reply, UID};
 use support::rooms::*;
 use support::saved::{complete_cache, saved_dir, wait_look};
-use support::{block_on_foreign, dirs, proxied};
+use support::{block_on_foreign, dirs};
 
 const SEND: &str = "/api/v1/chat.sendMessage";
 const RUN: &str = "/api/v1/commands.run";
@@ -282,9 +282,6 @@ const NOT_SENT: ErrorKind = ErrorKind::Refused {
 /// without the question before the retry (two sends).
 #[test]
 fn a_message_on_its_way_comes_back_and_is_there_once() {
-    if proxied() {
-        return;
-    }
     let mut w = world("unsent-way");
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
@@ -330,9 +327,6 @@ fn a_message_on_its_way_comes_back_and_is_there_once() {
 /// while another writer keeps the database busy. Red without either wait.
 #[test]
 fn nothing_leaves_before_it_is_on_the_disk() {
-    if proxied() {
-        return;
-    }
     let w = world("unsent-order");
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
@@ -363,9 +357,6 @@ fn nothing_leaves_before_it_is_on_the_disk() {
 /// and goes out once under its id.
 #[test]
 fn a_failed_message_comes_back_at_its_place() {
-    if proxied() {
-        return;
-    }
     let mut w = world("unsent-failed");
     let r = w.run();
     let (room, obs) = look_at(&r, QUIET);
@@ -411,9 +402,6 @@ fn a_failed_message_comes_back_at_its_place() {
 /// with the retry sent without its gate.
 #[test]
 fn a_retry_leaves_after_the_disk_knows_of_it() {
-    if proxied() {
-        return;
-    }
     let w = world("unsent-retry-order");
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
@@ -459,9 +447,6 @@ fn a_retry_leaves_after_the_disk_knows_of_it() {
 /// reaches: a message between the two is found.
 #[test]
 fn a_kept_row_above_the_page_hides_no_message() {
-    if proxied() {
-        return;
-    }
     let mut w = world("unsent-above");
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
@@ -519,9 +504,6 @@ fn a_kept_row_above_the_page_hides_no_message() {
 /// goes and does not come back.
 #[test]
 fn a_retry_meets_what_happened_meanwhile() {
-    if proxied() {
-        return;
-    }
     let mut w = world("unsent-meanwhile");
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
@@ -569,9 +551,6 @@ fn a_retry_meets_what_happened_meanwhile() {
 /// and nothing is sent.
 #[test]
 fn a_retry_without_an_answer_sends_nothing() {
-    if proxied() {
-        return;
-    }
     let mut w = world("unsent-no-answer");
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
@@ -600,9 +579,6 @@ fn a_retry_without_an_answer_sends_nothing() {
 /// encrypted room nothing of the text is on the disk.
 #[test]
 fn drafts_come_back_and_those_of_an_encrypted_room_do_not() {
-    if proxied() {
-        return;
-    }
     let mut w = world("unsent-drafts");
     let _threads = ThreadRoutes::install(&w.mock, &w.rooms);
     let r = w.run();
@@ -656,9 +632,6 @@ fn drafts_come_back_and_those_of_an_encrypted_room_do_not() {
 /// `commands::done`.
 #[test]
 fn a_command_that_fails_is_a_draft_again() {
-    if proxied() {
-        return;
-    }
     let mut w = world("unsent-command");
     let _threads = ThreadRoutes::install(&w.mock, &w.rooms);
     let run = commands(&w);
@@ -704,9 +677,6 @@ fn a_command_that_fails_is_a_draft_again() {
 /// host left as the draft is not doubled.
 #[test]
 fn only_a_failed_command_is_a_draft() {
-    if proxied() {
-        return;
-    }
     let w = world("unsent-command-ends");
     let run = commands(&w);
     let r = w.run();
@@ -732,9 +702,6 @@ fn only_a_failed_command_is_a_draft() {
 /// A suspension ends the calls that wait: their texts are drafts, in order.
 #[test]
 fn commands_that_waited_for_their_turn_are_drafts() {
-    if proxied() {
-        return;
-    }
     let w = world("unsent-command-suspended");
     let run = commands(&w);
     let r = w.run();
@@ -770,9 +737,6 @@ fn commands_that_waited_for_their_turn_are_drafts() {
 /// when its answer comes into the next session of the same user.
 #[test]
 fn a_command_that_ends_after_a_sign_out_is_no_draft() {
-    if proxied() {
-        return;
-    }
     let w = world("unsent-command-signout");
     let run = commands(&w);
     let r = w.run();
@@ -804,9 +768,6 @@ fn a_command_that_ends_after_a_sign_out_is_no_draft() {
 /// nothing of it is on the disk.
 #[test]
 fn a_command_of_an_encrypted_room_stays_off_the_disk() {
-    if proxied() {
-        return;
-    }
     let mut w = world("unsent-command-sealed");
     commands(&w);
     let r = w.run();
@@ -829,9 +790,6 @@ fn a_command_of_an_encrypted_room_stays_off_the_disk() {
 /// A host that did not ask for it finds its drafts as it left them.
 #[test]
 fn a_host_that_does_not_ask_gets_no_command_back() {
-    if proxied() {
-        return;
-    }
     let w = world("unsent-command-off");
     let run = commands(&w);
     let r = run_with(&w.dirs, &w.store, false);
@@ -849,9 +807,6 @@ fn a_host_that_does_not_ask_gets_no_command_back() {
 /// bytes of the files too.
 #[test]
 fn a_room_that_turns_encrypted_loses_its_rows() {
-    if proxied() {
-        return;
-    }
     let w = world("unsent-turns");
     let r = w.run();
     let turns = |rid: &str, marker: &str| {
@@ -877,9 +832,6 @@ fn a_room_that_turns_encrypted_loses_its_rows() {
 /// kept is deleted and not shown.
 #[test]
 fn a_host_that_does_not_ask_keeps_nothing() {
-    if proxied() {
-        return;
-    }
     let mut w = world("unsent-off");
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
@@ -912,9 +864,6 @@ fn a_host_that_does_not_ask_keeps_nothing() {
 /// files are gone, and the next user finds nothing of it.
 #[test]
 fn a_session_the_server_ends_says_what_it_drops() {
-    if proxied() {
-        return;
-    }
     let w = world("unsent-forced");
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
@@ -969,9 +918,6 @@ fn unsent(r: &Run) -> Unsent {
 /// numbers of messages and drafts, and then there is nothing more.
 #[test]
 fn what_a_sign_out_would_delete_is_counted() {
-    if proxied() {
-        return;
-    }
     let w = world("unsent-count");
     let _threads = ThreadRoutes::install(&w.mock, &w.rooms);
     let r = w.run();
@@ -1050,9 +996,6 @@ fn what_a_sign_out_would_delete_is_counted() {
 /// process left counts.
 #[test]
 fn what_an_earlier_process_left_is_counted() {
-    if proxied() {
-        return;
-    }
     let mut w = world("unsent-count-kept");
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
@@ -1075,9 +1018,6 @@ fn what_an_earlier_process_left_is_counted() {
 /// and, unless the room is encrypted, the file's; never its path.
 #[test]
 fn a_cut_upload_is_told_once() {
-    if proxied() {
-        return;
-    }
     let mut w = world("unsent-upload");
     let r = w.run();
     let (room, obs) = look_at(&r, QUIET);
@@ -1146,9 +1086,6 @@ fn a_cut_upload_is_told_once() {
 /// before the load is refused, and the row stays.
 #[test]
 fn nothing_is_sent_again_on_saved_data() {
-    if proxied() {
-        return;
-    }
     let mut w = world("unsent-saved");
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
@@ -1173,9 +1110,6 @@ fn nothing_is_sent_again_on_saved_data() {
 /// (`saved_rows`), and with a reload that drops the pending rows too.
 #[test]
 fn a_reload_keeps_the_row_and_its_retry() {
-    if proxied() {
-        return;
-    }
     let mut w = world("unsent-reload");
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
@@ -1226,9 +1160,6 @@ fn a_reload_keeps_the_row_and_its_retry() {
 #[test]
 fn a_yes_to_readable_text_is_none_to_the_disk() {
     use rustket_ffi::{SendAvailability, UnencryptedReason};
-    if proxied() {
-        return;
-    }
     let mut w = world("unsent-agreed");
     let r = w.run();
     let (room, obs) = look_at(&r, QUIET);

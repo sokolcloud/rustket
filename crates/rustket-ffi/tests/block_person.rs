@@ -22,7 +22,6 @@ use support::find::{
     DM_BOB, Scripted, fixture_reply, permission_changed, permissions, serve_rooms,
 };
 use support::mock_rc::{Gate, Reply, UID, method_path};
-use support::proxied;
 use support::rooms::*;
 
 /// Bounds a window in which something must not happen.
@@ -248,9 +247,6 @@ fn sub_now(s: &Setup, mut doc: Value) {
 /// user's own card, never a room of several people as "the" direct room.
 #[test]
 fn the_card_offers_block_in_any_room() {
-    if proxied() {
-        return;
-    }
     let three = "r-dm-three";
     let mut group = dm_room(three, json!([UID, BOB, "u-carol"]));
     group["usernames"] = json!(["alice", "bob", "carol"]);
@@ -309,9 +305,6 @@ fn the_card_offers_block_in_any_room() {
 /// unblock leaves the ignoring; what is done already is not sent again.
 #[test]
 fn a_block_from_a_room_ignores_and_blocks() {
-    if proxied() {
-        return;
-    }
     let (s, _r) = world("block-person-known", None, known());
     s.account
         .set_room_action_wait_for_tests(Duration::from_secs(60));
@@ -363,9 +356,6 @@ fn a_block_from_a_room_ignores_and_blocks() {
 /// now (the card's may be an old one), its members checked, and stays.
 #[test]
 fn a_block_makes_the_direct_room() {
-    if proxied() {
-        return;
-    }
     let (s, r) = world("block-person-made", None, Vec::new());
     r.details.users_info.push(user(BOB, "robert"));
     assert_eq!(
@@ -401,9 +391,6 @@ fn a_block_makes_the_direct_room() {
 /// message in it stays in the list, and so does one that was there before.
 #[test]
 fn only_an_empty_room_made_for_the_block_is_hidden() {
-    if proxied() {
-        return;
-    }
     let (s, r) = world("block-person-not-hidden", None, Vec::new());
     r.hide.push(failed("error-not-allowed"));
     assert_eq!(block_bob(&s), done(BlockIgnore::Ignored));
@@ -434,9 +421,6 @@ fn only_an_empty_room_made_for_the_block_is_hidden() {
 /// call does only what is left.
 #[test]
 fn a_refused_direct_room_leaves_the_ignoring() {
-    if proxied() {
-        return;
-    }
     let (s, r) = world("block-person-refused", None, Vec::new());
     r.create.push(failed("error-not-allowed"));
     let half = block_bob(&s).unwrap();
@@ -462,9 +446,6 @@ fn a_refused_direct_room_leaves_the_ignoring() {
 /// the next call does what the state does not show.
 #[test]
 fn a_lost_answer_is_finished_by_the_next_call() {
-    if proxied() {
-        return;
-    }
     let (s, r) = world("block-person-lost", None, Vec::new());
     let unknown = |k: &ErrorKind| matches!(k, ErrorKind::Network | ErrorKind::Timeout);
     r.ignore.push(Reply::cut());
@@ -501,9 +482,6 @@ fn a_lost_answer_is_finished_by_the_next_call() {
 /// the person is blocked, and the call says so.
 #[test]
 fn a_lost_answer_the_state_disproves_is_no_failure() {
-    if proxied() {
-        return;
-    }
     let (s, r) = world("block-person-lost-shown", None, known());
     for on in [true, false] {
         let gate = Gate::new();
@@ -530,9 +508,6 @@ fn a_lost_answer_the_state_disproves_is_no_failure() {
 /// never blocked in.
 #[test]
 fn only_the_room_of_the_two_is_blocked_in() {
-    if proxied() {
-        return;
-    }
     let (s, r) = world("block-person-wrong", None, Vec::new());
     let block = || block_person(&s, BOB, "bob", None, true);
     for uids in [
@@ -566,9 +541,6 @@ fn fixture_reply_status(name: &str) -> Reply {
 /// nothing is sent. An unblock needs the room.
 #[test]
 fn refusals_send_nothing() {
-    if proxied() {
-        return;
-    }
     let (s, _r) = world("block-person-self", None, Vec::new());
     let main = Some(MAIN);
     for (uid, name) in [
@@ -606,9 +578,6 @@ fn refusals_send_nothing() {
 /// are blocked all the same, and the outcome says that nothing is collapsed.
 #[test]
 fn somebody_who_left_the_room_is_blocked() {
-    if proxied() {
-        return;
-    }
     let (s, r) = world("block-person-left", None, known());
     r.ignore.push(failed("error-invalid-subscription"));
     assert_eq!(block_bob(&s), done(BlockIgnore::Refused));
@@ -622,9 +591,6 @@ fn somebody_who_left_the_room_is_blocked() {
 /// refusal of the block is one.
 #[test]
 fn before_8_6_the_method_blocks() {
-    if proxied() {
-        return;
-    }
     let (s, _r) = world("block-person-old", Some("8.5.0"), Vec::new());
     assert_eq!(block_bob(&s), done(BlockIgnore::Ignored));
     let frames: Vec<Value> = s
@@ -651,9 +617,6 @@ fn before_8_6_the_method_blocks() {
 /// same person waits for them and has the last word.
 #[test]
 fn the_steps_go_on_without_their_caller() {
-    if proxied() {
-        return;
-    }
     let (s, r) = world("block-person-cancelled", None, known());
     let gate = Gate::new();
     r.ignore.push(ok().held(&gate));
@@ -681,9 +644,6 @@ fn the_steps_go_on_without_their_caller() {
 /// later step goes out, also under the next sign-in.
 #[test]
 fn a_sign_out_stops_the_steps() {
-    if proxied() {
-        return;
-    }
     let (s, r) = world("block-person-sign-out", None, Vec::new());
     let gate = Gate::new();
     r.create

@@ -598,20 +598,6 @@ fn wait_within(limit: Duration, what: &str, cond: impl Fn() -> bool) {
     }
 }
 
-/// The facade's client would ask a proxy of the environment for 127.0.0.1.
-fn proxied() -> bool {
-    let set = |name: &str| std::env::var(name).is_ok_and(|v| !v.trim().is_empty());
-    let names = ["HTTP_PROXY", "ALL_PROXY", "http_proxy", "all_proxy"];
-    let no_proxy = ["NO_PROXY", "no_proxy"]
-        .iter()
-        .any(|n| std::env::var(n).is_ok_and(|v| v.contains("127.0.0.1") || v.trim() == "*"));
-    let proxied = names.into_iter().any(set) && !no_proxy;
-    if proxied {
-        eprintln!("skipped: a proxy is set in the environment");
-    }
-    proxied
-}
-
 fn now_ms() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     i64::try_from(since.as_millis()).unwrap()
@@ -731,9 +717,6 @@ fn mail(code_sent: bool, expires_at_ms: Option<i64>) -> TwoFactorPrompt {
 
 #[test]
 fn every_sign_in_scene_offers_the_form_alone_and_refuses_the_wrong_password() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     for scene in [
         "sign-in",
@@ -765,9 +748,6 @@ fn every_sign_in_scene_offers_the_form_alone_and_refuses_the_wrong_password() {
 
 #[test]
 fn sign_in_and_out() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("sign-in");
     let app = App::new(&url);
@@ -806,9 +786,6 @@ fn a_logout_revokes_its_own_token_only() {
 
 #[test]
 fn a_code_of_the_app() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let app = App::new(&p.server("two-factor-app").1);
     for right in ["123456", "ABCD-1234"] {
@@ -836,9 +813,6 @@ fn a_code_of_the_app() {
 
 #[test]
 fn a_mailed_code_is_refused_five_times_and_then_needs_a_new_mail() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let app = App::new(&p.server("two-factor-mail").1);
     let before = now_ms();
@@ -870,9 +844,6 @@ fn a_mailed_code_is_refused_five_times_and_then_needs_a_new_mail() {
 
 #[test]
 fn a_cancelled_round_leaves_its_mail() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let app = App::new(&p.server("two-factor-mail").1);
     assert_eq!(app.challenge(), mail(true, None));
@@ -887,9 +858,6 @@ fn a_cancelled_round_leaves_its_mail() {
 
 #[test]
 fn a_mail_that_was_there_before() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let app = App::new(&p.server("two-factor-mail-old").1);
     let before = now_ms();
@@ -907,9 +875,6 @@ fn a_mail_that_was_there_before() {
 
 #[test]
 fn an_expired_code_brings_a_new_mail_with_the_next_one() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let app = App::new(&p.server("two-factor-mail-expired").1);
     let prompt = app.challenge();
@@ -932,9 +897,6 @@ fn an_expired_code_brings_a_new_mail_with_the_next_one() {
 
 #[test]
 fn the_password_as_the_second_factor() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let app = App::new(&p.server("two-factor-password").1);
     let prompt = app.challenge();
@@ -948,9 +910,6 @@ fn the_password_as_the_second_factor() {
 
 #[test]
 fn a_user_without_keys_gets_them_and_an_unsaved_password_until_the_logout() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("new-keys");
     let app = App::new(&url);
@@ -1009,9 +968,6 @@ fn the_routes_of_the_keys_answer_a_session() {
 
 #[test]
 fn an_app_leaves_no_folder_behind() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (_, url) = p.server("sign-in");
     // Let go while the sign-in opens the offline cache.
@@ -1068,9 +1024,6 @@ impl Program {
 /// makes it, and working again afterwards.
 #[test]
 fn answers_on_command() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("two-factor-mail");
     let app = Arc::new(App::new(&url));
@@ -1212,9 +1165,6 @@ fn the_token_of_a_link_is_good_until_its_session_signs_out() {
 /// The link that a test builds from the answer of `start`.
 #[test]
 fn a_token_link_names_its_account_and_the_look_up_can_fail() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let started = p.ok("POST", "/__mock/start?scene=sign-in");
     let field = |name: &str| started[name].as_str().unwrap().to_owned();
@@ -1244,9 +1194,6 @@ fn a_token_link_names_its_account_and_the_look_up_can_fail() {
 
 #[test]
 fn the_server_ends_the_session() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("sign-in");
     let app = App::new(&url);
@@ -1458,9 +1405,6 @@ const WITH_SERVICES: [&str; 3] = ["services", "services-modern", "services-only"
 
 #[test]
 fn the_scenes_with_services_offer_them_in_order() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let long = "Sign-in of the Northern Research and Development Departments";
     assert_eq!(long.chars().count(), 60);
@@ -1515,9 +1459,6 @@ fn addresses(v: &Value, into: &mut Vec<String>) {
 /// A tap in a public test run must not reach a real site.
 #[test]
 fn no_login_service_or_page_names_an_address_outside_the_loopback() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (_, scenes) = p.call("POST", "/__mock/start");
     let scenes = scenes["scenes"].as_array().unwrap();
@@ -1564,9 +1505,6 @@ fn no_login_service_or_page_names_an_address_outside_the_loopback() {
 
 #[test]
 fn the_web_app_hands_its_session_over() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     for scene in WITH_SERVICES {
         let (_, url) = p.server(scene);
@@ -1609,9 +1547,6 @@ fn the_web_app_hands_its_session_over() {
 
 #[test]
 fn legacy_oauth_comes_back_by_a_link_of_its_own() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (_, url) = p.server("services");
     let app = App::new(&url);
@@ -1646,9 +1581,6 @@ fn legacy_oauth_comes_back_by_a_link_of_its_own() {
 
 #[test]
 fn modern_oauth_comes_back_by_a_token_link() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (_, url) = p.server("services-modern");
     let app = App::new(&url);
@@ -1671,9 +1603,6 @@ fn modern_oauth_comes_back_by_a_token_link() {
 
 #[test]
 fn a_pop_up_service_starts_in_the_web_app() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (_, url) = p.server("services-modern");
     let app = App::new(&url);
@@ -1704,9 +1633,6 @@ impl Program {
 
 #[test]
 fn cas_comes_back_by_the_poll() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     for scene in ["services", "services-modern"] {
         let (id, url) = p.server(scene);
@@ -1726,9 +1652,6 @@ fn cas_comes_back_by_the_poll() {
 
 #[test]
 fn flagged_saml_needs_continue_from_browser() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (id, url) = p.server("services");
     let app = App::new(&url);
@@ -1752,9 +1675,6 @@ fn flagged_saml_needs_continue_from_browser() {
 
 #[test]
 fn unflagged_saml_comes_back_by_its_link() {
-    if proxied() {
-        return;
-    }
     let p = Program::start();
     let (_, url) = p.server("services-modern");
     let app = App::new(&url);

@@ -25,9 +25,9 @@ use rustket_ffi::{
 };
 use serde_json::{Value, json};
 use support::account::*;
+use support::block_on_foreign;
 use support::mock_rc::{Gate, MockRc, Reply, Request, UID, fixture};
 use support::rooms::{BOB, ENC, RoomRec, RoomsMock, T0, call, iso, message, open};
-use support::{block_on_foreign, proxied};
 
 /// Key loading runs unoptimised in the test build.
 const KEYS_WAIT: Duration = Duration::from_secs(120);
@@ -391,9 +391,6 @@ fn gets(mock: &MockRc, path: &str) -> usize {
 /// the rows built without the marked addresses (no file row).
 #[test]
 fn a_received_file_shows_and_downloads_decrypted() {
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock();
     let link = captured_link();
     let plain = content("hedgewick-plain", 150_000);
@@ -463,9 +460,6 @@ fn a_received_file_shows_and_downloads_decrypted() {
 /// the disk is not: after a restart the download answers without a request.
 #[test]
 fn a_downloaded_file_is_found_after_a_restart() {
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock();
     let link = captured_link();
     let s = seal(b"hedgewick-again");
@@ -521,9 +515,6 @@ fn a_downloaded_file_is_found_after_a_restart() {
 /// with the hash check skipped (the file was kept).
 #[test]
 fn damaged_files_keep_nothing() {
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock();
     let link = captured_link();
     let plain = content("hedgewick-damaged", 100_000);
@@ -600,9 +591,6 @@ fn damaged_files_keep_nothing() {
 /// the first one's file).
 #[test]
 fn a_missing_key_is_refused_without_a_request() {
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock();
     let link = captured_link();
     let s = seal(b"hedgewick-key");
@@ -653,9 +641,6 @@ fn a_missing_key_is_refused_without_a_request() {
 /// (a part file stayed).
 #[test]
 fn cancelled_and_signed_out_downloads_keep_nothing() {
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock();
     let link = captured_link();
     let plain = content("hedgewick-cancel", 100_000);
@@ -700,9 +685,6 @@ fn cancelled_and_signed_out_downloads_keep_nothing() {
 fn only_decrypted_messages_offer_files() {
     use support::rooms::BOB as BOB_ID;
 
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock();
     let link = captured_link();
     let s = seal(b"hedgewick-only");
@@ -755,9 +737,6 @@ fn only_decrypted_messages_offer_files() {
 /// check ignored (the tampered picture was answered).
 #[test]
 fn encrypted_pictures_preview_in_memory() {
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock();
     let small = content("hedgewick-png", 20_000);
     let big = vec![7u8; 9 * 1024 * 1024];
@@ -890,9 +869,6 @@ fn encrypted_pictures_preview_in_memory() {
 fn the_files_list_decrypts_what_it_can() {
     use support::details::{GROUP_FILES_PATH, page};
 
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock();
     let plain = content("hedgewick-listed", 30_000);
     let s = seal(&plain);
@@ -1098,9 +1074,6 @@ fn send_file_as(
 /// cannot be a picture's or the file is none.
 #[test]
 fn an_encrypted_picture_carries_its_sides() {
-    if proxied() {
-        return;
-    }
     for (name, width, height, says) in [
         (
             "photo.jpg",
@@ -1208,9 +1181,6 @@ fn encrypted_uploads(media: &[Request]) -> Vec<Vec<u8>> {
 /// upload kept for encrypted rooms (the name and the words in the request).
 #[test]
 fn an_encrypted_upload_sends_only_ciphertext() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (mock, _rooms) = mock();
     upload_routes(&mock, None);
@@ -1320,9 +1290,6 @@ fn flushed_log(logs: &Logs, marker: &str) -> Vec<String> {
 /// with the temporary file left to the next start's sweep.
 #[test]
 fn the_temporary_file_goes_on_every_end() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock();
     upload_routes(
         &mock,
@@ -1383,9 +1350,6 @@ fn the_temporary_file_goes_on_every_end() {
 /// files of the account directory.
 #[test]
 fn the_start_sweeps_a_left_temporary_file() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock();
     upload_routes(&mock, None);
     let r = reader(&mock, "e2e-files-sweep", true);
@@ -1421,9 +1385,6 @@ fn the_start_sweeps_a_left_temporary_file() {
 /// the header's rule left to the text rule.
 #[test]
 fn refused_uploads_send_nothing() {
-    if proxied() {
-        return;
-    }
     let (srv, _rooms) = mock();
     srv.set_setting("E2E_Enable_Encrypt_Files", json!(false));
     upload_routes(&srv, None);
@@ -1530,9 +1491,6 @@ fn two_run_one_waits(mock: &MockRc, r: &Reader) -> [String; 3] {
 /// media step (the upload failed).
 #[test]
 fn a_suspension_lets_an_encrypted_upload_finish_encrypted() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock();
     let gate = Gate::new();
     upload_routes(&mock, Some(held_media(&gate)));
@@ -1575,9 +1533,6 @@ fn a_suspension_lets_an_encrypted_upload_finish_encrypted() {
 /// Seen red with the key asked for at the start alone (`EncryptionRequired`).
 #[test]
 fn a_waiting_encrypted_upload_starts_while_suspended() {
-    if proxied() {
-        return;
-    }
     for allow in [false, true] {
         let (mock, _rooms) = mock();
         mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(allow));
@@ -1607,9 +1562,6 @@ fn a_waiting_encrypted_upload_starts_while_suspended() {
 /// Seen red with `kept_key_serves` only without a manager.
 #[test]
 fn a_sealed_upload_waiting_at_the_resume_is_not_refused() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock();
     let gate = Gate::new();
     upload_routes(&mock, Some(held_media(&gate)));
@@ -1647,9 +1599,6 @@ fn a_sealed_upload_waiting_at_the_resume_is_not_refused() {
 /// resume it encrypts the file again and posts it.
 #[test]
 fn a_retry_while_suspended_is_refused() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock();
     upload_routes(
         &mock,
@@ -1691,9 +1640,6 @@ fn a_retry_while_suspended_is_refused() {
 /// to the setting.
 #[test]
 fn file_encryption_switched_off_fails_a_sealed_waiting_file_while_suspended() {
-    if proxied() {
-        return;
-    }
     for allow in [false, true] {
         let (mock, _rooms) = mock();
         mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(allow));
@@ -1746,9 +1692,6 @@ fn only_encrypted_confirms(mock: &MockRc, n: usize) {
 /// The two that were on their way as they are get no confirm.
 #[test]
 fn a_plain_upload_never_goes_into_a_room_that_blocks_it_while_suspended() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock();
     mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
     mock.set_setting("E2E_Enable_Encrypt_Files", json!(false));
@@ -1794,9 +1737,6 @@ fn a_plain_upload_never_goes_into_a_room_that_blocks_it_while_suspended() {
 /// are cleared with the workspace, and a room that is gone ends its own.
 #[test]
 fn a_sign_out_while_suspended_keeps_no_key() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock();
     let gate = Gate::new();
     upload_routes(&mock, Some(held_media(&gate)));
@@ -1854,9 +1794,6 @@ fn failed_with(rows: &[UploadRow], id: &str, kind: &ErrorKind) -> bool {
 /// its name and words in the request).
 #[test]
 fn a_file_accepted_encrypted_never_goes_out_plain() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock();
     mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
     let gate = Gate::new();
@@ -1907,9 +1844,6 @@ fn a_file_accepted_encrypted_never_goes_out_plain() {
 /// a retry sends them encrypted.
 #[test]
 fn a_file_accepted_plain_goes_encrypted_when_the_room_asks_at_its_start() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock();
     mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
     mock.set_setting("E2E_Enable_Encrypt_Files", json!(false));
@@ -1976,9 +1910,6 @@ fn a_file_accepted_plain_goes_encrypted_when_the_room_asks_at_its_start() {
 #[test]
 fn files_wait_with_the_question() {
     use rustket_ffi::{Refusal, SendAvailability, UnencryptedReason::RoomOff};
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock();
     let gate = Gate::new();
     upload_routes(&mock, Some(held_media(&gate)));
@@ -2078,9 +2009,6 @@ fn files_wait_with_the_question() {
 /// leaving the row's old failure (`Server`).
 #[test]
 fn a_sealed_retry_is_refused_and_sends_nothing() {
-    if proxied() {
-        return;
-    }
     for allow_unencrypted in [true, false] {
         let (mock, _rooms) = mock();
         mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(allow_unencrypted));
@@ -2167,9 +2095,6 @@ fn a_sealed_retry_is_refused_and_sends_nothing() {
 /// the registry did not mark kept.
 #[test]
 fn marked_addresses_only_where_the_pass_put_them() {
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock();
     let small = content("hedgewick-png", 20_000);
     let s_small = seal(&small);
@@ -2256,9 +2181,6 @@ fn marked_addresses_only_where_the_pass_put_them() {
 /// over the sign-out (the old address downloaded the file).
 #[test]
 fn a_sign_out_forgets_the_file_keys() {
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock();
     let link = captured_link();
     let s = seal(b"hedgewick-forget");
@@ -2392,9 +2314,6 @@ fn agree_room_off(room: &Arc<Room>) -> Result<(), FfiError> {
 #[test]
 fn a_file_that_goes_out_readable_needs_a_yes_of_its_own() {
     use rustket_ffi::{Refusal, SendEncryption};
-    if proxied() {
-        return;
-    }
     let changed = || FfiError::Refused {
         refusal: Refusal::EncryptionChanged,
     };
@@ -2442,9 +2361,6 @@ fn a_file_that_goes_out_readable_needs_a_yes_of_its_own() {
 #[test]
 fn a_waiting_file_does_not_go_readable_into_an_encrypted_room() {
     use rustket_ffi::Refusal::EncryptionChanged;
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock_with(false);
     let gate = Gate::new();
     upload_routes(&mock, Some(held_media(&gate)));
@@ -2489,9 +2405,6 @@ fn a_waiting_file_does_not_go_readable_into_an_encrypted_room() {
 #[test]
 fn the_yes_to_a_missing_key_is_the_waiting_files_yes() {
     use rustket_ffi::{SendAvailability, UnencryptedReason::NoKey};
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock();
     mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
     let gate = Gate::new();
@@ -2535,9 +2448,6 @@ fn the_yes_to_a_missing_key_is_the_waiting_files_yes() {
 /// looking at the question only, and without `asks` set by a refused retry.
 #[test]
 fn only_a_file_the_question_stopped_waits_for_the_yes() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock();
     let gate = Gate::new();
     let broken = Reply::json(500, json!({"success": false, "error": "broken"}));
@@ -2592,9 +2502,6 @@ fn only_a_file_the_question_stopped_waits_for_the_yes() {
 /// file sent then does (refused with nothing sent, encrypted, plain).
 #[test]
 fn the_header_tells_how_files_go() {
-    if proxied() {
-        return;
-    }
     let (mock, _rooms) = mock();
     upload_routes(&mock, None);
     let r = reader(&mock, "e2e-files-table", true);
@@ -2744,9 +2651,6 @@ fn the_header_tells_how_files_go() {
 /// leave the first, and the row would open that other file.
 #[test]
 fn a_marker_under_a_marker_gives_no_address() {
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock();
     let small = content("hedgewick-png", 20_000);
     let s_small = seal(&small);
@@ -2795,9 +2699,6 @@ fn a_marker_under_a_marker_gives_no_address() {
 /// the parsing.
 #[test]
 fn a_mark_that_appears_when_parsed_gives_no_address() {
-    if proxied() {
-        return;
-    }
     let (mock, rooms) = mock();
     let small = content("hedgewick-png", 20_000);
     let s_small = seal(&small);

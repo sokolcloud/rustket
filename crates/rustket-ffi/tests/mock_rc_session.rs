@@ -15,7 +15,6 @@ use rocketchat::session::{
 use rocketchat::{Credentials, ServerUrl, TlsConfig};
 use serde_json::json;
 use support::mock_rc::{MockRc, TOKEN, UID, WAIT};
-use support::proxied;
 
 async fn expect(events: &mut SessionEvents, pred: impl Fn(&SessionEvent) -> bool) -> SessionEvent {
     tokio::time::timeout(WAIT, async {
@@ -33,9 +32,6 @@ async fn expect(events: &mut SessionEvents, pred: impl Fn(&SessionEvent) -> bool
 
 #[test]
 fn mock_serves_a_session_streams_and_faults() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

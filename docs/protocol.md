@@ -592,6 +592,9 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     comes from `Error::Certificate { host, .. }`; the last 8 hosts, at most 8 certificates each.
     Downloads from foreign hosts (pictures that messages name) follow the same trust and record
     nothing: their chain is never offered for pinning, nor in place of the server's own.
+  - An `https://` proxy proves its name like a server. Its chain is never offered as the server's,
+    also when both have one name: requests then keep no rejected chain for it, and
+    `probe_certificate` skips the first of the two.
   - Certificate errors are never treated as transient.
 - **Where an anonymous download may go** (`rest/destination.rs`): pictures that messages name, and
   file storage the server redirects to. Every hop is checked.
@@ -614,24 +617,23 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   - Only the workspace's own host **and port** are exempt, through a client of their own.
   - The position is asked again after a lost connection, a changed network or a wake-up
     (`RestClient::renew`) and when the session is back (`renew_place`: a sign-in page of the network
-    may have answered for every name meanwhile). Downloads under way keep their connection.
+    may have answered for every name meanwhile). Other rules for the proxy ask for it again only when
+    they change the way to the workspace. Downloads under way keep their connection.
   - Every other name is filtered by the addresses it resolves to, also when the answer comes after
-    its request has ended. The exception is the proxy's name: reqwest alone knows the proxy, so it
-    is a name that the client resolves and that no download asked for.
+    its request has ended. The exception are the names of the proxies the client was built
+    with; a direct request to one of them is judged before it is sent.
   - One lookup per name serves all requests; its answer or failure is kept 30 s and never past a
     renewal. A download waits at most 5 s for the workspace's name (then: public only).
   - Behind a proxy the name is looked up here first, at most 2 s, and refused when **one** of its
     addresses is more local than allowed. A name that is not found here is left to the proxy. The
     proxy looks the name up again and may get another address: it has to refuse inner addresses
-    itself. This holds where a proxy variable is set. On Windows and macOS the system's settings may
-    name a proxy too and are not read here: without a variable a name is refused only when **all**
-    its addresses are, so behind a proxy of the settings a name with both kinds still goes out.
+    itself. Which names go through a proxy is `rocketchat::proxy`'s answer for the address, the same
+    that the request is sent by; a name that goes direct is refused only when **all** its addresses
+    are more local. While the proxy's address cannot be used nothing goes out.
   - `Error::Destination` is a refusal by position. It counts as transient, as another network may
     allow the host: it is asked for again after a reconnect. It names no host.
   - Open: behind a proxy on this machine every peer is loopback, so the peer narrows nothing there
     and only the addresses of the workspace's name count.
-  - Open: when the proxy's own name is not found here once while a picture names it, it counts as a
-    destination until the next renewal, and a proxy on a private address is not reached by then.
 - **Deep links**
   - `DeepLink::matches(&ServerUrl)` compares the full origin (scheme, host, port; a missing
     scheme means https) and requires the **same** path prefix (`host` is `Meteor.absoluteUrl()`). `http://chat.corp.com:80` does **not** match
@@ -650,6 +652,118 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   only, and counted (`dropped`, `refused`, `raw_len`). Decide pagination on `raw_len`, not on the number of
   parsed items. `RcDate` also accepts numeric strings
   and bare numbers: values below 10^11 are seconds, larger values are milliseconds.
+
+## Proxy
+
+`rocketchat::proxy` alone decides which way an address goes, for REST, the live connection, the
+certificate probe and the desktop's updater. An HTTP request goes out only through `proxy::Client`,
+over the rules its client was built with; the live connection asks at every attempt
+(`tests/one_way.rs` scans the sources for others). The push gateway has rules of its own (none:
+always direct), and so has the browser that a sign-in or a call opens.
+
+**Which way**
+- The choice is `System`, `None` (everything direct) or `Manual` (one proxy for everything but its
+  exceptions). `System` is the environment when `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` names a
+  proxy (upper case before lower case; `NO_PROXY` has the exceptions), else the settings of Windows,
+  macOS, KDE or GNOME and its kin; a `NO_PROXY` alone is added to their exceptions. Until
+  `proxy::set` is called, and always in the phone apps, it is the environment alone.
+- `wss` goes the way of `https` and `ws` that of `http`, so both connections to a server take the
+  same one.
+- Never through a proxy: `localhost` and names below it, loopback, link-local and unspecified
+  addresses. The word `<-loopback>` among the exceptions lifts that. Private addresses follow the
+  exceptions only.
+- An exception that cannot be read, or can fit no server (`192.168.1`, `10.0.0.0-10.0.0.255`, a name
+  in quotation marks), counts for nothing. `parse_address` refuses what nobody means as a host:
+  `8080`, `192.168.1:3128`, `proxy.test,8080`.
+- A proxy that is down is not gone round. An address of the environment or of `Manual` that cannot
+  be used refuses every connection it is for. One of the system's settings, and a script (PAC), are
+  left out: these connections are direct, and `Rules::unsupported` says so.
+
+**The connection**
+- REST: an `https` address through a tunnel (CONNECT), an `http` one as a request with the whole
+  address; with SOCKS5 both through it.
+- The live connection always has a tunnel, for `ws` too. A proxy that allows CONNECT to port 443 only
+  so refuses the live connection to an `http` server while its REST calls work. By the proxy's scheme:
+  - `http`: `CONNECT host:port` with `Host`, the client's `User-Agent` and, when it is due, the
+    sign-in; nothing else.
+  - `https`: the same inside a TLS connection to the proxy, whose certificate is checked as any other.
+  - `socks5`: one method is offered, "name and password" when the sign-in is due, else "none".
+- Of the answer to CONNECT at most 8 KiB are read, to the empty line; bytes after it are an error, as
+  the server speaks only after the client. Then come TLS with the server and the upgrade, as without
+  a proxy. All before that has 15 s, within the 20 s of a connect.
+
+**What is looked up where**
+- Here: the proxy's own name, and the names of servers that are reached directly.
+- By the proxy: the name of every server behind it. Two are looked up here as well, only to judge
+  where an anonymous download may go: the host of a picture or a storage, and the workspace's name.
+
+**When the sign-in goes out** (the tables are in `src/proxy/gate.rs`)
+- User name and password go only to the proxy they are set for. An `http` or `https` proxy is first
+  asked without them, on a connection of its own; one that lets that pass, or offers no Basic, does not
+  get them. SOCKS5 has no such question and gets them at once.
+- After a 407 one connection tries them while the others wait, for a silent proxy at most 5 s. Once
+  accepted they go with every request for 5 minutes, but to a server whose way was found to need none;
+  then, or when one server was refused, the next request asks again first.
+- A refusal (a 407, SOCKS5's refusal, no Basic any more) holds the sign-in back for that server. It
+  does so for all servers when SOCKS5 itself refused it, or when a second `https` server is refused
+  since it was last accepted; a picture's server never counts for that. The pauses are 1, 5, then 30
+  minutes; for a sign-in that was never accepted in this run 5, then 30. After a pause for all, a
+  server that was not refused yet asks first (the others wait a minute more), and over HTTP its
+  refusal repeats the shortest pause.
+- The limit of this rule: a server that the proxy always answers with a 407, whatever the password, counts
+  as any other. Beside two of them (a workspace and the update address are enough) one that is asked only
+  now and then can be held back for up to 30 minutes, although the sign-in is right; `retry_sign_in` ends
+  it. A rule that told such servers apart sent a changed password out more often, and was not taken: that
+  locks accounts. A proxy that denies an address answers 403, which is no refusal of the sign-in.
+- A question or tunnel that is closed or answered without HTTP after the sign-in holds it back for
+  that server only, 1, 5, then 30 minutes; silence 1, then 5 minutes each time, and at most a minute
+  more once the sign-in is accepted elsewhere. What a SOCKS5 proxy does before it got the sign-in
+  holds nothing back, but for "no acceptable method", which is a refusal; and reqwest does not tell
+  before from after when a request itself is closed.
+- All these times also go on while the device sleeps. `retry_sign_in` and a new choice end the pauses.
+- While it is held back for all, an HTTP proxy is still asked without it for a server nothing is known
+  of, so one that needs no sign-in stays in reach.
+- An address from elsewhere (a picture in a message) is never the first to send it. Before it was
+  accepted, while it is held back, and after two servers refused it, the request goes without, and a
+  407 fails that request alone; it is not sent at all where the proxy is known to ask on the way to
+  that server. An `http` address gets the sign-in only in the 5 minutes after it was accepted, and what
+  is said to it counts for its server alone.
+- After a redirect to the server's name with a final dot reqwest leaves the sign-in out. The 407 to
+  that fails the request (`BadAnswer`) and says nothing of the sign-in. What a tunnel is refused after a redirect to
+  another server counts for that one.
+- A redirect to another server takes the sign-in along only through a tunnel, in the 5 minutes after
+  it was accepted, and not to a server that it is held back for. When a tunnel without it gets a 407
+  there, the proxy is asked about that server at once, so that the next one goes with it when
+  it comes within 5 minutes; this one fails with `BadAnswer`, or with what the proxy said to the sign-in.
+
+**When the setting changes**
+- The next request of each client goes the new way, over new connections; requests under way end on the
+  old one. What was known about the sign-in is forgotten when a choice is set.
+- The system's settings are read again when somebody asks for the rules and the last reading is older
+  than 5 s, on a thread of their own that nobody waits for (`set` waits at most 1 s). A reading that
+  fails leaves the rules as they are. A proxy that stays the same keeps what is known about it.
+- The session's watcher compares, every 5 s, the way a new connection would take with the one in use,
+  and reconnects when it is another: once for each change, at most every 10 s, also while a start
+  waits for its next try.
+
+**What an error means.** `Error::Proxy` says that the request did not reach the server. It counts as
+transient and never as `Unauthorized`: a proxy's 407 signs nobody out. What the server says inside a
+tunnel is the server's, a 407 too. For an `http` address through an `http` or `https` proxy only the
+407 can be told: any other answer of the proxy, such as its 502 page, reads as the server's.
+
+| `ProxyFailure` | Meaning |
+|---|---|
+| `Unusable` | The address that is set cannot be used; nothing was sent |
+| `Unreachable` | No connection to the proxy: its name, TCP, or TLS with an `https` one |
+| `NoAnswer` | Connected, and the proxy stayed silent (live connection, sign-in question) |
+| `Timeout` | Nothing in time; the proxy or the server (a request while connecting) |
+| `SignIn { refused: false }` | The proxy asks for a sign-in and none is set |
+| `SignIn { refused: true }` | One is set and was not accepted, is held back, or was left out for a picture |
+| `NoBasic` | The proxy takes only other kinds of sign-in (NTLM, Negotiate, Digest) |
+| `Refused` | The proxy did not connect to the server; the server may be down |
+| `BadAnswer` | The proxy's answer is no HTTP or SOCKS5, is too long or ended early (REST sees one that is no HTTP as `Refused`); or it asked for the sign-in after a redirect, where it was left out |
+
+`Unusable`, `SignIn` and `NoBasic` do not pass by themselves (`ConnectFailure::is_standing`).
 
 ## Realtime (DDP session)
 

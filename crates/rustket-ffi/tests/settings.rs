@@ -22,7 +22,6 @@ use support::account::*;
 use support::details::*;
 use support::find::{ARCHIVED, DM_JONAS, Scripted, extra_rooms, listed, serve_rooms};
 use support::mock_rc::{Gate, MockRc, Reply, UID};
-use support::proxied;
 use support::rooms::*;
 
 /// Bounds a window in which something must not happen.
@@ -303,9 +302,6 @@ fn offer(s: &Setup, rid: &str) -> (bool, ArchiveAction, bool, SettingLocks) {
 /// archived room; and the values `settings` shows, bounded. Nothing asked.
 #[test]
 fn what_is_offered_and_locked() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _actions) = setup_settings("settings-offered", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let before = s.mock.requests().len();
@@ -404,9 +400,6 @@ fn what_is_offered_and_locked() {
 /// An administrator may change the type of a default room, and unarchive.
 #[test]
 fn an_admin_changes_a_default_room() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _actions) = setup_settings("settings-admin", true);
     assert_eq!(
         offer(&s, DEFAULT),
@@ -421,9 +414,6 @@ fn an_admin_changes_a_default_room() {
 /// that shows it; `settings` then shows it.
 #[test]
 fn each_field_alone_and_several_together() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _actions) = setup_settings("settings-fields", false);
     s.account
         .set_room_action_wait_for_tests(Duration::from_secs(60));
@@ -609,9 +599,6 @@ fn each_field_alone_and_several_together() {
 /// asked in every case.
 #[test]
 fn nothing_sent_for_what_did_not_change() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _actions) = setup_settings("settings-nothing", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let shown = settings(&main).unwrap();
@@ -723,9 +710,6 @@ fn captured_refusal(name: &str) -> Reply {
 /// could not be made sent nothing.
 #[test]
 fn server_refusals_by_code() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _actions) = setup_settings("settings-refusals", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let rename = |n: &str| RoomSettingsChanges {
@@ -789,9 +773,6 @@ fn server_refusals_by_code() {
 /// goes on; unarchived, it is back.
 #[test]
 fn archive_and_unarchive() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _actions) = setup_settings("settings-archive", true);
     s.account
         .set_room_action_wait_for_tests(Duration::from_secs(60));
@@ -835,9 +816,6 @@ fn archive_and_unarchive() {
 /// the answer, and its calls answer `UnknownRoom`.
 #[test]
 fn delete_ends_the_handles_once() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _actions) = setup_settings("settings-delete", false);
     s.account
         .set_room_action_wait_for_tests(Duration::from_secs(60));
@@ -880,9 +858,6 @@ fn delete_ends_the_handles_once() {
 /// that came meanwhile stays, and the call answers `Ok`.
 #[test]
 fn the_bound_applies_and_a_newer_copy_stands() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _actions) = setup_settings("settings-bound", false);
     s.account
         .set_room_action_wait_for_tests(Duration::from_millis(300));
@@ -937,9 +912,6 @@ fn the_bound_applies_and_a_newer_copy_stands() {
 /// archiving joins the one running (one request); two saves never join.
 #[test]
 fn the_queue_keeps_the_order() {
-    if proxied() {
-        return;
-    }
     let (s, routes, actions) = setup_settings("settings-queue", false);
     s.account
         .set_room_action_wait_for_tests(Duration::from_millis(300));
@@ -1003,9 +975,6 @@ fn the_queue_keeps_the_order() {
 /// state shows it, and the room's next call runs.
 #[test]
 fn a_dropped_caller_does_not_stop_the_save() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _actions) = setup_settings("settings-dropped", false);
     s.account
         .set_room_action_wait_for_tests(Duration::from_secs(60));
@@ -1049,9 +1018,6 @@ fn suspend(s: &Setup) {
 /// sign-out answers the call that runs and the one waiting `NotSignedIn`.
 #[test]
 fn a_suspension_or_a_sign_out_meanwhile() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _actions) = setup_settings("settings-suspend", false);
     s.account
         .set_room_action_wait_for_tests(Duration::from_secs(60));
@@ -1119,9 +1085,6 @@ fn rest_room(rid: &str, change: impl FnOnce(&mut Value)) -> Value {
 /// exactly the room's text with that word.
 #[test]
 fn texts_are_the_rooms_own() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _actions) = setup_settings("settings-own-texts", false);
     s.account
         .set_room_action_wait_for_tests(Duration::from_millis(200));
@@ -1169,9 +1132,6 @@ fn texts_are_the_rooms_own() {
 /// refused with nothing asked, one that gives the value shown is no change.
 #[test]
 fn texts_with_control_characters_are_locked() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _actions) = setup_settings("settings-control", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     room_changed(&s, MAIN, |r| {
@@ -1222,9 +1182,6 @@ fn texts_with_control_characters_are_locked() {
 /// still answers the refusal.
 #[test]
 fn a_refused_save_of_several_fields_shows_the_room() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _actions) = setup_settings("settings-reread", false);
     let info = Scripted::install(
         &s.mock,
@@ -1288,9 +1245,6 @@ fn cut_body() -> Reply {
 /// once.
 #[test]
 fn an_answer_cut_after_its_headers_is_network() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _actions) = setup_settings("settings-cut", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     routes.save.push(cut_body());
@@ -1322,9 +1276,6 @@ fn an_answer_cut_after_its_headers_is_network() {
 /// nothing asked.
 #[test]
 fn a_room_known_only_by_its_subscription() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("settings-sub-only", |mock| {
         permissions(mock);
         let (mut subs, all) = all_rooms();
@@ -1351,9 +1302,6 @@ fn a_room_known_only_by_its_subscription() {
 /// on the server, so none is sent.
 #[test]
 fn a_name_equal_to_the_address_name_is_no_change() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("settings-slug", |mock| {
         permissions(mock);
         let (subs, all) = all_rooms();
@@ -1384,9 +1332,6 @@ fn a_name_equal_to_the_address_name_is_no_change() {
 /// until the server's next copy corrects it.
 #[test]
 fn a_late_copy_of_an_earlier_save_stands_at_the_bound() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _actions) = setup_settings("settings-late-copy", false);
     s.account
         .set_room_action_wait_for_tests(Duration::from_millis(300));
@@ -1419,9 +1364,6 @@ fn a_late_copy_of_an_earlier_save_stands_at_the_bound() {
 /// its own request, never joined to the first.
 #[test]
 fn a_second_save_is_sent() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _actions) = setup_settings("settings-two-saves", false);
     s.account
         .set_room_action_wait_for_tests(Duration::from_secs(60));
@@ -1451,9 +1393,6 @@ fn a_second_save_is_sent() {
 /// for its turn, where an owner (no `unarchive-room`) is refused.
 #[test]
 fn an_unarchiving_does_not_join_an_archiving() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _actions) = setup_settings("settings-archive-join", false);
     s.account
         .set_room_action_wait_for_tests(Duration::from_secs(60));
@@ -1480,9 +1419,6 @@ fn an_unarchiving_does_not_join_an_archiving() {
 /// stands.
 #[test]
 fn at_the_bound_a_newer_subscription_stands() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _actions) = setup_settings("settings-newer-sub", false);
     s.account
         .set_room_action_wait_for_tests(Duration::from_millis(300));
@@ -1523,9 +1459,6 @@ fn at_the_bound_a_newer_subscription_stands() {
 /// refusal.
 #[test]
 fn a_locked_flag_as_shown_is_no_change() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _actions) = setup_settings("settings-locked-flag", false);
     let other = open(&s.account, OTHER, &RoomRec::new()).unwrap();
     let shown = settings(&other).unwrap();
@@ -1544,9 +1477,6 @@ fn a_locked_flag_as_shown_is_no_change() {
 /// locked.
 #[test]
 fn a_long_name_is_locked() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _actions) = setup_settings("settings-long-name", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let long = "n".repeat(400);
@@ -1566,9 +1496,6 @@ fn a_long_name_is_locked() {
 /// it is, editable, and untouched by a save of another field.
 #[test]
 fn a_name_with_direction_marks_is_editable() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _actions) = setup_settings("settings-marked-name", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     for name in ["פרויקט C++\u{200F}", "\u{200F}Rustket צוות"] {
@@ -1603,9 +1530,6 @@ fn a_name_with_direction_marks_is_editable() {
 /// The server's "not for this kind of room" codes are `NotAllowed`.
 #[test]
 fn room_kind_codes() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _actions) = setup_settings("settings-kind-codes", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let refusal = |code: &str| {
@@ -1633,9 +1557,6 @@ fn room_kind_codes() {
 /// nothing asked.
 #[test]
 fn a_name_its_label_changes_is_locked() {
-    if proxied() {
-        return;
-    }
     let (s, _routes, _actions) = setup_settings("settings-name-label", false);
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     for (i, (name, shown)) in [
@@ -1691,9 +1612,6 @@ fn infos(s: &Setup) -> usize {
 /// suspended: the call answers its error with nothing asked.
 #[test]
 fn no_read_after_a_failure_or_while_suspended() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _actions) = setup_settings("settings-reread-none", false);
     let _info = reread_route(&s, rest_room(MAIN, |r| r["ro"] = json!(true)));
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
@@ -1724,9 +1642,6 @@ fn no_read_after_a_failure_or_while_suspended() {
 /// a room deleted while the read runs is not brought back.
 #[test]
 fn a_read_of_another_room_or_of_a_room_gone_is_not_applied() {
-    if proxied() {
-        return;
-    }
     let (s, routes, _actions) = setup_settings("settings-reread-other", false);
     let info = reread_route(&s, rest_room(OTHER, |r| r["ro"] = json!(true)));
     let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();

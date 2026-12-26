@@ -12,7 +12,6 @@ use rustket_ffi::{FfiError, Refusal, Room, SearchPage};
 use serde_json::json;
 use support::account::*;
 use support::mock_rc::{Gate, Reply, UID, WAIT};
-use support::proxied;
 use support::rooms::*;
 use support::search::*;
 
@@ -50,9 +49,6 @@ fn search_in_thread(
 /// line, the author as the timeline names it), no next page.
 #[test]
 fn a_page_of_hits() {
-    if proxied() {
-        return;
-    }
     let (s, route, room, _obs) = setup_search("search-page", MAIN);
     route.push(captured_page(MAIN));
     let page = search(&room, "  zebra ", 0).unwrap();
@@ -86,9 +82,6 @@ fn a_page_of_hits() {
 /// not full, ends the search.
 #[test]
 fn the_second_page_follows_next_offset() {
-    if proxied() {
-        return;
-    }
     let (s, route, room, _obs) = setup_search("search-pages", MAIN);
     route.push(page_of(found(MAIN, "a", 25, T0)));
     route.push(page_of(found(MAIN, "b", 3, T0)));
@@ -106,9 +99,6 @@ fn the_second_page_follows_next_offset() {
 /// characters is refused before anything reads it.
 #[test]
 fn texts_refused_or_answered_without_a_request() {
-    if proxied() {
-        return;
-    }
     let (s, _route, room, _obs) = setup_search("search-blank", MAIN);
     let page = search(&room, " \n\t ", 0).unwrap();
     assert!(page.hits.is_empty());
@@ -130,9 +120,6 @@ fn texts_refused_or_answered_without_a_request() {
 /// of at most 1,000 characters; the next offset a page on.
 #[test]
 fn hits_are_bounded() {
-    if proxied() {
-        return;
-    }
     let (_s, route, room, _obs) = setup_search("search-bounds", MAIN);
     let mut all = Vec::new();
     all.push(message(OTHER, "of-another-room", T0, ("u-bob", "bob"), "x"));
@@ -175,9 +162,6 @@ fn hits_are_bounded() {
 /// Files are counted, the server's thumbnail of one is not, and the edited mark is carried.
 #[test]
 fn files_and_edits() {
-    if proxied() {
-        return;
-    }
     let (_s, route, room, _obs) = setup_search("search-files", MAIN);
     let mut two = message(MAIN, "two-files", T0, ("u-bob", "bob"), "");
     two["files"] = json!([
@@ -210,9 +194,6 @@ fn files_and_edits() {
 /// An encrypted room and a thread's handle are refused without a request.
 #[test]
 fn refusals_without_a_request() {
-    if proxied() {
-        return;
-    }
     let (s, _route, enc, _obs) = setup_search("search-refusals", ENC);
     assert_eq!(search(&enc, "x", 0), Err(refused(Refusal::Encrypted)));
     let threads = ThreadRoutes::install(&s.mock, &s.rooms);
@@ -234,9 +215,6 @@ fn refusals_without_a_request() {
 /// database refuses (never with its sentence), a rate limit with its wait.
 #[test]
 fn the_servers_refusals() {
-    if proxied() {
-        return;
-    }
     let (_s, route, room, _obs) = setup_search("search-server", MAIN);
     route.push(Reply::raw(
         400,
@@ -277,9 +255,6 @@ fn the_servers_refusals() {
 /// mutant S11: the request stayed open until the client's timeout).
 #[test]
 fn a_cancelled_search() {
-    if proxied() {
-        return;
-    }
     let (s, route, room, _obs) = setup_search("search-cancel", MAIN);
     route.push(Reply::hang());
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -310,9 +285,6 @@ fn a_cancelled_search() {
 /// after the sign-out is not answered as one.
 #[test]
 fn a_sign_out_ends_a_search() {
-    if proxied() {
-        return;
-    }
     let (s, route, room, _obs) = setup_search("search-signout", MAIN);
     route.push(Reply::hang());
     let running = search_in_thread(&room, "hang");
@@ -330,9 +302,6 @@ fn a_sign_out_ends_a_search() {
 /// the page once the server answers.
 #[test]
 fn a_held_page_answers_when_it_arrives() {
-    if proxied() {
-        return;
-    }
     let (s, route, room, _obs) = setup_search("search-held", MAIN);
     let gate = Gate::new();
     route.push(captured_page(MAIN).held(&gate));
@@ -347,9 +316,6 @@ fn a_held_page_answers_when_it_arrives() {
 /// `Debug` shows no text.
 #[test]
 fn search_texts_are_not_logged() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (_s, route, room, _obs) = setup_search("search-logs", MAIN);
     route.push(page_of(vec![message(
@@ -384,9 +350,6 @@ fn search_texts_are_not_logged() {
 /// only the hits kept (the reviewer's mutant S6).
 #[test]
 fn the_next_offset_counts_the_left_out() {
-    if proxied() {
-        return;
-    }
     let (_s, route, room, _obs) = setup_search("search-left-out", MAIN);
     let mut all = found(MAIN, "a", 22, T0);
     all.extend(found(OTHER, "o", 3, T0));
@@ -400,9 +363,6 @@ fn the_next_offset_counts_the_left_out() {
 /// Seen to catch: the text of an `e2e` message kept (mutant S19).
 #[test]
 fn an_encrypted_hit_has_no_text() {
-    if proxied() {
-        return;
-    }
     let (_s, route, room, _obs) = setup_search("search-e2e", MAIN);
     let mut m = message(MAIN, "e1", T0, ("u-bob", "bob"), "Q2lwaGVydGV4dA==");
     m["t"] = json!("e2e");
@@ -421,9 +381,6 @@ fn an_encrypted_hit_has_no_text() {
 /// `Room.message_list`, built by the same function.
 #[test]
 fn quote_links_are_left_out_of_the_text() {
-    if proxied() {
-        return;
-    }
     let (s, route, room, _obs) = setup_search("search-quote-links", MAIN);
     let base = s.mock.url();
     let quote = format!("{base}/channel/x?msg=abc");
@@ -481,9 +438,6 @@ fn quote_links_are_left_out_of_the_text() {
 /// link not in front stays.
 #[test]
 fn quote_lines_are_left_out_of_a_text_without_a_tree() {
-    if proxied() {
-        return;
-    }
     let (s, route, room, _obs) = setup_search("search-quote-lines", MAIN);
     let base = s.mock.url();
     let quote = format!("{base}/channel/x?msg=abc");
@@ -517,9 +471,6 @@ fn quote_lines_are_left_out_of_a_text_without_a_tree() {
 /// a user without a name and a room stay as written.
 #[test]
 fn mentions_are_named_as_in_the_timeline() {
-    if proxied() {
-        return;
-    }
     let (s, route, room, _obs) = setup_search("search-mentions", MAIN);
     let mention = |kind: &str, name: &str| json!({"type": kind, "value": {"type": "PLAIN_TEXT", "value": name}});
     let plain = |t: &str| json!({"type": "PLAIN_TEXT", "value": t});

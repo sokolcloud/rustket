@@ -15,7 +15,7 @@ use rustket_ffi::{BrowserCompletion, FfiError, LinkOutcome};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{Message, WebSocket, client};
 
-use crate::{App, Folder, Program, SIGNED_IN, WAIT, proxied, wait};
+use crate::{App, Folder, Program, SIGNED_IN, WAIT, wait};
 
 /// The programs themselves: a wrapper script needs a `PATH`.
 const PROGRAMS: [&str; 4] = [
@@ -355,9 +355,6 @@ fn service<'a>(chrome: &'a Chrome, app: &App, name: &str, links: &[&str], tap: &
 
 #[test]
 fn the_pages_work_in_a_real_browser() {
-    if proxied() {
-        return;
-    }
     let Some(chrome) = Chrome::start() else {
         return;
     };

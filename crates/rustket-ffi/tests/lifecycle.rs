@@ -23,7 +23,7 @@ use serde_json::json;
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, TOKEN, UID, WAIT};
 use support::rooms::*;
-use support::{block_on_foreign, dirs, proxied};
+use support::{block_on_foreign, dirs};
 
 fn suspend(rk: &Arc<Rustket>) -> Result<(), FfiError> {
     let rk = rk.clone();
@@ -97,9 +97,6 @@ fn signed_in(mock: &MockRc, name: &str) -> (Arc<Rustket>, Arc<Account>, Arc<Reco
 /// `suspend_flushes_the_config` (`src/account/lifecycle.rs`) fails every time.
 #[test]
 fn suspend_is_idempotent_and_flushes_the_config() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "life-idempotent");
@@ -152,9 +149,6 @@ fn suspend_before_start_is_not_initialized() {
 
 #[test]
 fn resume_runs_delta_not_initial_load() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, rec) = signed_in(&mock, "life-delta");
     assert_eq!(loads(&mock), (1, 0));
@@ -174,9 +168,6 @@ fn resume_runs_delta_not_initial_load() {
 
 #[test]
 fn resume_waits_for_the_old_session_to_close() {
-    if proxied() {
-        return;
-    }
     // A close that finishes: the old socket ends and one new one opens. The
     // order of the two is not asserted here: the mock records each socket's
     // times in its own task, which under load may see the old one end late.
@@ -203,9 +194,6 @@ fn resume_waits_for_the_old_session_to_close() {
 
 #[test]
 fn resume_without_suspend_reconnects_live_sessions() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, rec) = signed_in(&mock, "life-foreground");
     let connections = mock.ddp_connections();
@@ -220,9 +208,6 @@ fn resume_without_suspend_reconnects_live_sessions() {
 
 #[test]
 fn resume_rewatches_open_rooms() {
-    if proxied() {
-        return;
-    }
     let s = setup("life-rewatch");
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();
@@ -246,9 +231,6 @@ fn resume_rewatches_open_rooms() {
 
 #[test]
 fn visible_room_is_marked_read_after_resume() {
-    if proxied() {
-        return;
-    }
     let s = setup("life-read");
     let reads = || {
         s.mock
@@ -316,9 +298,6 @@ fn away_message(mock: &MockRc) {
 /// (`sync::OPTIONAL_WAIT`) is over.
 #[test]
 fn missed_messages_do_not_wait_for_the_settings() {
-    if proxied() {
-        return;
-    }
     let s = setup("life-optional");
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();
@@ -352,9 +331,6 @@ fn missed_messages_do_not_wait_for_the_settings() {
 /// catch-up waits.
 #[test]
 fn the_room_sync_waits_for_the_watch() {
-    if proxied() {
-        return;
-    }
     let s = setup("life-watch-first");
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();
@@ -385,9 +361,6 @@ fn the_room_sync_waits_for_the_watch() {
 /// back: it is asked before the room sync, which waits for it.
 #[test]
 fn the_room_sync_waits_for_a_watch_refused_before() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup("life-watch-refused");
     let of_room = |f: &serde_json::Value| {
@@ -427,9 +400,6 @@ fn the_room_sync_waits_for_a_watch_refused_before() {
 /// come over a room's own streams).
 #[test]
 fn a_room_over_the_rate_limit_goes_live_by_itself() {
-    if proxied() {
-        return;
-    }
     let s = setup("life-watch-limited");
     s.rk.set_mark_read_on_open(false);
     let obs = RoomRec::new();
@@ -472,9 +442,6 @@ fn a_room_over_the_rate_limit_goes_live_by_itself() {
 /// A watch that is never answered does not hold the missed messages.
 #[test]
 fn a_silent_watch_does_not_hold_the_room_sync() {
-    if proxied() {
-        return;
-    }
     let s = setup("life-watch-silent");
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();
@@ -493,9 +460,6 @@ fn a_silent_watch_does_not_hold_the_room_sync() {
 /// themselves, in full, until they arrive; the load is not repeated.
 #[test]
 fn a_failed_part_is_asked_again_alone() {
-    if proxied() {
-        return;
-    }
     const PERMISSIONS: &str = "/api/v1/permissions.listAll";
     let mock = MockRc::start();
     mock.route("GET", PERMISSIONS, Reply::json(502, json!({})));
@@ -530,9 +494,6 @@ fn a_failed_part_is_asked_again_alone() {
 
 #[test]
 fn late_sync_result_after_suspend_is_dropped() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let mock = MockRc::start();
     let gate = Gate::new();
@@ -568,9 +529,6 @@ fn late_sync_result_after_suspend_is_dropped() {
 
 #[test]
 fn history_page_after_suspend_still_applies() {
-    if proxied() {
-        return;
-    }
     let s = setup("life-history");
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();
@@ -594,9 +552,6 @@ fn history_page_after_suspend_still_applies() {
 
 #[test]
 fn send_after_suspend_still_settles() {
-    if proxied() {
-        return;
-    }
     let s = setup("life-send");
     let obs = RoomRec::new();
     let room = open(&s.account, QUIET, &obs).unwrap();
@@ -618,9 +573,6 @@ fn send_after_suspend_still_settles() {
 
 #[test]
 fn token_read_while_suspended_starts_no_session() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     // The first run signs in and saves the token.
@@ -693,9 +645,6 @@ fn saved_account(mock: &MockRc, name: &str) -> (Arc<HostStore>, rustket_ffi::Hos
 /// `begin_suspended` doing nothing.
 #[test]
 fn begin_suspended_starts_no_session_until_resume() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (store, dirs, sid) = saved_account(&mock, "life-begin");
     let connections = mock.ddp_connections();
@@ -729,9 +678,6 @@ fn begin_suspended_starts_no_session_until_resume() {
 /// flag.
 #[test]
 fn resume_before_start_undoes_begin_suspended() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (store, dirs, sid) = saved_account(&mock, "life-begin-undo");
     let connections = mock.ddp_connections();
@@ -754,9 +700,6 @@ fn resume_before_start_undoes_begin_suspended() {
 /// starts) signs in and starts its session.
 #[test]
 fn begin_suspended_after_start_does_nothing() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let rk = start(&dirs("life-begin-late"));
     rk.begin_suspended();
@@ -768,9 +711,6 @@ fn begin_suspended_after_start_does_nothing() {
 
 #[test]
 fn login_finishing_while_suspended_starts_no_session() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "life-login");
     let rec = Recorder::new();
@@ -803,9 +743,6 @@ const TOKEN_GIVEN_UP: &str = "the sign-in may not be saved before the app is sus
 /// `suspend` logs. Seen red without the wait: it returns at once.
 #[test]
 fn suspend_waits_for_the_token_of_a_sign_in() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
@@ -843,9 +780,6 @@ fn suspend_waits_for_the_token_of_a_sign_in() {
 /// goes on.
 #[test]
 fn a_hung_token_write_ends_after_suspend_returned() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
@@ -869,9 +803,6 @@ fn a_hung_token_write_ends_after_suspend_returned() {
 
 #[test]
 fn reconnect_and_network_change_do_nothing_while_suspended() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let mock = MockRc::start();
     let (rk, account, rec) = signed_in(&mock, "life-quiet");
@@ -897,9 +828,6 @@ fn reconnect_and_network_change_do_nothing_while_suspended() {
 
 #[test]
 fn network_change_restarts_a_backing_off_start_and_a_waiting_sync_retry() {
-    if proxied() {
-        return;
-    }
     // A start waiting in its backoff starts again: its attempts count anew.
     let mock = MockRc::start();
     let (rk, _account, rec) = signed_in(&mock, "life-net-start");
@@ -960,9 +888,6 @@ fn network_change_restarts_a_backing_off_start_and_a_waiting_sync_retry() {
 
 #[test]
 fn logout_while_suspended_revokes_over_rest() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _rec) = signed_in(&mock, "life-logout");
     assert_eq!(suspend(&rk), Ok(()));
@@ -980,9 +905,6 @@ fn logout_while_suspended_revokes_over_rest() {
 
 #[test]
 fn remove_server_while_suspended() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _rec) = signed_in(&mock, "life-remove");
     assert_eq!(suspend(&rk), Ok(()));
@@ -1003,9 +925,6 @@ fn remove_server_while_suspended() {
 
 #[test]
 fn shutdown_while_suspended_ends_cleanly() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _rec) = signed_in(&mock, "life-shutdown");
     // The socket stops reading; the actor ends without waiting for its
@@ -1063,9 +982,6 @@ fn away_before_end(mock: &MockRc, idx: usize) -> bool {
 /// says nothing (it starts online).
 #[test]
 fn suspend_says_away_before_the_close() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     me_status(&mock, "online");
     let (rk, _account, rec) = signed_in(&mock, "life-away");
@@ -1080,9 +996,6 @@ fn suspend_says_away_before_the_close() {
 /// A status the person chose (busy, away, invisible) is never touched.
 #[test]
 fn suspend_leaves_a_chosen_status_alone() {
-    if proxied() {
-        return;
-    }
     for status in ["busy", "away", "offline"] {
         let mock = MockRc::start();
         me_status(&mock, status);
@@ -1097,9 +1010,6 @@ fn suspend_leaves_a_chosen_status_alone() {
 /// server has not confirmed yet, a signed-out account.
 #[test]
 fn suspend_says_nothing_without_a_ready_session() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     me_status(&mock, "online");
     let gate = Gate::new();
@@ -1126,9 +1036,6 @@ fn suspend_says_nothing_without_a_ready_session() {
 /// as far as its resume login before its close runs is the scheduler's.)
 #[test]
 fn suspend_while_reconnecting_says_nothing() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     me_status(&mock, "online");
     let (rk, _account, rec) = signed_in(&mock, "life-away-reconnecting");
@@ -1160,9 +1067,6 @@ fn suspend_while_reconnecting_says_nothing() {
 /// away is not queued for the new connection.
 #[test]
 fn suspend_right_after_a_reconnect_says_nothing() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     me_status(&mock, "online");
     let (rk, account, rec) = signed_in(&mock, "life-away-reconnect-now");
@@ -1197,9 +1101,6 @@ const CLOSE_TIMED_OUT: &str = "closing a dropped session timed out";
 /// away's own bound, inside the close's (whose bound is not reached).
 #[test]
 fn an_unanswered_away_delays_the_close_by_its_bound_only() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let mock = MockRc::start();
     me_status(&mock, "online");
@@ -1218,9 +1119,6 @@ fn an_unanswered_away_delays_the_close_by_its_bound_only() {
 /// without a word (only `session::stop_for_suspend` says away).
 #[test]
 fn reconnect_sign_out_and_shutdown_say_no_away() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     me_status(&mock, "online");
     let (_rk, account, rec) = signed_in(&mock, "life-away-reconnect");
@@ -1245,9 +1143,6 @@ fn reconnect_sign_out_and_shutdown_say_no_away() {
 /// Several accounts: each decides by its own status, on its own session.
 #[test]
 fn two_accounts_each_say_their_own_away() {
-    if proxied() {
-        return;
-    }
     let (online_mock, busy_mock) = (MockRc::start(), MockRc::start());
     me_status(&online_mock, "online");
     me_status(&busy_mock, "busy");

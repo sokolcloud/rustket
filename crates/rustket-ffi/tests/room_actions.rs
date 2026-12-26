@@ -17,7 +17,6 @@ use support::account::*;
 use support::details::*;
 use support::find::{DM_JONAS, extra_rooms, listed, serve_rooms};
 use support::mock_rc::{Gate, MockRc, Reply, UID};
-use support::proxied;
 use support::rooms::*;
 
 /// Bounds a window in which something must not happen.
@@ -185,9 +184,6 @@ fn suspend(s: &Setup) {
 /// way). Setting the mark the room has asks nothing.
 #[test]
 fn a_favourite_answers_after_its_change() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_actions("ra-favourite", &[], |_| {});
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     assert_eq!(favorite_of(&s.account, MAIN), Some(false));
@@ -230,9 +226,6 @@ fn a_favourite_answers_after_its_change() {
 /// follows the server's answer.
 #[test]
 fn hide_and_leave_answer_once_the_room_left_the_list() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_actions("ra-hide-leave", &[], |_| {});
     let obs = RoomRec::new();
     let room = open(&s.account, QUIET, &obs).unwrap();
@@ -290,9 +283,6 @@ fn hide_and_leave_answer_once_the_room_left_the_list() {
 /// that shows it.
 #[test]
 fn a_change_that_does_not_arrive_is_applied() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let (s, _routes) = setup_actions("ra-applied", &[], |_| {});
     s.account
@@ -326,9 +316,6 @@ fn a_change_that_does_not_arrive_is_applied() {
 /// action holds already are no failure.
 #[test]
 fn room_action_refusals() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_actions("ra-refusals", &["leave-c"], |_| {});
     s.account
         .set_room_action_wait_for_tests(Duration::from_millis(300));
@@ -393,9 +380,6 @@ fn room_action_refusals() {
 /// favourite is not offered and refused without a request.
 #[test]
 fn favourites_turned_off() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_actions("ra-no-favourites", &[], |mock| {
         mock.set_setting("Favorite_Rooms", json!(false));
     });
@@ -409,9 +393,6 @@ fn favourites_turned_off() {
 /// running (one request); another waits and runs after it.
 #[test]
 fn two_actions_of_a_room_never_race() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_actions("ra-two", &[], |_| {});
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let gate = Gate::new();
@@ -447,9 +428,6 @@ fn two_actions_of_a_room_never_race() {
 /// the state shows it, and the room's next action runs.
 #[test]
 fn a_dropped_caller_does_not_stop_the_action() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_actions("ra-dropped", &[], |_| {});
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let gate = Gate::new();
@@ -479,9 +457,6 @@ fn a_dropped_caller_does_not_stop_the_action() {
 /// waiting for its change.
 #[test]
 fn a_suspension_or_a_sign_out_meanwhile() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_actions("ra-suspend", &[], |_| {});
     s.account
         .set_room_action_wait_for_tests(Duration::from_secs(60));
@@ -527,9 +502,6 @@ fn a_suspension_or_a_sign_out_meanwhile() {
 /// On a thread's handle the actions act on the thread's room.
 #[test]
 fn a_thread_handle_acts_on_its_room() {
-    if proxied() {
-        return;
-    }
     let (s, _routes) = setup_actions("ra-thread", &[], |_| {});
     let threads = ThreadRoutes::install(&s.mock, &s.rooms);
     let obs = RoomRec::new();
@@ -549,9 +521,6 @@ fn a_thread_handle_acts_on_its_room() {
 /// requests, each call answered for its own turn, the room ends favourited.
 #[test]
 fn calls_keep_their_order() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_actions("ra-order", &[], |_| {});
     let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
     let gate = Gate::new();
@@ -597,9 +566,6 @@ fn calls_keep_their_order() {
 /// which was lost), that copy stays and the call answers `Ok`.
 #[test]
 fn a_newer_copy_stands_at_the_bound() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_actions("ra-newer-copy", &[], |_| {});
     s.account
         .set_room_action_wait_for_tests(Duration::from_millis(300));
@@ -629,9 +595,6 @@ fn a_newer_copy_stands_at_the_bound() {
 /// without waiting for the bound.
 #[test]
 fn already_so_answers_at_once() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_actions("ra-already", &[], |_| {});
     s.account
         .set_room_action_wait_for_tests(Duration::from_secs(60));
@@ -658,9 +621,6 @@ fn already_so_answers_at_once() {
 /// its request ran answers `UnknownRoom` too.
 #[test]
 fn a_room_gone_meanwhile_is_unknown() {
-    if proxied() {
-        return;
-    }
     let (s, routes) = setup_actions("ra-gone", &[], |_| {});
     let room = open(&s.account, OTHER, &RoomRec::new()).unwrap();
     let gate = Gate::new();

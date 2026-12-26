@@ -271,13 +271,13 @@ pub static KEYS: &[KeyTexts] = &[
         key: Key::AllowSecretsFile,
         en: Text {
             name: "Allow storing sign-in secrets in a file",
-            explain: "Enabled or not configured: when no system keyring is usable, Rustket may keep sign-in secrets in a plain file, and users may choose memory-only storage in Settings. Disabled: secrets are never written to a file; without a keyring they are kept in memory only, and after each start users sign in again and enter their E2E password again. The Mac App Store version ignores it: it never writes such a file. A change applies while Rustket runs, within a few minutes.",
+            explain: "Enabled or not configured: when no system keyring is usable, Rustket may keep sign-in secrets and the password of a proxy in a plain file, and users may choose memory-only storage in Settings. Disabled: secrets are never written to a file; without a keyring they are kept in memory only, and after each start users sign in again and enter their E2E password and the password of the proxy again. The Mac App Store version ignores it: it never writes such a file. A change applies while Rustket runs, within a few minutes.",
             windows: None,
             label: None,
         },
         ru: Text {
             name: "Разрешить хранить секреты входа в файле",
-            explain: "Включено или не задано: если системное хранилище паролей недоступно, Rustket может хранить секреты входа в обычном файле, а пользователь может выбрать хранение только в памяти в настройках. Отключено: секреты никогда не записываются в файл; без хранилища паролей они хранятся только в памяти, и после каждого запуска нужно снова входить и вводить пароль E2E. Версия из Mac App Store параметр игнорирует: она такой файл не пишет. Изменение применяется во время работы Rustket в течение нескольких минут.",
+            explain: "Включено или не задано: если системное хранилище паролей недоступно, Rustket может хранить секреты входа и пароль прокси в обычном файле, а пользователь может выбрать хранение только в памяти в настройках. Отключено: секреты никогда не записываются в файл; без хранилища паролей они хранятся только в памяти, и после каждого запуска нужно снова входить и вводить пароль E2E и пароль прокси. Версия из Mac App Store параметр игнорирует: она такой файл не пишет. Изменение применяется во время работы Rustket в течение нескольких минут.",
             windows: None,
             label: None,
         },

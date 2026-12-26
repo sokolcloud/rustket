@@ -133,12 +133,9 @@ impl RestClient {
             .request(Method::POST, &url, None)
             .timeout(timeout)
             .json(interaction);
-        let map_timeout = |e: reqwest::Error| {
-            if e.is_timeout() {
-                Error::Timeout("app interaction")
-            } else {
-                Error::from(e)
-            }
+        let map_timeout = |e: Error| match e {
+            Error::Http(e) if e.is_timeout() => Error::Timeout("app interaction"),
+            e => e,
         };
         let resp = self.ask(rb).await.map_err(map_timeout)?;
         if resp.status().is_redirection() {
@@ -147,7 +144,9 @@ impl RestClient {
         let status = resp.status().as_u16();
         let reset = ratelimit_reset_ms(resp.headers(), chrono::Utc::now().timestamp_millis());
         if !(200..300).contains(&status) {
-            let body = super::error_body(resp).await.map_err(map_timeout)?;
+            let body = super::error_body(resp)
+                .await
+                .map_err(|e| map_timeout(e.into()))?;
             tracing::debug!(
                 status,
                 app_id,
@@ -159,7 +158,7 @@ impl RestClient {
         let body = super::record::read_capped(resp, UI_INTERACTION_LIMIT)
             .await
             .map_err(|e| match e {
-                super::record::ReadError::Http(e) => map_timeout(e),
+                super::record::ReadError::Http(e) => map_timeout(e.into()),
                 super::record::ReadError::TooLarge => Error::BodyTooLarge,
             })?;
         InteractionResponse::from_body(&body)

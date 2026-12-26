@@ -23,7 +23,7 @@ use rustket_ffi::{
 use serde_json::json;
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, TOKEN, UID, WAIT};
-use support::{block_on_foreign, dirs, proxied};
+use support::{block_on_foreign, dirs};
 
 /// The debug line of a token read that found the store unavailable.
 const UNREADABLE: &str = "the stored token cannot be read yet";
@@ -127,9 +127,6 @@ fn assert_token_hidden(logs: &Logs, rec: &Recorder) {
 
 #[test]
 fn restart_restores_signed_in_account() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (dirs, sid) = signed_in_before(&mock, "restore", &store);
@@ -151,9 +148,6 @@ fn restart_restores_signed_in_account() {
 /// so the token still in the store is not used.
 #[test]
 fn signed_out_account_is_not_restored() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     store.fail_delete.store(true, Ordering::SeqCst);
@@ -199,9 +193,6 @@ fn signed_out_account_is_not_restored() {
 /// the store: no token read, no session, the login.
 #[test]
 fn saved_user_with_pending_deletion_is_not_restored() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (dirs, sid) = signed_in_before(&mock, "restore-marked", &store);
@@ -239,9 +230,6 @@ fn saved_user_with_pending_deletion_is_not_restored() {
 
 #[test]
 fn missing_token_shows_login() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (dirs, _sid) = signed_in_before(&mock, "restore-missing", &store);
@@ -261,9 +249,6 @@ fn missing_token_shows_login() {
 /// account waits, and signs in once `secrets_status` finds the store.
 #[test]
 fn unavailable_store_waits_then_signs_in() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (dirs, _sid) = signed_in_before(&mock, "restore-unavailable", &store);
@@ -286,9 +271,6 @@ fn unavailable_store_waits_then_signs_in() {
 /// account signs in with no further call.
 #[test]
 fn cancelled_secrets_status_still_wakes_waiting_accounts() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (dirs, _sid) = signed_in_before(&mock, "restore-status-cancelled", &store);
@@ -324,9 +306,6 @@ fn cancelled_secrets_status_still_wakes_waiting_accounts() {
 /// The store passes its probe but the token read fails (a busy keystore).
 #[test]
 fn unreadable_token_waits_then_signs_in() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
@@ -351,9 +330,6 @@ fn unreadable_token_waits_then_signs_in() {
 
 #[test]
 fn rejected_token_signs_out() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (dirs, _sid) = signed_in_before(&mock, "restore-rejected", &store);
@@ -390,9 +366,6 @@ fn rejected_token_signs_out() {
 /// token read that lands afterwards is dropped.
 #[test]
 fn login_while_waiting_for_secrets_wins_over_a_late_token() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
@@ -425,9 +398,6 @@ fn login_while_waiting_for_secrets_wins_over_a_late_token() {
 /// store unavailable, the account reads once more.
 #[test]
 fn secrets_available_during_a_read_reads_again() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
@@ -462,9 +432,6 @@ fn secrets_available_during_a_read_reads_again() {
 /// when that read finds the store unavailable, the account reads once more.
 #[test]
 fn secrets_available_during_the_first_read_reads_again() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (dirs, _sid) = signed_in_before(&mock, "restore-first-again", &store);
@@ -493,9 +460,6 @@ fn secrets_available_during_the_first_read_reads_again() {
 /// account signs in.
 #[test]
 fn reconnect_while_waiting_for_secrets_retries_the_store() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (dirs, _sid) = signed_in_before(&mock, "restore-reconnect", &store);
@@ -514,9 +478,6 @@ fn reconnect_while_waiting_for_secrets_retries_the_store() {
 /// from its stored token.
 #[test]
 fn token_write_that_finds_the_store_wakes_waiting_accounts() {
-    if proxied() {
-        return;
-    }
     let mocks = [MockRc::start(), MockRc::start()];
     let store = Arc::new(HostStore::default());
     let dirs = dirs("restore-two");
@@ -573,9 +534,6 @@ fn token_write_that_finds_the_store_wakes_waiting_accounts() {
 /// from the token, and the login that succeeds afterwards is revoked.
 #[test]
 fn restored_token_cancels_a_login_in_flight() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
@@ -716,9 +674,6 @@ fn assert_options_wait_for_the_resume(
 /// the second resume) with it made whether they are missing or not.
 #[test]
 fn a_suspended_start_asks_no_login_options_until_the_resume() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let dirs = added_before(&mock, "restore-suspended", &store);
@@ -731,9 +686,6 @@ fn a_suspended_start_asks_no_login_options_until_the_resume() {
 /// suspension check left out of `restore::show_login`.
 #[test]
 fn a_missing_token_asks_no_login_options_while_suspended() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (dirs, _sid) = signed_in_before(&mock, "restore-suspended-missing", &store);
@@ -750,9 +702,6 @@ fn a_missing_token_asks_no_login_options_while_suspended() {
 /// is not signed in.
 #[test]
 fn the_options_are_fetched_only_for_a_login_screen() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let dirs = added_before(&mock, "restore-foreground", &store);
@@ -785,9 +734,6 @@ fn the_options_are_fetched_only_for_a_login_screen() {
 /// `lifecycle::resume` fetching only without an error.
 #[test]
 fn a_resume_repeats_a_failed_fetch_of_the_login_options() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let dirs = added_before(&mock, "restore-resume-failed", &store);
@@ -812,9 +758,6 @@ fn a_resume_repeats_a_failed_fetch_of_the_login_options() {
 /// and with the oldest left running after the success.
 #[test]
 fn a_resume_does_not_wait_for_a_fetch_from_before_the_suspension() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let dirs = added_before(&mock, "restore-resume-hung", &store);
@@ -848,9 +791,6 @@ fn a_resume_does_not_wait_for_a_fetch_from_before_the_suspension() {
 /// oldest, and with the first one's success ending the newest.
 #[test]
 fn a_slow_fetch_fills_the_login_screen_however_often_the_app_returns() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let dirs = added_before(&mock, "restore-resume-slow", &store);
@@ -965,9 +905,6 @@ fn two_held_fetches(mock: &MockRc, name: &str) -> HeldFetches {
 /// lost half by the defaults (the form on, LDAP off, no error).
 #[test]
 fn a_half_failed_newest_fetch_keeps_the_oldest_ones_options_beside_its_error() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     mock.route("GET", "/api/v1/settings.public", ldap_settings());
     let HeldFetches {
@@ -1009,9 +946,6 @@ fn a_half_failed_newest_fetch_keeps_the_oldest_ones_options_beside_its_error() {
 /// `fetch_meta` replacing the lost half by the defaults (shown as options).
 #[test]
 fn a_half_failed_oldest_fetch_leaves_the_login_screen_to_the_newest() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let settings = || mock.requests_to("GET", "/api/v1/settings.public").len();
     let HeldFetches {
@@ -1049,9 +983,6 @@ fn a_half_failed_oldest_fetch_leaves_the_login_screen_to_the_newest() {
 /// new fetch answering the waiting callers `Cancelled`.
 #[test]
 fn a_caller_waiting_for_the_options_gets_the_newer_fetchs_answer() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let dirs = added_before(&mock, "restore-resume-waiter", &store);
@@ -1077,9 +1008,6 @@ fn a_caller_waiting_for_the_options_gets_the_newer_fetchs_answer() {
 /// red with the suspension check moved into `login::reload_options`.
 #[test]
 fn a_host_reload_of_the_login_options_works_while_suspended() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let dirs = added_before(&mock, "restore-suspended-reload", &store);

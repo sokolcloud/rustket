@@ -884,6 +884,7 @@ impl Session {
 
         let mut config = DdpConfig::new(url)
             .connector(Connector::Rustls(tls.client_config()))
+            .proxy(Arc::new(tls.clone()))
             .heartbeat(options.heartbeat)
             .backoff(options.backoff);
         config.headers.insert(
@@ -1346,6 +1347,7 @@ fn map_connect_error(e: ConnectError) -> Error {
         },
         ConnectError::InvalidUrl(u) => Error::Url(u),
         ConnectError::Io(e) => Error::Io(e),
+        ConnectError::Proxy(failure) => Error::Proxy(failure),
         ConnectError::WebSocket(e) => map_ws_error(*e),
         ConnectError::Timeout => Error::Timeout("DDP connect"),
         ConnectError::Lost(reason) => Error::Io(std::io::Error::new(

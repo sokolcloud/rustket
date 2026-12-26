@@ -282,9 +282,6 @@ fn the_list_names_what_the_user_may_do() {
     // only now.
     w._obs
         .wait_timeline("the held message sent", |t| is_sent(t, &pending));
-    if support::proxied() {
-        return;
-    }
     // A failed message: the same.
     w.s.rooms
         .send_fail
@@ -528,9 +525,6 @@ fn who_empty(room: &Arc<Room>, id: &str) -> bool {
 /// refusal text reaches an error or a log line.
 #[test]
 fn no_edit_text_or_server_text_in_errors_or_logs() {
-    if support::proxied() {
-        return;
-    }
     let logs = support::account::logs();
     let w = world("actions-logs");
     const TYPED: &str = "edit-body-3f9a";
@@ -581,9 +575,6 @@ fn no_edit_text_or_server_text_in_errors_or_logs() {
 /// encrypted message is `Encrypted` for its link; nothing is sent.
 #[test]
 fn encrypted_rooms_and_messages_refuse_edits_and_links() {
-    if support::proxied() {
-        return;
-    }
     let routes = Arc::new(Routes::default());
     let r = routes.clone();
     let s = setup_with("actions-enc", move |m| {
@@ -627,9 +618,6 @@ fn encrypted_rooms_and_messages_refuse_edits_and_links() {
 /// the room hides and a `command` message are no rows (`MessageGone`).
 #[test]
 fn read_only_rooms_and_system_messages_refuse_reactions() {
-    if support::proxied() {
-        return;
-    }
     let routes = Arc::new(Routes::default());
     let r = routes.clone();
     let s = setup_with("actions-ro-sys", move |m| install(m, &r));
@@ -668,9 +656,6 @@ fn read_only_rooms_and_system_messages_refuse_reactions() {
 /// every call.
 #[test]
 fn ephemeral_messages_take_no_action() {
-    if support::proxied() {
-        return;
-    }
     let w = world("actions-ephemeral");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/f1/f1_ephemeral_frames.json");

@@ -4,16 +4,22 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::FutureExt;
+use futures::future::BoxFuture;
+use meteor_ddp::{Connector, ProxyFailure, ProxyScheme, ProxySource, Route};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use sha2::{Digest, Sha256};
+use url::Url;
 
 use crate::error::{Error, Result};
+use crate::proxy::{self, Installed, Rules};
 use crate::server_url::ServerUrl;
 
 /// SHA-256 of a certificate's DER encoding.
@@ -90,6 +96,7 @@ pub fn normalize_tls_host(host: &str) -> String {
 #[derive(Debug, Clone, Default)]
 pub struct TlsConfig {
     pinned: Vec<(String, Fingerprint)>,
+    proxy: Option<Rules>,
 }
 
 impl TlsConfig {
@@ -104,6 +111,13 @@ impl TlsConfig {
         if !self.pinned.contains(&entry) {
             self.pinned.push(entry);
         }
+        self
+    }
+
+    /// Connections go these ways, whatever the rules of the process are
+    /// ([`proxy::current`]).
+    pub fn proxy(mut self, rules: Rules) -> Self {
+        self.proxy = Some(rules);
         self
     }
 
@@ -122,16 +136,22 @@ impl TlsConfig {
                     .map_err(|e| Error::Tls(e.to_string().into()))?,
             ),
             pinned: self.pinned.clone(),
+            proxies: Vec::new(),
             rejected: Some(rejected.clone()),
         };
-        let foreign = PinningVerifier {
+        let foreign = Arc::new(PinningVerifier {
             rejected: None,
             ..verifier.clone()
-        };
+        });
         Ok(TlsContext {
             config: Arc::new(client_config_with(provider.clone(), Arc::new(verifier))?),
-            foreign: Arc::new(client_config_with(provider, Arc::new(foreign))?),
+            foreign: Arc::new(client_config_with(provider, foreign.clone())?),
+            verifier: foreign,
             rejected,
+            fixed: self
+                .proxy
+                .clone()
+                .map(|rules| Arc::new(Installed { rules, revision: 0 })),
         })
     }
 }
@@ -169,13 +189,18 @@ fn record_rejected(
     chains.push_back((host, chain));
 }
 
-/// Built TLS configuration plus the certificate chains the verifier rejected.
+/// Built TLS configuration plus the certificate chains the verifier rejected, and the way its
+/// connections go: a [`ProxySource`] for the live one.
 #[derive(Clone)]
 pub struct TlsContext {
     config: Arc<ClientConfig>,
     /// The same trust, for hosts that messages name: records no chain.
     foreign: Arc<ClientConfig>,
+    /// The verifier of `foreign`.
+    verifier: Arc<PinningVerifier>,
     rejected: RejectedChains,
+    /// [`TlsConfig::proxy`].
+    fixed: Option<Arc<Installed>>,
 }
 
 impl fmt::Debug for TlsContext {
@@ -195,24 +220,62 @@ impl TlsContext {
         with_http_alpn(&self.config)
     }
 
-    /// A `reqwest::ClientBuilder` preconfigured with this TLS config, the Rustket
-    /// user agent, a connect timeout, HTTP/2 keep-alive pings, no `Referer` and **no
-    /// redirects** (callers choose a redirect policy; the REST client only follows
-    /// same-origin redirects).
-    pub fn reqwest_builder(&self) -> reqwest::ClientBuilder {
-        reqwest_builder(self.http_client_config())
+    /// The rules that a new client or connection is made over.
+    pub fn ways(&self) -> Arc<Installed> {
+        self.fixed.clone().unwrap_or_else(proxy::current)
     }
 
-    /// [`Self::reqwest_builder`] for downloads from hosts that message content
+    /// Names the way that a new connection to `url` would go ([`proxy::Entry::id`]).
+    pub fn way_of(&self, url: &Url) -> u64 {
+        self.ways().rules.entry(url).id()
+    }
+
+    /// An HTTP client over `rules` with this TLS config, the Rustket
+    /// user agent, a connect timeout, HTTP/2 keep-alive pings, no `Referer` and **no
+    /// redirects** (`with` chooses a redirect policy; the REST client only follows
+    /// same-origin redirects).
+    pub fn client(
+        &self,
+        rules: &Rules,
+        with: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+    ) -> Result<proxy::Client> {
+        let mut config = self.http_client_config();
+        let proxies: Vec<_> = rules.vias().filter_map(|via| tls_host(via)).collect();
+        if !proxies.is_empty() {
+            let verifier = PinningVerifier {
+                proxies,
+                rejected: Some(Arc::clone(&self.rejected)),
+                ..PinningVerifier::clone(&self.verifier)
+            };
+            config
+                .dangerous()
+                .set_certificate_verifier(Arc::new(verifier));
+        }
+        proxy::Client::build(with(reqwest_builder(config)), rules, self.for_proxies())
+    }
+
+    /// For the question to an `https://` proxy: its chain is not kept, as the server may have the
+    /// same name.
+    fn for_proxies(&self) -> Arc<ClientConfig> {
+        Arc::clone(&self.foreign)
+    }
+
+    /// [`Self::client`] for downloads from hosts that message content
     /// names: the same trust, but a rejected chain is not kept for
     /// [`Self::take_rejected_chain`] (nobody is asked to trust such a host).
-    pub fn foreign_reqwest_builder(&self) -> reqwest::ClientBuilder {
-        reqwest_builder(with_http_alpn(&self.foreign))
+    pub(crate) fn foreign_client(
+        &self,
+        rules: &Rules,
+        with: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+    ) -> Result<proxy::Client> {
+        let builder = with(reqwest_builder(with_http_alpn(&self.foreign)));
+        proxy::Client::build(builder, rules, self.for_proxies())
     }
 
     /// The chain most recently rejected for `host` (leaf first, at most
     /// [`MAX_CHAIN`] certificates; kept for the last [`MAX_REJECTED_HOSTS`]
-    /// hosts). Call after an
+    /// hosts; no request keeps one for the name of an `https://` proxy, where only
+    /// [`probe_certificate`] tells the two apart). Call after an
     /// [`Error::Certificate`] (its `host` field) to show the user a fingerprint;
     /// pin it with [`TlsConfig::trust`] for the same host.
     pub fn take_rejected_chain(&self, host: &str) -> Option<Vec<CertificateInfo>> {
@@ -220,6 +283,17 @@ impl TlsContext {
         let mut chains = self.rejected.lock().ok()?;
         let at = chains.iter().position(|(h, _)| *h == host)?;
         chains.remove(at).map(|(_, chain)| chain)
+    }
+}
+
+impl ProxySource for TlsContext {
+    fn route(&self, url: &Url) -> BoxFuture<'_, std::result::Result<Route, ProxyFailure>> {
+        let (ways, url) = (self.ways(), url.clone());
+        async move {
+            let connector = Connector::Rustls(self.for_proxies());
+            ways.rules.route(&url, Some(&connector)).await
+        }
+        .boxed()
     }
 }
 
@@ -244,6 +318,12 @@ fn reqwest_builder(config: ClientConfig) -> reqwest::ClientBuilder {
         .tcp_keepalive(Duration::from_secs(60))
 }
 
+/// The name that `via` has to prove by a certificate: that of an `https://` proxy.
+fn tls_host(via: &proxy::Via) -> Option<String> {
+    let proxy = via.proxy();
+    (proxy.scheme == ProxyScheme::Https).then(|| normalize_tls_host(&proxy.host))
+}
+
 fn server_name_str(name: &ServerName<'_>) -> String {
     normalize_tls_host(&name.to_str())
 }
@@ -252,6 +332,8 @@ fn server_name_str(name: &ServerName<'_>) -> String {
 struct PinningVerifier {
     inner: Arc<rustls_platform_verifier::Verifier>,
     pinned: Vec<(String, Fingerprint)>,
+    /// Names whose rejected chain may be a proxy's: not kept.
+    proxies: Vec<String>,
     /// Where rejected chains are kept, if they are.
     rejected: Option<RejectedChains>,
 }
@@ -291,6 +373,7 @@ impl ServerCertVerifier for PinningVerifier {
         );
         if result.is_err()
             && let Some(rejected) = &self.rejected
+            && !self.proxies.contains(&host)
         {
             let chain = chain_info(end_entity, intermediates);
             if let Ok(mut chains) = rejected.lock() {
@@ -325,9 +408,15 @@ impl ServerCertVerifier for PinningVerifier {
 
 type ProbeSlot = Arc<Mutex<Option<Vec<CertificateInfo>>>>;
 
-/// Records the presented chain and aborts the handshake.
+/// Records the chain presented for `host` and aborts the handshake. What another name presents,
+/// an `https://` proxy on the way, is for `others`; so is the first chain when the proxy has the
+/// server's own name.
 #[derive(Debug)]
 struct RecordingVerifier {
+    host: String,
+    /// The proxy has the name `host` too, and has not shown its chain yet.
+    proxy_first: AtomicBool,
+    others: Arc<PinningVerifier>,
     provider: Arc<CryptoProvider>,
     slot: ProbeSlot,
 }
@@ -337,10 +426,21 @@ impl ServerCertVerifier for RecordingVerifier {
         &self,
         end_entity: &CertificateDer<'_>,
         intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
+        if server_name_str(server_name) != self.host
+            || self.proxy_first.swap(false, Ordering::Relaxed)
+        {
+            return self.others.verify_server_cert(
+                end_entity,
+                intermediates,
+                server_name,
+                ocsp_response,
+                now,
+            );
+        }
         if let Ok(mut slot) = self.slot.lock() {
             *slot = Some(chain_info(end_entity, intermediates));
         }
@@ -382,26 +482,39 @@ impl ServerCertVerifier for RecordingVerifier {
     }
 }
 
-/// Connects to `server` and returns the certificate chain it presents (leaf first),
-/// without trusting it. No HTTP request is sent. Returns an empty list for `http://`.
-pub async fn probe_certificate(server: &ServerUrl) -> Result<Vec<CertificateInfo>> {
+/// Connects to `server`, the way `tls` goes, and returns the certificate chain it presents (leaf
+/// first), without trusting it. No HTTP request is sent. Returns an empty list for `http://`.
+pub async fn probe_certificate(
+    server: &ServerUrl,
+    tls: &TlsContext,
+) -> Result<Vec<CertificateInfo>> {
     if !server.is_https() {
         return Ok(Vec::new());
     }
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let slot: ProbeSlot = Arc::new(Mutex::new(None));
+    let ways = tls.ways();
+    let host = normalize_tls_host(server.url().host_str().unwrap_or_default());
+    let of_proxy = match ways.rules.entry(server.url()) {
+        proxy::Entry::Via(via) => tls_host(via),
+        proxy::Entry::Direct | proxy::Entry::Unusable => None,
+    };
     let verifier = Arc::new(RecordingVerifier {
+        proxy_first: AtomicBool::new(of_proxy.as_ref() == Some(&host)),
+        host,
+        others: Arc::clone(&tls.verifier),
         provider: provider.clone(),
         slot: slot.clone(),
     });
     let mut config = client_config_with(provider, verifier)?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let client = reqwest_builder(config).build().map_err(Error::from)?;
-    let result = client.head(server.as_str()).send().await;
+    let client = proxy::Client::build(reqwest_builder(config), &ways.rules, tls.for_proxies())?;
+    let head = client.request(reqwest::Method::HEAD, server.as_str());
+    let result = head.send().await;
     let chain = slot.lock().ok().and_then(|mut g| g.take());
     match (chain, result) {
         (Some(chain), _) => Ok(chain),
-        (None, Err(e)) => Err(e.into()),
+        (None, Err(e)) => Err(e),
         (None, Ok(_)) => Err(Error::Tls("server presented no certificate".into())),
     }
 }
@@ -433,7 +546,7 @@ mod tests {
         let ctx = cfg.build().unwrap();
         assert!(ctx.client_config().alpn_protocols.is_empty());
         assert_eq!(ctx.http_client_config().alpn_protocols.len(), 2);
-        assert!(ctx.reqwest_builder().build().is_ok());
+        assert!(ctx.client(&Rules::direct(), |b| b).is_ok());
         assert!(ctx.take_rejected_chain("example.com").is_none());
     }
 

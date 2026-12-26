@@ -210,7 +210,8 @@ fn no_answer(e: &RcError) -> bool {
         RcError::RateLimited { .. }
         | RcError::Timeout(_)
         | RcError::Certificate { .. }
-        | RcError::Tls(_) => true,
+        | RcError::Tls(_)
+        | RcError::Proxy(_) => true,
         _ => false,
     }
 }
@@ -265,7 +266,7 @@ pub async fn probe(
             let host = host.unwrap_or_else(|| url.url().host_str().unwrap_or_default().to_owned());
             let chain = match tls.take_rejected_chain(&host) {
                 Some(c) => c,
-                None => rocketchat::tls::probe_certificate(&url)
+                None => rocketchat::tls::probe_certificate(&url, &tls)
                     .await
                     .unwrap_or_default(),
             };
@@ -752,6 +753,7 @@ mod tests {
             api(429),
             RcError::Timeout("the test"),
             RcError::Tls("handshake".into()),
+            RcError::Proxy(rocketchat::proxy::ProxyFailure::Refused),
             RcError::Certificate {
                 host: None,
                 reason: "expired".into(),

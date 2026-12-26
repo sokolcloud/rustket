@@ -6,7 +6,7 @@
 pub mod admin;
 mod apps;
 mod auth;
-mod destination;
+pub(crate) mod destination;
 mod directory;
 mod e2e;
 mod files;
@@ -57,13 +57,14 @@ use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 use std::time::Duration;
 
-use reqwest::{Method, RequestBuilder};
+use reqwest::Method;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::auth::TwoFactorCode;
 use crate::error::{Error, Result};
+use crate::proxy::{self, Installed, RequestBuilder, Rules};
 use crate::server_url::ServerUrl;
 use crate::tls::TlsContext;
 
@@ -99,16 +100,18 @@ pub struct RestClient {
 }
 
 /// The HTTP clients, each with its own pool of connections;
-/// [`RestClient::renew`] replaces them together.
+/// [`RestClient::renew`] replaces them together, and other rules for the proxy do.
 struct Clients {
+    /// Of the rules all of them were built over.
+    revision: u64,
     /// API calls: same-origin redirects only, total timeout per request.
-    api: reqwest::Client,
+    api: proxy::Client,
     /// Credentialed downloads from the server's asset routes: redirects only to
     /// those routes, read timeout.
-    download: reqwest::Client,
+    download: proxy::Client,
     /// Uploads: same-origin redirects only, no read timeout (the response only
     /// starts after the whole body is sent).
-    upload: reqwest::Client,
+    upload: proxy::Client,
     anonymous: Anonymous,
 }
 
@@ -122,44 +125,43 @@ struct Anonymous {
     /// that a URL of a message finds none of its connections.
     storage: Guarded,
     /// The workspace's own host and port, whose name is not filtered.
-    own: reqwest::Client,
+    own: proxy::Client,
     place: Arc<destination::Place>,
 }
 
 /// A client that resolves host names through its guard.
 #[derive(Clone)]
 struct Guarded {
-    http: reqwest::Client,
+    http: proxy::Client,
     guard: Arc<destination::DestinationGuard>,
 }
 
 impl Anonymous {
+    /// At `kept`, else at a new place.
     fn build(
         server: &ServerUrl,
         tls: &TlsContext,
         config: &RestConfig,
         net: &destination::Net,
+        rules: &Rules,
+        kept: Option<Arc<destination::Place>>,
     ) -> Result<Self> {
-        let place = Arc::new(destination::Place::new(server, net.clone()));
+        let place = kept.unwrap_or_else(|| Arc::new(destination::Place::new(server, net.clone())));
         // Redirects are followed by `download`, which checks every hop.
-        let builder = || {
-            net.applied(tls.foreign_reqwest_builder())
-                .redirect(reqwest::redirect::Policy::none())
-                .read_timeout(config.read_timeout)
-        };
+        let limited = |b| net.applied(b).read_timeout(config.read_timeout);
         let guarded = |rule| -> Result<Guarded> {
-            let guard = Arc::new(destination::DestinationGuard::new(Arc::clone(&place), rule));
-            let http = builder()
-                .dns_resolver(destination::FilteringResolver(Arc::clone(&guard)))
-                .build()?;
+            let guard = destination::DestinationGuard::new(Arc::clone(&place), rule, rules);
+            let guard = Arc::new(guard);
+            let filter = destination::FilteringResolver(Arc::clone(&guard));
+            let http = tls.foreign_client(rules, |b| limited(b).dns_resolver(filter))?;
             Ok(Guarded { http, guard })
         };
         Ok(Self {
             content: guarded(destination::Rule::Content)?,
             storage: guarded(destination::Rule::Storage)?,
-            own: builder()
-                .dns_resolver(destination::WorkspaceResolver(net.clone()))
-                .build()?,
+            own: tls.foreign_client(rules, |b| {
+                limited(b).dns_resolver(destination::WorkspaceResolver(net.clone()))
+            })?,
             place,
         })
     }
@@ -171,32 +173,33 @@ impl Clients {
         tls: &TlsContext,
         config: &RestConfig,
         net: &destination::Net,
+        ways: &Installed,
+        kept: Option<Arc<destination::Place>>,
     ) -> Result<Self> {
+        let rules = &ways.rules;
         // API calls: only the per-request total timeout (a read timeout would also
         // cap the time to the first byte below `api_timeout`).
-        let api = net
-            .applied(tls.reqwest_builder())
-            .redirect(same_origin_policy())
-            .build()?;
-        let download = net
-            .applied(tls.reqwest_builder())
-            .redirect(asset_redirect_policy(server.clone()))
-            .read_timeout(config.read_timeout)
-            .build()?;
+        let api = tls.client(rules, |b| net.applied(b).redirect(same_origin_policy()))?;
+        let download = tls.client(rules, |b| {
+            net.applied(b)
+                .redirect(asset_redirect_policy(server.clone()))
+                .read_timeout(config.read_timeout)
+        })?;
         // Its pings wait behind the body's bytes in the socket, on a slow line
         // for longer than an answer may take elsewhere; `send_upload` watches
         // the progress itself.
-        let upload = net
-            .applied(tls.reqwest_builder())
-            .redirect(same_origin_policy())
-            .http2_keep_alive_interval(Duration::from_secs(30))
-            .http2_keep_alive_timeout(Duration::from_secs(20))
-            .build()?;
+        let upload = tls.client(rules, |b| {
+            net.applied(b)
+                .redirect(same_origin_policy())
+                .http2_keep_alive_interval(Duration::from_secs(30))
+                .http2_keep_alive_timeout(Duration::from_secs(20))
+        })?;
         Ok(Self {
+            revision: ways.revision,
             api,
             download,
             upload,
-            anonymous: Anonymous::build(server, tls, config, net)?,
+            anonymous: Anonymous::build(server, tls, config, net, rules, kept)?,
         })
     }
 }
@@ -372,7 +375,7 @@ impl RestClient {
         config: RestConfig,
         net: destination::Net,
     ) -> Result<Self> {
-        let clients = Clients::build(&server, tls, &config, &net)?;
+        let clients = Clients::build(&server, tls, &config, &net, &tls.ways(), None)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 clients: RwLock::new(clients),
@@ -397,17 +400,52 @@ impl RestClient {
     /// workspace is (on a public, a private or this machine's address) is asked
     /// again for the next anonymous download.
     pub fn renew(&self) {
+        self.renew_over(&self.inner.tls.ways(), true);
+    }
+
+    /// New clients over `ways`, unless others were built over newer ones meanwhile. Only a
+    /// renewal that was `asked` for replaces those of the same rules, and has answers of the
+    /// server count again; another one keeps what is known of the server's place when the way to
+    /// the server stays the same.
+    fn renew_over(&self, ways: &Installed, asked: bool) {
         let inner = &self.inner;
-        match Clients::build(&inner.server, &inner.tls, &inner.config, &inner.net) {
+        let (server, config) = (&inner.server, &inner.config);
+        let kept = {
+            let clients = self.clients();
+            let way = |rules: &Rules| rules.entry(server.url()).id();
+            let same = !asked && way(clients.api.rules()) == way(&ways.rules);
+            same.then(|| Arc::clone(&clients.anonymous.place))
+        };
+        match Clients::build(server, &inner.tls, config, &inner.net, ways, kept.clone()) {
             Ok(new) => {
                 let mut clients = inner
                     .clients
                     .write()
                     .unwrap_or_else(PoisonError::into_inner);
-                self.expect_answers(&new.anonymous);
+                let newer = clients.revision > ways.revision;
+                if newer || (!asked && clients.revision == ways.revision) {
+                    if asked {
+                        self.expect_answers(&clients.anonymous);
+                    }
+                    return;
+                }
+                let place = Arc::clone(&clients.anonymous.place);
+                let stays = Arc::ptr_eq(&place, &new.anonymous.place);
+                if kept.is_some() && !stays {
+                    // Another renewal has made a new place meanwhile.
+                    drop(clients);
+                    return self.renew_over(ways, false);
+                }
+                if asked {
+                    self.expect_answers(&new.anonymous);
+                } else {
+                    new.anonymous.place.expect(place.expects());
+                }
                 let old = std::mem::replace(&mut *clients, new);
                 drop(clients);
-                old.anonymous.place.expect(false);
+                if !stays {
+                    place.expect(false);
+                }
                 drop(old);
             }
             Err(e) => tracing::warn!(error = %e, "keeping the old REST connections"),
@@ -418,21 +456,43 @@ impl RestClient {
     /// again: what was found out about its place while it was not (a sign-in page
     /// of the network may answer for every name) is forgotten.
     pub fn renew_place(&self) {
-        let inner = &self.inner;
-        match Anonymous::build(&inner.server, &inner.tls, &inner.config, &inner.net) {
-            Ok(new) => {
-                let mut clients = inner
-                    .clients
-                    .write()
-                    .unwrap_or_else(PoisonError::into_inner);
-                self.expect_answers(&new);
-                let old = std::mem::replace(&mut clients.anonymous, new);
-                drop(clients);
-                old.place.expect(false);
-                drop(old);
-            }
+        self.renew_place_over(&self.inner.tls.ways());
+    }
+
+    fn renew_place_over(&self, ways: &Installed) {
+        if self.clients().revision != ways.revision {
+            return self.renew_over(ways, true);
+        }
+        let Inner {
+            server,
+            tls,
+            config,
+            net,
+            ..
+        } = &*self.inner;
+        match Anonymous::build(server, tls, config, net, &ways.rules, None) {
+            Ok(new) => self.replace_anonymous(new, ways.revision),
             Err(e) => tracing::warn!(error = %e, "keeping the old download connections"),
         }
+    }
+
+    /// Puts `new`, built over the rules of `revision`, in place.
+    fn replace_anonymous(&self, new: Anonymous, revision: u64) {
+        let mut clients = self
+            .inner
+            .clients
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if clients.revision != revision {
+            // All of them are newer than this renewal.
+            self.expect_answers(&clients.anonymous);
+            return;
+        }
+        self.expect_answers(&new);
+        let old = std::mem::replace(&mut clients.anonymous, new);
+        drop(clients);
+        old.place.expect(false);
+        drop(old);
     }
 
     /// A client that is not signed in learns nothing of its server's place. With
@@ -466,27 +526,36 @@ impl RestClient {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The clients for a new request: with other rules for the proxy than theirs, new ones.
+    fn fresh(&self) -> RwLockReadGuard<'_, Clients> {
+        let ways = self.inner.tls.ways();
+        if self.clients().revision != ways.revision {
+            self.renew_over(&ways, false);
+        }
+        self.clients()
+    }
+
     /// The client of credentialed downloads, and where to tell who answered.
-    pub(crate) fn download_http(&self) -> (reqwest::Client, Arc<destination::Place>) {
-        let clients = self.clients();
+    pub(crate) fn download_http(&self) -> (proxy::Client, Arc<destination::Place>) {
+        let clients = self.fresh();
         (
             clients.download.clone(),
             Arc::clone(&clients.anonymous.place),
         )
     }
 
-    pub(crate) fn upload_http(&self) -> reqwest::Client {
-        self.clients().upload.clone()
+    pub(crate) fn upload_http(&self) -> proxy::Client {
+        self.fresh().upload.clone()
     }
 
     /// The clients of one anonymous request.
     fn anonymous(&self) -> Anonymous {
-        self.clients().anonymous.clone()
+        self.fresh().anonymous.clone()
     }
 
     /// Sends a request to the server: any answer. A 2xx one shows where the
     /// server is.
-    pub(crate) async fn ask(&self, rb: RequestBuilder) -> reqwest::Result<reqwest::Response> {
+    pub(crate) async fn ask(&self, rb: RequestBuilder) -> Result<reqwest::Response> {
         let place = Arc::clone(&self.clients().anonymous.place);
         let resp = rb.send().await?;
         if resp.status().is_success() {
@@ -500,9 +569,10 @@ impl RestClient {
     }
 
     /// The client used for API calls (same-origin redirects only), for one
-    /// request: kept longer it misses [`Self::renew`].
-    pub fn http(&self) -> reqwest::Client {
-        self.clients().api.clone()
+    /// request: kept longer it misses [`Self::renew`] and other rules for the
+    /// proxy.
+    pub fn http(&self) -> proxy::Client {
+        self.fresh().api.clone()
     }
 
     pub fn credentials(&self) -> Option<Credentials> {
@@ -539,7 +609,7 @@ impl RestClient {
     /// Adds auth/2FA headers to a request on `client` (no total timeout).
     pub(crate) fn authed(
         &self,
-        client: &reqwest::Client,
+        client: &proxy::Client,
         method: Method,
         url: &str,
         two_factor: Option<&TwoFactorCode>,
@@ -833,6 +903,96 @@ mod tests {
     fn credentials_debug_redacts() {
         let c = Credentials::new("u", "secret-token");
         assert!(!format!("{c:?}").contains("secret-token"));
+    }
+
+    fn installed(proxy: &str, revision: u64) -> Installed {
+        let rules = match proxy {
+            "" => Rules::direct(),
+            proxy => Rules::manual(proxy, "", proxy::SignIn::None),
+        };
+        Installed { rules, revision }
+    }
+
+    fn signed_in() -> RestClient {
+        let tls = crate::TlsConfig::new().proxy(Rules::direct());
+        let server = ServerUrl::parse("https://chat.test").unwrap();
+        let c = RestClient::new(server, &tls.build().unwrap()).unwrap();
+        c.set_credentials(Some(Credentials::new("u", "t")));
+        c
+    }
+
+    /// The revision of the clients, and whether their place is still `place`.
+    fn state(c: &RestClient, place: &Arc<destination::Place>) -> (u64, bool) {
+        let clients = c.clients();
+        let same = Arc::ptr_eq(&clients.anonymous.place, place);
+        (clients.revision, same)
+    }
+
+    /// Two renewals at once end with the clients of the newer rules, and no renewal is lost.
+    #[test]
+    fn clients_of_newer_rules_are_kept() {
+        let c = signed_in();
+        let place = || Arc::clone(&c.clients().anonymous.place);
+        c.renew_over(&installed("p.test", 5), false);
+        let newest = place();
+        for asked in [false, true] {
+            c.end_waits();
+            c.renew_over(&installed("", 3), asked);
+            assert_eq!(state(&c, &newest), (5, true), "older ones, {asked}");
+            assert_eq!(c.expects_answers(), asked);
+        }
+        // Of the same rules only one that was asked for makes new ones.
+        c.renew_over(&installed("other.test", 5), false);
+        assert_eq!(state(&c, &newest), (5, true));
+        c.renew_over(&installed("p.test", 5), true);
+        assert_eq!(state(&c, &newest), (5, false));
+
+        // The place alone: with newer rules all clients are new,
+        let last = place();
+        c.end_waits();
+        c.renew_place_over(&installed("q.test", 6));
+        assert_eq!(state(&c, &last), (6, false));
+        assert!(c.expects_answers());
+        // and what was built over older ones is not taken.
+        let last = place();
+        let Inner {
+            server,
+            tls,
+            config,
+            net,
+            ..
+        } = &*c.inner;
+        for (revision, stays) in [(5, true), (6, false)] {
+            let rules = &installed("p.test", revision).rules;
+            let new = Anonymous::build(server, tls, config, net, rules, None).unwrap();
+            c.end_waits();
+            c.replace_anonymous(new, revision);
+            assert_eq!(state(&c, &last), (6, stays));
+            assert!(c.expects_answers());
+        }
+    }
+
+    /// Other rules that leave the way to the server as it was cost nothing that is known of it.
+    #[test]
+    fn the_same_way_keeps_the_place() {
+        let c = signed_in();
+        let place = || Arc::clone(&c.clients().anonymous.place);
+        let first = place();
+        let rules = |bypass: &str, revision| Installed {
+            rules: Rules::manual("p.test", bypass, proxy::SignIn::None),
+            revision,
+        };
+        c.renew_over(&rules("*.test", 1), false);
+        assert_eq!(state(&c, &first), (1, true), "direct as before");
+        assert!(c.expects_answers());
+        c.renew_over(&rules("", 2), false);
+        assert_eq!(state(&c, &first), (2, false), "through a proxy now");
+        assert!(c.expects_answers() && !first.expects());
+        c.renew_over(&rules("*.test", 3), false);
+        // One that is asked for begins anew, also over the same way.
+        let direct = place();
+        c.renew_over(&rules("*.test", 4), true);
+        assert_eq!(state(&c, &direct), (4, false));
     }
 
     /// The status stands when the body stalls: the request's time limit

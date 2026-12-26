@@ -1549,9 +1549,6 @@ mod tests {
     /// is no news once the browser login it polled for is over.
     #[test]
     fn stopped_poll_reports_only_a_login() {
-        if crate::tests::proxied() {
-            return;
-        }
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let client = RestClient::new(
@@ -1726,9 +1723,6 @@ mod tests {
     /// the expiry is told.
     #[test]
     fn expired_saml_confirmation_revokes_its_login() {
-        if crate::tests::proxied() {
-            return;
-        }
         let s = setup();
         s.begin(Some("saml"));
         let pending = s.pending();
@@ -2150,9 +2144,6 @@ mod tests {
     /// browser login ends.
     #[test]
     fn failed_lookup_of_a_saml_login_revokes_it_once() {
-        if crate::tests::proxied() {
-            return;
-        }
         let s = setup();
         s.begin(Some("saml"));
         let pending = s.pending();

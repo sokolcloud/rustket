@@ -937,9 +937,6 @@ pub(super) mod tests {
     fn login_queued_when_the_actor_panics_is_revoked() {
         use std::io::{Read as _, Write as _};
 
-        if crate::tests::proxied() {
-            return;
-        }
         let (_rk, app, listener) = app();
         let sid = add_server(&app, &listener, "");
         let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());

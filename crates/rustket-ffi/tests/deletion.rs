@@ -22,9 +22,9 @@ use rustket_ffi::{
 };
 use serde_json::{Value, json};
 use support::account::*;
+use support::block_on_foreign;
 use support::find::Scripted;
 use support::mock_rc::{Gate, MockRc, Reply, Request, UID, fixture};
-use support::{block_on_foreign, proxied};
 
 const DELETE: &str = "/api/v1/users.deleteOwnAccount";
 const SET_STATUS: &str = "/api/v1/users.setStatus";
@@ -71,9 +71,6 @@ fn last_owner(new_owner: Value, removed: Value) -> Reply {
 /// own record with `services`; `prepare` runs before the sign-in. `None`
 /// when a proxy hides the mock.
 fn setup(name: &str, services: Option<Value>, prepare: impl FnOnce(&MockRc)) -> Option<Setup> {
-    if proxied() {
-        return None;
-    }
     let mock = MockRc::start();
     let mut me: Value = serde_json::from_str(&fixture("me.json")).unwrap();
     match services {
@@ -326,16 +323,10 @@ fn every_check_refuses_with_nothing_sent() {
 }
 
 /// A cleartext server the host no longer allows gets nothing. (Unix: see
-/// `cleartext.rs` for the address; skipped with any proxy variable.)
+/// `cleartext.rs` for the address.)
 #[cfg(unix)]
 #[test]
 fn a_cleartext_server_gets_nothing() {
-    let any_proxy = ["HTTP_PROXY", "ALL_PROXY", "http_proxy", "all_proxy"]
-        .iter()
-        .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
-    if proxied() || any_proxy {
-        return;
-    }
     let mock = MockRc::start();
     mock.set_setting(SETTING, json!(true));
     mock.route("POST", DELETE, ok());

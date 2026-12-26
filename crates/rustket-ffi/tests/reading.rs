@@ -22,7 +22,6 @@ use rustket_ffi::{FfiError, RoomReading, Rustket, TimelineSnapshot};
 use serde_json::{Value, json};
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, UID};
-use support::proxied;
 use support::rooms::*;
 
 /// How long a read request that must not come is waited for.
@@ -192,9 +191,6 @@ fn opened_forty(s: &Setup) -> (Arc<Room>, Arc<RoomRec>) {
 /// report or an older message.
 #[test]
 fn visible_room_waits_for_its_first_unread() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-first");
     let (room, obs) = opened(&s, MAIN);
     let t = obs.wait_timeline("the divider", |t| t.unread_divider_id.is_some());
@@ -232,9 +228,6 @@ fn visible_room_waits_for_its_first_unread() {
 /// Seen to catch: the explicit path gated like the automatic one.
 #[test]
 fn explicit_mark_needs_no_report() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-explicit");
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -249,9 +242,6 @@ fn explicit_mark_needs_no_report() {
 /// for good after the first report (the new message marked on arrival).
 #[test]
 fn new_messages_are_marked_once_reported() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-new");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -282,9 +272,6 @@ fn new_messages_are_marked_once_reported() {
 /// not gated.
 #[test]
 fn shown_again_waits_for_what_came_while_hidden() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-hide");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -315,9 +302,6 @@ fn shown_again_waits_for_what_came_while_hidden() {
 /// to catch: `renew_viewing` moving the divider, and keeping the number.
 #[test]
 fn a_renewed_viewing_keeps_the_divider() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-renew");
     let (room, obs) = opened(&s, MAIN);
     // Not on a hidden handle.
@@ -352,9 +336,6 @@ fn a_renewed_viewing_keeps_the_divider() {
 /// reported. Seen to catch: `on_reconnect`'s mark not gated.
 #[test]
 fn resume_waits_for_the_report() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-resume");
     let (room, obs) = opened(&s, QUIET);
     room.set_visible(true);
@@ -404,9 +385,6 @@ fn resume_waits_for_the_report() {
 /// after the switch back).
 #[test]
 fn rule_flipped_while_a_room_is_open() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-flip");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -439,9 +417,6 @@ fn rule_flipped_while_a_room_is_open() {
 /// the range started over when the first unread changes at all.
 #[test]
 fn unread_older_than_the_page_waits_until_loaded_and_seen() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-unloaded");
     let mut sub = sub_event(MAIN);
     sub["unread"] = json!(109);
@@ -476,9 +451,6 @@ fn unread_older_than_the_page_waits_until_loaded_and_seen() {
 /// unread counting (S11's rule).
 #[test]
 fn forty_unread_wait_for_their_first_one() {
-    if proxied() {
-        return;
-    }
     let s = setup_forty("read-b-forty");
     let (room, _obs) = opened_forty(&s);
     report(&room, (108..120).rev());
@@ -494,9 +466,6 @@ fn forty_unread_wait_for_their_first_one() {
 /// counting (the range's ends compared for equality).
 #[test]
 fn rows_on_both_sides_of_the_first_unread_count() {
-    if proxied() {
-        return;
-    }
     let s = setup_forty("read-b-both-sides");
     let (room, _obs) = opened_forty(&s);
     report(&room, [119, 90]);
@@ -510,9 +479,6 @@ fn rows_on_both_sides_of_the_first_unread_count() {
 /// the room becomes visible again.
 #[test]
 fn range_from_before_hiding_does_not_count() {
-    if proxied() {
-        return;
-    }
     let s = setup_forty("read-b-range-hidden");
     let (room, _obs) = opened_forty(&s);
     report(&room, [70]);
@@ -531,9 +497,6 @@ fn range_from_before_hiding_does_not_count() {
 /// catch: the range not started over when the first unread moves past it.
 #[test]
 fn range_from_before_the_first_unread_changed_does_not_count() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-range-changed");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -570,9 +533,6 @@ fn range_from_before_the_first_unread_changed_does_not_count() {
 /// hidden join, which no report can reach, would keep the room unread).
 #[test]
 fn hidden_first_unread_row_does_not_keep_the_room_unread() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("read-b-hidden-first", |m| {
         m.set_setting("Hide_System_Messages", json!(["uj"]));
     });
@@ -612,9 +572,6 @@ fn hidden_first_unread_row_does_not_keep_the_room_unread() {
 /// collected for.
 #[test]
 fn deleted_first_unread_below_the_seen_rows_marks_the_room() {
-    if proxied() {
-        return;
-    }
     let s = setup_forty("read-b-deleted-seen");
     let (room, obs) = opened_forty(&s);
     report(&room, (81..120).rev());
@@ -629,9 +586,6 @@ fn deleted_first_unread_below_the_seen_rows_marks_the_room() {
 /// Seen to catch: the range kept across the suspension.
 #[test]
 fn range_does_not_survive_a_suspension() {
-    if proxied() {
-        return;
-    }
     let s = setup_forty("read-b-range-suspend");
     let (room, _obs) = opened_forty(&s);
     report(&room, [70]);
@@ -649,9 +603,6 @@ fn range_does_not_survive_a_suspension() {
 /// after it. Seen to catch: the range kept by `on_reconnect`.
 #[test]
 fn range_does_not_survive_a_reconnect() {
-    if proxied() {
-        return;
-    }
     let s = setup_forty("read-b-range-reconnect");
     let (room, _obs) = opened_forty(&s);
     report(&room, [70]);
@@ -679,9 +630,6 @@ fn range_does_not_survive_a_reconnect() {
 /// catch: a wait that does not follow the timeline.
 #[test]
 fn deleted_first_unread_does_not_keep_the_room_unread() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-deleted");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -717,9 +665,6 @@ fn the_rule_is_the_shared_setting() {
 /// from `ls` alone (a second read went out without a report).
 #[test]
 fn message_during_the_mark_waits_for_its_report() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-in-flight");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -741,9 +686,6 @@ fn message_during_the_mark_waits_for_its_report() {
 /// unread is loaded.
 #[test]
 fn visible_before_the_first_page_waits() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-before-page");
     let gate = Gate::new();
     *s.rooms.history_gate.lock().unwrap() = Some(gate.clone());
@@ -764,9 +706,6 @@ fn visible_before_the_first_page_waits() {
 /// recorded by `mark_read`, and not asked by the wait.
 #[test]
 fn failed_explicit_mark_is_tried_again() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-explicit-fail");
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -787,9 +726,6 @@ fn failed_explicit_mark_is_tried_again() {
 /// and the first unread counted from `ls` (no mark at the end).
 #[test]
 fn failed_explicit_mark_does_not_reach_later_messages() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-explicit-later");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -813,9 +749,6 @@ fn failed_explicit_mark_does_not_reach_later_messages() {
 /// a report. Seen to catch: a pending row counted.
 #[test]
 fn pending_row_is_not_a_report() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-pending");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -833,9 +766,6 @@ fn pending_row_is_not_a_report() {
 /// next message alone. Seen to catch: an older report lowering what was seen.
 #[test]
 fn older_report_keeps_the_first_unread_seen() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_b("read-b-older");
     let sid = s.account.server_id();
@@ -861,9 +791,6 @@ fn older_report_keeps_the_first_unread_seen() {
 /// rule A. Seen to catch: a restart that forgets the first unread seen.
 #[test]
 fn failed_mark_is_retried_after_a_reconnect() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_b("read-b-retry-reconnect");
     let sid = s.account.server_id();
@@ -883,9 +810,6 @@ fn failed_mark_is_retried_after_a_reconnect() {
 /// failed is tried again on show. Seen to catch: see the test above.
 #[test]
 fn failed_mark_is_retried_when_shown_again() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_b("read-b-retry-show");
     let sid = s.account.server_id();
@@ -915,9 +839,6 @@ fn deltas(mock: &MockRc) -> usize {
 /// measured from what the mark covers).
 #[test]
 fn mark_in_flight_across_a_reconnect_is_retried() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_b("read-b-inflight-reconnect");
     let sid = s.account.server_id();
@@ -948,9 +869,6 @@ fn mark_in_flight_across_a_reconnect_is_retried() {
 /// above.
 #[test]
 fn mark_in_flight_across_a_suspension_is_retried_at_resume() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_b("read-b-inflight-suspend");
     let sid = s.account.server_id();
@@ -976,9 +894,6 @@ fn mark_in_flight_across_a_suspension_is_retried_at_resume() {
 /// first unread noted as seen only at a report (not when a mark goes out).
 #[test]
 fn mark_by_a_change_in_flight_across_a_suspension_is_retried() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_forty("read-b-inflight-change");
     let sid = s.account.server_id();
@@ -1007,9 +922,6 @@ fn mark_by_a_change_in_flight_across_a_suspension_is_retried() {
 /// sent from here covered after the server's `ls` had come (and moved back).
 #[test]
 fn marked_unread_elsewhere_waits_for_the_divider_row() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-unread-elsewhere");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -1057,9 +969,6 @@ fn marked_unread_elsewhere_waits_for_the_divider_row() {
 /// without the last seen time going back (a mark at the new message).
 #[test]
 fn marked_unread_elsewhere_over_a_range_waits_for_the_row() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-unread-range");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -1100,9 +1009,6 @@ fn marked_unread_elsewhere_over_a_range_waits_for_the_row() {
 /// with the new message).
 #[test]
 fn marked_unread_elsewhere_waits_for_the_row_without_the_own_marks_change() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-unread-lost-change");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -1134,9 +1040,6 @@ fn marked_unread_elsewhere_waits_for_the_row_without_the_own_marks_change() {
 /// message, not before (the mark made elsewhere is not undone at once).
 #[test]
 fn marked_unread_elsewhere_from_a_row_on_screen() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-unread-on-screen");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -1170,9 +1073,6 @@ fn marked_unread_elsewhere_from_a_row_on_screen() {
 /// new viewing whenever any handle is shown, and one range for all handles.
 #[test]
 fn second_handle_shown_keeps_the_range() {
-    if proxied() {
-        return;
-    }
     let s = setup_forty("read-b-two-handles");
     let (first, _obs) = opened_forty(&s);
     report(&first, [119, 90]);
@@ -1192,9 +1092,6 @@ fn second_handle_shown_keeps_the_range() {
 /// shown beside another.
 #[test]
 fn a_jump_beside_a_second_handle_counts_nothing_it_passed() {
-    if proxied() {
-        return;
-    }
     let s = setup_forty("read-b-two-jump");
     let (first, _obs) = opened_forty(&s);
     let (second, _obs2) = opened(&s, MAIN);
@@ -1214,9 +1111,6 @@ fn a_jump_beside_a_second_handle_counts_nothing_it_passed() {
 /// after the mark too. Seen to catch: see the report.
 #[test]
 fn message_left_unread_by_the_mark_waits_for_its_report() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-again");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -1249,9 +1143,6 @@ fn message_left_unread_by_the_mark_waits_for_its_report() {
 /// the rule not recorded at the first open (the switch then did nothing).
 #[test]
 fn default_rule_switched_to_a_marks_the_open_room() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let _rooms = RoomsMock::install(&mock);
     let (rk, account, _dirs) = account_on(&mock, "read-b-default");
@@ -1273,9 +1164,6 @@ fn default_rule_switched_to_a_marks_the_open_room() {
 /// an alert-only room.
 #[test]
 fn alert_only_room_waits_for_its_first_unread() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-alert");
     let mut sub = sub_event(MAIN);
     sub["unread"] = json!(0);
@@ -1301,9 +1189,6 @@ fn alert_only_room_waits_for_its_first_unread() {
 /// timeline's shown filter.
 #[test]
 fn hidden_only_unread_does_not_keep_the_room_unread() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-hidden");
     let mut sub = sub_event(SYS);
     sub["unread"] = json!(1);
@@ -1329,9 +1214,6 @@ fn hidden_only_unread_does_not_keep_the_room_unread() {
 /// unknown row.
 #[test]
 fn unread_message_with_an_overlong_id_does_not_keep_the_room_unread() {
-    if proxied() {
-        return;
-    }
     for len in [256, 255] {
         let s = setup_b(&format!("read-b-long-id-{len}"));
         let id = "i".repeat(len);
@@ -1371,9 +1253,6 @@ fn unread_message_with_an_overlong_id_does_not_keep_the_room_unread() {
 /// report counted when any handle of the room is visible.
 #[test]
 fn only_a_visible_handles_report_counts() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-two-handles");
     let (other, _obs) = opened(&s, MAIN);
     let (hidden, _obs2) = opened(&s, MAIN);
@@ -1422,9 +1301,6 @@ fn shown_without_a_page(s: &Setup) -> (Arc<Room>, Arc<RoomRec>) {
 /// desktop. Seen to catch: a wait without `ls`.
 #[test]
 fn room_without_last_seen_time_is_marked_on_show() {
-    if proxied() {
-        return;
-    }
     let s = setup_no_ls("read-b-no-ls");
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -1437,9 +1313,6 @@ fn room_without_last_seen_time_is_marked_on_show() {
 /// page asked for again does, once. Seen red: marked when shown.
 #[test]
 fn a_room_never_read_waits_for_its_failed_first_page() {
-    if proxied() {
-        return;
-    }
     let s = setup_no_ls("read-b-no-ls-failed");
     let (room, obs) = shown_without_a_page(&s);
     push_message(&s.mock, live_message(MAIN, "m-new", T0 + 600_000, "new"));
@@ -1461,9 +1334,6 @@ fn a_room_never_read_waits_for_its_failed_first_page() {
 /// Seen red: marked when shown.
 #[test]
 fn a_room_never_read_is_marked_after_a_reconnect_brought_its_page() {
-    if proxied() {
-        return;
-    }
     let s = setup_no_ls("read-b-no-ls-reconnect");
     let (room, obs) = shown_without_a_page(&s);
     s.account.reconnect();
@@ -1478,9 +1348,6 @@ fn a_room_never_read_is_marked_after_a_reconnect_brought_its_page() {
 /// without `first_page_in`.
 #[test]
 fn a_room_never_read_waits_for_its_slow_first_page() {
-    if proxied() {
-        return;
-    }
     let s = setup_no_ls("read-b-no-ls-slow");
     s.rooms
         .history
@@ -1506,9 +1373,6 @@ fn a_room_never_read_waits_for_its_slow_first_page() {
 /// reconnect). Seen to catch: `message_shown` marking under rule A.
 #[test]
 fn report_under_rule_a_marks_nothing() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup("read-a-report");
     let sid = s.account.server_id();
@@ -1528,9 +1392,6 @@ fn report_under_rule_a_marks_nothing() {
 /// `prefs_changed` marking whatever the rule.
 #[test]
 fn room_list_prefs_change_marks_nothing_under_rule_b() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-list-prefs");
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -1549,9 +1410,6 @@ fn room_list_prefs_change_marks_nothing_under_rule_b() {
 /// not asking the wait (`marked_read`).
 #[test]
 fn mark_again_waits_for_a_message_not_reported() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-again-unreported");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -1598,9 +1456,6 @@ fn main_is_favorite(l: &rustket_ffi::RoomListSnapshot) -> bool {
 /// reached it (the room was marked on show).
 #[test]
 fn marked_unread_again_from_the_seen_first_unread_waits() {
-    if proxied() {
-        return;
-    }
     let s = setup_forty("read-b-unread-again");
     let (room, obs) = opened_forty(&s);
     report(&room, (80..120).rev());
@@ -1642,9 +1497,6 @@ fn marked_unread_again_from_the_seen_first_unread_waits() {
 /// every sync (`on_reconnect` restarting from `Resynced`).
 #[test]
 fn resync_end_keeps_the_range() {
-    if proxied() {
-        return;
-    }
     let s = setup_forty("read-b-resync-end");
     let (room, _obs) = opened_forty(&s);
     report(&room, [119]);
@@ -1689,9 +1541,6 @@ fn resync_end_keeps_the_range() {
 /// once).
 #[test]
 fn failed_mark_after_ls_moved_waits_for_the_divider_row() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_b("read-b-restore-due");
     let sid = s.account.server_id();
@@ -1745,9 +1594,6 @@ fn failed_mark_after_ls_moved_waits_for_the_divider_row() {
 /// noted as seen only when a mark goes out, not at the report.
 #[test]
 fn report_during_a_mark_stays_seen_across_a_suspension() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-report-in-flight");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -1844,9 +1690,6 @@ fn main_marked(l: &rustket_ffi::RoomListSnapshot) -> bool {
 /// `Seen::filled` doing nothing: two reads after the resync).
 #[test]
 fn resync_that_fills_a_gap_inside_the_range_restarts_it() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-resync-gap");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -1947,9 +1790,6 @@ fn report_as(room: &Room, viewing: u64, ids: impl IntoIterator<Item = String>) {
 /// (no new viewing in the second).
 #[test]
 fn a_layout_from_before_the_resync_marks_nothing() {
-    if proxied() {
-        return;
-    }
     for (name, reported) in [("read-b-old-a", true), ("read-b-old-b", false)] {
         let s = setup_read(name);
         let (room, obs) = opened(&s, MAIN);
@@ -1973,9 +1813,6 @@ fn a_layout_from_before_the_resync_marks_nothing() {
 /// ones. Seen to catch: see above.
 #[test]
 fn a_layout_with_an_own_message_from_before_the_resync_marks_nothing() {
-    if proxied() {
-        return;
-    }
     for (name, reported) in [("read-b-own-a", true), ("read-b-own-b", false)] {
         let s = setup_read(name);
         let (room, obs) = opened(&s, MAIN);
@@ -1999,9 +1836,6 @@ fn a_layout_with_an_own_message_from_before_the_resync_marks_nothing() {
 /// `next_viewing`: one mark in both cases).
 #[test]
 fn the_first_reports_of_a_viewing_may_come_after_its_resync() {
-    if proxied() {
-        return;
-    }
     for (name, suspended) in [("read-b-late-a", false), ("read-b-late-b", true)] {
         let s = setup_read(name);
         let (room, obs) = opened(&s, MAIN);
@@ -2052,9 +1886,6 @@ fn the_first_reports_of_a_viewing_may_come_after_its_resync() {
 /// Seen to catch: see above.
 #[test]
 fn a_live_burst_before_the_reports_of_a_layout_marks_nothing() {
-    if proxied() {
-        return;
-    }
     for (name, reported) in [("read-b-burst-a", false), ("read-b-burst-b", true)] {
         let s = setup_read(name);
         let (room, obs) = opened(&s, MAIN);
@@ -2091,9 +1922,6 @@ fn a_live_burst_before_the_reports_of_a_layout_marks_nothing() {
 /// case, the number not growing in the second.
 #[test]
 fn a_message_sent_late_waits_for_its_own_report() {
-    if proxied() {
-        return;
-    }
     for (name, reported) in [("read-b-sent-late-a", true), ("read-b-sent-late-b", false)] {
         let s = setup_read(name);
         let (room, obs) = opened(&s, MAIN);
@@ -2122,9 +1950,6 @@ fn a_message_sent_late_waits_for_its_own_report() {
 /// catch: a new number for every other first unread.
 #[test]
 fn a_page_with_the_first_unread_keeps_the_viewing() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("read-b-page-number", |m| {
         let mut sub = subscription(MAIN);
         sub["unread"] = json!(70);
@@ -2159,9 +1984,6 @@ fn a_page_with_the_first_unread_keeps_the_viewing() {
 /// numbers refused.
 #[test]
 fn an_unknown_viewing_counts_nothing() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-unknown-viewing");
     let (room, _obs) = opened(&s, MAIN);
     let (other, _obs2) = opened(&s, QUIET);
@@ -2186,9 +2008,6 @@ fn an_unknown_viewing_counts_nothing() {
 /// grown without a snapshot (`Key.viewing` left out: no snapshot comes).
 #[test]
 fn a_reconnect_that_missed_nothing_asks_for_the_rows_again() {
-    if proxied() {
-        return;
-    }
     let s = setup_forty("read-b-reconnect-same");
     let (room, obs) = opened_forty(&s);
     let old = current(&room).viewing;
@@ -2209,9 +2028,6 @@ fn a_reconnect_that_missed_nothing_asks_for_the_rows_again() {
 /// own report. Seen to catch: see above.
 #[test]
 fn a_reconnect_that_missed_one_message_waits_for_it() {
-    if proxied() {
-        return;
-    }
     for (name, on_screen) in [("read-b-missed-a", true), ("read-b-missed-b", false)] {
         let s = setup_read(name);
         let (room, obs) = opened(&s, MAIN);
@@ -2309,9 +2125,6 @@ fn first_unread_moves_to_g010(s: &Setup, room: &Arc<Room>) {
 /// a range (one mark in the first two cases).
 #[test]
 fn reports_from_before_a_gap_was_filled_do_not_cover_it() {
-    if proxied() {
-        return;
-    }
     for (name, handled) in [
         ("read-b-older-a", 0),
         ("read-b-older-b", 5),
@@ -2341,9 +2154,6 @@ fn reports_from_before_a_gap_was_filled_do_not_cover_it() {
 /// report only.
 #[test]
 fn a_list_that_follows_a_filled_gap_does_not_cover_it() {
-    if proxied() {
-        return;
-    }
     for (name, before) in [("read-b-tail-a", true), ("read-b-tail-b", false)] {
         let s = setup_forty(name);
         let (room, obs) = opened_forty(&s);
@@ -2373,9 +2183,6 @@ fn a_list_that_follows_a_filled_gap_does_not_cover_it() {
 /// alone. Seen to catch: what counts as seen dropped with the viewing.
 #[test]
 fn a_first_unread_seen_before_a_gap_was_filled_stays_seen() {
-    if proxied() {
-        return;
-    }
     let s = setup_forty("read-b-seen-gap");
     let (room, obs) = opened_forty(&s);
     let gate = gap_above_an_older_first_unread(&s);
@@ -2474,9 +2281,6 @@ fn waits_for_what_came_later(s: &Setup, room: &Arc<Room>, obs: &RoomRec, first: 
 /// catch: a first unread seen that stands for what came after it.
 #[test]
 fn messages_missed_after_the_unread_ones_were_read_wait() {
-    if proxied() {
-        return;
-    }
     let s = setup_forty("read-b-held-cut");
     let (room, obs) = opened_forty(&s);
     let gate = resync_held(&s, T0 + 79_500, gap());
@@ -2491,9 +2295,6 @@ fn messages_missed_after_the_unread_ones_were_read_wait() {
 /// misses forty. Seen to catch: see above.
 #[test]
 fn messages_missed_in_a_second_cut_wait() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-held-twice");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -2516,9 +2317,6 @@ fn messages_missed_in_a_second_cut_wait() {
 /// a range that goes on covering the first unread once more came.
 #[test]
 fn live_messages_below_the_screen_wait_after_a_held_mark() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-held-live");
     let (room, obs) = opened(&s, MAIN);
     let gate = resync_held(&s, T0 + 119_500, Vec::new());
@@ -2539,9 +2337,6 @@ fn live_messages_below_the_screen_wait_after_a_held_mark() {
 /// catch: see above.
 #[test]
 fn a_jump_to_the_first_unread_does_not_cover_what_comes_after_it() {
-    if proxied() {
-        return;
-    }
     for (name, missed, live, first) in [
         ("read-b-held-jump-a", gap(), 0, "g000"),
         ("read-b-held-jump-b", Vec::new(), 20, "m-l00"),
@@ -2563,9 +2358,6 @@ fn a_jump_to_the_first_unread_does_not_cover_what_comes_after_it() {
 /// screen, the room is marked.
 #[test]
 fn messages_filled_in_below_a_read_one_wait() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-held-below");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -2584,9 +2376,6 @@ fn messages_filled_in_below_a_read_one_wait() {
 /// time only.
 #[test]
 fn a_late_message_below_a_read_one_waits() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-held-late");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -2609,9 +2398,6 @@ fn a_late_message_below_a_read_one_waits() {
 /// published until the resync ends.
 #[test]
 fn a_held_mark_goes_out_when_nothing_came_meanwhile() {
-    if proxied() {
-        return;
-    }
     for (name, all) in [("read-b-held-all", true), ("read-b-held-first", false)] {
         let s = setup_forty(name);
         let (room, obs) = opened_forty(&s);
@@ -2645,9 +2431,6 @@ fn a_held_mark_goes_out_when_nothing_came_meanwhile() {
 /// mark tried again over a message that came since.
 #[test]
 fn a_failed_mark_does_not_reach_what_came_since() {
-    if proxied() {
-        return;
-    }
     for (name, then) in [
         ("read-b-failed-stay", 0),
         ("read-b-failed-show", 1),
@@ -2690,9 +2473,6 @@ fn a_failed_mark_does_not_reach_what_came_since() {
 /// subscription has.
 #[test]
 fn a_message_counted_before_it_comes_waits_after_a_failed_mark() {
-    if proxied() {
-        return;
-    }
     for how in ["live", "asked", "deleted"] {
         let logs = logs();
         let s = setup_b(&format!("read-b-counted-{how}"));
@@ -2741,9 +2521,6 @@ fn a_message_counted_before_it_comes_waits_after_a_failed_mark() {
 /// compared by their time alone.
 #[test]
 fn messages_of_one_millisecond_are_told_apart() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-same-ms");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -2768,9 +2545,6 @@ fn messages_of_one_millisecond_are_told_apart() {
 /// check in `rooms::sync_filled`; the resync's own messages fill nothing).
 #[test]
 fn resync_that_replaces_the_timeline_restarts_the_range() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-resync-reset");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -2828,9 +2602,6 @@ fn resync_that_replaces_the_timeline_restarts_the_range() {
 /// (`on_reconnect(actor, true)` at `RunnerEvent::Ready`).
 #[test]
 fn reports_right_after_a_resume_count() {
-    if proxied() {
-        return;
-    }
     let s = setup_forty("read-b-resume-reports");
     let (room, _obs) = opened_forty(&s);
     room.set_visible(false);
@@ -2854,9 +2625,6 @@ fn reports_right_after_a_resume_count() {
 /// (`Seen::read_upto` dropping it unconditionally).
 #[test]
 fn failed_mark_survives_an_unrelated_subscription_change() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_b("read-b-retry-favourite");
     let sid = s.account.server_id();
@@ -2885,9 +2653,6 @@ fn failed_mark_survives_an_unrelated_subscription_change() {
 /// first unread noted as seen).
 #[test]
 fn failed_second_mark_is_retried_before_the_first_ls() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_b("read-b-retry-second");
     let sid = s.account.server_id();
@@ -2948,9 +2713,6 @@ fn store(s: &Setup, rid: &str, ts: i64, m: Value) {
 /// the message (the room was marked before the message was reported).
 #[test]
 fn subscription_change_before_its_message_waits_for_the_report() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-sub-first");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -2980,9 +2742,6 @@ fn subscription_change_before_its_message_waits_for_the_report() {
 /// then (the room does not get stuck once the message is loaded).
 #[test]
 fn message_before_its_subscription_change_waits_for_the_report() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-message-first");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -3012,9 +2771,6 @@ fn message_before_its_subscription_change_waits_for_the_report() {
 /// report marked the whole gap).
 #[test]
 fn live_message_during_the_catch_up_of_a_reconnect_waits() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-catch-up");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -3054,9 +2810,6 @@ fn live_message_during_the_catch_up_of_a_reconnect_waits() {
 /// session (and none at all).
 #[test]
 fn live_message_during_the_catch_up_of_a_resume_waits() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-catch-up-resume");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -3102,9 +2855,6 @@ fn live_message_during_the_catch_up_of_a_resume_waits() {
 /// ending the room's catch-up (the room never marked).
 #[test]
 fn failed_room_sync_reloads_and_waits() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-sync-failed");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -3148,9 +2898,6 @@ fn failed_room_sync_reloads_and_waits() {
 /// no resume is being caught up).
 #[test]
 fn reconnect_during_the_catch_up_of_a_resume_restarts_the_range() {
-    if proxied() {
-        return;
-    }
     let s = setup_forty("read-b-resume-reconnect");
     let (room, _obs) = opened_forty(&s);
     room.set_visible(false);
@@ -3195,9 +2942,6 @@ fn reconnect_during_the_catch_up_of_a_resume_restarts_the_range() {
 /// report instead of the oldest.
 #[test]
 fn fill_on_both_sides_of_the_newest_report_restarts_the_range() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-fill-both-sides");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -3251,9 +2995,6 @@ fn fill_on_both_sides_of_the_newest_report_restarts_the_range() {
 /// a failed question never asked again (no read at the end).
 #[test]
 fn failed_question_waits_and_the_next_sync_asks_again() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-question-failed");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -3323,9 +3064,6 @@ fn setup_stale(name: &str, count: u64) -> Setup {
 /// as explaining the state.
 #[test]
 fn alert_of_a_message_deleted_before_the_room_opened_is_marked() {
-    if proxied() {
-        return;
-    }
     let s = setup_stale("read-b-stale-alert", 0);
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -3337,9 +3075,6 @@ fn alert_of_a_message_deleted_before_the_room_opened_is_marked() {
 /// catch: see the test above.
 #[test]
 fn unread_count_with_nothing_behind_it_is_marked() {
-    if proxied() {
-        return;
-    }
     let s = setup_stale("read-b-stale-unread", 1);
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -3354,9 +3089,6 @@ fn unread_count_with_nothing_behind_it_is_marked() {
 /// catch: see the tests above (the room stays unread after the rename).
 #[test]
 fn own_rename_does_not_keep_the_room_unread() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-own-rename");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -3383,9 +3115,6 @@ fn own_rename_does_not_keep_the_room_unread() {
 /// for the state the subscription is in when it arrives (or for any state).
 #[test]
 fn second_unread_state_during_a_question_asks_again() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-question-twice");
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -3422,9 +3151,6 @@ fn second_unread_state_during_a_question_asks_again() {
 /// was hidden (a second question on show).
 #[test]
 fn room_hidden_during_its_question_is_marked_when_shown() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_read("read-b-question-hidden");
     let sid = s.account.server_id();
@@ -3452,9 +3178,6 @@ fn room_hidden_during_its_question_is_marked_when_shown() {
 /// (one `chat.syncMessages` per mark).
 #[test]
 fn mark_sent_from_here_asks_nothing() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-mark-asks-nothing");
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -3476,9 +3199,6 @@ fn mark_sent_from_here_asks_nothing() {
 /// page arrived (it never does: the room stays unread until the next sync).
 #[test]
 fn import_during_the_reload_does_not_keep_the_room_waiting() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-reload-import");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -3536,9 +3256,6 @@ fn history_requests(mock: &MockRc) -> usize {
 /// a catch-up without its flag (marked at the report).
 #[test]
 fn room_opened_during_a_catch_up_waits_for_the_sync() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-open-during-catch-up");
     let gate = alert_delta_held(&s.mock);
     let before = deltas(&s.mock);
@@ -3568,9 +3285,6 @@ fn room_opened_during_a_catch_up_waits_for_the_sync() {
 /// the first unread).
 #[test]
 fn first_page_in_flight_across_a_catch_up_is_loaded_again() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-page-across-catch-up");
     let old = Gate::new();
     *s.rooms.history_gate.lock().unwrap() = Some(old.clone());
@@ -3622,9 +3336,6 @@ fn first_page_in_flight_across_a_catch_up_is_loaded_again() {
 /// a mutation here): the room left out of the resync's room syncs.
 #[test]
 fn empty_open_room_is_synced_after_a_reconnect() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-empty-room");
     s.rooms
         .history
@@ -3653,9 +3364,6 @@ fn empty_open_room_is_synced_after_a_reconnect() {
 /// unread state (marked at once, as row (d)).
 #[test]
 fn own_message_does_not_explain_an_alert() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-own-explains");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -3690,9 +3398,6 @@ fn own_message_does_not_explain_an_alert() {
 /// `alert_of_a_message_deleted_before_the_room_opened_is_marked`.
 #[test]
 fn deleted_while_hidden_does_not_keep_the_room_unread() {
-    if proxied() {
-        return;
-    }
     let s = setup_b("read-b-deleted-hidden");
     let (room, obs) = opened(&s, MAIN);
     no_more_reads(&s.mock, &room, MAIN, 0);
@@ -3707,9 +3412,6 @@ fn deleted_while_hidden_does_not_keep_the_room_unread() {
 /// wait applied under rule A.
 #[test]
 fn rule_a_marks_while_catching_up() {
-    if proxied() {
-        return;
-    }
     let s = setup("read-a-catch-up");
     assert!(s.rk.mark_read_on_open());
     let (room, _obs) = opened(&s, MAIN);
@@ -3739,9 +3441,6 @@ fn rule_a_marks_while_catching_up() {
 /// catch-up ended by any sync (the start counter ignored).
 #[test]
 fn catch_up_started_during_a_sync_outlives_it() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_read("read-b-catch-up-counter");
     let sid = s.account.server_id();
@@ -3798,9 +3497,6 @@ fn catch_up_started_during_a_sync_outlives_it() {
 /// Seen to catch: any successful page ending the catch-up.
 #[test]
 fn load_older_during_a_catch_up_does_not_end_it() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-older-catch-up");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -3853,9 +3549,6 @@ fn count_sub(at: i64) -> Value {
 /// the room stays unread for good).
 #[test]
 fn counted_message_deleted_after_its_question_is_marked() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-count-deleted-after-question");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -3883,9 +3576,6 @@ fn counted_message_deleted_after_its_question_is_marked() {
 /// test above (nothing marks it on show).
 #[test]
 fn counted_state_answered_while_hidden_is_marked_when_shown() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_read("read-b-count-answered-hidden");
     let sid = s.account.server_id();
@@ -3912,9 +3602,6 @@ fn counted_state_answered_while_hidden_is_marked_when_shown() {
 /// catch: see the tests above (`on_reconnect` marks nothing).
 #[test]
 fn counted_state_answered_during_a_catch_up_is_marked_after_it() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-count-answered-catch-up");
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -3981,9 +3668,6 @@ fn setup_keep_history(name: &str) -> Setup {
 /// an unread count is marked. Seen to catch: see the tests above.
 #[test]
 fn counted_state_answered_with_a_reset_is_marked_after_the_page() {
-    if proxied() {
-        return;
-    }
     let s = setup_keep_history("read-b-count-answer-reset");
     let (room, obs) = opened(&s, MAIN);
     let epoch = obs.wait_timeline("the first page", first_page).epoch;
@@ -4004,9 +3688,6 @@ fn counted_state_answered_with_a_reset_is_marked_after_the_page() {
 /// waits under row (b) for ever).
 #[test]
 fn alert_answered_with_a_reset_is_marked_after_the_page() {
-    if proxied() {
-        return;
-    }
     let s = setup_keep_history("read-b-alert-answer-reset");
     let (room, obs) = opened(&s, MAIN);
     let epoch = obs.wait_timeline("the first page", first_page).epoch;
@@ -4028,9 +3709,6 @@ fn alert_answered_with_a_reset_is_marked_after_the_page() {
 /// second question).
 #[test]
 fn failed_question_is_asked_again_when_shown() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-question-failed-shown");
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -4052,9 +3730,6 @@ fn failed_question_is_asked_again_when_shown() {
 /// kept at a renewed viewing.
 #[test]
 fn a_renewed_viewing_keeps_the_question() {
-    if proxied() {
-        return;
-    }
     for fails in [false, true] {
         let s = setup_read(&format!("read-b-question-renewed-{fails}"));
         let (room, obs) = opened(&s, MAIN);
@@ -4091,9 +3766,6 @@ fn a_renewed_viewing_keeps_the_question() {
 /// answer marks. Seen to catch: a failed state blocking every later one.
 #[test]
 fn new_state_after_a_failed_question_is_asked_about() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-question-failed-new-state");
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -4112,9 +3784,6 @@ fn new_state_after_a_failed_question_is_asked_about() {
 /// catch: a question while no handle is visible.
 #[test]
 fn hidden_room_asks_nothing() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-hidden-asks-nothing");
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -4137,9 +3806,6 @@ fn hidden_room_asks_nothing() {
 /// `room_filled` (the room marked without bob's row).
 #[test]
 fn answer_filling_below_the_newest_report_restarts_the_range() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-answer-fills");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -4173,9 +3839,6 @@ fn answer_filling_below_the_newest_report_restarts_the_range() {
 /// being checked.
 #[test]
 fn old_answer_after_a_reopen_is_dropped() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-question-reopen");
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -4225,9 +3888,6 @@ fn old_answer_after_a_reopen_is_dropped() {
 /// unread state (a second question at the toggle).
 #[test]
 fn favourite_toggled_while_the_room_waits_asks_nothing_new() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("read-b-question-favourite");
     let (room, _obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -4286,9 +3946,6 @@ fn advance(s: &Setup, room: &Arc<Room>, by: Duration) {
 /// change).
 #[test]
 fn message_within_the_grace_period_asks_nothing() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_grace("read-b-grace-message");
     let sid = s.account.server_id();
@@ -4323,9 +3980,6 @@ fn message_within_the_grace_period_asks_nothing() {
 /// one question or a new period for the state its question asks about.
 #[test]
 fn grace_period_ending_asks_once() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_grace("read-b-grace-ends");
     let sid = s.account.server_id();
@@ -4353,9 +4007,6 @@ fn grace_period_ending_asks_once() {
 /// a new state (asked too early).
 #[test]
 fn second_state_within_the_grace_period_restarts_it() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_grace("read-b-grace-restart");
     let sid = s.account.server_id();
@@ -4387,9 +4038,6 @@ fn second_state_within_the_grace_period_restarts_it() {
 /// hidden (a question at once when it is shown again).
 #[test]
 fn hiding_the_room_drops_its_grace_period() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_grace("read-b-grace-hidden");
     let sid = s.account.server_id();
@@ -4419,9 +4067,6 @@ fn hiding_the_room_drops_its_grace_period() {
 /// for the state whose question is in flight.
 #[test]
 fn favourite_toggled_within_the_grace_period_keeps_it() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup_grace("read-b-grace-favourite");
     let sid = s.account.server_id();
@@ -4448,9 +4093,6 @@ fn favourite_toggled_within_the_grace_period_keeps_it() {
 /// Seen to catch: no grace period (one `chat.syncMessages` per message).
 #[test]
 fn busy_visible_room_asks_nothing() {
-    if proxied() {
-        return;
-    }
     let s = setup_grace("read-b-grace-busy");
     let (room, obs) = opened(&s, MAIN);
     room.set_visible(true);
@@ -4488,9 +4130,6 @@ fn busy_visible_room_asks_nothing() {
 /// itself would still pass.
 #[test]
 fn real_timer_ends_the_grace_period() {
-    if proxied() {
-        return;
-    }
     let s = setup_read("real-timer");
     s.account
         .set_unexplained_grace_for_tests(Duration::from_millis(200));

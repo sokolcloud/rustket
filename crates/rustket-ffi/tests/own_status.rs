@@ -17,8 +17,8 @@ use rustket_ffi::{
 };
 use serde_json::{Value, json};
 use support::account::*;
+use support::block_on_foreign;
 use support::mock_rc::{Gate, MockRc, Reply, fixture};
-use support::{block_on_foreign, proxied};
 
 const SET_STATUS: &str = "/api/v1/users.setStatus";
 
@@ -77,9 +77,6 @@ fn customs(mock: &MockRc) {
 /// the text "Lunch" and `extra` over it; `prepare` runs before the sign-in.
 /// `None` when a proxy hides the mock.
 fn setup(name: &str, extra: Value, prepare: impl FnOnce(&MockRc)) -> Option<Setup> {
-    if proxied() {
-        return None;
-    }
     let mock = MockRc::start();
     let mut me = json!({"status": "online", "statusDefault": "online", "statusText": "Lunch"});
     for (k, v) in extra.as_object().unwrap() {
@@ -721,9 +718,6 @@ fn a_queued_write_is_checked_at_its_turn() {
 /// `can_send` is false and a write is `NotConnected`.
 #[test]
 fn nothing_is_sent_before_the_first_load() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     me_with(
         &mock,

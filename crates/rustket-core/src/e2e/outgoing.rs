@@ -3,9 +3,10 @@
 //! apps word them.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use rocketchat::models::{Message, Room};
+use rocketchat::moment::Moment;
 use tokio::time::Instant;
 
 use crate::Workspace;
@@ -321,30 +322,6 @@ const LIMITED_WAITS: Duration = Duration::from_secs(120);
 /// How often a waiting question is asked again: the workspace may be live
 /// again or refuse the file by now.
 const ASKED_EVERY: Duration = Duration::from_secs(2);
-
-/// A moment by both clocks: `awake` may stand still while the device sleeps,
-/// `wall` may be set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Moment {
-    awake: Instant,
-    wall: SystemTime,
-}
-
-impl Moment {
-    fn now() -> Self {
-        Self {
-            awake: Instant::now(),
-            wall: SystemTime::now(),
-        }
-    }
-
-    /// Less than `span` has passed until `now` by both clocks; not if the wall
-    /// clock is before this moment.
-    fn within(self, span: Duration, now: Self) -> bool {
-        let wall = now.wall.duration_since(self.wall);
-        now.awake.saturating_duration_since(self.awake) < span && wall.is_ok_and(|d| d < span)
-    }
-}
 
 /// What the server said of a room.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

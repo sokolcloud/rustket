@@ -22,13 +22,10 @@ use rustket_ffi::{
 use serde_json::{Value, json};
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, TOKEN, UID, WAIT, fixture};
-use support::{block_on_foreign, dirs, proxied};
+use support::{block_on_foreign, dirs};
 
 #[test]
 fn probe_reads_meta_and_services() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     mock.set_setting("Site_Name", json!("Team \u{202E}Chat"));
     mock.set_setting("LDAP_Enable", json!(true));
@@ -73,9 +70,6 @@ fn probe_reads_meta_and_services() {
 
 #[test]
 fn probe_untrusted_certificate_is_certificate_error() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start_tls();
     let rk = Rustket::with_memory_secrets(dirs("tls")).unwrap();
     let r = probe(&rk, mock.url_localhost());
@@ -89,9 +83,6 @@ fn probe_untrusted_certificate_is_certificate_error() {
 
 #[test]
 fn probe_refuses_what_is_not_rocket_chat() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     mock.route(
         "GET",
@@ -122,9 +113,6 @@ fn probe_refuses_what_is_not_rocket_chat() {
 
 #[test]
 fn add_server_writes_entry_and_refuses_duplicate() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let dirs = dirs("add");
 
@@ -246,9 +234,6 @@ fn wait_file(path: &Path, pred: impl Fn(&str) -> bool) -> String {
 
 #[test]
 fn password_login_starts_session_and_publishes_room_list() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, dirs) = account_on(&mock, "login");
     let rec = Recorder::new();
@@ -381,9 +366,6 @@ fn password_login_starts_session_and_publishes_room_list() {
 /// partner of a direct message's gives one.
 #[test]
 fn only_a_partners_status_brings_a_new_list() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "statuses");
     let rec = Recorder::new();
@@ -419,9 +401,6 @@ fn only_a_partners_status_brings_a_new_list() {
 
 #[test]
 fn room_list_prefs_are_shared_and_regroup_the_list() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "prefs");
     let rec = Recorder::new();
@@ -440,9 +419,6 @@ fn room_list_prefs_are_shared_and_regroup_the_list() {
 
 #[test]
 fn slow_observer_gets_latest_snapshot_only() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "slow");
     let rec = Recorder::new();
@@ -486,9 +462,6 @@ fn slow_observer_gets_latest_snapshot_only() {
 
 #[test]
 fn failing_observer_does_not_stop_account() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "failing");
     let rec = Arc::new(Recorder {
@@ -535,9 +508,6 @@ impl Drop for Reentrant {
 
 #[test]
 fn replaced_observer_may_reenter_on_drop() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "reenter");
     let (dropped_tx, dropped) = channel();
@@ -564,9 +534,6 @@ fn replaced_observer_may_reenter_on_drop() {
 
 #[test]
 fn no_token_in_snapshots_errors_or_logs() {
-    if proxied() {
-        return;
-    }
     const PASSWORD: &str = "Pa55w0rd-9f3e1c";
     let logs = logs();
     let mock = MockRc::start();
@@ -637,9 +604,6 @@ fn no_token_in_snapshots_errors_or_logs() {
 
 #[test]
 fn wrong_password_is_unauthorized_and_stays_signed_out() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "wrong");
     let rec = Recorder::new();
@@ -680,9 +644,6 @@ fn wrong_password_is_unauthorized_and_stays_signed_out() {
 
 #[test]
 fn two_factor_challenge_gives_prompt() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "2fa");
     let rec = Recorder::new();
@@ -767,9 +728,6 @@ fn live_message(m: &mut Value) {
 
 #[test]
 fn live_message_updates_preview_and_unread() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "live");
     let rec = Recorder::new();
@@ -824,9 +782,6 @@ fn live_message_updates_preview_and_unread() {
 
 #[test]
 fn killed_connection_reconnects_and_resyncs_with_delta() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "reconnect");
     let rec = Recorder::new();
@@ -861,9 +816,6 @@ fn killed_connection_reconnects_and_resyncs_with_delta() {
 /// times. A last-read time that moves alone, live, publishes a list too.
 #[test]
 fn a_list_is_caught_up_once_the_missed_reading_is_in_it() {
-    if proxied() {
-        return;
-    }
     const READ_AT: i64 = LIVE_MS + 60_000;
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "caught-up");
@@ -930,9 +882,6 @@ fn a_list_is_caught_up_once_the_missed_reading_is_in_it() {
 /// connection does not wait for it, and asks from the same time.
 #[test]
 fn a_hanging_resync_is_given_up_at_the_next_connection() {
-    if proxied() {
-        return;
-    }
     const SUBS: &str = "/api/v1/subscriptions.get";
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "reconnect-hang");
@@ -970,9 +919,6 @@ fn a_hanging_resync_is_given_up_at_the_next_connection() {
 /// (the session waits 15 s for them), goes on when they are.
 #[test]
 fn the_same_connection_does_not_give_its_full_load_up() {
-    if proxied() {
-        return;
-    }
     const SUBS: &str = "/api/v1/subscriptions.get";
     let logs = logs();
     let mock = MockRc::start();
@@ -1022,9 +968,6 @@ fn the_same_connection_does_not_give_its_full_load_up() {
 /// unreachable server; online again, no reason is left.
 #[test]
 fn reconnecting_says_why_the_session_cannot_start() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "reconnect-reason");
     let rec = Recorder::new();
@@ -1075,9 +1018,6 @@ fn reconnecting_says_why_the_session_cannot_start() {
 /// signed out, and the reason is gone once a sign-in succeeds.
 #[test]
 fn a_server_that_refuses_every_sign_in_is_named_until_it_takes_one() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "sign-ins-refused");
     let rec = Recorder::new();
@@ -1122,9 +1062,6 @@ fn a_server_that_refuses_every_sign_in_is_named_until_it_takes_one() {
 
 #[test]
 fn token_is_stored_under_the_account_key() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (_rk, account, dirs) = account_with_store(&mock, "token", &store);
@@ -1151,9 +1088,6 @@ fn token_is_stored_under_the_account_key() {
 
 #[test]
 fn token_not_saved_is_reported_and_stays_signed_in() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (_rk, account, dirs) = account_with_store(&mock, "token-fails", &store);
@@ -1192,9 +1126,6 @@ fn token_not_saved_is_reported_and_stays_signed_in() {
 /// kept in memory; once the store works, `secrets_status` moves it there.
 #[test]
 fn token_in_memory_moves_to_the_platform_store() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     store.unavailable.store(true, Ordering::SeqCst);
@@ -1225,9 +1156,6 @@ fn token_in_memory_moves_to_the_platform_store() {
 /// the login still completes, the account signs in and the token is stored.
 #[test]
 fn cancelled_login_still_signs_in_and_stores_the_token() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
     let (_rk, account, _dirs) = account_with_store(&mock, "cancelled", &store);
@@ -1254,9 +1182,6 @@ fn cancelled_login_still_signs_in_and_stores_the_token() {
 /// data, and the sync does not stay `Loading`.
 #[test]
 fn initial_load_of_an_ended_session_is_dropped() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let mock = MockRc::start();
     let gate = Gate::new();
@@ -1294,9 +1219,6 @@ fn initial_load_of_an_ended_session_is_dropped() {
 
 #[test]
 fn ended_sessions_sign_out_and_signing_in_again_works() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, dirs) = account_on(&mock, "ended");
     let key = rustket_core::secrets::secret_key(&ServerId(account.server_id()), UID);
@@ -1368,9 +1290,6 @@ fn ended_sessions_sign_out_and_signing_in_again_works() {
 /// next to the error, and `reconnect` fetches them again.
 #[test]
 fn reconnect_after_a_sign_out_retries_failed_login_options() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "options-retry");
     let rec = Recorder::new();
@@ -1415,9 +1334,6 @@ fn reconnect_after_a_sign_out_retries_failed_login_options() {
 
 #[test]
 fn unauthorized_sync_signs_out() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     mock.route(
         "GET",
@@ -1442,9 +1358,6 @@ fn unauthorized_sync_signs_out() {
 /// as the desktop's retry does: no second session, no second full load.
 #[test]
 fn reconnect_on_a_live_session_resyncs_with_delta() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "reconnect-now");
     let rec = Recorder::new();
@@ -1469,9 +1382,6 @@ fn reconnect_on_a_live_session_resyncs_with_delta() {
 
 #[test]
 fn failed_sync_retries_then_recovers() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let calls = Arc::new(AtomicUsize::new(0));
     let c = calls.clone();
@@ -1500,9 +1410,6 @@ fn failed_sync_retries_then_recovers() {
 
 #[test]
 fn dropping_rustket_closes_the_session() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "drop");
     let rec = Recorder::new();
@@ -1515,9 +1422,6 @@ fn dropping_rustket_closes_the_session() {
 /// A login replaced by a newer one succeeds late: its token is revoked.
 #[test]
 fn superseded_login_is_revoked() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "superseded");
     let gate = Gate::new();
@@ -1539,9 +1443,6 @@ fn superseded_login_is_revoked() {
 /// through LDAP: the login is refused and the options are fetched again.
 #[test]
 fn login_without_options_is_refused_and_fetches_them() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, dirs) = account_on(&mock, "no-options");
     drop((rk, account));
@@ -1569,9 +1470,6 @@ fn login_without_options_is_refused_and_fetches_them() {
 /// running.
 #[test]
 fn a_retry_ends_a_hung_options_fetch() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (rk, account, dirs) = account_on(&mock, "stale-options");
     drop((rk, account));
@@ -1607,9 +1505,6 @@ fn a_retry_ends_a_hung_options_fetch() {
 /// one: the new observer gets the current state and room list.
 #[test]
 fn observer_replaced_during_a_callback_gets_the_current_list() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let (_rk, account, _dirs) = account_on(&mock, "replace");
     let rec = Recorder::new();

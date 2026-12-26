@@ -18,14 +18,10 @@ use rustket_ffi::{
 use serde_json::json;
 use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, TOKEN, UID, WAIT};
-use support::proxied;
 use support::rooms::*;
 
 #[test]
 fn open_room_loads_first_page_and_watches() {
-    if proxied() {
-        return;
-    }
     let s = setup("open");
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();
@@ -56,9 +52,6 @@ fn open_room_loads_first_page_and_watches() {
 
 #[test]
 fn open_room_refuses_unknown_room_and_signed_out() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     RoomsMock::install(&mock);
     let (_rk, account, _dirs) = account_on(&mock, "open-refused");
@@ -87,9 +80,6 @@ fn open_room_refuses_unknown_room_and_signed_out() {
 
 #[test]
 fn live_message_reaches_open_room() {
-    if proxied() {
-        return;
-    }
     let s = setup("live");
     let obs = RoomRec::new();
     let _room = open(&s.account, MAIN, &obs).unwrap();
@@ -111,9 +101,6 @@ fn live_message_reaches_open_room() {
 
 #[test]
 fn paging_until_start() {
-    if proxied() {
-        return;
-    }
     let s = setup("paging");
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();
@@ -151,9 +138,6 @@ fn paging_until_start() {
 /// with new revisions for the rows that changed and no other.
 #[test]
 fn groups_follow_pages_and_the_grouping_period() {
-    if proxied() {
-        return;
-    }
     let s = setup("groups");
     // All of one author, a second apart; the last one a minute after the
     // one before it.
@@ -200,9 +184,6 @@ fn groups_follow_pages_and_the_grouping_period() {
 
 #[test]
 fn hidden_thread_page_continues() {
-    if proxied() {
-        return;
-    }
     let s = setup("threads");
     let obs = RoomRec::new();
     let room = open(&s.account, THREADS, &obs).unwrap();
@@ -220,9 +201,6 @@ fn hidden_thread_page_continues() {
 
 #[test]
 fn hidden_system_page_continues() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("joins", |m| {
         m.set_setting("Hide_System_Messages", json!(["uj"]));
     });
@@ -244,9 +222,6 @@ fn hidden_system_page_continues() {
 /// also when a message that came meanwhile is shown already.
 #[test]
 fn hidden_first_page_continues_under_a_live_message() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("joins-first", |m| {
         m.set_setting("Hide_System_Messages", json!(["uj"]));
     });
@@ -281,9 +256,6 @@ fn hidden_first_page_continues_under_a_live_message() {
 #[test]
 fn a_refused_page_of_a_reload_is_asked_again() {
     use std::sync::atomic::Ordering;
-    if proxied() {
-        return;
-    }
     let s = setup("reload-refused");
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();
@@ -348,9 +320,6 @@ fn a_refused_page_of_a_reload_is_asked_again() {
 
 #[test]
 fn history_failure_is_returned_and_shown_then_recovers() {
-    if proxied() {
-        return;
-    }
     let s = setup("history-failure");
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();
@@ -374,9 +343,6 @@ fn history_failure_is_returned_and_shown_then_recovers() {
 
 #[test]
 fn unread_divider_from_ls_at_open() {
-    if proxied() {
-        return;
-    }
     let s = setup("divider");
     let obs = RoomRec::new();
     let _room = open(&s.account, MAIN, &obs).unwrap();
@@ -393,9 +359,6 @@ fn unread_divider_from_ls_at_open() {
 
 #[test]
 fn send_pending_then_sent_keeps_id() {
-    if proxied() {
-        return;
-    }
     let s = setup("send");
     let obs = RoomRec::new();
     let room = open(&s.account, QUIET, &obs).unwrap();
@@ -422,9 +385,6 @@ fn send_pending_then_sent_keeps_id() {
 
 #[test]
 fn send_failure_then_retry() {
-    if proxied() {
-        return;
-    }
     let s = setup("send-retry");
     let obs = RoomRec::new();
     let room = open(&s.account, QUIET, &obs).unwrap();
@@ -458,9 +418,6 @@ fn send_failure_then_retry() {
 
 #[test]
 fn discard_removes_a_failed_message() {
-    if proxied() {
-        return;
-    }
     let s = setup("discard");
     let obs = RoomRec::new();
     let room = open(&s.account, QUIET, &obs).unwrap();
@@ -489,9 +446,6 @@ fn discard_removes_a_failed_message() {
 
 #[test]
 fn send_refused_in_encrypted_room() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("encrypted", |m| m.set_setting("E2E_Enable", json!(true)));
     let obs = RoomRec::new();
     let room = open(&s.account, ENC, &obs).unwrap();
@@ -509,9 +463,6 @@ fn send_refused_in_encrypted_room() {
 
 #[test]
 fn send_refused_when_too_long_or_empty() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("too-long", |m| {
         m.set_setting("Message_MaxAllowedSize", json!(10));
     });
@@ -544,9 +495,6 @@ fn send_refused_when_too_long_or_empty() {
 /// named as the client's limit of 349,525 units; exactly 1 MiB goes out.
 #[test]
 fn send_refused_past_one_mib_of_text() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("too-many-bytes", |m| {
         m.set_setting("Message_MaxAllowedSize", json!(2_000_000));
     });
@@ -575,9 +523,6 @@ fn send_refused_past_one_mib_of_text() {
 
 #[test]
 fn send_refused_in_a_read_only_room() {
-    if proxied() {
-        return;
-    }
     let s = setup("read-only");
     let obs = RoomRec::new();
     let room = open(&s.account, RO, &obs).unwrap();
@@ -597,9 +542,6 @@ fn send_refused_in_a_read_only_room() {
 
 #[test]
 fn retry_refused_when_the_room_became_encrypted() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("retry-encrypted", |m| {
         m.set_setting("E2E_Enable", json!(true))
     });
@@ -632,9 +574,6 @@ fn retry_refused_when_the_room_became_encrypted() {
 
 #[test]
 fn send_settles_after_the_room_is_closed() {
-    if proxied() {
-        return;
-    }
     let s = setup("send-closed");
     // Sent while the room is closed.
     let obs = RoomRec::new();
@@ -871,9 +810,6 @@ impl Sends {
 /// always false, and always true.
 #[test]
 fn a_failed_send_says_whether_it_may_have_arrived() {
-    if proxied() {
-        return;
-    }
     let s = sends("maybe-ends");
     let api = |status, body| Reply::json(status, body);
     let elsewhere = Reply::raw(307, "text/plain", "").header("location", "http://127.0.0.2:9/");
@@ -908,9 +844,6 @@ fn a_failed_send_says_whether_it_may_have_arrived() {
 /// The stream brings the message whose answer was lost: sent, one row.
 #[test]
 fn a_lost_answer_then_the_streams_copy() {
-    if proxied() {
-        return;
-    }
     let s = sends("maybe-stream");
     let id = s.lost("read by others");
     push_message(&s.s.mock, stored(&s.s.rooms, &id).unwrap());
@@ -922,9 +855,6 @@ fn a_lost_answer_then_the_streams_copy() {
 /// red without the question: a second send.
 #[test]
 fn a_retry_finds_the_message() {
-    if proxied() {
-        return;
-    }
     let s = sends("maybe-found");
     let id = s.lost("stored the first time");
     assert_eq!(retry(&s.room, &id), Ok(()));
@@ -940,9 +870,6 @@ fn a_retry_finds_the_message() {
 /// with the time of the oldest row.
 #[test]
 fn loaded_from_follows_the_pages_of_a_room() {
-    if proxied() {
-        return;
-    }
     let s = sends_in("loaded-from", MAIN);
     let from = || s.room.snapshot().loaded_from_ms;
     assert_eq!(from(), Some(T0 + 70_000));
@@ -966,9 +893,6 @@ fn loaded_from_follows_the_pages_of_a_room() {
 /// server refuses: a second question finds the message.
 #[test]
 fn a_refused_retry_finds_the_message() {
-    if proxied() {
-        return;
-    }
     let s = sends("maybe-between");
     let id = s.lost("late at the server");
     let (rooms, late) = (s.s.rooms.clone(), Arc::new(std::sync::Mutex::new(true)));
@@ -989,9 +913,6 @@ fn a_refused_retry_finds_the_message() {
 /// the id kept as unsure.
 #[test]
 fn a_refused_retry_of_a_missing_message_is_certain() {
-    if proxied() {
-        return;
-    }
     let s = sends("maybe-missing");
     let refused = || {
         End::Not(Reply::json(
@@ -1025,9 +946,6 @@ fn a_refused_retry_of_a_missing_message_is_certain() {
 /// with the hidden copy taken as sent: `Sending` for ever.
 #[test]
 fn a_retry_of_a_message_deleted_since_lets_it_go() {
-    if proxied() {
-        return;
-    }
     let s = sends("maybe-hidden");
     let id = s.lost("deleted by a moderator");
     let mut hidden = stored(&s.s.rooms, &id).unwrap();
@@ -1044,9 +962,6 @@ fn a_retry_of_a_message_deleted_since_lets_it_go() {
 /// not come back as one that may be sent again. Seen red without each way.
 #[test]
 fn a_deletion_heard_settles_an_unsure_message() {
-    if proxied() {
-        return;
-    }
     let event = |s: &Sends, name: &str, args: serde_json::Value| {
         let event = format!("{QUIET}/{name}");
         s.s.mock
@@ -1102,9 +1017,6 @@ fn a_deletion_heard_settles_an_unsure_message() {
 /// only Rocket.Chat's own answers taken for one.
 #[test]
 fn a_retry_refused_by_a_page_is_looked_into() {
-    if proxied() {
-        return;
-    }
     let s = sends("maybe-page");
     let page = |status| End::Not(Reply::raw(status, "text/html", "<p>"));
     s.then(page(403));
@@ -1125,9 +1037,6 @@ fn a_retry_refused_by_a_page_is_looked_into() {
 /// out.
 #[test]
 fn an_unclear_answer_about_a_refused_retry_leaves_it_open() {
-    if proxied() {
-        return;
-    }
     let s = sends("maybe-unclear");
     let id = s.lost("who knows");
     let mine = stored(&s.s.rooms, &id).unwrap();
@@ -1172,9 +1081,6 @@ fn an_unclear_answer_about_a_refused_retry_leaves_it_open() {
 /// then. Seen red without the bound.
 #[test]
 fn an_unanswered_question_of_a_retry_ends() {
-    if proxied() {
-        return;
-    }
     let s = sends("maybe-held");
     let id = s.lost("held");
     s.s.mock.route("GET", LOOK, Reply::hang());
@@ -1201,9 +1107,6 @@ fn an_unanswered_question_of_a_retry_ends() {
 /// question after a rate limit, a failed server or a connection never made.
 #[test]
 fn a_certain_failure_after_a_lost_answer_stays_open() {
-    if proxied() {
-        return;
-    }
     let s = sends("maybe-certain");
     s.then(End::Not(Reply::cut()));
     let id = send(&s.room, "twice").unwrap();
@@ -1227,9 +1130,6 @@ fn a_certain_failure_after_a_lost_answer_stays_open() {
 /// failed ones.
 #[test]
 fn rows_published_during_a_retry_forget_nothing() {
-    if proxied() {
-        return;
-    }
     let s = sends("maybe-prune");
     s.then(End::Not(Reply::cut()));
     let id = send(&s.room, "on its way again").unwrap();
@@ -1250,9 +1150,6 @@ fn rows_published_during_a_retry_forget_nothing() {
 /// is asked: the row goes at once; only the server's copy brings it back.
 #[test]
 fn discard_of_an_unsure_message() {
-    if proxied() {
-        return;
-    }
     let s = sends("maybe-discard");
     let gone = |id: &str| {
         s.obs.wait("discarded", |seen| {
@@ -1321,9 +1218,6 @@ fn discard_of_an_unsure_message() {
 /// failed message.
 #[test]
 fn a_sign_out_while_a_refused_retry_is_looked_into() {
-    if proxied() {
-        return;
-    }
     let s = sends("maybe-sign-out");
     let id = s.lost("before the end");
     let gate = Gate::new();
@@ -1351,9 +1245,6 @@ fn a_sign_out_while_a_refused_retry_is_looked_into() {
 /// A reply says the same in its thread and, shown in the room too, there.
 #[test]
 fn an_unsure_reply_says_so_in_its_thread_and_in_the_room() {
-    if proxied() {
-        return;
-    }
     let (s, _threads) = thread_setup("maybe-thread");
     let (obs, tobs) = (RoomRec::new(), RoomRec::new());
     let _room = open(&s.account, MAIN, &obs).unwrap();
@@ -1370,9 +1261,6 @@ fn an_unsure_reply_says_so_in_its_thread_and_in_the_room() {
 
 #[test]
 fn mark_read_one_in_flight_then_again() {
-    if proxied() {
-        return;
-    }
     let s = setup("mark-read");
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();
@@ -1414,9 +1302,6 @@ fn mark_read_one_in_flight_then_again() {
 
 #[test]
 fn visible_room_is_marked_read_and_hidden_room_is_not() {
-    if proxied() {
-        return;
-    }
     let s = setup("auto-read");
     let reads_of = |rid: &str| {
         s.mock
@@ -1459,9 +1344,6 @@ fn visible_room_is_marked_read_and_hidden_room_is_not() {
 
 #[test]
 fn message_while_hidden_is_read_when_shown() {
-    if proxied() {
-        return;
-    }
     let s = setup("read-on-show");
     let reads = || s.mock.requests_to("POST", "/api/v1/subscriptions.read");
     let obs = RoomRec::new();
@@ -1504,9 +1386,6 @@ fn message_while_hidden_is_read_when_shown() {
 /// second handle opened on it and shown marks it, as opening the room does.
 #[test]
 fn joining_handle_marks_what_its_opening_asked_for() {
-    if proxied() {
-        return;
-    }
     let s = setup("read-joining");
     let reads = || s.mock.requests_to("POST", "/api/v1/subscriptions.read");
     let first = RoomRec::new();
@@ -1546,9 +1425,6 @@ fn joining_handle_marks_what_its_opening_asked_for() {
 
 #[test]
 fn failed_auto_read_is_retried_after_reconnect() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup("read-retry");
     let sid = s.account.server_id();
@@ -1572,9 +1448,6 @@ fn failed_auto_read_is_retried_after_reconnect() {
 
 #[test]
 fn read_result_of_a_closed_room_settles_nothing_after_reopening() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup("read-reopen");
     let sid = s.account.server_id();
@@ -1627,9 +1500,6 @@ fn read_result_of_a_closed_room_settles_nothing_after_reopening() {
 
 #[test]
 fn detach_after_the_room_ended_stops_a_queued_on_closed() {
-    if proxied() {
-        return;
-    }
     let s = setup("detach-queued");
     let quiet_obs = RoomRec::new();
     let quiet = open(&s.account, QUIET, &quiet_obs).unwrap();
@@ -1661,9 +1531,6 @@ fn detach_after_the_room_ended_stops_a_queued_on_closed() {
 
 #[test]
 fn room_gone_notifies_observer() {
-    if proxied() {
-        return;
-    }
     let s = setup("gone");
     let obs = RoomRec::new();
     let room = open(&s.account, QUIET, &obs).unwrap();
@@ -1688,9 +1555,6 @@ fn room_gone_notifies_observer() {
 
 #[test]
 fn sign_out_closes_open_rooms() {
-    if proxied() {
-        return;
-    }
     let s = setup("signed-out");
     let obs = RoomRec::new();
     let room = open(&s.account, MAIN, &obs).unwrap();
@@ -1716,9 +1580,6 @@ fn sign_out_closes_open_rooms() {
 
 #[test]
 fn closing_room_releases_watch() {
-    if proxied() {
-        return;
-    }
     let s = setup("unwatch");
     for by_drop in [false, true] {
         let obs = RoomRec::new();
@@ -1745,9 +1606,6 @@ fn closing_room_releases_watch() {
 
 #[test]
 fn two_handles_share_one_room() {
-    if proxied() {
-        return;
-    }
     let s = setup("two-handles");
     let (a_obs, b_obs) = (RoomRec::new(), RoomRec::new());
     let a = open(&s.account, MAIN, &a_obs).unwrap();
@@ -1784,9 +1642,6 @@ fn two_handles_share_one_room() {
 
 #[test]
 fn reconnect_rewatches_and_reloads_open_rooms() {
-    if proxied() {
-        return;
-    }
     let s = setup("rewatch");
     s.rooms
         .history_fail
@@ -1863,9 +1718,6 @@ fn assert_resynced(s: &Setup, room: &Room, id: &str, ts: i64) {
 /// instead: the core's `Timeline::last_updated_at` moved with m-live).
 #[test]
 fn resync_gap_live_message_before_the_resync_of_a_reconnect() {
-    if proxied() {
-        return;
-    }
     let s = setup("resync-gap-live");
     s.rooms.answer_syncs(&s.mock);
     let obs = RoomRec::new();
@@ -1904,9 +1756,6 @@ fn resync_gap_live_message_before_the_resync_of_a_reconnect() {
 /// send's echo less 30 s instead).
 #[test]
 fn resync_gap_message_sent_while_the_session_is_down() {
-    if proxied() {
-        return;
-    }
     let s = setup("resync-gap-send");
     s.rooms.answer_syncs(&s.mock);
     let obs = RoomRec::new();
@@ -1937,9 +1786,6 @@ fn resync_gap_message_sent_while_the_session_is_down() {
 /// resync's room sync must still bring g-gap.
 #[test]
 fn resync_gap_message_sent_while_suspended() {
-    if proxied() {
-        return;
-    }
     let s = setup("resync-gap-suspended");
     s.rooms.answer_syncs(&s.mock);
     let obs = RoomRec::new();
@@ -1962,9 +1808,6 @@ fn resync_gap_message_sent_while_suspended() {
 /// after it the time moves on with the next live message.
 #[test]
 fn quiet_reconnect_resyncs_from_the_last_live_message() {
-    if proxied() {
-        return;
-    }
     let s = setup("resync-quiet");
     s.rooms.answer_syncs(&s.mock);
     let obs = RoomRec::new();
@@ -1988,9 +1831,6 @@ fn quiet_reconnect_resyncs_from_the_last_live_message() {
 
 #[test]
 fn hidden_system_types_filtered() {
-    if proxied() {
-        return;
-    }
     let s = setup_with("system", |m| {
         m.set_setting("Hide_System_Messages", json!(["uj"]));
     });
@@ -2005,9 +1845,6 @@ fn hidden_system_types_filtered() {
 
 #[test]
 fn slow_observer_gets_latest_timeline_only() {
-    if proxied() {
-        return;
-    }
     let s = setup("slow-room");
     let obs = RoomRec::new();
     let (entered_tx, entered) = channel();
@@ -2034,9 +1871,6 @@ fn slow_observer_gets_latest_timeline_only() {
 
 #[test]
 fn failing_observer_does_not_stop_the_room() {
-    if proxied() {
-        return;
-    }
     let s = setup("failing-room");
     let obs = RoomRec::failing();
     let room = open(&s.account, QUIET, &obs).unwrap();
@@ -2056,9 +1890,6 @@ fn fetch(account: &Arc<rustket_ffi::Account>, url: String) -> Result<rustket_ffi
 
 #[test]
 fn fetch_asset_downloads_with_credentials() {
-    if proxied() {
-        return;
-    }
     let s = setup("asset");
     s.mock.route(
         "GET",
@@ -2097,9 +1928,6 @@ fn fetch_asset_downloads_with_credentials() {
 
 #[test]
 fn fetch_asset_refuses_other_urls() {
-    if proxied() {
-        return;
-    }
     let s = setup("asset-refused");
     let secret = "rc_token=secret-in-url";
     let me = s.mock.requests_to("GET", "/api/v1/me").len();
@@ -2131,9 +1959,6 @@ fn fetch_asset_refuses_other_urls() {
 
 #[test]
 fn fetch_asset_strips_credential_parameters() {
-    if proxied() {
-        return;
-    }
     let s = setup("asset-strip");
     s.mock.route(
         "GET",
@@ -2157,9 +1982,6 @@ fn fetch_asset_strips_credential_parameters() {
 
 #[test]
 fn fetch_asset_refuses_oversized_bodies() {
-    if proxied() {
-        return;
-    }
     let s = setup("asset-large");
     let limit = 8 * 1024 * 1024;
     s.mock.route(
@@ -2198,9 +2020,6 @@ fn fetch_asset_refuses_oversized_bodies() {
 
 #[test]
 fn no_message_body_or_token_in_logs() {
-    if proxied() {
-        return;
-    }
     let logs = logs();
     let s = setup("room-logs");
     let obs = RoomRec::new();
@@ -2282,9 +2101,6 @@ fn sync_route_with_trash(s: &Setup, trash: Arc<std::sync::Mutex<Vec<(String, i64
 /// the edit and lose the deleted message.
 #[test]
 fn edit_and_deletion_while_the_session_is_down() {
-    if proxied() {
-        return;
-    }
     let s = setup("resync-edit-delete");
     let trash = Arc::new(std::sync::Mutex::new(Vec::new()));
     sync_route_with_trash(&s, trash.clone());
@@ -2351,9 +2167,6 @@ fn edit_and_deletion_while_the_session_is_down() {
 /// message, and a reconnect with nothing new asks what the one before did.
 #[test]
 fn reconnects_of_whole_rooms_ask_once_each_from_where_they_are() {
-    if proxied() {
-        return;
-    }
     let s = setup("resync-cost");
     s.rooms.answer_syncs(&s.mock);
     let obs: Vec<_> = (0..3).map(|_| RoomRec::new()).collect();
@@ -2451,9 +2264,6 @@ const CHAIN: usize = 200;
 /// call never answered).
 #[test]
 fn pages_that_show_nothing_are_asked_two_hundred_in_a_row() {
-    if proxied() {
-        return;
-    }
     let s = setup("rooms-hidden-chain");
     let obs = RoomRec::new();
     let room = open(&s.account, THREADS, &obs).unwrap();
@@ -2480,9 +2290,6 @@ fn pages_that_show_nothing_are_asked_two_hundred_in_a_row() {
 /// same rule: 200 more by themselves, then the room waits for the host.
 #[test]
 fn a_first_page_that_shows_nothing() {
-    if proxied() {
-        return;
-    }
     let s = setup("rooms-hidden-first");
     endless_hidden_history(&s.mock);
     let obs = RoomRec::new();
@@ -2520,9 +2327,6 @@ fn hidden_on_top(s: &Setup, n: usize) {
 /// empty).
 #[test]
 fn a_room_under_sixty_hidden_pages_opens_with_rows() {
-    if proxied() {
-        return;
-    }
     let s = setup("rooms-hidden-sixty");
     hidden_on_top(&s, 3000);
     let obs = RoomRec::new();
@@ -2542,9 +2346,6 @@ fn a_room_under_sixty_hidden_pages_opens_with_rows() {
 /// (with 20 the call answered `true` with the oldest row unchanged).
 #[test]
 fn one_load_older_passes_sixty_hidden_pages() {
-    if proxied() {
-        return;
-    }
     let s = setup("rooms-hidden-run");
     hidden_on_top(&s, 3000);
     {

@@ -231,6 +231,7 @@ impl E2eManagerError {
             Self::Rest(
                 Rest::Http(_)
                 | Rest::Timeout(_)
+                | Rest::Proxy(_)
                 | Rest::Tls(_)
                 | Rest::Certificate { .. }
                 | Rest::Io(_)
