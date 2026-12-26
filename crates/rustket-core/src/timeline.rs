@@ -22,10 +22,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{DateTime, TimeZone, Utc};
 use rocketchat::RcDate;
-use rocketchat::models::{Message, Paginated};
+use rocketchat::models::Message;
 use rocketchat::rest::HistoryCursor;
 
 use crate::e2e::outgoing::Blocked;
+
+pub mod thread;
 
 /// Default page size for history requests.
 pub const PAGE_SIZE: u32 = 50;
@@ -149,11 +151,13 @@ pub struct Pagination {
     pub last_page_added: usize,
     cursor: Option<PageCursor>,
     /// `ts` (ms) of the oldest message of the loaded window, `i64::MIN` once
-    /// the start of the room (thread) is reached. `None` before the first page.
+    /// the start of the room (thread) is reached. `None` before the first page
+    /// (thread: before the first one with a readable reply).
     window_floor: Option<i64>,
-    /// Thread timelines: entries of loaded pages that could not be parsed or
-    /// were refused (they still occupy server positions).
-    dropped_total: u64,
+    /// Thread: how far the pages have come.
+    walk: Option<thread::Walk>,
+    /// Thread: the offset of the outstanding request.
+    thread_offset: u64,
     /// The outstanding page request.
     in_flight: Option<u64>,
     /// Messages deleted while the request was outstanding: dropped from its page.
@@ -161,14 +165,23 @@ pub struct Pagination {
     /// First page: messages the server sent while the request was
     /// outstanding, which the page may lack or bring as they were before.
     changed_in_flight: HashSet<String>,
-    /// Thread: loaded-prefix replies deleted while the request was outstanding
-    /// (server positions moved down by this much).
+    /// Thread: loaded replies deleted while the request was outstanding.
     shift_in_flight: u64,
-    /// Thread: the last page was dropped because loaded replies were deleted
-    /// while it was out (the offset moved); the same place is asked again.
+    /// Thread: the last page was not seen to adjoin the loaded replies and
+    /// was dropped.
     pub last_page_dropped: bool,
     /// How often the first page failed in a row.
     first_failed: u32,
+}
+
+impl Pagination {
+    /// Thread: the last page was dropped, or the pages are filling a gap, so
+    /// that it brought no reply older than the loaded ones: the next one is to
+    /// be asked for at once. Comes to an end by itself.
+    pub fn asks_again(&self) -> bool {
+        let reached = self.walk.as_ref().map(|w| w.reached);
+        self.has_more_before && (self.last_page_dropped || reached > self.window_floor)
+    }
 }
 
 /// A first page that failed over rows it was to replace
@@ -484,8 +497,7 @@ impl Timeline {
         match self.index.remove(id) {
             Some(ts) => {
                 let removed = self.items.remove(&(ts, id.to_owned()));
-                // A loaded reply deleted while a thread page is outstanding
-                // moved the server positions of every older reply.
+                // Moved the server positions of every older reply.
                 if matches!(self.kind, TimelineKind::Thread { .. })
                     && self.pagination.in_flight.is_some()
                     && removed.as_ref().is_some_and(|i| !i.is_pending())
@@ -870,13 +882,14 @@ impl Timeline {
     }
 
     /// Whether messages newer than `since` (ms) may exist older than the
-    /// loaded history (Rocket.Chat's `unreadNotLoaded`); always true before
-    /// the first page.
+    /// loaded history (Rocket.Chat's `unreadNotLoaded`), or in a gap of a
+    /// thread that is being filled; always true before the first page.
     pub fn unloaded_after(&self, since: i64) -> bool {
-        match self.pagination.window_floor {
-            None => true,
-            Some(floor) => self.pagination.has_more_before && floor > since,
-        }
+        let p = &self.pagination;
+        let reached = p.walk.as_ref().map(|w| w.reached);
+        p.window_floor.is_none_or(|floor| {
+            p.has_more_before && reached.map_or(floor, |r| r.max(floor)) > since
+        })
     }
 
     // --- pagination -----------------------------------------------------------
@@ -1027,99 +1040,6 @@ impl Timeline {
         }
     }
 
-    /// Starts loading thread replies (newest first, see
-    /// `RestClient::thread_messages_latest`); returns the offset to request.
-    /// Loaded replies are always the newest contiguous part of the thread, so
-    /// the offset is their count: replies arriving or deleted in realtime keep
-    /// it in step without bookkeeping.
-    pub fn begin_load_thread(&mut self) -> Option<u64> {
-        self.begin_load_thread_ticket().map(|(o, _)| o)
-    }
-
-    /// [`Self::begin_load_thread`] with a ticket for [`Self::finish_load_thread_ticket`].
-    pub fn begin_load_thread_ticket(&mut self) -> Option<(u64, PageTicket)> {
-        if self.pagination.loading_before || !self.pagination.has_more_before {
-            return None;
-        }
-        let offset = if self.pagination.loaded {
-            self.items.values().filter(|i| !i.is_pending()).count() as u64
-                + self.pagination.dropped_total
-        } else {
-            0
-        };
-        let ticket = self.start_request();
-        Some((offset, ticket))
-    }
-
-    /// Completes [`Self::begin_load_thread`] with a `chat.getThreadMessages`
-    /// page (newest first); dropped when no request is outstanding.
-    pub fn finish_load_thread(&mut self, result: Result<Paginated<Message>, String>) -> bool {
-        self.finish_thread(None, result)
-    }
-
-    /// Completes [`Self::begin_load_thread_ticket`]; a stale ticket is dropped.
-    pub fn finish_load_thread_ticket(
-        &mut self,
-        ticket: PageTicket,
-        result: Result<Paginated<Message>, String>,
-    ) -> bool {
-        self.finish_thread(Some(ticket), result)
-    }
-
-    fn finish_thread(
-        &mut self,
-        ticket: Option<PageTicket>,
-        result: Result<Paginated<Message>, String>,
-    ) -> bool {
-        if !self.end_request(ticket) {
-            return false;
-        }
-        let deleted = std::mem::take(&mut self.pagination.deleted_in_flight);
-        let shift = std::mem::take(&mut self.pagination.shift_in_flight);
-        match result {
-            // A loaded reply was deleted meanwhile: the page may have skipped
-            // the reply next to the loaded part. Ask again.
-            Ok(_) if shift > 0 => {
-                self.pagination.error = None;
-                self.pagination.last_page_added = 0;
-                self.pagination.last_page_dropped = true;
-            }
-            Ok(mut page) => {
-                self.pagination.error = None;
-                let first = !self.pagination.loaded;
-                if first {
-                    self.drop_seeded();
-                }
-                let has_more = page.has_more() && page.raw_len > 0;
-                let floor = if has_more {
-                    let oldest = page.items.iter().map(ts_ms).min();
-                    match (oldest, self.pagination.window_floor) {
-                        (Some(o), Some(f)) => o.min(f),
-                        (Some(o), None) => o,
-                        (None, f) => f.unwrap_or(i64::MIN),
-                    }
-                } else {
-                    i64::MIN
-                };
-                self.pagination.window_floor = Some(floor);
-                self.pagination.dropped_total += (page.dropped + page.refused) as u64;
-                if first {
-                    self.advance(newest_update(&page.items));
-                }
-                page.items.retain(|m| !deleted.contains(&m.id));
-                self.pagination.last_page_added = self.extend_counting(page.items);
-                if first {
-                    self.prune_below_window();
-                }
-                self.pagination.loaded = true;
-                self.pagination.has_more_before = has_more;
-            }
-            Err(e) => self.page_failed(e),
-        }
-        self.bump();
-        true
-    }
-
     /// Sets the `chat.syncMessages` watermark when no message provided one (an
     /// empty room), so a resync still asks for messages posted meanwhile.
     pub fn set_sync_watermark_if_missing(&mut self, at: RcDate) {
@@ -1202,6 +1122,7 @@ mod tests {
     use crate::test_util::{fixture, msg, ts};
     use chrono::FixedOffset;
     use rocketchat::models::History;
+    use rocketchat::models::Paginated;
 
     fn unread(id: &str, rid: &str, ms: i64) -> Message {
         let mut m = msg(id, rid, ms, "u");
@@ -1792,20 +1713,27 @@ mod tests {
         assert!(t.pagination.has_more_before);
         // Below the loaded window: an edit of an unloaded reply is ignored.
         assert!(!t.upsert(reply("r1", 2)));
-        // A realtime reply and a deleted one keep the offset in step.
+        // A realtime reply and a deleted one keep the offset in step; a page
+        // repeats one loaded reply (r3).
         assert!(t.upsert(reply("r9", 100)));
         assert!(t.remove("r4"));
-        assert_eq!(t.begin_load_thread(), Some(3));
-        // A loaded reply deleted while the page is outstanding: the page is
+        assert_eq!(t.begin_load_thread(), Some(2));
+        // That reply is deleted while the page is outstanding: the page is
         // dropped and asked again.
         assert!(t.remove("r3"));
-        assert!(t.finish_load_thread(Ok(page(vec![reply("r1", 2)], 3, 5))));
+        assert!(t.finish_load_thread(Ok(page(vec![reply("r1", 2)], 2, 5))));
         assert!(!t.contains("r1"));
-        assert!(t.pagination.has_more_before);
-        assert_eq!(t.begin_load_thread(), Some(2));
+        assert!(t.pagination.has_more_before && t.pagination.last_page_dropped);
+        assert_eq!(t.begin_load_thread(), Some(0));
         t.finish_load_thread(Ok(page(
-            vec![reply("r2", 3), reply("r1", 2), reply("r0", 1)],
-            2,
+            vec![
+                reply("r9", 100),
+                reply("r5", 6),
+                reply("r2", 3),
+                reply("r1", 2),
+                reply("r0", 1),
+            ],
+            0,
             5,
         )));
         assert!(!t.pagination.has_more_before);
@@ -1837,7 +1765,8 @@ mod tests {
             dropped: 0,
         }));
         assert!(t.pagination.has_more_before);
-        assert_eq!(t.begin_load_thread(), Some(3));
+        // Three positions, less the one repeated.
+        assert_eq!(t.begin_load_thread(), Some(2));
     }
 
     #[test]
@@ -1851,7 +1780,7 @@ mod tests {
         let mut m = msg("r2", "r", 2, "u");
         m.tmid = Some("p".into());
         t.finish_load_thread(Ok(Paginated {
-            items: vec![early, m],
+            items: vec![early, m.clone()],
             count: 2,
             offset: 0,
             total: 3,
@@ -1860,13 +1789,13 @@ mod tests {
             dropped: 0,
         }));
         assert!(t.pagination.has_more_before);
-        assert_eq!(t.begin_load_thread(), Some(2));
+        assert_eq!(t.begin_load_thread(), Some(1));
         t.finish_load_thread(Ok(Paginated {
-            items: vec![],
-            count: 0,
-            offset: 2,
+            items: vec![m],
+            count: 1,
+            offset: 1,
             total: 2,
-            raw_len: 0,
+            raw_len: 1,
             refused: 0,
             dropped: 0,
         }));

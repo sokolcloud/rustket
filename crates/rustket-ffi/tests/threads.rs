@@ -619,7 +619,8 @@ fn thread_paging() {
         .iter()
         .map(|r| r.query_param("offset").unwrap())
         .collect();
-    assert_eq!(offsets, ["0", "50", "100"]);
+    // Each older page repeats three loaded replies.
+    assert_eq!(offsets, ["0", "47", "97"]);
 }
 
 /// A thread that is loaded again (an import) keeps its rows, not trusted,
@@ -679,14 +680,14 @@ fn a_refused_page_of_a_thread_loaded_again_is_asked_again() {
 }
 
 /// A reply that is shown is deleted while the page of a thread that is
-/// loaded again is on its way: the core drops the page, and it is asked
-/// again though the thread shows its old rows.
+/// loaded again is on its way: the page takes the place of the old rows all
+/// the same, without the deleted reply.
 #[test]
-fn a_dropped_page_of_a_thread_loaded_again_is_asked_again() {
+fn a_thread_loaded_again_outlives_a_deletion() {
     if proxied() {
         return;
     }
-    let (s, t) = thread_setup("t-again-dropped");
+    let (s, t) = thread_setup("t-again-deleted");
     let replies = add_thread(&s, "p1", 20, T0 + 200_000);
     let obs = RoomRec::new();
     let th = open_thread(&s.account, THREADS, "p1", &obs).unwrap();
@@ -715,7 +716,7 @@ fn a_dropped_page_of_a_thread_loaded_again_is_asked_again() {
     wait_until("the page", || th.snapshot().first_page_loaded);
     let t = th.snapshot();
     assert!(!t.saved_rows && t.rows.len() == 19);
-    assert_eq!(pages(), 3);
+    assert_eq!(pages(), 2);
 }
 
 /// Catches: the server's text in `history_error`, no retry by `load_older`.
@@ -3253,12 +3254,11 @@ fn thread_pages_that_show_nothing_are_asked_two_hundred_in_a_row() {
     assert_eq!(thread_pages(&s) - first, 2 * (CHAIN + 1));
 }
 
-/// A loaded reply deleted while an older thread page is out (the
-/// re-checker's probe PD): the core drops that page (the offsets moved)
-/// and the facade asks the same place again by itself, as the desktop
-/// does; `load_older` answers once that page is in. Seen to catch: a
-/// dropped page taken for one that added nothing (2 requests, the oldest
-/// row unchanged).
+/// The loaded replies an older page was to repeat are deleted while it is
+/// out: nothing shows that it adjoins, so the core drops it and the facade
+/// asks again by itself, as the desktop does; `load_older` answers once that
+/// page is in. Seen to catch: a dropped page taken for one that added nothing
+/// (2 requests, the oldest row unchanged).
 #[test]
 fn a_dropped_thread_page_is_asked_again() {
     if proxied() {
@@ -3281,7 +3281,8 @@ fn a_dropped_thread_page_is_asked_again() {
     let th = open_thread(&s.account, THREADS, &parent, &obs).unwrap();
     let first = obs.wait_timeline("the first page", loaded);
     let oldest = first.rows.first().map(|r| r.id.clone());
-    assert_eq!(thread_pages(&s), 1);
+    let held = first.rows.len();
+    assert_eq!((held, thread_pages(&s)), (50, 1));
     let g = Gate::new();
     *t.page_gate.lock().unwrap() = Some(g.clone());
     let call = {
@@ -3289,28 +3290,84 @@ fn a_dropped_thread_page_is_asked_again() {
         std::thread::spawn(move || older(&th))
     };
     wait_until("the second page", || thread_pages(&s) == 2);
-    // A loaded reply (not the oldest row) is deleted meanwhile.
-    let victim = mid(THREADS, 40);
-    s.mock.stream(
-        "stream-notify-room",
-        &format!("{THREADS}/deleteMessage"),
-        json!([{"_id": victim}]),
-    );
-    obs.wait_timeline("the deletion", |t| !t.rows.iter().any(|r| r.id == victim));
+    let gone: Vec<String> = first
+        .rows
+        .iter()
+        .map(|r| r.id.clone())
+        .filter(|id| *id != parent)
+        .take(3)
+        .collect();
+    for id in &gone {
+        let mut h = s.rooms.history.lock().unwrap();
+        h.get_mut(THREADS)
+            .unwrap()
+            .retain(|(_, m)| m["_id"] != **id);
+        drop(h);
+        s.mock.stream(
+            "stream-notify-room",
+            &format!("{THREADS}/deleteMessage"),
+            json!([{"_id": id}]),
+        );
+    }
+    obs.wait_timeline("the deletions", |t| t.rows.len() == held - 3);
     g.open();
     assert_eq!(call.join().unwrap(), Ok(true));
     assert_eq!(thread_pages(&s), 3);
     let t = th.snapshot();
     assert_ne!(t.rows.first().map(|r| r.id.clone()), oldest);
-    assert_eq!(t.rows.len(), 98);
+    // The thread had 100 replies.
+    assert_eq!(t.rows.len(), 100 - 3);
+    assert!(t.history_error.is_none());
 }
 
-/// The thread's first page dropped by the core (a live reply came in and
-/// was deleted while it was out; the re-checker's probe PE): it is asked
-/// again and the thread's first page is loaded. Seen to catch: a dropped
-/// first page taken for one that added nothing (1 request, no rows).
+/// More ephemeral messages in a thread than a page repeats replies: the page
+/// asked too far down is asked again within the same `load_older`, without
+/// an error, and no reply is missing.
 #[test]
-fn a_dropped_first_thread_page_is_asked_again() {
+fn ephemeral_messages_in_a_thread_hide_no_reply() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = thread_setup("threads-ephemeral");
+    let parent = mid(THREADS, 0);
+    {
+        let mut h = s.rooms.history.lock().unwrap();
+        let rows = h.get_mut(THREADS).unwrap();
+        for j in 0..50 {
+            let ts = T0 + 100 + j as i64;
+            let mut m = message(THREADS, &format!("f7-r{j:05}"), ts, (BOB, "bob"), "r");
+            m["tmid"] = json!(parent);
+            rows.push((ts, m));
+        }
+    }
+    let obs = RoomRec::new();
+    let th = open_thread(&s.account, THREADS, &parent, &obs).unwrap();
+    let held = obs.wait_timeline("the first page", loaded).rows.len();
+    for i in 0..6 {
+        let id = format!("f7-eph{i}");
+        let mut m = live_message(THREADS, &id, T0 + 500_000 + i, "only for you");
+        m["tmid"] = json!(parent);
+        s.mock.stream(
+            "stream-notify-user",
+            &format!("{}/message", UID),
+            json!([m]),
+        );
+    }
+    obs.wait_timeline("the ephemeral messages", |t| t.rows.len() == held + 6);
+    assert_eq!(older(&th), Ok(true));
+    assert_eq!(thread_pages(&s), 3);
+    let t = th.snapshot();
+    assert!(t.history_error.is_none() && !t.loading_before);
+    for j in 0..50 {
+        assert!(row(&t, &format!("f7-r{j:05}")).is_some(), "reply {j}");
+    }
+}
+
+/// A live reply came in and was deleted while the thread's first page was out
+/// (the re-checker's probe PE): the page holds the newest replies all the
+/// same and is taken, without the deleted one.
+#[test]
+fn a_first_thread_page_outlives_a_deletion() {
     if proxied() {
         return;
     }
@@ -3334,6 +3391,6 @@ fn a_dropped_first_thread_page_is_asked_again() {
     obs.wait_timeline("the deletion", |t| row(t, live).is_none());
     g.open();
     let t = obs.wait_timeline("the first page", loaded);
-    assert!(!t.rows.is_empty());
-    assert_eq!(thread_pages(&s), 2);
+    assert!(!t.rows.is_empty() && row(&t, live).is_none());
+    assert_eq!(thread_pages(&s), 1);
 }

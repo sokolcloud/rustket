@@ -51,6 +51,7 @@ use std::collections::BTreeSet;
 use super::*;
 use rustket_core::Workspace;
 use rustket_core::e2e::shown::Shown;
+use rustket_core::timeline::thread::page_count;
 use rustket_core::timeline::{Timeline, TimelineItem};
 
 use crate::account::calls::cards::CallCards;
@@ -1007,7 +1008,7 @@ pub(super) fn parent_done(
 // --- pages ------------------------------------------------------------------
 
 /// Requests the next older page of thread `tmid` (newest first, offset from
-/// the newest reply); a new chain of pages asked by themselves starts with
+/// the newest reply, a few loaded replies again); a new chain of pages asked by themselves starts with
 /// it.
 pub(super) fn start_page(actor: &mut Actor, rid: &str, tmid: &str) -> PageStart {
     start_page_as(actor, rid, tmid, false)
@@ -1046,8 +1047,9 @@ fn start_page_as(actor: &mut Actor, rid: &str, tmid: &str, by_itself: bool) -> P
     super::reveal::count(actor, rid, Some(tmid));
     let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
     let (rid, tmid) = (rid.to_owned(), tmid.to_owned());
+    let count = page_count(offset, PAGE_SIZE);
     tokio::spawn(async move {
-        let result = rest.thread_messages_latest(&tmid, offset, PAGE_SIZE).await;
+        let result = rest.thread_messages_latest(&tmid, offset, count).await;
         let _ = tx.send(Done::Room(RoomDone::ThreadPage {
             epoch,
             rid,
@@ -1143,8 +1145,9 @@ fn release_older(actor: &mut Actor, rid: &str, tmid: &str) {
 /// A page that shows nothing new (hidden replies) asks the next at once,
 /// but only when it added a reply the thread did not hold (a server that
 /// repeats a page is not asked it again). So does a page the core dropped
-/// because a loaded reply was deleted meanwhile, whatever is shown (the
-/// desktop asks again too). At most `rooms::PAGES_BY_THEMSELVES` in a row.
+/// because it did not adjoin the loaded replies, or one on its way to a gap
+/// (`Pagination::asks_again`), whatever is shown (the desktop asks again
+/// too). At most `rooms::PAGES_BY_THEMSELVES` in a row.
 pub(super) fn page_done(
     actor: &mut Actor,
     rid: &str,
@@ -1201,16 +1204,12 @@ pub(super) fn page_done(
         }
         return;
     }
-    let (more, added, dropped) = actor.ws.thread(tmid).map_or((false, false, false), |t| {
+    let (more, added, again) = actor.ws.thread(tmid).map_or((false, false, false), |t| {
         let p = &t.pagination;
-        (
-            p.has_more_before,
-            p.last_page_added > 0,
-            p.last_page_dropped,
-        )
+        (p.has_more_before, p.last_page_added > 0, p.asks_again())
     });
     let chain = thread_mut(actor, rid, tmid).map_or(0, |t| t.chain);
-    if (dropped || (added && after <= before))
+    if (again || (added && after <= before))
         && more
         && chain < super::PAGES_BY_THEMSELVES
         && start_page_as(actor, rid, tmid, true) == PageStart::Started

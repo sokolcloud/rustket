@@ -1861,7 +1861,8 @@ the notice.
   first page (50 replies) follows; `load_older` pages back (and retries a
   failed parent). A page of replies the thread does not show asks the next
   by itself only when it added a reply the thread did not hold, or the core
-  dropped it because a loaded reply was deleted meanwhile (the desktop asks
+  dropped it because it did not adjoin the loaded replies, or while the
+  pages fill a gap (`docs/protocol.md`, the pages of a thread; the desktop asks
   again too; a server that repeats a page is not asked it again:
   `load_older` answers `true`, `has_more_before` stays as the server's
   total says, and each further call asks one page), and at most 200 in a

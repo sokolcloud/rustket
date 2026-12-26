@@ -50,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   waits to be sent.
 - Desktop app: a thread whose replies could not be loaded loads them on the next
   connection.
+- Desktop and Android apps: loading older replies of a thread no longer skips
+  one after a message only you can see, after a reply of yours that reached the
+  server although sending it seemed to fail, or after a deletion the app had
+  not heard of.
 - Desktop app: the emoji picker scrolls more lightly.
 - Desktop app: people's pictures appear in search results and call cards as soon
   as they are loaded.

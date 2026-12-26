@@ -272,7 +272,7 @@ impl Workspace {
     /// Starts a thread page request; pass the ticket to [`Self::finish_load_thread_ticket`].
     /// The offset counts from the newest reply: request it with
     /// `RestClient::thread_messages_latest` (not the oldest-first
-    /// `thread_messages`).
+    /// `thread_messages`) and `timeline::thread::page_count` replies.
     pub fn begin_load_thread_ticket(&mut self, tmid: &str) -> Option<(u64, PageTicket)> {
         let o = self.threads.get_mut(tmid)?.begin_load_thread_ticket();
         if o.is_some() {
@@ -327,7 +327,10 @@ impl Workspace {
                 t.set_sync_watermark_if_missing(w);
             }
             let parent = t.parent().cloned();
-            self.confirm_delivered(&ids);
+            // A dropped page brought no server copy of a pending reply.
+            if !t.pagination.last_page_dropped {
+                self.confirm_delivered(&ids);
+            }
             self.mark_thread(tmid);
             if let Some(p) = parent {
                 self.index_parents(&[p]);

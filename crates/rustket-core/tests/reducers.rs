@@ -775,7 +775,8 @@ fn late_page_with_ticket_is_dropped_in_any_order() {
 }
 
 /// A message deleted while its page is in flight does not come back with it,
-/// and the thread offset steps back for replies deleted in the loaded prefix.
+/// and the thread offset steps back for replies deleted in the loaded prefix
+/// (each page repeats one reply of the three before it).
 #[test]
 fn deletions_during_a_page_request() {
     let reply = |i: i64| {
@@ -799,21 +800,65 @@ fn deletions_during_a_page_request() {
     let (off, t) = ws.begin_load_thread_ticket("p").unwrap();
     ws.finish_load_thread_ticket("p", t, Ok(page((6..9).rev().map(reply).collect(), off, 9)));
     let (off, t) = ws.begin_load_thread_ticket("p").unwrap();
-    assert_eq!(off, 3);
+    assert_eq!(off, 2);
     ws.apply_message_deleted("r1", "c7");
     ws.apply_message_deleted("r1", "c4");
-    // The page was built before the deletions; a loaded reply is gone, so
-    // the positions moved: the page is dropped and asked again.
-    ws.finish_load_thread_ticket("p", t, Ok(page((3..6).rev().map(reply).collect(), off, 9)));
-    let th = ws.thread("p").unwrap();
-    assert!(!th.contains("c7") && !th.contains("c5"));
+    // The page was built before the deletions and adjoins at c6.
+    ws.finish_load_thread_ticket("p", t, Ok(page((4..7).rev().map(reply).collect(), off, 9)));
+    let ids = |ws: &Workspace| -> Vec<String> {
+        let th = ws.thread("p").unwrap();
+        th.messages().map(|m| m.id.clone()).collect()
+    };
+    assert_eq!(ids(&ws), ["c5", "c6", "c8"]);
+    // The place may be one too near, never one too far.
     let (off, t) = ws.begin_load_thread_ticket("p").unwrap();
-    assert_eq!(off, 2);
-    ws.finish_load_thread_ticket("p", t, Ok(page(vec![reply(5), reply(3), reply(2)], off, 7)));
-    let th = ws.thread("p").unwrap();
-    let ids: Vec<&str> = th.messages().map(|m| m.id.as_str()).collect();
-    assert_eq!(ids, ["c2", "c3", "c5", "c6", "c8"]);
-    assert_eq!(ws.begin_load_thread("p"), Some(5));
+    assert_eq!(off, 3);
+    // The one reply it was to repeat goes meanwhile: nothing of the page is
+    // loaded, so it is dropped.
+    ws.apply_message_deleted("r1", "c5");
+    ws.finish_load_thread_ticket("p", t, Ok(page(vec![reply(2), reply(1), reply(0)], off, 6)));
+    assert_eq!(ids(&ws), ["c6", "c8"]);
+    let (off, t) = ws.begin_load_thread_ticket("p").unwrap();
+    assert_eq!(off, 0);
+    ws.finish_load_thread_ticket("p", t, Ok(page([8, 6, 3, 2].map(reply).into(), off, 6)));
+    assert_eq!(ids(&ws), ["c2", "c3", "c6", "c8"]);
+    assert_eq!(ws.begin_load_thread("p"), Some(2));
+}
+
+/// A thread page that is dropped confirms no pending reply it holds: the row
+/// would stay "sending" with nothing left that sends it.
+#[test]
+fn a_dropped_thread_page_confirms_no_pending_reply() {
+    let reply = |i: i64| {
+        let mut m = msg(&format!("c{i}"), "r1", 10_000 + i, "u");
+        m.tmid = Some("p".into());
+        m
+    };
+    let page = |items: Vec<Message>, offset: u64, total: u64| Paginated {
+        count: items.len() as u64,
+        raw_len: items.len(),
+        items,
+        offset,
+        total,
+        refused: 0,
+        dropped: 0,
+    };
+    let mut ws = Workspace::new();
+    ws.apply_subscription(Change::Inserted, sub("r1", "s1", 1));
+    ws.open_thread("r1", "p");
+    let (off, t) = ws.begin_load_thread_ticket("p").unwrap();
+    ws.finish_load_thread_ticket("p", t, Ok(page((6..9).rev().map(reply).collect(), off, 9)));
+    ws.add_pending(reply(1));
+    let waits = |ws: &Workspace| ws.thread("p").unwrap().pending().count();
+    let (off, t) = ws.begin_load_thread_ticket("p").unwrap();
+    assert!(ws.finish_load_thread_ticket("p", t, Ok(page(vec![reply(2), reply(1)], off, 6))));
+    assert!(ws.thread("p").unwrap().pagination.last_page_dropped);
+    assert_eq!((waits(&ws), ws.outbox_items().count()), (1, 1));
+    // The page that is taken does.
+    let (off, t) = ws.begin_load_thread_ticket("p").unwrap();
+    let taken = (1..7).rev().map(reply).collect();
+    assert!(ws.finish_load_thread_ticket("p", t, Ok(page(taken, off, 9))));
+    assert_eq!((waits(&ws), ws.outbox_items().count()), (0, 0));
 }
 
 /// The user leaves a room (realtime removal) while a delta sync is in flight; the
@@ -1055,7 +1100,7 @@ fn f02_stale_thread_page_after_reset() {
         }),
     );
     let off = ws.begin_load_thread("p").unwrap();
-    assert_eq!(off, 3);
+    assert_eq!(off, 2);
     ws.reset_room_timelines("r1");
     ws.finish_load_thread(
         "p",

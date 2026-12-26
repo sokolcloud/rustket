@@ -15,6 +15,7 @@ use iced::widget::{button, checkbox, column, container, row, scrollable, sensor,
 use iced::{Alignment, Element, Length, Padding, Subscription, Task};
 use rocketchat::models::{Message as RcMessage, Paginated};
 use rustket_core::compose::{also_send_default, also_send_preference};
+use rustket_core::timeline::thread::page_count;
 use rustket_core::timeline::{DeliveryState, FailedFirstPage, PAGE_SIZE, PageTicket, TimelineItem};
 use rustket_core::workspace::{Changes, ConnectionState};
 use rustket_core::{Workspace, reads};
@@ -313,8 +314,8 @@ impl Thread {
         let tmid = self.tmid.clone();
         ctx.rest_task(
             move |rest| async move {
-                rest.thread_messages_latest(&tmid, offset, u64::from(PAGE_SIZE))
-                    .await
+                let count = page_count(offset, u64::from(PAGE_SIZE));
+                rest.thread_messages_latest(&tmid, offset, count).await
             },
             move |r| Msg::Page(ticket, r.map_err(|e| e.user_text())),
         )
@@ -494,10 +495,12 @@ impl Thread {
                     .thread(&self.tmid)
                     .is_some_and(|t| t.pagination.loaded);
                 if applied && r.is_ok() {
-                    // A dropped page (a loaded reply was deleted meanwhile):
-                    // ask again.
+                    // A dropped page (it did not adjoin the loaded replies), or
+                    // one that brought no older reply: ask again.
                     let again = ctx.workspace.thread(&self.tmid).is_some_and(|t| {
-                        t.pagination.last_page_added == 0 && t.pagination.has_more_before && !first
+                        let p = &t.pagination;
+                        let none = p.last_page_added == 0 && p.has_more_before;
+                        (none || p.asks_again()) && !first
                     });
                     if again {
                         tasks.push(self.load_page(ctx));
@@ -507,8 +510,8 @@ impl Thread {
                         tasks.push(self.mark_read(ctx));
                     }
                 }
-                // The first page was dropped, or this one was stale after a
-                // reset: (re)load the newest replies.
+                // The page was stale after a reset: load the newest replies
+                // again.
                 tasks.push(self.ensure_loaded(ctx));
                 tasks.push(first_page_later(
                     ctx.workspace.thread(&self.tmid),
@@ -700,9 +703,8 @@ impl Thread {
         }
     }
 
-    /// The thread timeline was reset (resync, history import) or its first
-    /// page was dropped: load the newest replies again, following the
-    /// bottom.
+    /// The thread timeline was reset (resync, history import): load the
+    /// newest replies again, following the bottom.
     fn ensure_loaded(&mut self, ctx: &mut UpdateCtx<'_>) -> Task<Msg> {
         if !self.opened {
             return Task::none();

@@ -174,6 +174,14 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   and, as a last resort, steps past that millisecond, skipping the rest of that millisecond.
 - `loadHistory` returns `result: false` (not an error) for a missing room or a room the user cannot
   access. The client maps it to `Error::Api{error_type: "error-not-allowed"}`.
+- `chat.getThreadMessages?tmid&offset&count&sort` (20 requests per 10 s) has no cursor, and its
+  offsets move with every reply that comes or goes. The pages of a thread
+  (`rustket-core`, `timeline/thread.rs`; newest first) therefore repeat up to three loaded
+  replies, and one that brings none of them again is dropped: it is asked for once more where the
+  `total` puts the end of the loaded part (new replies stand at the newest end, but for the
+  10 s a client's clock may be off, so that part reaches down at least as far as the total grew), then at offset 0, from where the pages walk
+  down again and fill the gap. Only where nothing can be repeated (pages of one reply, refused
+  entries) does the `total` alone prove that a page adjoins.
 - `chat.syncMessages?roomId&lastUpdate=ISO` → `{result: {updated: [...], deleted: [{_id, _deletedAt}]}}`.
   The server returns every message of the room (thread replies included, `_hidden` not) with
   `_updatedAt > lastUpdate` and every trashed one with `_deletedAt > lastUpdate`, without a limit

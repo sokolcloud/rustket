@@ -170,7 +170,8 @@ fn loading_pages_and_realtime_replies() {
     let tl = env.ws.thread("P").unwrap();
     assert!(tl.pagination.loaded && tl.pagination.has_more_before);
     assert_eq!(tl.len(), 1);
-    // Older replies when scrolled to the top: offset = loaded replies.
+    // Older replies when scrolled to the top: the offset follows the loaded
+    // replies.
     let _ = t.update(Msg::ReachedTop, &mut env.ctx());
     let second = t.ticket.expect("second page requested");
     assert_ne!(first, second);
@@ -213,6 +214,40 @@ fn loading_pages_and_realtime_replies() {
     env.ws
         .apply_message(message("x", "bob", T0 + 11, Some("Q")));
     assert!(!env.ws.thread("P").unwrap().contains("x"));
+}
+
+/// A page that does not adjoin the loaded replies is asked for again at once,
+/// without an error; nothing is asked once the thread is whole.
+#[test]
+fn a_page_that_does_not_adjoin_is_asked_again() {
+    let replies = |r: std::ops::Range<i64>| -> Vec<RcMessage> {
+        let r = r.rev();
+        r.map(|i| message(&format!("r{i}"), "bob", T0 + i, Some("P")))
+            .collect()
+    };
+    let mut env = Env::new(None);
+    env.ws.apply_message(parent(20));
+    let mut t = Thread::new("R1", "P");
+    let _ = t.activate(&mut env.ctx());
+    let newest = page(replies(10..20), 0, 20);
+    let _ = t.update(Msg::Page(t.ticket.unwrap(), Ok(newest)), &mut env.ctx());
+    let _ = t.update(Msg::ReachedTop, &mut env.ctx());
+    let missed = t.ticket.unwrap();
+    let _ = t.update(
+        Msg::Page(missed, Ok(page(replies(0..9), 11, 20))),
+        &mut env.ctx(),
+    );
+    let p = &env.ws.thread("P").unwrap().pagination;
+    assert!(p.loading_before && p.error.is_none());
+    assert_eq!(env.ws.thread("P").unwrap().len(), 10);
+    assert_ne!(t.ticket.unwrap(), missed);
+    let _ = t.update(
+        Msg::Page(t.ticket.unwrap(), Ok(page(replies(0..13), 7, 20))),
+        &mut env.ctx(),
+    );
+    let tl = env.ws.thread("P").unwrap();
+    assert_eq!(tl.len(), 20);
+    assert!(!tl.pagination.loading_before && !tl.pagination.has_more_before);
 }
 
 /// An own new reply that has to wait is shown to a reader who scrolled up; one
@@ -1947,8 +1982,12 @@ fn drawn_with(env: &mut Env, t: &mut Thread, pages: &[Vec<RcMessage>]) -> usize 
         }
         if env.ws.thread("P").unwrap().pagination.loading_before {
             idle = 0;
-            let offset = pages[..asked].iter().map(Vec::len).sum::<usize>() as u64;
-            let answer = page(pages[asked].clone(), offset, total);
+            // An older page repeats the last loaded replies.
+            let before = pages[..asked].concat();
+            let again = pages[..asked].last().map_or(0, |p| 3.min(p.len() / 2));
+            let offset = before.len() - again;
+            let items = [&before[offset..], &pages[asked]].concat();
+            let answer = page(items, offset as u64, total);
             asked += 1;
             let _ = t.update(Msg::Page(t.ticket.unwrap(), Ok(answer)), &mut env.ctx());
         }
