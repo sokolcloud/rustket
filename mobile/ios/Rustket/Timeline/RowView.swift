@@ -120,7 +120,7 @@ struct RowView: View, Unprinted {
                 part(parts[index])
             }
         }
-        // A part that comes later: why a message was not sent, reactions, a preview.
+        // A part that comes later: "Retry" under a message that was on its way, reactions, a preview.
         .comesAtOnce()
     }
 

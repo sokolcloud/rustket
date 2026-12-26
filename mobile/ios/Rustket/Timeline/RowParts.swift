@@ -91,7 +91,7 @@ struct FailedParts: View, Unprinted {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
                 : AnyLayout(FlowLayout(spacing: 20, rowSpacing: 0))
             layout {
-                ForEach(line.actions, id: \.kind) { button($0) }
+                ForEach(line.actions, id: \.kind) { button($0) }.comesAtOnce()
             }
             // The ring stands where they stood: no line moves for it.
             .opacity(isRetrying ? 0 : 1)

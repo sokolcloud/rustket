@@ -73,13 +73,14 @@ final class RowChangeTests: RoomReadingTestCase {
         }
     }
 
-    /// "Message not sent" and the reason come into a row that was on its way.
+    /// "Retry" and "Discard" come into a row that was on its way.
     func testAMessageThatWasOnItsWayLooksAsOneMadeAnew() async throws {
         for size in [UIContentSizeCategory.large, .accessibilityExtraLarge] {
             try await expectNoTrace(
                 [
                     ("on its way", R.row(delivery: .sending)),
                     ("not sent", R.row(delivery: Self.failure)),
+                    ("maybe sent", R.row(delivery: Self.failure, maybeSent: true)),
                     ("sent", R.row()),
                 ], size)
         }
@@ -91,7 +92,7 @@ final class RowChangeTests: RoomReadingTestCase {
         try await expectNoTrace(
             [
                 ("bare", R.row()),
-                ("edited", R.row(edited: true)),
+                ("edited, with an open lock", R.row(edited: true, openLock: true)),
                 ("with reactions", R.row(edited: true, reactions: [R.reaction("+1"), R.reaction("eyes", count: 3)])),
                 ("with a quote", R.row(attachments: [R.quote()])),
                 ("with a preview", R.row(attachments: [R.preview()], reactions: [R.reaction("+1")])),
