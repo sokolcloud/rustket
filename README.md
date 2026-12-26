@@ -3,6 +3,7 @@
 [![CI](https://github.com/sokolcloud/rustket/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sokolcloud/rustket/actions/workflows/ci.yml)
 [![Release](https://github.com/sokolcloud/rustket/actions/workflows/release.yml/badge.svg)](https://github.com/sokolcloud/rustket/actions/workflows/release.yml)
 [![Latest release](https://img.shields.io/github/v/release/sokolcloud/rustket)](https://github.com/sokolcloud/rustket/releases/latest)
+[![Android app on Google Play](https://img.shields.io/badge/Google%20Play-Android%20app-3ddc84)](https://play.google.com/store/apps/details?id=io.github.sokolcloud.rustket)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 A native Rocket.Chat desktop client in Rust ([iced](https://iced.rs) 0.14). There is
@@ -12,6 +13,9 @@ sign-in (OAuth, OpenID, SAML, CAS) and video calls open in the default browser
 and come back through `rocketchat://` links.
 
 Tested against Rocket.Chat 8.9. Linux is the primary platform.
+
+Rustket for Android, a native app on the same Rust core, is on
+[Google Play](https://play.google.com/store/apps/details?id=io.github.sokolcloud.rustket).
 
 ## Screenshots
 
@@ -140,6 +144,15 @@ xattr -dr com.apple.quarantine /Applications/Rustket.app
 ```
 
 Third-party licenses are in `Rustket.app/Contents/Resources/THIRD-PARTY-NOTICES.txt`.
+
+### Android
+
+Rustket for Android 8.0 or newer is on
+[Google Play](https://play.google.com/store/apps/details?id=io.github.sokolcloud.rustket).
+The same version is on the
+[releases page](https://github.com/sokolcloud/rustket/releases) as
+`Rustket-<version>-<build>-android.apk`, marked as a pre-release; both are signed with
+the same key, so one updates the other.
 
 ### For administrators
 
