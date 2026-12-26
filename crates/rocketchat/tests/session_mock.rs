@@ -225,7 +225,12 @@ impl Mock {
                     Some(Some(Out::Raw(prefix, body, suffix))) => {
                         let _ = write_raw(&mut ws, &prefix, &body, &suffix).await;
                     }
-                    _ => return, // kill: drop the socket
+                    // Killed. The end is said first: after a bare drop macOS now
+                    // and then told the client nothing.
+                    _ => {
+                        let _ = ws.get_mut().shutdown().await;
+                        return;
+                    }
                 },
                 frame = ws.next() => {
                     let Some(Ok(Message::Text(t))) = frame else {

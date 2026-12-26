@@ -182,9 +182,12 @@ impl MockConn {
         self.ws
     }
 
-    /// Drop the TCP connection without a close frame.
+    /// Ends the TCP connection without a close frame. The end is said before
+    /// the drop: after a bare drop macOS now and then told the client nothing.
     pub fn kill(self) {
-        drop(self);
+        if let Ok(tcp) = self.ws.into_inner().into_std() {
+            let _ = tcp.shutdown(std::net::Shutdown::Write);
+        }
     }
 
     pub async fn close_frame(mut self) {

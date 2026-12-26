@@ -1359,7 +1359,7 @@ async fn read_request<S: AsyncRead + Unpin>(s: &mut S) -> Option<Request> {
 }
 
 async fn serve_ddp(server: Arc<Shared>, stream: TcpStream) {
-    let Ok(ws) = tokio_tungstenite::accept_async(stream).await else {
+    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
         return;
     };
     let (tx, rx) = mpsc::unbounded_channel();
@@ -1375,7 +1375,11 @@ async fn serve_ddp(server: Arc<Shared>, stream: TcpStream) {
         (st.ddp_connections - 1, st.stall)
     };
     server.changed.notify_all();
-    serve_ddp_socket(&server, ws, rx, &own, idx, stall).await;
+    serve_ddp_socket(&server, &mut ws, rx, &own, idx, stall).await;
+    // Its end is said before it is dropped: after a bare drop macOS now and
+    // then told the client nothing, which then waited for its heartbeat.
+    let _ = ws.get_mut().shutdown().await;
+    drop(ws);
     if let Some(span) = server.lock().spans.get_mut(idx) {
         span.1 = Some(Instant::now());
     }
@@ -1385,7 +1389,7 @@ async fn serve_ddp(server: Arc<Shared>, stream: TcpStream) {
 /// Until the socket ends or is killed.
 async fn serve_ddp_socket(
     server: &Arc<Shared>,
-    mut ws: tokio_tungstenite::WebSocketStream<TcpStream>,
+    ws: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
     mut rx: mpsc::UnboundedReceiver<Ctl>,
     own: &mpsc::UnboundedSender<Ctl>,
     idx: usize,
@@ -1415,7 +1419,7 @@ async fn serve_ddp_socket(
                     return frozen(server, idx, ws.get_ref(), &mut rx).await;
                 }
                 Some(Ctl::Mute) => return muted(ws.get_mut(), &mut rx).await,
-                // Killed: drop the socket without a close frame.
+                // Killed: the socket ends without a close frame.
                 Some(Ctl::Kill) | None => return,
             },
             frame = ws.next() => {
