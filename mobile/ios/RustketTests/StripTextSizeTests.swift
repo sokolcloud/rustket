@@ -100,6 +100,50 @@ final class StripTextSizeTests: XCTestCase {
         }
     }
 
+    /// The room of a reason that is not said yet is no hole in the words: they stand as close together as without it.
+    func testTheRoomOfTheReasonIsNoHole() throws {
+        let reason = ErrorInfo(kind: .network, reason: nil)
+        let first = Connection.reconnecting(attempt: 1, retryInMs: 9000, reason: reason)
+            .line(suspended: false, elapsedMs: 0)
+        XCTAssertNotNil(first.textRoom)
+        for size in [UIContentSizeCategory.large, .extraExtraExtraLarge, .accessibilityExtraExtraExtraLarge] {
+            var holdsMore = false
+            for language in TextLanguage.allCases {
+                let texts = Texts(directory: KitFiles.strings, language: language) { _ in }
+                // Without the button, which may stand beside the hole.
+                let pictures = try [first.textRoom, nil].map { room in
+                    let line = StatusLine(text: first.text, textRoom: room, detail: first.detail, retry: false)
+                    let view = ConnectionStrip(lines: [line], retry: {})
+                        .environment(\.texts, texts)
+                        .environment(\.dynamicTypeSize, DynamicTypeSize(size) ?? .large)
+                        .frame(width: 270)
+                    return try XCTUnwrap(ImageRenderer(content: view).cgImage)
+                }
+                let (held, alone) = (try hole(in: pictures[0]), try hole(in: pictures[1]))
+                XCTAssertEqual(held, alone, accuracy: 1, "\(language.rawValue) \(size.rawValue)")
+                holdsMore = holdsMore || pictures[0].height > pictures[1].height + 10
+            }
+            XCTAssertTrue(holdsMore, "\(size.rawValue): no reason takes another line")
+        }
+    }
+
+    /// The most pixel rows without a word between two that have one. The strip's ground begins at its edge.
+    private func hole(in picture: CGImage) throws -> Int {
+        let (width, height) = (picture.width, picture.height)
+        var pixels = [UInt32](repeating: 0, count: width * height)
+        try pixels.withUnsafeMutableBytes { bytes in
+            let context = CGContext(
+                data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            try XCTUnwrap(context).draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        let words = (0..<height).filter { row in
+            pixels[row * width..<(row + 1) * width].contains { $0 != pixels[row * width] }
+        }
+        XCTAssertGreaterThan(words.count, 10, "no words")
+        return zip(words, words.dropFirst()).map { $1 - $0 }.max() ?? 0
+    }
+
     /// One strip goes through all sizes, with another second at each, and looks as one made anew.
     func testTheCountdownRunsWhileTheSizeChanges() async throws {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first

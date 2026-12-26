@@ -45,20 +45,28 @@ struct ConnectionStrip: View, Unprinted {
     }
 
     private func words(_ number: Int) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ZStack(alignment: .topLeading) {
-                // Holds the room of the reason that joins the sentence at the second attempt.
-                if let room = lines[number].textRoom {
-                    Text(verbatim: texts.resolve(room))
-                        .hidden()
-                        .accessibilityHidden(true)
-                }
-                Text(verbatim: texts.resolve(lines[number].text))
+        let line = lines[number]
+        // In the middle, as the button is: a shorter sentence stands together with its countdown.
+        return ZStack(alignment: .leading) {
+            // Holds the room of the reason that joins the sentence at the second attempt.
+            if let room = line.textRoom {
+                words(room, line).hidden().accessibilityHidden(true)
             }
-            if let detail = lines[number].detail {
+            words(line.text, line)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("strip.\(number)")
+        .comesAtOnce()
+    }
+
+    private func words(_ sentence: LocalizedText, _ line: StatusLine) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: texts.resolve(sentence))
+            if let detail = line.detail {
                 ZStack(alignment: .topLeading) {
                     // Holds the room of the longest countdown: the strip has one height from try to try.
-                    if let room = lines[number].detailRoom {
+                    if let room = line.detailRoom {
                         Text(verbatim: texts.resolve(room))
                             .monospacedDigit()
                             .hidden()
@@ -71,10 +79,6 @@ struct ConnectionStrip: View, Unprinted {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("strip.\(number)")
-        .comesAtOnce()
     }
 }
 

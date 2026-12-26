@@ -196,7 +196,8 @@ where a stack begins empty and gets its page before its root was ever drawn, a w
   so that it hides none. While the connection is lost it keeps its lines and its button from try to try: the
   countdown gives its place to "Connecting…", and the longest countdown, hidden, holds that place
   (`StatusLine.detailRoom`). At the first attempt the sentence with its reason, which the second one says, holds
-  the sentence's place the same way (`StatusLine.textRoom`). At accessibility sizes it is the list's first line instead and scrolls
+  the sentence's place the same way (`StatusLine.textRoom`), and the shorter one stands in the middle of it, together
+  with its countdown: an empty line between the two looks like a hole. At accessibility sizes it is the list's first line instead and scrolls
   (`ListRules.head`).
 - **The connection has one voice**: `ConnectionSaid`, one per account, spoken by one task in `HomeStack`.
   The strip is plain text and no live region. Attempts and seconds are never said; "Connected" only after
