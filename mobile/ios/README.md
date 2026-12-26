@@ -555,6 +555,10 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
 - The list goes with the keyboard by copies of the composer's animations. They are made when the way begins, also while
   there is no list: one that comes on the way finds them. Known: one that comes after a list that stood at an older
   message, on the same way of the keyboard, can be some points beside the composer until both arrive.
+- The list is moved on screen by a layer (`holder`). UIKit tells SwiftUI nothing of that, and SwiftUI keeps the places
+  of a row's elements until it hears that a view over the row has moved. `putHolder`, the one place that moves the
+  layer, says so when the list is back, or VoiceOver would find the messages where they stood on the way
+  (`WritingEarTests`).
 - An error that has no room above the keyboard closes it, once, when it comes: the person has sent and waits, and the text is
   in the field again. A wait or a note closes nothing. VoiceOver hears each error (`ComposerModel.failures`).
 - What has no room in the field (`FieldRules.most`) is cut, and `composer.line` and VoiceOver say so each time, with

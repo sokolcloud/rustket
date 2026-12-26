@@ -501,7 +501,15 @@ final class WritingController: UIViewController {
     }
 
     private func putHolder() {
+        let wasAway = holder.layer.sublayerTransform.m42 != 0
         holder.layer.sublayerTransform = CATransform3DMakeTranslation(0, (share ?? 0) * behind - lift, 0)
+        guard wasAway, holder.layer.sublayerTransform.m42 == 0 else { return }
+        // SwiftUI keeps the places of a row's elements until UIKit says that a view over the row has moved. Of a layer
+        // it says nothing, and VoiceOver would find the rows where they stood meanwhile. On screen this moves nothing.
+        UIView.performWithoutAnimation {
+            holder.transform3D = CATransform3DMakeTranslation(0, 0, 1)
+            holder.transform3D = CATransform3DIdentity
+        }
     }
 
     /// All has arrived: the list takes its new place, and nothing on screen moves.
