@@ -112,12 +112,13 @@ final class RoomLineTests: XCTestCase {
 
     private func row(
         _ indicator: Indicator = Indicator(count: 0, variant: nil, dot: false, highlighted: false, marked: false),
-        favorite: Bool = false, muted: Bool = false, invited: Bool = false, status: PresenceStatus? = nil,
+        favorite: Bool = false, muted: Bool = false, invited: Bool = false, draft: Bool = false,
+        status: PresenceStatus? = nil,
         lastActivityMs: Int64? = nil, preview: String? = nil
     ) -> RoomItem {
         let row = RoomRow(
             rid: "1", kind: .direct, name: "Room", roomName: "", avatarUrl: "", indicator: indicator,
-            favorite: favorite, muted: muted, readOnly: false, encrypted: false, invited: invited, hasDraft: false,
+            favorite: favorite, muted: muted, readOnly: false, encrypted: false, invited: invited, hasDraft: draft,
             dmStatus: status, lastActivityMs: lastActivityMs,
             preview: preview.map { RoomPreview(kind: .text, text: L10n.mobile_text(text: $0), tsMs: 1000) },
             read: !indicator.marked)
@@ -135,6 +136,32 @@ final class RoomLineTests: XCTestCase {
             ("another mark", row(muted: true, invited: true, lastActivityMs: 1000)),
             ("a status", row(status: .online)),
         ]) { $0.items = [$1] }
+    }
+
+    /// The mark of a draft comes to the signs of the room and takes none of them away.
+    func testADraftComesToARowOnScreen() async throws {
+        func unread(_ variant: BadgeVariant, count: UInt64) -> Indicator {
+            Indicator(count: count, variant: variant, dot: count == 0, highlighted: variant != .muted, marked: false)
+        }
+        let kinds: [(String, Indicator?, Bool)] = [
+            ("read", nil, false), ("muted", unread(.muted, count: 3), true),
+            ("a count", unread(.mention, count: 5), false),
+            ("a dot", unread(.unread, count: 0), false),
+        ]
+        for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+            window.traitOverrides.preferredContentSizeCategory = size
+            try await expectNoTrace(
+                kinds.flatMap { name, indicator, muted in
+                    [false, true].map { draft in
+                        let quiet = Indicator(count: 0, variant: nil, dot: false, highlighted: false, marked: false)
+                        return (
+                            "\(name), draft \(draft)",
+                            row(indicator ?? quiet, muted: muted, draft: draft, lastActivityMs: 1000, preview: "Hello")
+                        )
+                    }
+                }
+            ) { $0.items = [$1] }
+        }
     }
 
     func testAHeaderThatChangesLooksAsOneMadeAnew() async throws {

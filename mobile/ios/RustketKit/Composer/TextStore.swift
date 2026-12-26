@@ -165,10 +165,14 @@ final class TextStore {
         return messages.reversed().filter { $0.rid == rid && states[$0.number] == .left }
     }
 
-    /// The rooms in which something of the person's waits; never for a message that is on its way.
-    var rooms: Set<String> {
-        guard owners.isOpen else { return [] }
-        return Set(drafts.keys).union(messages.filter { states[$0.number] != .going }.map(\.rid))
+    /// The rooms in which something of the person's waits.
+    var rooms: Set<String> { draftRooms.union(messageRooms) }
+
+    var draftRooms: Set<String> { owners.isOpen ? Set(drafts.keys) : [] }
+
+    /// Of the messages that failed or were left behind, never of one that is on its way.
+    var messageRooms: Set<String> {
+        owners.isOpen ? Set(messages.filter { states[$0.number] != .going }.map(\.rid)) : []
     }
 
     /// The file may hold texts that are not in memory. In doubt it does.

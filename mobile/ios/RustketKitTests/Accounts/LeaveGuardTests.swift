@@ -10,10 +10,14 @@ final class LeaveGuardTests: XCTestCase {
         let id: String
     }
 
-    private static let texts = L10n.mobile_leave_two(
-        first: L10n.mobile_leave_drafts, second: L10n.mobile_leave_messages)
-    private static let unsent = L10n.mobile_leave_unsent(what: texts)
-    private static let unsentTitle = L10n.mobile_leave_unsent_title(what: texts)
+    /// What there can be of texts, and how the question names it.
+    private static let kinds: [(lost: Set<LeaveLoss>, words: LocalizedText)] = [
+        ([.drafts], L10n.mobile_leave_drafts), ([.messages], L10n.mobile_leave_messages),
+        (
+            [.drafts, .messages],
+            L10n.mobile_leave_two(first: L10n.mobile_leave_drafts, second: L10n.mobile_leave_messages)
+        ),
+    ]
 
     private let log = FakeLog()
     private var left: [Left] = []
@@ -24,7 +28,7 @@ final class LeaveGuardTests: XCTestCase {
     private var gates: [String: Gate] = [:]
     private var onScreen: Set<String> = ["a", "b"]
     private var signedOut: Set<String> = []
-    private var texts: Set<String> = []
+    private var texts: [String: Set<LeaveLoss>] = [:]
 
     private func make(bound: Duration = .seconds(60)) -> LeaveGuard {
         let log = log
@@ -36,7 +40,7 @@ final class LeaveGuardTests: XCTestCase {
                 await self.gates[id]?.pass()
                 return try self.answer.get()
             },
-            texts: { self.texts.contains($0) },
+            texts: { self.texts[$0] ?? [] },
             shown: { !($0 == .signOut && self.signedOut.contains($1)) && self.onScreen.contains($1) },
             leave: { self.left.append(Left(leave: $0, id: $1)) },
             log: { log.write($0) })
@@ -146,38 +150,44 @@ final class LeaveGuardTests: XCTestCase {
     // What is lost: each cell of the table
 
     func testASignOutTellsOfWhatIsLost() async throws {
-        let cases: [(Bool, Bool, Set<LeaveLoss>)] = [
-            (true, false, [.password]), (false, true, [.texts]), (true, true, [.password, .texts]),
-        ]
-        for (waits, isTyped, losses) in cases {
-            answer = .success(waits)
-            texts = isTyped ? ["a"] : ["b"]
-            let leave = make()
-            leave.ask(.signOut, serverId: "a")
-            try await reach(.warning, leave)
-            let ask = try XCTUnwrap(leave.ask)
-            XCTAssertEqual(ask.losses, losses)
-            XCTAssertEqual(ask.title, waits ? L10n.e2e_sign_out_warning_title : Self.unsentTitle)
-            XCTAssertEqual(
-                ask.sentences(server: "x"),
-                (waits ? [L10n.mobile_e2e_sign_out_unsure] : []) + (isTyped ? [Self.unsent] : []))
-            let before = left.count
-            leave.goOn()
-            XCTAssertEqual(left.count, before + 1)
+        for waits in [true, false] {
+            for (lost, words) in [([], nil)] + Self.kinds.map({ ($0.lost, Optional($0.words)) }) {
+                guard waits || !lost.isEmpty else { continue }
+                answer = .success(waits)
+                // Of another workspace nothing is told.
+                texts = ["a": lost, "b": [.drafts, .messages]]
+                let leave = make()
+                leave.ask(.signOut, serverId: "a")
+                try await reach(.warning, leave)
+                let ask = try XCTUnwrap(leave.ask)
+                XCTAssertEqual(ask.losses, lost.union(waits ? [.password] : []))
+                XCTAssertEqual(
+                    ask.title,
+                    waits ? L10n.e2e_sign_out_warning_title : words.map { L10n.mobile_leave_unsent_title(what: $0) })
+                XCTAssertEqual(
+                    ask.sentences(server: "x"),
+                    (waits ? [L10n.mobile_e2e_sign_out_unsure] : [])
+                        + [words.map { L10n.mobile_leave_unsent(what: $0) }].compactMap { $0 })
+                let before = left.count
+                leave.goOn()
+                XCTAssertEqual(left.count, before + 1)
+            }
         }
     }
 
     func testARemovalTellsOfWhatIsLostOnce() async throws {
         let body = L10n.app_remove_body(server: "x")
-        let cases: [(Bool, Bool, [LocalizedText]?, [LocalizedText])] = [
-            (false, false, nil, [body]),
-            (true, false, [L10n.mobile_e2e_remove_unsure], [body]),
-            (false, true, nil, [body, Self.unsent]),
-            (true, true, [L10n.mobile_e2e_remove_unsure, Self.unsent], [body]),
+        let password = L10n.mobile_e2e_remove_unsure
+        var cases: [(Bool, Set<LeaveLoss>, [LocalizedText]?, [LocalizedText])] = [
+            (false, [], nil, [body]), (true, [], [password], [body]),
         ]
-        for (waits, isTyped, warning, question) in cases {
+        for (lost, words) in Self.kinds {
+            let unsent = L10n.mobile_leave_unsent(what: words)
+            cases += [(false, lost, nil, [body, unsent]), (true, lost, [password, unsent], [body])]
+        }
+        for (waits, lost, warning, question) in cases {
             answer = .success(waits)
-            texts = isTyped ? ["a"] : []
+            texts = ["a": lost]
             let leave = make()
             leave.ask(.remove, serverId: "a")
             if let warning {
@@ -197,29 +207,35 @@ final class LeaveGuardTests: XCTestCase {
         }
     }
 
-    /// As with a password that is made behind the question.
+    /// As with a password that is made behind the question. What was told already is not told again.
     func testATextThatFailsBehindTheQuestionWarnsBeforeTheRemoval() async throws {
-        let leave = make()
-        leave.ask(.remove, serverId: "a")
-        try await reach(.confirm, leave)
-        texts = ["a"]
-        leave.confirmed()
-        try await reach(.warning, leave)
-        XCTAssertEqual(leave.ask?.sentences(server: "x"), [Self.unsent])
-        XCTAssertEqual(leave.ask?.title, Self.unsentTitle)
-        leave.goOn()
-        XCTAssertEqual(left, [Left(leave: .remove, id: "a")])
+        for before in [Set<LeaveLoss>(), [.drafts]] {
+            left = []
+            texts = ["a": before]
+            let leave = make()
+            leave.ask(.remove, serverId: "a")
+            try await reach(.confirm, leave)
+            XCTAssertEqual(leave.ask?.losses, before)
+            texts = ["a": before.union([.messages])]
+            leave.confirmed()
+            try await reach(.warning, leave)
+            let words = L10n.mobile_leave_messages
+            XCTAssertEqual(leave.ask?.sentences(server: "x"), [L10n.mobile_leave_unsent(what: words)])
+            XCTAssertEqual(leave.ask?.title, L10n.mobile_leave_unsent_title(what: words))
+            leave.goOn()
+            XCTAssertEqual(left, [Left(leave: .remove, id: "a")])
+        }
     }
 
     /// Looked up when the core has answered, not when the person asks.
     func testTheTextsAreLookedUpWithTheAnswer() async throws {
         let gate = Gate()
         gates["a"] = gate
-        texts = ["a"]
+        texts = ["a": [.drafts]]
         let leave = make()
         leave.ask(.signOut, serverId: "a")
         try await waitUntil("asked") { asked == ["a"] }
-        texts = []
+        texts = [:]
         gate.open()
         try await waitUntil("signed out") { !left.isEmpty }
     }

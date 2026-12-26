@@ -113,7 +113,7 @@ final class ComposerView: UIView {
         if new.line != old.line { line.show(ComposerLineView(line: new.line)) }
         if new.question != old.question { showAnswer() }
         if new.words != old.words || new.send != old.send || new.hasField != old.hasField { showRow() }
-        if new.hasField != old.hasField { look() }
+        if (new.hasField, new.keepsPlace) != (old.hasField, old.keepsPlace) { look() }
     }
 
     private func showAnswer() {
@@ -168,8 +168,8 @@ final class ComposerView: UIView {
     private func look() {
         let isHigh = traitCollection.accessibilityContrast == .high
         hairline.backgroundColor = isHigh ? UIColor(resource: .fieldBorder) : .separator
-        field.backgroundColor = value.hasField ? .secondarySystemBackground : .clear
-        field.layer.borderWidth = value.hasField ? 1 : 0
+        field.backgroundColor = isField ? .secondarySystemBackground : .clear
+        field.layer.borderWidth = isField ? 1 : 0
         field.layer.borderColor = UIColor(resource: .fieldBorder).resolvedColor(with: traitCollection).cgColor
         func size(_ usual: CGFloat, _ most: CGFloat) -> UIImage.SymbolConfiguration {
             let grown = UIFontMetrics(forTextStyle: .body).scaledValue(for: usual, compatibleWith: traitCollection)
@@ -186,23 +186,27 @@ final class ComposerView: UIView {
 
     // How high it is
 
+    /// A text has its place and look as in the field also before it is known whether there is one: as a rule there is, and
+    /// nothing moves when it comes.
+    private var isField: Bool { value.hasField || value.keepsPlace }
+
     /// At the largest sizes the buttons stand under the field, but not on a turned phone: there is no height for it
     /// above the keyboard, and the field is wide.
     private var isStacked: Bool {
-        value.hasField && traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        isField && traitCollection.preferredContentSizeCategory.isAccessibilityCategory
             && traitCollection.verticalSizeClass != .compact
     }
 
-    private var hasRow: Bool { value.hasField || value.keepsPlace || !field.isBlank }
+    private var hasRow: Bool { isField || !field.isBlank }
 
     /// A text without a field stands under the words of the line.
     private var fieldSide: CGFloat {
-        value.hasField
+        isField
             ? Self.side : 16 - field.textContainerInset.left - field.textContainer.lineFragmentPadding
     }
 
     private func fieldWidth(_ isStacked: Bool) -> CGFloat {
-        let buttons = value.hasField && !isStacked ? 2 * (Self.button + Self.gap) : 0
+        let buttons = isField && !isStacked ? 2 * (Self.button + Self.gap) : 0
         return max(0, bounds.width - 2 * fieldSide - buttons)
     }
 
@@ -282,7 +286,7 @@ final class ComposerView: UIView {
         hideButton.isHidden = !(isKeyboardUp && value.hasField)
         guard !isGone else { return }
         let top = heights.typing + (value.question == nil ? heights.line : 0) + Self.gap
-        let beside = value.hasField && !heights.isStacked ? size + Self.gap : 0
+        let beside = isField && !heights.isStacked ? size + Self.gap : 0
         field.frame = CGRect(
             x: fieldSide + beside, y: top, width: fieldWidth(heights.isStacked), height: heights.field)
         // Beside its last line, or under it.

@@ -104,7 +104,8 @@ public final class ComposerModel {
 
     public var canSend: Bool { out != nil && state == .ready && !FieldRules.isBlank(text) }
 
-    /// The line over the field: why the last message came back, else what a text that stands there waits for.
+    /// Why the last message came back, else what a text that stands there waits for. Which sentence is shown says
+    /// `ComposerNote`.
     public var note: LocalizedText? {
         if let error { return error }
         if isUnconfirmed { return L10n.mobile_composer_unsent_waiting }

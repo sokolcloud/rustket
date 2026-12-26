@@ -83,6 +83,8 @@ class KeptTextsTestCase: WritingAppTestCase {
 }
 
 extension AccountModel {
+    func hasTexts() -> Bool { !lostTexts().isEmpty }
+
     /// The rooms with the mark of a draft.
     var marked: Set<String> {
         Set(rooms.shown.items.compactMap { if case .room(let row, _) = $0, row.hasDraft { row.rid } else { nil } })

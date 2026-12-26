@@ -234,9 +234,9 @@ public final class AccountModel: Identifiable {
     /// The app is in front.
     func readTexts() { composers.readAgain() }
 
-    /// A sign-out or a removal would delete a draft or a message that did not go out. Of a room that is not in the list
-    /// any more nobody could read it.
-    func hasTexts() -> Bool { composers.hasTexts { rooms.place($0) != .gone } }
+    /// Which of what was typed a sign-out or a removal would delete. What belongs to a room that is not in the list any
+    /// more nobody could read.
+    func lostTexts() -> Set<LeaveLoss> { composers.lostTexts { rooms.place($0) != .gone } }
 
     /// After `close()`, when no call is under way any more: ends when all is on the disk.
     func textsWritten() async { await composers.idle() }

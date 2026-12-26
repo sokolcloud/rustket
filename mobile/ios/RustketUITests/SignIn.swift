@@ -227,8 +227,8 @@ extension Walk {
         button.tap()
     }
 
-    func needAlert(_ key: String) async throws {
-        let title = try words(key)
+    func needAlert(_ key: String, _ arguments: [String: String] = [:]) async throws {
+        let title = try words(key, arguments)
         try await need("no alert \(key)") { app.alerts.firstMatch.exists && app.alerts.firstMatch.label == title }
     }
 

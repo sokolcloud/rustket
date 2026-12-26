@@ -17,6 +17,7 @@ extension ComposerValue {
             sendState: Self.state(composer.state).map(texts.resolve),
             hide: texts.resolve(L10n.mobile_composer_hide_keyboard))
         send = composer.state != .ready ? .waits : model.phase == .open && !composer.isDropped ? .on : .off
+        let note = model.composerNote
         switch model.isEnded ? nil : ComposerLine.of(model.header) {
         case nil:
             hasField = false
@@ -24,13 +25,7 @@ extension ComposerValue {
             hasField = false
             keepsPlace = true
         case .field?:
-            if let error = composer.error {
-                line = Line(kind: .error, text: texts.resolve(error), number: composer.failures)
-            } else if let note = composer.note {
-                line = Line(kind: .waiting, text: texts.resolve(note))
-            } else if model.hasLocked {
-                line = Line(kind: .note, text: texts.resolve(L10n.mobile_room_encryption_later), givesWay: true)
-            }
+            line = note.map { Line($0, failures: composer.failures, in: texts) }
         case .question(let why)?:
             hasField = false
             question = Question(
@@ -38,10 +33,16 @@ extension ComposerValue {
             line = Line(kind: .instead, text: texts.resolve(ComposerLine.text(of: why)), id: "composer.question")
         case .closed(let reason)?:
             hasField = false
-            guard !isLarge else { break }
-            line = Line(
-                kind: .instead, text: texts.resolve(reason),
-                more: model.hasLocked ? texts.resolve(L10n.mobile_room_encryption_later) : nil, id: "room.bottom")
+            // Why the text came back may be the same.
+            let more = note?.text == reason ? nil : note
+            guard isLarge else {
+                line = Line(
+                    kind: .instead, text: texts.resolve(reason), more: (more?.text).map(texts.resolve),
+                    id: "room.bottom")
+                break
+            }
+            // The list's last line tells of the locked messages too.
+            if let more, more.kind != .locked { line = Line(more, failures: composer.failures, in: texts) }
         }
     }
 
@@ -51,6 +52,18 @@ extension ComposerValue {
         case .ready: nil
         case .taking: L10n.mobile_room_sending
         case .waiting: L10n.mobile_composer_waits
+        }
+    }
+}
+
+extension ComposerValue.Line {
+    fileprivate init(_ note: ComposerNote, failures: Int, in texts: Texts) {
+        let text = texts.resolve(note.text)
+        switch note.kind {
+        case .error: self.init(kind: .error, text: text, number: failures)
+        case .kept: self.init(kind: .note, text: text)
+        case .waiting: self.init(kind: .waiting, text: text)
+        case .locked: self.init(kind: .note, text: text, givesWay: true)
         }
     }
 }

@@ -18,58 +18,35 @@ struct LeaveDialogs: ViewModifier {
                         .id(ask.id)
                 }
             }
-            .alert(
-                Text(verbatim: texts.resolve(L10n.e2e_sign_out_warning_title)), isPresented: shows(.warning),
-                presenting: ask
-            ) { ask in
-                Button(role: .destructive) {
+            .modifier(
+                LeaveAlert(question: question(.warning), cancel: L10n.e2e_cancel) {
                     app.leave.goOn()
-                } label: {
-                    Text(verbatim: texts.resolve(anyway(ask.leave)))
+                } stay: {
+                    app.leave.cancel()
                 }
-                .accessibilityIdentifier("leave.anyway")
-                cancel(L10n.e2e_cancel)
-            } message: { ask in
-                Text(verbatim: [label(ask), texts.resolve(warning(ask.leave))].joined(separator: "\n\n"))
-            }
-            .alert(
-                Text(verbatim: texts.resolve(L10n.app_remove_title)), isPresented: shows(.confirm), presenting: ask
-            ) { _ in
-                Button(role: .destructive) {
+            )
+            .modifier(
+                LeaveAlert(question: question(.confirm), cancel: L10n.app_cancel) {
                     app.leave.confirmed()
-                } label: {
-                    Text(verbatim: texts.resolve(L10n.app_remove_confirm))
-                }
-                .accessibilityIdentifier("leave.confirm")
-                cancel(L10n.app_cancel)
-            } message: { ask in
-                Text(verbatim: texts.resolve(L10n.app_remove_body(server: label(ask))))
-            }
+                } stay: {
+                    app.leave.cancel()
+                })
     }
 
-    private func cancel(_ label: LocalizedText) -> some View {
-        Button(role: .cancel) {
-            app.leave.cancel()
-        } label: {
-            Text(verbatim: texts.resolve(label))
-        }
-        .accessibilityIdentifier("leave.cancel")
-    }
-
-    /// Only the buttons answer: SwiftUI also writes `false` for the one that leads to the next step.
-    private func shows(_ step: LeaveAsk.Step) -> Binding<Bool> {
-        Binding(get: { ask?.step == step }, set: { _ in })
+    /// Nil: another step shows, or none.
+    private func question(_ step: LeaveAsk.Step) -> LeaveQuestion? {
+        guard let ask, ask.step == step else { return nil }
+        let workspace = label(ask)
+        // The removal's own question names the workspace itself.
+        let words = (step == .warning ? [workspace] : []) + ask.sentences(server: workspace).map(texts.resolve)
+        let go = step == .confirm ? L10n.app_remove_confirm : anyway(ask.leave)
+        return LeaveQuestion(
+            title: texts.resolve(ask.title), message: words.joined(separator: "\n\n"), go: texts.resolve(go),
+            id: step == .confirm ? "leave.confirm" : "leave.anyway")
     }
 
     private func label(_ ask: LeaveAsk) -> String {
         app.accounts.first { $0.id == ask.serverId }.map(app.label) ?? String()
-    }
-
-    private func warning(_ leave: Leave) -> LocalizedText {
-        switch leave {
-        case .signOut: L10n.mobile_e2e_sign_out_unsure
-        case .remove: L10n.mobile_e2e_remove_unsure
-        }
     }
 
     private func anyway(_ leave: Leave) -> LocalizedText {
@@ -77,6 +54,47 @@ struct LeaveDialogs: ViewModifier {
         case .signOut: L10n.e2e_sign_out_anyway
         case .remove: L10n.e2e_remove_anyway
         }
+    }
+}
+
+/// What one alert says, in words that are shown as they are.
+private struct LeaveQuestion: Equatable, Unprinted {
+    let title: String
+    let message: String
+    /// The button that goes on, and its identifier.
+    let go: String
+    let id: String
+}
+
+/// One alert. While it goes away it keeps its words: by then the next question is asked, or none.
+private struct LeaveAlert: ViewModifier {
+    /// Nil: it is not asked now.
+    let question: LeaveQuestion?
+    let cancel: LocalizedText
+    let go: @MainActor () -> Void
+    let stay: @MainActor () -> Void
+
+    @Environment(\.texts) private var texts
+    @State private var last: LeaveQuestion?
+
+    func body(content: Content) -> some View {
+        let shown = question ?? last
+        content
+            // Only the buttons answer: SwiftUI also writes `false` for the one that leads to the next step.
+            .alert(
+                Text(verbatim: shown?.title ?? String()),
+                isPresented: Binding(get: { question != nil }, set: { _ in }), presenting: shown
+            ) { shown in
+                Button(role: .destructive, action: go) { Text(verbatim: shown.go) }
+                    .accessibilityIdentifier(shown.id)
+                Button(role: .cancel, action: stay) { Text(verbatim: texts.resolve(cancel)) }
+                    .accessibilityIdentifier("leave.cancel")
+            } message: {
+                Text(verbatim: $0.message)
+            }
+            .onChange(of: question, initial: true) { _, new in
+                if let new { last = new }
+            }
     }
 }
 

@@ -1,0 +1,325 @@
+import RustketCore
+import UIKit
+import XCTest
+
+@testable import RustketApp
+@testable import RustketKit
+
+/// A room in which a text waits that was typed before: its first frames, and what the page says of the text. No failure
+/// names a text.
+@MainActor
+final class KeptTextTests: XCTestCase {
+    private var stage: RoomStage!
+    private var dirs: TempDirs!
+    private var files: HeldFiles!
+    private var watch: Watch?
+
+    private static let text = "The shelves are here.\nThe lamps too.\nThe chairs come later."
+    private static let kept = L10n.mobile_composer_kept_memory
+
+    override func setUp() async throws {
+        try Ear.listen()
+        dirs = try TempDirs()
+        files = HeldFiles(dirs.texts)
+    }
+
+    override func tearDown() async throws {
+        watch?.stop()
+        watch = nil
+        (Say.said, Say.told) = (nil, nil)
+        stage?.page?.field.resignFirstResponder()
+        try await stage?.close()
+        stage = nil
+        dirs.remove()
+    }
+
+    private var page: WritingController { stage.page! }
+    private var field: MessageField { page.field }
+
+    private func label(_ text: LocalizedText) -> String { stage.shown.texts.resolve(text) }
+
+    private func part(_ id: String) -> Ear.Element? { Ear.element(id, in: stage.window) }
+
+    /// The app starts over a file with these; an id of nil is a call that the end of the process has cut.
+    private func start(
+        draft: String? = nil, messages: [String?] = [], size: UIContentSizeCategory = .large
+    ) async throws {
+        let texts = KeptTexts(
+            user: "maya", drafts: draft.map { [RoomStage.rid: .init(text: $0, at: 1)] } ?? [:],
+            messages: messages.map { .init(rid: RoomStage.rid, id: $0, text: Self.text, at: 1) })
+        try texts.encoded()?.write(to: files.file("a.json"))
+        stage = try await RoomStage(size: size, texts: files)
+    }
+
+    private var isMarked: Bool { stage.app.accounts[0].rooms.shown.row(RoomStage.rid)?.hasDraft == true }
+
+    private func rows(_ count: Int = 30) -> [MessageRow] {
+        (0..<count).map { number in
+            let words = String(repeating: "some words ", count: 1 + number % 7 * 3)
+            return Records.message(
+                "\(number)", at: Int64(number) * 1000, body: RowRecords.plain("\(number) \(words)"),
+                follows: number % 3 != 0)
+        }
+    }
+
+    private final class Told {
+        var all: [String] = []
+    }
+
+    private func listen() -> Told {
+        let (told, texts) = (Told(), stage.shown.texts)
+        Say.said = { told.all.append(texts.resolve($0)) }
+        Say.told = { told.all.append($0) }
+        return told
+    }
+
+    // The first frames
+
+    /// What is on screen of the newest page, frame by frame, from its first one on.
+    @MainActor
+    private final class Watch: NSObject {
+        struct Look {
+            let length: Int
+            let cursor: NSRange
+            let isWriting: Bool
+            /// In the tree one can write there.
+            let hasField: Bool
+            let isHidden: Bool
+            /// On screen.
+            let field: CGSize
+            let composer: CGFloat
+            /// How far the end of the newest message is from the composer; nil: there is no list yet.
+            let away: CGFloat?
+            let hole: CGFloat
+        }
+
+        private(set) var looks: [Look] = []
+        private let page: () -> WritingController?
+        private var link: CADisplayLink?
+
+        init(_ page: @escaping () -> WritingController?) {
+            self.page = page
+            super.init()
+            link = CADisplayLink(target: self, selector: #selector(tick))
+            link?.add(to: .main, forMode: .common)
+        }
+
+        func stop() { link?.invalidate() }
+
+        @objc private func tick() {
+            guard let page = page(), page.viewIfLoaded?.window != nil, let frame = WritingRecorder.frame(of: page),
+                let shown = page.field.layer.presentation()
+            else { return }
+            let hasList = page.timeline.map { !$0.view.isHidden } ?? false
+            let last = frame.list.lines.filter { $0.key.hasPrefix("m:") }.map(\.value.upperBound).max()
+            looks.append(
+                Look(
+                    length: page.field.textStorage.length, cursor: page.field.selectedRange,
+                    isWriting: page.field.isFirstResponder, hasField: page.field.isEditable,
+                    isHidden: page.field.isHidden, field: shown.bounds.size,
+                    composer: frame.composer.upperBound - frame.composer.lowerBound,
+                    away: hasList ? last.map { $0 - frame.composer.lowerBound } : nil, hole: hasList ? frame.hole : 0))
+        }
+    }
+
+    private func watchFromHere() {
+        let old = stage.page
+        watch = Watch { [weak stage] in stage?.page.flatMap { $0 === old ? nil : $0 } }
+    }
+
+    /// In every frame with the text: the field has the size that it keeps, the cursor is at the end, nobody writes, and
+    /// the newest message ends right above.
+    private func check(_ what: String, line: UInt = #line) throws {
+        let looks = try XCTUnwrap(watch?.looks, line: line)
+        let length = Self.text.utf16.count
+        let end = try XCTUnwrap(looks.last, line: line)
+        let full = looks.filter { $0.length > 0 }
+        XCTAssertGreaterThan(full.count, 5, what, line: line)
+        XCTAssertTrue(end.hasField && !end.isHidden, "\(what): the field", line: line)
+        XCTAssertGreaterThan(end.field.height, 60, "\(what): three lines", line: line)
+        for (index, look) in full.enumerated() {
+            guard look.length == length, look.cursor == NSRange(location: length, length: 0), !look.isWriting,
+                !look.isHidden, abs(look.field.height - end.field.height) < 0.5,
+                abs(look.field.width - end.field.width) < 0.5, abs(look.composer - end.composer) < 0.5
+            else {
+                return XCTFail(
+                    "\(what): frame \(index) with the text: field \(look.field) for \(end.field), composer "
+                        + "\(look.composer) for \(end.composer), cursor \(look.cursor), hidden \(look.isHidden)",
+                    line: line)
+            }
+        }
+        let withList = looks.filter { $0.away != nil }
+        XCTAssertFalse(withList.isEmpty, "\(what): no list", line: line)
+        XCTAssertLessThanOrEqual(withList.compactMap(\.away).map(abs).max() ?? 0, 1, "\(what): its end", line: line)
+        XCTAssertLessThanOrEqual(withList.map(\.hole).max() ?? 0, 1, "\(what): an empty place", line: line)
+    }
+
+    private func settle() async throws {
+        let count = watch?.looks.count ?? 0
+        try await waitUntil("frames at rest") { (self.watch?.looks.count ?? 0) > count + 20 }
+    }
+
+    private static let sizes: [UIContentSizeCategory] = [.large, .accessibilityLarge]
+
+    /// The core needs a moment to open the room: until then nobody knows whether one may write there.
+    func testTheTextIsThereFromTheFirstFrame() async throws {
+        for size in Self.sizes {
+            try await start(draft: Self.text, size: size)
+            try await waitUntil("the mark") { self.isMarked }
+            let gate = Gate()
+            stage.account.onOpen { _ in await gate.pass() }
+            stage.account.opens(with: Records.timeline(rows()))
+            watchFromHere()
+            stage.app.open(.room(rid: RoomStage.rid))
+            try await waitUntil("the first frames") { (self.watch?.looks.count ?? 0) > 10 }
+            XCTAssertEqual(watch?.looks.first?.length, Self.text.utf16.count, "the first frame is without the text")
+            XCTAssertFalse(field.isEditable)
+            XCTAssertNil(part("composer.send"))
+            gate.open()
+            try await waitUntil("the list") { self.stage.controller.map { !$0.view.isHidden } ?? false }
+            try await settle()
+            try check("\(size.rawValue)")
+            try await end()
+        }
+    }
+
+    /// The disk answers later than the page is there.
+    func testTheTextComesAMomentAfterThePage() async throws {
+        for size in Self.sizes {
+            let disk = files.hold(.read)
+            try await start(draft: Self.text, size: size)
+            stage.account.opens(with: Records.timeline(rows()))
+            watchFromHere()
+            stage.app.open(.room(rid: RoomStage.rid))
+            try await waitUntil("the list") { self.stage.controller.map { !$0.view.isHidden } ?? false }
+            try await settle()
+            XCTAssertEqual(watch?.looks.last?.length, 0)
+            disk.open()
+            try await waitUntil("the text") { self.field.textStorage.length > 0 }
+            try await settle()
+            try check("\(size.rawValue)")
+            try await end()
+        }
+    }
+
+    private func end() async throws {
+        watch?.stop()
+        watch = nil
+        try await stage.close()
+        stage = nil
+        files = HeldFiles(dirs.texts)
+    }
+
+    // The line
+
+    private func encryptTheListsRow(_ on: Bool, _ revision: UInt64) throws {
+        let rooms = [Records.row(RoomStage.rid, marks: on ? [.encrypted] : []), Records.row("random")]
+        stage.account.set(
+            RoomListSnapshot(
+                revision: revision, filter: "", loaded: true,
+                sections: [RoomSection(id: "all", kind: nil, title: .verbatim(text: "All"), rooms: rooms, folded: nil)])
+        )
+        try stage.account.publish()
+    }
+
+    /// The list knows of the encryption before the open room does.
+    func testATextThatIsOnlyInMemorySaysSoOverTheField() async throws {
+        try await start()
+        let told = listen()
+        try await stage.open(Records.timeline(rows()))
+        field.insertText(Self.text)
+        try encryptTheListsRow(true, 20)
+        try await waitUntil("the line") { self.part("composer.line")?.label == self.label(Self.kept) }
+        XCTAssertNotNil(part("composer.field"))
+        try await waitUntil("told") { told.all == [self.label(Self.kept)] }
+        field.insertText(" So")
+        try await stage.frames(60)
+        XCTAssertEqual(told.all.count, 1, "said again")
+        field.selectAll(nil)
+        field.deleteBackward()
+        try await waitUntil("no line") { self.part("composer.line") == nil }
+    }
+
+    /// Of the largest text on a turned phone the row leaves no room for it; the keyboard stays.
+    func testTheLineGivesWayToTheField() async throws {
+        try await start(size: .accessibilityExtraExtraExtraLarge)
+        try await stage.open(Records.timeline(rows()))
+        try await stage.turn(.landscapeRight)
+        try await stage.openKeyboard()
+        field.insertText("so and so")
+        try encryptTheListsRow(true, 20)
+        try await waitUntil("it is known") { self.page.composer.value.line != nil }
+        try await stage.frames(20)
+        XCTAssertFalse(page.place.lineFits)
+        XCTAssertTrue(field.isFirstResponder)
+        for view in [field, page.sendButton, page.hideButton] as [UIView] {
+            let place = view.convert(view.bounds, to: page.view)
+            XCTAssertFalse(view.isHidden)
+            XCTAssertLessThanOrEqual(place.maxY, page.view.keyboardLayoutGuide.layoutFrame.minY + 1)
+            XCTAssertGreaterThanOrEqual(place.minY, page.view.safeAreaInsets.top - 1)
+        }
+    }
+
+    /// Encrypted while somebody writes: one announcement with both sentences. The text stands under them.
+    func testARoomThatIsEncryptedMeanwhile() async throws {
+        for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+            try await start(size: size)
+            let told = listen()
+            let room = try await stage.open(Records.timeline(rows()))
+            field.insertText("so and so")
+            let encrypted = Records.header(encrypted: true)
+            try await stage.publish(Records.timeline(rows()).with(header: encrypted), in: room)
+            let (why, kept) = (label(L10n.mobile_room_no_encrypted_writing), label(Self.kept))
+            try await waitUntil("told") { !told.all.isEmpty }
+            XCTAssertEqual(told.all, ["\(why) \(kept)"])
+            // At the largest text why is the list's last line, and this stands with the text.
+            let id = size == .large ? "room.bottom" : "composer.line"
+            try await waitUntil("the line") { self.part(id)?.label.contains(kept) == true }
+            XCTAssertEqual(part(id)?.label.contains(why), size == .large)
+            XCTAssertEqual(field.accessibilityIdentifier, "composer.kept")
+            XCTAssertFalse(field.isHidden)
+            try await stage.frames(60)
+            XCTAssertEqual(told.all.count, 1, "said again")
+            let line = try XCTUnwrap(part(id)).object.accessibilityFrame
+            XCTAssertGreaterThanOrEqual(field.convert(field.bounds, to: nil).minY, line.maxY - 1)
+            try await end()
+        }
+    }
+
+    /// A draft of an earlier start, and a message that was cut off by its end, in a room where nobody can write now.
+    func testATextFromTheStoreInAClosedRoom() async throws {
+        try await start(draft: "Pecans", messages: [nil])
+        try await waitUntil("the mark") { self.isMarked }
+        let told = listen()
+        stage.account.opens(with: Records.timeline(rows(), send: .readOnly))
+        stage.app.open(.room(rid: RoomStage.rid))
+        let unsure = label(L10n.mobile_composer_came_back_unsure)
+        try await waitUntil("the line") { self.part("room.bottom")?.label.contains(unsure) == true }
+        XCTAssertEqual(part("room.bottom")?.label.contains(label(L10n.room_composer_block_read_only)), true)
+        XCTAssertTrue(field.text == "\(Self.text)\nPecans")
+        XCTAssertFalse(field.isEditable || field.isHidden)
+        XCTAssertEqual(field.accessibilityIdentifier, "composer.kept")
+        XCTAssertEqual(told.all, [unsure])
+    }
+
+    /// Nobody can be asked without a connection. Once there is one, the message is back with its sentence.
+    func testAMessageFromBeforeThatIsNotConfirmed() async throws {
+        try await start(messages: ["m1"])
+        try await waitUntil("the mark") { self.isMarked }
+        let told = listen()
+        try stage.connect(.offline)
+        let room = try await stage.open()
+        room.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) }
+        try await stage.publish(Records.timeline(rows(), version: 5), in: room)
+        let waits = label(L10n.mobile_composer_unsent_waiting)
+        try await waitUntil("the line") { self.part("composer.line")?.label == waits }
+        try await waitUntil("told") { told.all.contains(waits) }
+        XCTAssertTrue(field.text.isEmpty)
+        try stage.connect(.online)
+        let back = label(L10n.mobile_composer_came_back)
+        try await waitUntil("it is back") { self.part("composer.line")?.label == back }
+        XCTAssertTrue(field.text == Self.text)
+        XCTAssertEqual(told.all.filter { [waits, back].contains($0) }, [waits, back])
+        XCTAssertEqual(room.count("send"), 0)
+    }
+}

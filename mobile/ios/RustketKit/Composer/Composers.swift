@@ -98,12 +98,16 @@ final class Composers {
         return store.save()
     }
 
-    /// Something of the person's would go with a sign-out or a removal: a draft, a message that failed or one from
-    /// before, also of a session that has ended. In doubt it would. `isThere`: the room is still in the list.
-    func hasTexts(_ isThere: (String) -> Bool) -> Bool {
+    /// What of the person's would go with a sign-out or a removal: drafts, and messages that failed or are from before,
+    /// also of a session that has ended. In doubt both. `isThere`: the room is still in the list.
+    func lostTexts(_ isThere: (String) -> Bool) -> Set<LeaveLoss> {
+        if store.isUnread || store.hasTextsOfNobody { return [.drafts, .messages] }
         // Also typed before it is known by whom.
         let typed = desks.filter { !FieldRules.isBlank($0.value.composer.whole) }.keys
-        return store.isUnread || store.hasTextsOfNobody || store.rooms.union(typed).contains(where: isThere)
+        var lost: Set<LeaveLoss> = []
+        if store.draftRooms.union(typed).contains(where: isThere) { lost.insert(.drafts) }
+        if store.messageRooms.contains(where: isThere) { lost.insert(.messages) }
+        return lost
     }
 
     // How it ends

@@ -272,7 +272,7 @@ final class Walk {
         // The ground of a message is no element: what it covers still counts as hittable.
         // Nor is that of the search field, which ends 10 points above it.
         let search = app.searchFields.firstMatch
-        if !hasSheet, search.exists { bottom = min(bottom, search.frame.minY - 10) }
+        if !hasSheet, let search = Self.place(search) { bottom = min(bottom, search.minY - 10) }
         let message = element("message.text")
         if message.exists { bottom = min(bottom, message.frame.minY) }
         // In a room, less the bar: what lies over its list at both ends.

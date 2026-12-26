@@ -334,7 +334,7 @@ final class TextEndsTests: KeptTextsTestCase {
             try await waitUntil("asked, or gone") {
                 [.warning, .confirm].contains(app.leave.ask?.step) || a.calls.contains("logout")
             }
-            XCTAssertEqual(app.leave.ask?.losses, [.texts])
+            XCTAssertEqual(app.leave.ask?.losses, [.drafts, .messages])
             XCTAssertFalse(isMarked())
             has("Walnuts")
             app.leave.cancel()
@@ -343,6 +343,27 @@ final class TextEndsTests: KeptTextsTestCase {
             try await pause()
             leave()
         }
+    }
+
+    func testTheQuestionKnowsDraftsFromMessages() async throws {
+        let (model, room) = try await open()
+        let composer = model.writing.composer
+        XCTAssertEqual(account.lostTexts(), [])
+        type("Pecans", composer)
+        XCTAssertEqual(account.lostTexts(), [.drafts])
+        tap("Walnuts", composer)
+        try await waitUntil("a row") { room.snapshot().onItsWay.count == 1 }
+        XCTAssertEqual(account.lostTexts(), [], "it is on its way")
+        try room.settle("own-1", Self.failure)
+        try await waitUntil("failed") { account.lostTexts() == [.messages] }
+        type("Pecans", composer)
+        XCTAssertEqual(account.lostTexts(), [.drafts, .messages])
+        try await pause()
+        // Read again, the message is one from before.
+        try await restart()
+        try await waitUntil("read") { isMarked() }
+        XCTAssertEqual(account.lostTexts(), [.drafts, .messages])
+        _ = log.taken()
     }
 
     func testWithoutAFileNothingIsSaidBeforeThePersonIsKnown() async throws {
@@ -370,7 +391,7 @@ final class TextEndsTests: KeptTextsTestCase {
         XCTAssertTrue(account.hasTexts())
         app.leave.ask(.remove, serverId: "a")
         try await waitUntil("the question") { app.leave.ask?.step == .confirm }
-        XCTAssertEqual(app.leave.ask?.losses, [.texts])
+        XCTAssertEqual(app.leave.ask?.losses, [.drafts, .messages])
         app.leave.confirmed()
         try await waitUntil("removed") { app.accounts.count == 1 && disk.names.isEmpty }
         gate.open()
@@ -404,7 +425,7 @@ final class TextEndsTests: KeptTextsTestCase {
         }
         app.leave.ask(.remove, serverId: "a")
         try await waitUntil("the question") { app.leave.ask?.step == .confirm }
-        XCTAssertEqual(app.leave.ask?.losses, [.texts])
+        XCTAssertEqual(app.leave.ask?.losses, [.drafts], "a message on its way is none")
         app.leave.confirmed()
         try await waitUntil("asked") { core.removals.count == 1 }
         // While the core is asked the file stays, and nothing more is written.

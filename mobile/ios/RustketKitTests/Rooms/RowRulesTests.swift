@@ -117,6 +117,27 @@ final class RowRulesTests: XCTestCase {
         XCTAssertEqual(Set(texts.map(\.key)).count, texts.count)
     }
 
+    /// Beside what the room says otherwise: that it is muted, or how much is unread there.
+    func testADraftIsSaidInEveryLanguage() throws {
+        let unread = Indicator(count: 3, variant: .muted, dot: false, highlighted: false, marked: false)
+        var words: Set<String> = []
+        for language in TextLanguage.allCases {
+            let texts = Texts(directory: KitFiles.strings, language: language) { XCTFail($0) }
+            let draft = texts.resolve(L10n.mobile_room_mark_draft)
+            words.insert(draft)
+            for marks in [[RowMark.draft], [.muted, .draft]] {
+                let row = Records.row("r", indicator: unread, marks: Set(marks))
+                let look = RowRules.look(row, presence: true)
+                let spoken = RowRules.spoken(row, look, time: nil, texts: texts)
+                let parts = spoken.label.components(separatedBy: ", ")
+                for mark in marks { XCTAssertTrue(parts.contains(texts.resolve(RowRules.markText(mark)))) }
+                XCTAssertEqual(look.badge?.count, 3)
+                XCTAssertTrue(spoken.value.contains("3"))
+            }
+        }
+        XCTAssertEqual(words.count, TextLanguage.allCases.count)
+    }
+
     func testBadgesKeepTheirColoursInLightAndDark() {
         let fixed: [(BadgeTone, UInt32)] = [
             (.mention, 0xB43C4C), (.groupMention, 0x955828), (.thread, 0x2C65BA), (.unread, 0x6C737A),

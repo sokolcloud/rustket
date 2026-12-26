@@ -159,6 +159,42 @@ final class WriteGalleryWalk: WalkCase {
         try await walk.shootWriting("\(name)-agreed", holds: text ?? "")
     }
 
+    /// After a new start: a text that came back with its line, the mark in the list, and the questions before one leaves,
+    /// at their longest.
+    @MainActor
+    func testKept() async throws {
+        let walk = try Walk(self)
+        let (state, said) = (Walk.freshState(), Said(walk.language))
+        let server = try await walk.enterReading(state: state)
+        try await walk.openRoom(Self.quiet, "quiet-corner")
+        try await walk.mock.answer(server, on: .send, how: .cut)
+        try await walk.openField()
+        try await walk.write(said.one)
+        try await walk.needFailed(try await walk.send(said.one), maybeSent: true)
+        walk.app.terminate()
+        try await walk.mock.answer(server, on: .send, how: .ok)
+        walk.launch(state: state)
+        try await walk.needRoomsTitle()
+        try await walk.needLiveRooms()
+        try await walk.needDraft(in: Self.quiet, true)
+        try await walk.openRoom(Self.quiet, "quiet-corner")
+        try await walk.needLine(try walk.words("mobile.composer.came_back"))
+        try await walk.shootWriting("kept-01-back", holds: said.one)
+        try await walk.goBack()
+        try await walk.reachRow("room.\(Self.quiet)")
+        try await walk.shoot("kept-02-mark")
+        try await walk.expectServer(server, Self.quiet, [(said.one, false)])
+    }
+
+    @MainActor
+    func testLeaving() async throws {
+        let walk = try Walk(self)
+        let said = Said(walk.language)
+        let server = try await walk.enterWithKeysAndTexts(said: said.one)
+        try await walk.shootBothWarnings("leaving")
+        try await walk.expectServer(server, Walk.withKeys, [(said.one, false)])
+    }
+
     /// In a direct message: who has blocked whom.
     @MainActor
     func testBlocked() async throws {

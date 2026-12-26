@@ -140,7 +140,7 @@ public final class AppModel {
                 guard let account = owner.app?.account(id) else { throw FfiError.UnknownServer }
                 return try await account.pendingPassphrase()
             },
-            texts: { owner.app?.account($0)?.hasTexts() ?? false },
+            texts: { owner.app?.account($0)?.lostTexts() ?? [] },
             shown: { owner.app?.canAsk($0, $1) ?? false },
             leave: { owner.app?.go($0, from: $1) },
             changed: { owner.app?.questionChanged($0) },

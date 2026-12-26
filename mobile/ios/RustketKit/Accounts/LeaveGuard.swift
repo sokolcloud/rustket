@@ -8,8 +8,10 @@ public enum Leave: Hashable, Sendable { case signOut, remove }
 public enum LeaveLoss: Hashable, Sendable {
     /// An encryption password that was not saved yet, or nobody knows whether there is one.
     case password
-    /// Drafts and unsent messages.
-    case texts
+    /// What was typed and never sent.
+    case drafts
+    /// Messages that failed, or that an earlier process or session left behind.
+    case messages
 }
 
 public struct LeaveAsk: Identifiable, Equatable, Sendable {
@@ -31,13 +33,21 @@ public struct LeaveAsk: Identifiable, Equatable, Sendable {
         LeaveAsk(id: id, serverId: serverId, leave: leave, step: step, losses: losses)
     }
 
-    /// Both, whichever there are: in doubt nobody knows.
-    private static let texts = L10n.mobile_leave_two(
-        first: L10n.mobile_leave_drafts, second: L10n.mobile_leave_messages)
+    /// What there is of drafts and messages; nil: neither.
+    private var texts: LocalizedText? {
+        switch (losses.contains(.drafts), losses.contains(.messages)) {
+        case (true, true):
+            return L10n.mobile_leave_two(first: L10n.mobile_leave_drafts, second: L10n.mobile_leave_messages)
+        case (true, false): return L10n.mobile_leave_drafts
+        case (false, true): return L10n.mobile_leave_messages
+        case (false, false): return nil
+        }
+    }
 
     public var title: LocalizedText {
         if step == .confirm { return L10n.app_remove_title }
-        return losses == [.texts] ? L10n.mobile_leave_unsent_title(what: Self.texts) : L10n.e2e_sign_out_warning_title
+        guard !losses.contains(.password), let texts else { return L10n.e2e_sign_out_warning_title }
+        return L10n.mobile_leave_unsent_title(what: texts)
     }
 
     /// One under the other. `server`: the workspace's label.
@@ -46,7 +56,7 @@ public struct LeaveAsk: Identifiable, Equatable, Sendable {
         if losses.contains(.password) {
             all.append(leave == .signOut ? L10n.mobile_e2e_sign_out_unsure : L10n.mobile_e2e_remove_unsure)
         }
-        if losses.contains(.texts) { all.append(L10n.mobile_leave_unsent(what: Self.texts)) }
+        if let texts { all.append(L10n.mobile_leave_unsent(what: texts)) }
         return all
     }
 }
@@ -66,7 +76,7 @@ public final class LeaveGuard {
 
     @ObservationIgnored let bound: Duration
     @ObservationIgnored private let pending: @MainActor (String) async throws -> Bool
-    @ObservationIgnored private let texts: @MainActor (String) -> Bool
+    @ObservationIgnored private let texts: @MainActor (String) -> Set<LeaveLoss>
     @ObservationIgnored private let shown: @MainActor (Leave, String) -> Bool
     @ObservationIgnored private let leave: @MainActor (Leave, String) -> Void
     @ObservationIgnored private let changed: @MainActor (Change) -> Void
@@ -75,8 +85,8 @@ public final class LeaveGuard {
     @ObservationIgnored private var number = 0
     /// The person went on from the warning.
     @ObservationIgnored private var warned = false
-    /// The person has read that the texts go.
-    @ObservationIgnored private var toldOfTexts = false
+    /// Of the texts: the person has read that these go.
+    @ObservationIgnored private var told: Set<LeaveLoss> = []
     /// The removal's own question was answered: nothing is asked any more.
     @ObservationIgnored private var decided = false
     @ObservationIgnored private var timer: Task<Void, Never>?
@@ -85,12 +95,12 @@ public final class LeaveGuard {
     /// `asked`: the person began to leave; `stayed`: the question is gone and nothing is left.
     enum Change { case asked, stayed }
 
-    /// `pending` asks the core for a server id, `texts` says whether something typed there would go, `shown` says whether that workspace is on screen and there
-    /// is something to leave, and `leave` does it; `changed` runs after `ask` has changed. The closures are
+    /// `pending` asks the core for a server id, `texts` says which of what was typed there would
+    /// go, `shown` says whether that workspace is on screen and there is something to leave, and `leave` does it; `changed` runs after `ask` has changed. The closures are
     /// kept after `close()`, so they must not hold the core.
     init(
         bound: Duration = .seconds(5), pending: @escaping @MainActor (String) async throws -> Bool,
-        texts: @escaping @MainActor (String) -> Bool = { _ in false },
+        texts: @escaping @MainActor (String) -> Set<LeaveLoss> = { _ in [] },
         shown: @escaping @MainActor (Leave, String) -> Bool, leave: @escaping @MainActor (Leave, String) -> Void,
         changed: @escaping @MainActor (Change) -> Void = { _ in }, log: @escaping @Sendable (String) -> Void
     ) {
@@ -105,7 +115,7 @@ public final class LeaveGuard {
 
     public func ask(_ leave: Leave, serverId: String) {
         guard !closed, ask == nil, shown(leave, serverId) else { return }
-        (warned, decided, toldOfTexts) = (false, false, false)
+        (warned, decided, told) = (false, false, [])
         askCore(LeaveAsk(id: number + 1, serverId: serverId, leave: leave, step: .asking))
         changed(.asked)
     }
@@ -168,13 +178,11 @@ public final class LeaveGuard {
         timer?.cancel()
         if let problem { log(problem) }
         guard shown(ask.leave, ask.serverId) else { return stay() }
-        let losesTexts = !toldOfTexts && texts(ask.serverId)
+        let lost = texts(ask.serverId).subtracting(told)
         // The removal's own question says it, where that is still to come.
-        if waits || losesTexts && (ask.leave == .signOut || decided) {
-            toldOfTexts = toldOfTexts || losesTexts
-            var losses: Set<LeaveLoss> = waits ? [.password] : []
-            if losesTexts { losses.insert(.texts) }
-            self.ask = ask.at(.warning, losses)
+        if waits || !lost.isEmpty && (ask.leave == .signOut || decided) {
+            told.formUnion(lost)
+            self.ask = ask.at(.warning, waits ? lost.union([.password]) : lost)
         } else {
             proceed(ask)
         }
@@ -182,9 +190,9 @@ public final class LeaveGuard {
 
     private func proceed(_ ask: LeaveAsk) {
         if ask.leave == .remove, !decided {
-            let losesTexts = !toldOfTexts && texts(ask.serverId)
-            toldOfTexts = toldOfTexts || losesTexts
-            self.ask = ask.at(.confirm, losesTexts ? [.texts] : [])
+            let lost = texts(ask.serverId).subtracting(told)
+            told.formUnion(lost)
+            self.ask = ask.at(.confirm, lost)
         } else {
             end()
             leave(ask.leave, ask.serverId)

@@ -65,3 +65,52 @@ public enum ComposerLine: Equatable, Sendable, Unprinted {
         }
     }
 }
+
+/// The one sentence beside what was typed: over the field, or with a text that stands there without one.
+public struct ComposerNote: Equatable, Sendable, Unprinted {
+    /// The first one that applies stands: what somebody has to act on goes before what only informs.
+    public enum Kind: Sendable {
+        /// Why the last message came back.
+        case error
+        /// The text goes with the app.
+        case kept
+        /// A message before it is on its way, or not confirmed.
+        case waiting
+        /// Some messages of the room cannot be read here.
+        case locked
+    }
+
+    public let kind: Kind
+    public let text: LocalizedText
+
+    @MainActor
+    static func of(_ composer: ComposerModel, hasLocked: Bool) -> ComposerNote? {
+        if let error = composer.error { return ComposerNote(kind: .error, text: error) }
+        if let kept = composer.keptNote { return ComposerNote(kind: .kept, text: kept) }
+        if let waits = composer.note { return ComposerNote(kind: .waiting, text: waits) }
+        return hasLocked ? ComposerNote(kind: .locked, text: L10n.mobile_room_encryption_later) : nil
+    }
+}
+
+extension RoomModel {
+    public var composerNote: ComposerNote? { ComposerNote.of(writing.composer, hasLocked: hasLocked) }
+}
+
+/// When a note is told by ear: once each time it comes. An error is told with its failure, and of locked messages the
+/// rows tell.
+public struct NoteEar: Unprinted {
+    private var last: LocalizedText?
+
+    public init() {}
+
+    /// To be told of each change. `isBusy`: a message is on its way, and what a text waits for comes and goes with the
+    /// text's first letter. `isSeen`: the page is before the person's eyes.
+    public mutating func next(_ note: ComposerNote?, isBusy: Bool, isSeen: Bool) -> LocalizedText? {
+        guard let note, note.kind == .kept || note.kind == .waiting else {
+            if !isBusy { last = nil }
+            return nil
+        }
+        defer { last = note.text }
+        return isSeen && note.text != last ? note.text : nil
+    }
+}

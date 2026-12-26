@@ -720,6 +720,20 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   what was in the file stays there when it changes hands, as a draft that is sent or a message that comes back
   (`WrittenTexts`). That a room is less secret than it was counts only by a header taken fresh with `snapshot()`: one
   that comes with a timeline may be older, and `RoomExit` then looks at the room again.
+- **What a person reads.** One sentence stands over the field, and `ComposerNote` says which when several apply: why the
+  last message came back; else that the text stays only until the app is closed (`keptNote`); else what it waits for; else
+  that the locked messages of the room come later. Where nobody can write, it stands behind the reason, over the text that
+  was typed (`composer.kept`); at the largest text, where the reason is the list's last line, it is a line of its own. If
+  it does not fit beside the field and its buttons, it is not shown, and no text and no button gives way to it.
+  VoiceOver tells it once when it comes (`NoteEar`); why a message came back is told with its failure.
+- **A room opened again** has its text from the first frame on, with the cursor at the end and the keyboard closed. The
+  text has the place and look of the field before the core has said whether one may write there, so nothing moves when it
+  does. A text that the disk gives later than the page is there comes in one frame with its height.
+- **Before one leaves** the question names what there is: drafts, unsent messages or both; both in doubt
+  (`Composers.lostTexts`). A sign-out warns once, with the sentence about the encryption password when that waits too. A
+  removal says it in its own question, or in the warning about the password if there is one. What was told is not told
+  again, but a message that fails behind the question warns anew. Each alert keeps its words while it goes
+  (`LeaveDialogs`).
 - **The mark** of a draft is in the room list where the core says so or the store has a draft, a message that failed or one
   that was left behind; never for a message on its way. `CoreDraft` gives the core the field's text and never reads it.
 - **How long.** The texts of a room that is missing from the whole list go 30 days after their last change. A file that is
@@ -778,7 +792,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..20> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..21> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
@@ -791,7 +805,8 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   do harm, in time and within themselves; `RowLooksTests`: contrast, actions; `RowPicturesTests`: no text is cut,
   and with `TEST_RUNNER_RUSTKET_ROW_PICTURES=<folder>` a picture of every kind of row; `RoomScreenTests`: the page
   around them over a core without a server; `RoomScreenPicturesTests`: its states, only with that folder;
-  `LayoutRulesTests`: its heights),
+  `LayoutRulesTests`: its heights; `KeptTextTests`: a room with a text from before, in its first frames, and the line
+  beside the text), the questions before one leaves (`LeaveDialogsTests`, by the system's alerts),
   its dates (`RoomFormatsTests`), the touches (`TouchWatchTests`), and `CleanFirstStartTests` on the system's
   keychain. The last one deletes every secret of the app and is compiled for the simulator only.
 - As the host of tests the app makes no core (`RUSTKET_UI_NO_CORE`, set in the scheme's test action):
@@ -826,8 +841,9 @@ last is `stuck-<test>`.
 | `16-blocks-largest-th` | light, Thai, the largest text: every kind of message, the bar over unread ones, the button to the newest, the taps on quotes of pass 15 |
 | `17-reading-light-en` | light, English: what marks a room as read and what does not: opening it, the way to the first unread message, flings, flicks and a finger, messages that come at the end, further up, after leaving, under Notification Center, Control Center, an alert, and from iOS 27 on the menu of a text and the sheet that shares it, over a lost connection; rooms with nothing to see; a server that refuses |
 | `18-write-light-en` | light, English: writing in a room: the keyboard comes and goes by a finger and by its button, five lines, an answer meanwhile; in the middle of the messages; two messages one after the other; lost answers, refusals, no network, "Retry" and "Discard"; the home screen and the way back right after "Send"; the first message of a room; a room that is closed for writing or loses its encryption while a text stands in the field |
-| `19-write-dark-ru` | dark, Russian: every state of the lower end of a room: the field empty, with one line, five and three scripts, "Send" waiting, failed messages, the error, each sentence in place of the field, the question, who is typing, the button to the newest, the open lock |
+| `19-write-dark-ru` | dark, Russian: every state of the lower end of a room: the field empty, with one line, five and three scripts, "Send" waiting, failed messages, a text that came back after a new start and its mark in the list, the questions before one leaves, the error, each sentence in place of the field, the question, who is typing, the button to the newest, the open lock |
 | `20-write-largest-th` | light, Thai, the largest text: the same, and landscape |
+| `21-drafts-light-en` | light, English: what was typed and is not sent: a draft and its mark over a new start; the app ended while a message is on its way, and after a lost one, whose text comes back; "Send" and at once back; the questions before a sign-out and a removal, with and without an encryption password nobody has seen; signed in again, with nothing left |
 
 The tree is checked, and of the pixels only the numbers of rooms and folded sections and the letter of one's
 own avatar, which has 4.5:1 on its ground as drawn: "I agree" can be reached by scrolling, a field and its
@@ -873,7 +889,7 @@ A picture with avatars waits until the server was asked for each one that is see
 the server's (`needAvatars`, which knows the names of the mock's scene `rooms`). Pass 11 finds lines by their
 identifiers and reads the whole list after each choice of the display.
 
-The walks that write (`Writing.swift`, `MockWriting.swift`) compare at the end of each test of pass 18, and wherever
+The walks that write (`Writing.swift`, `MockWriting.swift`) compare at the end of each test of passes 18 and 21, and wherever
 something was sent in 19 and 20, what the server was sent (`expectServer`): each request with its text and whether it was
 stored, in their order, and the person's messages in the room as `rooms.history` gives them, by id, each once. `needSent`
 goes by the row's words. With the keyboard they look at every frame (`expectNewestWhole`): the newest message ends above the
@@ -932,8 +948,9 @@ instead. Five more have a likely cause, not a proven one:
   | 16 | 9 | 9 |
   | 17 | 17 | 9 |
   | 18 | 110 | 21 |
-  | 19 | 168 | 39 |
-  | 20 | 9 | 9 |
+  | 19 | 181 | 39 |
+  | 20 | 12 | 9 |
+  | 21 | 73 | 9 |
 
 - Clipped text of exactly two lines, in Thai only: "Loading rooms" and the keychain's sentence. They are whole
   in the pictures; the audit seems to break Thai lines elsewhere than the system does.

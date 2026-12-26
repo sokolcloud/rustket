@@ -224,7 +224,7 @@ final class KeptWritingFlowTests: WritingFlowTestCase {
         type("This one too")
         try await onDisk("This one too")
         try await phone.leave(.remove, account, reaches: .confirm)
-        XCTAssertEqual(phone.app.leave.ask?.losses, [.texts])
+        XCTAssertEqual(phone.app.leave.ask?.losses, [.drafts])
         phone.app.leave.confirmed()
         try await waitUntil("removed", timeout: 30) { phone.app.accounts.isEmpty }
         try await waitUntil("no file", timeout: 30) { disk.names.isEmpty }

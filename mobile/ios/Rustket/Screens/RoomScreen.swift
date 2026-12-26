@@ -48,6 +48,9 @@ struct RoomPage: View, Unprinted {
     /// As the page tells it, after its layout.
     @State private var composer = ComposerPlace(height: 0, topFits: true)
     @State private var fieldEnd = FieldEnd()
+    @State private var noteEar = NoteEar()
+    /// A note that waits to be told.
+    @State private var untold: LocalizedText?
 
     /// What the rows are made with. Another one makes them all anew.
     private struct Look: Equatable {
@@ -132,10 +135,12 @@ struct RoomPage: View, Unprinted {
         .onChange(of: model.writing.composer.failures) {
             if phase == .active, let error = model.writing.composer.error { Say.sentence(error, in: texts) }
         }
-        .onChange(of: ComposerLine.of(model.header), initial: true) { _, line in
-            // The app forgets a room whose page slides away.
-            let isSeen = phase == .active && app.room(model.rid) === model
-            if let reason = fieldEnd.next(line, isSeen: isSeen) { Say.sentence(reason, in: texts) }
+        .onChange(of: LowerEnd(model), initial: true) { _, end in tell(end) }
+        .task(id: untold) {
+            // Of two announcements at once one can be lost, and why the field goes may follow in a moment.
+            guard let note = untold, (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
+            untold = nil
+            if isSeen, model.composerNote?.text == note { Say.sentence(note, in: texts) }
         }
         .onChange(of: model.writing.said) { _, said in
             if let said { Say.words(said.words(texts), in: texts) }
@@ -155,6 +160,33 @@ struct RoomPage: View, Unprinted {
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in changes += 1 }
     }
+
+    /// What is told by ear of the place where one writes.
+    private struct LowerEnd: Equatable, Unprinted {
+        let line: ComposerLine
+        let note: ComposerNote?
+        let isBusy: Bool
+
+        @MainActor
+        init(_ model: RoomModel) {
+            (line, note) = (ComposerLine.of(model.header), model.composerNote)
+            isBusy = model.writing.composer.state != .ready
+        }
+    }
+
+    private func tell(_ end: LowerEnd) {
+        if let note = noteEar.next(end.note, isBusy: end.isBusy, isSeen: isSeen) { untold = note }
+        guard let reason = fieldEnd.next(end.line, isSeen: isSeen) else { return }
+        if let note = untold {
+            untold = nil
+            Say.words([reason, note].map(texts.resolve).joined(separator: " "), in: texts)
+        } else {
+            Say.sentence(reason, in: texts)
+        }
+    }
+
+    /// The app forgets a room whose page slides away.
+    private var isSeen: Bool { phase == .active && app.room(model.rid) === model }
 
     /// Nothing until it is known.
     private var name: String { RoomFacts(account, model)?.name ?? String() }

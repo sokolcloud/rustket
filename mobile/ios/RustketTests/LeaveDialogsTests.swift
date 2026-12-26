@@ -1,0 +1,166 @@
+import RustketCore
+import SwiftUI
+import UIKit
+import XCTest
+
+@testable import RustketApp
+@testable import RustketKit
+
+/// The questions before a sign-out and a removal, as the system's alerts show them.
+@MainActor
+final class LeaveDialogsTests: XCTestCase {
+    private struct Page: View {
+        let app: AppModel
+        let texts: Texts
+
+        var body: some View {
+            Color.clear.modifier(LeaveDialogs(app: app)).environment(\.texts, texts)
+        }
+    }
+
+    /// Every alert that was on screen, with all the words that it ever had.
+    @MainActor
+    private final class Watch: NSObject {
+        struct Words: Equatable {
+            let title: String
+            let message: String
+        }
+
+        private(set) var alerts: [(alert: UIAlertController, words: [Words])] = []
+        private let window: UIWindow
+        private var link: CADisplayLink?
+
+        init(_ window: UIWindow) {
+            self.window = window
+            super.init()
+            link = CADisplayLink(target: self, selector: #selector(look))
+            link?.add(to: .main, forMode: .common)
+        }
+
+        func stop() { link?.invalidate() }
+
+        var last: Words? { alerts.last?.words.last }
+
+        private(set) var frames = 0
+
+        @objc private func look() {
+            frames += 1
+            guard let alert = shown else { return }
+            let words = Words(title: alert.title ?? "", message: alert.message ?? "")
+            if alerts.last?.alert !== alert { alerts.append((alert, [])) }
+            if alerts[alerts.count - 1].words.last != words { alerts[alerts.count - 1].words.append(words) }
+        }
+
+        var shown: UIAlertController? {
+            var next = window.rootViewController
+            while let page = next {
+                if let alert = page as? UIAlertController { return alert }
+                next = page.presentedViewController
+            }
+            return nil
+        }
+    }
+
+    private let texts = Texts(directory: KitFiles.strings, language: .en) { XCTFail($0) }
+    private var dirs: TempDirs!
+    private var account: FakeAccount!
+    private var app: AppModel!
+    private var window: UIWindow!
+    private var watch: Watch!
+
+    override func tearDown() async throws { try await end() }
+
+    private func start(_ lost: Set<LeaveLoss>, waits: Bool) async throws {
+        dirs = try TempDirs()
+        let kept = KeptTexts(
+            user: "maya", drafts: lost.contains(.drafts) ? ["general": .init(text: "x", at: 1)] : [:],
+            messages: lost.contains(.messages) ? [.init(rid: "general", id: "m1", text: "y", at: 1)] : [])
+        try kept.encoded()?.write(to: dirs.texts.appendingPathComponent("a.json"))
+        account = FakeAccount("a")
+        account.set(Records.state(2, phase: .signedIn, connection: .online, user: "maya"))
+        account.set(Records.list(2, loaded: true, Records.section("all", Records.row("general"))))
+        account.onPending { waits }
+        app = AppModel(core: FakeCore([account]), texts: TextFolder(dirs.texts), log: { _ in })
+        app.launch()
+        app.scene(.active)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        window = UIWindow(windowScene: try XCTUnwrap(scene))
+        window.rootViewController = UIHostingController(rootView: Page(app: app, texts: texts))
+        window.makeKeyAndVisible()
+        watch = Watch(window)
+        try await waitUntil("the file") {
+            self.app.screen == .home(id: "a") && self.app.accounts[0].lostTexts() == lost
+        }
+    }
+
+    private func end() async throws {
+        guard app != nil else { return }
+        app.leave.cancel()
+        try await waitAway("no alert")
+        watch.stop()
+        window.leave()
+        await app.close()
+        dirs.remove()
+        app = nil
+    }
+
+    /// SwiftUI does not take an alert away that came right after another one: UIKit does, as at a tap on a button.
+    private func waitAway(_ what: String) async throws {
+        if watch.alerts.count > 1 { watch.shown?.presentingViewController?.dismiss(animated: true) }
+        try await waitUntil(what) { self.watch.shown == nil }
+    }
+
+    private func words(_ key: LocalizedText) -> String { texts.resolve(key) }
+
+    /// The last alert says exactly this, and has never said anything else.
+    private func expect(_ number: Int, _ title: LocalizedText, _ sentences: [String], _ what: String) async throws {
+        try await waitUntil("\(what): alert \(number)") {
+            self.watch.alerts.count == number && self.watch.shown?.isBeingPresented == false
+        }
+        // SwiftUI is not done with an alert as soon as UIKit is.
+        let frames = watch.frames
+        try await waitUntil("\(what): alert \(number) at rest") { self.watch.frames > frames + 30 }
+        XCTAssertEqual(
+            watch.last, Watch.Words(title: words(title), message: sentences.joined(separator: "\n\n")), what)
+    }
+
+    func testEachQuestionSaysWhatIsLost() async throws {
+        let named: [(Set<LeaveLoss>, LocalizedText?)] = [
+            ([], nil), ([.drafts], L10n.mobile_leave_drafts), ([.messages], L10n.mobile_leave_messages),
+            (
+                [.drafts, .messages],
+                L10n.mobile_leave_two(first: L10n.mobile_leave_drafts, second: L10n.mobile_leave_messages)
+            ),
+        ]
+        for kind in [Leave.signOut, .remove] {
+            for waits in [false, true] {
+                for (lost, name) in named where kind == .remove || waits || name != nil {
+                    try await start(lost, waits: waits)
+                    let what = "\(kind), password \(waits), \(lost.count) kinds"
+                    let server = app.label(app.accounts[0])
+                    let unsent = name.map { words(L10n.mobile_leave_unsent(what: $0)) }.map { [$0] } ?? []
+                    let isWarned = kind == .signOut || waits
+                    app.leave.ask(kind, serverId: "a")
+                    if isWarned {
+                        let password =
+                            kind == .signOut ? L10n.mobile_e2e_sign_out_unsure : L10n.mobile_e2e_remove_unsure
+                        let title = waits ? nil : name.map { L10n.mobile_leave_unsent_title(what: $0) }
+                        try await expect(
+                            1, title ?? L10n.e2e_sign_out_warning_title,
+                            [server] + (waits ? [words(password)] : []) + unsent, what)
+                    }
+                    if kind == .remove {
+                        if isWarned { app.leave.goOn() }
+                        try await expect(
+                            isWarned ? 2 : 1, L10n.app_remove_title,
+                            [words(L10n.app_remove_body(server: server))] + (isWarned ? [] : unsent), what)
+                    }
+                    app.leave.cancel()
+                    try await waitAway("\(what): it goes")
+                    for (_, words) in watch.alerts { XCTAssertEqual(words.count, 1, "\(what): it changed its words") }
+                    try await end()
+                }
+            }
+        }
+    }
+}
