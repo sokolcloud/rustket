@@ -49,8 +49,6 @@ struct RoomPage: View, Unprinted {
     @State private var composer = ComposerPlace(height: 0, topFits: true)
     @State private var fieldEnd = FieldEnd()
     @State private var noteEar = NoteEar()
-    /// A note that waits to be told.
-    @State private var untold: LocalizedText?
 
     /// What the rows are made with. Another one makes them all anew.
     private struct Look: Equatable {
@@ -133,14 +131,17 @@ struct RoomPage: View, Unprinted {
             if phase == .active, let sentence = model.lastFailure { Say.sentence(sentence, in: texts) }
         }
         .onChange(of: model.writing.composer.failures) {
-            if phase == .active, let error = model.writing.composer.error { Say.sentence(error, in: texts) }
+            if phase == .active, let error = model.writing.composer.error, fieldEnd.tells(error) {
+                Say.sentence(error, in: texts)
+            }
         }
         .onChange(of: LowerEnd(model), initial: true) { _, end in tell(end) }
-        .task(id: untold) {
+        .task(id: Untold(note: noteEar.untold, isSeen: isSeen)) {
             // Of two announcements at once one can be lost, and why the field goes may follow in a moment.
-            guard let note = untold, (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
-            untold = nil
-            if isSeen, model.composerNote?.text == note { Say.sentence(note, in: texts) }
+            guard isSeen, noteEar.untold != nil, (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
+            // It may have gone in this very moment.
+            hear(LowerEnd(model))
+            if let note = noteEar.tell() { Say.sentence(note, in: texts) }
         }
         .onChange(of: model.writing.said) { _, said in
             if let said { Say.words(said.words(texts), in: texts) }
@@ -174,11 +175,18 @@ struct RoomPage: View, Unprinted {
         }
     }
 
+    /// A note that waits to be told waits for the page to be seen, too.
+    private struct Untold: Equatable, Unprinted {
+        let note: LocalizedText?
+        let isSeen: Bool
+    }
+
+    private func hear(_ end: LowerEnd) { noteEar.next(end.note, isBusy: end.isBusy) }
+
     private func tell(_ end: LowerEnd) {
-        if let note = noteEar.next(end.note, isBusy: end.isBusy, isSeen: isSeen) { untold = note }
+        hear(end)
         guard let reason = fieldEnd.next(end.line, isSeen: isSeen) else { return }
-        if let note = untold {
-            untold = nil
+        if let note = noteEar.tell() {
             Say.words([reason, note].map(texts.resolve).joined(separator: " "), in: texts)
         } else {
             Say.sentence(reason, in: texts)

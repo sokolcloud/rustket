@@ -21,6 +21,9 @@ final class Unsent {
     private var hasPage = false
     /// Asked for without an answer; they are asked for again after a pause or with the next connection.
     private var waiting: Set<Int> = []
+    /// Once without an answer, or nobody could be asked. They count as unconfirmed until they have one, also while they
+    /// are asked for again.
+    private var unsure: Set<Int> = []
     private var isResting = false
     private var running: Task<Void, Never>?
     private var again: Task<Void, Never>?
@@ -73,13 +76,14 @@ final class Unsent {
 
     private func tell() {
         guard calls != nil else { return }
-        let left = texts.left
-        texts.isUnconfirmed(
-            !left.isEmpty && (!isOnline || isResting || left.contains { waiting.contains($0.number) }))
+        let left = Set(texts.left.map(\.number))
+        unsure = !isOnline || isResting ? left : unsure.union(waiting).intersection(left)
+        texts.isUnconfirmed(!unsure.isEmpty)
     }
 
     private func run() async {
         while hasPage, isOnline, let calls, let message = next {
+            tell()
             guard let id = message.id else {
                 texts.comesBack(message, isCertain: false)
                 continue
@@ -100,8 +104,6 @@ final class Unsent {
                 continue
             }
             await take(error, message)
-            guard self.calls != nil else { return }
-            tell()
         }
     }
 

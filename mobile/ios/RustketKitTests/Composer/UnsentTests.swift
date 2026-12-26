@@ -387,6 +387,28 @@ final class UnsentTests: KeptTextsTestCase {
         XCTAssertEqual(log.taken(), ["message from before not looked up: server"])
     }
 
+    /// Asked again and again, it is unconfirmed all the while.
+    func testAMessageWithoutAnAnswerIsUnconfirmedUntilItHasOne() async throws {
+        try await start(with: [("m1", "Walnuts")])
+        let (count, gates) = (Count(), (0..<4).map { _ in Gate() })
+        let (composer, room) = try await enter { _ in
+            let number = count.next()
+            await gates[number - 1].pass()
+            if number < 4 { throw FfiError.Server(reason: "x") }
+        }
+        for (number, gate) in gates.enumerated() {
+            try await waitUntil("asked \(number)") { located(room).count == number + 1 }
+            XCTAssertEqual(composer.note, number == 0 ? nil : L10n.mobile_composer_unsent_waiting, "asked \(number)")
+            gate.open()
+            guard number < 3 else { break }
+            try await waitUntil("no answer \(number)") { clock.waits.contains(Unsent.pause) }
+            XCTAssertEqual(composer.note, L10n.mobile_composer_unsent_waiting, "no answer \(number)")
+            clock.advance(by: Unsent.pause)
+        }
+        try await waitUntil("found") { disk.names.isEmpty && composer.note == nil }
+        XCTAssertEqual(log.taken().count, 3)
+    }
+
     func testAnotherErrorWaitsForTheNextConnection() async throws {
         try await start(with: [("m1", "Walnuts")])
         let count = Count()

@@ -31,6 +31,27 @@ final class FieldEndTests: XCTestCase {
         XCTAssertEqual(said([.question(.roomOff), muted]), [nil, nil])
     }
 
+    /// A message comes back because the room was closed: whichever is told first says it.
+    func testAMessageThatComesBackForTheSameReason() {
+        let (why, other) = (L10n.room_composer_block_read_only, L10n.mobile_composer_not_connected)
+        var end = FieldEnd()
+        _ = end.next(.field, isSeen: true)
+        XCTAssertEqual(end.next(readOnly, isSeen: true), why)
+        XCTAssertFalse(end.tells(why))
+        XCTAssertTrue(end.tells(other))
+        _ = end.next(.field, isSeen: true)
+        XCTAssertTrue(end.tells(other))
+        XCTAssertTrue(end.tells(other), "the same failure twice is two of them")
+        XCTAssertTrue(end.tells(why))
+        XCTAssertNil(end.next(readOnly, isSeen: true))
+        _ = end.next(.field, isSeen: true)
+        XCTAssertEqual(end.next(readOnly, isSeen: true), why, "closed once more")
+        // Closed while nobody looked.
+        _ = end.next(.field, isSeen: true)
+        XCTAssertNil(end.next(readOnly, isSeen: false))
+        XCTAssertTrue(end.tells(why))
+    }
+
     func testAPageThatNobodySees() {
         XCTAssertEqual(said([.field, readOnly], isSeen: false), [nil, nil])
         var end = FieldEnd()

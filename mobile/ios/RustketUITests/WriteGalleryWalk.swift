@@ -182,6 +182,7 @@ final class WriteGalleryWalk: WalkCase {
         try await walk.shootWriting("kept-01-back", holds: said.one)
         try await walk.goBack()
         try await walk.reachRow("room.\(Self.quiet)")
+        try await walk.needDraft(in: Self.quiet, true)
         try await walk.shoot("kept-02-mark")
         try await walk.expectServer(server, Self.quiet, [(said.one, false)])
     }

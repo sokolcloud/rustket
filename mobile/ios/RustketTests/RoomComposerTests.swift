@@ -456,8 +456,10 @@ final class RoomComposerTests: XCTestCase {
     /// It is the list's last line then, and not said twice.
     func testAClosedRoomAtTheLargestText() async throws {
         stage = try await RoomStage(size: .accessibilityExtraExtraExtraLarge)
-        try await stage.open(Records.timeline(rows(0..<30)).with(header: Records.header(send: .readOnly)))
+        let locked = Records.message("30", at: 30_000, body: .encrypted(reason: .locked))
+        try await stage.open(Records.timeline(rows(0..<30) + [locked]).with(header: Records.header(send: .readOnly)))
         try await waitUntil("why") { self.part("room.bottom") != nil }
+        XCTAssertEqual(part("room.bottom")?.label.contains(label(L10n.mobile_room_encryption_later)), true)
         XCTAssertEqual(Ear.elements(stage.window).count { $0.id == "room.bottom" }, 1)
         XCTAssertNil(page.composer.value.line)
         XCTAssertNil(part("composer.field"))

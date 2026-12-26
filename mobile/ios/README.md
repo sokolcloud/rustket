@@ -707,8 +707,9 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   opens the room, has a connection and sees the first page (`Unsent`): if its row is there, that says what became of it;
   else the server is asked, once for each message and visit. If it has the message, nothing is said. If not, the text is
   in front of the draft with `mobile.composer.came_back`, and with `came_back_unsure` when the message has no id, for then
-  nobody can ask. While it is not known yet the line says `unsent_waiting`; after an error of the server it is asked again
-  in 30 seconds, after a limit when the server says, else with the next connection. Nothing is sent by itself.
+  nobody can ask. While there is no connection, and from the first question without an answer until there is one, the line
+  says `unsent_waiting`; after an error of the server it is asked again in 30 seconds, after a limit when the server says,
+  else with the next connection. Nothing is sent by itself.
 - **The four ends.** Signing out deletes the file before the server is told, and nothing is written until somebody signs
   in. When the server ends the session, the file keeps everything for the same person. A removal writes, stops writing,
   and deletes once the core has removed the workspace; one that fails goes on as before. The end of the app writes and
@@ -724,16 +725,20 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
 - **What a person reads.** One sentence stands over the field, and `ComposerNote` says which when several apply: why the
   last message came back; else that the text stays only until the app is closed (`keptNote`); else what it waits for; else
   that the locked messages of the room come later. Where nobody can write, it stands behind the reason, over the text that
-  was typed (`composer.kept`); at the largest text, where the reason is the list's last line, it is a line of its own. If
-  it does not fit beside the field and its buttons, it is not shown, and no text and no button gives way to it.
-  VoiceOver tells it once when it comes (`NoteEar`); why a message came back is told with its failure.
+  was typed (`composer.kept`); at the largest text, where the reason is the list's last line, it is a line of its own. In
+  a room that is not encrypted any more it stands behind the question that asks for a yes to that, at every text size:
+  until the answer the text is only in memory. If it does not fit beside the field and its buttons, it is not shown, and no
+  text and no button gives way to it. VoiceOver tells it once when it comes (`NoteEar`), or, when the page is not seen
+  then, as soon as it is and the sentence still stands there. Why a message came back is told with its failure, but once
+  with why the field has gone when both are the same (`FieldEnd`).
 - **A room opened again** has its text from the first frame on, with the cursor at the end and the keyboard closed. The
   text has the place and look of the field before the core has said whether one may write there, so nothing moves when it
   does. A text that the disk gives later than the page is there comes in one frame with its height.
 - **Before one leaves** the question names what there is: drafts, unsent messages or both; both in doubt
-  (`Composers.lostTexts`). A sign-out warns once, with the sentence about the encryption password when that waits too. A
-  removal says it in its own question, or in the warning about the password if there is one. What was told is not told
-  again, but a message that fails behind the question warns anew. Each alert keeps its words while it goes
+  (`Composers.lostTexts`). A sign-out warns, with the sentence about the encryption password when that waits too. A
+  removal says it in its own question, or in the warning about the password if there is one. Nothing is deleted that was
+  not named: after the yes `LeaveGuard` looks again, at the texts always and at the password until it was named, and what
+  came meanwhile has a warning of its own. What was told is not told again. Each alert keeps its words while it goes
   (`LeaveDialogs`).
 - **The mark** of a draft is in the room list where the core says so or the store has a draft, a message that failed or one
   that was left behind; never for a message on its way. `CoreDraft` gives the core the field's text and never reads it.

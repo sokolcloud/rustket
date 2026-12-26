@@ -1,8 +1,12 @@
 import RustketCore
 
-/// When somebody who may be writing is told that the field has gone, and why: once each time.
+/// When somebody who may be writing is told that the field has gone, and why: once each time, also when a message comes
+/// back for the same reason.
 public struct FieldEnd: Unprinted {
     private var hadField = false
+    private var isClosed = false
+    /// Why the field has gone, or a message has come back: told last.
+    private var told: LocalizedText?
 
     public init() {}
 
@@ -11,13 +15,22 @@ public struct FieldEnd: Unprinted {
     public mutating func next(_ line: ComposerLine, isSeen: Bool) -> LocalizedText? {
         switch line {
         case .field:
-            hadField = true
+            if isClosed { told = nil }
+            (hadField, isClosed) = (true, false)
         case .question, .unknown:
             break
         case .closed(let reason):
-            defer { hadField = false }
-            if hadField, isSeen { return reason }
+            defer { (hadField, isClosed) = (false, true) }
+            guard hadField, isSeen, reason != told else { return nil }
+            told = reason
+            return reason
         }
         return nil
+    }
+
+    /// A message has come back with `error` before the person's eyes. False: that was just told.
+    public mutating func tells(_ error: LocalizedText) -> Bool {
+        defer { told = error }
+        return !isClosed || error != told
     }
 }

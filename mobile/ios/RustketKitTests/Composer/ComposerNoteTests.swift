@@ -49,9 +49,20 @@ final class ComposerNoteTests: XCTestCase {
     private let waits = ComposerNote(kind: .waiting, text: L10n.mobile_composer_waits)
     private let unsent = ComposerNote(kind: .waiting, text: L10n.mobile_composer_unsent_waiting)
 
-    private func said(_ notes: [ComposerNote?], isBusy: Bool = false, isSeen: Bool = true) -> [LocalizedText?] {
+    /// Each is told as soon as it comes.
+    private func said(_ notes: [ComposerNote?], isBusy: Bool = false) -> [LocalizedText?] {
         var ear = NoteEar()
-        return notes.map { ear.next($0, isBusy: isBusy, isSeen: isSeen) }
+        return notes.map {
+            ear.next($0, isBusy: isBusy)
+            return ear.tell()
+        }
+    }
+
+    /// Nothing is told before all of them have come.
+    private func untold(_ notes: [ComposerNote?], isBusy: Bool = false) -> LocalizedText? {
+        var ear = NoteEar()
+        for note in notes { ear.next(note, isBusy: isBusy) }
+        return ear.untold
     }
 
     func testANoteIsSaidOnceWhenItComes() async {
@@ -63,9 +74,11 @@ final class ComposerNoteTests: XCTestCase {
     func testWhatATextWaitsForIsSaidOnceForAMessage() async {
         XCTAssertEqual(said([waits, nil, waits], isBusy: true), [waits.text, nil, nil])
         var ear = NoteEar()
-        XCTAssertNotNil(ear.next(waits, isBusy: true, isSeen: true))
-        XCTAssertNil(ear.next(nil, isBusy: false, isSeen: true))
-        XCTAssertNotNil(ear.next(waits, isBusy: true, isSeen: true), "the next message")
+        ear.next(waits, isBusy: true)
+        XCTAssertNotNil(ear.tell())
+        ear.next(nil, isBusy: false)
+        ear.next(waits, isBusy: true)
+        XCTAssertNotNil(ear.tell(), "the next message")
     }
 
     func testWhatIsSaidElsewhereIsNotSaidHere() async {
@@ -74,10 +87,15 @@ final class ComposerNoteTests: XCTestCase {
         XCTAssertEqual(said([error, locked]), [nil, nil])
     }
 
-    func testNobodyIsToldLate() async {
-        XCTAssertEqual(said([kept], isSeen: false), [nil])
-        var ear = NoteEar()
-        XCTAssertNil(ear.next(kept, isBusy: false, isSeen: false))
-        XCTAssertNil(ear.next(kept, isBusy: false, isSeen: true))
+    /// It waits for the page to be seen, as long as it stands there.
+    func testOnlyWhatStillStandsIsSaidLater() async {
+        XCTAssertEqual(untold([kept, kept]), kept.text)
+        XCTAssertEqual(untold([waits, kept]), kept.text)
+        let error = ComposerNote(kind: .error, text: L10n.mobile_composer_came_back)
+        for isBusy in [true, false] {
+            XCTAssertNil(untold([kept, nil], isBusy: isBusy))
+            XCTAssertNil(untold([kept, error], isBusy: isBusy))
+            XCTAssertEqual(untold([waits, nil, waits], isBusy: isBusy), waits.text, "it was never said")
+        }
     }
 }

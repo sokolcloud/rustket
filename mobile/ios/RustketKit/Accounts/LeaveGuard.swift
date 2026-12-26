@@ -65,9 +65,11 @@ public struct LeaveAsk: Identifiable, Equatable, Sendable {
 /// core is asked whether one waits, and the person is warned. No answer in time and an error count
 /// as one. Both delete what was typed and not sent, too: the warning says it, or the removal's own question when
 /// there is nothing else to warn of. With nothing to lose the sign-out goes on at once and the removal shows its
-/// question. After that
-/// question the core is asked once more, unless the person was warned: a password may have been made
-/// meanwhile.
+/// question.
+///
+/// Whatever would go is named before it goes, however late it came. So after each yes that would be the last one it is
+/// looked at again, the texts always and the core as long as no password was named. What is new brings the warning up,
+/// with that alone; with nothing new it goes. Each round names something, so there are no more of them than losses.
 @MainActor
 @Observable
 public final class LeaveGuard {
@@ -83,11 +85,9 @@ public final class LeaveGuard {
     @ObservationIgnored private let log: @Sendable (String) -> Void
     /// Of the last question to the core: the answers to the ones before it are dropped.
     @ObservationIgnored private var number = 0
-    /// The person went on from the warning.
-    @ObservationIgnored private var warned = false
-    /// Of the texts: the person has read that these go.
+    /// The person has read that these go.
     @ObservationIgnored private var told: Set<LeaveLoss> = []
-    /// The removal's own question was answered: nothing is asked any more.
+    /// The removal's own question was answered: it does not come again.
     @ObservationIgnored private var decided = false
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var closed = false
@@ -115,7 +115,7 @@ public final class LeaveGuard {
 
     public func ask(_ leave: Leave, serverId: String) {
         guard !closed, ask == nil, shown(leave, serverId) else { return }
-        (warned, decided, told) = (false, false, [])
+        (decided, told) = (false, [])
         askCore(LeaveAsk(id: number + 1, serverId: serverId, leave: leave, step: .asking))
         changed(.asked)
     }
@@ -124,15 +124,14 @@ public final class LeaveGuard {
     /// answered before the warning.
     public func goOn() {
         guard let ask, ask.step == .warning else { return }
-        warned = true
-        proceed(ask)
+        if ask.leave == .remove, !decided { proceed(ask) } else { lookAgain(ask) }
     }
 
-    /// The removal's "Remove". Not warned: the core is asked again first.
+    /// The removal's "Remove".
     public func confirmed() {
         guard let ask, ask.step == .confirm else { return }
         decided = true
-        if warned { proceed(ask) } else { askCore(ask.at(.asking)) }
+        lookAgain(ask)
     }
 
     /// An answer still coming is dropped.
@@ -151,12 +150,27 @@ public final class LeaveGuard {
         end()
     }
 
-    private func askCore(_ next: LeaveAsk) {
+    /// The person has said yes to all that was told.
+    private func lookAgain(_ ask: LeaveAsk) {
+        guard told.contains(.password) else { return askCore(ask.at(.asking)) }
+        guard !untold(ask).isEmpty else { return proceed(ask) }
+        // Another alert, not other words in the one that goes away.
+        let question = next(ask.at(.asking))
+        Task { answered(question, waits: false) }
+    }
+
+    private func untold(_ ask: LeaveAsk) -> Set<LeaveLoss> { texts(ask.serverId).subtracting(told) }
+
+    private func next(_ next: LeaveAsk) -> Int {
         ask = next
         number += 1
-        let question = number
+        return number
+    }
+
+    private func askCore(_ asking: LeaveAsk) {
+        let question = next(asking)
         // Beside each other: the call cannot be stopped.
-        Task { await answer(next.serverId, to: question) }
+        Task { await answer(asking.serverId, to: question) }
         timer = Task { [weak self, bound] in
             guard (try? await Task.sleep(for: bound)) != nil else { return }
             self?.answered(question, waits: true, "leaving: no answer in time")
@@ -178,11 +192,11 @@ public final class LeaveGuard {
         timer?.cancel()
         if let problem { log(problem) }
         guard shown(ask.leave, ask.serverId) else { return stay() }
-        let lost = texts(ask.serverId).subtracting(told)
-        // The removal's own question says it, where that is still to come.
+        let lost = untold(ask).union(waits ? [.password] : [])
+        // The removal's own question tells of the texts, where that is still to come.
         if waits || !lost.isEmpty && (ask.leave == .signOut || decided) {
             told.formUnion(lost)
-            self.ask = ask.at(.warning, waits ? lost.union([.password]) : lost)
+            self.ask = ask.at(.warning, lost)
         } else {
             proceed(ask)
         }
@@ -190,7 +204,7 @@ public final class LeaveGuard {
 
     private func proceed(_ ask: LeaveAsk) {
         if ask.leave == .remove, !decided {
-            let lost = texts(ask.serverId).subtracting(told)
+            let lost = untold(ask)
             told.formUnion(lost)
             self.ask = ask.at(.confirm, lost)
         } else {

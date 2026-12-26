@@ -30,7 +30,11 @@ extension ComposerValue {
             hasField = false
             question = Question(
                 why: why, yes: texts.resolve(L10n.e2e_ask_agree), waits: model.writing.isAgreeing)
-            line = Line(kind: .instead, text: texts.resolve(ComposerLine.text(of: why)), id: "composer.question")
+            // At the largest text the question needs the room more than a sentence that only informs.
+            let more = isLarge && note?.kind == .locked ? nil : note
+            line = Line(
+                kind: .instead, text: texts.resolve(ComposerLine.text(of: why)), more: (more?.text).map(texts.resolve),
+                id: "composer.question")
         case .closed(let reason)?:
             hasField = false
             // Why the text came back may be the same.

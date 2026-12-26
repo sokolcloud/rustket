@@ -100,17 +100,26 @@ extension RoomModel {
 /// rows tell.
 public struct NoteEar: Unprinted {
     private var last: LocalizedText?
+    /// It stands there and is not told yet: that is done once the page is before the person's eyes.
+    public private(set) var untold: LocalizedText?
 
     public init() {}
 
     /// To be told of each change. `isBusy`: a message is on its way, and what a text waits for comes and goes with the
-    /// text's first letter. `isSeen`: the page is before the person's eyes.
-    public mutating func next(_ note: ComposerNote?, isBusy: Bool, isSeen: Bool) -> LocalizedText? {
+    /// text's first letter.
+    public mutating func next(_ note: ComposerNote?, isBusy: Bool) {
         guard let note, note.kind == .kept || note.kind == .waiting else {
-            if !isBusy { last = nil }
-            return nil
+            // One that has gone untold comes as a new one.
+            if !isBusy || untold != nil { last = nil }
+            untold = nil
+            return
         }
-        defer { last = note.text }
-        return isSeen && note.text != last ? note.text : nil
+        if note.text != last { (last, untold) = (note.text, note.text) }
+    }
+
+    /// What is to be told now.
+    public mutating func tell() -> LocalizedText? {
+        defer { untold = nil }
+        return untold
     }
 }

@@ -124,6 +124,57 @@ final class LeaveDialogsTests: XCTestCase {
             watch.last, Watch.Words(title: words(title), message: sentences.joined(separator: "\n\n")), what)
     }
 
+    /// As a finger does it: the button's own way through UIKit.
+    private func tap(_ label: LocalizedText) throws {
+        let alert = try XCTUnwrap(watch.shown)
+        let title = words(label)
+        let action = try XCTUnwrap(alert.actions.first { $0.title == title }, "no button")
+        let way = NSSelectorFromString("_dismissWithAction:")
+        XCTAssertTrue(alert.responds(to: way))
+        alert.perform(way, with: action)
+    }
+
+    /// What comes while a question is up has a warning of its own, right behind the tap that would have deleted it.
+    func testWhatComesUnderAQuestionIsNamedInAnother() async throws {
+        let password = L10n.mobile_e2e_sign_out_unsure
+        let drafts = L10n.mobile_leave_unsent(what: L10n.mobile_leave_drafts)
+        // The core tells of a password; without it, the texts alone are new.
+        for (kind, isPassword) in [(Leave.signOut, true), (.signOut, false), (.remove, true)] {
+            let what = "\(kind), a password \(isPassword)"
+            try await start(isPassword ? [.drafts] : [], waits: !isPassword)
+            let server = app.label(app.accounts[0])
+            app.open(.room(rid: "general"))
+            let composer = try XCTUnwrap(app.room("general")).writing.composer
+            app.leave.ask(kind, serverId: "a")
+            if kind == .remove {
+                let body = L10n.app_remove_body(server: server)
+                try await expect(1, L10n.app_remove_title, [words(body), words(drafts)], what)
+            } else {
+                let title =
+                    isPassword
+                    ? L10n.mobile_leave_unsent_title(what: L10n.mobile_leave_drafts) : L10n.e2e_sign_out_warning_title
+                try await expect(1, title, [server, words(isPassword ? drafts : password)], what)
+            }
+            if isPassword { account.onPending { true } } else { composer.typed("x", base: composer.version) }
+            let anyway = kind == .remove ? L10n.e2e_remove_anyway : L10n.e2e_sign_out_anyway
+            try tap(kind == .remove ? L10n.app_remove_confirm : anyway)
+            if isPassword {
+                let unsure = kind == .remove ? L10n.mobile_e2e_remove_unsure : password
+                try await expect(2, L10n.e2e_sign_out_warning_title, [server, words(unsure)], what)
+            } else {
+                let title = L10n.mobile_leave_unsent_title(what: L10n.mobile_leave_drafts)
+                try await expect(2, title, [server, words(drafts)], what)
+            }
+            for (_, words) in watch.alerts { XCTAssertEqual(words.count, 1, "\(what): it changed its words") }
+            try tap(anyway)
+            try await waitUntil("\(what): left") {
+                self.app.leave.ask == nil && self.watch.shown == nil
+                    && (kind == .remove ? self.app.accounts.isEmpty : self.account.calls.contains("logout"))
+            }
+            try await end()
+        }
+    }
+
     func testEachQuestionSaysWhatIsLost() async throws {
         let named: [(Set<LeaveLoss>, LocalizedText?)] = [
             ([], nil), ([.drafts], L10n.mobile_leave_drafts), ([.messages], L10n.mobile_leave_messages),

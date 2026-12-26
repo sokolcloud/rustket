@@ -119,6 +119,7 @@ final class DraftWalk: WalkCase {
         try await walk.expectNoKeyboard(after: "a text came back")
         try await walk.shoot("cut-01-back")
         try await walk.goBack()
+        try await walk.needDraft(in: Self.quiet, true)
         try await walk.shoot("cut-02-mark")
         try await place.open()
         XCTAssertTrue(walk.typed == Self.text, "the text came back twice, or went")

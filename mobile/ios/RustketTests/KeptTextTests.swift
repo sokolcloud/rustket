@@ -1,4 +1,5 @@
 import RustketCore
+import SwiftUI
 import UIKit
 import XCTest
 
@@ -42,13 +43,14 @@ final class KeptTextTests: XCTestCase {
 
     /// The app starts over a file with these; an id of nil is a call that the end of the process has cut.
     private func start(
-        draft: String? = nil, messages: [String?] = [], size: UIContentSizeCategory = .large
+        draft: String? = nil, messages: [String?] = [], size: UIContentSizeCategory = .large,
+        clock: ModelClock = .system
     ) async throws {
         let texts = KeptTexts(
             user: "maya", drafts: draft.map { [RoomStage.rid: .init(text: $0, at: 1)] } ?? [:],
             messages: messages.map { .init(rid: RoomStage.rid, id: $0, text: Self.text, at: 1) })
         try texts.encoded()?.write(to: files.file("a.json"))
-        stage = try await RoomStage(size: size, texts: files)
+        stage = try await RoomStage(size: size, clock: clock, texts: files)
     }
 
     private var isMarked: Bool { stage.app.accounts[0].rooms.shown.row(RoomStage.rid)?.hasDraft == true }
@@ -174,6 +176,7 @@ final class KeptTextTests: XCTestCase {
             try await waitUntil("the first frames") { (self.watch?.looks.count ?? 0) > 10 }
             XCTAssertEqual(watch?.looks.first?.length, Self.text.utf16.count, "the first frame is without the text")
             XCTAssertFalse(field.isEditable)
+            XCTAssertEqual(field.layer.borderWidth, 1, "not the look of the field")
             XCTAssertNil(part("composer.send"))
             gate.open()
             try await waitUntil("the list") { self.stage.controller.map { !$0.view.isHidden } ?? false }
@@ -298,6 +301,7 @@ final class KeptTextTests: XCTestCase {
         XCTAssertEqual(part("room.bottom")?.label.contains(label(L10n.room_composer_block_read_only)), true)
         XCTAssertTrue(field.text == "\(Self.text)\nPecans")
         XCTAssertFalse(field.isEditable || field.isHidden)
+        XCTAssertEqual(field.layer.borderWidth, 0, "still the look of the field")
         XCTAssertEqual(field.accessibilityIdentifier, "composer.kept")
         XCTAssertEqual(told.all, [unsure])
     }
@@ -321,5 +325,184 @@ final class KeptTextTests: XCTestCase {
         XCTAssertTrue(field.text == Self.text)
         XCTAssertEqual(told.all.filter { [waits, back].contains($0) }, [waits, back])
         XCTAssertEqual(room.count("send"), 0)
+    }
+
+    /// The server answers with an error each time: one sentence, and a composer that keeps its height.
+    func testAServerThatFailsAgainAndAgain() async throws {
+        let clock = ManualClock()
+        try await start(messages: ["m1"], clock: clock.model)
+        try await waitUntil("the mark") { self.isMarked }
+        let told = listen()
+        let gates = (0..<3).map { _ in Gate() }
+        watchFromHere()
+        let room = try await stage.open()
+        room.onLocate { [weak room] _ in
+            await gates[(room?.count("locate m1") ?? 1) - 1].pass()
+            throw FfiError.Server(reason: "x")
+        }
+        try await stage.publish(Records.timeline(rows(), version: 5), in: room)
+        let waits = label(L10n.mobile_composer_unsent_waiting)
+        try await waitUntil("asked") { room.count("locate m1") == 1 }
+        gates[0].open()
+        try await waitUntil("told") { told.all == [waits] }
+        let start = watch?.looks.count ?? 0
+        for number in 1...2 {
+            clock.advance(by: .seconds(30))
+            try await waitUntil("asked again") { room.count("locate m1") == number + 1 }
+            try await settle()
+            XCTAssertEqual(part("composer.line")?.label, waits)
+            gates[number].open()
+            try await waitUntil("no answer") { !clock.waits.isEmpty }
+            try await settle()
+        }
+        try await Task.sleep(for: Self.moment)
+        XCTAssertEqual(told.all, [waits])
+        let heights = Set((watch?.looks.dropFirst(start) ?? []).map(\.composer))
+        XCTAssertEqual(heights.count, 1, "the composer jumps: \(heights)")
+    }
+
+    /// Encrypted while somebody writes, then not any more: the question stands in the field's place, the text is still
+    /// off the disk, and eye and ear learn it, also when the room is opened again.
+    func testTheQuestionOverATextThatIsOnlyInMemory() async throws {
+        for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+            try await start(size: size)
+            let room = try await stage.open(Records.timeline(rows()))
+            field.insertText("so and so")
+            try await stage.publish(Records.timeline(rows()).with(header: Records.header(encrypted: true)), in: room)
+            try await waitUntil("in memory") { self.stage.model?.composerNote?.kind == .kept }
+            let asks = Records.timeline(rows()).with(
+                header: Records.header(send: .askUnencrypted(why: .roomOff, keyLocked: false)))
+            // At the largest text the question leaves the list no room.
+            try room.publish(asks)
+            let (why, kept) = (label(L10n.e2e_ask_room_off), label(Self.kept))
+            func isAsked() -> Bool {
+                part("composer.question").map { $0.label.contains(why) && $0.label.contains(kept) } == true
+            }
+            try await waitUntil("the question") { isAsked() }
+            stage.app.setPath([], for: "a")
+            try await waitUntil("no page") { self.stage.page == nil }
+            let told = listen()
+            stage.account.opens(with: asks)
+            try await stage.open()
+            try await waitUntil("the question again") { isAsked() }
+            try await waitUntil("told") { told.all.contains(kept) }
+            XCTAssertEqual(told.all.count { $0.contains(kept) }, 1)
+            XCTAssertNotNil(part("composer.agree"))
+            XCTAssertFalse(files.holds("so and so"))
+            try await end()
+        }
+    }
+
+    // By ear
+
+    /// Longer than a note waits before it is told.
+    private static let moment = Duration.milliseconds(700)
+
+    /// The room is closed for writing while a message is at its call, which is then refused; or that is known first.
+    func testTheReasonIsSaidOnce() async throws {
+        let why = L10n.room_composer_block_read_only
+        for (size, isClosedFirst) in [
+            (UIContentSizeCategory.large, true), (.accessibilityExtraExtraExtraLarge, true), (.large, false),
+        ] {
+            try await start(size: size)
+            let told = listen()
+            let room = try await stage.open(Records.timeline(rows()))
+            let gate = Gate()
+            room.onSend { _ in
+                await gate.pass()
+                throw FfiError.Refused(refusal: .roomNotWritable)
+            }
+            field.insertText("so and so")
+            page.sendButton.sendActions(for: .primaryActionTriggered)
+            try await waitUntil("at the call") { room.texts.count == 1 }
+            let closed = Records.timeline(rows()).with(header: Records.header(send: .readOnly))
+            if isClosedFirst { try await stage.publish(closed, in: room) } else { room.set(closed) }
+            if isClosedFirst { try await waitUntil("told") { !told.all.isEmpty } }
+            gate.open()
+            try await waitUntil("back") { self.field.textStorage.length > 0 && self.stage.model?.composerNote != nil }
+            try await waitUntil("told") { !told.all.isEmpty }
+            if !isClosedFirst { try await stage.publish(closed, in: room) }
+            try await waitUntil("closed") { self.part("room.bottom") != nil }
+            try await stage.frames(30)
+            XCTAssertEqual(told.all, [label(why)], "\(size.rawValue), closed first \(isClosedFirst)")
+            let seen = Ear.elements(stage.window).map { $0.label.components(separatedBy: label(why)).count - 1 }
+            XCTAssertEqual(seen.reduce(0, +), 1, "\(size.rawValue): on screen")
+            try await end()
+        }
+    }
+
+    /// Within the half second an error takes the note's place.
+    func testANoteThatHasGoneIsNotSaid() async throws {
+        try await start()
+        let told = listen()
+        let room = try await stage.open(Records.timeline(rows()))
+        let gate = Gate()
+        room.onSend { _ in
+            await gate.pass()
+            throw FfiError.MessageTooLong(max: 5)
+        }
+        field.insertText("so and so")
+        page.sendButton.sendActions(for: .primaryActionTriggered)
+        try await waitUntil("at the call") { room.texts.count == 1 }
+        field.insertText("more")
+        try encryptTheListsRow(true, 20)
+        try await waitUntil("the note") { self.stage.model?.composerNote?.kind == .kept }
+        gate.open()
+        try await waitUntil("the error") { self.stage.model?.composerNote?.kind == .error }
+        try await Task.sleep(for: Self.moment)
+        XCTAssertEqual(told.all, [label(L10n.room_composer_too_long(count: 5))])
+    }
+
+    /// The app is not in front when the note comes, or not any more when it would be told.
+    func testANoteIsSaidWhenThePageIsSeen() async throws {
+        try await start()
+        try await stage.open(Records.timeline(rows()))
+        let (told, kept) = (listen(), label(Self.kept))
+        try encryptTheListsRow(true, 20)
+        func appears(_ phase: ScenePhase) async throws {
+            stage.shown.phase = phase
+            try await Task.sleep(for: Self.moment)
+        }
+        field.insertText("a")
+        try await waitUntil("the note") { self.part("composer.line")?.label == kept }
+        try await appears(.inactive)
+        XCTAssertEqual(told.all, [], "nobody looks")
+        try await appears(.active)
+        XCTAssertEqual(told.all, [kept])
+        field.deleteBackward()
+        try await waitUntil("no note") { self.part("composer.line") == nil }
+        // It goes again while nobody looks, and another one stays.
+        for count in [1, 2] {
+            try await appears(.inactive)
+            field.insertText("a")
+            try await waitUntil("the note") { self.part("composer.line")?.label == kept }
+            if count == 1 {
+                field.deleteBackward()
+                try await waitUntil("no note") { self.part("composer.line") == nil }
+            }
+            try await appears(.active)
+            XCTAssertEqual(told.all.count, count)
+        }
+    }
+
+    /// What a text waits for goes with its only letter and comes with the next one: once for each message.
+    func testTheFirstLetterComesAndGoes() async throws {
+        try await start()
+        let room = try await stage.open(Records.timeline(rows()))
+        let told = listen()
+        let gate = Gate()
+        room.onSend { _ in await gate.pass() }
+        field.insertText("so and so")
+        page.sendButton.sendActions(for: .primaryActionTriggered)
+        try await waitUntil("at the call") { room.texts.count == 1 }
+        for _ in 0..<2 {
+            field.insertText("a")
+            try await waitUntil("the line") { self.part("composer.line") != nil }
+            try await Task.sleep(for: Self.moment)
+            field.deleteBackward()
+            try await waitUntil("no line") { self.part("composer.line") == nil }
+        }
+        XCTAssertEqual(told.all, [label(L10n.mobile_composer_waits)])
+        gate.open()
     }
 }

@@ -126,8 +126,12 @@ final class LeaveGuardTests: XCTestCase {
         gate.open()
         try await waitUntil("the late answer") { answered == 2 }
         try await quietWindow(0.1)
-        XCTAssertEqual(leave.ask?.step, .warning)
+        XCTAssertEqual(leave.ask?.losses, [.password])
         XCTAssertEqual(left, [])
+        // It counts once: the core is not asked a third time.
+        leave.goOn()
+        XCTAssertEqual(left, [Left(leave: .remove, id: "a")])
+        XCTAssertEqual(asked.count, 2)
     }
 
     func testTheSecondQuestionCanBeCancelled() async throws {
@@ -170,7 +174,9 @@ final class LeaveGuardTests: XCTestCase {
                         + [words.map { L10n.mobile_leave_unsent(what: $0) }].compactMap { $0 })
                 let before = left.count
                 leave.goOn()
-                XCTAssertEqual(left.count, before + 1)
+                // With the password named nobody is asked again.
+                if waits { XCTAssertNil(leave.ask) }
+                try await waitUntil("signed out") { left.count == before + 1 }
             }
         }
     }
@@ -223,7 +229,80 @@ final class LeaveGuardTests: XCTestCase {
             XCTAssertEqual(leave.ask?.sentences(server: "x"), [L10n.mobile_leave_unsent(what: words)])
             XCTAssertEqual(leave.ask?.title, L10n.mobile_leave_unsent_title(what: words))
             leave.goOn()
+            try await waitUntil("removed") { !left.isEmpty }
             XCTAssertEqual(left, [Left(leave: .remove, id: "a")])
+        }
+    }
+
+    /// What there is when a question is answered, and the next question with what it names.
+    private struct Round {
+        let answer: Result<Bool, any Error>
+        let lost: Set<LeaveLoss>
+        let step: LeaveAsk.Step
+        let named: Set<LeaveLoss>
+
+        init(
+            _ answer: Result<Bool, any Error>, _ lost: Set<LeaveLoss>, _ step: LeaveAsk.Step, _ named: Set<LeaveLoss>
+        ) { (self.answer, self.lost, self.step, self.named) = (answer, lost, step, named) }
+    }
+
+    /// Under each question something else comes. It is named, alone and once, and then the workspace is left.
+    func testNothingGoesThatWasNotNamed() async throws {
+        let (no, yes) = (Result<Bool, any Error>.success(false), Result<Bool, any Error>.success(true))
+        let error = Result<Bool, any Error>.failure(FfiError.Internal(reason: "x"))
+        let both: Set<LeaveLoss> = [.drafts, .messages]
+        let cases: [(leave: Leave, rounds: [Round], asked: Int)] = [
+            (.signOut, [Round(no, [.drafts], .warning, [.drafts]), Round(no, both, .warning, [.messages])], 3),
+            (
+                .signOut,
+                [
+                    Round(no, [.drafts], .warning, [.drafts]), Round(yes, [.drafts], .warning, [.password]),
+                    Round(yes, both, .warning, [.messages]),
+                ], 2
+            ),
+            (
+                .signOut,
+                [
+                    Round(no, [.drafts], .warning, [.drafts]), Round(error, both, .warning, [.password, .messages]),
+                ], 2
+            ),
+            (
+                .remove,
+                [
+                    Round(yes, [], .warning, [.password]), Round(yes, [], .confirm, []),
+                    Round(yes, [.messages], .warning, [.messages]), Round(yes, both, .warning, [.drafts]),
+                ], 1
+            ),
+            (
+                .remove,
+                [
+                    Round(no, [], .confirm, []), Round(no, [.messages], .warning, [.messages]),
+                    Round(error, [.messages], .warning, [.password]), Round(error, both, .warning, [.drafts]),
+                ], 3
+            ),
+        ]
+        for (number, (kind, rounds, count)) in cases.enumerated() {
+            (left, asked) = ([], [])
+            let leave = make()
+            for (index, round) in rounds.enumerated() {
+                (answer, texts) = (round.answer, ["a": round.lost])
+                switch leave.ask?.step {
+                case nil: leave.ask(kind, serverId: "a")
+                case .confirm: leave.confirmed()
+                default: leave.goOn()
+                }
+                try await waitUntil("case \(number), question \(index)") {
+                    leave.ask.map { $0.step != .asking } ?? !left.isEmpty
+                }
+                XCTAssertEqual(leave.ask?.step, round.step, "case \(number), question \(index)")
+                XCTAssertEqual(leave.ask?.losses, round.named, "case \(number), question \(index)")
+                XCTAssertEqual(left, [], "case \(number), question \(index)")
+            }
+            leave.goOn()
+            try await waitUntil("case \(number): left") { !left.isEmpty }
+            XCTAssertNil(leave.ask)
+            XCTAssertEqual(left, [Left(leave: kind, id: "a")])
+            XCTAssertEqual(asked.count, count, "case \(number)")
         }
     }
 
