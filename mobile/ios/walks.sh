@@ -359,6 +359,19 @@ runner_did_not_start() {
     ! grep -q "^Test Case '" "$log" && grep -qE "$reasons" "$log"
 }
 
+# After a pass with an audit that did not end: the simulator's `testmanagerd` still counts at it, on a core of its
+# own, and would do so until the simulator is shut down. The next test starts that program anew.
+end_audits() {
+    local pid
+    grep -qE '\| (contrast|audit|a second try) \| .*(did not end|no answer in time)' "$1/audit.txt" 2>/dev/null || return 0
+    ask simctl spawn "$simulator" launchctl list || return 0
+    pid="$(awk '$3 == "com.apple.testmanagerd" { print $1 }' <<<"$answer")"
+    case "$pid" in
+    '' | *[!0-9]*) ;;
+    *) kill -9 "$pid" 2>/dev/null || true ;;
+    esac
+}
+
 pass() {
     local name look size walk one language folder old_appearance only=()
     case "$1" in
@@ -433,6 +446,7 @@ pass() {
             boot_simulator afresh
             if take_look "$look" "$size" && run_tests "$name" "${only[@]}"; then code=0; fi
         fi
+        end_audits "$folder"
         # Pictures and checks of another look are worth nothing.
         has_look "$look" "$size" || code=1
         echo "    pictures: $folder"

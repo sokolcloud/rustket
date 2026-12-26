@@ -31,12 +31,21 @@ extension Walk {
         return isFound
     }
 
+    /// A program of the simulator counts the contrast for all tests of a pass (`testmanagerd`). Where that does not
+    /// end it goes on for ever, on one more core each time. On GitHub's Mac, with three, the third left nobody an
+    /// answer any more: so after the first one no test of the pass asks for the contrast.
+    private static var isContrastLost = false
+
     func audit(_ name: String, _ shown: Shown, file: StaticString, line: UInt) throws {
         let failing: XCUIAccessibilityAuditType = [
             .textClipped, .hitRegion, .sufficientElementDescription, .dynamicType,
         ]
         var issues: [Issue] = []
         var kinds = XCUIAccessibilityAuditType.all
+        if Self.isContrastLost {
+            kinds.remove(.contrast)
+            try note(name, "contrast", "not checked: an audit before this one did not end")
+        }
         var bar: CGRect?
         var isLate = false
         for attempt in 1...3 {
@@ -54,10 +63,11 @@ extension Walk {
                 break
             } catch {
                 let failure = error as NSError
-                // "Audit failed to complete in time": on iOS 27 the contrast sometimes does not end, in some runs
-                // and not in others. That kind is only noted anyway; the others must run.
+                // "Audit failed to complete in time": the contrast sometimes does not end, in some runs and not in
+                // others. That kind is only noted anyway; the others must run.
                 if attempt < 3, failure.code == -56 {
                     kinds.remove(.contrast)
+                    Self.isContrastLost = true
                     try note(name, "contrast", "not checked: the audit did not end")
                     continue
                 }

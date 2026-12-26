@@ -694,11 +694,15 @@ instead. Four more have a likely cause, not a proven one:
   sheet holds the rows to the height of their words (`expectWholeChoices`). A header there that is said to
   ignore the text size at half height grows as well: at the largest text the audit has nothing to say of it.
 
-The check of the contrast sometimes does not end (iOS 27, the largest text; the same screen passes in other
-runs, the cause is not known): after 15 seconds the audit runs without it, up to twice more, with a line that
-says so. On a Mac under load the whole audit can stay without an answer, while the app goes on drawing: after 80
-seconds XCTest gives up, and the audit is asked for once more, with a line `audit` that says so. The second time the
-whole test runs again, as below.
+The check of the contrast sometimes does not end (iOS 26 and 27; the same screen passes in other runs): after 15
+seconds the audit runs without it, up to twice more, with a line that says so. The simulator's `testmanagerd` goes on
+with it all the same, on a core of its own for each such check (a sample shows it in
+`AXAuditContrastDetectionManager`, an hour later too). On GitHub's Mac with its three cores the third one left the
+simulator without an answer to anybody. So the contrast is not asked for any more in the rest of that pass, with a
+line at each picture, and `walks.sh` ends that program after the pass; the next test starts it anew. On a Mac under
+load the whole audit can stay without an answer, while the app goes on drawing: after 80 seconds XCTest gives up, and
+the audit is asked for once more, with a line `audit` that says so. The second time the whole test runs again, as
+below.
 A picture shows neither the dots of a password nor the keyboard while the cursor is in that field: iOS
 leaves them out, the tree has both. When a half-typed password makes iOS ask whether to save it, the
 walk answers "Not Now".
