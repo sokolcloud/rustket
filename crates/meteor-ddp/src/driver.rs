@@ -21,6 +21,7 @@ use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::error::{CapacityError, Error as WsError};
+use tokio_tungstenite::tungstenite::http::header::USER_AGENT;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tracing::{debug, error, info, trace, warn};
@@ -33,8 +34,9 @@ use crate::message::{
     ClientMessage, DDP_SUPPORT, DDP_VERSION, DataKind, DataMessage, Envelope, ServerMessage,
     Unparsed,
 };
+use crate::tunnel::{self, PROXY_WITHIN, Route, Way};
 
-type Ws = WebSocketStream<MaybeTlsStream<Tracked<TcpStream>>>;
+type Ws = WebSocketStream<MaybeTlsStream<Tracked<Way<TcpStream>>>>;
 type HookFuture = BoxFuture<'static, Result<(), HookError>>;
 
 /// Longest frame excerpt written to debug logs, in characters.
@@ -311,12 +313,17 @@ impl Driver {
                         }
                         _ => None,
                     };
+                    let proxy = match &error {
+                        ConnectError::Proxy(failure) => Some(*failure),
+                        _ => None,
+                    };
                     info!(%reason, attempt, ?retry_in, "DDP connection lost; reconnecting");
                     self.set_state(ConnectionState::Reconnecting {
                         attempt,
                         retry_in,
                         reason,
                         hook_code,
+                        proxy,
                     });
                     match self.offline(tokio::time::sleep(retry_in)).await {
                         Offline::Close => break,
@@ -1172,7 +1179,7 @@ fn interleaved(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
 /// Connects to the first of `addrs` that answers: each next address is tried
 /// [`NEXT_ADDRESS`] after the last one, or at once when an attempt fails. The
 /// other attempts are dropped. The error is that of the last failed attempt.
-async fn connect_any<T, F, Fut>(addrs: Vec<SocketAddr>, connect: F) -> io::Result<T>
+pub(crate) async fn connect_any<T, F, Fut>(addrs: Vec<SocketAddr>, connect: F) -> io::Result<T>
 where
     F: Fn(SocketAddr) -> Fut,
     Fut: Future<Output = io::Result<T>>,
@@ -1222,27 +1229,54 @@ async fn connect_ws(config: Arc<DdpConfig>) -> Result<(Ws, Liveness, Link), Conn
     let port = url
         .port_or_known_default()
         .ok_or_else(|| ConnectError::InvalidUrl(format!("no port in {url}")))?;
+    let host = url
+        .host()
+        .ok_or_else(|| ConnectError::InvalidUrl(format!("no host in {url}")))?;
     debug!(%url, "DDP connecting");
-    let addrs = match url.host() {
-        Some(url::Host::Domain(host)) => tokio::net::lookup_host((host, port))
-            .await
-            .map_err(ConnectError::Io)?
-            .collect(),
-        Some(url::Host::Ipv4(ip)) => vec![SocketAddr::from((ip, port))],
-        Some(url::Host::Ipv6(ip)) => vec![SocketAddr::from((ip, port))],
-        None => return Err(ConnectError::InvalidUrl(format!("no host in {url}"))),
+    let within = Instant::now() + PROXY_WITHIN;
+    let Route { id, proxy, told } = match &config.proxy {
+        Some(source) => tunnel::route(source.as_ref(), url, within).await?,
+        None => Route::direct(),
     };
-    let tcp = connect_any(addrs, TcpStream::connect::<SocketAddr>)
-        .await
-        .map_err(ConnectError::Io)?;
+    let way = match proxy {
+        Some(proxy) => {
+            debug!(%proxy, "connecting through a proxy");
+            let agent = config.headers.get(USER_AGENT);
+            let connector = config.connector.as_ref();
+            let dial = tunnel::dial(&proxy);
+            let opened = tunnel::open(&proxy, url, agent, connector, within, dial).await;
+            if let (Err(ended), Some(told)) = (&opened, told)
+                && !ended.unsent
+            {
+                told(ended.failure);
+            }
+            opened.map_err(|ended| ended.failure)?
+        }
+        None => {
+            let addrs = match host {
+                url::Host::Domain(host) => tokio::net::lookup_host((host, port))
+                    .await
+                    .map_err(ConnectError::Io)?
+                    .collect(),
+                url::Host::Ipv4(ip) => vec![SocketAddr::from((ip, port))],
+                url::Host::Ipv6(ip) => vec![SocketAddr::from((ip, port))],
+            };
+            let tcp = connect_any(addrs, TcpStream::connect::<SocketAddr>)
+                .await
+                .map_err(ConnectError::Io)?;
+            Way::Plain(tcp)
+        }
+    };
+    let tcp = way.socket();
     let _ = tcp.set_nodelay(true);
     let link = Link {
         local: tcp.local_addr().map_err(ConnectError::Io)?,
         peer: tcp.peer_addr().map_err(ConnectError::Io)?,
+        route: id,
     };
     let liveness = Liveness::new();
     let stream = Tracked {
-        inner: tcp,
+        inner: way,
         liveness: liveness.clone(),
     };
     let ws_config = WebSocketConfig::default()

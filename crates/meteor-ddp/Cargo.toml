@@ -7,12 +7,14 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+base64 = "0.23.1"
 futures = "0.3.34"
 rand = "0.10.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["rt", "macros", "sync", "time", "net"] }
+tokio = { version = "1.54.1", features = ["rt", "macros", "sync", "time", "net", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-native-roots", "url"] }
 tracing = "0.1.44"
 url = "2.5.8"
@@ -22,6 +24,7 @@ workspace = true
 
 [dev-dependencies]
 hex = "0.4.3"
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 sha2 = "0.11.1"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "test-util", "io-util"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }

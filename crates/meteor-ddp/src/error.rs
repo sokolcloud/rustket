@@ -4,6 +4,7 @@ use std::fmt;
 
 use crate::driver::sanitize_reason;
 use crate::message::MeteorError;
+use crate::tunnel::ProxyFailure;
 
 /// Error of a method call.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -56,6 +57,9 @@ pub enum ConnectError {
     /// TCP connect failed.
     #[error("tcp connect failed: {0}")]
     Io(#[source] std::io::Error),
+    /// No connection came about through the proxy.
+    #[error(transparent)]
+    Proxy(#[from] ProxyFailure),
     /// The WebSocket connection could not be established.
     #[error("websocket error: {0}")]
     WebSocket(#[from] Box<tokio_tungstenite::tungstenite::Error>),

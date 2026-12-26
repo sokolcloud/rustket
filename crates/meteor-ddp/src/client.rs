@@ -16,6 +16,7 @@ use crate::driver::{CallRequest, Command, Driver, LAG_TAKEN, SubItem, SubRequest
 use crate::error::{CallError, ConnectError, SubscribeError};
 use crate::feed::{DataMessages, Entry};
 use crate::message::{DataMessage, MeteorError};
+use crate::tunnel::ProxyFailure;
 
 /// Connection state of a [`DdpClient`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +41,8 @@ pub enum ConnectionState {
         /// The code of the server's error with which the `on_connected` hook
         /// failed, when that is why (escaped and capped).
         hook_code: Option<String>,
+        /// What went wrong at the proxy, when that is why.
+        proxy: Option<ProxyFailure>,
     },
     /// Terminal failure (hook reported a fatal error, or the server rejected the
     /// protocol version). No reconnects happen until [`DdpClient::reconnect_now`].
@@ -65,6 +68,8 @@ pub struct Link {
     pub local: SocketAddr,
     /// The server's address (of a proxy in front of it) that was reached.
     pub peer: SocketAddr,
+    /// The [`Route::id`](crate::Route::id) it was made with; 0 is the direct way.
+    pub route: u64,
 }
 
 /// Server-side state of a [`Subscription`].

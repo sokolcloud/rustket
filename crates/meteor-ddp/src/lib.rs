@@ -50,6 +50,7 @@ mod driver;
 mod error;
 mod feed;
 mod message;
+mod tunnel;
 
 pub use client::{
     ConnectionState, DdpClient, DdpHandle, Lagged, Link, RecvError, Routing, SubscribeOptions,
@@ -64,6 +65,9 @@ pub use error::{
 };
 pub use feed::DataMessages;
 pub use message::{DataKind, DataMessage, MeteorError};
+pub use tunnel::{
+    Ended, Proxy, ProxyFailure, ProxyScheme, ProxySource, Route, SignIn, ask, basic_offered,
+};
 
 /// Re-exported for [`DdpConfig::connector`] and [`DdpConfig::headers`].
 pub use tokio_tungstenite::Connector;

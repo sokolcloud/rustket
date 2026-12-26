@@ -14,6 +14,7 @@ use url::Url;
 
 use crate::client::DdpHandle;
 use crate::error::HookError;
+use crate::tunnel::ProxySource;
 
 /// Async hook run after every successful DDP handshake, before subscriptions are
 /// re-sent and queued calls proceed.
@@ -131,13 +132,18 @@ pub struct DdpConfig {
     pub url: Url,
     /// TLS connector; `None` uses tokio-tungstenite defaults.
     pub connector: Option<Connector>,
+    /// Asked at every attempt which way to go; `None` (the default) always
+    /// goes direct. An `https://` proxy needs a [`Connector::Rustls`], whose
+    /// configuration then checks the proxy's certificate too (without ALPN);
+    /// with another connector it is [`Unusable`](crate::ProxyFailure::Unusable).
+    pub proxy: Option<Arc<dyn ProxySource>>,
     /// Extra HTTP headers for the upgrade request (e.g. `User-Agent`).
     pub headers: HeaderMap,
     /// Client heartbeat.
     pub heartbeat: HeartbeatConfig,
     /// Reconnect backoff.
     pub backoff: BackoffConfig,
-    /// Total timeout of one connection attempt: TCP, TLS, WebSocket upgrade and
+    /// Total timeout of one connection attempt: a proxy (15 s at most), TCP, TLS, WebSocket upgrade and
     /// DDP handshake together. `Duration::MAX` disables it.
     pub connect_timeout: Duration,
     /// Timeout of a single WebSocket write.
@@ -185,6 +191,7 @@ impl DdpConfig {
         Self {
             url,
             connector: None,
+            proxy: None,
             headers: HeaderMap::new(),
             heartbeat: HeartbeatConfig::default(),
             backoff: BackoffConfig::default(),
@@ -208,6 +215,12 @@ impl DdpConfig {
     /// Set the TLS connector.
     pub fn connector(mut self, connector: Connector) -> Self {
         self.connector = Some(connector);
+        self
+    }
+
+    /// Set who decides about proxies.
+    pub fn proxy(mut self, source: Arc<dyn ProxySource>) -> Self {
+        self.proxy = Some(source);
         self
     }
 
@@ -239,6 +252,7 @@ impl fmt::Debug for DdpConfig {
         f.debug_struct("DdpConfig")
             .field("url", &self.url.as_str())
             .field("connector", &self.connector.as_ref().map(|_| ".."))
+            .field("proxy", &self.proxy.is_some())
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
             .field("heartbeat", &self.heartbeat)
             .field("backoff", &self.backoff)

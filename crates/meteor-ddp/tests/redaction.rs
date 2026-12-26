@@ -1,14 +1,21 @@
-//! Secrets in redacted methods never reach the logs.
+//! Secrets in redacted methods, and what passes between us and a proxy, never reach the logs.
 #![allow(clippy::unwrap_used)]
 
 mod common;
+#[path = "common/proxy.rs"]
+mod proxy;
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use common::{MockServer, within};
-use meteor_ddp::CallError;
-use meteor_ddp::DdpClient;
+use common::{MockServer, wait_state, within};
+use futures::FutureExt;
+use futures::future::BoxFuture;
+use meteor_ddp::{
+    CallError, ConnectionState, DdpClient, Proxy, ProxyFailure, ProxyScheme, ProxySource, Route,
+    SignIn,
+};
+use proxy::{Manner, TestProxy};
 use serde_json::json;
 use std::time::Duration;
 
@@ -151,5 +158,75 @@ async fn redacted_methods_are_not_logged() {
         "SECRET_RESULT",
     ] {
         assert!(!logs.contains(secret), "{secret} leaked:\n{logs}");
+    }
+}
+
+struct Always(Proxy);
+
+impl ProxySource for Always {
+    fn route(&self, _: &url::Url) -> BoxFuture<'_, Result<Route, ProxyFailure>> {
+        let route = Route {
+            id: 1,
+            proxy: Some(self.0.clone()),
+            told: None,
+        };
+        async move { Ok(route) }.boxed()
+    }
+}
+
+/// Neither the sign-in nor a word of the proxy is in a log line, an error or a `Debug` output;
+/// the number of its status is.
+#[tokio::test]
+async fn nothing_private_is_written() {
+    let (capture, _guard) = capture_logs();
+    let mut shown = String::new();
+    let url = url::Url::parse("ws://chat.test/websocket").unwrap();
+    for scheme in [ProxyScheme::Http, ProxyScheme::Socks5] {
+        for answer in [
+            "HTTP/1.1 418 PRIVATE_REASON\r\nPRIVATE_NAME: PRIVATE_VALUE\r\n\r\nPRIVATE_BODY",
+            "HTTP/1.1 407 PRIVATE_REASON\r\nProxy-Authenticate: Basic realm=PRIVATE\r\n\r\n",
+            "HTTP/1.1 407 PRIVATE_REASON\r\nProxy-Authenticate: PRIVATE_METHOD\r\n\r\n",
+            "PRIVATE_NOISE\r\n\r\n",
+        ] {
+            let proxy = TestProxy::start(&[], Manner::Answer(answer.into())).await;
+            let at = Proxy {
+                scheme,
+                host: "127.0.0.1".into(),
+                port: proxy.port,
+                sign_in: SignIn::Basic {
+                    user: "PRIVATE_USER".into(),
+                    password: "PRIVATE_WORD".into(),
+                },
+            };
+            shown += &format!("{at} {at:?} {:?} ", at.sign_in);
+            let source = Always(at);
+            shown += &format!("{:?} ", source.route(&url).await);
+            let server = MockServer::start().await;
+            let mut config = server.config().proxy(Arc::new(source));
+            config.url = url.clone();
+            shown += &format!("{config:?} ");
+            let error = within(DdpClient::connect(config.clone()))
+                .await
+                .unwrap_err();
+            shown += &format!("{error} {error:?} ");
+            let client = DdpClient::spawn(config);
+            let mut state = client.watch_state();
+            let lost = wait_state(&mut state, |s| {
+                matches!(s, ConnectionState::Reconnecting { .. })
+            })
+            .await;
+            shown += &format!("{lost:?} {client:?}\n");
+            client.close().await;
+        }
+    }
+    let logs = capture.text();
+    assert!(
+        logs.contains("418") && logs.contains("http://127.0.0.1:"),
+        "{logs}"
+    );
+    for text in [logs, shown] {
+        assert!(!text.contains("PRIVATE"), "{text}");
+        // The header's value in its encoded form.
+        assert!(!text.contains("UFJJVkFURV"), "{text}");
     }
 }
