@@ -45,13 +45,7 @@ final class RoomComposerTests: XCTestCase {
         page.view.keyboardLayoutGuide.layoutFrame.height > page.view.safeAreaInsets.bottom + 100
     }
 
-    private func openKeyboard() async throws {
-        try await waitUntil("the page is there") {
-            self.page.view.window != nil && self.page.transitionCoordinator == nil
-        }
-        XCTAssertTrue(field.becomeFirstResponder())
-        try await waitUntil("the keyboard") { self.isKeyboardUp && !self.page.isUnderWay }
-    }
+    private func openKeyboard() async throws { try await stage.openKeyboard() }
 
     private func write(_ text: String) { field.insertText(text) }
 
@@ -273,6 +267,26 @@ final class RoomComposerTests: XCTestCase {
         try await waitUntil("no list") { self.page.timeline == nil }
         XCTAssertTrue(page === first)
         XCTAssertTrue(field.isFirstResponder)
+    }
+
+    /// Nothing is known of the room yet when the test asks: the stage waits for the field, as a person has to.
+    func testTheKeyboardOfARoomThatOpensLate() async throws {
+        stage = try await RoomStage()
+        let gate = Gate()
+        defer { gate.open() }
+        stage.account.opens(with: Records.timeline())
+        stage.account.onOpen { _ in await gate.pass() }
+        stage.app.open(.room(rid: RoomStage.rid))
+        try await waitUntil("a page without a field") {
+            self.stage.page.map { $0.view.window != nil && $0.field.isHidden } ?? false
+        }
+        Task {
+            try await settle()
+            gate.open()
+        }
+        try await openKeyboard()
+        try await settle()
+        XCTAssertTrue(field.isFirstResponder && isKeyboardUp, "the keyboard went")
     }
 
     /// What stands in place of the messages lies over the page, and a finger on the field finds the field.

@@ -176,6 +176,27 @@ final class RoomStage {
         return window.rootViewController.map(all)?.last
     }
 
+    /// The page is on screen, and a finger on its field finds it.
+    private var isFieldThere: Bool {
+        guard let page, let window = page.view.window, page.transitionCoordinator == nil else { return false }
+        let field = page.field
+        let middle = field.convert(CGPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
+        return field.isEditable && window.hitTest(middle, with: nil)?.isDescendant(of: field) == true
+    }
+
+    /// Asks for the keyboard no earlier than a person can. What the model has taken is on the page only with its next
+    /// layout, and until a room says that one may write the field is hidden: given the cursor then, it would let go of
+    /// it again when it comes, by the rule for a text that could only be read.
+    func openKeyboard() async throws {
+        try await waitUntil("the field") { self.isFieldThere }
+        let page = try XCTUnwrap(page)
+        XCTAssertTrue(page.field.becomeFirstResponder())
+        try await waitUntil("the keyboard") {
+            page.view.keyboardLayoutGuide.layoutFrame.height > page.view.safeAreaInsets.bottom + 100
+                && !page.isUnderWay
+        }
+    }
+
     private static func find(_ view: UIView) -> TimelineController? {
         if view is UICollectionView, view.accessibilityIdentifier == "timeline" {
             return view.next as? TimelineController

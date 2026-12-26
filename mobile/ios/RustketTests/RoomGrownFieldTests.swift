@@ -16,14 +16,7 @@ final class RoomGrownFieldTests: RoomReadingTestCase {
     }
 
     private func openKeyboard() async throws {
-        try await waitUntil("the page is there") {
-            self.page.view.window != nil && self.page.transitionCoordinator == nil
-        }
-        XCTAssertTrue(field.becomeFirstResponder())
-        try await waitUntil("the keyboard") {
-            self.page.view.keyboardLayoutGuide.layoutFrame.height > self.page.view.safeAreaInsets.bottom + 100
-                && !self.page.isUnderWay
-        }
+        try await stage.openKeyboard()
         try await stage.frames(30)
     }
 

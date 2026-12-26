@@ -27,16 +27,9 @@ final class ComposedWordTests: XCTestCase {
         (0..<30).map { Records.message("\($0)", at: Int64($0) * 1000, body: RowRecords.plain("\($0) words")) })
 
     private func openKeyboard() async throws {
-        try await waitUntil("the page is there") {
-            self.page.view.window != nil && self.page.transitionCoordinator == nil
-        }
         // As in `WritingFieldCase`.
         field.keyboardType = .asciiCapable
-        XCTAssertTrue(field.becomeFirstResponder())
-        try await waitUntil("the keyboard") {
-            self.page.view.keyboardLayoutGuide.layoutFrame.height > self.page.view.safeAreaInsets.bottom + 100
-                && !self.page.isUnderWay
-        }
+        try await stage.openKeyboard()
     }
 
     private func mark(_ text: String) {

@@ -103,7 +103,7 @@ final class RoomScreenPicturesTests: XCTestCase {
         let room = try await stage.open(Records.timeline(name: look.room))
         try await shoot()
         let page = try XCTUnwrap(stage.page)
-        page.field.becomeFirstResponder()
+        try await stage.openKeyboard()
         try await shoot()
         try await publish(timeline(locked: true), in: room)
         try await shoot()

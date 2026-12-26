@@ -106,10 +106,9 @@ final class SecondTapTests: RoomReadingTestCase {
             (
                 "the keyboard's",
                 {
-                    try await self.waitUntilThere()
-                    XCTAssertTrue(self.field.becomeFirstResponder())
-                    try await waitUntil("the keyboard") { !self.page.hideButton.isHidden && !self.page.isUnderWay }
+                    try await self.stage.openKeyboard()
                     let button = self.page.hideButton
+                    try await waitUntil("its button") { !button.isHidden }
                     let place = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
                     button.sendActions(for: .primaryActionTriggered)
                     try await waitUntil("no keyboard") { button.isHidden && !self.page.isUnderWay }
@@ -156,12 +155,6 @@ final class SecondTapTests: RoomReadingTestCase {
             field.resignFirstResponder()
             try await stage.close()
             stage = nil
-        }
-    }
-
-    private func waitUntilThere() async throws {
-        try await waitUntil("the page is there") {
-            self.page.view.window != nil && self.page.transitionCoordinator == nil
         }
     }
 }

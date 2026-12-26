@@ -62,14 +62,7 @@ final class ListRowInRoomTests: RoomReadingTestCase {
 
     func testTheListDoesNotComeAndGo() async throws {
         try await open(Records.timeline(rows(0..<60), divider: "10", reading: .firstUnread, first: "10"))
-        try await waitUntil("the page is there") {
-            self.page.view.window != nil && self.page.transitionCoordinator == nil
-        }
-        XCTAssertTrue(page.field.becomeFirstResponder())
-        try await waitUntil("the keyboard") {
-            self.page.view.keyboardLayoutGuide.layoutFrame.height > self.page.view.safeAreaInsets.bottom + 100
-                && !self.page.isUnderWay
-        }
+        try await stage.openKeyboard()
         let whole = stage.window.frame
         func shrink(by less: CGFloat) {
             stage.window.frame = CGRect(

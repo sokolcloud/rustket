@@ -460,7 +460,9 @@ there are and what stays in place, the views only draw.
   (`AfterUpdate`; the list of the rooms does the same). A layout within the update lays out what else is new in the
   window: the bar's title, which is SwiftUI, was asked for its size in the middle of its own update and went round in a
   circle ("AttributeGraph: cycle detected"), in about one of ten runs of a link to another room. For the same reason the
-  keyboard closes a turn later. The hosted tests of the room's page fail where SwiftUI tells of a circle.
+  keyboard closes a turn later. The hosted tests of the room's page fail where SwiftUI tells of a circle. What a
+  model has taken is therefore on the page a layout later, and a test asks for the keyboard by `RoomStage.openKeyboard`,
+  which waits until a finger would find the field: one that is given the cursor before it can be written in gives it up.
 - What stands above the messages is SwiftUI and lies over the page: strip, bar, note, and what stands in place of the
   messages, which ends where the composer begins and takes no touch of it. The page is told the height of the lines above and
   of a short message (`cover`), adds composer and keyboard itself, and tells of itself after its layout (`ComposerPlace`).
