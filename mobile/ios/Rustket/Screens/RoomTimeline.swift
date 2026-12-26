@@ -50,9 +50,15 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
         return context.coordinator.page
     }
 
-    func updateUIViewController(_ page: WritingController, context: Context) { context.coordinator.update(self) }
+    func updateUIViewController(_ page: WritingController, context: Context) {
+        let keeper = context.coordinator
+        page.update.show(in: page) { [weak keeper] in keeper?.update(self) }
+    }
 
-    static func dismantleUIViewController(_ page: WritingController, coordinator: RoomKeeper) { coordinator.goes() }
+    static func dismantleUIViewController(_ page: WritingController, coordinator: RoomKeeper) {
+        page.update.drop()
+        coordinator.goes()
+    }
 }
 
 /// Holds the page of one model: makes the list and lets it go, and stands between the field and the room's composer.

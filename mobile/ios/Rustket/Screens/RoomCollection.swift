@@ -21,9 +21,12 @@ struct RoomCollection: UIViewControllerRepresentable, Unprinted {
 
     func makeUIViewController(context: Context) -> RoomCollectionController { RoomCollectionController(self) }
 
-    func updateUIViewController(_ controller: RoomCollectionController, context: Context) { controller.show(self) }
+    func updateUIViewController(_ controller: RoomCollectionController, context: Context) {
+        controller.update.show(in: controller) { [weak controller] in controller?.show(self) }
+    }
 
     static func dismantleUIViewController(_ controller: RoomCollectionController, coordinator: ()) {
+        controller.update.drop()
         controller.letGo()
     }
 }
@@ -59,6 +62,7 @@ private struct Standing: Unprinted {
 }
 
 final class RoomCollectionController: UIViewController, UICollectionViewDelegate {
+    let update = AfterUpdate()
     private var shown: RoomCollection
     private lazy var list = makeList()
     private var source: UICollectionViewDiffableDataSource<Int, LineKey>?
@@ -126,6 +130,11 @@ final class RoomCollectionController: UIViewController, UICollectionViewDelegate
         list.layoutIfNeeded()
         isPlaced = true
         list.contentOffset.y = -topInset
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        update.now()
     }
 
     override func viewDidLayoutSubviews() {

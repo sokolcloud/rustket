@@ -113,7 +113,7 @@ final class RoomStage {
     @discardableResult
     func open(_ timeline: TimelineSnapshot? = nil, rid: String = RoomStage.rid) async throws -> FakeRoom {
         app.open(.room(rid: rid))
-        try await waitUntil("the room is open") { self.model?.phase == .open }
+        try await waitUntil("the room is open") { self.model?.phase == .open && self.page != nil }
         let room = try XCTUnwrap(account.opened.last)
         if let timeline { try await publish(timeline, in: room) }
         return room

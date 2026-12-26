@@ -11,6 +11,7 @@ final class WritingController: UIViewController {
     /// Its lower end is the keyboard's upper one.
     let composer = ComposerView()
     var field: MessageField { composer.field }
+    let update = AfterUpdate()
     var sendButton: UIButton { composer.sendButton }
     var hideButton: UIButton { composer.hideButton }
 
@@ -261,6 +262,11 @@ final class WritingController: UIViewController {
 
     /// While the phone is turned the guide can still have the other height of the home indicator.
     private var isKeyboardUp: Bool { keyboardTop < view.bounds.height - view.safeAreaInsets.bottom - 40 }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        update.now()
+    }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
