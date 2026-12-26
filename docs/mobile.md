@@ -6785,7 +6785,7 @@ by the opt-in live test, against the dev stack of `CLAUDE.md` only:
 mobile/ios/build-rust.sh          # static libraries (device, arm64 simulator), Swift bindings,
                                   # build/RustketCoreFFI.xcframework
 mobile/ios/walks.sh build         # xcodegen generate, the app and its tests for the simulator
-mobile/ios/walks.sh tests         # the tests of RustketKit and of the app
+mobile/ios/walks.sh tests         # the tests of RustketKit and of the app, about 40 minutes
 mobile/ios/walks.sh pass 1        # one walk through the screens (1, 2 or 3)
 mobile/ios/walks.sh all           # all of it
 ```
@@ -7230,7 +7230,9 @@ weekly and by hand; the same log and annotations):
   the passes 1 to 7 and 17 on one, the rooms with the passes 8 to 11 on the
   second, a room with 12 to 16 on the third, whose time is full, writing with 18
   to 21 on the fourth. A new pass gets a step, its number in one of the four lists
-  and room under that part's limit.
+  and room under that part's limit. The hosted tests of writing are too long for
+  the first and run on the fourth (`walks.sh tests writing`; the first runs
+  `tests others`): a class that `walks.sh` does not list runs with the others.
 - The artifacts `ios-pictures-1` to `-4` (14 days, uploaded also after a
   failure): the walks' pictures and trees, where the lines of a room stood in
   each frame (ids and numbers), `test.log`, `sizes.txt` (the library, the app,

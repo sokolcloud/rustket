@@ -180,7 +180,7 @@ jobs:
           - part: writing
             passes: ' 18 19 20 21 '
             pictures: ios-pictures-4
-            minutes: 270
+            minutes: 300
     # The steps that can hang have a limit of their own: one that does leaves the job time for the
     # others and for the pictures. A usual run takes less than half of it.
     timeout-minutes: ${{ matrix.minutes }}
@@ -368,11 +368,18 @@ jobs:
       # after it would change the simulator's look under the next pass.
       - name: Tests of the Kit and of the app
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.pictures == 'ios-pictures-1' }}
-        timeout-minutes: 35
+        timeout-minutes: 50
         shell: bash
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
-          exec mobile/ios/walks.sh tests
+          exec mobile/ios/walks.sh tests others
+      - name: Tests of writing
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.pictures == 'ios-pictures-4' }}
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh tests writing
       - name: Walk 1 (light, English)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 1 ') }}
         timeout-minutes: 15

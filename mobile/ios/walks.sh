@@ -3,9 +3,10 @@
 # twenty-one passes, each with its own look, text size and language, that leave pictures, accessibility
 # trees and audit.txt.
 #
-# usage: mobile/ios/walks.sh [build|tests|pass <1..21>|all]
+# usage: mobile/ios/walks.sh [build|tests [writing|others]|pass <1..21>|all]
 #   build     xcodegen, then the app and all its tests (needs build-rust.sh to have run)
-#   tests     the Kit's tests and the hosted ones
+#   tests     the Kit's tests and the hosted ones; `writing`: the hosted ones about writing in a room, `others`: all but
+#             these (one Mac of ios.yml has too little time for both)
 #   pass <n>  1 to 3 up to a workspace, 4 to 6 its sign-in, 7 the sign-in in the browser and links,
 #             8 to 10 its rooms, 11 finding one of them, 12 to 16 a room and its messages (15 and 16: with taps
 #             on quotes and what lies in them),
@@ -38,8 +39,17 @@ build="$ios/build"
 command="${1:-all}"
 [ $# -eq 0 ] || shift
 number=
+part=
 case "$command" in
-build | tests | all) ;;
+build | all) ;;
+tests)
+    part="${1:-}"
+    [ $# -eq 0 ] || shift
+    case "$part" in
+    "" | writing | others) ;;
+    *) die "tests takes writing, others or nothing" ;;
+    esac
+    ;;
 pass)
     number="${1:-}"
     [ $# -eq 0 ] || shift
@@ -327,9 +337,26 @@ with_extra() {
     "$@"
 }
 
+# The hosted tests about writing in a room. A class that is not here runs with the others.
+writing="ComposedWord ComposerFit FailedRow KeptText LeaveDialogs QuestionGate RoomComposer RoomEndCovered
+    RoomGrownField SecondTap WritingBound WritingComposer WritingEar WritingField WritingHeights WritingPage WritingTrial
+    WritingWay"
+
+# $1: the part, empty for all of them.
 unit_tests() {
+    local name how=-only-testing chosen=()
     extra=()
-    run_tests tests -only-testing:RustketKitTests -only-testing:RustketTests
+    [ "$1" = writing ] || {
+        chosen=(-only-testing:RustketKitTests -only-testing:RustketTests)
+        how=-skip-testing
+    }
+    if [ -n "$1" ]; then
+        for name in $writing; do
+            [ -f "$ios/RustketTests/${name}Tests.swift" ] || die "no tests called ${name}Tests"
+            chosen+=("$how:RustketTests/${name}Tests")
+        done
+    fi
+    run_tests "tests${1:+-$1}" "${chosen[@]}"
 }
 
 # The simulator's present value of a setting, into `answer`.
@@ -480,7 +507,7 @@ case "$command" in
 build) build_app ;;
 tests)
     prepare
-    unit_tests
+    unit_tests "$part"
     ;;
 pass)
     prepare
@@ -490,7 +517,7 @@ all)
     build_app
     prepare
     failures=
-    unit_tests || failures="tests"
+    unit_tests "" || failures="tests"
     for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21; do
         pass "$number" || failures="${failures:+$failures, }pass $number"
     done
