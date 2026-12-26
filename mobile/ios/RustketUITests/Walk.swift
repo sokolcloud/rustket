@@ -248,15 +248,18 @@ final class Walk {
 
     /// The visible panel, which begins above the frame the keyboard itself gives; nil while it is closed.
     var keyboard: CGRect? {
-        let keyboard = app.keyboards.firstMatch
-        guard keyboard.exists else { return nil }
-        let frame = panel ?? keyboard.frame
+        // A snapshot, or nil: it may go between two questions.
+        guard let keyboard = Self.place(app.keyboards.firstMatch) else { return nil }
+        let frame = panel ?? keyboard
         return frame.isEmpty || frame.minY >= window.maxY ? nil : frame
     }
 
     private var panel: CGRect? {
-        let panel = app.otherElements["inputView"].firstMatch
-        return panel.exists && !panel.frame.isEmpty ? panel.frame : nil
+        Self.place(app.otherElements["inputView"].firstMatch).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    private static func place(_ element: XCUIElement) -> CGRect? {
+        element.exists ? (try? element.snapshot())?.frame : nil
     }
 
     /// The window without the clock, the bar, what lies under it over the rooms, the search field and the keyboard.

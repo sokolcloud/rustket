@@ -65,12 +65,16 @@ final class RoomGalleryWalk: WalkCase {
         try await walk.mock.answer(server, on: .history, how: .ok)
         try await walk.need("no messages") { (try? walk.frame.messages.isEmpty) == false }
         try await walk.needRest()
-        try await walk.needTyping(server, in: "demo-long", "leo")
-        try await walk.shoot("loading-02-typing", audited: true)
-        XCTAssertTrue(walk.element("room.typing").exists, "the picture shows another state")
-        // The core forgets it after 15 seconds.
-        try await walk.needTyping(server, in: "demo-long", "leo")
-        try walk.auditAlone("loading-02-typing")
+        // At the largest text the line gives way to the list between the bar and the field: pass 20 has it in a room
+        // without the bar.
+        if !walk.isLargest {
+            try await walk.needTyping(server, in: "demo-long", "leo")
+            try await walk.shoot("loading-02-typing", audited: true)
+            XCTAssertTrue(walk.element("room.typing").exists, "the picture shows another state")
+            // The core forgets it after 15 seconds.
+            try await walk.needTyping(server, in: "demo-long", "leo")
+            try walk.auditAlone("loading-02-typing")
+        }
 
         try await walk.mock.answer(server, on: .history, how: .error)
         let retry = walk.button("timeline.retry")

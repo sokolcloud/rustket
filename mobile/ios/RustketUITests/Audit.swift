@@ -201,6 +201,9 @@ extension Walk {
         "15": (textClipped: 34, dynamicType: 9),
         "16": (textClipped: 9, dynamicType: 9),
         "17": (textClipped: 17, dynamicType: 9),
+        "18": (textClipped: 110, dynamicType: 21),
+        "19": (textClipped: 168, dynamicType: 39),
+        "20": (textClipped: 9, dynamicType: 9),
     ]
 
     /// Over all tests of the pass so far: `audit.txt` outlives each of them, and `walks.sh` empties the folder.

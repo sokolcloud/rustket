@@ -8,9 +8,12 @@ struct Mock {
     struct Server: Decodable {
         let id: Int
         let address: String
+        /// Of its user, and valid without a sign-in: what a walk itself asks the server with.
+        let user: String
+        let token: String
 
         private enum CodingKeys: String, CodingKey {
-            case id
+            case id, user, token
             case address = "url"
         }
     }
@@ -22,8 +25,9 @@ struct Mock {
     }
 
     /// Whose answers `answer` sets, and how they come from then on. `ok` also lets go what is held.
-    enum Asked: String { case options, login, rooms, avatars, history, read, sync }
-    enum How: String { case ok, hold, cut, error }
+    enum Asked: String { case options, login, rooms, avatars, history, read, sync, send }
+    /// `lost` and `refused`: of a send alone.
+    enum How: String { case ok, hold, cut, error, lost, refused }
 
     /// The site name of the scene `demo` and of those of the sign-in, and the name of their user.
     static let demoName = "Rustket Demo"
@@ -179,19 +183,26 @@ struct Mock {
 
     /// An `id` of `values` comes after the server's.
     @discardableResult
-    private func rooms(_ server: Server, _ change: String, _ values: [String: String?]) async throws -> Data {
+    func rooms(_ server: Server, _ change: String, _ values: [String: String?]) async throws -> Data {
         try await ask("POST", "rooms?id=\(server.id)&do=\(change)\(Self.query(values))")
     }
 
     /// Each value escaped whole.
-    private static func query(_ values: [String: String?]) -> String {
+    static func query(_ values: [String: String?]) -> String {
         values.compactMap { name, value in
             value?.addingPercentEncoding(withAllowedCharacters: .alphanumerics).map { "&\(name)=\($0)" }
         }.joined()
     }
 
-    private func ask(_ method: String, _ call: String) async throws -> Data {
-        guard let parts = URLComponents(string: control), let host = parts.host,
+    func ask(_ method: String, _ call: String) async throws -> Data {
+        try await Self.ask(method, "/__mock/\(call)", at: control)
+    }
+
+    /// `headers`: whole lines.
+    static func ask(
+        _ method: String, _ path: String, at address: String, headers: [String] = []
+    ) async throws -> Data {
+        guard let parts = URLComponents(string: address), let host = parts.host,
             let port = parts.port.flatMap(UInt16.init(exactly:)).flatMap(NWEndpoint.Port.init(rawValue:))
         else { throw Failed.address }
         let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
@@ -206,8 +217,8 @@ struct Mock {
         }
         try await Self.open(connection)
         let head =
-            "\(method) /__mock/\(call) HTTP/1.1\r\nHost: \(host):\(port)\r\nContent-Length: 0\r\n"
-            + "Connection: close\r\n\r\n"
+            "\(method) \(path) HTTP/1.1\r\nHost: \(host):\(port)\r\nContent-Length: 0\r\n"
+            + headers.map { "\($0)\r\n" }.joined() + "Connection: close\r\n\r\n"
         try await Self.send(Data(head.utf8), on: connection)
         var answer = Data()
         var isWhole = false

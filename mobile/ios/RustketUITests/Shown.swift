@@ -33,7 +33,7 @@ struct Shown {
         }
     }
 
-    /// Buttons, links and text fields outside the keyboard and an open menu.
+    /// Buttons, links, text fields and the field for a message outside the keyboard and an open menu.
     private(set) var controls: [Part] = []
     /// The lines of an open menu, whose height the system decides.
     private(set) var menu: [Part] = []
@@ -102,7 +102,8 @@ struct Shown {
         // Beside the keyboard its window holds "Next keyboard" and "Dictate".
         let inKeyboard =
             inKeyboard || part.type == .keyboard || part.id == "inputView"
-            || (part.type == .window && Self.holds(.keyboard, element) && !Self.holds(.textField, element))
+            || (part.type == .window && Self.holds(.keyboard, element) && !Self.holds(.textField, element)
+                && !Self.holds(.textView, element))
         // The app's own collection views hold the rooms, a room's messages and the display's choices, an open menu
         // is one of the system's.
         let isOurs = part.type == .collectionView && ["rooms.list", "timeline"].contains(part.id)
@@ -120,7 +121,9 @@ struct Shown {
             textLinks.append(part)
         } else if inSearch, part.id.isEmpty, [.button, .searchField].contains(part.type) {
             search.append(part)
-        } else if [.button, .link, .textField, .secureTextField, .searchField].contains(part.type) {
+        } else if [.button, .link, .textField, .secureTextField, .searchField].contains(part.type)
+            || part.id == "composer.field"
+        {
             if inMenu { menu.append(part) } else { controls.append(part) }
         }
         for child in element.children {

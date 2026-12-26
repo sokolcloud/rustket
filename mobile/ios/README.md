@@ -721,7 +721,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..17> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..20> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
@@ -768,6 +768,9 @@ last is `stuck-<test>`.
 | `15-room-taps-light-en` | light, English: a room without its server, "Retry" of a page and of the first one, a start without a server, a room that goes, "Show message", spoilers, links, a link beside a spoiler, a tap on each part of a quote and of the quote within it |
 | `16-blocks-largest-th` | light, Thai, the largest text: every kind of message, the bar over unread ones, the button to the newest, the taps on quotes of pass 15 |
 | `17-reading-light-en` | light, English: what marks a room as read and what does not: opening it, the way to the first unread message, flings, flicks and a finger, messages that come at the end, further up, after leaving, under Notification Center, Control Center, an alert, and from iOS 27 on the menu of a text and the sheet that shares it, over a lost connection; rooms with nothing to see; a server that refuses |
+| `18-write-light-en` | light, English: writing in a room: the keyboard comes and goes by a finger and by its button, five lines, an answer meanwhile; in the middle of the messages; two messages one after the other; lost answers, refusals, no network, "Retry" and "Discard"; the home screen and the way back right after "Send"; the first message of a room; a room that is closed for writing or loses its encryption while a text stands in the field |
+| `19-write-dark-ru` | dark, Russian: every state of the lower end of a room: the field empty, with one line, five and three scripts, "Send" waiting, failed messages, the error, each sentence in place of the field, the question, who is typing, the button to the newest, the open lock |
+| `20-write-largest-th` | light, Thai, the largest text: the same, and landscape |
 
 The tree is checked, and of the pixels only the numbers of rooms and folded sections and the letter of one's
 own avatar, which has 4.5:1 on its ground as drawn: "I agree" can be reached by scrolling, a field and its
@@ -812,6 +815,14 @@ after it, not over it.
 A picture with avatars waits until the server was asked for each one that is seen and its colour and letter are
 the server's (`needAvatars`, which knows the names of the mock's scene `rooms`). Pass 11 finds lines by their
 identifiers and reads the whole list after each choice of the display.
+
+The walks that write (`Writing.swift`, `MockWriting.swift`) compare at the end of each test of pass 18, and wherever
+something was sent in 19 and 20, what the server was sent (`expectServer`): each request with its text and whether it was
+stored, in their order, and the person's messages in the room as `rooms.history` gives them, by id, each once. `needSent`
+goes by the row's words. With the keyboard they look at every frame (`expectNewestWhole`): the newest message ends above the
+composer, no place between the lines is empty, and at rest the composer stands on the keyboard. In the middle of the
+messages no line moves for it. What is typed is well spelt: a word that was sent as it was typed goes into the simulator's
+own dictionary, which then corrects it no more. "Retry" that waits is told by the row's words, never by its buttons.
 
 What a walk presses in the search: `app.searchFields.firstMatch` opens it, the button in the field clears it, and
 the round one beside it cancels. The system gives none of them an identifier, and their names follow its
@@ -860,6 +871,9 @@ instead. Four more have a likely cause, not a proven one:
   | 15 | 34 | 9 |
   | 16 | 9 | 9 |
   | 17 | 17 | 9 |
+  | 18 | 110 | 21 |
+  | 19 | 168 | 39 |
+  | 20 | 9 | 9 |
 
 - Clipped text of exactly two lines, in Thai only: "Loading rooms" and the keychain's sentence. They are whole
   in the pictures; the audit seems to break Thai lines elsewhere than the system does.

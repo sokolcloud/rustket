@@ -100,9 +100,12 @@ extension Walk {
         // A swipe begins in the middle of the list, where at the largest text the bar over unread messages can lie.
         guard !free.contains(CGPoint(x: whole.midX, y: whole.midY)) else { return list.swipeDown(velocity: 6000) }
         let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+        // Between that bar and the field for a message the way is short: a finger that is down for less than a
+        // twentieth of a second moves nothing.
+        let speed = min(6000, (free.height - 30) * 20)
         origin.withOffset(CGVector(dx: free.midX, dy: free.minY + 20)).press(
             forDuration: 0, thenDragTo: origin.withOffset(CGVector(dx: free.midX, dy: free.maxY - 10)),
-            withVelocity: 6000, thenHoldForDuration: 0)
+            withVelocity: XCUIGestureVelocity(speed), thenHoldForDuration: 0)
     }
 
     /// As a hand that wants to get on: 250 points in a tenth of a second.
