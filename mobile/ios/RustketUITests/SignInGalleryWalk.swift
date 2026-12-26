@@ -44,6 +44,11 @@ final class SignInGalleryWalk: WalkCase {
         guard walk.pass.hasPrefix("6") else { return }
         try await walk.turn()
         try await walk.shoot("form-06-landscape", to: walk.button("login.submit"))
+        // The field grows with its first letter, which here comes long after the keyboard.
+        let field = walk.element("login.password")
+        XCTAssertTrue(walk.reach(field), "login.password cannot be reached by scrolling")
+        try await walk.openKeyboard(field, "login.password")
+        try await Task.sleep(for: .seconds(3))
         try await walk.fill("login.password", Mock.password)
         try await walk.expectAboveKeyboard(["login.password"])
         try await walk.shoot("form-07-landscape-keyboard")

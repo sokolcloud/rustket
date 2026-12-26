@@ -739,8 +739,13 @@ token could stand in it. The mock's page is tapped as a person does. Lines `page
 that it took more than 15 seconds to come, lines `confirmation` that the machine was too slow to see its
 "Sign in" off. Lines `typing`, in every pass, say that a field did not take at once what was typed; lines
 `keyboard`, that a tap on a field opened none and was made again. One now and then is the simulator's; the same
-field in several runs is a fault of the form. The same holds of a line `terms.agree`, a tap on "I agree" that did
-nothing; passes 1 to 3, whose subject the terms are, tap once.
+field in several runs is a fault of the form.
+The app writes down where every finger came down in it (`RUSTKET_UI_TOUCHES`). A tap by `Walk.tap` that left nothing
+there never came to the app: it is made again, with a line `lost tap`, and is the simulator's. One that came is never
+made again. A walk that waits in vain has a line `stuck-<test>` with the number of fingers so far and the place of the
+last. After `Walk.tap` that one is the tap's: within the button in the tree of that name, the app lost the tap; beside
+it, the page moved between the walk's look and the finger. Alerts, menus and a few buttons are tapped directly: there the
+last finger can be an earlier one.
 A walk's `tearDown` is not `async`: a tap or a typing that fails ends the test on the main thread, and an
 `async` end waits there for itself, for as long as the step has time.
 The line `return` in pass 8 says how often the walk looked before the strip was back: 0 means that the machine
@@ -762,6 +767,8 @@ Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOp
   for every thirtieth: its number and time, how the list moves and where the finger is, whether the app is
   active, the part that nothing lies over, and the id, top and bottom of each line. In the simulator the file is one
   of the Mac's.
+- `RUSTKET_UI_TOUCHES=<file>`: writes a line for each finger that comes down in a window of the app: its place, in
+  points.
 - `RUSTKET_UI_MEMORY=1`: the rooms and "My account" say that the keychain cannot be used; nothing else
   changes.
 

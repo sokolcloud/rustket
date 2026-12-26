@@ -66,6 +66,6 @@ extension Walk {
             isReached = reach(button)
         }
         XCTAssertTrue(isReached, "\(id) cannot be reached by scrolling", file: file, line: line)
-        button.tap()
+        try await touch(button, id)
     }
 }
