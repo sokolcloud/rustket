@@ -380,24 +380,27 @@ final class TextStore {
     func save() -> Task<Void, Never> {
         timer?.cancel()
         timer = nil
-        guard let files, written < revision, latest.value != nil else { return work ?? Task {} }
-        return next { store in
-            // The one before this has taken it along.
-            guard store.written < store.revision else { return }
-            store.stays.writeBegins()
-            do {
-                guard let value = try await files.write(store.server, store.latest) else { return }
-                store.written = max(store.written, value.revision)
-                (store.hasFailed, store.hasToDelete) = (false, false)
-                store.stays.hold(value.texts, revision: value.revision)
-                guard store.owners.writes == value.texts.user else { return }
-                store.onDisk = value.texts
-                // A room may have become unsure since the bytes were there: what they have of it stays.
-                store.change()
-                store.saveSoon()
-            } catch {
-                store.failed("saved", error)
-            }
+        guard files != nil, written < revision, latest.value != nil else { return work ?? Task {} }
+        return next { await $0.writeNow() }
+    }
+
+    private func writeNow() async {
+        // The one before this has taken it along.
+        guard let files, written < revision else { return }
+        stays.writeBegins()
+        do {
+            guard let value = try await files.write(server, latest) else { return }
+            // Also back: `open()` may have called written what this one did not have.
+            written = value.revision
+            (hasFailed, hasToDelete) = (false, false)
+            stays.hold(value.texts, revision: value.revision)
+            guard owners.writes == value.texts.user else { return }
+            onDisk = value.texts
+            // A room may have become unsure since the bytes were there: what they have of it stays.
+            change()
+            saveSoon()
+        } catch {
+            failed("saved", error)
         }
     }
 
@@ -441,7 +444,14 @@ final class TextStore {
         } catch {
             hasToDelete = true
             failed("deleted", error)
+            return
         }
+        // The write before it may have taken what whoever is here now has typed. Within this step: who waits for the
+        // deletion waits for that too.
+        onDisk = nil
+        guard let texts = latest.value?.texts, texts != KeptTexts(user: texts.user) else { return }
+        written = min(written, revision - 1)
+        await writeNow()
     }
 
     private func look() {

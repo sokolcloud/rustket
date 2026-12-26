@@ -1,0 +1,238 @@
+import RustketCore
+import XCTest
+
+@testable import RustketKit
+
+/// Texts that change hands in any order, before, during and after a write, against a plain model of what the file must
+/// and may hold. The words are numbers, so a failure may name them, with the seed that makes it again.
+@MainActor
+final class TextOrderTests: XCTestCase {
+    private struct Sent {
+        let number: Int
+        let rid: String
+        let words: [String]
+        var id: String?
+    }
+
+    /// Each about 5 ms.
+    private static let seeds: ClosedRange<UInt64> = 1...200
+
+    private let rids = ["r1", "r2"]
+    private var drafts: [String: [String]] = [:]
+    private var messages: [Sent] = []
+    private var level: [String: RoomSecrecy.Level] = [:]
+    /// Words that were in a room while it was plain.
+    private var may: Set<String> = []
+    /// Words that the file had when all was quiet last.
+    private var must: Set<String> = []
+    private var words = 0
+    private var trail: [String] = []
+    private var user = "u"
+
+    func testOnePerson() async { await play(withPeople: false) }
+
+    func testPeopleWhoComeAndGo() async { await play(withPeople: true) }
+
+    private func play(withPeople: Bool) async {
+        for seed in Self.seeds {
+            (drafts, messages, level, may, must) = ([:], [], [:], [], [])
+            (words, trail, user) = (0, [], "u")
+            guard await game(seed, withPeople: withPeople) else { return }
+        }
+    }
+
+    private func game(_ seed: UInt64, withPeople: Bool) async -> Bool {
+        var dice = Dice(state: seed &* 7919)
+        let files = MemoryFiles()
+        var store = await start(files)
+        func steps(_ most: Int) {
+            for _ in 0..<Int.random(in: 0...most, using: &dice) { step(store, &dice, withPeople: withPeople) }
+        }
+        for _ in 0..<Int.random(in: 3...8, using: &dice) {
+            steps(3)
+            let place = MemoryFiles.Place.allCases.randomElement(using: &dice)!
+            let gate = files.hold(place)
+            files.refuse(Int.random(in: 0..<5, using: &dice) == 0)
+            trail.append("held \(place)")
+            let task = store.save()
+            // There may be nothing to write.
+            for _ in 0..<50 where !files.isReached { await Task.yield() }
+            steps(4)
+            trail.append("opened")
+            gate.open()
+            if Bool.random(using: &dice) { await task.value }
+            steps(2)
+            await task.value
+            files.refuse(false)
+            await store.idle()
+            store.readAgain()
+            await quiet(store)
+            trail.append("quiet")
+            let faults = faults(files.stored)
+            guard faults.isEmpty else {
+                XCTFail("seed \(seed): \(faults) after \(trail)")
+                return false
+            }
+            let count = files.writes
+            await quiet(store)
+            XCTAssertEqual(files.writes, count, "seed \(seed) writes again")
+            if Int.random(in: 0..<6, using: &dice) == 0 {
+                trail.append("new start")
+                store = await start(files)
+                read(files.stored, store, seed)
+            }
+        }
+        return true
+    }
+
+    private func start(_ files: MemoryFiles) async -> TextStore {
+        let store = TextStore(server: "a", files: files, clock: ManualClock().model, log: { _ in })
+        store.signedIn(user)
+        await store.idle()
+        return store
+    }
+
+    private func quiet(_ store: TextStore) async {
+        for _ in 0..<3 { await store.save().value }
+        await store.idle()
+    }
+
+    // The model
+
+    private func memory(_ rid: String) -> [String] {
+        (drafts[rid] ?? []) + messages.filter { $0.rid == rid }.flatMap(\.words)
+    }
+
+    private func split(_ text: String) -> [String] { text.isEmpty ? [] : text.components(separatedBy: "\n") }
+
+    private var typed: [String: String] { drafts.mapValues { $0.joined(separator: "\n") } }
+
+    private func step(_ store: TextStore, _ dice: inout Dice, withPeople: Bool) {
+        let rid = rids.randomElement(using: &dice)!
+        let kind = Int.random(in: 0..<(withPeople ? 17 : 13), using: &dice)
+        trail.append("\(kind) \(rid)")
+        switch kind {
+        case 0, 1, 2:
+            words += 1
+            drafts[rid, default: []].append("w\(words)")
+            if level[rid] ?? .plain == .plain { may.insert("w\(words)") }
+            store.typed(rid, typed[rid]!)
+        case 3:
+            must.subtract(drafts.removeValue(forKey: rid) ?? [])
+            store.typed(rid, "")
+        case 4, 5:
+            guard let text = typed[rid], let number = store.took(rid, text, rest: "") else { return }
+            messages.append(Sent(number: number, rid: rid, words: drafts.removeValue(forKey: rid) ?? []))
+        case 6, 7:
+            guard let index = messages.indices.randomElement(using: &dice) else { return }
+            let one = messages.remove(at: index)
+            drafts[one.rid] = one.words + (drafts[one.rid] ?? [])
+            store.returned(one.number, one.rid, typed[one.rid]!)
+        case 8:
+            guard let index = messages.indices.randomElement(using: &dice) else { return }
+            let one = messages.remove(at: index)
+            must.subtract(one.words)
+            store.ended(one.number)
+        case 9:
+            guard let index = messages.indices.randomElement(using: &dice), messages[index].id == nil else { return }
+            let id = "id\(messages[index].number)"
+            messages[index].id = id
+            store.noted(messages[index].number, id, isWatched: Bool.random(using: &dice))
+        case 10: learn(store, rid, .plain)
+        case 11: learn(store, rid, Int.random(in: 0..<4, using: &dice) == 0 ? .secret : .unsure)
+        case 12:
+            store.sessionEnded(typed)
+            store.signedIn(user)
+        case 13, 14:
+            store.signedOut()
+            (drafts, messages, must) = ([:], [], [])
+            if Bool.random(using: &dice) { user = user == "u" ? "v" : "u" }
+            if Bool.random(using: &dice) { store.readAgain() }
+            store.entered()
+            store.signedIn(user)
+        case 15:
+            store.sessionEnded(typed)
+            (drafts, messages, must) = ([:], [], [])
+            user = user == "u" ? "v" : "u"
+            store.signedIn(user)
+        default: store.readAgain()
+        }
+    }
+
+    private func learn(_ store: TextStore, _ rid: String, _ next: RoomSecrecy.Level) {
+        let header =
+            switch next {
+            case .plain: Records.header()
+            case .unsure: Records.header(send: .askUnencrypted(why: .roomOff, keyLocked: false))
+            case .secret: Records.header(encrypted: true)
+            }
+        _ = store.saw(rid, header, isFresh: true)
+        let new = next == .unsure ? max(level[rid] ?? .plain, .unsure) : next
+        level[rid] = new
+        if new == .plain { may.formUnion(memory(rid)) }
+        if new == .secret {
+            may.subtract(memory(rid))
+            must.subtract(memory(rid))
+        }
+        XCTAssertEqual(store.secrecy(rid), new)
+    }
+
+    private func faults(_ file: KeptTexts?) -> [String] {
+        var (seen, faults): ([String], [String]) = ([], [])
+        if let file, file.user != user { faults.append("of somebody else") }
+        for rid in rids {
+            let draft = split(file?.drafts[rid]?.text ?? "")
+            if draft != (drafts[rid] ?? []).filter(draft.contains) { faults.append("\(rid) the draft") }
+            var all = draft
+            for message in file?.messages.filter({ $0.rid == rid }) ?? [] {
+                let its = split(message.text)
+                all += its
+                // By its words: a real file has no numbers.
+                if let mine = messages.first(where: { $0.rid == rid && Set(its).isSubset(of: $0.words) }) {
+                    if mine.id != message.id { faults.append("\(rid) an id") }
+                } else {
+                    faults.append("\(rid) a message that is gone")
+                }
+            }
+            seen += all
+            let here = memory(rid)
+            switch level[rid] ?? .plain {
+            case .plain: if Set(all) != Set(here) { faults.append("\(rid) plain: \(all) for \(here)") }
+            case .unsure:
+                if !may.isSuperset(of: all) { faults.append("\(rid) unsure: something new") }
+                if !must.intersection(here).isSubset(of: all) { faults.append("\(rid) unsure: something lost") }
+            case .secret: if !all.isEmpty { faults.append("\(rid) secret") }
+            }
+        }
+        if Set(seen).count != seen.count { faults.append("twice") }
+        must = Set(seen)
+        return faults
+    }
+
+    /// Another process has read the file.
+    private func read(_ file: KeptTexts?, _ store: TextStore, _ seed: UInt64) {
+        level = [:]
+        drafts = (file?.drafts ?? [:]).mapValues { split($0.text) }
+        messages = []
+        for rid in rids {
+            let left = store.left(rid).reversed()
+            messages += left.map { Sent(number: $0.number, rid: rid, words: split($0.text), id: $0.id) }
+            XCTAssertEqual(store.draft(rid), file?.drafts[rid]?.text, "seed \(seed)")
+            XCTAssertEqual(left.count, file?.messages.filter { $0.rid == rid }.count ?? 0, "seed \(seed)")
+            may.formUnion(memory(rid))
+        }
+    }
+}
+
+private struct Dice: RandomNumberGenerator {
+    var state: UInt64
+
+    mutating func next() -> UInt64 {
+        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        var x = state
+        x ^= x >> 33
+        x = x &* 0xff51_afd7_ed55_8ccd
+        x ^= x >> 33
+        return x
+    }
+}

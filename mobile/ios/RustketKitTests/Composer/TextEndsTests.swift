@@ -19,6 +19,15 @@ final class TextEndsTests: KeptTextsTestCase {
         return (room, composer, gate)
     }
 
+    /// What is typed is on its way to the disk, which does not answer before the gate is open. The app is in front.
+    private func heldWrite() async throws -> Gate {
+        let gate = disk.hold(.write)
+        app.scene(.inactive)
+        app.scene(.active)
+        try await waitUntil("at the gate") { disk.calls.last == .write }
+        return gate
+    }
+
     private func signIn(_ user: String, _ revision: UInt64) async throws {
         a.set(Records.state(revision, phase: .signedIn, connection: .online, user: user))
         try a.publish()
@@ -163,7 +172,57 @@ final class TextEndsTests: KeptTextsTestCase {
         _ = app.messages.current.map { app.messages.close($0.id) }
     }
 
+    /// The write from before the sign-out takes along what is typed after it, and the deletion comes behind that write.
+    func testWhatIsTypedAfterARefusedSignOutWhileTheDiskIsSlow() async throws {
+        type("Walnuts", try await open().model.writing.composer)
+        let gate = try await heldWrite()
+        a.onLogout { throw FfiError.Timeout }
+        let end = FakeLife.Outcome { await self.account.signOut() }
+        try await waitUntil("refused") {
+            clock.advance(by: TextStore.patience)
+            return end.value != nil
+        }
+        leave()
+        type("Pecans", try await open().model.writing.composer)
+        gate.open()
+        try await written()
+        has("Walnuts", false)
+        has("Pecans")
+        _ = app.messages.current.map { app.messages.close($0.id) }
+        _ = log.taken()
+    }
+
     // The server ends the session
+
+    /// Written, emptied while the disk has not answered; the same person is back before it does.
+    func testADraftThatWasEmptiedDuringAWriteStaysAway() async throws {
+        let composer = try await open().model.writing.composer
+        type("Walnuts", composer)
+        let gate = disk.hold(.wrote)
+        app.scene(.inactive)
+        app.scene(.active)
+        try await waitUntil("the bytes") { disk.holds("Walnuts") }
+        type("", composer)
+        try await sessionEnds()
+        try await signIn("alice", 20)
+        gate.open()
+        try await written()
+        try await pause()
+        XCTAssertFalse(isMarked())
+        has("Walnuts", false)
+        // And no write follows another without end.
+        let count = disk.count(.write)
+        for _ in 1...3 {
+            app.scene(.inactive)
+            app.scene(.active)
+            try await pause()
+        }
+        XCTAssertEqual(disk.count(.write), count)
+        try await restart()
+        let after = try await open().model.writing.composer
+        try await quietWindow(0.05)
+        XCTAssertTrue(after.text == "", "after a new start")
+    }
 
     func testTheSamePersonFindsEverythingAgain() async throws {
         let (room, composer, gate) = try await typed()
@@ -305,6 +364,72 @@ final class TextEndsTests: KeptTextsTestCase {
         try await quietWindow(0.05)
         has("Pecans")
         _ = log.taken()
+    }
+
+    /// A write waits when the app is in front again: what it brings is not what had to go.
+    func testADeletionThatIsMadeUpForBehindAWrite() async throws {
+        type("Walnuts", try await open().model.writing.composer)
+        try await pause()
+        try await sessionEnds()
+        try await written()
+        try disk.opens(false)
+        try await signIn("bob", 20)
+        try await waitUntil("refused") { !log.taken().isEmpty }
+        let composer = try await open().model.writing.composer
+        try disk.opens(true)
+        let count = disk.count(.delete)
+        type("Pecans", composer)
+        let gate = try await heldWrite()
+        gate.open()
+        try await written()
+        has("Walnuts", false)
+        has("Pecans")
+        XCTAssertEqual(disk.count(.delete), count, "it is theirs by now")
+        _ = log.taken()
+    }
+
+    /// The write from before takes along what the next person has typed, and the deletion comes behind that write.
+    func testWhatTheNextPersonTypesWhileTheDiskIsSlow() async throws {
+        type("Walnuts", try await open().model.writing.composer)
+        let write = try await heldWrite()
+        let delete = disk.hold(.delete)
+        try await sessionEnds()
+        try await signIn("bob", 20)
+        type("Pecans", try await open().model.writing.composer)
+        write.open()
+        try await waitUntil("at the deletion") { disk.calls.last == .delete }
+        has("Pecans")
+        // He leaves the app, whose time lasts until his text is there again.
+        let task = try XCTUnwrap(app.scene(.background))
+        let end = FakeLife.Outcome { await task.value }
+        try await waitUntil("suspended") { core.life.calls.last == "suspend" }
+        try await quietWindow(0.05)
+        XCTAssertNil(end.value, "the background waits for the disk")
+        let again = disk.hold(.write)
+        delete.open()
+        try await waitUntil("written again") { disk.calls.last == .write }
+        try await quietWindow(0.05)
+        XCTAssertNil(end.value, "and for this write")
+        again.open()
+        try await waitUntil("over") { end.value != nil }
+        has("Walnuts", false)
+        has("Pecans")
+        try await self.end()
+        try await start(user: "bob")
+        let after = try await open().model.writing.composer
+        try await waitUntil("there") { after.text == "Pecans" }
+    }
+
+    func testADeletionWithNothingTypedSinceWritesNothing() async throws {
+        type("Walnuts", try await open().model.writing.composer)
+        let gate = try await heldWrite()
+        try await sessionEnds()
+        try await signIn("bob", 20)
+        gate.open()
+        try await written()
+        XCTAssertEqual(disk.calls.last, .delete)
+        XCTAssertEqual(disk.count(.write), 1)
+        XCTAssertEqual(disk.names, [])
     }
 
     /// Nothing was typed since: nobody writes over the file.

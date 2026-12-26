@@ -38,6 +38,8 @@ final class Unsent {
         self.log = log
     }
 
+    var now: TimelineSnapshot? { room() }
+
     func look(_ room: TimelineSnapshot) {
         hasPage = room.firstPageLoaded && !room.savedRows
         go()

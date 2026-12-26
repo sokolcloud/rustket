@@ -60,8 +60,9 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
 
     func noted(_ number: Int, _ id: String, in room: TimelineSnapshot) {
         store.noted(number, id, isWatched: isWatched)
-        // Its end may have come before its id. While nobody watches, these are the last rows of a closed handle.
-        store.saw(rid, isWatched ? room.rows : room.rows.filter { $0.delivery == .sent })
+        // Its end may have come before its id. The handle of the call may be closed, and `room` the last it had: the
+        // one that is open now knows better, and while nobody watches only what was sent counts.
+        store.saw(rid, isWatched ? (unsent?.now ?? room).rows : room.rows.filter { $0.delivery == .sent })
     }
 
     func returned(_ number: Int) {

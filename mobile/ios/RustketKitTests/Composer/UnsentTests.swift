@@ -265,6 +265,40 @@ final class UnsentTests: KeptTextsTestCase {
         XCTAssertTrue(account.hasTexts())
     }
 
+    /// The room is open again by then, and that handle knows more than the closed one.
+    func testAnIdThatComesWhenTheRoomIsOpenAgain() async throws {
+        for delivery in [Delivery.sent, Self.failure] {
+            let (model, room) = try await open()
+            let gate = Gate()
+            room.onSent { await gate.pass() }
+            tap("Walnuts", model.writing.composer)
+            try await waitUntil("a row") { room.snapshot().onItsWay.count == 1 }
+            leave()
+            clock.advance(by: OutLine.longest)
+            try await waitUntil("let go of") { room.count("detach") == 1 }
+            _ = try said()
+            let row = Records.message("own-1", body: RowRecords.plain("Walnuts"), mine: true, delivery: delivery)
+            app.open(.room(rid: "general"))
+            let next = try XCTUnwrap(app.room("general"))
+            try await waitUntil("open") { next.phase == .open && a.opened.count == 2 }
+            try a.opened[1].publish(Records.timeline([row], version: 200))
+            // The rows are seen before the id is known.
+            try await quietWindow(0.05)
+            gate.open()
+            try await waitUntil("noted") { disk.holds("own-1") || disk.names.isEmpty }
+            try await written()
+            if delivery == .sent {
+                XCTAssertEqual(disk.names, [], "the server has it")
+                leave()
+                try await quietWindow(0.05)
+                XCTAssertFalse(isMarked(), "the mark of a message that is sent")
+            } else {
+                XCTAssertTrue(account.hasTexts(), "it has failed")
+            }
+            try await restart { try? FileManager.default.removeItem(at: disk.file("a.json")) }
+        }
+    }
+
     // After a new start
 
     func testWhatTheServerHasGoesAndWhatItDoesNotComesBack() async throws {

@@ -698,10 +698,11 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
 - **Around a send** the message is written before its call, for which the call waits at most a second: a full or slow disk
   stops no message. A message that the store knows is in one of three states: on its way, failed, or left behind by a
   process or a session that ended.
-- **Whose it is.** `TextOwners` decides: the texts belong to a user id. Nothing of them is shown, marked, counted or
-  written over before the core has said who is signed in. Another user id deletes the file. What was typed before the
-  file was read stands behind what it holds. A deletion that the disk refuses is made up for when the app is in front
-  and when somebody signs in, whoever it is; what is theirs is written after it.
+- **Whose it is.** `TextOwners` decides: the texts belong to a user id. Nothing of them is shown, marked or
+  written over before the core has said who is signed in; only the question before leaving counts them. Another user
+  id deletes the file. What was typed before the file was read stands behind what it holds. A deletion that the disk
+  refuses is made up for when the app is in front and when somebody signs in, whoever it is. After every deletion what
+  is theirs is written again.
 - **After a start** a draft is in its field and has its mark in the room list. A message comes back only when somebody
   opens the room, has a connection and sees the first page (`Unsent`): if its row is there, that says what became of it;
   else the server is asked, once for each message and visit. If it has the message, nothing is said. If not, the text is
@@ -741,6 +742,8 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   when the app is in front. At a start the files of workspaces that the core does not know are deleted, unless it knows
   none.
 - Known: when the file of a removed workspace cannot be deleted, nobody tries again before the next start.
+- Known: when the disk refuses the deletion at a sign-out and the app ends before it is made up for, nobody tries again
+  after the start. The same person who signs in again finds the drafts; for somebody else the file is deleted unseen.
 - Known: when the system kills the app with the field open, the last half second of typing may be gone.
 - Known: a text in a room that is encrypted lives only until the app is closed, as does one of more than 1 MiB.
 
