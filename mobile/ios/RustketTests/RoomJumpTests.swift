@@ -59,9 +59,9 @@ final class RoomJumpTests: RoomReadingTestCase {
     }
 
     /// So high between the bars, which are others on each phone, and the field.
-    private func openLow(_ height: CGFloat) async throws {
+    private func openLow(_ height: CGFloat, _ size: UIContentSizeCategory = .accessibilityMedium) async throws {
         let low = Records.timeline(rows(0..<100, lines: 0), divider: "50", reading: .firstUnread, first: "50")
-        try await open(low, .accessibilityMedium)
+        try await open(low, size)
         let page = try XCTUnwrap(stage.page)
         // The home indicator can keep its place or lose it with the window's height.
         for _ in 1...2 {
@@ -72,9 +72,11 @@ final class RoomJumpTests: RoomReadingTestCase {
         }
     }
 
-    /// The bar has just room. When it goes, the typing line has: the free area is a higher and another one.
+    /// The bar has room and the typing line has none. When the bar goes, that line has: the free area is a higher and
+    /// another one.
     func testTheBarThatGoesLeavesTheMessageWhole() async throws {
-        try await openLow(199)
+        // The bar and the row that the list keeps are 44 points each, the typing line has 20.
+        try await openLow(105, .large)
         let before = try stage.now().free
         try await tap("bar.jump")
         try await waitUntil("the message") { self.toldEver.contains("50") }
@@ -180,6 +182,52 @@ final class RoomJumpTests: RoomReadingTestCase {
         XCTAssertFalse(reading.isJumping)
         letGo()
         gate.open()
+    }
+
+    /// The core catches up while the older page is on its way, and names no message then.
+    func testTheBarStaysWhileTheWayGoesOn() async throws {
+        func older(_ reading: RoomReading, from first: Int = 100, _ version: UInt64) -> TimelineSnapshot {
+            Records.timeline(rows(first..<200), more: true, reading: reading, version: version)
+        }
+        func bar() -> [Ear.Element] { Ear.elements(stage.window).filter { $0.id.hasPrefix("bar.") } }
+        func said(_ bar: [Ear.Element]) -> [String] {
+            bar.map { "\($0.id), \($0.label), \($0.object.accessibilityValue ?? ""), \($0.object.accessibilityFrame)" }
+        }
+        try await open(older(.olderMessages, 1))
+        let gate = Gate()
+        // A room that waits for its page is never closed.
+        defer { gate.open() }
+        room.onOlder([older(.catchingUp, from: 50, 3)], at: gate)
+        let reading = try XCTUnwrap(stage.model).reading
+        let texts = stage.shown.texts
+        let still = bar()
+        let (labels, frames) = (still.map(\.label), still.map(\.object.accessibilityFrame))
+        try await tap("bar.jump")
+        try await waitUntil("the ring") {
+            bar().first?.object.accessibilityValue == texts.resolve(L10n.room_timeline_loading)
+        }
+        let before = bar()
+        let words = said(before)
+        XCTAssertEqual(before.map(\.label), labels)
+        XCTAssertEqual(before.map(\.object.accessibilityFrame), frames)
+
+        try await stage.publish(older(.catchingUp, 2), in: room)
+        try await rest()
+        XCTAssertTrue(reading.isJumping)
+        XCTAssertEqual(said(bar()), words)
+        XCTAssertTrue(zip(bar(), before).allSatisfy { $0.object === $1.object }, "another element")
+        try await tap("bar.jump")
+        try await rest()
+        XCTAssertTrue(reading.isJumping)
+        XCTAssertEqual(room.count("older"), 1)
+        XCTAssertEqual(said(bar()), words)
+
+        gate.open()
+        try await waitUntil("the end of the way") { !reading.isJumping }
+        try await rest()
+        XCTAssertEqual(bar().map(\.id), ["bar.words", "bar.read"])
+        XCTAssertEqual(bar().first?.label, texts.resolve(L10n.room_timeline_unread))
+        XCTAssertEqual(bar().first?.object.accessibilityValue ?? "", "")
     }
 
     func testTheWayToTheNewestMessage() async throws {
@@ -322,16 +370,32 @@ final class RoomJumpTests: RoomReadingTestCase {
         }
     }
 
-    /// A phone that is turned at the largest text has no room for the bar.
+    /// A phone that is turned at the largest text has little room: the bar is there as long as the list keeps its row
+    /// beside it, and never over it.
     func testTheBarOfATurnedPhone() async throws {
+        func bar() -> [String] { Ear.elements(stage.window).map(\.id).filter { $0.hasPrefix("bar.") } }
+        let all = ["bar.jump", "bar.read"]
         try await open(unread(3, of: 60), .accessibilityExtraExtraExtraLarge)
-        XCTAssertNotNil(Ear.element("bar.read", in: stage.window))
+        XCTAssertEqual(bar(), all)
         try await stage.turn(.landscapeRight)
         try await rest()
+        let whole = stage.window.frame
+        // Higher than any phone is when it is turned: how much room there is does not hang on this one.
+        stage.window.frame.size.height = 460
+        try await rest()
+        XCTAssertEqual(bar(), all)
+        while bar() == all, stage.window.frame.height > 100 {
+            let frame = try XCTUnwrap(Ear.element("bar.jump", in: stage.window)).object.accessibilityFrame
+            XCTAssertLessThanOrEqual(frame.maxY, try stage.now().free.lowerBound + 2, "it lies over the messages")
+            stage.window.frame.size.height -= 10
+            try await stage.frames(8)
+        }
+        XCTAssertEqual(bar(), [])
         XCTAssertNotNil(stage.model?.reading.bar)
-        XCTAssertEqual(Ear.elements(stage.window).map(\.id).filter { $0.hasPrefix("bar.") }, [])
+        XCTAssertFalse(try XCTUnwrap(stage.controller).view.isHidden, "the list went first")
+        stage.window.frame = whole
         try await stage.turn(.portrait)
-        try await waitUntil("the bar again") { Ear.element("bar.read", in: self.stage.window) != nil }
+        try await waitUntil("the bar again") { bar() == all }
     }
 
     func testTheOrderByEar() async throws {

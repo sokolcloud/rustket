@@ -60,6 +60,11 @@ public enum SpokenRules {
     /// `what` of the thing called `name`, whose name stands beside it on screen.
     public static func about(_ name: String, _ what: String) -> String { "\(name): \(what)" }
 
+    /// The line of the bar over unread messages: its title, and the words it shows where they are others.
+    public static func unreadBar(_ title: String, _ words: String) -> String {
+        words == title ? title : RowRules.joined([title, words])
+    }
+
     /// A sentence as it is announced: trimmed; nil when nothing is left.
     public static func said(_ text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

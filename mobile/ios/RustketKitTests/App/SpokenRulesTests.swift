@@ -100,6 +100,12 @@ final class SpokenRulesTests: XCTestCase {
         XCTAssertEqual(SpokenRules.rooms(workspace: " \n", texts: .english), "Rooms")
     }
 
+    func testTheUnreadBarSaysNoWordsTwice() {
+        XCTAssertEqual(SpokenRules.unreadBar("3 unread messages", "3 unread messages"), "3 unread messages")
+        XCTAssertEqual(
+            SpokenRules.unreadBar("Unread messages", "Jump to first unread"), "Unread messages, Jump to first unread")
+    }
+
     /// Android's `aFieldsHintIsSaidOnceSomethingIsTyped`.
     func testAFieldsHintIsSaidOnceSomethingIsTyped() {
         XCTAssertNil(SpokenRules.hint("", "Message"))

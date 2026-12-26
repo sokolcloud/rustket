@@ -54,6 +54,8 @@ public final class ReadingModel {
     @ObservationIgnored private var waitedLong = false
     @ObservationIgnored private var waitTimer: Task<Void, Never>?
     @ObservationIgnored private var jump: UnreadJump?
+    /// The bar as it was when the last jump began.
+    @ObservationIgnored private var barAtTap: UnreadBar?
     /// A message to go to, once the timeline that has it is drawn.
     @ObservationIgnored private var found: (line: String, epoch: UInt64, version: UInt64)?
     /// What a link or a quote names, until the list has gone there. It outlives the background, and a room that is
@@ -97,7 +99,8 @@ public final class ReadingModel {
     public var bar: UnreadBar? {
         guard let facts else { return nil }
         let row = around.row()
-        return UnreadBarRules.bar(kind: row?.kind, count: row?.indicator.count ?? 0, facts)
+        let now = UnreadBarRules.bar(kind: row?.kind, count: row?.indicator.count ?? 0, facts)
+        return UnreadBarRules.shown(now, atTap: isJumping ? barAtTap : nil)
     }
 
     /// The words of the button to the newest message; nil: there is none.
@@ -116,6 +119,7 @@ public final class ReadingModel {
         let jump = UnreadJump(
             clock: around.clock, timeline: { [weak self] in self.flatMap { $0.isHeld ? nil : $0.newest } }, page: page,
             ended: { [weak self] in self?.jumped($0) })
+        barAtTap = bar
         self.jump = jump
         jump.start()
         showJump()

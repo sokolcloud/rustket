@@ -481,7 +481,8 @@ there are and what stays in place, the views only draw.
   its height is known, or a line under it would count as seen. The button is no inset: the row under it is still on
   screen. It has a ground of its own, since rows can have any colour.
 - Known: where a short message leaves less room than the button is high, the button waits until the message is gone;
-  at the largest text on a turned phone the bar has no room. At that size a short message can lie over the bar.
+  at the largest text a turned phone less than about 394 points high (404 in Thai) has no room for the bar. At that
+  size a short message can lie over the bar.
 - Known: the bar goes while the page slides under a swipe back or Notification Center is pulled down, and is
   there again afterwards: the room does not count as shown then.
 - Known: a room whose encryption is locked and that has only older messages is not told as open and keeps its mark
@@ -593,7 +594,7 @@ What the walks find on the pages by its identifier:
 | `timeline.top`, `timeline.older` | its first line, and "Load older messages" in it |
 | `day.<yyyy-MM-dd>`, `divider`, `row.<message id>` | its other lines |
 | `row.<message id>.retry`, `row.<message id>.discard` | the buttons of a message that did not go out, within its row; a UI test still finds them under the ring: the end of the row's label tells |
-| `bar.unread` | the bar over unread messages, with `bar.jump` (not always there) and `bar.read` |
+| `bar.unread` | the bar over unread messages, its words `bar.jump`, or `bar.words` where nothing can be jumped to, and its ticks `bar.read` |
 | `way` | the thin line while a link or a quote is followed |
 | `readrule.seen`, `readrule.open` | the two choices of "Mark rooms as read" in "My account" |
 | `button.newest` | the way to the newest message; its label: how many are new |

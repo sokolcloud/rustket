@@ -382,9 +382,9 @@ final class ReadingModelTests: XCTestCase {
         let three = Indicator(count: 3, variant: nil, dot: false, highlighted: true, marked: true)
         row = Records.row("general", kind: .direct, indicator: three)
         try await start(timeline(1...50, first: 5))
-        XCTAssertEqual(reading.bar?.text, L10n.room_timeline_unread_count(count: 3))
+        XCTAssertEqual(reading.bar?.title, L10n.room_timeline_unread_count(count: 3))
         row = Records.row("general", indicator: three)
-        XCTAssertEqual(reading.bar?.text, L10n.room_timeline_unread)
+        XCTAssertEqual(reading.bar?.title, L10n.room_timeline_unread)
     }
 
     /// What is newer than the screen the button counts.
@@ -491,6 +491,33 @@ final class ReadingModelTests: XCTestCase {
         XCTAssertEqual(new(), Self.anew + shown(list.shown.compactMap { Int($0) }))
         XCTAssertTrue(list.shown.contains("30"))
         XCTAssertEqual(messages, [])
+    }
+
+    /// The core catches up meanwhile and names no message, and the count comes or goes.
+    func testTheBarStaysAsItWasDuringAJump() async throws {
+        func direct(_ count: UInt64) -> RoomRow {
+            Records.row(
+                "general", kind: .direct,
+                indicator: Indicator(count: count, variant: nil, dot: false, highlighted: true, marked: true))
+        }
+        for (before, after) in [(3, 0), (0, 3), (3, 4)] as [(UInt64, UInt64)] {
+            row = direct(before)
+            try await start(timeline(101...150, .olderMessages, more: true))
+            let gate = Gate()
+            room.onOlder([], at: gate)
+            let bar = try XCTUnwrap(reading.bar)
+            XCTAssertTrue(bar.canJump)
+            reading.jumpToFirstUnread()
+            row = direct(after)
+            try await publish(timeline(101...150, .catchingUp, more: true))
+            XCTAssertTrue(reading.isJumping)
+            XCTAssertEqual(reading.bar, bar)
+            reading.touched()
+            XCTAssertEqual(reading.bar, UnreadBar(count: after > 0 ? Int64(after) : nil, canJump: false))
+            gate.open()
+            model.close()
+            told = 0
+        }
     }
 
     /// The page that the top of the list has asked for is under way when the jump begins.

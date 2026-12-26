@@ -25,9 +25,15 @@ public struct UnreadBar: Equatable, Sendable, Unprinted {
     /// "Jump to the first unread" can be offered.
     public let canJump: Bool
 
-    public var text: LocalizedText {
+    public var title: LocalizedText {
         count.map { L10n.room_timeline_unread_count(count: $0) } ?? L10n.room_timeline_unread
     }
+
+    /// The one line it shows: a count is worth saying; without one, where a tap goes.
+    public var words: LocalizedText { canJump && count == nil ? L10n.room_timeline_jump_first_unread : title }
+
+    /// What a tap on `words` does, where they do not say it themselves.
+    public var jumpLabel: LocalizedText? { canJump && count != nil ? L10n.room_timeline_jump_first_unread : nil }
 }
 
 enum UnreadBarRules {
@@ -58,6 +64,10 @@ enum UnreadBarRules {
             count: isCounted && count > 0 ? Int64(clamping: count) : nil,
             canJump: facts.hasFirst || facts.reading == .olderMessages)
     }
+
+    /// While the way that a tap began goes on the bar stays as it was then, whatever the core says meanwhile, or it
+    /// goes. `atTap`: nil when there is no way.
+    static func shown(_ now: UnreadBar?, atTap: UnreadBar?) -> UnreadBar? { now == nil ? nil : atTap ?? now }
 
     private static func shows(_ facts: Facts) -> Bool {
         let isElsewhere = !facts.firstBelow && !facts.firstShown

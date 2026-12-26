@@ -49,9 +49,29 @@ final class ReadingRulesTests: XCTestCase {
         }
     }
 
-    func testTheWordsOfTheBar() {
-        XCTAssertEqual(UnreadBar(count: 3, canJump: true).text, L10n.room_timeline_unread_count(count: 3))
-        XCTAssertEqual(UnreadBar(count: nil, canJump: true).text, L10n.room_timeline_unread)
+    /// Android's `theUnreadBarSaysOneLine`.
+    func testTheUnreadBarSaysOneLine() {
+        func said(_ count: Int64?, _ canJump: Bool) -> [String?] {
+            let bar = UnreadBar(count: count, canJump: canJump)
+            let (title, words) = (Texts.english.resolve(bar.title), Texts.english.resolve(bar.words))
+            return [words, bar.jumpLabel.map(Texts.english.resolve), SpokenRules.unreadBar(title, words)]
+        }
+        XCTAssertEqual(said(3, true), ["3 unread messages", "Jump to first unread", "3 unread messages"])
+        XCTAssertEqual(
+            said(nil, true), ["Jump to first unread", nil, "Unread messages, Jump to first unread"])
+        XCTAssertEqual(said(3, false), ["3 unread messages", nil, "3 unread messages"])
+        XCTAssertEqual(said(nil, false), ["Unread messages", nil, "Unread messages"])
+        XCTAssertEqual(UnreadBar(count: 3, canJump: true).title, L10n.room_timeline_unread_count(count: 3))
+        XCTAssertEqual(UnreadBar(count: nil, canJump: true).title, L10n.room_timeline_unread)
+    }
+
+    func testTheBarStaysAsItWasWhileItJumps() {
+        let atTap = UnreadBar(count: nil, canJump: true)
+        for now in [UnreadBar(count: nil, canJump: false), UnreadBar(count: 3, canJump: true)] {
+            XCTAssertEqual(UnreadBarRules.shown(now, atTap: atTap), atTap)
+            XCTAssertEqual(UnreadBarRules.shown(now, atTap: nil), now)
+        }
+        XCTAssertNil(UnreadBarRules.shown(nil, atTap: atTap))
     }
 
     func testHowLongAShortWaitIs() {

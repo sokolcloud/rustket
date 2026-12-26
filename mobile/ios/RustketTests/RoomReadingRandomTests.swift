@@ -51,7 +51,7 @@ final class RoomReadingRandomTests: RoomReadingTestCase {
                     object.responds(to: NSSelectorFromString("accessibilityIdentifier"))
                     ? object.value(forKey: "accessibilityIdentifier") as? String ?? "" : ""
                 let frame = object.accessibilityFrame
-                if id.hasPrefix("strip.") || id == "bar.read" || id == "bar.jump" || id == "timeline.state" {
+                if id.hasPrefix("strip.") || id.hasPrefix("bar.") || id == "timeline.state" {
                     if frame.height > 0 { top = max(top, frame.maxY) }
                     words += " \(id)@\(Int(frame.maxY))"
                 }
