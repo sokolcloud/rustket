@@ -10,6 +10,8 @@ enum SendFailure {
         notLoaded: Bool = false
     ) -> LocalizedText {
         switch info.kind {
+        // The links of the quotes count too.
+        case .messageTooLong(let max) where quoting: return L10n.mobile_composer_too_long_quotes(count: Int64(max))
         case .messageTooLong(let max): return L10n.room_composer_too_long(count: Int64(max))
         case .notConnected, .notSignedIn: return L10n.mobile_composer_not_connected
         case .unknownRoom: return isGone ? L10n.mobile_room_closed_gone : L10n.room_timeline_not_sent
