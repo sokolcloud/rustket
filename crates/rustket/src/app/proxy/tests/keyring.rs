@@ -236,19 +236,21 @@ async fn with_a_keyring_that_refuses() {
     assert!(home.ring.password().is_none() && !run.marked());
 }
 
-/// One run without the keyring, with the file in its place or with memory alone.
+/// One run without the keyring, with the file in its place or with memory alone. The Mac App
+/// Store flavor has no file, whatever the policy allows.
 #[tokio::test]
 async fn with_a_keyring_that_is_away() {
-    for file in [true, false] {
+    for allowed in [true, false] {
+        let file = allowed && !cfg!(feature = "mas");
         for change in ["replace", "clear", "nothing"] {
-            let what = format!("file {file}, {change}");
+            let what = format!("file allowed {allowed}, {change}");
             let home = Home::new();
-            let mut run = home.start(file).await;
+            let mut run = home.start(allowed).await;
             run.save("me", "old").await;
             run.quit();
 
             home.away(true);
-            let mut run = home.start(file).await;
+            let mut run = home.start(allowed).await;
             assert_eq!(run.in_force(), None, "{what}");
             run.says_only("proxy_no_password");
             match change {
@@ -274,7 +276,7 @@ async fn with_a_keyring_that_is_away() {
             run.quit();
 
             home.away(false);
-            let mut run = home.start(file).await;
+            let mut run = home.start(allowed).await;
             let now = match change {
                 "replace" if file => Some("new"),
                 "nothing" => Some("old"),
@@ -328,6 +330,7 @@ async fn a_replaced_password_does_not_end_the_deletion() {
 }
 
 /// The administrator forbids the file, and allows it again.
+#[cfg(not(feature = "mas"))]
 #[tokio::test]
 async fn with_a_policy_that_changes() {
     let home = Home::new();
@@ -370,6 +373,7 @@ async fn with_a_policy_that_changes() {
 }
 
 /// A start that finds the password in the file and may only keep it in memory.
+#[cfg(not(feature = "mas"))]
 #[tokio::test]
 async fn a_file_that_is_no_longer_allowed_at_the_start() {
     let home = Home::new();

@@ -47,7 +47,8 @@ impl Drop for Started {
 
 impl Started {
     /// Waits until a file of the process under `/proc`, split at the NULs, is
-    /// as `expected`. It may be unreadable during a restart.
+    /// as `expected`. It may be unreadable during a restart. A failure names
+    /// the variables of `environ` without their values: logs are public.
     fn wait_for(&self, file: &str, expected: impl Fn(&[String]) -> bool) -> Vec<String> {
         let deadline = Instant::now() + WAIT;
         loop {
@@ -61,7 +62,12 @@ impl Started {
             if expected(&parts) {
                 return parts;
             }
-            assert!(Instant::now() < deadline, "{file}: {parts:?}");
+            let names = parts.iter().map(|p| p.split('=').next().unwrap_or(p));
+            assert!(
+                Instant::now() < deadline,
+                "{file}: {:?}",
+                names.collect::<Vec<_>>()
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     }
