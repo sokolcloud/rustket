@@ -102,7 +102,7 @@ class WritingTestCase: XCTestCase {
 
     func turn(_ to: UIInterfaceOrientationMask, rests: Bool = true) async throws {
         let scene = try XCTUnwrap(window.windowScene)
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: to)) { _ in XCTFail("the phone was not turned") }
+        scene.ask(toTurn: to)
         try await waitUntil("the phone is turned") {
             scene.interfaceOrientation.isLandscape == (to != .portrait)
                 && self.page.transitionCoordinator == nil
