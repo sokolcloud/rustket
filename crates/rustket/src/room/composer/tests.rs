@@ -3386,3 +3386,130 @@ fn an_edit_of_a_swapped_message_is_refused() {
     assert!(a.effects.is_empty(), "{:?}", a.effects);
     assert!(!c.is_editing());
 }
+
+/// The message field after `event` in a window as wide as `width`: the cursor
+/// of the text and the bounds of the field.
+fn event_in_view(
+    c: &mut Composer,
+    env: &mut Env,
+    cache: &mut iced_runtime::user_interface::Cache,
+    renderer: &mut iced::Renderer,
+    width: f32,
+    event: iced::Event,
+    at: iced::Point,
+) -> (Option<iced::Rectangle>, iced::Rectangle) {
+    use iced::advanced::InputMethod;
+    use iced::advanced::widget::{Id, Operation, operation::Focusable};
+    use iced::{Rectangle, Size, mouse, window};
+    use iced_runtime::user_interface::{State, UserInterface};
+
+    struct Field<'a>(&'a Id, Rectangle);
+    impl Operation for Field<'_> {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn focusable(&mut self, id: Option<&Id>, bounds: Rectangle, _: &mut dyn Focusable) {
+            if id == Some(self.0) {
+                self.1 = bounds;
+            }
+        }
+    }
+
+    let redraw = iced::Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
+    let mut seen = (None, Rectangle::default());
+    for event in [event, redraw] {
+        let mut messages = Vec::new();
+        {
+            let ctx = view_ctx(env);
+            let mut ui = UserInterface::build(
+                c.view(&ctx),
+                Size::new(width, 600.0),
+                std::mem::take(cache),
+                renderer,
+            );
+            let (state, _) = ui.update(
+                &[event],
+                mouse::Cursor::Available(at),
+                renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut messages,
+            );
+            let mut field = Field(&c.editor_id, Rectangle::default());
+            ui.operate(renderer, &mut field);
+            let cursor = match state {
+                State::Updated {
+                    input_method: InputMethod::Enabled { cursor, .. },
+                    ..
+                } => Some(cursor),
+                _ => None,
+            };
+            seen = (cursor, field.1);
+            *cache = ui.into_cache();
+        }
+        for message in messages {
+            let _ = c.update(message, &mut env.ctx());
+        }
+    }
+    seen
+}
+
+/// A message written into the clicked field, key by key: the cursor never
+/// leaves the field, whether the text has places to break or not, and also
+/// when the window changes its width.
+#[test]
+fn a_long_message_is_seen_while_it_is_typed() {
+    use iced::{Event, Point, mouse};
+    let sentence = "Проверяем длинное сообщение, которое не помещается в строку. ";
+    let link = "https://example.org/files/2026/reports/".replace('/', "a");
+    for text in [sentence.repeat(14), link.repeat(20)] {
+        let mut env = Env::new("t-typed-view");
+        let mut c = Composer::new("R1");
+        let mut cache = iced_runtime::user_interface::Cache::new();
+        let mut renderer = crate::tree_probe::renderer();
+        let mut send = |c: &mut Composer, width, event, at| {
+            event_in_view(c, &mut env, &mut cache, &mut renderer, width, event, at)
+        };
+        let nothing = Event::Window(iced::window::Event::Focused);
+        let mut width = 520.0;
+        let (_, field) = send(&mut c, width, nothing.clone(), Point::ORIGIN);
+        let at = field.center();
+        for click in [
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+        ] {
+            send(&mut c, width, Event::Mouse(click), at);
+        }
+        let mut last = Point::ORIGIN;
+        for (i, ch) in text.chars().enumerate() {
+            let mut typed = [0; 4];
+            let typed: &str = ch.encode_utf8(&mut typed);
+            let key = match ch {
+                ' ' => Key::Named(key::Named::Space),
+                _ => Key::Character(typed.into()),
+            };
+            let press = Event::Keyboard(keyboard::Event::KeyPressed {
+                key: key.clone(),
+                modified_key: key,
+                physical_key: key::Physical::Code(key::Code::KeyA),
+                location: keyboard::Location::Standard,
+                modifiers: Modifiers::empty(),
+                text: Some(typed.into()),
+                repeat: false,
+            });
+            if i % 60 == 59 {
+                width = if width == 520.0 { 1100.0 } else { 520.0 };
+                let (cursor, field) = send(&mut c, width, nothing.clone(), at);
+                let cursor = cursor.unwrap();
+                assert!(cursor.is_within(&field), "{i}: {cursor:?} in {field:?}");
+            }
+            let (cursor, field) = send(&mut c, width, press, at);
+            let cursor = cursor.unwrap();
+            let place = format!("{i} of {text:.20}: {cursor:?} in {field:?}");
+            assert!(cursor.is_within(&field), "{place}");
+            let same_line = i > 0 && i % 60 != 59 && cursor.x == last.x && ch != ' ';
+            assert!(!same_line, "the cursor stands still at {place}");
+            last = cursor.position();
+        }
+        assert_eq!(c.content.text(), text);
+    }
+}

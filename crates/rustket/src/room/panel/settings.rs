@@ -10,7 +10,7 @@ use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, font_medium};
 use rustket_ui::widget::{
-    BannerKind, above, banner, primary_button, secondary_button, text, text_field,
+    BannerKind, above, banner, multiline, primary_button, secondary_button, text, text_field,
 };
 
 use super::api::RoomSettings;
@@ -246,7 +246,7 @@ impl Settings {
         let multiline =
             |label: String, content: &'a text_editor::Content, field: Field| -> Element<'a, Msg> {
                 let locked = is_locked(f, field);
-                let mut editor = text_editor(content)
+                let mut editor = multiline(content)
                     .size(TEXT_BODY)
                     .padding([8, 12])
                     .min_height(72.0)

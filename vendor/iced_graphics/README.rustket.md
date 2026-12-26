@@ -26,6 +26,9 @@ iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
   (`vendor/iced_tiny_skia`) left them as they were.
 - The cursor at the very start of a right-to-left line stood on the edge of the field, where it is
   not seen; it is kept one pixel inside.
+- A cursor in sight stays in sight when the editor's size, font or wrapping changes; a view that the
+  wheel has turned away from the cursor stays as it is. The published editor kept its scroll alone,
+  so in a field that got narrower the cursor was below the last line shown until a key moved it.
 - `placed_bounds` and `piled_marks` tell the software renderer how far the marks of a text stand
   from its lines.
 - Two texts counted as the same when their size was the same, so the software renderer did not
@@ -208,7 +211,46 @@ line in `exclude`, its `[patch.crates-io]` entry and its test in
  
                  Selection::Caret(Point::new(
                      offset,
-@@ -771,60 +720,119 @@
+@@ -556,6 +505,24 @@
+             let mut font_system =
+                 text::font_system().write().expect("Write font system");
+ 
++            // Rustket patch: a cursor in sight stays in sight when the text
++            // is laid out anew. One that was scrolled away stays away. In a
++            // field without a height (a minimized window) nothing is in sight.
++            let buffer = buffer_from_editor(&internal.editor);
++            let is_followed = new_bounds.height > 0.0
++                && (new_bounds != internal.bounds
++                    || new_font != internal.font
++                    || new_size.0 != buffer.metrics().font_size
++                    || new_line_height.to_absolute(new_size).0
++                        != buffer.metrics().line_height
++                    || text::to_wrap(new_wrapping) != buffer.wrap()
++                    || font_system.version() != internal.version)
++                && is_cursor_in_sight(
++                    buffer,
++                    internal.editor.cursor(),
++                    internal.bounds.height,
++                );
++
+             let buffer = buffer_mut_from_editor(&mut internal.editor);
+ 
+             if font_system.version() != internal.version {
+@@ -627,6 +594,13 @@
+                 new_highlighter.change_line(topmost_line_changed);
+             }
+ 
++            if is_followed {
++                let cursor = internal.editor.cursor();
++
++                buffer_mut_from_editor(&mut internal.editor)
++                    .shape_until_cursor(font_system.raw(), cursor, false);
++            }
++
+             internal.editor.shape_as_needed(font_system.raw(), false);
+         });
+     }
+@@ -771,60 +745,156 @@
  
  impl PartialEq for Weak {
      fn eq(&self, other: &Self) -> bool {
@@ -273,8 +315,7 @@ line in `exclude`, its `[patch.crates-io]` entry and its test in
 +            if glyph.end <= from || glyph.start >= to || glyph.w <= 0.0 {
 +                continue;
 +            }
- 
--            (x, width)
++
 +            match parts.last_mut() {
 +                Some((x, width)) if (*x + *width - glyph.x).abs() < GAP => {
 +                    *width += glyph.w;
@@ -287,12 +328,13 @@ line in `exclude`, its `[patch.crates-io]` entry and its test in
 +                }
 +                _ => parts.push((glyph.x, glyph.w)),
 +            }
-         }
++        }
 +
 +        parts
-     })
- }
++    })
++}
  
+-            (x, width)
 +/// Rustket patch: the visual line of the cursor and its place in it.
 +///
 +/// The glyphs of a line stand in the order they are drawn, so the first one is
@@ -319,7 +361,7 @@ line in `exclude`, its `[patch.crates-io]` entry and its test in
 +            // end of the previous line.
 +            let i = i.saturating_sub(1);
 +            return (i, glyph_edge(&layout[i], end_of(&layout[i]), true));
-+        }
+         }
 +
 +        match cursor.affinity {
 +            cosmic_text::Affinity::Before if index <= end => {
@@ -334,7 +376,31 @@ line in `exclude`, its `[patch.crates-io]` entry and its test in
 +
 +    layout.last().map_or((0, 0.0), |line| {
 +        (layout.len() - 1, glyph_edge(line, end_of(line), true))
-+    })
+     })
+ }
+ 
++/// Rustket patch: whether a part of the cursor's visual line is shown.
++fn is_cursor_in_sight(
++    buffer: &cosmic_text::Buffer,
++    cursor: cosmic_text::Cursor,
++    height: f32,
++) -> bool {
++    let Some(layout) = buffer
++        .lines
++        .get(cursor.line)
++        .and_then(cosmic_text::BufferLine::layout_opt)
++    else {
++        return false;
++    };
++
++    let (visual_line, _) = caret(layout, cursor);
++    let line_height = buffer.metrics().line_height;
++    let top = (visual_lines_offset(cursor.line, buffer) + visual_line as i32)
++        as f32
++        * line_height
++        - buffer.scroll().vertical;
++
++    top < height && top + line_height > 0.0
 +}
 +
 +/// Rustket patch: where the text before `index` ends, or, where that is not
@@ -354,14 +420,27 @@ line in `exclude`, its `[patch.crates-io]` entry and its test in
 +        // Several glyphs may stand for the same characters.
 +        if glyph.start < index && index <= glyph.end {
 +            let edge = ends.get_or_insert(if is_rtl { left } else { right });
-+            *edge = if is_rtl { edge.min(left) } else { edge.max(right) };
++            *edge = if is_rtl {
++                edge.min(left)
++            } else {
++                edge.max(right)
++            };
 +        } else if glyph.start == index {
 +            let edge = begins.get_or_insert(if is_rtl { right } else { left });
-+            *edge = if is_rtl { edge.max(right) } else { edge.min(left) };
++            *edge = if is_rtl {
++                edge.max(right)
++            } else {
++                edge.min(left)
++            };
 +        }
 +    }
 +
-+    if before { ends.or(begins) } else { begins.or(ends) }.unwrap_or(0.0)
++    if before {
++        ends.or(begins)
++    } else {
++        begins.or(ends)
++    }
++    .unwrap_or(0.0)
 +}
 +
  fn visual_lines_offset(line: usize, buffer: &cosmic_text::Buffer) -> i32 {

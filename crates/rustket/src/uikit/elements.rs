@@ -25,8 +25,8 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     AvatarShape, ButtonKind, ButtonSize, MenuEntry, MenuItem, Placement, TooltipPosition,
-    action_button, avatar, ellipsis, icon_button_with, popover, scrolling_menu, shown_label, text,
-    tooltip,
+    action_button, avatar, ellipsis, icon_button_with, multiline, popover, scrolling_menu,
+    shown_label, text, tooltip,
 };
 use serde_json::Value;
 
@@ -1220,7 +1220,7 @@ fn editor<'e>(
     let req = env.req(a, None);
     let dispatch = dispatches(a, ctx);
     let enabled = !env.disabled;
-    let mut ed = text_editor(content)
+    let mut ed = multiline(content)
         .placeholder(
             placeholder
                 .map(|p| tx::label(env, p, None))

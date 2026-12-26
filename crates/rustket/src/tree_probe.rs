@@ -19,7 +19,7 @@ pub fn scrollable_tag() -> Tag {
 /// Tree tag of a `text_editor` (plain text).
 pub fn text_editor_tag() -> Tag {
     let content = iced::widget::text_editor::Content::new();
-    let e: Element<'_, ()> = iced::widget::text_editor(&content).into();
+    let e: Element<'_, ()> = rustket_ui::widget::multiline(&content).into();
     e.as_widget().tag()
 }
 

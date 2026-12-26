@@ -1344,6 +1344,29 @@ impl ShapeSpan {
     }
 }
 
+/// Rustket patch: the parts of a word that stay together where it is broken over several lines, as
+/// the number of their glyphs and their width. A part is a cluster as the shaper makes them: the
+/// glyphs of one letter with its marks, or of a syllable or a part of one, which stand next to each
+/// other also in right-to-left text. Only a cluster wider than the line falls apart into its glyphs.
+fn pieces(
+    glyphs: &[ShapeGlyph],
+    font_size: f32,
+    width_opt: Option<f32>,
+) -> impl DoubleEndedIterator<Item = (usize, f32)> + '_ {
+    let width = move |piece: &[ShapeGlyph]| {
+        piece
+            .iter()
+            .fold(0.0, |width, glyph| width + glyph.width(font_size))
+    };
+    glyphs
+        .chunk_by(|a, b| a.start == b.start)
+        .flat_map(move |cluster| {
+            let fits = width(cluster) <= width_opt.unwrap_or(f32::INFINITY);
+            cluster.chunks(if fits { cluster.len() } else { 1 })
+        })
+        .map(move |piece| (piece.len(), width(piece)))
+}
+
 /// A shaped line (or paragraph)
 #[derive(Clone, Debug)]
 pub struct ShapeLine {
@@ -1770,17 +1793,19 @@ impl ShapeLine {
                                 fitting_start = (i + 1, 0);
                             }
 
-                            for (glyph_i, glyph) in word.glyphs.iter().enumerate().rev() {
-                                let glyph_width = glyph.width(font_size);
-                                if current_visual_line.w + (word_range_width + glyph_width)
+                            let mut end = word.glyphs.len();
+                            for (count, piece_width) in
+                                pieces(&word.glyphs, font_size, width_opt).rev()
+                            {
+                                if current_visual_line.w + (word_range_width + piece_width)
                                     <= width_opt.unwrap_or(f32::INFINITY)
                                 {
-                                    word_range_width += glyph_width;
+                                    word_range_width += piece_width;
                                 } else {
                                     add_to_visual_line(
                                         &mut current_visual_line,
                                         span_index,
-                                        (i, glyph_i + 1),
+                                        (i, end),
                                         fitting_start,
                                         word_range_width,
                                         number_of_blanks,
@@ -1790,9 +1815,10 @@ impl ShapeLine {
                                         cached_visual_lines.pop().unwrap_or_default();
 
                                     number_of_blanks = 0;
-                                    word_range_width = glyph_width;
-                                    fitting_start = (i, glyph_i + 1);
+                                    word_range_width = piece_width;
+                                    fitting_start = (i, end);
                                 }
+                                end -= count;
                             }
                         } else {
                             // Wrap::Word, Wrap::WordOrGlyph
@@ -1894,18 +1920,18 @@ impl ShapeLine {
                                 fitting_start = (i, 0);
                             }
 
-                            for (glyph_i, glyph) in word.glyphs.iter().enumerate() {
-                                let glyph_width = glyph.width(font_size);
-                                if current_visual_line.w + (word_range_width + glyph_width)
+                            let mut start = 0;
+                            for (count, piece_width) in pieces(&word.glyphs, font_size, width_opt) {
+                                if current_visual_line.w + (word_range_width + piece_width)
                                     <= width_opt.unwrap_or(f32::INFINITY)
                                 {
-                                    word_range_width += glyph_width;
+                                    word_range_width += piece_width;
                                 } else {
                                     add_to_visual_line(
                                         &mut current_visual_line,
                                         span_index,
                                         fitting_start,
-                                        (i, glyph_i),
+                                        (i, start),
                                         word_range_width,
                                         number_of_blanks,
                                     );
@@ -1914,9 +1940,10 @@ impl ShapeLine {
                                         cached_visual_lines.pop().unwrap_or_default();
 
                                     number_of_blanks = 0;
-                                    word_range_width = glyph_width;
-                                    fitting_start = (i, glyph_i);
+                                    word_range_width = piece_width;
+                                    fitting_start = (i, start);
                                 }
+                                start += count;
                             }
                         } else {
                             // Wrap::Word, Wrap::WordOrGlyph

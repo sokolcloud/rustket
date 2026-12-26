@@ -14,7 +14,7 @@ use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SMALL, font_medium, font_mono};
 use rustket_ui::widget::{
-    BannerKind, above, banner, danger_button, ghost_button, icon_button, primary_button,
+    BannerKind, above, banner, danger_button, ghost_button, icon_button, multiline, primary_button,
     secondary_button, text,
 };
 
@@ -837,7 +837,7 @@ fn editor_view<'a>(e: &'a Editor, v: &V<'a>) -> Element<'a, Message> {
             .push(field(
                 t!("admin.integrations.urls").into_owned(),
                 Some(t!("admin.integrations.urls_hint").into_owned()),
-                text_editor(&e.urls)
+                multiline(&e.urls)
                     .on_action(|a| Message::Integrations(Msg::Urls(a)))
                     .height(80)
                     .size(TEXT_BODY)
@@ -891,7 +891,7 @@ fn editor_view<'a>(e: &'a Editor, v: &V<'a>) -> Element<'a, Message> {
     form = form.push(field(
         t!("admin.integrations.script").into_owned(),
         Some(t!("admin.integrations.script_hint").into_owned()),
-        text_editor(&e.script)
+        multiline(&e.script)
             .on_action(|a| Message::Integrations(Msg::Script(a)))
             .height(280)
             .font(font_mono())

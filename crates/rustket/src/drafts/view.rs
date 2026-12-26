@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use crate::i18n::t;
 use chrono::{DateTime, Local};
-use iced::widget::{button, column, container, row, scrollable, text_editor};
+use iced::widget::{button, column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 use rustket_core::Workspace;
 use rustket_core::config::UiPrefs;
@@ -16,7 +16,7 @@ use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SMALL, font_semibold};
 use rustket_ui::widget::{
     danger_button, dialog, ellipsis, empty_state, header_bar, icon_button, icon_button_with,
-    modal_keyed, primary_button, prose, shown_name, text,
+    modal_keyed, multiline, primary_button, prose, shown_name, text,
 };
 
 use super::{Dialog, DraftsView, Msg, preview};
@@ -235,7 +235,7 @@ impl DraftsView {
                 crate::room::composer::broad::dialog(b, Msg::BroadCancelled, Msg::BroadConfirmed),
             )),
             Dialog::Edit { content, .. } => {
-                let editor = text_editor(content)
+                let editor = multiline(content)
                     .on_action(Msg::EditAction)
                     .padding([SPACE_2, SPACE_3])
                     .size(TEXT_BODY)

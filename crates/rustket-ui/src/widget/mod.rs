@@ -21,6 +21,7 @@ mod layer;
 mod menu;
 mod message;
 mod misc;
+mod multiline;
 mod off_screen;
 mod overlay;
 mod popover;
@@ -77,6 +78,7 @@ pub use message::{
 pub use misc::{
     ChipKind, TooltipPosition, above, chip, divider, kbd, slot, tooltip, vertical_divider,
 };
+pub use multiline::multiline;
 pub use off_screen::off_screen;
 pub use overlay::{TOAST_WIDTH, Toast, dialog, modal, modal_keyed, toasts, toasts_with};
 pub use popover::{Placement, popover};

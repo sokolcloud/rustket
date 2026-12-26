@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Writing a message on the desktop: a word or link wider than the field goes on
+  in the next line instead of out of sight. The cursor stays in sight while you
+  type and when the window changes its width, and a long text is shown whole
+  again as soon as there is room for it.
 - Desktop and Android apps: a file sent in the moment in which an encrypted
   room's keys changed could, rarely, be uploaded unencrypted without the
   question that comes first on a server that does not encrypt files.

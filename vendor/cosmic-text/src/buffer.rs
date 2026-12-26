@@ -485,7 +485,8 @@ impl Buffer {
                 }
             }
 
-            if total_height < scroll_end && self.scroll.line > 0 {
+            // Rustket patch: also inside the first line, whose visual lines may have become fewer.
+            if total_height < scroll_end && (self.scroll.line > 0 || self.scroll.vertical > 0.0) {
                 // Need to scroll up to stay inside of buffer
                 self.scroll.vertical -= scroll_end - total_height;
             } else {
@@ -526,9 +527,21 @@ impl Buffer {
             }
         }
 
-        // Fall back to start of line
-        //TODO: should this be the end of the line?
-        Some(LayoutCursor::new(cursor.line, 0, 0))
+        // Rustket patch: no edge of a glyph has this index and affinity. The cursor stands behind
+        // the text but belongs to what follows it, or among blanks left out at the end of a visual
+        // line: it is in the last visual line that starts before it, not in the first one.
+        let (layout_i, glyphs) = layout
+            .iter()
+            .map(|layout_line| &layout_line.glyphs)
+            .enumerate()
+            .take_while(|(_, glyphs)| line_ends(glyphs).0 .0 <= cursor.index)
+            .last()
+            .map_or((0, &[][..]), |(layout_i, glyphs)| (layout_i, &glyphs[..]));
+        let glyph_i = glyphs
+            .iter()
+            .position(|glyph| glyph.start <= cursor.index && cursor.index < glyph.end)
+            .unwrap_or(glyphs.len());
+        Some(LayoutCursor::new(cursor.line, layout_i, glyph_i))
     }
 
     /// Shape the provided line index and return the result

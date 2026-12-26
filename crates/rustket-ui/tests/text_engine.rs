@@ -8,18 +8,19 @@
 use std::process::Command;
 
 use iced::advanced::graphics::text::cosmic_text as engine;
-use iced::advanced::input_method;
 use iced::advanced::renderer::{self as adv_renderer, Headless};
 use iced::advanced::text::{self as adv_text, Renderer as _};
 use iced::advanced::{Clipboard, clipboard};
+use iced::advanced::{InputMethod, input_method, widget};
+use iced::keyboard::{Modifiers, key::Named};
 use iced::widget::{container, scrollable, text, text_editor, text_input};
 use iced::{
     Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Size, Theme, alignment,
     keyboard, mouse, window,
 };
-use iced_runtime::user_interface::{Cache, UserInterface};
+use iced_runtime::user_interface::{Cache, State, UserInterface};
 
-use rustket_ui::widget::{clamp, ellipsis};
+use rustket_ui::widget::{clamp, ellipsis, multiline};
 
 use engine::{
     Align, Attrs, AttrsList, Fallback as _, FontSystem, PlatformFallback, ShapeLine, Shaping, Wrap,
@@ -879,6 +880,600 @@ fn a_cursor_out_of_view_is_no_trouble() {
     }
 }
 
+/// A field for several lines, used through the events of a window.
+struct Typing {
+    content: text_editor::Content,
+    cache: Cache,
+    renderer: iced::Renderer,
+    width: f32,
+    /// Of the window; the field takes what it needs of it.
+    height: f32,
+    mouse: Point,
+}
+
+/// The insets and the largest height of the message field.
+const INSET: Point = Point::new(12.0, 10.0);
+const TALLEST: f32 = 204.0;
+const LINE: f32 = 14.0 * 1.3;
+
+impl Typing {
+    /// An empty field, clicked.
+    fn new(width: f32) -> Self {
+        let mut field = Self {
+            content: text_editor::Content::new(),
+            cache: Cache::new(),
+            renderer: renderer(),
+            width,
+            height: 240.0,
+            mouse: INSET,
+        };
+        for event in click() {
+            field.send(event);
+        }
+        field
+    }
+
+    fn size(&self) -> Size {
+        Size::new(self.width, self.height)
+    }
+
+    /// Sends `event`, then draws the next frame. Returns where the cursor is
+    /// (of a selection its first line) from the corner of the text, and the
+    /// height of the field.
+    fn send(&mut self, event: Event) -> (Point, f32) {
+        let mut messages = Vec::new();
+        self.frame(event, &mut messages);
+        for action in messages {
+            self.content.perform(action);
+        }
+        let now = Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
+        self.frame(now, &mut Vec::new())
+    }
+
+    /// The next frame, with nothing new but perhaps the width.
+    fn settle(&mut self) -> (Point, f32) {
+        self.send(Event::Window(window::Event::Focused))
+    }
+
+    /// Turns the wheel by so many lines, towards the start of the text or away
+    /// from it.
+    fn turn(&mut self, lines: f32) -> (Point, f32) {
+        self.mouse = Point::new(INSET.x + 1.0, INSET.y + 1.0);
+        let delta = mouse::ScrollDelta::Lines { x: 0.0, y: lines };
+        self.send(Event::Mouse(mouse::Event::WheelScrolled { delta }));
+        self.settle()
+    }
+
+    fn frame(&mut self, event: Event, messages: &mut Vec<text_editor::Action>) -> (Point, f32) {
+        /// The bounds of the one field.
+        struct Height(f32);
+        impl widget::Operation for Height {
+            fn traverse(&mut self, inside: &mut dyn FnMut(&mut dyn widget::Operation)) {
+                inside(self);
+            }
+            fn focusable(
+                &mut self,
+                _: Option<&widget::Id>,
+                bounds: Rectangle,
+                _: &mut dyn widget::operation::Focusable,
+            ) {
+                self.0 = bounds.height;
+            }
+        }
+        let size = self.size();
+        let field = multiline(&self.content)
+            .on_action(|action| action)
+            .padding([INSET.y, INSET.x])
+            .size(TEXT_SIZE)
+            .max_height(TALLEST);
+        let element: Element<'_, text_editor::Action> = container(field).into();
+        let r = &mut self.renderer;
+        let mut ui = UserInterface::build(element, size, std::mem::take(&mut self.cache), r);
+        let at = mouse::Cursor::Available(self.mouse);
+        let (state, _) = ui.update(&[event], at, r, &mut Clip(None), messages);
+        let style = adv_renderer::Style {
+            text_color: Color::BLACK,
+        };
+        ui.draw(r, &rustket_ui::theme(rustket_ui::Mode::Light), &style, at);
+        let mut height = Height(0.0);
+        ui.operate(r, &mut height);
+        self.cache = ui.into_cache();
+        let cursor = match state {
+            State::Updated {
+                input_method: InputMethod::Enabled { cursor, .. },
+                ..
+            } => Point::new(cursor.x - INSET.x, cursor.y - INSET.y),
+            _ => Point::ORIGIN,
+        };
+        (cursor, height.0)
+    }
+
+    fn letter(&mut self, c: char) -> (Point, f32) {
+        let mut text = [0; 4];
+        let text: &str = c.encode_utf8(&mut text);
+        let key = match c {
+            ' ' => keyboard::Key::Named(Named::Space),
+            _ => keyboard::Key::Character(text.into()),
+        };
+        self.send(pressed(key, Modifiers::empty(), Some(text)))
+    }
+
+    fn write(&mut self, text: &str) -> (Point, f32) {
+        text.chars().map(|c| self.letter(c)).last().expect("a text")
+    }
+
+    fn key(&mut self, key: Named) -> Point {
+        let key = keyboard::Key::Named(key);
+        self.send(pressed(key, Modifiers::empty(), None)).0
+    }
+
+    fn select(&mut self, key: Named) -> Option<String> {
+        let key = keyboard::Key::Named(key);
+        self.send(pressed(key, Modifiers::SHIFT, None));
+        self.content.selection()
+    }
+
+    fn click(&mut self, at: Point) -> Point {
+        self.mouse = Point::new(INSET.x + at.x, INSET.y + at.y);
+        // Far from the last click, or it would be a double one.
+        let [press, release] = click();
+        self.send(press);
+        self.send(release).0
+    }
+
+    fn column(&self) -> usize {
+        self.content.cursor().position.column
+    }
+
+    /// The cursor is inside the part of the field that shows text.
+    fn sees(&self, at: Point) -> bool {
+        let right = self.width - 2.0 * INSET.x;
+        let bottom = TALLEST - 2.0 * INSET.y - LINE;
+        (0.0..right).contains(&at.x) && (-0.1..bottom + 0.1).contains(&at.y)
+    }
+}
+
+fn pressed(key: keyboard::Key, modifiers: Modifiers, text: Option<&str>) -> Event {
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: keyboard::key::Physical::Code(keyboard::key::Code::KeyA),
+        location: keyboard::Location::Standard,
+        modifiers,
+        text: text.map(Into::into),
+        repeat: false,
+    })
+}
+
+const LINK: &str = "https://example.org/files/2026/reports/";
+
+/// Texts without a place to break and one with many, longer than the field
+/// can show at once.
+fn long_texts() -> [String; 5] {
+    let sentence = "Проверяем длинное сообщение, которое не помещается в строку, ".repeat(9);
+    [
+        "щ".repeat(400),
+        LINK.repeat(12),
+        sentence.replace(' ', "\u{a0}"),
+        format!("{} {}", &sentence[..60], LINK.repeat(12)),
+        sentence,
+    ]
+}
+
+/// Behind each typed character stands the cursor, inside the field, which
+/// grows with the lines and then turns to the last one.
+#[test]
+fn what_is_typed_is_seen() {
+    for text in long_texts() {
+        let mut field = Typing::new(300.0);
+        let mut last = Point::new(-1.0, 0.0);
+        let mut lines = 1;
+        for (i, c) in text.chars().enumerate() {
+            let (at, height) = field.letter(c);
+            let place = format!("{i} ({c:?}) of {:.40}", text);
+            assert!(field.sees(at), "{place}: {at:?}");
+            // A line further, or in the lowest one of a full field.
+            if at.x < last.x {
+                lines += 1;
+            } else if c != ' ' {
+                assert!(at.x > last.x, "{place}: {last:?} {at:?}");
+            }
+            let full = TALLEST - 2.0 * INSET.y;
+            let shown = (lines as f32 * LINE).min(full);
+            // iced lets the text of a full field stand in its insets too.
+            let more = if shown < full { 0.1 } else { 2.0 * INSET.y };
+            let text_height = height - 2.0 * INSET.y;
+            assert!(
+                (shown - 0.1..=shown + more).contains(&text_height),
+                "{place}: {height}"
+            );
+            assert!((at.y - (shown - LINE)).abs() < 0.1, "{place}: {at:?}");
+            last = at;
+        }
+        assert!(lines > 11, "{lines}");
+        assert_eq!(field.content.text(), text);
+    }
+}
+
+/// The same after a letter was taken back, and after the cursor came to the
+/// end from the left.
+#[test]
+fn typing_goes_on_in_sight() {
+    let steps: [&[Named]; 4] = [
+        &[Named::Backspace],
+        &[Named::ArrowLeft, Named::Delete],
+        &[Named::ArrowLeft, Named::ArrowRight],
+        &[Named::Home, Named::End],
+    ];
+    for text in long_texts() {
+        for keys in steps {
+            let mut field = Typing::new(300.0);
+            field.write(&text);
+            let mut places: Vec<Point> = keys.iter().map(|key| field.key(*key)).collect();
+            places.extend("abc".chars().map(|c| field.letter(c).0));
+            for at in places {
+                assert!(
+                    field.sees(at) && at.y > 100.0,
+                    "{keys:?} in {text:.40}: {at:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Spaces at the end of a full line are not drawn. The cursor stays in sight
+/// among them and the text keeps them.
+#[test]
+fn spaces_at_the_end_of_a_line() {
+    for text in ["щ".repeat(400), "слово ".repeat(80)] {
+        let mut field = Typing::new(300.0);
+        let mut typed = text.clone();
+        field.write(&text);
+        // To the end of a line, wherever that is.
+        for _ in 0..60 {
+            typed.push(' ');
+            let (at, _) = field.letter(' ');
+            assert!(field.sees(at) && at.y > 100.0, "{at:?}");
+        }
+        for key in [Named::ArrowLeft, Named::ArrowRight] {
+            for _ in 0..60 {
+                let at = field.key(key);
+                assert!(field.sees(at) && at.y > 100.0, "{key:?}: {at:?}");
+            }
+        }
+        assert_eq!(field.content.text(), typed);
+    }
+}
+
+/// Keys, clicks and selections across a break inside of a word.
+#[test]
+fn a_break_inside_a_word() {
+    let mut field = Typing::new(300.0);
+    let text: String = ('a'..='z').cycle().take(130).collect();
+    field.write(&text);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.1;
+
+    let end = field.key(Named::Home);
+    let start = field.column();
+    assert!(near(end.x, 0.0) && start > 60, "{end:?} {start}");
+    let line = end.y;
+    // Over the break to the left the cursor is behind the letter before it.
+    let left = field.key(Named::ArrowLeft);
+    assert!(near(left.y, line - LINE) && left.x > 200.0, "{left:?}");
+    assert_eq!(field.column(), start - 1);
+    field.key(Named::ArrowRight);
+    assert_eq!(field.column(), start);
+    let right = field.key(Named::ArrowRight);
+    assert!(near(right.y, line) && right.x > 0.0, "{right:?}");
+
+    // The same place of the text is seen at the end of the line before.
+    let up = field.key(Named::ArrowUp);
+    assert!(near(up.y, line - LINE), "{up:?}");
+    let ended = field.key(Named::End);
+    assert!(near(ended.y, line - LINE) && ended.x > 200.0, "{ended:?}");
+    assert_eq!(field.column(), start);
+    let home = field.key(Named::Home);
+    assert!(near(home.y, line - LINE) && near(home.x, 0.0), "{home:?}");
+    let down = field.key(Named::ArrowDown);
+    assert!(near(down.y, line) && near(down.x, 0.0), "{down:?}");
+    assert_eq!(field.column(), start);
+
+    // Selected over the break, and marked on both lines.
+    field.key(Named::ArrowLeft);
+    field.key(Named::ArrowLeft);
+    let mut marked = None;
+    for _ in 0..4 {
+        marked = field.select(Named::ArrowRight);
+    }
+    assert_eq!(marked.as_deref(), Some(&text[start - 2..start + 2]));
+
+    // Clicked beside the end of the upper line, then at the lower one.
+    let at = field.click(Point::new(275.0, line - LINE / 2.0));
+    assert!(near(at.y, line - LINE) && field.column() == start, "{at:?}");
+    field.letter('!');
+    assert_eq!(field.content.text().find('!'), Some(start));
+    field.key(Named::Backspace);
+    let at = field.click(Point::new(1.0, line + LINE / 2.0));
+    assert!(near(at.y, line) && field.column() == start, "{at:?}");
+}
+
+/// Between two edits of the text: `field`, as wide as it is, looks like a new
+/// one in which the same text stands, its end in sight.
+fn assert_like_new(field: &mut Typing, place: &str) {
+    let (at, height) = field.settle();
+    let mut new = Typing::new(field.width);
+    new.content
+        .perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+            std::sync::Arc::new(field.content.text()),
+        )));
+    let (new_at, new_height) = new.settle();
+    assert!(field.sees(at), "{place}: {at:?}");
+    assert!(
+        (height - new_height).abs() < 0.1 && at.distance(new_at) < 0.1,
+        "{place}: {at:?} in {height}, not {new_at:?} in {new_height}"
+    );
+}
+
+/// A field that showed the end of a long text shows all of it once there is
+/// room: after it got wider, and while the text gets shorter.
+#[test]
+fn a_text_that_has_room_is_shown_whole() {
+    let mut texts = long_texts().to_vec();
+    texts.push(texts[4].replacen(", ", "\n", 3));
+    for text in texts {
+        let mut field = Typing::new(300.0);
+        let (_, full) = field.write(&text);
+        field.width = 900.0;
+        assert_like_new(&mut field, "wider");
+        let (_, height) = field.settle();
+        // Fewer lines than have room.
+        assert!(height < full - LINE, "{height} {full}");
+        field.width = 300.0;
+        assert_like_new(&mut field, "as before");
+
+        field.select(Named::ArrowLeft);
+        for _ in 0..text.chars().count() / 2 {
+            field.select(Named::ArrowLeft);
+        }
+        field.key(Named::Delete);
+        assert_like_new(&mut field, "half of it");
+        field.write("abc");
+        assert_like_new(&mut field, "typed on");
+        let mut left = field.content.text().chars().count();
+        while left > 0 {
+            field.key(Named::Backspace);
+            left -= 1;
+            if left.is_multiple_of(20) {
+                assert_like_new(&mut field, &format!("{left} left of {text:.40}"));
+            }
+        }
+        assert!(field.content.text().is_empty());
+    }
+}
+
+/// A window that gets narrower and wider while a message is typed.
+#[test]
+fn typing_in_a_field_that_changes_its_width() {
+    for text in long_texts() {
+        let mut field = Typing::new(300.0);
+        let mut widths = [900.0, 420.0, 1500.0, 250.0, 700.0, 300.0]
+            .into_iter()
+            .cycle();
+        for (i, c) in text.chars().enumerate() {
+            if i % 25 == 24 {
+                field.width = widths.next().expect("a width");
+                assert_like_new(&mut field, &format!("{i} of {text:.40}"));
+            }
+            let (at, _) = field.letter(c);
+            assert!(field.sees(at), "{i} of {text:.40}: {at:?}");
+        }
+        assert_eq!(field.content.text(), text);
+    }
+}
+
+/// The field changes its width: a cursor in sight stays in sight, wherever in
+/// the text. Once the wheel has turned it away the view stays where it is,
+/// until something is typed.
+#[test]
+fn a_change_of_the_width_keeps_the_view() {
+    let widths = [250.0, 330.0, 280.0, 420.0, 260.0, 300.0];
+    let [letters, .., sentences] = long_texts();
+    for text in [letters.repeat(3), sentences.repeat(3)] {
+        let mut field = Typing::new(300.0);
+        field.write(&text);
+        for _ in 0..12 {
+            field.key(Named::ArrowUp);
+        }
+        let column = field.column();
+        for width in widths {
+            field.width = width;
+            let (at, _) = field.settle();
+            assert!(field.sees(at), "{width}: {at:?} in {text:.40}");
+        }
+        assert_eq!(field.column(), column);
+
+        // To the first line, and never past it.
+        let (at, _) = field.turn(200.0);
+        assert!(at.y > TALLEST, "{at:?}");
+        // Clicked by turns at two places, or it would be a double click.
+        for (width, x) in widths.into_iter().zip([1.0, 60.0].into_iter().cycle()) {
+            field.width = width;
+            let (at, height) = field.settle();
+            assert!(at.y > TALLEST && height > TALLEST - LINE, "{width}: {at:?}");
+            let first = field.click(Point::new(x, 1.0));
+            assert!(first.y.abs() < 0.1 && field.column() < 50, "{first:?}");
+            // Back to the end of the text, then away from it.
+            field
+                .content
+                .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+            let (at, _) = field.settle();
+            assert!(field.sees(at), "{width}: {at:?}");
+            field.turn(200.0);
+        }
+        let (at, _) = field.letter('a');
+        assert!(field.sees(at), "{at:?}");
+        // Nor past the last one.
+        assert_eq!(field.turn(-200.0).0, at);
+    }
+}
+
+/// A minimized window has no size on Windows. Once it is back the text stands
+/// as before, wherever in it the cursor is.
+#[test]
+fn a_window_without_a_size_keeps_the_view() {
+    let [letters, .., sentences] = long_texts();
+    for text in [letters, sentences] {
+        let mut field = Typing::new(300.0);
+        field.write(&text);
+        for up in 0..24 {
+            let (before, height) = field.settle();
+            assert!(field.sees(before), "{up}: {before:?} in {text:.40}");
+            let was = (field.width, field.height);
+            (field.width, field.height) = (0.0, 0.0);
+            field.settle();
+            field.settle();
+            (field.width, field.height) = was;
+            assert_eq!(field.settle(), (before, height), "{up} in {text:.40}");
+            field.key(Named::ArrowUp);
+        }
+    }
+}
+
+type Editor = iced::advanced::graphics::text::Editor;
+
+/// Lays `editor` out as wide as `width` and as high as the message field.
+fn lay_out(editor: &mut Editor, width: f32) {
+    use adv_text::Editor as _;
+    editor.update(
+        Size::new(width, TALLEST - 2.0 * INSET.y),
+        rustket_ui::theme::font_regular(),
+        Pixels(TEXT_SIZE),
+        adv_text::LineHeight::default(),
+        adv_text::Wrapping::WordOrGlyph,
+        &mut adv_text::highlighter::PlainText,
+    );
+}
+
+/// The visual lines of a one-line text: where each starts and ends in it.
+fn visual_lines(buffer: &engine::Buffer) -> Vec<(usize, usize)> {
+    let layout = buffer.lines[0].layout_opt().expect("a layout");
+    let ends = layout.iter().map(|line| {
+        let start = line.glyphs.iter().map(|glyph| glyph.start).min();
+        let end = line.glyphs.iter().map(|glyph| glyph.end).max();
+        (start.expect("a glyph"), end.expect("a glyph"))
+    });
+    ends.collect()
+}
+
+/// Languages that write without spaces, or whose words are longer than a
+/// narrow field, with letters and syllables made of several glyphs.
+const SYLLABLES: [(&str, &str); 7] = [
+    ("Thai", "น้ำใจของคนไทยทำให้ประเทศน่าอยู่และสำคัญมากสำหรับคำถาม"),
+    ("Lao", "ພາສາລາວເປັນພາສາທາງການຂອງນ້ຳລາວຄຳ"),
+    ("Khmer", "ភាសាខ្មែរគឺជាភាសាកំណើតរបស់ជនជាតិខ្មែរនិងជាភាសាផ្លូវការ"),
+    ("Burmese", "မြန်မာဘာသာစကားသည်မြန်မာနိုင်ငံ၏ရုံးသုံးဘာသာစကားဖြစ်သည်"),
+    ("Tamil", "தமிழ்மொழிகொண்டுவரும்போதுசொல்லப்பட்டது"),
+    ("Bengali", "বাংলাভাষাকেনিয়েকোনোকথাবলা"),
+    ("Hindi", "अंतर्राष्ट्रीयकरणकीविधिसेहिन्दीमें"),
+];
+
+/// A break never parts the glyphs of one letter, nor of one cluster of a
+/// syllable, in an editor and in a shown message alike, and nothing goes out of
+/// the field.
+#[test]
+fn a_break_never_falls_inside_a_letter() {
+    use adv_text::{Editor as _, Paragraph as _};
+    let _ = renderer();
+    for (name, unit) in SYLLABLES {
+        let word = unit.repeat(5);
+        // Alone, and in a paragraph of the other direction.
+        for text in [word.clone(), format!("שלום {word}")] {
+            let mut editor = Editor::with_text(&text);
+            for width in (60..500).step_by(11).map(|width| width as f32) {
+                lay_out(&mut editor, width);
+                let lines = visual_lines(editor.buffer());
+                assert!(lines.len() > 1, "{name} {width}");
+                for pair in lines.windows(2) {
+                    let ((_, end), (start, _)) = (pair[0], pair[1]);
+                    let blank = end < start && &text[end..start] == " ";
+                    assert!(
+                        end == start || blank,
+                        "{name} {width}: {end} {start} {:?}",
+                        text.get(start..end)
+                    );
+                }
+                assert_eq!(lines[0].0, 0);
+                assert_eq!(lines[lines.len() - 1].1, text.len());
+                let layout = editor.buffer().lines[0].layout_opt().expect("a layout");
+                assert!(layout.iter().all(|line| line.w <= width), "{name} {width}");
+
+                let message =
+                    iced::advanced::graphics::text::Paragraph::with_text(adv_text::Text {
+                        content: &text,
+                        bounds: Size::new(width, f32::INFINITY),
+                        size: Pixels(TEXT_SIZE),
+                        line_height: adv_text::LineHeight::default(),
+                        font: rustket_ui::theme::font_regular(),
+                        align_x: adv_text::Alignment::Default,
+                        align_y: alignment::Vertical::Top,
+                        shaping: adv_text::Shaping::Advanced,
+                        wrapping: adv_text::Wrapping::WordOrGlyph,
+                    });
+                assert_eq!(visual_lines(message.buffer()), lines, "{name} {width}");
+            }
+        }
+    }
+}
+
+/// Down and Up go through all the lines of such a text, and the cursor stands
+/// in the line of the letter just typed.
+#[test]
+fn the_cursor_goes_through_syllables() {
+    use adv_text::Editor as _;
+    use text_editor::{Action, Edit, Motion};
+    let _ = renderer();
+    let row = |editor: &Editor| match editor.selection() {
+        adv_text::editor::Selection::Caret(at) => {
+            ((at.y + editor.buffer().scroll().vertical) / LINE).round() as usize
+        }
+        adv_text::editor::Selection::Range(_) => panic!("a selection"),
+    };
+    for (name, unit) in SYLLABLES {
+        let mut editor = Editor::with_text(&unit.repeat(5));
+        for width in (60..500).step_by(20).map(|width| width as f32) {
+            lay_out(&mut editor, width);
+            let mut act = |motion| {
+                editor.perform(Action::Move(motion));
+                lay_out(&mut editor, width);
+                (row(&editor), visual_lines(editor.buffer()).len() - 1)
+            };
+            let (first, last) = act(Motion::DocumentStart);
+            assert_eq!(first, 0);
+            for i in 1..=last {
+                assert_eq!(act(Motion::Down).0, i, "{name} {width}: down");
+            }
+            for i in (0..last).rev() {
+                assert_eq!(act(Motion::Up).0, i, "{name} {width}: up");
+            }
+        }
+        for clicked in [false, true] {
+            for width in [120.0, 276.0] {
+                let mut editor = Editor::with_text("");
+                lay_out(&mut editor, width);
+                if clicked {
+                    editor.perform(Action::Click(Point::ORIGIN));
+                }
+                for (i, c) in unit.repeat(3).chars().enumerate() {
+                    editor.perform(Action::Edit(Edit::Insert(c)));
+                    lay_out(&mut editor, width);
+                    let last = visual_lines(editor.buffer()).len() - 1;
+                    assert_eq!(row(&editor), last, "{name} {width}: {i} {c:?}");
+                }
+            }
+        }
+    }
+}
+
 // ---- the engine alone, with fonts of the test ----
 
 /// A font system with Noto Sans and `fonts`, and nothing of this machine.
@@ -1388,6 +1983,75 @@ fn a_long_word_keeps_its_letters_in_the_other_direction() {
                     .collect();
                 assert_eq!(lost, "", "{wrap:?} {width}");
             }
+        }
+    }
+}
+
+/// Letters joined to one cluster, each as wide as `size` / 2 with this font.
+const JOINED: &str = "🚗\u{200d}";
+
+/// The glyphs of a cluster stay in one line if any line can hold them. A wider
+/// one is broken inside, and nothing goes out of the field.
+#[test]
+fn a_cluster_wider_than_the_line_is_broken_inside() {
+    let mut fonts = font_system(vec![font("Joined", false, JOINED, 500)]);
+    let cluster = |n: usize| JOINED.repeat(n - 1) + "🚗";
+    // Before it a letter, in a paragraph of either direction.
+    for before in ["a", "א"] {
+        for n in [1, 4, 5, 300] {
+            let text = format!("{before}{}{before}", cluster(n));
+            let shaped = shape(&mut fonts, &text);
+            let all: usize = shaped.spans[0].words.iter().map(|w| w.glyphs.len()).sum();
+            for wrap in [Wrap::WordOrGlyph, Wrap::Glyph] {
+                for width in [1.0, 6.9, 10.0, 28.0, 33.0, 34.0, 35.0, 200.0] {
+                    let lines = shaped.layout(14.0, Some(width), wrap, None, None);
+                    let place = format!("{before} {n} {wrap:?} {width}");
+                    assert_eq!(
+                        lines.iter().map(|line| line.glyphs.len()).sum::<usize>(),
+                        all,
+                        "{place}"
+                    );
+                    let own = |line: &engine::LayoutLine| {
+                        let inside = line.glyphs.iter().filter(|g| g.start == before.len());
+                        inside.map(|g| g.w).sum::<f32>()
+                    };
+                    let held = lines.iter().filter(|line| own(line) > 0.0).count();
+                    if n as f32 * 7.0 <= width {
+                        assert_eq!(held, 1, "{place}");
+                    } else {
+                        // As many as fit in a line of the field.
+                        let most = (width / 7.0).floor().max(1.0);
+                        assert!(held as f32 >= n as f32 / most, "{place}: {held}");
+                    }
+                    for line in &lines {
+                        // Only a single letter may be wider than the field.
+                        let wide = line.glyphs.iter().filter(|g| g.w > 0.0).count();
+                        assert!(line.w <= width || wide == 1, "{place}: {}", line.w);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Four times the length of a cluster costs four times the price, not sixteen
+/// times, whether its glyphs have a width or not.
+#[test]
+fn a_long_cluster_is_laid_out_in_linear_time() {
+    let mut fonts = font_system(vec![font("Joined", false, JOINED, 500)]);
+    for (letter, more) in [("e", "\u{301}"), ("🚗", "\u{200d}🚗")] {
+        let mut shaped = |n| shape(&mut fonts, &format!("{letter}{}", more.repeat(n)));
+        let (short, long) = (shaped(5_000), shaped(20_000));
+        for width in [1.0, 40.0] {
+            let price = |shaped: &ShapeLine| {
+                let start = std::time::Instant::now();
+                let lines = shaped.layout(14.0, Some(width), Wrap::WordOrGlyph, None, None);
+                assert!(!lines.is_empty());
+                start.elapsed().as_secs_f64()
+            };
+            // Another program may have the processor during one of them.
+            let mut ratios = std::iter::repeat_with(|| price(&long) / price(&short)).take(8);
+            assert!(ratios.any(|ratio| ratio < 8.0), "{letter:?} {width}");
         }
     }
 }

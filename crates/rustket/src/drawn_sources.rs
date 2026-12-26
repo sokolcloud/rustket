@@ -38,6 +38,13 @@ const OWN_WIDGETS: &[(&str, &str)] = &[
     ),
 ];
 
+/// The one module that makes an editor of iced: it breaks a word wider than
+/// the field.
+const EDITOR_HOME: &str = "rustket-ui/src/widget/multiline.rs";
+
+/// The ways to make one.
+const EDITORS: [&str; 2] = ["text_editor", "TextEditor::new"];
+
 /// Every string iced draws itself that is not a constant: file, call,
 /// argument. A new one is cleaned (`shown_label`) where it can hold the words
 /// of a member or a server, and gets its line here.
@@ -701,6 +708,34 @@ fn listed(
     assert!(new.is_empty(), "{advice}: {new:#?}");
     let gone: Vec<_> = table.difference(calls).collect();
     assert!(gone.is_empty(), "no longer in the sources: {gone:#?}");
+}
+
+/// An editor with iced's own wrapping hides the end of a long word, and what
+/// is typed there.
+#[test]
+fn every_editor_is_a_multiline() {
+    let made: Vec<_> = sources()
+        .into_iter()
+        .filter(|(name, _)| name != "rustket/src/drawn_sources.rs")
+        .flat_map(|(name, text)| {
+            let calls = first_arguments(&text, &EDITORS);
+            calls.into_iter().map(move |(call, _)| (name.clone(), call))
+        })
+        .collect();
+    assert_eq!(
+        made,
+        [(EDITOR_HOME.to_owned(), "TextEditor::new")],
+        "take `rustket_ui::widget::multiline`"
+    );
+    for source in [
+        "iced::widget::text_editor(&c)",
+        "TextEditor::new(c)",
+        "text_editor::TextEditor::new(&c)",
+    ] {
+        assert_eq!(first_arguments(source, &EDITORS).len(), 1, "{source}");
+    }
+    let content = "text_editor::Content::with_text(&c)";
+    assert_eq!(first_arguments(content, &EDITORS), []);
 }
 
 /// A text drawn past `rustket_ui::widget::text` is drawn as a member wrote

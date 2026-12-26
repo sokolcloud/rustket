@@ -505,6 +505,24 @@ impl editor::Editor for Editor {
             let mut font_system =
                 text::font_system().write().expect("Write font system");
 
+            // Rustket patch: a cursor in sight stays in sight when the text
+            // is laid out anew. One that was scrolled away stays away. In a
+            // field without a height (a minimized window) nothing is in sight.
+            let buffer = buffer_from_editor(&internal.editor);
+            let is_followed = new_bounds.height > 0.0
+                && (new_bounds != internal.bounds
+                    || new_font != internal.font
+                    || new_size.0 != buffer.metrics().font_size
+                    || new_line_height.to_absolute(new_size).0
+                        != buffer.metrics().line_height
+                    || text::to_wrap(new_wrapping) != buffer.wrap()
+                    || font_system.version() != internal.version)
+                && is_cursor_in_sight(
+                    buffer,
+                    internal.editor.cursor(),
+                    internal.bounds.height,
+                );
+
             let buffer = buffer_mut_from_editor(&mut internal.editor);
 
             if font_system.version() != internal.version {
@@ -574,6 +592,13 @@ impl editor::Editor for Editor {
                 );
 
                 new_highlighter.change_line(topmost_line_changed);
+            }
+
+            if is_followed {
+                let cursor = internal.editor.cursor();
+
+                buffer_mut_from_editor(&mut internal.editor)
+                    .shape_until_cursor(font_system.raw(), cursor, false);
             }
 
             internal.editor.shape_as_needed(font_system.raw(), false);
@@ -806,6 +831,30 @@ fn caret(
     })
 }
 
+/// Rustket patch: whether a part of the cursor's visual line is shown.
+fn is_cursor_in_sight(
+    buffer: &cosmic_text::Buffer,
+    cursor: cosmic_text::Cursor,
+    height: f32,
+) -> bool {
+    let Some(layout) = buffer
+        .lines
+        .get(cursor.line)
+        .and_then(cosmic_text::BufferLine::layout_opt)
+    else {
+        return false;
+    };
+
+    let (visual_line, _) = caret(layout, cursor);
+    let line_height = buffer.metrics().line_height;
+    let top = (visual_lines_offset(cursor.line, buffer) + visual_line as i32)
+        as f32
+        * line_height
+        - buffer.scroll().vertical;
+
+    top < height && top + line_height > 0.0
+}
+
 /// Rustket patch: where the text before `index` ends, or, where that is not
 /// the same place, the text after it begins.
 fn glyph_edge(
@@ -823,14 +872,27 @@ fn glyph_edge(
         // Several glyphs may stand for the same characters.
         if glyph.start < index && index <= glyph.end {
             let edge = ends.get_or_insert(if is_rtl { left } else { right });
-            *edge = if is_rtl { edge.min(left) } else { edge.max(right) };
+            *edge = if is_rtl {
+                edge.min(left)
+            } else {
+                edge.max(right)
+            };
         } else if glyph.start == index {
             let edge = begins.get_or_insert(if is_rtl { right } else { left });
-            *edge = if is_rtl { edge.max(right) } else { edge.min(left) };
+            *edge = if is_rtl {
+                edge.max(right)
+            } else {
+                edge.min(left)
+            };
         }
     }
 
-    if before { ends.or(begins) } else { begins.or(ends) }.unwrap_or(0.0)
+    if before {
+        ends.or(begins)
+    } else {
+        begins.or(ends)
+    }
+    .unwrap_or(0.0)
 }
 
 fn visual_lines_offset(line: usize, buffer: &cosmic_text::Buffer) -> i32 {

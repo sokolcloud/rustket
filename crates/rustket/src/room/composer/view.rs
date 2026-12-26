@@ -12,8 +12,8 @@ use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_CAPTION, TEXT_SMALL, font_semibold, tokens,
 };
 use rustket_ui::widget::{
-    Placement, TooltipPosition, above, danger_button, ellipsis, icon_button_with, modal, popover,
-    primary_button, prose_line, secondary_button, shown_name, text as label, tooltip,
+    Placement, TooltipPosition, above, danger_button, ellipsis, icon_button_with, modal, multiline,
+    popover, primary_button, prose_line, secondary_button, shown_name, text as label, tooltip,
 };
 use rustket_ui::{Icon, icon, style};
 
@@ -327,7 +327,7 @@ impl Composer {
         if self.content.text().trim().is_empty() {
             return None;
         }
-        let text = text_editor::TextEditor::new(&self.content)
+        let text = multiline(&self.content)
             .on_action(Message::Held)
             .key_binding(held_binding)
             .padding([10, 12])
@@ -378,7 +378,7 @@ impl Composer {
                 || self.schedule.is_some(),
             schedulable: self.can_send() && self.can_schedule(ctx.workspace),
         };
-        iced::widget::text_editor(&self.content)
+        multiline(&self.content)
             .id(self.editor_id.clone())
             .placeholder(self.placeholder_text(ctx.workspace))
             .on_action(Message::Editor)

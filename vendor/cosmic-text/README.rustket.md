@@ -41,6 +41,20 @@ What holds now:
 - Home, End, and a click beside a line or under the last one go to the start or the end of the line's
   text. The release takes the glyph drawn first or last for them, which in a line of both directions
   is one from its middle: Home in a Hebrew line that begins with 123 went behind the 2.
+- An editor scrolls to the line its cursor is moved to, by a key, a click or typing, wherever in the
+  text that is (`layout_cursor`). The release finds that line only at the edge of a glyph that agrees
+  with the cursor's affinity and takes the paragraph's first line otherwise: after a step to the left
+  and Delete, and with `line_ends` also after a click into an empty field, a long paragraph went on
+  below the field and did not scroll. What a change of the size does to the view is up to iced
+  (`vendor/iced_graphics`).
+- No room stays empty below a scrolled text (`shape_until_scroll`). The release moves the view back
+  only from a later paragraph: scrolled inside the first one it stayed where it was when the text got
+  shorter or the lines longer, and hid lines there was room for.
+- A word wider than the line is broken between the shaper's clusters, never between the glyphs of
+  one letter and its marks (`pieces`). The release breaks between any two glyphs: Thai "สำ" was
+  parted, and Down did not get past such a break. A syllable of two clusters may still be parted
+  between them (Hindi "हिन्" and "दी"). Only a cluster that is itself wider than the line falls apart
+  into its glyphs.
 
 What a line costs, in `shape_run`:
 
@@ -90,7 +104,42 @@ it and hold the rest.
  /// An iterator of visible text lines, see [`LayoutRun`]
  #[derive(Debug)]
  pub struct LayoutRunIter<'b> {
-@@ -907,13 +919,13 @@
+@@ -473,7 +485,8 @@
+                 }
+             }
+ 
+-            if total_height < scroll_end && self.scroll.line > 0 {
++            // Rustket patch: also inside the first line, whose visual lines may have become fewer.
++            if total_height < scroll_end && (self.scroll.line > 0 || self.scroll.vertical > 0.0) {
+                 // Need to scroll up to stay inside of buffer
+                 self.scroll.vertical -= scroll_end - total_height;
+             } else {
+@@ -514,9 +527,21 @@
+             }
+         }
+ 
+-        // Fall back to start of line
+-        //TODO: should this be the end of the line?
+-        Some(LayoutCursor::new(cursor.line, 0, 0))
++        // Rustket patch: no edge of a glyph has this index and affinity. The cursor stands behind
++        // the text but belongs to what follows it, or among blanks left out at the end of a visual
++        // line: it is in the last visual line that starts before it, not in the first one.
++        let (layout_i, glyphs) = layout
++            .iter()
++            .map(|layout_line| &layout_line.glyphs)
++            .enumerate()
++            .take_while(|(_, glyphs)| line_ends(glyphs).0 .0 <= cursor.index)
++            .last()
++            .map_or((0, &[][..]), |(layout_i, glyphs)| (layout_i, &glyphs[..]));
++        let glyph_i = glyphs
++            .iter()
++            .position(|glyph| glyph.start <= cursor.index && cursor.index < glyph.end)
++            .unwrap_or(glyphs.len());
++        Some(LayoutCursor::new(cursor.line, layout_i, glyph_i))
+     }
+ 
+     /// Shape the provided line index and return the result
+@@ -907,13 +932,13 @@
                  let mut new_cursor_affinity = Affinity::After;
  
                  let mut first_glyph = true;
@@ -106,7 +155,7 @@ it and hold the rest.
                          }
                      }
                      if x >= glyph.x && x <= glyph.x + glyph.w {
-@@ -957,11 +969,10 @@
+@@ -957,11 +982,10 @@
                          new_cursor.affinity = new_cursor_affinity;
                      }
                      None => {
@@ -122,7 +171,7 @@ it and hold the rest.
                      }
                  }
  
-@@ -969,11 +980,9 @@
+@@ -969,11 +993,9 @@
  
                  break;
              } else if runs.peek().is_none() && y > run.line_y {
@@ -137,7 +186,7 @@ it and hold the rest.
              }
          }
  
-@@ -1007,12 +1016,8 @@
+@@ -1007,12 +1029,8 @@
  
                  let (new_index, new_affinity) =
                      layout_line.glyphs.get(layout_cursor.glyph).map_or_else(
@@ -152,7 +201,7 @@ it and hold the rest.
                          |glyph| (glyph.start, Affinity::After),
                      );
  
-@@ -1157,17 +1162,11 @@
+@@ -1157,17 +1175,11 @@
                  )?;
              }
              Motion::Home => {
@@ -1227,7 +1276,37 @@ it and hold the rest.
  }
  
  #[cfg(feature = "shape-run-cache")]
-@@ -907,11 +1383,7 @@
+@@ -868,6 +1344,29 @@
+     }
+ }
+ 
++/// Rustket patch: the parts of a word that stay together where it is broken over several lines, as
++/// the number of their glyphs and their width. A part is a cluster as the shaper makes them: the
++/// glyphs of one letter with its marks, or of a syllable or a part of one, which stand next to each
++/// other also in right-to-left text. Only a cluster wider than the line falls apart into its glyphs.
++fn pieces(
++    glyphs: &[ShapeGlyph],
++    font_size: f32,
++    width_opt: Option<f32>,
++) -> impl DoubleEndedIterator<Item = (usize, f32)> + '_ {
++    let width = move |piece: &[ShapeGlyph]| {
++        piece
++            .iter()
++            .fold(0.0, |width, glyph| width + glyph.width(font_size))
++    };
++    glyphs
++        .chunk_by(|a, b| a.start == b.start)
++        .flat_map(move |cluster| {
++            let fits = width(cluster) <= width_opt.unwrap_or(f32::INFINITY);
++            cluster.chunks(if fits { cluster.len() } else { 1 })
++        })
++        .map(move |piece| (piece.len(), width(piece)))
++}
++
+ /// A shaped line (or paragraph)
+ #[derive(Clone, Debug)]
+ pub struct ShapeLine {
+@@ -907,11 +1406,7 @@
      }
  
      /// Shape a line into a set of spans, using a scratch buffer. If [`unicode_bidi::BidiInfo`]
@@ -1240,7 +1319,7 @@ it and hold the rest.
      pub fn new(
          font_system: &mut FontSystem,
          line: &str,
-@@ -927,10 +1399,6 @@
+@@ -927,10 +1422,6 @@
      /// See [`Self::new`].
      ///
      /// Reuses as much of the pre-existing internal allocations as possible.
@@ -1251,7 +1330,7 @@ it and hold the rest.
      pub fn build(
          &mut self,
          font_system: &mut FontSystem,
-@@ -946,12 +1414,17 @@
+@@ -946,12 +1437,17 @@
          cached_spans.clear();
          cached_spans.extend(spans.drain(..).rev());
  
@@ -1275,7 +1354,7 @@ it and hold the rest.
  
          log::trace!("Line {}: '{}'", if rtl { "RTL" } else { "LTR" }, line);
  
-@@ -961,19 +1434,15 @@
+@@ -961,19 +1457,15 @@
  
              let line_range = para_info.range.clone();
              let levels = Self::adjust_levels(&unicode_bidi::Paragraph::new(&bidi, para_info));
@@ -1299,7 +1378,7 @@ it and hold the rest.
                  if new_level != run_level {
                      // End of the previous run, start of a new one.
                      let mut span = cached_spans.pop().unwrap_or_else(ShapeSpan::empty);
-@@ -1029,19 +1498,18 @@
+@@ -1029,19 +1521,18 @@
      }
  
      // A modified version of first part of unicode_bidi::bidi_info::visual_run
@@ -1325,7 +1404,7 @@ it and hold the rest.
          let mut reset_to: Option<usize> = None;
          for (i, c) in text.char_indices() {
              match line_classes[i] {
-@@ -1112,7 +1580,10 @@
+@@ -1112,7 +1603,10 @@
          // <http://www.unicode.org/reports/tr9/#L2>
  
          // Stop at the lowest *odd* level.
@@ -1337,7 +1416,7 @@ it and hold the rest.
  
          while max_level >= min_level {
              // Look for the start of a sequence of consecutive runs of max_level or higher.
-@@ -1176,6 +1647,10 @@
+@@ -1176,6 +1670,10 @@
          layout_lines: &mut Vec<LayoutLine>,
          match_mono_width: Option<f32>,
      ) {
@@ -1348,7 +1427,7 @@ it and hold the rest.
          fn add_to_visual_line(
              vl: &mut VisualLine,
              span_index: usize,
-@@ -1291,7 +1766,8 @@
+@@ -1291,20 +1789,23 @@
                                  number_of_blanks = 0;
                                  word_range_width = 0.;
  
@@ -1357,7 +1436,77 @@ it and hold the rest.
 +                                fitting_start = (i + 1, 0);
                              }
  
-                             for (glyph_i, glyph) in word.glyphs.iter().enumerate().rev() {
+-                            for (glyph_i, glyph) in word.glyphs.iter().enumerate().rev() {
+-                                let glyph_width = glyph.width(font_size);
+-                                if current_visual_line.w + (word_range_width + glyph_width)
++                            let mut end = word.glyphs.len();
++                            for (count, piece_width) in
++                                pieces(&word.glyphs, font_size, width_opt).rev()
++                            {
++                                if current_visual_line.w + (word_range_width + piece_width)
+                                     <= width_opt.unwrap_or(f32::INFINITY)
+                                 {
+-                                    word_range_width += glyph_width;
++                                    word_range_width += piece_width;
+                                 } else {
+                                     add_to_visual_line(
+                                         &mut current_visual_line,
+                                         span_index,
+-                                        (i, glyph_i + 1),
++                                        (i, end),
+                                         fitting_start,
+                                         word_range_width,
+                                         number_of_blanks,
+@@ -1314,9 +1815,10 @@
+                                         cached_visual_lines.pop().unwrap_or_default();
+ 
+                                     number_of_blanks = 0;
+-                                    word_range_width = glyph_width;
+-                                    fitting_start = (i, glyph_i + 1);
++                                    word_range_width = piece_width;
++                                    fitting_start = (i, end);
+                                 }
++                                end -= count;
+                             }
+                         } else {
+                             // Wrap::Word, Wrap::WordOrGlyph
+@@ -1418,18 +1920,18 @@
+                                 fitting_start = (i, 0);
+                             }
+ 
+-                            for (glyph_i, glyph) in word.glyphs.iter().enumerate() {
+-                                let glyph_width = glyph.width(font_size);
+-                                if current_visual_line.w + (word_range_width + glyph_width)
++                            let mut start = 0;
++                            for (count, piece_width) in pieces(&word.glyphs, font_size, width_opt) {
++                                if current_visual_line.w + (word_range_width + piece_width)
+                                     <= width_opt.unwrap_or(f32::INFINITY)
+                                 {
+-                                    word_range_width += glyph_width;
++                                    word_range_width += piece_width;
+                                 } else {
+                                     add_to_visual_line(
+                                         &mut current_visual_line,
+                                         span_index,
+                                         fitting_start,
+-                                        (i, glyph_i),
++                                        (i, start),
+                                         word_range_width,
+                                         number_of_blanks,
+                                     );
+@@ -1438,9 +1940,10 @@
+                                         cached_visual_lines.pop().unwrap_or_default();
+ 
+                                     number_of_blanks = 0;
+-                                    word_range_width = glyph_width;
+-                                    fitting_start = (i, glyph_i);
++                                    word_range_width = piece_width;
++                                    fitting_start = (i, start);
+                                 }
++                                start += count;
+                             }
+                         } else {
+                             // Wrap::Word, Wrap::WordOrGlyph
 ```
 
 ## Updating or dropping it

@@ -9,7 +9,7 @@ use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SMALL, font_mono};
 use rustket_ui::widget::{
-    BannerKind, banner, danger_button, primary_button, secondary_button, text,
+    BannerKind, banner, danger_button, multiline, primary_button, secondary_button, text,
 };
 
 use super::common::{
@@ -162,7 +162,7 @@ impl State {
             field(
                 t!("admin.mailer.body").into_owned(),
                 Some(t!("admin.mailer.body_hint").into_owned()),
-                text_editor(&self.body)
+                multiline(&self.body)
                     .on_action(move |a| m(Msg::Body(a)))
                     .height(240)
                     .size(TEXT_BODY)

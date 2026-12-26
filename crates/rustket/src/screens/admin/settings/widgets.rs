@@ -4,8 +4,7 @@
 
 use crate::i18n::t;
 use iced::widget::{
-    Row, button, checkbox, column, container, image, pick_list, row, slider, span, text_editor,
-    text_input,
+    Row, button, checkbox, column, container, image, pick_list, row, slider, span, text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Font, Length};
 use rocketchat::models::admin::{SettingDef, SettingType};
@@ -18,7 +17,8 @@ use rustket_ui::theme::{
     font_semibold,
 };
 use rustket_ui::widget::{
-    BannerKind, ChipKind, banner, chip, ghost_button, icon_button, secondary_button, shown_label,
+    BannerKind, ChipKind, banner, chip, ghost_button, icon_button, multiline, secondary_button,
+    shown_label,
 };
 use rustket_ui::widget::{rich_text, text, text::Span};
 use serde_json::Value;
@@ -303,7 +303,7 @@ pub fn setting<'a>(
             let code = def.kind == SettingType::Code;
             g.editors.get(id).map(|c| {
                 let sid = id.to_owned();
-                text_editor(c)
+                multiline(c)
                     .on_action(move |a| Message::Settings(Msg::Editor(sid.clone(), a)))
                     .height(if code { 200 } else { 110 })
                     .font(if code { font_mono() } else { Font::DEFAULT })
