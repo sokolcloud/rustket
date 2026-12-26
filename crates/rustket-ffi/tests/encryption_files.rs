@@ -1766,6 +1766,9 @@ fn a_plain_upload_never_goes_into_a_room_that_blocks_it_while_suspended() {
     }
     let path = host_file("w3.bin", &content("hedgewick-late", 5000));
     send_file_as(&r.room, &path, "w3-secret.bin", "hedgewick-late", true).unwrap();
+    wait_until("two on their way as they are", || {
+        mock.requests_to("POST", &media_path()).len() == 2
+    });
     live_setting(&mock, "E2E_Enable_Encrypt_Files", true);
     r.obs
         .wait_timeline("files encrypted", |t| t.header.encryption.files_encrypted);
@@ -1928,6 +1931,9 @@ fn a_file_accepted_plain_goes_encrypted_when_the_room_asks_at_its_start() {
     r.obs.wait_uploads("the third waits", |u| {
         u.iter()
             .any(|x| x.id == id3 && matches!(x.state, UploadState::Waiting))
+    });
+    wait_until("two on their way as they are", || {
+        mock.requests_to("POST", &media_path()).len() == 2
     });
     live_setting(&mock, "E2E_Enable_Encrypt_Files", true);
     r.obs
