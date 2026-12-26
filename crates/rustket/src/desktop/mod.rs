@@ -16,6 +16,7 @@ pub mod dock;
 mod focus;
 pub mod icon;
 pub mod idle;
+pub mod keyboard_access;
 pub mod menu_bar;
 pub mod notifications;
 pub mod offline;
@@ -61,6 +62,9 @@ pub enum Message {
     RoomStep(shortcuts::RoomStep),
     /// The macOS main menu.
     MenuBar(menu_bar::Message),
+    /// A mouse button was pressed while the window has its element
+    /// ([`keyboard_access`]).
+    ElementPressed,
     /// The time to look for accounts without a connection.
     OfflineTick(std::time::Instant),
 }
@@ -267,6 +271,8 @@ pub struct Desktop {
     focus_questions: u64,
     /// Start hidden/minimized once the tray answered.
     start_minimized: bool,
+    /// The window has the element of [`keyboard_access`] (macOS).
+    has_element: bool,
     locale: String,
     /// Wayland session: "hiding" minimizes.
     pub wayland: bool,
@@ -346,6 +352,7 @@ impl Desktop {
             focus_question: None,
             focus_questions: 0,
             start_minimized: prefs.start_minimized,
+            has_element: false,
             locale: crate::i18n::cache_tag(),
             wayland: wayland_session(),
             connected: HashMap::new(),
@@ -465,6 +472,10 @@ impl Desktop {
                 self.offline.tick(now);
                 (Task::none(), Vec::new())
             }
+            Message::ElementPressed => {
+                keyboard_access::pressed();
+                (Task::none(), Vec::new())
+            }
             Message::MenuBar(menu_bar::Message::Init) => {
                 #[cfg(target_os = "macos")]
                 if self.enabled {
@@ -495,10 +506,21 @@ impl Desktop {
         } else {
             Subscription::none()
         };
+        let element = if self.has_element {
+            iced::event::listen_with(|event, _status, _window| match event {
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) => {
+                    Some(Message::ElementPressed)
+                }
+                _ => None,
+            })
+        } else {
+            Subscription::none()
+        };
         Subscription::batch([
             shortcuts,
             menu_bar,
             offline,
+            element,
             self.focus_subscription(),
             self.tray.subscription().map(Message::Tray),
             self.idle.subscription().map(Message::Idle),
@@ -660,6 +682,9 @@ impl Desktop {
         self.focus_question = None;
         if focused {
             self.hidden = false;
+            if self.enabled {
+                self.has_element = keyboard_access::focused();
+            }
             return Task::none();
         }
         if self.enabled && prefs.minimize_to_tray && self.tray.available && !self.wayland {
@@ -1059,7 +1084,8 @@ mod tests {
     }
 
     /// The time is looked at only while an account is without a connection,
-    /// the X server asked only while the focus is in doubt.
+    /// the X server asked only while the focus is in doubt, the mouse followed
+    /// only while the window has its element.
     #[test]
     fn what_is_listened_to_follows_the_state() {
         use iced::advanced::subscription::into_recipes;
@@ -1075,6 +1101,10 @@ mod tests {
         d.follow_connections(&[account(false)]);
         assert_eq!(count(&d), before + 1);
         d.follow_connections(&[account(true)]);
+        assert_eq!(count(&d), before);
+        d.has_element = true;
+        assert_eq!(count(&d), before + 1);
+        d.has_element = false;
         assert_eq!(count(&d), before);
         if cfg!(target_os = "linux") {
             d.doubt_focus();

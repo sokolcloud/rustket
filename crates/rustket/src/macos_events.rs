@@ -8,8 +8,9 @@
 //! `NSApplicationWillFinishLaunchingNotification`, which comes after that and
 //! before the event that launched the app is dispatched.
 //!
-//! With `desktop/notifications/macos.rs` the only place in the project with
-//! `unsafe` code.
+//! One of the few places in the project with `unsafe` code, with
+//! `desktop/notifications/macos.rs`, `desktop/autostart/macos.rs` and
+//! `desktop/keyboard_access/macos.rs`.
 #![allow(unsafe_code)]
 
 use objc2::rc::Retained;

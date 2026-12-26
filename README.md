@@ -360,6 +360,14 @@ ICED_BACKEND=tiny-skia rustket
   Ctrl+Shift+U link, Ctrl+Shift+9 quote; Ctrl+Shift+Enter schedules the
   message instead of sending it.
 - On macOS Cmd takes the place of Ctrl and Option the place of Alt.
+- With macOS **Full Keyboard Access** on (System Settings → Accessibility →
+  Keyboard), Space presses a control instead of being typed, unless macOS
+  knows of a text field that has the focus. Rustket then shows its window to
+  macOS as one text area, always empty, until it quits; it looks for the
+  setting whenever its window gets the focus. A program that writes through
+  accessibility (a text expander, Voice Control) writes nothing into it. While
+  VoiceOver runs the window is left as it is. Tab stays with the setting and
+  does not reach Rustket.
 - Message text can be selected with the mouse (double-click: word,
   triple-click: paragraph); Ctrl+A selects the whole message last clicked and
   Ctrl+C copies the selection. While a text field has the focus, these keys

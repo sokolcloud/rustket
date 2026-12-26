@@ -393,11 +393,13 @@ spectacle -b -n -a -o <scratchpad>/shot.png
   (no openssl, gtk, alsa, dbus C libs). TLS is rustls everywhere; reuse the shared
   `ClientConfig` from `rocketchat::tls`.
 - Libraries use `thiserror` error enums; no `unwrap()`/`expect()` outside tests except
-  for documented invariants. No `unsafe`, with three exceptions: `crates/rustket/src/macos_events.rs`
+  for documented invariants. No `unsafe`, with four exceptions: `crates/rustket/src/macos_events.rs`
   (Apple Event handlers through objc2), `crates/rustket/src/desktop/notifications/macos.rs`
-  (macOS notification backend through objc2) and `crates/rustket/src/desktop/autostart/macos.rs`
-  (launch at login through `SMAppService`); each `#![allow(unsafe_code)]` at module
-  level, a `// SAFETY:` comment on every unsafe block. Keep them that small. The vendored
+  (macOS notification backend through objc2), `crates/rustket/src/desktop/autostart/macos.rs`
+  (launch at login through `SMAppService`) and
+  `crates/rustket/src/desktop/keyboard_access/macos.rs` (the text element for Full Keyboard
+  Access, methods added to winit's view class); each `#![allow(unsafe_code)]` at module level, a
+  `// SAFETY:` comment on every unsafe block. Keep them that small. The vendored
   `vendor/winit` keeps its own `unsafe` (see Mac App Store flavor below). `crates/rustket-ffi`
   needs no exception: the lint does not fire on the UniFFI scaffolding or on the
   `#[unsafe(export_name)]` that `jni_mangle` generates in `src/android.rs`.

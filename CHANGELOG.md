@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Desktop app on the Mac: with Full Keyboard Access on, the space bar types a
+  space in the message field instead of zooming the window.
 - Writing a message on the desktop: a word or link wider than the field goes on
   in the next line instead of out of sight. The cursor stays in sight while you
   type and when the window changes its width, and a long text is shown whole
