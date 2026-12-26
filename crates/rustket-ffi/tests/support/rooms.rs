@@ -553,13 +553,21 @@ impl RoomRec {
         }
     }
 
-    /// The newest timeline received, once it satisfies `pred`.
+    /// The newest timeline received, once it satisfies `pred`. A wait that
+    /// fails says how many came and what the last one said of sending.
     pub fn wait_timeline(
         &self,
         what: &str,
         pred: impl Fn(&TimelineSnapshot) -> bool,
     ) -> TimelineSnapshot {
-        self.wait(what, |s| s.timelines.last().filter(|t| pred(t)).cloned())
+        self.wait_or(
+            what,
+            |s| s.timelines.last().filter(|t| pred(t)).cloned(),
+            |s| {
+                let send = s.timelines.last().map(|t| &t.header.send);
+                format!("; {} timelines, the last: {send:?}", s.timelines.len())
+            },
+        )
     }
 
     /// The newest upload list received, once it satisfies `pred`. A wait that

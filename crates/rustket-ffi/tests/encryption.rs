@@ -3320,8 +3320,11 @@ fn an_unread_memory_is_read_after_a_suspension() {
     obs.wait_timeline("asked", |t| asked(t) == Some(UnencryptedReason::RoomOff));
     let r = rk.clone();
     block_on_foreign(async move { r.suspend().await }).unwrap();
+    // Whole from its first moment: one read while still empty is a damaged one, for good.
+    let whole = file.with_extension("new");
+    std::fs::write(&whole, "{}").unwrap();
     std::fs::remove_dir(&file).unwrap();
-    std::fs::write(&file, "{}").unwrap();
+    std::fs::rename(&whole, &file).unwrap();
     rk.resume();
     obs.wait_timeline("no question", |t| {
         t.header.send == rustket_ffi::SendAvailability::Allowed
