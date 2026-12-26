@@ -44,7 +44,27 @@ private struct CoveredBelowKey: EnvironmentKey {
     static let defaultValue: CGFloat = 0
 }
 
-/// Scrolls to the part of the form that is typed in, above the keyboard: the system brings only its line
+private struct PartHeights: PreferenceKey {
+    static var defaultValue: [AnyHashable: CGFloat] { [:] }
+
+    static func reduce(value: inout [AnyHashable: CGFloat], nextValue: () -> [AnyHashable: CGFloat]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+extension View {
+    /// A part of the form that `ScrollToTyped` can bring above the keyboard.
+    func part(_ part: some Hashable) -> some View {
+        id(part)
+            .background {
+                GeometryReader {
+                    Color.clear.preference(key: PartHeights.self, value: [AnyHashable(part): $0.size.height])
+                }
+            }
+    }
+}
+
+/// Scrolls to the `part` of the form that is typed in, above the keyboard: the system brings only its line
 /// of text. For a view inside a `ScreenColumn`.
 struct ScrollToTyped<Part: Hashable>: ViewModifier {
     /// Nil: nothing is typed in.
@@ -57,30 +77,38 @@ struct ScrollToTyped<Part: Hashable>: ViewModifier {
     private struct Room: Hashable {
         let part: Part?
         let covered: CGFloat
+        let height: CGFloat?
     }
 
     func body(content: Content) -> some View {
-        content
-            .background { ColumnFinder(column: column).accessibilityHidden(true) }
-            // Again with each change of the room: the system's passwords appear above the keyboard a moment
-            // later, and a keyboard can become lower as well.
-            .task(id: Room(part: part, covered: covered)) {
-                guard let part else { return }
-                // The scroll view counts with the new room only after this change of the screen.
-                var pause = Duration.milliseconds(50)
-                // The system scrolls too, when it likes, and breaks off what is under way: so until all has
-                // been at rest for a while.
-                var (last, rests) = (column.top, 0)
-                for _ in 0..<10 where rests < 3 {
-                    do { try await Task.sleep(for: pause) } catch { return }
-                    // Also one that pulls the keyboard down.
-                    if column.isPulled { return }
-                    pause = .milliseconds(400)
-                    rests = column.top == last ? rests + 1 : 0
-                    last = column.top
-                    withAnimation { scroll.scrollTo(part) }
+        content.backgroundPreferenceValue(PartHeights.self) { heights in
+            let height = part.flatMap { heights[$0] }
+            ColumnFinder(column: column)
+                .accessibilityHidden(true)
+                // Again with each change of the room: the system's passwords appear above the keyboard a moment
+                // later, and a keyboard can become lower as well. And when the part grows: a password field does
+                // with its first letter, which may come long after the last round.
+                .task(id: Room(part: part, covered: covered, height: height)) {
+                    guard let part, let height else { return }
+                    // The scroll view counts with the new room only after this change of the screen.
+                    var pause = Duration.milliseconds(50)
+                    // The system scrolls too, when it likes, and breaks off what is under way: so until all has
+                    // been at rest for a while.
+                    var (last, rests) = (column.top, 0)
+                    for _ in 0..<10 where rests < 3 {
+                        do { try await Task.sleep(for: pause) } catch { return }
+                        // Also one that pulls the keyboard down.
+                        if column.isPulled { return }
+                        pause = .milliseconds(400)
+                        rests = column.top == last ? rests + 1 : 0
+                        last = column.top
+                        // Of a part that is higher than the room SwiftUI brings now the one end, now the other:
+                        // there always the upper one, where the field is.
+                        let anchor: UnitPoint? = height > column.room ? .top : nil
+                        withAnimation { scroll.scrollTo(part, anchor: anchor) }
+                    }
                 }
-            }
+        }
     }
 }
 
@@ -94,6 +122,11 @@ private final class Column {
     }
 
     var top: CGFloat? { view?.contentOffset.y }
+
+    /// What nothing lies over.
+    var room: CGFloat {
+        view.map { $0.bounds.height - $0.adjustedContentInset.top - $0.adjustedContentInset.bottom } ?? 0
+    }
 
     /// By a finger, or still on its way after one.
     var isPulled: Bool { view.map { $0.isTracking || $0.isDragging || $0.isDecelerating } ?? false }

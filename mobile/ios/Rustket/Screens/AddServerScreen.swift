@@ -102,7 +102,7 @@ struct AddServerScreen: View {
             }
             // Room between the button and the keyboard, or "Cancel".
             .padding(.bottom, 12)
-            .id(Part.form)
+            .part(Part.form)
             if probing || cancellable {
                 SecondaryButton(label: L10n.add_server_cancel) {
                     if probing { model.back() } else { app.back() }

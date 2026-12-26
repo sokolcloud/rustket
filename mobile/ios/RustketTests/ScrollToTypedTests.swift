@@ -20,7 +20,7 @@ final class ScrollToTypedTests: XCTestCase {
                 ScreenColumn {
                     VStack(spacing: 0) {
                         Color.gray.frame(height: 300)
-                        Color.blue.frame(height: form.height).id(1)
+                        Color.blue.frame(height: form.height).part(1)
                         Color.gray.frame(height: 600)
                     }
                     .modifier(ScrollToTyped(part: form.typing, scroll: scroll))
@@ -33,7 +33,9 @@ final class ScrollToTypedTests: XCTestCase {
     private var window: UIWindow!
     private var scroll: UIScrollView!
 
-    override func setUp() async throws {
+    override func setUp() async throws { try await show() }
+
+    private func show() async throws {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window = UIWindow(windowScene: try XCTUnwrap(scene))
         window.frame = CGRect(x: 0, y: 0, width: 402, height: 402)
@@ -43,6 +45,9 @@ final class ScrollToTypedTests: XCTestCase {
             scroll = scrollViews(in: window).first
             return (scroll?.contentSize.height ?? 0) > 1000
         }
+        // As on a phone on its side: nothing lies over the top.
+        window.rootViewController?.additionalSafeAreaInsets.top = -scroll.adjustedContentInset.top
+        try await waitUntil("a column with nothing over it") { scroll.adjustedContentInset.top == 0 }
     }
 
     override func tearDown() async throws {
@@ -108,6 +113,29 @@ final class ScrollToTypedTests: XCTestCase {
         }
     }
 
+    /// A password field grows with its first letter, however long after the keyboard that comes.
+    func testThePartGrowsLater() async throws {
+        form.height = 170 + 1 / 3
+        form.typing = 1
+        cover(208)
+        try await expectWhole(above: 402 - 208)
+        // By then the last round is over.
+        try await Task.sleep(for: .seconds(3))
+        form.height += 4 / 3
+        try await expectWhole(above: 402 - 208)
+    }
+
+    /// Whoever scrolls without a finger once all is at rest, as with VoiceOver, is not brought back.
+    func testAScrollAtRestIsLeftAlone() async throws {
+        form.typing = 1
+        cover(208)
+        try await expectWhole(above: 402 - 208)
+        try await Task.sleep(for: .seconds(3))
+        scroll.setContentOffset(.zero, animated: false)
+        try await Task.sleep(for: .milliseconds(1500))
+        XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 0.5)
+    }
+
     /// It may be pulling the keyboard down.
     func testAFingerOnTheColumnIsLeftAlone() async throws {
         form.typing = 1
@@ -133,17 +161,24 @@ final class ScrollToTypedTests: XCTestCase {
         try await expectWhole(above: 402 - 208)
     }
 
-    /// A part that is higher than the room: it must not go to and fro.
+    /// A part that is higher than the room: it must not go to and fro, and its field, which it begins with, is seen.
+    /// Not every height tells: SwiftUI looks for the last fraction of a point.
     func testAPartThatDoesNotFitComesToRest() async throws {
-        form.height = 400
-        form.typing = 1
-        cover(208)
-        var places: [CGFloat] = []
-        for _ in 0..<120 {
-            if places.last != scroll.contentOffset.y { places.append(scroll.contentOffset.y) }
-            try await Task.sleep(for: .milliseconds(16))
+        for height in [195 + 1 / 3, 196, 196 + 2 / 3, 210 + 1 / 3, 400] as [CGFloat] {
+            window.isHidden = true
+            form.height = height
+            form.typing = nil
+            try await show()
+            form.typing = 1
+            cover(208)
+            var places: [CGFloat] = []
+            for _ in 0..<150 {
+                if places.last != scroll.contentOffset.y { places.append(scroll.contentOffset.y) }
+                try await Task.sleep(for: .milliseconds(16))
+            }
+            let steps = zip(places, places.dropFirst()).map { $1 - $0 }
+            XCTAssertTrue(steps.allSatisfy { $0 > 0 }, "\(height): \(places)")
+            XCTAssertEqual(top, 0, accuracy: 0.5, "\(height)")
         }
-        let steps = zip(places, places.dropFirst()).map { $1 - $0 }
-        XCTAssertTrue(steps.allSatisfy { $0 > 0 } || steps.allSatisfy { $0 < 0 }, "\(places)")
     }
 }

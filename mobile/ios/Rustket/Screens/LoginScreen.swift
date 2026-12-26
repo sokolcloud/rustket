@@ -216,7 +216,7 @@ private struct PasswordForm: View {
             }
             .disabled(busy)
             .accessibilityIdentifier("login.user")
-            .id(LoginPart.user)
+            .part(LoginPart.user)
             VStack(alignment: .leading, spacing: 12) {
                 PasswordField(
                     password: $password, refused: LoginRules.refusesField(.form, model.error) ? model.error : nil,
@@ -226,7 +226,7 @@ private struct PasswordForm: View {
                 }
                 .disabled(busy)
                 .accessibilityIdentifier("login.password")
-                .id(LoginPart.secret)
+                .part(LoginPart.secret)
                 if let error = model.error {
                     LoginError(sentence: error, stop: stop)
                         .accessibilityIdentifier("login.error")
@@ -243,9 +243,9 @@ private struct PasswordForm: View {
             }
             // Room between the button and the keyboard.
             .padding(.bottom, 12)
-            .id(LoginPart.lastField)
+            .part(LoginPart.lastField)
         }
-        .id(LoginPart.form)
+        .part(LoginPart.form)
         .modifier(AboveKeyboard(typing: typing, scroll: scroll))
         .onChange(of: model.choice) {
             guard model.choice != nil else { return }
@@ -322,7 +322,7 @@ private struct CodePanel: View {
                     field
                         .disabled(busy)
                         .accessibilityIdentifier("code.field")
-                        .id(LoginPart.secret)
+                        .part(LoginPart.secret)
                     if let error = model.error {
                         LoginError(sentence: error, stop: stop)
                             .accessibilityIdentifier("code.error")
@@ -338,7 +338,7 @@ private struct CodePanel: View {
                 }
                 // Room between the button and the keyboard, or the next button.
                 .padding(.bottom, 12)
-                .id(LoginPart.lastField)
+                .part(LoginPart.lastField)
                 VStack(spacing: 12) {
                     if prompt.method == .email {
                         SecondaryButton(
