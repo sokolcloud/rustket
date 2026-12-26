@@ -82,7 +82,7 @@ final class RoomGrownFieldTests: RoomReadingTestCase {
 
 /// Counts the layouts of a page. More than `most` of them: `end` is called, which has to change what goes round.
 @MainActor
-private final class LayoutPasses {
+final class LayoutPasses {
     private(set) var count = 0
     private(set) var isOver = false
     private let method: Method

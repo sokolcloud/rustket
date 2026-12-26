@@ -16,7 +16,7 @@ extension ComposerValue {
             field: texts.resolve(ComposerLine.placeholder(model.header)), send: texts.resolve(L10n.room_composer_send),
             sendState: Self.state(composer.state).map(texts.resolve),
             hide: texts.resolve(L10n.mobile_composer_hide_keyboard))
-        send = composer.state != .ready ? .waits : model.phase == .open ? .on : .off
+        send = composer.state != .ready ? .waits : model.phase == .open && !composer.isDropped ? .on : .off
         switch model.isEnded ? nil : ComposerLine.of(model.header) {
         case nil:
             hasField = false

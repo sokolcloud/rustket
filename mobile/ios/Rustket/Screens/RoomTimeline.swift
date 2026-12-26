@@ -86,7 +86,11 @@ final class RoomKeeper {
             self?.link?.sent(text, base: base)
         }
         field.wasCut = { [weak self] in self?.wasCut() }
-        page.toNewest = { [weak model] in model?.reading.goToNewest() }
+        page.toNewest = { [weak self, weak model] in
+            self?.linesMove()
+            model?.reading.goToNewest()
+        }
+        page.composer.hides = { [weak self] in self?.linesMove() }
         page.agreed = { [weak model] in model?.writing.agree($0) }
         page.gate.seen = { [weak self] in
             if case .question(let why) = ComposerLine.of(self?.model?.header) { self?.say(ComposerLine.text(of: why)) }
@@ -110,6 +114,8 @@ final class RoomKeeper {
     }
 
     // The list
+
+    private func linesMove() { page.timeline?.drawing.acts.linesMove() }
 
     private func show(_ list: RoomTimeline.List?, _ drawing: TimelineDrawing) {
         guard let list, let model else { return page.show(nil) }

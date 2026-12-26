@@ -66,6 +66,52 @@ final class QuestionGateTests: XCTestCase {
         XCTAssertTrue(gate.accepts())
     }
 
+    /// Whoever taps the yes twice does not send.
+    func testSendRestsOnceTheQuestionHasGone() async throws {
+        let gate = gate()
+        var told: [Bool] = []
+        gate.rests = { told.append($0) }
+        gate.asks(false)
+        XCTAssertFalse(gate.isResting, "without a question")
+        gate.asks(true)
+        XCTAssertFalse(gate.isResting)
+        gate.asks(false)
+        XCTAssertTrue(gate.isResting)
+        pass(799)
+        // Longer than it waits between two looks at the clock.
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(gate.isResting)
+        // The question comes back, and begins it anew.
+        gate.asks(true)
+        gate.asks(false)
+        pass(799)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(gate.isResting)
+        pass(1)
+        try await waitUntil("it is over by itself") { !gate.isResting }
+        XCTAssertEqual(told, [true, false, true, false])
+    }
+
+    func testSendRestsByTheClock() async throws {
+        let gate = QuestionGate(isInSight: { true })
+        gate.asks(true)
+        let begin = ContinuousClock.now
+        gate.asks(false)
+        try await waitUntil("it is over") { !gate.isResting }
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - begin, QuestionGate.delay)
+    }
+
+    func testNothingKeepsAGateThatRests() async throws {
+        var gate: QuestionGate? = gate()
+        gate?.asks(true)
+        gate?.asks(false)
+        // It waits by now.
+        try await Task.sleep(for: .milliseconds(50))
+        weak let left = gate
+        gate = nil
+        XCTAssertNil(left)
+    }
+
     func testItIsLookedAtByItself() async throws {
         var gate: QuestionGate? = gate()
         isInSight = false

@@ -542,6 +542,7 @@ final class ReadingModelTests: XCTestCase {
         XCTAssertNotNil(reading.toNewest)
         list.place.hasAppeared = false
         list.lay()
+        reading.sends()
         reading.sent()
         XCTAssertNil(reading.target)
     }
@@ -586,10 +587,12 @@ final class ReadingModelTests: XCTestCase {
 
     func testASendAtTheListsEndGoesNowhere() async throws {
         try await start(timeline(1...50, .olderMessages))
+        reading.sends()
         reading.sent()
         XCTAssertNil(reading.target)
         try list.put("20")
         try await list.stand()
+        reading.sends()
         reading.sent()
         XCTAssertEqual(reading.target?.isAsked, false)
         reading.goToNewest()

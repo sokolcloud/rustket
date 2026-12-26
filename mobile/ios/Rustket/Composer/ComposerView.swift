@@ -26,6 +26,9 @@ final class ComposerView: UIView {
     let hairline = UIView()
 
     private(set) var value = ComposerValue()
+    /// The list has its row. The one answer to this: were it asked again of the places on screen, which are rounded, the
+    /// two could differ, and what lies over the list would come and go with it for ever.
+    private(set) var leavesList = false
     /// There is room for `Room.top`.
     private(set) var topFits = true
 
@@ -35,6 +38,12 @@ final class ComposerView: UIView {
     /// A finger came down on the button under the question, and it was tapped.
     var answerTouched: () -> Void = {}
     var answered: (UnencryptedReason) -> Void = { _ in }
+    /// The keyboard was sent away by its button.
+    var hides: () -> Void = {}
+    /// "Send" takes no tap now; its key does.
+    var isSendResting = false {
+        didSet { textChanged() }
+    }
     /// The field's name in the empty field.
     private let prompt = UILabel()
     /// It has its size with it: the button draws a symbol without one larger, and forgets what it was told of its size.
@@ -63,14 +72,17 @@ final class ComposerView: UIView {
         height.isActive = true
         for part in [typing, line, answer, field, prompt, hideButton, sendButton, hairline] { addSubview(part) }
         sendButton.accessibilityIdentifier = "composer.send"
-        sendButton.addAction(UIAction { [weak self] _ in self?.field.send() }, for: .primaryActionTriggered)
+        sendButton.addAction(UIAction { [weak self] _ in self?.tapped() }, for: .primaryActionTriggered)
         sendButton.addSubview(ring)
         ring.isUserInteractionEnabled = false
         ring.color = UIColor(resource: .secondaryText)
         hideButton.accessibilityIdentifier = "composer.keyboard"
         hideButton.isHidden = true
         hideButton.addAction(
-            UIAction { [weak self] _ in self?.field.resignFirstResponder() }, for: .primaryActionTriggered)
+            UIAction { [weak self] _ in
+                self?.hides()
+                self?.field.resignFirstResponder()
+            }, for: .primaryActionTriggered)
         field.layer.cornerRadius = Self.button / 2
         prompt.font = .preferredFont(forTextStyle: .body)
         prompt.adjustsFontForContentSizeCategory = true
@@ -138,9 +150,13 @@ final class ComposerView: UIView {
         textChanged()
     }
 
+    private func tapped() {
+        if sendButton.isEnabled { field.send() }
+    }
+
     /// The field has another text.
     func textChanged() {
-        sendButton.isEnabled = field.maySend && !field.isBlank
+        sendButton.isEnabled = field.maySend && !field.isBlank && !isSendResting
         prompt.isHidden = !value.hasField || field.textStorage.length > 0
     }
 
@@ -226,14 +242,13 @@ final class ComposerView: UIView {
         if asks, isRowShown { least += row }
         self.least = least
         topFits = room.height - room.top >= least
-        if room.isTopOptional, topFits, room.height - room.top - least < room.list {
-            // Whether the list is covered must not hang on this: the bar over it comes and goes with the list.
-            topFits = room.height - least < room.list
-        }
+        // It must not hang on an optional top: the bar over the list comes and goes with the list.
+        leavesList = room.height - (topFits && !room.isTopOptional ? room.top : 0) - least >= room.list
+        if room.isTopOptional, topFits, room.height - room.top - least < room.list { topFits = !leavesList }
         var left = room.height - (topFits ? room.top : 0) - new.line - new.answer
         if isRowShown {
             new.field = max(Self.button, field.height(width: fieldWidth(new.isStacked), room: left))
-            if left - row >= room.list {
+            if leavesList {
                 new.field = max(row - rest, min(new.field, (left - rest - room.list).rounded(.down)))
             }
             left -= new.field + rest

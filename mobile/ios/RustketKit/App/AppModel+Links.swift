@@ -14,54 +14,58 @@ extension AppModel {
     /// A tap on a link in a message of the room on top. True: it is no message of this server, the page opens it
     /// in the browser. False: it is followed here, or something else has taken its place.
     public func follow(link: String, in room: RoomModel) async -> Bool {
-        guard let (account, number) = setOut(from: room) else { return false }
+        guard let (account, number, since) = setOut(from: room) else { return false }
         let target = await account.linkTarget(link)
         guard way.isOn(number) else { return false }
         guard let target, let asked = AskedRoom(target.target) else {
             way.end()
             return true
         }
-        await go(to: asked, message: target.messageId, of: account, number, isOver: true)
+        await go(to: asked, message: target.messageId, of: account, number, isOver: true, from: (room, since))
         return false
     }
 
     /// A tap on a quote in the message `message` of the room on top. `quoted`: the id of what it quotes.
     public func follow(quote quoted: String, of message: String, in room: RoomModel) async {
-        guard let (account, number) = setOut(from: room) else { return }
+        guard let (account, number, since) = setOut(from: room) else { return }
         let target = await room.quoteTarget(message, quoted: quoted)
         guard way.isOn(number) else { return }
         guard let target, let asked = AskedRoom(target.target) else {
             way.end()
-            return room.reading.show(quoted, isQuote: true)
+            return room.reading.show(quoted, isQuote: true, since: since)
         }
-        await go(to: asked, message: target.messageId, of: account, number, isOver: true)
+        await go(to: asked, message: target.messageId, of: account, number, isOver: true, from: (room, since))
     }
 
     /// Whatever ran before ends. Nil: the room is not on top.
-    private func setOut(from room: RoomModel) -> (AccountModel, Int)? {
+    private func setOut(from room: RoomModel) -> (AccountModel, Int, ListWishes.Moment)? {
         guard !closed, let path = navigator.path, path.places.last == .room(rid: room.rid),
             openRooms.model(room.rid) === room, let account = account(path.server)
         else { return nil }
         dropRequest()
         room.reading.stopSeek()
-        return (account, way.begin(on: account.id))
+        return (account, way.begin(on: account.id), room.reading.wishes.now)
     }
+
+    /// The room in which the person has set out, and when.
+    private typealias Start = (room: RoomModel, since: ListWishes.Moment)
 
     /// `isOver`: the room comes over those that are open, else in their place.
     private func go(
-        to asked: AskedRoom, message: String?, of account: AccountModel, _ number: Int, isOver: Bool
+        to asked: AskedRoom, message: String?, of account: AccountModel, _ number: Int, isOver: Bool,
+        from start: Start? = nil
     ) async {
         guard way.isOn(number) else { return }
         if case .id(let rid) = asked, isAtHand(rid, of: account) {
             way.end()
-            return arrive(rid, message: message, of: account, isOver: isOver)
+            return arrive(rid, message: message, of: account, isOver: isOver, from: start)
         }
         way.opens()
         do {
             let opened = try await account.open(asked)
             guard way.isOn(number) else { return opened.close() }
             way.end()
-            arrive(opened.calls.rid(), opened, message: message, of: account, isOver: isOver)
+            arrive(opened.calls.rid(), opened, message: message, of: account, isOver: isOver, from: start)
         } catch {
             guard way.isOn(number) else { return }
             way.end()
@@ -78,7 +82,8 @@ extension AppModel {
 
     /// Back to the room where it is open already, else to a new page.
     private func arrive(
-        _ rid: String, _ opened: OpenedRoom? = nil, message: String?, of account: AccountModel, isOver: Bool
+        _ rid: String, _ opened: OpenedRoom? = nil, message: String?, of account: AccountModel, isOver: Bool,
+        from start: Start? = nil
     ) {
         let place = HomePlace.room(rid: rid)
         let below = isOver ? places.prefix { $0 != place } : []
@@ -90,7 +95,8 @@ extension AppModel {
             account.rooms.open(row)
         }
         account.rooms.letGo()
-        if let message { openRooms.model(rid)?.reading.show(message) }
+        guard let message, let room = openRooms.model(rid) else { return }
+        room.reading.show(message, since: start?.room === room ? start?.since : nil)
     }
 
     /// The app goes to the background: a person who comes back finds the place that they left. What was tapped there

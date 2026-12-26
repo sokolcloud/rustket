@@ -100,6 +100,33 @@ final class ComposerFitTests: XCTestCase {
         print("fits: \(fits)")
     }
 
+    /// In steps smaller than a pixel, about the height at which the list has just its row.
+    func testWhatLiesOverTheListDoesNotChangeWhetherItIsThere() throws {
+        let composer = ComposerView()
+        composer.frame.size.width = 402
+        for (what, value) in values {
+            composer.show(value)
+            composer.field.text = "a"
+            _ = composer.fit(ComposerView.Room(height: 700, top: 0, list: LayoutRules.row, isTopOptional: true))
+            let least = composer.least
+            var answers: Set<Bool> = []
+            for list in [LayoutRules.row, 130.0 + 1.0 / 3] {
+                for step in stride(from: CGFloat(-1.05), through: 1.05, by: 0.05) {
+                    let height = least + list + step
+                    let there = [CGFloat(0), 13, 44, 52.0 + 1.0 / 3, 100].map { top in
+                        _ = composer.fit(
+                            ComposerView.Room(height: height, top: top, list: list, isTopOptional: true))
+                        XCTAssertEqual(composer.least, least, what)
+                        return composer.leavesList
+                    }
+                    XCTAssertEqual(Set(there).count, 1, "\(what), \(step): it hangs on what lies over the list")
+                    answers.formUnion(there)
+                }
+            }
+            XCTAssertEqual(answers.count, 2, "\(what): there is no such height")
+        }
+    }
+
     /// What was typed is told of as what else gives way to nothing, wherever it is shown.
     func testAKeptTextCounts() throws {
         let composer = ComposerView()

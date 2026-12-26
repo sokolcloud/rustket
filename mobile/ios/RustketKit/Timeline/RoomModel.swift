@@ -164,6 +164,7 @@ public final class RoomModel {
     }
 
     private func connect() {
+        writing.taken = { [weak reading] in reading?.sends() }
         reading.connect(
             page: { [weak self] in self?.page($0) },
             jumpChanged: { [weak self] in

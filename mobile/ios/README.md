@@ -468,7 +468,9 @@ there are and what stays in place, the views only draw.
   messages and the note are shown only while the list keeps 44 points times the text's scale, the first of them with the
   first right to the room; with less than that there is no list at all, and nothing counts as read. The page hides
   the lines too where they would cover the list (`isTopOptional`): the bar over unread messages is there only while the list
-  is, and a list that is covered by the bar would come and go within one layout, for ever.
+  is, and a list that is covered by the bar would come and go within one layout, for ever. So whether the list has its row
+  is decided once, by `ComposerView.fit` (`leavesList`), as if nothing lay over it, and not asked again of the places on
+  screen, which are rounded.
 - A line without room keeps its place in the page, without height or opacity: VoiceOver does not meet it. A UI test
   finds it in its tree all the same, with a frame over the messages, so a walk goes by the picture there.
 - The bar and the button to the newest message lie over the list, and no line moves for them. One thing does:
@@ -533,11 +535,17 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
   a menu, an alert, another page or the way out of the app stood over it (`QuestionGate`): a tap that was meant for "Send"
   is not the yes. A finger that comes down meanwhile makes it wait again. The same holds for VoiceOver's double tap. Known:
   the button looks the same while it waits.
+- Once a question has gone, whatever took it away, "Send" is off for the same 800 ms: it stands where the yes was, and a
+  second tap on the yes would send. The field takes keys at once, and Command-Return sends. "Retry" and "Discard" of the
+  messages take no tap for as long after the button that hides the keyboard, the one to the newest message, and those of the
+  bar over unread messages (`TimelineActs.linesMove`): the lines come under the finger. Known: they look the same meanwhile,
+  and do not wait after the button that closes a short message.
 - When the field of the room on screen goes and no question comes in its place, VoiceOver hears why, once for each field
   that was there (`FieldEnd`). A room that is closed when it is opened says nothing, nor does another reason.
 - After a message of one's own the list goes to its end and VoiceOver stays in the field (`ScrollTarget.isAsked`). While
-  the list has no room or is not looked at, that waits until it is on screen again, and is given up when the person goes
-  elsewhere first (`ReadingModel.sent`).
+  the list has no room or is not looked at, that waits until it is on screen again. What the person wished last holds
+  (`ListWishes`), and a send is wished at the tap: whoever then drags the list or follows a link, a quote or the bar stays
+  there when the message arrives, and whoever sends on the way to a message goes to the end. A refused message ends no way.
 - By ear the page has an order of its own, list, button to the newest, composer, and says itself what is under a finger
   (`SpokenView`), for the list goes on under the others. iOS 17 asks nobody for the latter and by the order would find the
   message under "Send": there the page has no order and the system goes by what is seen. Not tried on iOS 17: there is no
@@ -654,7 +662,8 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
   background task for each start, apart from that of the suspension; a task ends once, also when iOS takes it back. Each
   start asks for it, but not after the system took it back, until the next tap or the return to the app.
 - `Composers.drop()` and `LeftRooms.drop()` take all away at once: at the tap on "Sign out", when a session ends, when a
-  workspace is removed, and in `AppModel.close()`. A removal that fails takes nothing.
+  workspace is removed, and in `AppModel.close()`. A removal that fails takes nothing. A dropped composer takes no text and
+  no room any more, whatever its field still tells; whoever comes next has another one.
 - `mobile/rules/composer.json` holds what the apps share. `ComposerTable` reads the lists `back` and `failure`; the others
   are about quotes. Not in it, since the apps differ: no connection, no session, a room whose handle is gone.
 - Known: a refused text that comes back while the first word behind it is composed stands before that word without a line

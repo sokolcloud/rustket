@@ -11,6 +11,8 @@ public final class RoomWriting {
     /// The yes to the question is under way: its button waits.
     public private(set) var isAgreeing = false
 
+    /// The tap on "Send" has taken a message.
+    @ObservationIgnored var taken: @MainActor () -> Void = {}
     @ObservationIgnored private let line: OutLine
     @ObservationIgnored private let around: RoomSurroundings
     @ObservationIgnored private let tracker: CallTracker
@@ -75,6 +77,7 @@ public final class RoomWriting {
         let exit = opened ?? RoomExit(calls, line: line, tracker: tracker, log: log)
         exit.page = RoomExit.Page(
             tell: around.tell,
+            taken: { [weak self] in self?.taken() },
             sent: { [weak self] in self?.say(L10n.mobile_room_sending) },
             retried: { [weak self] in
                 self?.failures.retried($0, before: $1, after: $2)

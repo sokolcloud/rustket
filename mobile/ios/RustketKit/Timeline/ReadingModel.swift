@@ -72,23 +72,7 @@ public final class ReadingModel {
     @ObservationIgnored private var isMarking = false
     /// A message was sent from an older place while the list was not on screen.
     @ObservationIgnored private var hasSent = false
-
-    private struct Sought: Unprinted {
-        let message: String
-        let isQuote: Bool
-    }
-
-    private static let litTime = Duration.seconds(3)
-
-    /// What of a timeline is drawn.
-    struct Drawn: Unprinted {
-        let number: Int
-        let epoch: UInt64
-        let version: UInt64
-        /// The server's first page is among them.
-        let hasPage: Bool
-        let rows: LoadedRows
-    }
+    @ObservationIgnored private(set) var wishes = ListWishes()
 
     init(
         around: RoomSurroundings, tracker: CallTracker, log: @escaping @Sendable (String) -> Void
@@ -123,9 +107,11 @@ public final class ReadingModel {
             ? L10n.room_timeline_new_messages(count: "\(below)") : L10n.room_timeline_jump_to_latest
     }
 
-    /// The bar's "jump to the first unread". One at a time.
+    /// The bar's "jump to the first unread". One at a time, but each tap is a wish.
     public func jumpToFirstUnread() {
-        guard isOnScreen, jump == nil, sought != nil || found == nil else { return }
+        guard isOnScreen else { return }
+        wishes.elsewhere()
+        guard jump == nil, sought != nil || found == nil else { return }
         stopSeek()
         let jump = UnreadJump(
             clock: around.clock, timeline: { [weak self] in self.flatMap { $0.isHeld ? nil : $0.newest } }, page: page,
@@ -142,12 +128,16 @@ public final class ReadingModel {
         go(to: .newest)
     }
 
-    /// The person has sent a message: the list goes to its end, or does so once it is on screen again, unless the person
-    /// goes elsewhere first.
+    /// The tap on "Send". Any way goes on until the message is there: it may be refused.
+    func sends() { wishes.sends() }
+
+    /// The message is there: the list goes to its end, or does so once it is on screen again, unless the person has gone
+    /// elsewhere since the tap.
     public func sent() {
-        guard isAway else { return }
+        guard wishes.sent() else { return }
         stopJump()
-        stopSeek()
+        endSeek()
+        guard isAway || movement != nil else { return }
         if isOnScreen { go(to: .newest, isAsked: false) } else { hasSent = true }
     }
 
@@ -258,13 +248,20 @@ public final class ReadingModel {
     }
 
     /// Goes to a message of this room, however far back; the newest one counts. `isQuote`: a quote names it, which
-    /// may be of any room. The list goes there once the room is before the person's eyes.
-    func show(_ message: String, isQuote: Bool = false) {
+    /// may be of any room. The list goes there once the room is before the person's eyes. `since`: the person has asked
+    /// for it then; nil: now.
+    func show(_ message: String, isQuote: Bool = false, since: ListWishes.Moment? = nil) {
+        if let since, wishes.areOver(since: since) { return }
+        if since == nil { stopSeek() }
+        look(for: Sought(message: message, isQuote: isQuote))
+    }
+
+    private func look(for next: Sought) {
         stopJump()
-        stopSeek()
+        endSeek()
         litTimer?.cancel()
         if lit != nil { lit = nil }
-        sought = Sought(message: message, isQuote: isQuote)
+        sought = next
         seekWaits = true
         startSeek()
     }
@@ -275,7 +272,14 @@ public final class ReadingModel {
     /// The person went elsewhere: nothing leads to the message any more. `isLeft`: only the app was left; what they have
     /// sent is still shown when they are back.
     func stopSeek(isLeft: Bool = false) {
-        if !isLeft { hasSent = false }
+        if !isLeft {
+            hasSent = false
+            wishes.elsewhere()
+        }
+        endSeek()
+    }
+
+    private func endSeek() {
         seek?.cancel()
         seek = nil
         if sought != nil { found = nil }
@@ -344,7 +348,7 @@ public final class ReadingModel {
         let again = isPast ? sought : nil
         if again != nil { sought = nil }
         if let movement { moved(movement) }
-        if let again { show(again.message, isQuote: again.isQuote) }
+        if let again { look(for: again) }
         hasSent = false
         counter = BelowCounter()
         arrivals = ArrivalsSaid()
@@ -593,9 +597,4 @@ public final class ReadingModel {
             then(self)
         }
     }
-}
-
-extension ReadingModel: CustomReflectable {
-    /// `dump` would print the messages' ids.
-    public nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
 }

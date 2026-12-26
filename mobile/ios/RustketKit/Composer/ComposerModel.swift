@@ -53,6 +53,9 @@ public final class ComposerModel {
     /// Grows with each message that is in the timeline now: the list goes to its end.
     public private(set) var sent = 0
 
+    /// For good, by `drop()`: it takes nothing more, and "Send" is off. Whoever writes in the room again has another one.
+    public private(set) var isDropped = false
+
     private var content = ComposerText()
     private var isTaking = false
     private var out: (any RoomOut)?
@@ -90,7 +93,9 @@ public final class ComposerModel {
 
     // The room
 
-    func open(_ out: any RoomOut) { self.out = out }
+    func open(_ out: any RoomOut) {
+        if !isDropped { self.out = out }
+    }
 
     /// The room was left. Nothing when it is open again already.
     func leave(_ out: any RoomOut) {
@@ -99,7 +104,9 @@ public final class ComposerModel {
 
     // The field
 
-    public func fieldIsNew() { content.fieldIsNew() }
+    public func fieldIsNew() {
+        if !isDropped { content.fieldIsNew() }
+    }
 
     /// The newest field goes, and none comes in its place: a word that was being composed there belongs to the text.
     func fieldEnds() {
@@ -109,6 +116,7 @@ public final class ComposerModel {
     /// The person changed the text of a field that was written last with the version `base`. `withWord`: that text with
     /// the word that is being composed; nil: there is none.
     public func typed(_ text: String, base: UInt64, withWord: String? = nil) {
+        guard !isDropped else { return }
         if content.typed(text, base: base, withWord: withWord) { error = nil }
         link?.tell()
     }
@@ -116,6 +124,7 @@ public final class ComposerModel {
     /// The tap on "Send". The field has given its text away and is empty. What may not go out now, or was not seen as a
     /// whole, is written into it again.
     public func send(_ text: String, base: UInt64) {
+        guard !isDropped else { return }
         defer { link?.tell() }
         let (old, room) = (content.text, out?.snapshot())
         let mayGo = state == .ready && !FieldRules.isBlank(text) && ComposerLine.of(room?.header) == .field
@@ -205,8 +214,10 @@ public final class ComposerModel {
         return words(rich.blocks.flatMap(\.spans).map(\.text).joined()) == words(text)
     }
 
-    /// Nobody may see the text any more, as after a sign-out. A message whose call was not made yet does not go out.
+    /// Nobody may see the text any more, as after a sign-out. A message whose call was not made yet does not go out. The
+    /// field may tell of a word that was being composed only later.
     func drop() {
+        isDropped = true
         number += 1
         settle()
         error = nil

@@ -2,7 +2,8 @@ import RustketKit
 import UIKit
 
 /// When the button under a question works: once the person has had the question before their eyes for a while without a
-/// break. A tap that was meant for "Send", or for what stood over the page, is not the yes.
+/// break. A tap that was meant for "Send", or for what stood over the page, is not the yes. Nor does a second tap on the
+/// yes send: "Send" stands in its place once the question has gone, and rests for as long.
 @MainActor
 final class QuestionGate {
     /// Android's.
@@ -12,6 +13,12 @@ final class QuestionGate {
 
     /// Told once for each question, when it can be seen first.
     var seen: () -> Void = {}
+
+    /// "Send" is off for a while, for a question has just gone, whatever took it away.
+    private(set) var isResting = false {
+        didSet { if isResting != oldValue { rests(isResting) } }
+    }
+    var rests: (Bool) -> Void = { _ in }
 
     private let isInSight: @MainActor () -> Bool
     /// A test has a clock of its own.
@@ -38,13 +45,28 @@ final class QuestionGate {
         watch?.cancel()
         watch = nil
         gate.hidden()
-        guard isAsked else { return }
+        isResting = !isAsked
+        guard isAsked else { return rest() }
         question += 1
         isSeen = false
         watch = Task { [weak self] in
             while !Task.isCancelled {
                 self?.look()
                 do { try await Task.sleep(for: Self.pause) } catch { return }
+            }
+        }
+    }
+
+    private func rest() {
+        let end = now() + Self.delay
+        watch = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let left = self?.now().duration(to: end) else { return }
+                guard left > .zero else {
+                    self?.isResting = false
+                    return
+                }
+                do { try await Task.sleep(for: min(left, Self.pause)) } catch { return }
             }
         }
     }

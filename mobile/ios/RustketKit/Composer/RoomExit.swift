@@ -18,6 +18,8 @@ final class RoomExit: RoomOut {
     /// Of the room's page, while there is one.
     struct Page {
         var tell: @MainActor (LocalizedText) -> Void = { _ in }
+        /// The tap on "Send" has taken a message.
+        var taken: @MainActor () -> Void = {}
         /// A message has become a row.
         var sent: @MainActor () -> Void = {}
         /// The core took a retry of this row: the room before and after it.
@@ -61,7 +63,10 @@ final class RoomExit: RoomOut {
         return last
     }
 
-    func takePlace() -> Int { line.takePlace(self) }
+    func takePlace() -> Int {
+        page?.taken()
+        return line.takePlace(self)
+    }
 
     func send(_ text: String, at place: Int) async throws -> String {
         let (id, after) = try await inTurn(place) { try await SendCall.send(text, on: $0) }

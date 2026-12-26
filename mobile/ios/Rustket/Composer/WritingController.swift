@@ -111,6 +111,7 @@ final class WritingController: UIViewController {
             guard let self, gate.accepts() else { return }
             agreed(why)
         }
+        gate.rests = { [weak self] in self?.composer.isSendResting = $0 }
         // In SwiftUI, after a turn, only the composer is laid out with its last width.
         field.widthChanged = { [weak self] in self?.view.setNeedsLayout() }
         NSLayoutConstraint.activate([
@@ -228,13 +229,15 @@ final class WritingController: UIViewController {
         let old = composer.value
         guard value != old else { return }
         loadViewIfNeeded()
+        // Before "Send" comes to the question's place.
+        if value.question == nil { gate.asks(false) }
         composer.show(value)
         if value.newest != old.newest, let new = value.newest {
             newest.show(
                 NewestLook(label: new.label, count: new.count) { [weak self] in self?.toNewest() })
         }
         layOut()
-        gate.asks(value.question != nil)
+        if value.question != nil { gate.asks(true) }
     }
 
     private func fieldChanged() {
@@ -354,8 +357,11 @@ final class WritingController: UIViewController {
         UIFontMetrics(forTextStyle: .body).scaledValue(for: LayoutRules.row, compatibleWith: traitCollection)
     }
 
-    /// Views stand on whole pixels, and the composer counts to the row's exact height.
-    private var hasNoRoom: Bool { composer.frame.minY - bottom - upperEnd < leastList - 0.5 }
+    /// The composer has counted a short message only where the top is optional; else the places on screen are asked, which
+    /// are whole pixels.
+    private var hasNoRoom: Bool {
+        isTopOptional ? !composer.leavesList : composer.frame.minY - bottom - upperEnd < leastList - 0.5
+    }
 
     private func putList() {
         // A list that goes is seen until all has arrived.

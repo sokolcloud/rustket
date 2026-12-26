@@ -101,9 +101,11 @@ struct RoomPage: View, Unprinted {
                             .accessibilitySortPriority(5)
                     }
                     if let bar {
-                        UnreadLine(bar: bar, isJumping: model.reading.isJumping) { [reading = model.reading] in
+                        UnreadLine(bar: bar, isJumping: model.reading.isJumping) { [acts, reading = model.reading] in
+                            acts.linesMove()
                             reading.jumpToFirstUnread()
-                        } read: { [reading = model.reading] in
+                        } read: { [acts, reading = model.reading] in
+                            acts.linesMove()
                             reading.markRead()
                         }
                         // Not before the list knows how much of it is covered.
