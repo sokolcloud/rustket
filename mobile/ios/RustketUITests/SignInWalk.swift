@@ -98,8 +98,9 @@ final class SignInWalk: WalkCase {
 
         try await walk.tap("code.resend")
         try await walk.expectMessage("login.tfa_resent")
-        XCTAssertFalse(walk.element("code.error").exists, "the last error still shows")
+        // First of all: on a slow Mac a question takes seconds, and the message goes by itself.
         try await walk.closeMessage()
+        XCTAssertFalse(walk.element("code.error").exists, "the last error still shows")
         try await walk.submitCode(Mock.code)
         try await walk.expectHome(titled: Mock.demoName)
     }

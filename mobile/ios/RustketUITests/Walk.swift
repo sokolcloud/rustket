@@ -40,6 +40,8 @@ final class Walk {
     var frames: FrameLog?
     /// Every picture of rooms waits for these.
     var avatars: ServerAvatars?
+    /// Where the app writes the place of every finger that comes down in it.
+    private let touches: URL
 
     private let test: XCTestCase
     let language: String
@@ -67,6 +69,7 @@ final class Walk {
         folder = URL(fileURLWithPath: try value("RUSTKET_SHOTS"), isDirectory: true)
             .appendingPathComponent(pass, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        touches = FileManager.default.temporaryDirectory.appendingPathComponent("touches-\(UUID().uuidString)")
     }
 
     /// `audit.txt` of the pass; nil without the variables of `walks.sh`.
@@ -150,6 +153,7 @@ final class Walk {
         if let now { app.launchEnvironment["RUSTKET_UI_NOW"] = now }
         if inMemory { app.launchEnvironment["RUSTKET_UI_MEMORY"] = "1" }
         app.launchEnvironment["RUSTKET_UI_BACKGROUND"] = "1"
+        app.launchEnvironment["RUSTKET_UI_TOUCHES"] = touches.path
         app.launch()
     }
 
@@ -172,12 +176,31 @@ final class Walk {
     /// The same, but the walk ends when it does not hold.
     func need(_ what: String, timeout: TimeInterval = 40, _ holds: () -> Bool) async throws {
         if try await wait(timeout, holds) { return }
+        let came = fingers
+        try? note("stuck-\(method)", what, "fingers so far: \(came.count), the last at \(came.last ?? "no place")")
         try? save("stuck-\(method)", picture: picture(), tree: tree())
         throw Stuck(what: what)
     }
 
     func need(_ element: XCUIElement, _ id: String) async throws {
         try await need("no \(id)") { element.exists }
+    }
+
+    /// The places of the fingers that came down in the app so far, as "x y".
+    var fingers: [String] {
+        ((try? String(contentsOf: touches, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+
+    /// One tap that comes to the app. The simulator loses one now and then, before the app hears of it: only then
+    /// there is another, with a line in `audit.txt`. One that came and did nothing is the app's fault.
+    func touch(_ element: XCUIElement, _ id: String) async throws {
+        for _ in 1...3 {
+            let before = fingers.count
+            element.tap()
+            if try await wait(10, { fingers.count > before }) { return }
+            try note(id, "lost tap", "no finger came down in the app")
+        }
+        try await need("no tap on \(id) comes to the app", timeout: 0) { false }
     }
 
     // The keyboard and what it leaves free

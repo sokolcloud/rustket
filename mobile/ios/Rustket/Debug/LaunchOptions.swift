@@ -25,6 +25,8 @@
         let tellsBackground: Bool
         /// `RUSTKET_UI_FRAMES`: a file that gets what a room's list shows in every frame, by `FrameFile`.
         let frames: URL?
+        /// `RUSTKET_UI_TOUCHES`: a file that gets the place of every finger that comes down, by `TouchFile`.
+        let touches: URL?
 
         init(_ environment: [String: String]) {
             let name = environment["RUSTKET_UI_STATE"].map { $0.filter { $0.isLetter || $0.isNumber || $0 == "-" } }
@@ -42,12 +44,14 @@
             inMemory = environment["RUSTKET_UI_MEMORY"] == "1"
             tellsBackground = environment["RUSTKET_UI_BACKGROUND"] == "1"
             frames = environment["RUSTKET_UI_FRAMES"].map { URL(fileURLWithPath: $0) }
+            touches = environment["RUSTKET_UI_TOUCHES"].map { URL(fileURLWithPath: $0) }
         }
 
         @MainActor
         func apply(to app: AppModel) {
             if still { UIView.setAnimationsEnabled(false) }
             if adds { app.openAddServer() }
+            TouchFile.current?.start()
         }
 
         /// All that had to be saved is saved: the process may end.
