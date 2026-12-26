@@ -4046,6 +4046,46 @@ fn failed_question_is_asked_again_when_shown() {
     wait_reads(&s.mock, MAIN, 1);
 }
 
+/// A host that begins a new viewing while the room asks the server: the
+/// question goes on and its answer marks the room; one that failed is asked
+/// again. Seen to catch: the question dropped when a handle hides, and `failed`
+/// kept at a renewed viewing.
+#[test]
+fn a_renewed_viewing_keeps_the_question() {
+    if proxied() {
+        return;
+    }
+    for fails in [false, true] {
+        let s = setup_read(&format!("read-b-question-renewed-{fails}"));
+        let (room, obs) = opened(&s, MAIN);
+        room.set_visible(true);
+        report(&room, 108..120);
+        no_more_reads(&s.mock, &room, MAIN, 0);
+        let answer = Gate::new();
+        if fails {
+            s.rooms.sync_fail.store(1, Ordering::SeqCst);
+        } else {
+            *s.rooms.sync_gate.lock().unwrap() = Some(answer.clone());
+        }
+        stream_sub(&s.mock, alert_sub(T0 + 600_001));
+        wait_until("the question", || syncs_of(&s.mock, MAIN) == 1);
+        no_more_reads(&s.mock, &room, MAIN, 0);
+        let asks = |t: &TimelineSnapshot| t.reading == RoomReading::AskingServer;
+        let viewing = obs.wait_timeline("the wait", asks).viewing;
+        room.renew_viewing();
+        obs.wait_timeline("a new viewing", |t| t.viewing > viewing);
+        if fails {
+            wait_until("asked again", || syncs_of(&s.mock, MAIN) == 2);
+        } else {
+            no_more_reads(&s.mock, &room, MAIN, 0);
+            assert_eq!(syncs_of(&s.mock, MAIN), 1, "one question");
+            answer.open();
+        }
+        wait_reads(&s.mock, MAIN, 1);
+        assert_eq!(syncs_of(&s.mock, MAIN), if fails { 2 } else { 1 });
+    }
+}
+
 /// A question failed for one state; a different state that comes later is
 /// asked about at once (not only at the next occasion), and its empty
 /// answer marks. Seen to catch: a failed state blocking every later one.

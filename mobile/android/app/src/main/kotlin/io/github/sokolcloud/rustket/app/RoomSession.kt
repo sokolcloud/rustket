@@ -740,7 +740,6 @@ class RoomSession(
      * view of [next] replaces it, so that the end of a wait never takes a bar away early.
      */
     private fun noteReading(next: RoomReading, barShown: Boolean) {
-        reporter.reads(next)
         if (next == reading) return
         reading = next
         waitJob?.cancel()

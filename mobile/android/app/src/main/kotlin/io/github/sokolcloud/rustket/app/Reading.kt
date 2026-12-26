@@ -51,9 +51,8 @@ object VisibleRows {
  *
  * The facade takes all between two rows of one viewing for seen. So where a movement has passed a
  * message that nobody saw ([ReportGap]), a new viewing begins first too ([renew]), and the rows
- * are reported from the next snapshot. Not while the facade asks the server, whose question that
- * would end: until then nothing is reported. In a room that waits for nothing too: the server can
- * say later that a message between two reported rows is unread ([reads]).
+ * are reported from the next snapshot. In a room that waits for nothing too: the server can say
+ * later that a message between two reported rows is unread.
  *
  * Only the list itself calls [layout], and only with rows that are settled on screen
  * ([SettledRule]). [layoutGone] when that list leaves the composition, so that the one that
@@ -78,10 +77,6 @@ class ShownReporter(private val renew: () -> Unit = {}, private val report: (id:
     /** Grows with each number since the app last ended a viewing. */
     private var turn = 0
 
-    /** A new viewing has to begin before anything is reported. */
-    private var due = false
-    private var reading = RoomReading.NOT_WAITING
-
     /**
      * The rows on screen now, drawn from a snapshot of [viewing]. [loaded]: the messages of the
      * timeline, oldest first; null where nothing is judged by what lies between two rows (a
@@ -95,12 +90,12 @@ class ShownReporter(private val renew: () -> Unit = {}, private val report: (id:
             reported.clear()
         }
         reported.retainAll(rows.toSet())
-        if (due || rows.all { it in reported }) return
+        if (rows.all { it in reported }) return
         if (loaded != null) {
             val shown = rows.mapTo(HashSet()) { it.id }
             if (ReportGap.starts(seen, shown, turn, loaded)) {
-                due = true
-                renewDue()
+                ended()
+                renew()
                 return
             }
             for (row in loaded) if (row.id in shown) seen[row.id] = ReportGap.Told(row.tsMs, turn)
@@ -116,24 +111,11 @@ class ShownReporter(private val renew: () -> Unit = {}, private val report: (id:
         ended()
     }
 
-    /** What the room waits for ([TimelineSnapshot.reading]). */
-    fun reads(reading: RoomReading) {
-        this.reading = reading
-        renewDue()
-    }
-
-    private fun renewDue() {
-        if (!due || reading == RoomReading.ASKING_SERVER || paused || !visible) return
-        ended()
-        renew()
-    }
-
     /** The viewing ended: the room was hidden, or a new one begins. */
     private fun ended() {
         over = viewing
         seen.clear()
         turn = 0
-        due = false
         reported.clear()
     }
 
@@ -151,7 +133,6 @@ class ShownReporter(private val renew: () -> Unit = {}, private val report: (id:
     fun restart(renewed: Boolean = false) {
         paused = false
         if (renewed) ended() else reported.clear()
-        renewDue()
     }
 }
 

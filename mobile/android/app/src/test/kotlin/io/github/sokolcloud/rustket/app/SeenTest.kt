@@ -270,15 +270,16 @@ class SeenTest {
     }
 
     @Test
-    fun aRoomThatAsksTheServerBeginsAViewingOnlyOnceItHasTheAnswer() = runBlocking<Unit> {
+    fun aRoomThatAsksTheServerBeginsAViewingToo() = runBlocking<Unit> {
+        // The question goes on (the facade's tests), and one that failed is asked again.
         val p = Phone(firstUnread = null, reading = RoomReading.ASKING_SERVER)
         p.open()
         p.fling()
-        assertEquals("the question goes on", 0, p.renewed)
-        assertEquals("and nothing is reported meanwhile", 90..99, p.seen)
-        p.reads(RoomReading.OLDER_MESSAGES)
         assertEquals(1, p.renewed)
+        assertFalse("seen: ${p.seen}", p.seen.isEmpty() || 80 in p.seen)
+        p.reads(RoomReading.OLDER_MESSAGES)
         p.rest()
+        assertEquals(1, p.renewed)
         assertFalse("seen: ${p.seen}", p.seen.isEmpty() || 80 in p.seen)
     }
 
