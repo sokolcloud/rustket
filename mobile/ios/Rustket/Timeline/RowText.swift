@@ -37,6 +37,7 @@ struct BlocksView: View, Unprinted {
                     .padding(.top, index == 0 ? 0 : Self.spacing)
                     .bars(block.quoteDepth)
             }
+            .comesAtOnce()
         }
     }
 }
@@ -59,7 +60,7 @@ extension View {
     func bars(_ count: Int) -> some View {
         padding(.leading, CGFloat(count) * Bars.step)
             .background {
-                if count > 0 { Bars(count: count).fill(Color(.secondaryText).opacity(0.5)) }
+                if count > 0 { Bars(count: count).fill(Color(.secondaryText).opacity(0.5)).comesAtOnce() }
             }
     }
 }
@@ -100,6 +101,7 @@ private struct BlockView: View, Unprinted {
                     Text(verbatim: language)
                         .font(.caption)
                         .foregroundStyle(Color(.secondaryText))
+                        .comesAtOnce()
                 }
                 words.font(.footnote.monospaced())
             }
@@ -132,9 +134,9 @@ private struct BlockView: View, Unprinted {
     @ViewBuilder private var words: some View {
         let text = Text(RunDrawing.text(block.runs)).multilineTextAlignment(.leading)
         if isSelectable {
-            text.textSelection(.enabled)
+            text.textSelection(.enabled).comesAtOnce()
         } else {
-            text
+            text.comesAtOnce()
         }
     }
 

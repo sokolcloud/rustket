@@ -19,7 +19,7 @@ struct AttachmentsView: View, Unprinted {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(nodes.indices, id: \.self) { AttachmentView(node: nodes[$0]) }
+            ForEach(nodes.indices, id: \.self) { AttachmentView(node: nodes[$0]) }.comesAtOnce()
         }
     }
 }
@@ -34,7 +34,7 @@ private struct AttachmentView: View, Unprinted {
         case .file(let file)?:
             VStack(alignment: .leading, spacing: 4) {
                 FileLine(file: file)
-                if !file.caption.isEmpty { BlocksView(blocks: file.caption) }
+                if !file.caption.isEmpty { BlocksView(blocks: file.caption).comesAtOnce() }
                 children
             }
         case .quote(let quote)?:
@@ -68,21 +68,22 @@ private struct AttachmentView: View, Unprinted {
             if quote.author != nil || quote.time != nil {
                 FlowLayout(rowSpacing: 0) {
                     if let author = quote.author {
-                        Text(verbatim: author.name()).font(.subheadline.bold())
+                        Text(verbatim: author.name()).font(.subheadline.bold()).comesAtOnce()
                     }
                     if let time = quote.time {
-                        Text(verbatim: time).font(.footnote).foregroundStyle(Color(.secondaryText))
+                        Text(verbatim: time).font(.footnote).foregroundStyle(Color(.secondaryText)).comesAtOnce()
                     }
                 }
                 .multilineTextAlignment(.leading)
+                .comesAtOnce()
             }
-            if let host = quote.linkHost { QuietLines(text: host) }
-            if !quote.text.isEmpty { BlocksView(blocks: quote.text) }
+            if let host = quote.linkHost { QuietLines(text: host).comesAtOnce() }
+            if !quote.text.isEmpty { BlocksView(blocks: quote.text).comesAtOnce() }
         }
     }
 
     @ViewBuilder private var children: some View {
-        if !node.children.isEmpty { AttachmentsView(nodes: node.children) }
+        if !node.children.isEmpty { AttachmentsView(nodes: node.children).comesAtOnce() }
     }
 }
 
@@ -176,6 +177,7 @@ private struct FileLine: View, Unprinted {
                         Image(systemName: "lock")
                             .imageScale(.small)
                             .foregroundStyle(Color(.secondaryText))
+                            .comesAtOnce()
                     }
                     Text(verbatim: file.title.name()).fontWeight(.medium).whole()
                 }
@@ -183,6 +185,7 @@ private struct FileLine: View, Unprinted {
                     Text(verbatim: details)
                         .font(.footnote)
                         .foregroundStyle(Color(.secondaryText))
+                        .comesAtOnce()
                 }
             }
             .multilineTextAlignment(.leading)
@@ -216,12 +219,13 @@ private struct CardLines<Children: View>: View, Unprinted {
                     }
                 }
                 .font(.subheadline.bold())
+                .comesAtOnce()
             }
-            if let host = card.linkHost { QuietLines(text: host) }
-            if let address = card.address { QuietLines(text: address) }
-            if let source = card.source { QuietLines(text: source.name()) }
-            if let site = card.site { QuietLines(text: site) }
-            if !card.text.isEmpty { BlocksView(blocks: card.text) }
+            if let host = card.linkHost { QuietLines(text: host).comesAtOnce() }
+            if let address = card.address { QuietLines(text: address).comesAtOnce() }
+            if let source = card.source { QuietLines(text: source.name()).comesAtOnce() }
+            if let site = card.site { QuietLines(text: site).comesAtOnce() }
+            if !card.text.isEmpty { BlocksView(blocks: card.text).comesAtOnce() }
             children
         }
         .multilineTextAlignment(.leading)

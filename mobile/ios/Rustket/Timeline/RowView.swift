@@ -52,6 +52,7 @@ struct RowView: View, Unprinted {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .comesAtOnce()
         // One letter can carry hundreds of marks and would be drawn over the rows around it: they get what is empty
         // in those.
         .clipShape(Rectangle().inset(by: -air))
@@ -93,9 +94,9 @@ struct RowView: View, Unprinted {
         } else {
             HStack(alignment: .top, spacing: 12) {
                 if let header {
-                    AuthorAvatar(author: header.author, isPending: row.isPending)
+                    AuthorAvatar(author: header.author, isPending: row.isPending).comesAtOnce()
                 } else {
-                    Color.clear.frame(width: AuthorAvatar.side, height: 1)
+                    Color.clear.frame(width: AuthorAvatar.side, height: 1).comesAtOnce()
                 }
                 VStack(alignment: .leading, spacing: 4) { parts(face.parts[...]) }.whole()
             }
@@ -113,6 +114,8 @@ struct RowView: View, Unprinted {
                 PartView(part: parts[index], show: { acts.show(row.id) })
             }
         }
+        // A part that comes later: why a message was not sent, reactions, a preview.
+        .comesAtOnce()
     }
 }
 

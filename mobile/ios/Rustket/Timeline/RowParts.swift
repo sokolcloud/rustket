@@ -42,7 +42,7 @@ struct PartView: View, Unprinted {
         case .text(let text):
             HStack(alignment: .lastTextBaseline, spacing: 4) {
                 BlocksView(blocks: text.blocks).whole()
-                if let mark = text.mark { MarkView(mark: mark) }
+                if let mark = text.mark { MarkView(mark: mark).comesAtOnce() }
             }
         case .placeholder(let placeholder):
             QuietLine(
@@ -80,7 +80,7 @@ private struct QuietLine: View, Unprinted {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            if let symbol { Image(systemName: symbol).imageScale(.small) }
+            if let symbol { Image(systemName: symbol).imageScale(.small).comesAtOnce() }
             Text(verbatim: text)
                 .italic(isItalic)
                 .multilineTextAlignment(.leading)
@@ -100,6 +100,7 @@ private struct HeaderParts: View, Unprinted {
                 Text(verbatim: header.author.name.name())
                     .font(.subheadline.bold())
                     .multilineTextAlignment(.leading)
+                    .comesAtOnce()
             }
             Text(verbatim: header.time)
                 .font(.footnote)
@@ -128,6 +129,7 @@ private struct MarkView: View, Unprinted {
             case .sending: Image(systemName: "clock").imageScale(.small)
             }
         }
+        .comesAtOnce()
         .font(.footnote)
         .foregroundStyle(Color(.secondaryText))
     }
@@ -151,7 +153,8 @@ private struct ReactionsView: View, Unprinted {
                 }
                 .modifier(Chip(isMine: chip.isMine))
             }
-            if let more = reactions.more { Text(verbatim: more).modifier(Chip(isMine: false)) }
+            .comesAtOnce()
+            if let more = reactions.more { Text(verbatim: more).modifier(Chip(isMine: false)).comesAtOnce() }
         }
     }
 }
@@ -166,7 +169,9 @@ private struct Chip: ViewModifier {
             .padding(.vertical, 4)
             .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
             .overlay {
-                if isMine { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor, lineWidth: 1.5) }
+                if isMine {
+                    RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor, lineWidth: 1.5).comesAtOnce()
+                }
             }
     }
 }
@@ -183,7 +188,7 @@ private struct ThreadParts: View, Unprinted {
                 Image(systemName: "bubble.left").imageScale(.small)
                 Text(verbatim: line.replies).fontWeight(.semibold).whole()
             }
-            if let last = line.lastReply { Text(verbatim: last) }
+            if let last = line.lastReply { Text(verbatim: last).comesAtOnce() }
             if let unread = line.unread {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Circle()
@@ -191,6 +196,7 @@ private struct ThreadParts: View, Unprinted {
                         .frame(width: dot, height: dot)
                     Text(verbatim: unread.words).whole()
                 }
+                .comesAtOnce()
             }
         }
         .font(.footnote)
