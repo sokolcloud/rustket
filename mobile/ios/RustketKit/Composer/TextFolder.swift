@@ -2,14 +2,15 @@ import Foundation
 
 /// The files with what was typed, one for each workspace. `TextStore` asks for one thing after the other.
 protocol TextFiles: Sendable {
-    /// Nil: there is no file. `BrokenTexts`: what it held cannot be understood, and it is out of the way.
+    /// Also one that cannot be read or understood.
+    func exists(_ server: String) async throws -> Bool
+    /// Nil: there is no file. `BrokenTexts`: what it held cannot be understood, and it is deleted.
     func read(_ server: String) async throws -> KeptTexts?
     /// Writes what is the newest when the bytes go to the disk, and gives it back. Nil: nothing may be written.
     func write(_ server: String, _ latest: LatestTexts) async throws -> LatestTexts.Value?
-    /// With what is left of a broken one.
     func delete(_ server: String) async throws
-    /// Of workspaces that are not `known` any more, and what is too old.
-    func sweep(known: Set<String>, now: Date) async throws
+    /// Of workspaces that are not `known` any more.
+    func sweep(known: Set<String>) async throws
 }
 
 struct BrokenTexts: Error {
@@ -49,9 +50,6 @@ extension LatestTexts: CustomReflectable {
 
 /// A folder of the app that only this process writes to.
 actor TextFolder: TextFiles {
-    /// How long a broken file is kept, for whoever may be able to read it.
-    private static let keepsBroken: TimeInterval = 30 * 24 * 3600
-
     private let folder: URL
 
     init(_ folder: URL) { self.folder = folder }
@@ -60,7 +58,6 @@ actor TextFolder: TextFiles {
         case texts = "json"
         /// One that is being written.
         case new
-        case broken
     }
 
     /// The id is the core's own, but it stands in a file that a person can edit.
@@ -73,6 +70,13 @@ actor TextFolder: TextFiles {
         folder.appendingPathComponent("\(Self.name(server)).\(kind.rawValue)")
     }
 
+    func exists(_ server: String) throws -> Bool {
+        var info = stat()
+        if lstat(file(server, .texts).path, &info) == 0 { return true }
+        guard errno == ENOENT else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return false
+    }
+
     func read(_ server: String) throws -> KeptTexts? {
         let data: Data
         do {
@@ -83,10 +87,8 @@ actor TextFolder: TextFiles {
         do {
             return try KeptTexts(decoding: data)
         } catch {
-            let broken = file(server, .broken)
-            try move(file(server, .texts), to: broken)
-            // Its days count from now.
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: broken.path)
+            // Nobody could read it later either, and it holds what a person has typed.
+            try remove(file(server, .texts))
             throw BrokenTexts(why: ErrorName.of(error))
         }
     }
@@ -112,18 +114,14 @@ actor TextFolder: TextFiles {
         for kind in Kind.allCases { try remove(file(server, kind)) }
     }
 
-    func sweep(known: Set<String>, now: Date) throws {
+    func sweep(known: Set<String>) throws {
         let names = Set(known.map(Self.name))
-        let files = try FileManager.default.contentsOfDirectory(
-            at: folder, includingPropertiesForKeys: [.contentModificationDateKey])
-        for file in files {
+        for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
             guard let kind = Kind(rawValue: file.pathExtension) else { continue }
             // A core that knows no workspace may have lost its configuration.
             let isUnknown = !known.isEmpty && !names.contains(file.deletingPathExtension().lastPathComponent)
-            let changed = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            let isOld = kind == .broken && changed.map { now.timeIntervalSince($0) > Self.keepsBroken } ?? false
             // Of a process that ended while it wrote.
-            if isUnknown || isOld || kind == .new { try remove(file) }
+            if isUnknown || kind == .new { try remove(file) }
         }
     }
 

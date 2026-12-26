@@ -7,6 +7,9 @@ import XCTest
 @MainActor
 final class UnsentTests: KeptTextsTestCase {
     private let gone = FfiError.Refused(refusal: .messageGone)
+    private let asks = Records.header(send: .askUnencrypted(why: .roomOff, keyLocked: false))
+    private let unknown = Records.timeline(
+        typing: L10n.mobile_text(text: "x"), version: 50, send: .encryptionRequired(block: .roomUnknown))
 
     /// A start over a file with these; an id of nil is a call that the end of the process has cut.
     private func start(with messages: [(id: String?, text: String)], draft: String? = nil) async throws {
@@ -139,6 +142,69 @@ final class UnsentTests: KeptTextsTestCase {
         XCTAssertEqual(disk.names, [])
     }
 
+    /// Encrypted while the message waits for the disk, and no timeline has said so yet: the snapshot does.
+    func testARoomThatOnlyTheSnapshotKnowsToBeEncrypted() async throws {
+        let (model, room) = try await open()
+        let write = disk.hold(.write)
+        tap("Walnuts", model.writing.composer)
+        try await waitUntil("at the gate") { disk.calls.last == .write }
+        let secret = Records.header(send: .encryptionRequired(block: .locked), encrypted: true)
+        room.set(Records.changed(room.snapshot(), header: secret))
+        write.open()
+        try await waitUntil("back") { model.writing.composer.text == "Walnuts" }
+        try await written()
+        XCTAssertEqual(room.count("send"), 0)
+        has("Walnuts", false)
+    }
+
+    /// The draft was on the disk, and nothing of it goes out: it is there still.
+    func testARefusedSendInARoomThatIsNotKnownStaysOnTheDisk() async throws {
+        let (model, room) = try await open()
+        let composer = model.writing.composer
+        type("Walnuts", composer)
+        try await pause()
+        has("Walnuts")
+        let write = disk.hold(.write)
+        composer.send("Walnuts", base: composer.version)
+        try await waitUntil("at the gate") { disk.calls.last == .write }
+        model.draw(in: Records.setting())
+        try room.publish(unknown)
+        try await waitUntil("told") { model.typing != nil }
+        write.open()
+        try await waitUntil("back") { composer.text == "Walnuts" }
+        try await written()
+        XCTAssertEqual(room.count("send"), 0)
+        has("Walnuts")
+        has("\"unsent\":[]")
+        try await restart()
+        let after = try await open().model.writing.composer
+        XCTAssertTrue(after.text == "Walnuts", "after a new start")
+    }
+
+    /// It was on the disk as a message and is there as a draft, with the one that was there; not with what was typed.
+    func testAMessageThatComesBackInARoomThatAsksStaysOnTheDisk() async throws {
+        for draft in ["Pecans", nil] {
+            try await start(with: [("m1", "Walnuts")], draft: draft)
+            a.opens(with: Records.timeline(loaded: false))
+            let gone = gone
+            app.open(.room(rid: "general"))
+            let model = try XCTUnwrap(app.room("general"))
+            try await waitUntil("open") { model.phase == .open && !a.opened.isEmpty }
+            let (composer, room) = (model.writing.composer, try XCTUnwrap(a.opened.last))
+            room.onLocate { _ in throw gone }
+            if draft == nil { type("Pecans", composer) }
+            try room.publish(Records.changed(Records.timeline(version: 100), header: asks))
+            try await waitUntil("back") { composer.text == "Walnuts\nPecans" }
+            try await written()
+            has(draft == nil ? "\"Walnuts\"" : "\"Walnuts\\nPecans\"")
+            has("\"unsent\":[]")
+            try await restart()
+            let after = try await open().model.writing.composer
+            try await waitUntil("there") { !after.text.isEmpty }
+            XCTAssertTrue(after.text == (draft == nil ? "Walnuts" : "Walnuts\nPecans"), "after a new start")
+        }
+    }
+
     func testAMessageThatFailedStaysUntilItIsSentOrDiscarded() async throws {
         for isDiscarded in [true, false] {
             let (model, room) = try await open()
@@ -162,6 +228,41 @@ final class UnsentTests: KeptTextsTestCase {
             try await restart()
         }
         _ = log.taken()
+    }
+
+    /// The room was left, and the call takes too long: the message counts as one from before.
+    func testAMessageThatIsNotWaitedForAnyLongerHasItsMark() async throws {
+        let (model, room) = try await open()
+        tap("Walnuts", model.writing.composer)
+        try await waitUntil("noted") { disk.holds("own-1") }
+        XCTAssertFalse(isMarked())
+        leave()
+        clock.advance(by: OutLine.longest)
+        try await waitUntil("let go of") { room.count("detach") == 1 }
+        _ = try said()
+        XCTAssertTrue(isMarked())
+        XCTAssertTrue(account.hasTexts())
+        // The server has it by now.
+        let next = try await open().model.writing.composer
+        try await waitUntil("settled") { disk.names.isEmpty }
+        XCTAssertTrue(next.text == "")
+    }
+
+    /// The last rows of the closed handle still have it on its way.
+    func testAnIdThatComesWhenNobodyWaitsAnyLonger() async throws {
+        let (model, room) = try await open()
+        let gate = Gate()
+        room.onSent { await gate.pass() }
+        tap("Walnuts", model.writing.composer)
+        try await waitUntil("a row") { room.snapshot().onItsWay.count == 1 }
+        leave()
+        clock.advance(by: OutLine.longest)
+        try await waitUntil("let go of") { room.count("detach") == 1 }
+        _ = try said()
+        gate.open()
+        try await waitUntil("noted") { disk.holds("own-1") }
+        XCTAssertTrue(isMarked())
+        XCTAssertTrue(account.hasTexts())
     }
 
     // After a new start
@@ -304,6 +405,28 @@ final class UnsentTests: KeptTextsTestCase {
         // The next visit asks again.
         let after = try await enter { _ in throw gone }
         try await waitUntil("back") { after.composer.text == "Walnuts\nPecans" }
+    }
+
+    /// The server says that it has no such message, and the row is there by then.
+    func testARowThatComesWhileItIsAskedFor() async throws {
+        let row = Records.message("m1", body: RowRecords.plain("Walnuts"), mine: true)
+        for isDrawn in [true, false] {
+            try await start(with: [("m1", "Walnuts")])
+            let (gate, gone) = (Gate(), gone)
+            let (composer, room) = try await enter { _ in
+                await gate.pass()
+                throw gone
+            }
+            try await waitUntil("asked") { located(room) == ["m1"] }
+            let next = Records.timeline([row], version: 1000)
+            // Else only the snapshot has it.
+            if isDrawn { try room.publish(next) } else { room.set(next) }
+            gate.open()
+            try await waitUntil("settled") { disk.names.isEmpty }
+            try await quietWindow(0.05)
+            XCTAssertTrue(composer.text == "", "the text came back beside its row")
+            XCTAssertEqual(disk.names, [])
+        }
     }
 
     /// Of this process, and on its way: the server does not know it yet.

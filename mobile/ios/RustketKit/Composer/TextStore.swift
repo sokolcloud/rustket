@@ -45,8 +45,16 @@ final class TextStore {
     private var written = 0
     /// What the file holds as far as is known.
     private var onDisk: KeptTexts?
+    /// What it may hold of a room whose encryption is not known.
+    private var stays = WrittenTexts()
+    /// The last try failed, and the log says so.
     private var hasFailed = false
+    /// A deletion failed, and nothing was written over the file since: it holds what nobody may find.
+    private var hasToDelete = false
     private var isReading = false
+    /// Whether there is a file, as far as somebody had to ask before it was known who is here.
+    private var hasFile: Bool?
+    private var isLooking = false
     private var timer: Task<Void, Never>?
     private var work: Task<Void, Never>?
 
@@ -75,6 +83,7 @@ final class TextStore {
     /// The composer's text is another one.
     func typed(_ rid: String, _ text: String) {
         guard owners.isOpen, setDraft(rid, text) else { return }
+        if drafts[rid] == nil { move(.emptied(rid: rid)) }
         change()
         saveSoon()
     }
@@ -85,7 +94,10 @@ final class TextStore {
         numbers += 1
         messages.append(Message(number: numbers, rid: rid, text: text, at: now))
         states[numbers] = .going
-        if owners.isOpen { _ = setDraft(rid, rest) }
+        if owners.isOpen {
+            move(.took(rid: rid, number: numbers))
+            _ = setDraft(rid, rest)
+        }
         change()
         return numbers
     }
@@ -101,6 +113,7 @@ final class TextStore {
 
     /// The text of the message is in the composer again, which has `text` now.
     func returned(_ number: Int, _ rid: String, _ text: String) {
+        move(.returned(number: number, rid: rid))
         guard remove(number) else { return }
         if owners.isOpen { _ = setDraft(rid, text) }
         change()
@@ -158,14 +171,22 @@ final class TextStore {
         return Set(drafts.keys).union(messages.filter { states[$0.number] != .going }.map(\.rid))
     }
 
-    /// There may be texts that are not known yet.
-    var isUnread: Bool { owners.isKnown && !owners.isOpen }
+    /// The file may hold texts that are not in memory. In doubt it does.
+    var isUnread: Bool { !owners.isRead && (owners.isKnown || hasFile != false) }
+
+    /// Nobody is signed in, or it is not known who, and there are texts of whoever was: `rooms` does not tell of them.
+    var hasTextsOfNobody: Bool { !owners.isKnown && !(drafts.isEmpty && messages.isEmpty) }
 
     // Encrypted rooms
 
     func secrecy(_ rid: String) -> RoomSecrecy.Level { secrecy[rid]?.level ?? .plain }
 
-    func saw(_ rid: String, _ header: RoomHeader) { learn(rid) { $0.saw(header) } }
+    /// True: only a fresh header may say so (`RoomSecrecy`).
+    func saw(_ rid: String, _ header: RoomHeader, isFresh: Bool) -> Bool {
+        var isDoubted = false
+        learn(rid) { isDoubted = $0.saw(header, isFresh: isFresh) }
+        return isDoubted
+    }
 
     func saw(_ rid: String, rowIsEncrypted: Bool) {
         if rowIsEncrypted || secrecy[rid] != nil { learn(rid) { $0.saw(rowIsEncrypted: rowIsEncrypted) } }
@@ -177,6 +198,9 @@ final class TextStore {
         news(&room)
         secrecy[rid] = room
         guard room.level != before else { return }
+        if room.level == .secret {
+            move(.banned(rid: rid, numbers: Set(messages.filter { $0.rid == rid }.map(\.number))))
+        }
         change(isBan: room.level != .plain)
         save()
     }
@@ -189,6 +213,7 @@ final class TextStore {
         let (old, over) = (drafts, messages.filter { isOver($0.rid, $0.at) })
         drafts = drafts.filter { !isOver($0, $1.at) }
         for message in over { _ = remove(message.number) }
+        for rid in old.keys where drafts[rid] == nil { move(.emptied(rid: rid)) }
         guard drafts.count != old.count || !over.isEmpty else { return }
         change()
         save()
@@ -200,14 +225,18 @@ final class TextStore {
     func entered() {
         guard owners.isClosed else { return }
         owners.entered()
-        // The files could not be deleted when the person left.
-        if hasFailed { delete() }
+        deleteAgain()
     }
+
+    /// The core does not say who is signed in: whether there is a file is asked once.
+    func nobodyKnown() { if hasFile == nil { look() } }
 
     func signedIn(_ user: String) {
         switch owners.signedIn(user) {
         case .nothing: break
-        case .opens: open()
+        case .opens:
+            deleteAgain()
+            open()
         case .reads: read()
         case .deletes:
             forget()
@@ -257,7 +286,7 @@ final class TextStore {
     /// The app is in front: a file that could not be read may be readable now, one that had to go may be deleted.
     func readAgain() {
         if owners.isKnown, !owners.isRead { read() }
-        if owners.isClosed, hasFailed { delete() }
+        deleteAgain()
     }
 
     private func open() {
@@ -281,11 +310,15 @@ final class TextStore {
         guard let index = messages.firstIndex(where: { $0.number == number }) else { return false }
         messages.remove(at: index)
         states[number] = nil
+        move(.ended(number: number))
         return true
     }
 
+    private func move(_ move: WrittenTexts.Move) { stays.move(move, after: revision) }
+
     private func forget() {
         (drafts, messages, states, onDisk) = ([:], [], [:], nil)
+        move(.forgotten)
         timer?.cancel()
         timer = nil
         change(isBan: true)
@@ -308,14 +341,17 @@ final class TextStore {
             switch secrecy(rid) {
             case .plain: texts.drafts[rid] = draft
             // Nothing new.
-            case .unsure: texts.drafts[rid] = onDisk?.drafts[rid]
+            case .unsure: texts.drafts[rid] = stays.drafts[rid]
             case .secret: break
             }
         }
         texts.messages = messages.compactMap { message in
             switch secrecy(message.rid) {
             case .plain: return message
-            case .unsure: return onDisk?.messages.first { $0.number == message.number }
+            case .unsure:
+                var kept = stays.messages[message.number]
+                kept?.id = message.id
+                return kept
             case .secret: return nil
             }
         }
@@ -344,11 +380,17 @@ final class TextStore {
         return next { store in
             // The one before this has taken it along.
             guard store.written < store.revision else { return }
+            store.stays.writeBegins()
             do {
                 guard let value = try await files.write(store.server, store.latest) else { return }
                 store.written = max(store.written, value.revision)
-                if store.owners.writes == value.texts.user { store.onDisk = value.texts }
-                store.hasFailed = false
+                (store.hasFailed, store.hasToDelete) = (false, false)
+                store.stays.hold(value.texts, revision: value.revision)
+                guard store.owners.writes == value.texts.user else { return }
+                store.onDisk = value.texts
+                // A room may have become unsure since the bytes were there: what they have of it stays.
+                store.change()
+                store.saveSoon()
             } catch {
                 store.failed("saved", error)
             }
@@ -373,13 +415,40 @@ final class TextStore {
     }
 
     private func delete() {
-        guard let files else { return }
+        next { await $0.deleteNow() }
+    }
+
+    /// The deletion that failed is made up for, whoever is here by now, and what is theirs is written.
+    private func deleteAgain() {
+        guard hasToDelete else { return }
         next { store in
+            // Something was written over it meanwhile, or it is gone.
+            guard store.hasToDelete else { return }
+            await store.deleteNow()
+        }
+        save()
+    }
+
+    private func deleteNow() async {
+        guard let files else { return }
+        do {
+            try await files.delete(server)
+            (hasFailed, hasToDelete) = (false, false)
+        } catch {
+            hasToDelete = true
+            failed("deleted", error)
+        }
+    }
+
+    private func look() {
+        guard let files, !owners.isKnown, !owners.isRead, !isLooking else { return }
+        isLooking = true
+        next { store in
+            defer { store.isLooking = false }
             do {
-                try await files.delete(store.server)
-                store.hasFailed = false
+                store.hasFile = try await files.exists(store.server)
             } catch {
-                store.failed("deleted", error)
+                store.failed("looked for", error)
             }
         }
     }
@@ -420,7 +489,9 @@ final class TextStore {
                 states[numbers] = .left
             }
             messages = before + messages
-            onDisk = KeptTexts(user: texts.user, drafts: texts.drafts, messages: before)
+            let read = KeptTexts(user: texts.user, drafts: texts.drafts, messages: before)
+            onDisk = read
+            stays.hold(read)
         } else if texts != nil {
             delete()
         }

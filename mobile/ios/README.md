@@ -700,7 +700,8 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   process or a session that ended.
 - **Whose it is.** `TextOwners` decides: the texts belong to a user id. Nothing of them is shown, marked, counted or
   written over before the core has said who is signed in. Another user id deletes the file. What was typed before the
-  file was read stands behind what it holds.
+  file was read stands behind what it holds. A deletion that the disk refuses is made up for when the app is in front
+  and when somebody signs in, whoever it is; what is theirs is written after it.
 - **After a start** a draft is in its field and has its mark in the room list. A message comes back only when somebody
   opens the room, has a connection and sees the first page (`Unsent`): if its row is there, that says what became of it;
   else the server is asked, once for each message and visit. If it has the message, nothing is said. If not, the text is
@@ -710,16 +711,22 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
 - **The four ends.** Signing out deletes the file before the server is told, and nothing is written until somebody signs
   in. When the server ends the session, the file keeps everything for the same person. A removal writes, stops writing,
   and deletes once the core has removed the workspace; one that fails goes on as before. The end of the app writes and
-  deletes nothing. `LeaveGuard` tells before the first and the third what would be lost (`LeaveAsk.losses`).
+  deletes nothing. `LeaveGuard` tells before the first and the third what would be lost (`LeaveAsk.losses`), without
+  a room or a text. In doubt it tells: also when the server has ended the session, whose texts are kept, and while the
+  core has not said who is signed in and there is a file, for which the folder is asked once.
 - **An encrypted room** has nothing on the disk, nor in the core's draft: `RoomSecrecy` takes the word of the list or of
   the open room, whichever comes first, and the room's texts leave the file at once. They stay in memory, and
-  `ComposerModel.keptNote` says so. While it is not known whether the room is encrypted nothing new of it is written.
+  `ComposerModel.keptNote` says so. While it is not known whether the room is encrypted nothing new of it is written;
+  what was in the file stays there when it changes hands, as a draft that is sent or a message that comes back
+  (`WrittenTexts`). That a room is less secret than it was counts only by a header taken fresh with `snapshot()`: one
+  that comes with a timeline may be older, and `RoomExit` then looks at the room again.
 - **The mark** of a draft is in the room list where the core says so or the store has a draft, a message that failed or one
   that was left behind; never for a message on its way. `CoreDraft` gives the core the field's text and never reads it.
 - **How long.** The texts of a room that is missing from the whole list go 30 days after their last change. A file that is
-  not understood is put aside as `<server id>.broken`, for 30 days; one that cannot be read stays, is not written over,
-  and is read again when the app is in front. At a start the files of workspaces that the core does not know are deleted,
-  unless it knows none.
+  not understood is deleted, and the log says why; one that cannot be read stays, is not written over, and is read again
+  when the app is in front. At a start the files of workspaces that the core does not know are deleted, unless it knows
+  none.
+- Known: when the file of a removed workspace cannot be deleted, nobody tries again before the next start.
 - Known: when the system kills the app with the field open, the last half second of typing may be gone.
 - Known: a text in a room that is encrypted lives only until the app is closed, as does one of more than 1 MiB.
 

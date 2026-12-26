@@ -308,7 +308,7 @@ public final class AppModel {
         guard let texts else { return }
         Task { [log] in
             do {
-                try await texts.sweep(known: Set(known.map(\.serverId)), now: Date())
+                try await texts.sweep(known: Set(known.map(\.serverId)))
             } catch {
                 log("texts not swept: \(ErrorName.of(error))")
             }

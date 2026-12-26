@@ -95,6 +95,11 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
         if count("detach") == 0 { try observer.onTimeline(timeline: snapshot()) }
     }
 
+    /// One that was on its way when `snapshot()` had something newer already.
+    func deliver(late timeline: TimelineSnapshot) throws {
+        try observer.onTimeline(timeline: Records.numbered(timeline, viewing))
+    }
+
     func end(_ reason: RoomClosedReason) throws {
         if count("detach") == 0 { try observer.onClosed(reason: reason) }
     }

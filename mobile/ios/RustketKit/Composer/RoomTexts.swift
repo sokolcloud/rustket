@@ -60,8 +60,8 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
 
     func noted(_ number: Int, _ id: String, in room: TimelineSnapshot) {
         store.noted(number, id, isWatched: isWatched)
-        // Its end may have come before its id.
-        store.saw(rid, room.rows)
+        // Its end may have come before its id. While nobody watches, these are the last rows of a closed handle.
+        store.saw(rid, isWatched ? room.rows : room.rows.filter { $0.delivery == .sent })
     }
 
     func returned(_ number: Int) {
@@ -72,9 +72,10 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
 
     // From the room's line
 
-    func saw(_ room: TimelineSnapshot) {
-        store.saw(rid, room.header)
+    func saw(_ room: TimelineSnapshot, isFresh: Bool) -> Bool {
+        let isDoubted = store.saw(rid, room.header, isFresh: isFresh)
         store.saw(rid, room.rows)
+        return isDoubted
     }
 
     func discarded(_ id: String) { if let number = store.number(rid, id: id) { store.ended(number) } }

@@ -56,7 +56,8 @@ struct TextOwners: Unprinted {
 }
 
 /// Whether the texts of a room may lie on the disk and in the core's draft. The list and the open room each tell of the
-/// encryption: whichever says it first counts.
+/// encryption: whichever says it first counts. Less than what is known is said only by a header that was taken fresh with
+/// `snapshot()`: one that comes with a timeline can be older, and has no number to tell it by.
 struct RoomSecrecy {
     enum Level: Comparable {
         case plain
@@ -76,16 +77,20 @@ struct RoomSecrecy {
         if rowIsEncrypted { ofRoom = .secret }
     }
 
-    mutating func saw(_ header: RoomHeader) {
+    /// True: it says less than what is known, and was not fresh.
+    mutating func saw(_ header: RoomHeader, isFresh: Bool) -> Bool {
         if header.encryption.encrypted {
             ofRoom = .secret
-            return
+            return false
         }
         switch header.send {
-        case .allowed: ofRoom = .plain
+        case .allowed:
+            guard isFresh || ofRoom == .plain else { return true }
+            ofRoom = .plain
         case .encryptionRequired, .askUnencrypted: ofRoom = max(ofRoom, .unsure)
         // The person's rights hide what the encryption says.
         case .notJoined, .archived, .muted, .readOnly, .youBlocked, .blockedByPartner: break
         }
+        return false
     }
 }

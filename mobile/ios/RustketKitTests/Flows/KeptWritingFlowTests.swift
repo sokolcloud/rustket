@@ -275,8 +275,10 @@ final class KeptWritingFlowTests: WritingFlowTestCase {
         try await waitUntil("known", timeout: 30) { now?.header.encryption.encrypted == true }
         gate.open()
         try await waitUntil("back or gone", timeout: 30) { composer.state != .taking }
+        // After its second it goes out, when the room was not known to be encrypted by then.
         let sent = try await mock.sent()
-        if sent.isEmpty { XCTAssertTrue(shown == "Not in the open") }
+        XCTAssertTrue(sent.isEmpty || sent.map(\.text) == ["Not in the open"], "once, and nothing else")
+        XCTAssertTrue(shown == (sent.isEmpty ? "Not in the open" : ""), "in the field or in the room")
         try await waitUntil("no file", timeout: 30) { disk.names.isEmpty }
     }
 

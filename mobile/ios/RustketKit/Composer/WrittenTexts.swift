@@ -1,0 +1,61 @@
+/// What may stay in the file of a room while nobody knows whether it is encrypted: what was read from it or written into
+/// it, in the hands in which it is by now. A text that changes hands is no new one, and nothing new comes in by it.
+struct WrittenTexts: Unprinted {
+    enum Move: Unprinted {
+        /// The draft of the room is a message now.
+        case took(rid: String, number: Int)
+        /// The message stands in front of the draft again.
+        case returned(number: Int, rid: String)
+        /// The server has the message, or the person has thrown it away.
+        case ended(number: Int)
+        case emptied(rid: String)
+        /// The room is encrypted.
+        case banned(rid: String, numbers: Set<Int>)
+        /// They belong to nobody here any more.
+        case forgotten
+    }
+
+    private(set) var drafts: [String: KeptTexts.Draft] = [:]
+    private(set) var messages: [Int: KeptTexts.Message] = [:]
+    /// Since the write began that is under way, each with the revision that it was made after: the write may have taken
+    /// the texts before it.
+    private var moves: [(revision: Int, move: Move)] = []
+
+    mutating func move(_ move: Move, after revision: Int) {
+        apply(move)
+        moves.append((revision, move))
+    }
+
+    mutating func writeBegins() { moves = [] }
+
+    /// The file holds `texts`. `revision`: the one that was written.
+    mutating func hold(_ texts: KeptTexts, revision: Int) {
+        hold(texts)
+        for (after, move) in moves where after >= revision { apply(move) }
+    }
+
+    /// The file was read.
+    mutating func hold(_ texts: KeptTexts) {
+        drafts = texts.drafts
+        messages = Dictionary(texts.messages.map { ($0.number, $0) }) { $1 }
+    }
+
+    private mutating func apply(_ move: Move) {
+        switch move {
+        case .took(let rid, let number):
+            guard let draft = drafts.removeValue(forKey: rid) else { return }
+            messages[number] = KeptTexts.Message(number: number, rid: rid, text: draft.text, at: draft.at)
+        case .returned(let number, let rid):
+            guard let message = messages.removeValue(forKey: number) else { return }
+            let draft = drafts[rid]
+            drafts[rid] = KeptTexts.Draft(
+                text: ComposerText.back(message.text, draft?.text ?? ""), at: max(message.at, draft?.at ?? 0))
+        case .ended(let number): messages[number] = nil
+        case .emptied(let rid): drafts[rid] = nil
+        case .banned(let rid, let numbers):
+            drafts[rid] = nil
+            for number in numbers { messages[number] = nil }
+        case .forgotten: (drafts, messages) = ([:], [:])
+        }
+    }
+}

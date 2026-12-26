@@ -12,7 +12,8 @@ final class HeldFiles: TextFiles, @unchecked Sendable {
     private var isDead = false
     private var made: [Call] = []
 
-    enum Call { case read, write, delete, sweep }
+    /// `wrote`: the bytes of a write are there, and nobody knows it yet; only for `hold`.
+    enum Call { case look, read, write, wrote, delete, sweep }
 
     init(_ folder: URL) {
         self.folder = folder
@@ -34,6 +35,11 @@ final class HeldFiles: TextFiles, @unchecked Sendable {
     /// Nil: they work again.
     func refuseWrites(_ error: (any Error)?) { lock.withLock { refusal = error } }
 
+    /// The rights of the folder: with `false` nothing in it can be deleted or written.
+    func opens(_ on: Bool) throws {
+        try FileManager.default.setAttributes([.posixPermissions: on ? 0o700 : 0o500], ofItemAtPath: folder.path)
+    }
+
     /// The process has ended here, whatever its models still do: the disk stays as it is.
     func die() { lock.withLock { isDead = true } }
 
@@ -50,6 +56,8 @@ final class HeldFiles: TextFiles, @unchecked Sendable {
 
     func file(_ name: String) -> URL { folder.appendingPathComponent(name) }
 
+    func exists(_ server: String) async throws -> Bool { try await pass(.look) ? real.exists(server) : false }
+
     func read(_ server: String) async throws -> KeptTexts? {
         try await pass(.read) ? real.read(server) : nil
     }
@@ -57,13 +65,15 @@ final class HeldFiles: TextFiles, @unchecked Sendable {
     func write(_ server: String, _ latest: LatestTexts) async throws -> LatestTexts.Value? {
         guard await pass(.write) else { return nil }
         if let error = lock.withLock({ refusal }) { throw error }
-        return try await real.write(server, latest)
+        let value = try await real.write(server, latest)
+        await lock.withLock { gates[.wrote] }?.pass()
+        return value
     }
 
     func delete(_ server: String) async throws { if await pass(.delete) { try await real.delete(server) } }
 
-    func sweep(known: Set<String>, now: Date) async throws {
-        if await pass(.sweep) { try await real.sweep(known: known, now: now) }
+    func sweep(known: Set<String>) async throws {
+        if await pass(.sweep) { try await real.sweep(known: known) }
     }
 
     /// False: the process has ended.

@@ -7,7 +7,8 @@ struct TooLate: Error {}
 /// Hears of the messages of a room by whichever handle.
 @MainActor
 protocol RoomWatch: AnyObject {
-    func saw(_ room: TimelineSnapshot)
+    /// `isFresh`: taken just now with `snapshot()`. True: what it says of the encryption counts only then.
+    func saw(_ room: TimelineSnapshot, isFresh: Bool) -> Bool
     func discarded(_ id: String)
     /// False: the last handle is gone.
     func watched(_ on: Bool)
@@ -127,15 +128,18 @@ final class OutLine {
     /// Whether something of it waits or is at its call.
     func holds(_ exit: RoomExit) -> Bool { turns.contains { $0.exit === exit } }
 
-    /// A timeline of the room, by whichever exit. An older one than the newest says nothing.
-    func saw(_ room: TimelineSnapshot) {
-        guard !isDropped, newest.map({ $0 <= (room.epoch, room.version) }) ?? true else { return }
+    /// A timeline of the room, by whichever exit. An older one than the newest says nothing. True: the room has to be
+    /// looked at afresh.
+    @discardableResult
+    func saw(_ room: TimelineSnapshot, isFresh: Bool) -> Bool {
+        guard !isDropped, newest.map({ $0 <= (room.epoch, room.version) }) ?? true else { return false }
         newest = (room.epoch, room.version)
-        keeper?.saw(room)
+        let isDoubted = keeper?.saw(room, isFresh: isFresh) ?? false
         let next = room.onItsWay
-        guard next != sending else { return }
+        guard next != sending else { return isDoubted }
         sending = next
         changed()
+        return isDoubted
     }
 
     // The turns

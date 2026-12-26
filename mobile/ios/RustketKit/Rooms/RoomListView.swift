@@ -79,14 +79,16 @@ extension RoomListSnapshot {
     static let none = RoomListSnapshot(revision: 0, filter: "", loaded: false, sections: [])
 
     /// These rooms have the mark of a draft.
-    fileprivate func marked(_ rids: Set<String>) -> RoomListSnapshot {
+    func marked(_ rids: Set<String>) -> RoomListSnapshot {
         let sections = sections.map { section in
             guard section.rooms.contains(where: { !$0.hasDraft && rids.contains($0.rid) }) else { return section }
             return RoomSection(
                 id: section.id, kind: section.kind, title: section.title,
                 rooms: section.rooms.map { rids.contains($0.rid) ? $0.withDraft : $0 }, folded: section.folded)
         }
-        return RoomListSnapshot(revision: revision, filter: filter, loaded: loaded, sections: sections)
+        return RoomListSnapshot(
+            revision: revision, filter: filter, loaded: loaded, sections: sections, unreadTotal: unreadTotal,
+            caughtUp: caughtUp)
     }
 }
 

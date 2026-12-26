@@ -85,6 +85,9 @@ final class Composers {
 
     func signedIn(_ user: String) { store.signedIn(user) }
 
+    /// The core says that nobody is signed in, or not yet who.
+    func nobodyKnown() { store.nobodyKnown() }
+
     /// A file that could not be read may be readable now.
     func readAgain() { store.readAgain() }
 
@@ -95,12 +98,12 @@ final class Composers {
         return store.save()
     }
 
-    /// Something of the person's would go with a sign-out: a draft, a message that failed or one from before. In doubt
-    /// it would. `isThere`: the room is still in the list.
+    /// Something of the person's would go with a sign-out or a removal: a draft, a message that failed or one from
+    /// before, also of a session that has ended. In doubt it would. `isThere`: the room is still in the list.
     func hasTexts(_ isThere: (String) -> Bool) -> Bool {
         // Also typed before it is known by whom.
         let typed = desks.filter { !FieldRules.isBlank($0.value.composer.whole) }.keys
-        return store.isUnread || store.rooms.union(typed).contains(where: isThere)
+        return store.isUnread || store.hasTextsOfNobody || store.rooms.union(typed).contains(where: isThere)
     }
 
     // How it ends

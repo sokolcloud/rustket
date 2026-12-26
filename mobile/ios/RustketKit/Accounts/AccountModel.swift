@@ -289,7 +289,11 @@ public final class AccountModel: Identifiable {
             onLeft()
         }
         if session == .entered || session == .replaced { composers.entered() }
-        if Self.isIn(state), let user = state.me?.userId { composers.signedIn(user) }
+        if Self.isIn(state), let user = state.me?.userId {
+            composers.signedIn(user)
+        } else {
+            composers.nobodyKnown()
+        }
         composers.online(Self.isOnline(state))
         if session != .left, Self.isIn(state) { strip.show(state, at: stateSince) }
         if session == .entered || session == .replaced { feed?.readList() }

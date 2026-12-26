@@ -10,6 +10,11 @@ final class LeaveGuardTests: XCTestCase {
         let id: String
     }
 
+    private static let texts = L10n.mobile_leave_two(
+        first: L10n.mobile_leave_drafts, second: L10n.mobile_leave_messages)
+    private static let unsent = L10n.mobile_leave_unsent(what: texts)
+    private static let unsentTitle = L10n.mobile_leave_unsent_title(what: texts)
+
     private let log = FakeLog()
     private var left: [Left] = []
     /// The workspaces the core was asked about, and how many of those answers are over.
@@ -152,10 +157,10 @@ final class LeaveGuardTests: XCTestCase {
             try await reach(.warning, leave)
             let ask = try XCTUnwrap(leave.ask)
             XCTAssertEqual(ask.losses, losses)
-            XCTAssertEqual(ask.title, waits ? L10n.e2e_sign_out_warning_title : L10n.mobile_leave_unsent_title)
+            XCTAssertEqual(ask.title, waits ? L10n.e2e_sign_out_warning_title : Self.unsentTitle)
             XCTAssertEqual(
                 ask.sentences(server: "x"),
-                (waits ? [L10n.mobile_e2e_sign_out_unsure] : []) + (isTyped ? [L10n.mobile_leave_unsent] : []))
+                (waits ? [L10n.mobile_e2e_sign_out_unsure] : []) + (isTyped ? [Self.unsent] : []))
             let before = left.count
             leave.goOn()
             XCTAssertEqual(left.count, before + 1)
@@ -167,8 +172,8 @@ final class LeaveGuardTests: XCTestCase {
         let cases: [(Bool, Bool, [LocalizedText]?, [LocalizedText])] = [
             (false, false, nil, [body]),
             (true, false, [L10n.mobile_e2e_remove_unsure], [body]),
-            (false, true, nil, [body, L10n.mobile_leave_unsent]),
-            (true, true, [L10n.mobile_e2e_remove_unsure, L10n.mobile_leave_unsent], [body]),
+            (false, true, nil, [body, Self.unsent]),
+            (true, true, [L10n.mobile_e2e_remove_unsure, Self.unsent], [body]),
         ]
         for (waits, isTyped, warning, question) in cases {
             answer = .success(waits)
@@ -200,8 +205,8 @@ final class LeaveGuardTests: XCTestCase {
         texts = ["a"]
         leave.confirmed()
         try await reach(.warning, leave)
-        XCTAssertEqual(leave.ask?.sentences(server: "x"), [L10n.mobile_leave_unsent])
-        XCTAssertEqual(leave.ask?.title, L10n.mobile_leave_unsent_title)
+        XCTAssertEqual(leave.ask?.sentences(server: "x"), [Self.unsent])
+        XCTAssertEqual(leave.ask?.title, Self.unsentTitle)
         leave.goOn()
         XCTAssertEqual(left, [Left(leave: .remove, id: "a")])
     }

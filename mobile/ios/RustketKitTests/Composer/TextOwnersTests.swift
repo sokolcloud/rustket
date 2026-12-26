@@ -76,24 +76,41 @@ final class TextOwnersTests: XCTestCase {
         for (header, level) in [
             (unknown, RoomSecrecy.Level.unsure), (plain, .plain), (asks, .unsure), (secret, .secret),
         ] {
-            room.saw(header)
+            _ = room.saw(header, isFresh: true)
             XCTAssertEqual(room.level, level)
         }
         // Off again, but the person was not asked yet; their rights hide the question.
         for header in [asks, unknown, Records.header(send: .readOnly)] {
-            room.saw(header)
+            _ = room.saw(header, isFresh: true)
             XCTAssertEqual(room.level, .secret)
         }
-        room.saw(plain)
+        _ = room.saw(plain, isFresh: true)
         XCTAssertEqual(room.level, .plain)
         // The list knows it before the page.
         room.saw(rowIsEncrypted: true)
-        room.saw(plain)
+        _ = room.saw(plain, isFresh: true)
         XCTAssertEqual(room.level, .secret)
         room.saw(rowIsEncrypted: false)
         XCTAssertEqual(room.level, .plain)
         room.saw(rowIsEncrypted: true)
         room.saw(rowIsEncrypted: false)
         XCTAssertEqual(room.level, .secret, "the list does not tell of the question")
+    }
+
+    /// It may be older than what is known: only a fresh one says less.
+    func testAHeaderThatIsNotFreshSaysNothingLess() {
+        let plain = Records.header()
+        let asks = Records.header(send: .askUnencrypted(why: .roomOff, keyLocked: false))
+        let secret = Records.header(encrypted: true)
+        var room = RoomSecrecy()
+        XCTAssertFalse(room.saw(plain, isFresh: false))
+        for (header, level) in [(asks, RoomSecrecy.Level.unsure), (secret, .secret)] {
+            XCTAssertFalse(room.saw(header, isFresh: false), "more counts at once")
+            XCTAssertEqual(room.level, level)
+            XCTAssertTrue(room.saw(plain, isFresh: false))
+            XCTAssertEqual(room.level, level)
+        }
+        XCTAssertFalse(room.saw(plain, isFresh: true))
+        XCTAssertEqual(room.level, .plain)
     }
 }

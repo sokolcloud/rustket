@@ -58,7 +58,7 @@ final class TextFolderTests: XCTestCase {
         XCTAssertEqual(read?.messages.count, 1)
     }
 
-    func testAFileThatIsNotUnderstoodIsPutAside() async throws {
+    func testAFileThatIsNotUnderstoodIsDeleted() async throws {
         for (number, words) in ["{\"v\":1,\"us", "{\"v\":2,\"user\":\"u1\",\"drafts\":{},\"unsent\":[]}", ""]
             .enumerated()
         {
@@ -69,11 +69,8 @@ final class TextFolderTests: XCTestCase {
             } catch let broken as BrokenTexts {
                 XCTAssertEqual(broken.why, number == 1 ? "OtherVersion" : "DecodingError")
             }
-            XCTAssertEqual(disk.names, ["a.broken"])
-            XCTAssertEqual(try Data(contentsOf: disk.file("a.broken")), Data(words.utf8))
+            XCTAssertEqual(disk.names, [])
         }
-        try await disk.delete("a")
-        XCTAssertEqual(disk.names, [])
     }
 
     func testAFileThatCannotBeReadStays() async throws {
@@ -111,26 +108,34 @@ final class TextFolderTests: XCTestCase {
     }
 
     func testTheSweep() async throws {
-        let now = Date()
-        func lay(_ name: String, days: Double = 0) throws {
+        for name in ["a.json", "a.new", "b.json", "d.json", "other.txt"] {
             try Data("x".utf8).write(to: disk.file(name))
-            try FileManager.default.setAttributes(
-                [.modificationDate: now.addingTimeInterval(-days * 24 * 3600)], ofItemAtPath: disk.file(name).path)
         }
-        let all = ["a.json", "a.broken", "a.new", "b.json", "b.broken", "c.broken", "d.json", "other.txt"]
-        for name in all { try lay(name, days: name == "c.broken" ? 31 : 29) }
         // A core that knows none may have lost its configuration.
-        try await disk.sweep(known: [], now: now)
-        XCTAssertEqual(disk.names, ["a.broken", "a.json", "b.broken", "b.json", "d.json", "other.txt"])
-        try lay("c.broken", days: 31)
-        try await disk.sweep(known: ["a", "c", "d"], now: now)
-        XCTAssertEqual(disk.names, ["a.broken", "a.json", "d.json", "other.txt"])
+        try await disk.sweep(known: [])
+        XCTAssertEqual(disk.names, ["a.json", "b.json", "d.json", "other.txt"])
+        try await disk.sweep(known: ["a", "c", "d"])
+        XCTAssertEqual(disk.names, ["a.json", "d.json", "other.txt"])
+    }
+
+    func testWhetherThereIsAFile() async throws {
+        func there(_ server: String) async throws -> Bool { try await disk.exists(server) }
+        var isThere = try await there("a")
+        XCTAssertFalse(isThere)
+        // Also one that nobody can read or understand.
+        try Data("x".utf8).write(to: disk.file("a.json"))
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: disk.file("a.json").path)
+        isThere = try await there("a")
+        XCTAssertTrue(isThere)
+        isThere = try await there("b")
+        XCTAssertFalse(isThere)
+        XCTAssertEqual(disk.names, ["a.json"], "it is left as it is")
     }
 
     func testAnIdNamesNoOtherFolder() async throws {
         _ = try await disk.write("../a/b", latest(texts()))
         XCTAssertEqual(disk.names.count, 1)
-        try await disk.sweep(known: ["../a/b"], now: Date())
+        try await disk.sweep(known: ["../a/b"])
         XCTAssertEqual(disk.names.count, 1)
         try await disk.delete("../a/b")
         XCTAssertEqual(disk.names, [])

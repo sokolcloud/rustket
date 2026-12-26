@@ -25,6 +25,12 @@ final class TextEndsTests: KeptTextsTestCase {
         try await waitUntil("signed in") { account.state.me?.userId == user }
     }
 
+    private func sessionEnds() async throws {
+        a.move(to: .signedOut(reason: .forceLogout))
+        try a.publish()
+        try await waitUntil("signed out") { app.places.isEmpty && account.state.me == nil }
+    }
+
     // The person signs out
 
     func testASignOutLeavesNothing() async throws {
@@ -118,17 +124,29 @@ final class TextEndsTests: KeptTextsTestCase {
         let (model, _) = try await open()
         type("Walnuts", model.writing.composer)
         try await pause()
-        func rights(_ rights: Int) throws {
-            try FileManager.default.setAttributes([.posixPermissions: rights], ofItemAtPath: disk.folder.path)
-        }
-        try rights(0o500)
+        try disk.opens(false)
         await account.signOut()
         XCTAssertEqual(log.taken().count, 1)
-        try rights(0o700)
+        try disk.opens(true)
         has("Walnuts")
         app.scene(.inactive)
         app.scene(.active)
         try await waitUntil("deleted") { disk.names.isEmpty }
+    }
+
+    func testADeletionThatFailedIsMadeUpForWhenSomebodySignsIn() async throws {
+        for user in ["alice", "bob"] {
+            type("Walnuts", try await open().model.writing.composer)
+            try await pause()
+            try disk.opens(false)
+            await account.signOut()
+            XCTAssertEqual(log.taken().count, 1)
+            try disk.opens(true)
+            has("Walnuts")
+            try await signIn(user, 30)
+            try await waitUntil("deleted") { disk.names.isEmpty }
+            try await restart()
+        }
     }
 
     func testASignOutThatIsRefusedKeepsWhatIsTypedAfterwards() async throws {
@@ -182,6 +200,50 @@ final class TextEndsTests: KeptTextsTestCase {
         XCTAssertEqual(room.count("send"), 1)
     }
 
+    /// The file cannot be read yet; two sessions of the same person end meanwhile.
+    func testTwoSessionsThatEndBeforeTheFileIsRead() async throws {
+        type("Walnuts", try await open().model.writing.composer)
+        try await pause()
+        try await end()
+        let gate = disk.hold(.read)
+        try await start()
+        for (number, text) in ["Pecans", "Almonds"].enumerated() {
+            type(text, try await open().model.writing.composer)
+            try await sessionEnds()
+            XCTAssertTrue(account.hasTexts())
+            try await signIn("alice", UInt64(20 + number * 10))
+        }
+        gate.open()
+        try await waitUntil("read") { isMarked() }
+        let composer = try await open().model.writing.composer
+        XCTAssertTrue(composer.text == "Walnuts\nPecans\nAlmonds")
+        try await written()
+        has("Walnuts\\nPecans\\nAlmonds")
+    }
+
+    /// The draft that was on the disk is a message when the session ends.
+    func testASessionThatEndsInARoomThatIsNotKnown() async throws {
+        let (model, room) = try await open()
+        type("Walnuts", model.writing.composer)
+        try await pause()
+        let write = disk.hold(.write)
+        model.writing.composer.send("Walnuts", base: model.writing.composer.version)
+        try await waitUntil("at the gate") { disk.calls.last == .write }
+        model.draw(in: Records.setting())
+        try room.publish(
+            Records.timeline(
+                typing: L10n.mobile_text(text: "x"), version: 50, send: .encryptionRequired(block: .roomUnknown)))
+        try await waitUntil("told") { model.typing != nil }
+        try await sessionEnds()
+        write.open()
+        try await written()
+        has("Walnuts")
+        try await restart()
+        let after = try await open().model.writing.composer
+        try await waitUntil("back") { after.text == "Walnuts" }
+        XCTAssertEqual(after.error, L10n.mobile_composer_came_back_unsure)
+    }
+
     func testAnotherPersonFindsNothing() async throws {
         for isKnownFirst in [true, false] {
             let (_, composer, gate) = try await typed()
@@ -215,12 +277,112 @@ final class TextEndsTests: KeptTextsTestCase {
         type("Walnuts", model.writing.composer)
         try await pause()
         try await end()
-        try Data("x".utf8).write(to: files!.file("a.broken"))
         try await start(user: "bob")
         try await waitUntil("deleted") { disk.names.isEmpty }
         XCTAssertFalse(isMarked())
         let after = try await open()
         XCTAssertTrue(after.model.writing.composer.text == "")
+    }
+
+    /// Also one that the server's end of a session has left behind, which nobody holds up any more.
+    func testADeletionForAnotherPersonThatFailedIsMadeUpFor() async throws {
+        type("Walnuts", try await open().model.writing.composer)
+        try await pause()
+        try await sessionEnds()
+        try await written()
+        has("Walnuts")
+        try disk.opens(false)
+        try await signIn("bob", 20)
+        try await waitUntil("refused") { !log.taken().isEmpty }
+        type("Pecans", try await open().model.writing.composer)
+        try await pause()
+        has("Walnuts")
+        try disk.opens(true)
+        app.scene(.active)
+        try await waitUntil("deleted") { !disk.holds("Walnuts") }
+        try await waitUntil("written") { disk.holds("Pecans") }
+        app.scene(.active)
+        try await quietWindow(0.05)
+        has("Pecans")
+        _ = log.taken()
+    }
+
+    /// Nothing was typed since: nobody writes over the file.
+    func testADeletionForAnotherPersonIsMadeUpForWithoutAWrite() async throws {
+        type("Walnuts", try await open().model.writing.composer)
+        try await pause()
+        try await sessionEnds()
+        try await written()
+        try disk.opens(false)
+        try await signIn("bob", 20)
+        try await waitUntil("refused") { !log.taken().isEmpty }
+        try disk.opens(true)
+        app.scene(.active)
+        try await waitUntil("deleted") { disk.names.isEmpty }
+    }
+
+    // What is told before
+
+    /// The core has not said who is there, or that nobody is.
+    func testAQuestionBeforeThePersonIsKnownTellsOfTheFile() async throws {
+        for kind in [Leave.signOut, .remove] {
+            type("Walnuts", try await open().model.writing.composer)
+            try await pause()
+            try await end()
+            try await start(user: nil)
+            app.leave.ask(kind, serverId: "a")
+            try await waitUntil("asked, or gone") {
+                [.warning, .confirm].contains(app.leave.ask?.step) || a.calls.contains("logout")
+            }
+            XCTAssertEqual(app.leave.ask?.losses, [.texts])
+            XCTAssertFalse(isMarked())
+            has("Walnuts")
+            app.leave.cancel()
+            try await restart()
+            type("", try await open().model.writing.composer)
+            try await pause()
+            leave()
+        }
+    }
+
+    func testWithoutAFileNothingIsSaidBeforeThePersonIsKnown() async throws {
+        try await end()
+        let gate = disk.hold(.look)
+        try await start(user: nil)
+        XCTAssertTrue(account.hasTexts(), "in doubt it is said")
+        gate.open()
+        try await waitUntil("answered") { !account.hasTexts() }
+        // The folder is asked once for each workspace.
+        try a.publish()
+        app.scene(.active)
+        try await quietWindow(0.05)
+        XCTAssertEqual(disk.count(.look), app.accounts.count)
+        app.leave.ask(.signOut, serverId: "a")
+        try await waitUntil("signed out") { a.calls.contains("logout") }
+        XCTAssertNil(app.leave.ask)
+    }
+
+    func testARemovalAfterTheServerHasEndedTheSessionTellsOfWhatIsKept() async throws {
+        let (_, _, gate) = try await typed()
+        try await sessionEnds()
+        try await written()
+        has("Walnuts")
+        XCTAssertTrue(account.hasTexts())
+        app.leave.ask(.remove, serverId: "a")
+        try await waitUntil("the question") { app.leave.ask?.step == .confirm }
+        XCTAssertEqual(app.leave.ask?.losses, [.texts])
+        app.leave.confirmed()
+        try await waitUntil("removed") { app.accounts.count == 1 && disk.names.isEmpty }
+        gate.open()
+    }
+
+    func testAfterASessionWithoutATextNothingIsSaid() async throws {
+        try await sessionEnds()
+        XCTAssertFalse(account.hasTexts())
+        try await signIn("alice", 20)
+        type("Walnuts", try await open().model.writing.composer)
+        await account.signOut()
+        XCTAssertFalse(account.hasTexts(), "after the own sign-out")
     }
 
     // The workspace is removed
@@ -234,6 +396,7 @@ final class TextEndsTests: KeptTextsTestCase {
 
     func testARemovalDeletesOnlyOnceItHasSucceeded() async throws {
         let (_, composer, gate) = try await typed()
+        try await pause()
         let answer = Gate()
         core.onRemove {
             await answer.pass()
@@ -244,7 +407,7 @@ final class TextEndsTests: KeptTextsTestCase {
         XCTAssertEqual(app.leave.ask?.losses, [.texts])
         app.leave.confirmed()
         try await waitUntil("asked") { core.removals.count == 1 }
-        // What was typed is on the disk before the core is asked.
+        // While the core is asked the file stays, and nothing more is written.
         has("Walnuts")
         type("Walnuts, pecans", composer)
         try await pause()
@@ -263,12 +426,31 @@ final class TextEndsTests: KeptTextsTestCase {
         XCTAssertEqual(disk.names, [])
     }
 
+    func testWhatWasTypedJustNowIsOnTheDiskBeforeTheCoreRemoves() async throws {
+        let answer = Gate()
+        core.onRemove {
+            await answer.pass()
+            throw FfiError.Timeout
+        }
+        type("Walnuts", try await open().model.writing.composer)
+        app.leave.ask(.remove, serverId: "a")
+        try await waitUntil("the question") { app.leave.ask?.step == .confirm }
+        has("Walnuts", false)
+        app.leave.confirmed()
+        try await waitUntil("asked") { core.removals.count == 1 }
+        has("Walnuts")
+        answer.open()
+        try await waitUntil("refused") { app.removing.isEmpty }
+        _ = app.messages.current.map { app.messages.close($0.id) }
+        _ = log.taken()
+    }
+
     /// The process ended before the file was gone.
     func testAStartDeletesWhatNobodyKnows() async throws {
         let (model, _) = try await open()
         type("Walnuts", model.writing.composer)
         try await pause()
-        for name in ["x.json", "x.broken"] { try Data("Pecans".utf8).write(to: disk.file(name)) }
+        try Data("Pecans".utf8).write(to: disk.file("x.json"))
         try await restart()
         try await waitUntil("swept") { !disk.holds("Pecans") }
         XCTAssertEqual(disk.names, ["a.json"])

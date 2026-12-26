@@ -98,4 +98,18 @@ final class RoomListViewTests: XCTestCase {
         folds.signedIn("alice")
         XCTAssertEqual(folds.folded, ["channels", "direct"])
     }
+
+    /// The mark of a draft changes nothing else of the list.
+    func testAListWithAMarkIsTheSameList() {
+        let sections = [Records.section("s", Records.row("general"), Records.row("random"))]
+        let list = RoomListSnapshot(
+            revision: 4, filter: "x", loaded: true, sections: sections, unreadTotal: 7, caughtUp: true)
+        let marked = list.marked(["general"])
+        XCTAssertEqual(marked.sections.row("general")?.hasDraft, true)
+        XCTAssertEqual(marked.sections.row("random"), sections.row("random"))
+        XCTAssertEqual(
+            RoomListSnapshot(
+                revision: marked.revision, filter: marked.filter, loaded: marked.loaded, sections: sections,
+                unreadTotal: marked.unreadTotal, caughtUp: marked.caughtUp), list)
+    }
 }

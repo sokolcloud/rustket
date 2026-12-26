@@ -31,9 +31,13 @@ public struct LeaveAsk: Identifiable, Equatable, Sendable {
         LeaveAsk(id: id, serverId: serverId, leave: leave, step: step, losses: losses)
     }
 
+    /// Both, whichever there are: in doubt nobody knows.
+    private static let texts = L10n.mobile_leave_two(
+        first: L10n.mobile_leave_drafts, second: L10n.mobile_leave_messages)
+
     public var title: LocalizedText {
         if step == .confirm { return L10n.app_remove_title }
-        return losses == [.texts] ? L10n.mobile_leave_unsent_title : L10n.e2e_sign_out_warning_title
+        return losses == [.texts] ? L10n.mobile_leave_unsent_title(what: Self.texts) : L10n.e2e_sign_out_warning_title
     }
 
     /// One under the other. `server`: the workspace's label.
@@ -42,7 +46,7 @@ public struct LeaveAsk: Identifiable, Equatable, Sendable {
         if losses.contains(.password) {
             all.append(leave == .signOut ? L10n.mobile_e2e_sign_out_unsure : L10n.mobile_e2e_remove_unsure)
         }
-        if losses.contains(.texts) { all.append(L10n.mobile_leave_unsent) }
+        if losses.contains(.texts) { all.append(L10n.mobile_leave_unsent(what: Self.texts)) }
         return all
     }
 }

@@ -46,7 +46,7 @@ final class RoomExit: RoomOut {
         self.log = log
         last = calls.snapshot()
         line.add(self)
-        line.saw(last)
+        line.saw(last, isFresh: true)
     }
 
     // For the composer
@@ -55,10 +55,11 @@ final class RoomExit: RoomOut {
     var isSlow: Bool { line.isSlow }
 
     /// The line hears of it too: a timeline can be on its way to the main actor still.
+    @discardableResult
     func snapshot() -> TimelineSnapshot {
         if let calls {
             last = calls.snapshot()
-            line.saw(last)
+            line.saw(last, isFresh: true)
         }
         return last
     }
@@ -166,7 +167,7 @@ final class RoomExit: RoomOut {
         // Without a handle nobody would hear of the end of what is on its way there.
         guard calls != nil else { return }
         if (last.epoch, last.version) <= (room.epoch, room.version) { last = room }
-        line.saw(room)
+        if line.saw(room, isFresh: false) { snapshot() }
     }
 
     /// The core has ended the room.

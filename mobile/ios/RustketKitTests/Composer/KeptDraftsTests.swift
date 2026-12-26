@@ -97,13 +97,15 @@ final class KeptDraftsTests: KeptTextsTestCase {
         type("Walnuts", model.writing.composer)
         try await pause()
         for user in ["alice", "bob"] {
+            has("Walnuts")
             try await end()
             try await start(user: nil)
             let composer = try await open().model.writing.composer
             try await quietWindow(0.05)
             XCTAssertEqual(disk.count(.read), 0)
             XCTAssertTrue(composer.text == "")
-            XCTAssertFalse(isMarked() || account.hasTexts())
+            XCTAssertFalse(isMarked())
+            XCTAssertTrue(account.hasTexts(), "whoever it is, a file is there")
             type("Pecans", composer)
             a.set(Records.state(3, phase: .signedIn, connection: .online, user: user))
             try a.publish()
@@ -115,15 +117,15 @@ final class KeptDraftsTests: KeptTextsTestCase {
         }
     }
 
-    func testABrokenFileIsPutAside() async throws {
+    func testABrokenFileIsDeleted() async throws {
         try await restart { try Data("{\"v\":1,\"user\":\"ali".utf8).write(to: files!.file("a.json")) }
         try await waitUntil("read") { !account.hasTexts() }
-        XCTAssertEqual(disk.names, ["a.broken"])
+        XCTAssertEqual(disk.names, [])
         XCTAssertEqual(log.taken(), ["texts not understood: DecodingError"])
         let (model, _) = try await open()
         type("Walnuts", model.writing.composer)
         try await pause()
-        XCTAssertEqual(disk.names, ["a.broken", "a.json"])
+        XCTAssertEqual(disk.names, ["a.json"])
     }
 
     func testAFileThatCannotBeReadIsReadLater() async throws {
@@ -215,6 +217,20 @@ final class KeptDraftsTests: KeptTextsTestCase {
         for (text, there) in [("Walnuts", true), ("Almonds", true), ("Hazelnuts", false)] { has(text, there) }
     }
 
+    /// The page has it; the list, as after a reload of the server's, has not.
+    func testTheDraftOfAnOpenRoomStaysThoughTheListHasItNot() async throws {
+        let texts = KeptTexts(user: "alice", drafts: ["general": .init(text: "Walnuts", at: 1)])
+        try await restart { try texts.encoded()!.write(to: files!.file("a.json")) }
+        try await waitUntil("read") { isMarked() }
+        let composer = try await open().model.writing.composer
+        a.set(list(10, "random"))
+        try a.publish()
+        try await waitUntil("the list") { account.rooms.shown.row("general") == nil }
+        try await written()
+        XCTAssertTrue(composer.text == "Walnuts")
+        has("Walnuts")
+    }
+
     // Encrypted rooms
 
     func testOfARoomThatIsEncryptedNothingLiesOnTheDisk() async throws {
@@ -288,6 +304,95 @@ final class KeptDraftsTests: KeptTextsTestCase {
         XCTAssertTrue(room.drafts.last == "")
         try room.publish(Records.changed(room.snapshot(), header: Records.header()))
         try await waitUntil("written") { disk.holds("Walnuts and pecans") }
+    }
+
+    /// What was written stays, also when the room becomes unsure before the disk has answered.
+    func testARoomThatIsNotKnownWhenTheDiskAnswers() async throws {
+        let (model, room) = try await open()
+        model.draw(in: Records.setting())
+        type("Walnuts", model.writing.composer)
+        let gate = disk.hold(.wrote)
+        app.scene(.inactive)
+        app.scene(.active)
+        try await waitUntil("the bytes") { disk.holds("Walnuts") }
+        try room.publish(
+            Records.timeline(
+                typing: L10n.mobile_text(text: "x"), version: 50, send: .encryptionRequired(block: .roomUnknown)))
+        try await waitUntil("told") { model.typing != nil }
+        gate.open()
+        try await written()
+        XCTAssertGreaterThan(disk.count(.write), 1)
+        has("Walnuts")
+    }
+
+    func testWhatIsKnownOfARoomComesAndGoes() async throws {
+        let (model, room) = try await open()
+        let composer = model.writing.composer
+        type("Walnuts", composer)
+        try await pause()
+        let asks = Records.header(send: .askUnencrypted(why: .roomOff, keyLocked: false))
+        func publish(_ header: RoomHeader) throws {
+            try room.publish(Records.changed(room.snapshot(), header: header))
+        }
+        try publish(asks)
+        try await waitUntil("told") { room.drafts.last == "" }
+        type("Walnuts, pecans", composer)
+        try await pause()
+        has("pecans", false)
+        try publish(Records.header())
+        try await waitUntil("written") { disk.holds("Walnuts, pecans") }
+        try publish(asks)
+        try await waitUntil("told again") { room.drafts.last == "" }
+        try await written()
+        has("Walnuts, pecans")
+        try publish(Records.header(send: .encryptionRequired(block: .locked), encrypted: true))
+        try await waitUntil("said") { composer.keptNote != nil }
+        try await written()
+        XCTAssertEqual(disk.names, [])
+        // Off again: nothing before the person has agreed.
+        try publish(asks)
+        try await quietWindow(0.05)
+        try await written()
+        XCTAssertEqual(disk.names, [])
+        model.writing.agree(.roomOff)
+        try await waitUntil("agreed") { disk.holds("Walnuts, pecans") }
+        XCTAssertNil(composer.keptNote)
+        clock.advance(by: CoreDraft.pause)
+        try await waitUntil("the core has it") { room.drafts.last == "Walnuts, pecans" }
+    }
+
+    /// The header changes without another version, so a timeline from before cannot be told by it.
+    func testALateTimelineMakesNoRoomPlainAgain() async throws {
+        for isSecret in [true, false] {
+            let send: SendAvailability =
+                isSecret ? .encryptionRequired(block: .locked) : .askUnencrypted(why: .roomOff, keyLocked: false)
+            let (model, room) = try await open(version: 2)
+            model.draw(in: Records.setting())
+            let composer = model.writing.composer
+            type("Walnuts", composer)
+            try await pause()
+            try await waitUntil("the core has it") { room.drafts == ["Walnuts"] }
+            type("Walnuts, pecans", composer)
+            room.set(Records.timeline(version: 2, send: send, encrypted: isSecret))
+            // Looks at the snapshot.
+            model.writing.retry("none")
+            try await waitUntil("known") { room.drafts.last == "" }
+            try room.deliver(
+                late: Records.marked(Records.timeline(version: 2), typing: L10n.mobile_text(text: "x")))
+            try await waitUntil("drawn") { model.typing != nil }
+            try await written()
+            XCTAssertEqual(composer.keptNote != nil, isSecret)
+            XCTAssertTrue(room.drafts.last == "")
+            has("Walnuts", !isSecret)
+            has("pecans", false)
+            // One that says what holds now does.
+            try room.publish(Records.timeline(version: 2))
+            try await waitUntil("plain") { disk.holds("Walnuts, pecans") }
+            XCTAssertNil(composer.keptNote)
+            type("", composer)
+            try await pause()
+            try await restart()
+        }
     }
 
     func testNoTextIsPrinted() async throws {

@@ -33,7 +33,7 @@ final class ComposersTests: XCTestCase {
             model.open(out)
             let link = FieldLink(model) { _, _ in }
             link.typed("one ", base: model.version, withWord: "one word")
-            composers.drop()
+            composers.signedOut()
             XCTAssertTrue(model.text.isEmpty)
             switch ends {
             case "a field that ends":
