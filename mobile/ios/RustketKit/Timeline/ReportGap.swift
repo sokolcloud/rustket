@@ -4,7 +4,7 @@ import Foundation
 /// the viewing it can have dropped what it was told or kept it, so it counts from some number on that nobody here knows.
 public enum ReportGap {
     /// A message that the core was told of: its time, and with which number last, counted from the app's own last
-    /// `setVisible(true)`.
+    /// `setVisible(true)` or `renewViewing()`.
     public struct Told: Sendable {
         let atMs: Int64
         let turn: Int

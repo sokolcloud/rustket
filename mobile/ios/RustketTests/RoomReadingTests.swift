@@ -184,7 +184,7 @@ final class RoomReadingTests: RoomReadingTestCase {
             try await rest()
             try await expectTold("where it ended")
             XCTAssertTrue(toldEver.subtracting(first).subtracting(try seen()).isEmpty, "told on its way")
-            XCTAssertEqual(room.count("visible"), 2, "a viewing of its own")
+            XCTAssertEqual(room.count("renewed"), 1, "a viewing of its own")
             try await stage.close()
             stage = nil
         }
@@ -194,7 +194,7 @@ final class RoomReadingTests: RoomReadingTestCase {
         try await open(unread(0..<200))
         XCTAssertTrue(controller.scrollViewShouldScrollToTop(list))
         try await scroll(by: -90, frames: 10)
-        try await waitUntil("its end") { self.room.count("visible") == 2 }
+        try await waitUntil("its end") { self.room.count("renewed") == 1 }
         try await expectTold("where it stands")
     }
 

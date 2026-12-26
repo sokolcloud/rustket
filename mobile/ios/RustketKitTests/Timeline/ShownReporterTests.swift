@@ -10,17 +10,17 @@ final class ShownReporterTests: XCTestCase {
     private var rows = LoadedRows((0..<100).map { Records.message("\($0)", at: Int64($0)) })
     private var told = 0
 
-    /// Begins on screen in a room that waits for `reading`.
-    private func start(_ reading: RoomReading = .firstUnread) {
+    /// Begins on screen.
+    private func start() {
         reporter.begin(room)
-        take(reading)
+        take()
         reporter.show(true)
-        take(reading)
+        take()
         XCTAssertEqual(new(), ["visible"])
     }
 
     /// The core's newest timeline.
-    private func take(_ reading: RoomReading) { reporter.take(reading, viewing: room.viewing) }
+    private func take() { reporter.take(viewing: room.viewing) }
 
     /// What the core was told since the last time.
     private func new() -> [String] {
@@ -35,7 +35,7 @@ final class ShownReporterTests: XCTestCase {
 
     private func shown(_ numbers: some Sequence<Int>) -> [String] { numbers.map { "shown \($0)" } }
 
-    private static let anew = ["hidden", "visible"]
+    private static let anew = ["renewed"]
 
     func testOncePerViewing() async {
         start()
@@ -52,7 +52,7 @@ final class ShownReporterTests: XCTestCase {
         report(90...93)
         XCTAssertEqual(new(), ["hidden"])
         reporter.show(true)
-        take(.firstUnread)
+        take()
         report(10...11)
         XCTAssertEqual(new(), ["visible"] + shown(10...11))
     }
@@ -64,10 +64,10 @@ final class ShownReporterTests: XCTestCase {
         report(1...2)
         XCTAssertFalse(reporter.isVisible)
         XCTAssertEqual(new(), [])
-        take(.firstUnread)
+        take()
         reporter.show(true)
         reporter.end()
-        take(.firstUnread)
+        take()
         report(1...2)
         reporter.show(false)
         reporter.show(true)
@@ -82,15 +82,14 @@ final class ShownReporterTests: XCTestCase {
         report(90...92)
         _ = new()
         reporter.hold()
+        report(90...93)
         report(80...89)
-        reporter.pause()
-        reporter.resume()
         XCTAssertEqual(new(), [])
         // Hiding can wait for nothing; showing can.
         reporter.show(false)
         reporter.show(true)
         XCTAssertEqual(new(), ["hidden"])
-        take(.firstUnread)
+        take()
         reporter.show(true)
         XCTAssertEqual(new(), ["visible"])
     }
@@ -100,17 +99,17 @@ final class ShownReporterTests: XCTestCase {
     /// The lines from before stay until those of the core's answer are laid out.
     func testNothingOfTheLinesFromBefore() async {
         reporter.begin(room)
-        take(.firstUnread)
+        take()
         let old = room.viewing
         reporter.show(true)
         report(90...92, viewing: old)
         report(90...92)
         XCTAssertEqual(new(), ["visible"], "nobody has heard of the new number")
         // A timeline that was on its way already.
-        reporter.take(.firstUnread, viewing: old)
+        reporter.take(viewing: old)
         report(90...92, viewing: old)
         XCTAssertEqual(new(), [])
-        take(.firstUnread)
+        take()
         report(90...92, viewing: old)
         XCTAssertEqual(new(), [])
         report(90...92)
@@ -124,25 +123,24 @@ final class ShownReporterTests: XCTestCase {
         _ = new()
         let old = room.viewing
         room.beginViewing()
-        take(.firstUnread)
+        take()
         report(90...93, viewing: old)
         XCTAssertEqual(new(), [])
         report(90...92)
         XCTAssertEqual(new(), shown(90...92))
-        XCTAssertFalse(reporter.hasBegunAnew)
     }
 
     /// The core can keep what it was told although the number changes: a message above it becomes the first unread one
     /// ("mark unread" elsewhere), or another handle of the room comes on screen.
     func testAGapToWhatWasToldWithAnotherNumber() async {
-        start(.notWaiting)
+        start()
         report(90...92)
         _ = new()
         room.beginViewing()
-        take(.firstUnread)
+        take()
         report(80...82)
         XCTAssertEqual(new(), Self.anew)
-        take(.firstUnread)
+        take()
         report(80...82)
         XCTAssertEqual(new(), shown(80...82))
     }
@@ -171,57 +169,21 @@ final class ShownReporterTests: XCTestCase {
     // The gap
 
     func testAGapBeginsANewViewing() async {
-        for reading in [RoomReading.firstUnread, .olderMessages, .catchingUp] {
-            start(reading)
-            report(90...92)
-            report(93...95)
-            XCTAssertFalse(reporter.hasBegunAnew)
-            _ = new()
-            let old = room.viewing
-            report(80...82)
-            XCTAssertEqual(new(), Self.anew)
-            XCTAssertTrue(reporter.hasBegunAnew)
-            // The list goes on over the old lines: that is no part of the new viewing.
-            report(60...82, viewing: old)
-            XCTAssertEqual(new(), [])
-            take(reading)
-            report(80...82)
-            // Within the new one there is none.
-            report(83...85)
-            XCTAssertEqual(new(), shown(80...85))
-            reporter.show(false)
-            _ = new()
-        }
-    }
-
-    /// Hiding the room would end the core's question.
-    func testAGapWhileTheServerIsAsked() async {
-        for next in [RoomReading.firstUnread, .catchingUp] {
-            start(.askingServer)
-            report(90...92)
-            _ = new()
-            report(80...82)
-            report(79...93)
-            XCTAssertEqual(new(), [], "a gap was behind it")
-            take(.askingServer)
-            XCTAssertEqual(new(), [])
-            take(.notWaiting)
-            report(70...72)
-            XCTAssertEqual(new(), [])
-            take(next)
-            XCTAssertEqual(new(), Self.anew)
-            report(70...72, viewing: room.viewing - 1)
-            XCTAssertEqual(new(), [])
-            take(next)
-            report(70...72)
-            XCTAssertEqual(new(), shown(70...72))
-            // Without a gap it is told meanwhile.
-            take(.askingServer)
-            report(73...74)
-            XCTAssertEqual(new(), shown(73...74))
-            reporter.show(false)
-            _ = new()
-        }
+        start()
+        report(90...92)
+        report(93...95)
+        XCTAssertEqual(new(), shown(90...95))
+        let old = room.viewing
+        report(80...82)
+        XCTAssertEqual(new(), Self.anew)
+        // The list goes on over the old lines: that is no part of the new viewing.
+        report(60...82, viewing: old)
+        XCTAssertEqual(new(), [])
+        take()
+        report(80...82)
+        // Within the new one there is none.
+        report(83...85)
+        XCTAssertEqual(new(), shown(80...85))
     }
 
     /// The core orders them by their ids, and so do the lines: what stands right above a line was not seen with it.
@@ -238,40 +200,17 @@ final class ShownReporterTests: XCTestCase {
         XCTAssertEqual(new(), Self.anew)
     }
 
-    /// Nothing more is told, so nothing is covered; the new viewing begins once something waits.
-    func testAGapWhereNothingWaits() async {
-        for next in [RoomReading.firstUnread, .olderMessages, .catchingUp] {
-            start(.notWaiting)
-            report(90...92)
-            _ = new()
-            report(80...82)
-            report(79...93)
-            take(.notWaiting)
-            report(80...82)
-            XCTAssertEqual(new(), [])
-            take(next)
-            XCTAssertEqual(new(), Self.anew)
-            take(next)
-            report(80...82)
-            XCTAssertEqual(new(), shown(80...82))
-            reporter.show(false)
-            _ = new()
-        }
-    }
-
-    /// Off screen and back: that is a new viewing already.
-    func testAGapWhereNothingWaitsThatTheScreenEnds() async {
-        start(.notWaiting)
+    /// Off screen and back before the core has answered.
+    func testAGapThatTheScreenEnds() async {
+        start()
         report(90...92)
         report(80...82)
+        _ = new()
         reporter.show(false)
         reporter.show(true)
-        _ = new()
-        take(.notWaiting)
-        report(80...82)
-        take(.firstUnread)
+        take()
         report(80...83)
-        XCTAssertEqual(new(), shown(80...83))
+        XCTAssertEqual(new(), ["hidden", "visible"] + shown(80...83))
     }
 
     // What was seen with an earlier number
@@ -281,7 +220,7 @@ final class ShownReporterTests: XCTestCase {
         start()
         for last in 20...60 {
             room.beginViewing()
-            take(.firstUnread)
+            take()
             report(last - 9...last)
             XCTAssertEqual(new(), shown(last - 9...last))
         }
@@ -289,22 +228,22 @@ final class ShownReporterTests: XCTestCase {
         for last in (10...59).reversed() {
             if last % 7 == 0 {
                 room.beginViewing()
-                take(.firstUnread)
+                take()
             }
             report(last - 9...last)
         }
         for last in 10...60 { report(last - 9...last) }
-        XCTAssertFalse(new().contains("hidden"))
+        XCTAssertFalse(new().contains("renewed"))
     }
 
     /// "Mark unread" elsewhere: the core has dropped what was seen, and nobody sees it a second time.
     func testAFlingOverWhatWasSeenWithAnEarlierNumber() async {
-        start(.notWaiting)
+        start()
         for last in (70...95).reversed() { report(last - 9...last) }
         room.beginViewing()
-        take(.firstUnread)
+        take()
         report(61...70)
-        XCTAssertFalse(new().contains("hidden"))
+        XCTAssertFalse(new().contains("renewed"))
         report(86...95)
         XCTAssertEqual(new(), Self.anew)
     }
@@ -312,64 +251,24 @@ final class ShownReporterTests: XCTestCase {
     // Movements by the app
 
     func testAMovementIsANewViewing() async {
-        for reading in [RoomReading.firstUnread, .catchingUp] {
-            start(reading)
-            report(90...92)
-            _ = new()
-            reporter.pause()
-            report(80...89)
-            XCTAssertEqual(new(), [])
-            reporter.resume()
-            XCTAssertEqual(new(), Self.anew)
-            report(93...95, viewing: room.viewing - 1)
-            XCTAssertEqual(new(), [])
-            take(reading)
-            report(93...95)
-            XCTAssertEqual(new(), shown(93...95))
-            reporter.resume()
-            XCTAssertEqual(new(), [])
-            reporter.show(false)
-            _ = new()
-        }
-    }
-
-    /// The new viewing is put off, and nothing is told before it.
-    func testAMovementWhileTheServerIsAsked() async {
-        start(.askingServer)
+        start()
         report(90...92)
         _ = new()
         reporter.pause()
-        reporter.resume()
-        report(80...82)
-        XCTAssertEqual(new(), [])
-        // Another movement: only after its end.
-        reporter.pause()
-        take(.firstUnread)
+        report(80...89)
+        room.beginViewing()
+        take()
+        report(80...89)
         XCTAssertEqual(new(), [])
         reporter.resume()
         XCTAssertEqual(new(), Self.anew)
-        take(.firstUnread)
-        report(80...82)
-        XCTAssertEqual(new(), shown(80...82))
-    }
-
-    /// As a gap there.
-    func testAMovementWhereNothingWaits() async {
-        start(.notWaiting)
-        report(90...92)
-        _ = new()
-        for _ in 0..<2 {
-            reporter.pause()
-            reporter.resume()
-            report(93...95)
-        }
+        report(93...95, viewing: room.viewing - 1)
         XCTAssertEqual(new(), [])
-        XCTAssertFalse(reporter.hasBegunAnew)
-        take(.firstUnread)
-        XCTAssertEqual(new(), Self.anew)
-        take(.firstUnread)
+        take()
         report(93...95)
         XCTAssertEqual(new(), shown(93...95))
+        reporter.resume()
+        XCTAssertEqual(new(), [])
     }
 
     func testAMovementThatTheScreenEnds() async {
@@ -378,9 +277,8 @@ final class ShownReporterTests: XCTestCase {
         reporter.show(false)
         reporter.resume()
         reporter.show(true)
-        take(.firstUnread)
+        take()
         report(1...2)
         XCTAssertEqual(new(), ["hidden", "visible"] + shown(1...2))
-        XCTAssertFalse(reporter.hasBegunAnew)
     }
 }

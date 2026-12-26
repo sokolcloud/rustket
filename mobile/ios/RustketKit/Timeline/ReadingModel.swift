@@ -294,9 +294,6 @@ public final class ReadingModel {
         said = nil
     }
 
-    /// Whether the divider stays where it is drawn, whatever the core names.
-    var keepsDivider: Bool { reporter.hasBegunAnew }
-
     /// Another timeline has begun that shows nothing yet; the old lines stay on screen.
     func hold() {
         isHeld = true
@@ -316,7 +313,7 @@ public final class ReadingModel {
         if isOther { losePage() }
         reporter.take(isPreview: timeline.header.send == .notJoined)
         if isOther { startOver() }
-        reporter.take(timeline.reading, viewing: timeline.viewing)
+        reporter.take(viewing: timeline.viewing)
         if isOnScreen { arrivals.seen(timeline) }
         countBelow()
         jump?.changed()

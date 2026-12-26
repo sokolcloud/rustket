@@ -206,13 +206,13 @@ final class RoomJumpTests: RoomReadingTestCase {
         try await rest()
         controller.scrollViewWillBeginDragging(list)
         let place = list.contentOffset.y
-        let shown = room.count("visible")
+        let begun = room.count("renewed")
         try XCTUnwrap(stage.model).reading.goToNewest()
         try await stage.frames(30)
         XCTAssertEqual(list.contentOffset.y, place, accuracy: 0.5, "taken from under the finger")
-        XCTAssertEqual(room.count("visible"), shown, "ended before the finger let go")
+        XCTAssertEqual(room.count("renewed"), begun, "ended before the finger let go")
         letGo()
-        try await waitUntil("its end") { self.room.count("visible") == shown + 1 }
+        try await waitUntil("its end") { self.room.count("renewed") == begun + 1 }
         try await expectTold("where the finger let go")
         XCTAssertEqual(list.contentOffset.y, place, accuracy: 0.5)
     }
@@ -220,9 +220,9 @@ final class RoomJumpTests: RoomReadingTestCase {
     /// Without an end the reading would wait for good.
     func testATargetThatIsReachedAlreadyEndsAllTheSame() async throws {
         try await open(unread(0..<60))
-        let shown = room.count("visible")
+        let begun = room.count("renewed")
         try XCTUnwrap(stage.model).reading.goToNewest()
-        try await waitUntil("its end") { self.room.count("visible") == shown + 1 }
+        try await waitUntil("its end") { self.room.count("renewed") == begun + 1 }
         try await expectTold("there already")
     }
 

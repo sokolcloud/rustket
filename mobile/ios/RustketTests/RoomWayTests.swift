@@ -118,7 +118,7 @@ final class RoomWayTests: RoomReadingTestCase {
     func testAFingerThatRestsIsWaitedFor() async throws {
         try await open(timeline())
         let place = list.contentOffset.y
-        let hidden = room.count("hidden")
+        let begun = room.count("renewed")
         controller.witness.finger = { 400 }
         try reading.show("100")
         try await waitUntil("the target") { (try? self.reading.target) ?? nil != nil }
@@ -133,7 +133,7 @@ final class RoomWayTests: RoomReadingTestCase {
         try await expectTold("once the finger is lifted")
         XCTAssertTrue(told.contains("100"))
         XCTAssertNotEqual(list.contentOffset.y, place)
-        XCTAssertLessThanOrEqual(room.count("hidden"), hidden + 1)
+        XCTAssertLessThanOrEqual(room.count("renewed"), begun + 1)
     }
 
     func testAFingerThatDragsEndsTheWay() async throws {

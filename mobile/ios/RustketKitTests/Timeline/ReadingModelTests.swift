@@ -90,7 +90,7 @@ final class ReadingModelTests: XCTestCase {
 
     private func shown(_ numbers: some Sequence<Int>) -> [String] { numbers.map { "shown \($0)" } }
 
-    private static let anew = ["hidden", "visible"]
+    private static let anew = ["renewed"]
 
     // On screen
 
@@ -265,8 +265,8 @@ final class ReadingModelTests: XCTestCase {
         try list.fling(to: "18")
         try await list.drag(to: "15")
         let calls = new()
-        XCTAssertEqual(calls.first, "hidden")
-        XCTAssertEqual(calls.filter { $0 == "hidden" }.count, 1)
+        XCTAssertEqual(calls.first, "renewed")
+        XCTAssertEqual(calls.filter { $0 == "renewed" }.count, 1)
         XCTAssertFalse(calls.contains("shown 25"))
     }
 
@@ -285,12 +285,11 @@ final class ReadingModelTests: XCTestCase {
         try await list.go()
         XCTAssertNil(reading.target)
         XCTAssertNil(reading.toNewest)
-        // Nothing waits, so nothing is told before the next message.
-        XCTAssertEqual(new(), [])
+        XCTAssertEqual(new(), Self.anew + shown(41...50))
         try await publish(timeline(1...51, first: 51))
         list.toEnd()
         try await list.stand()
-        XCTAssertEqual(new(), Self.anew + shown(42...51))
+        XCTAssertEqual(new(), shown([51]))
         // Nothing of an older movement ends a newer one.
         reading.goToNewest()
         let old = try XCTUnwrap(reading.target?.number)
@@ -311,19 +310,18 @@ final class ReadingModelTests: XCTestCase {
         XCTAssertEqual(new(), Self.anew + shown(1...10))
     }
 
-    /// The core asks the server to the end: the new viewing comes after it. A catch-up needs no such care.
-    func testAMovementInAShortWait() async throws {
-        for wait in [RoomReading.catchingUp, .askingServer] {
+    /// Whatever the room waits for, and also where nothing waits.
+    func testAMovementIsANewViewingAtOnce() async throws {
+        for wait in [RoomReading.firstUnread, .olderMessages, .catchingUp, .askingServer, .notWaiting] {
             try await start(timeline(1...50, wait, first: 25))
             let number = reading.moves()
             try list.fling(to: "10")
             reading.moved(number)
             try await list.stand()
-            XCTAssertEqual(new(), wait == .askingServer ? [] : Self.anew + shown(1...10))
+            XCTAssertEqual(new(), Self.anew + shown(1...10))
             try await publish(timeline(1...50, first: 25))
-            XCTAssertEqual(new(), wait == .askingServer ? Self.anew : [])
             try await list.stand()
-            XCTAssertEqual(new(), wait == .askingServer ? shown(1...10) : [])
+            XCTAssertEqual(new(), [])
             model.close()
             told = 0
         }
@@ -340,7 +338,8 @@ final class ReadingModelTests: XCTestCase {
         XCTAssertEqual(divider(), "m:45")
         reading.goToNewest()
         try await list.go()
-        try await publish(timeline(1...51, first: 51, divider: 51))
+        // The core moves it only for a room that was away.
+        try await publish(timeline(1...51, first: 51, divider: 45))
         XCTAssertEqual(divider(), "m:45")
         try await publish(timeline(1...51, .notWaiting))
         XCTAssertEqual(divider(), "m:45")

@@ -114,6 +114,20 @@ final class MissedMessagesFlowTests: MissedFlowTestCase {
         try await mock.heard(2, "POST", "/api/v1/subscriptions.read")
     }
 
+    /// Read after a fling, line by line, and only then does the app hear that they were unread.
+    func testLiveMessagesReadAfterAFlingBeforeTheSyncIsIn() async throws {
+        let live = try await readRoomWithLiveMessages(30)
+        try living.list.fling(to: live[29])
+        try await living.list.stand()
+        try await living.list.drag(to: live[0])
+        try await living.list.drag(to: live[29])
+        XCTAssertEqual(newest?.reading, .notWaiting)
+        XCTAssertFalse(living.list.shown.contains(live[0]))
+        try await mock.answer(.sync, .ok)
+        try await online()
+        try await mock.heard(2, "POST", "/api/v1/subscriptions.read")
+    }
+
     /// The list stands above the messages that came live into the read room while the sync is held; those.
     private func readRoomWithLiveMessages(_ count: Int) async throws -> [String] {
         try await enterReadRoom()
@@ -161,7 +175,7 @@ final class MissedMessagesFlowTests: MissedFlowTestCase {
             phone.core.calls[before...].contains { $0.hasPrefix("shown") }
         }
         try await quietWindow()
-        XCTAssertFalse(phone.core.calls[before...].contains("hidden"))
+        XCTAssertFalse(phone.core.calls[before...].contains { ["hidden", "renewed"].contains($0) })
         let marks = try await marks()
         XCTAssertEqual(marks, 1)
     }

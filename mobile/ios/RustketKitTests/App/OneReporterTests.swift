@@ -3,8 +3,8 @@ import XCTest
 
 @testable import RustketKit
 
-/// The server marks a room as read by `setVisible` and `messageShown`: only the reporter calls them, and only the
-/// model of the reading asks for a mark by hand.
+/// The server marks a room as read by `setVisible`, `renewViewing` and `messageShown`: only the reporter calls them,
+/// and only the model of the reading asks for a mark by hand.
 final class OneReporterTests: XCTestCase {
     /// The places outside of comments that call `name`, by file.
     static func callers(of name: String, in sources: [(file: String, text: String)]) throws -> [String] {
@@ -53,6 +53,7 @@ final class OneReporterTests: XCTestCase {
         XCTAssertEqual(try Set(Self.callers(of: "messageShown", in: sources)), [reporter])
         XCTAssertEqual(try Self.callers(of: "messageShown", in: sources).count, 1)
         XCTAssertEqual(try Set(Self.callers(of: "setVisible", in: sources)), [reporter])
+        XCTAssertEqual(try Set(Self.callers(of: "renewViewing", in: sources)), [reporter])
         // By hand, and never the threads.
         let marks = sources.filter { $0.text.contains("markRead(includeThreads:") }.map(\.file)
         XCTAssertEqual(marks, ["RustketKit/Core/Calls.swift", "RustketKit/Timeline/ReadingModel.swift"])

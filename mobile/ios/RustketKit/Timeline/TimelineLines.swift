@@ -96,11 +96,9 @@ struct DayRules {
 
 enum DividerRules {
     /// The message that the divider is drawn above. The core names none any more when the room is shown again
-    /// with nothing new: the line stays where it was drawn in the same timeline. `stays`: the app has shown the
-    /// room anew by itself, and what the core names since is no line for the person, who never left.
-    static func drawn(_ named: String?, before: String?, sameEpoch: Bool, stays: Bool = false) -> String? {
-        let before = sameEpoch ? before : nil
-        return stays ? before ?? named : named ?? before
+    /// with nothing new: the line stays where it was drawn in the same timeline.
+    static func drawn(_ named: String?, before: String?, sameEpoch: Bool) -> String? {
+        named ?? (sameEpoch ? before : nil)
     }
 }
 

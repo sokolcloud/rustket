@@ -100,8 +100,8 @@ final class MessageSeekTests: XCTestCase {
         XCTAssertEqual(reading.lit, "m:m-20")
         // What passed by was not seen, and what was seen before is another viewing.
         let calls = new()
-        XCTAssertEqual(Array(calls.prefix(2)), ["hidden", "visible"])
-        XCTAssertEqual(Set(calls.dropFirst(2)), Set(list.shown.map { "shown \($0)" }))
+        XCTAssertEqual(calls.first, "renewed")
+        XCTAssertEqual(Set(calls.dropFirst()), Set(list.shown.map { "shown \($0)" }))
         // It stays lit under a finger.
         reading.touched()
         clock.advance(by: .milliseconds(2900))

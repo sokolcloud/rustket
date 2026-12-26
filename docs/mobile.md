@@ -1532,16 +1532,14 @@ the notice.
     reports, whatever `reading` says. Under `NotWaiting` too: the facade
     judges a range before it publishes that something waits, so when the
     subscription tells only after a cut that a live message is unread, rows
-    reported on both sides of it could mark it, unseen. Under `AskingServer` a
-    question under way goes on, and one that failed is asked again.
-    `renew_viewing()` is `set_visible(false)` and `set_visible(true)` for a
-    user who did not leave: the unread divider stays where the reading began
-    (the pair moves it to what is unread now). The Android app does so
-    (`ReportGap`). The iPhone app has the rule too, but still uses the pair,
-    waits under `AskingServer` for the answer, and under `NotWaiting` reports
-    no more after such a movement until something waits. For such a
-    rule a host keeps what it reported since it last began a viewing itself,
-    across every other new `viewing` (below).
+    reported on both sides of it can mark it, unseen; after a new viewing
+    they cannot. Under `AskingServer` a question under way goes on, and one
+    that failed is asked again. `renew_viewing()` is `set_visible(false)`
+    and `set_visible(true)` for a user who did not leave: the unread divider
+    stays where the reading began (the pair moves it to what is unread now).
+    Both apps do so (`ReportGap`). For such a rule a host keeps what it
+    reported since it last began a viewing itself, across every other new
+    `viewing` (below).
 
     The range starts over whenever it could bracket a first unread it
     never showed: when the room becomes visible again (reports of hidden

@@ -33,7 +33,7 @@ class RoomReadingTestCase: XCTestCase {
         }
     }
 
-    /// A room whose first message is the first unread one. Where nothing waits, nothing has to be told after a movement.
+    /// A room whose first message is the first unread one.
     func unread(_ rows: [MessageRow], version: UInt64 = 1) -> TimelineSnapshot {
         Records.timeline(rows, reading: .firstUnread, first: rows.first?.id, version: version)
     }

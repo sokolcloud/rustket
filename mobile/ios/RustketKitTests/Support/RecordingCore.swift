@@ -20,7 +20,7 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
     }
 
     /// "beginSuspended", "start", "suspend", "resume", and of the rooms "open", "older", "visible",
-    /// "hidden", "shown <id>", "markRead", "locate", "reveal", "detach", in order.
+    /// "hidden", "renewed", "shown <id>", "markRead", "locate", "reveal", "detach", in order.
     var calls: [String] { lock.withLock { recorded } }
 
     func count(_ call: String) -> Int { calls.filter { $0 == call }.count }
@@ -181,6 +181,11 @@ private final class RecordingRoom: RoomCalls {
     func setVisible(_ visible: Bool) {
         record(visible ? "visible" : "hidden")
         real.setVisible(visible)
+    }
+
+    func renewViewing() {
+        record("renewed")
+        real.renewViewing()
     }
 
     func messageShown(_ messageId: String, viewing: UInt64) {

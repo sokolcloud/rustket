@@ -115,11 +115,6 @@ final class TimelineLinesTests: XCTestCase {
         XCTAssertEqual(DividerRules.drawn("b", before: "a", sameEpoch: true), "b")
         XCTAssertEqual(DividerRules.drawn(nil, before: "a", sameEpoch: true), "a")
         XCTAssertNil(DividerRules.drawn(nil, before: "a", sameEpoch: false))
-        // The app has shown the room anew by itself.
-        XCTAssertEqual(DividerRules.drawn("b", before: "a", sameEpoch: true, stays: true), "a")
-        XCTAssertEqual(DividerRules.drawn(nil, before: "a", sameEpoch: true, stays: true), "a")
-        XCTAssertEqual(DividerRules.drawn("b", before: nil, sameEpoch: true, stays: true), "b")
-        XCTAssertEqual(DividerRules.drawn("b", before: "a", sameEpoch: false, stays: true), "b")
     }
 
     func testWhatATapOpens() {

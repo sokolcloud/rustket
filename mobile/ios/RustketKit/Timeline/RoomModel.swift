@@ -324,8 +324,7 @@ public final class RoomModel {
         }
         // Also of one that is never drawn, since a newer one is there before it.
         divider = DividerRules.drawn(
-            snapshot.unreadDividerId, before: divider, sameEpoch: snapshot.epoch == newest?.epoch,
-            stays: reading.keepsDivider)
+            snapshot.unreadDividerId, before: divider, sameEpoch: snapshot.epoch == newest?.epoch)
         newest = snapshot
         reading.take(snapshot)
         isWaiting = true

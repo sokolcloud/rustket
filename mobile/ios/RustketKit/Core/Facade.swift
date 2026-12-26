@@ -152,6 +152,8 @@ final class FacadeRoom: RoomCalls {
 
     func setVisible(_ visible: Bool) { room.setVisible(visible: visible) }
 
+    func renewViewing() { room.renewViewing() }
+
     func messageShown(_ messageId: String, viewing: UInt64) {
         room.messageShown(messageId: messageId, viewing: viewing)
     }

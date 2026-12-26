@@ -13,7 +13,9 @@ final class UnreadFlowTests: TimelineFlowTestCase {
 
     /// What the core was told since the last time.
     private func new() -> [String] {
-        let calls = phone.core.calls.filter { $0 == "visible" || $0 == "hidden" || $0.hasPrefix("shown ") }
+        let calls = phone.core.calls.filter {
+            ["visible", "hidden", "renewed"].contains($0) || $0.hasPrefix("shown ")
+        }
         defer { told = calls.count }
         return Array(calls[told...])
     }
@@ -109,7 +111,7 @@ final class UnreadFlowTests: TimelineFlowTestCase {
             try await list.stand()
         }
         XCTAssertTrue(list.shown.contains(h(280)))
-        XCTAssertFalse(new().contains("hidden"))
+        XCTAssertFalse(new().contains("renewed"))
         try await isRead()
     }
 
@@ -136,7 +138,7 @@ final class UnreadFlowTests: TimelineFlowTestCase {
         try list.fling(to: h(270))
         try await list.stand()
         let calls = new()
-        XCTAssertTrue(calls.prefix(2) == ["hidden", "visible"])
+        XCTAssertTrue(calls.first == "renewed")
         XCTAssertTrue(calls.contains("shown " + h(270)))
         XCTAssertFalse(calls.contains("shown " + h(280)))
         try await isUnread()
@@ -166,7 +168,7 @@ final class UnreadFlowTests: TimelineFlowTestCase {
         try list.fling(to: h(275))
         try await list.drag(to: h(268))
         let calls = new()
-        XCTAssertEqual(calls.filter { $0 == "hidden" }.count, 1)
+        XCTAssertEqual(calls.filter { $0 == "renewed" }.count, 1)
         XCTAssertFalse(calls.contains("shown " + h(280)))
         try await isUnread()
     }
@@ -179,7 +181,7 @@ final class UnreadFlowTests: TimelineFlowTestCase {
         XCTAssertTrue(new() == [])
         room.reading.moved(number)
         try await list.stand()
-        XCTAssertTrue(new().prefix(2) == ["hidden", "visible"])
+        XCTAssertTrue(new().first == "renewed")
         try await isUnread()
     }
 
@@ -199,17 +201,17 @@ final class UnreadFlowTests: TimelineFlowTestCase {
             list.lay()
             return list.isCurrent && phone.core.calls.last == "shown " + h(400)
         }
-        XCTAssertFalse(new().contains("hidden"))
+        XCTAssertFalse(new().contains("renewed"))
         try list.fling(to: h(270))
         try await list.stand()
         let calls = new()
-        XCTAssertTrue(calls.prefix(2) == ["hidden", "visible"])
+        XCTAssertTrue(calls.first == "renewed")
         XCTAssertTrue(calls.last == "shown " + h(270))
         XCTAssertEqual(reading, .catchingUp)
         try await mock.answer(.sync, .ok)
         try await waits(for: 280)
         try await list.stand()
-        XCTAssertFalse(new().contains("hidden"), "a new viewing for a sync that brought nothing")
+        XCTAssertFalse(new().contains("renewed"), "a new viewing for a sync that brought nothing")
         try await isUnread()
         try await list.drag(to: h(281))
         try await isRead()
@@ -238,24 +240,23 @@ final class UnreadFlowTests: TimelineFlowTestCase {
         try await mock.answer(.sync, .hold)
         try list.fling(to: h(300))
         try await list.stand()
-        try await quietWindow(0.2)
-        XCTAssertTrue(new() == [])
+        // What it passed was not seen, and the core still asks.
+        let calls = new()
+        XCTAssertTrue(calls.first == "renewed" && calls.last == "shown " + h(300))
         XCTAssertEqual(reading, .askingServer)
         try await mock.answer(.sync, .ok)
-        // The core's own wait went on: it has asked, and nothing is unread.
+        // It has heard that nothing is unread.
         try await isRead(2)
-        // What the fling passed was not seen: the viewing that is due begins once something waits.
         let next = try await mock.message(in: room.rid, from: "leo", "One more thing")
         try await waitUntil("the message", timeout: 30) { list.index(next) != nil && reading == .firstUnread }
         try await list.stand()
-        let calls = new()
-        XCTAssertTrue(calls.prefix(2) == ["hidden", "visible"])
-        XCTAssertTrue(calls.last == "shown " + h(300))
+        let after = new()
+        XCTAssertTrue(after.last == "shown " + h(300) && !after.contains("renewed"))
         let count = try await reads().count
         XCTAssertEqual(count, 2)
     }
 
-    /// Flung about in, a read room is left alone, and what comes then at its end is read at once.
+    /// Flung about in, a read room is not marked once more, and what comes then at its end is read at once.
     func testFlingsInARoomThatIsRead() async throws {
         try await start()
         try await enterRoom("demo-long")
@@ -274,7 +275,7 @@ final class UnreadFlowTests: TimelineFlowTestCase {
         room.reading.moved(number)
         try await list.stand()
         try await quietWindow(0.3)
-        XCTAssertTrue(new() == [])
+        XCTAssertEqual(new().filter { $0 == "renewed" }.count, 4)
         try await isRead()
         let id = try await mock.message(in: room.rid, from: "leo", "One more thing")
         try await waitUntil("the message", timeout: 30) { list.index(id) != nil }
@@ -282,8 +283,7 @@ final class UnreadFlowTests: TimelineFlowTestCase {
         try await list.stand()
         try await isRead(2)
         let calls = new()
-        XCTAssertTrue(calls.prefix(2) == ["hidden", "visible"])
-        XCTAssertTrue(calls.last == "shown " + id && calls.filter { $0 == "hidden" }.count == 1)
+        XCTAssertTrue(calls.last == "shown " + id && !calls.contains("renewed"))
     }
 
     /// It has a number of its own, for both. What each of them was told stays its own.
@@ -303,7 +303,7 @@ final class UnreadFlowTests: TimelineFlowTestCase {
         // The core has kept what this one was told: a fling over the first unread message is still a gap.
         try list.fling(to: h(270))
         list.lay()
-        XCTAssertTrue(new().suffix(2) == ["hidden", "visible"])
+        XCTAssertTrue(new().last == "renewed")
         try await list.stand()
         try await isUnread()
         try await list.drag(to: h(281))
@@ -330,8 +330,8 @@ final class UnreadFlowTests: TimelineFlowTestCase {
         try await isUnread()
         try await list.go()
         let calls = new()
-        XCTAssertTrue(calls.prefix(2) == ["hidden", "visible"])
-        XCTAssertTrue(Set(calls.dropFirst(2)) == Set(list.shown.map { "shown \($0)" }))
+        XCTAssertTrue(calls.first == "renewed")
+        XCTAssertTrue(Set(calls.dropFirst()) == Set(list.shown.map { "shown \($0)" }))
         XCTAssertTrue(list.shown.contains(h(280)))
         try await isRead()
         XCTAssertNil(phone.app.messages.current)

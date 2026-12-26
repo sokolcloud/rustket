@@ -8,23 +8,23 @@ import XCTest
 @MainActor
 final class HeldMarkFlowTests: MissedFlowTestCase {
     /// The core has caught up: `count` marks as before, and the room waits for this message until it is seen.
-    private func waits(for first: String, last: String, marks count: Int, line: UInt = #line) async throws {
+    private func waits(for first: String, last: String, marks count: Int, place: UInt = #line) async throws {
         try await waitUntil("caught up", timeout: 30) { living.list.index(last) != nil }
         try await online()
         try await quietWindow(1)
-        XCTAssertFalse(living.stood.contains(first), "it stood on screen", line: line)
+        XCTAssertFalse(living.stood.contains(first), "it stood on screen", line: place)
         let before = try await marks()
-        XCTAssertEqual(before, count, "marked, and what came later stood nowhere", line: line)
-        XCTAssertEqual(newest?.reading, .firstUnread, line: line)
-        XCTAssertTrue(newest?.firstUnreadId == first, "it waits for another one", line: line)
-        // The core moves the line with the room shown again, as after the way to that message.
+        XCTAssertEqual(before, count, "marked, and what came later stood nowhere", line: place)
+        XCTAssertEqual(newest?.reading, .firstUnread, line: place)
+        XCTAssertTrue(newest?.firstUnreadId == first, "it waits for another one", line: place)
+        let line = newest?.unreadDividerId
         living.follows = false
         room.reading.jumpToFirstUnread()
         try await waitUntil("found", timeout: 30) { room.reading.target != nil }
         try await living.list.go()
-        try await waitUntil("the line above it", timeout: 30) { newest?.unreadDividerId == first }
         try await mock.heard(count + 1, "POST", "/api/v1/subscriptions.read")
         try await waitUntil("nothing waits", timeout: 30) { newest?.reading == .notWaiting }
+        XCTAssertTrue(newest?.unreadDividerId == line, "the divider has moved, and nobody left", line: place)
     }
 
     /// The room is read to its end in a tunnel, and more comes before the train is out of it.

@@ -85,7 +85,10 @@ protocol RoomCalls: AnyObject, Sendable {
     func loadOlder() async throws -> Bool
     /// Queued, as `messageShown`. By itself `true` already marks some rooms as read.
     func setVisible(_ visible: Bool)
-    /// All between the oldest and the newest message told of since `setVisible(true)` counts as seen. `viewing`: of
+    /// What was told so far counts no more, for a person who never left: the divider stays. The new number comes with the
+    /// next timeline. Nothing while hidden.
+    func renewViewing()
+    /// All between the oldest and the newest message told of in this viewing counts as seen. `viewing`: of
     /// the timeline whose lines are laid out; with another number than the core's own it counts nothing.
     func messageShown(_ messageId: String, viewing: UInt64)
     /// From then on the room waits for nothing, also when this throws.

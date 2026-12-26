@@ -79,7 +79,7 @@ final class UnseenMessagesTests: XCTestCase {
         try await publish(next)
         try await list.stand()
         XCTAssertFalse(list.shown.contains("21"))
-        XCTAssertEqual(new(), ["hidden", "visible"] + shown(51...60))
+        XCTAssertEqual(new(), ["renewed"] + shown(51...60))
         XCTAssertFalse(
             isCovered(21_000, by: Array(room.viewings.dropFirst(viewings)), times: times(1...60)),
             "21 to 50 are marked, and nobody saw them")
@@ -186,7 +186,6 @@ final class UnseenMessagesTests: XCTestCase {
             list.toEnd()
             try await list.stand()
             XCTAssertEqual(new(), shown(last - 9...last))
-            XCTAssertFalse(reading.keepsDivider)
         }
     }
 

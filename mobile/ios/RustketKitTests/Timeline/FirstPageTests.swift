@@ -154,7 +154,7 @@ final class FirstPageTests: XCTestCase {
         try await list.stand()
         XCTAssertEqual(new(), [], "told while the app moves the list")
         try await list.go()
-        XCTAssertEqual(new(), ["hidden", "visible"] + shown(20..<30))
+        XCTAssertEqual(new(), ["renewed"] + shown(20..<30))
     }
 
     func testSavedMessagesAndThenThePage() async throws {

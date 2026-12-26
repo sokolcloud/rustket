@@ -4,7 +4,7 @@ import RustketCore
 @testable import RustketKit
 
 /// An open room whose calls the test answers. As in the facade, `snapshot()` shows what was published last, and what
-/// is published has the number of the viewing, which grows with each `setVisible(true)`.
+/// is published has the number of the viewing, which grows with each `setVisible(true)` and `renewViewing()`.
 final class FakeRoom: RoomCalls, @unchecked Sendable {
     private let id: String
     private let lock = NSLock()
@@ -26,7 +26,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
         shown = Records.timeline(rid: rid, loading: true, loaded: false)
     }
 
-    /// "older", "visible", "hidden", "shown <id>", "markRead", "locate <id>", "reveal <id>",
+    /// "older", "visible", "hidden", "renewed", "shown <id>", "markRead", "locate <id>", "reveal <id>",
     /// "quote <id>", "detach", in order. What the core would drop is "late <id>".
     var calls: [String] { lock.withLock { made } }
 
@@ -109,7 +109,18 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
             defer { isVisible = visible }
             return visible && !isVisible
         }
-        guard isNew else { return }
+        if isNew { answerViewing() }
+    }
+
+    func renewViewing() {
+        let isSeen = lock.withLock {
+            made.append("renewed")
+            return isVisible
+        }
+        if isSeen { answerViewing() }
+    }
+
+    private func answerViewing() {
         beginViewing()
         try? publish(snapshot())
     }

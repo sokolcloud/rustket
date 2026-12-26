@@ -333,14 +333,16 @@ there are and what stays in place, the views only draw.
 - What is told has the number of the timeline whose lines are laid out (`TimelineSnapshot.viewing`), never that of a
   newer one. Lines with another number are another `TimelineView`, also when they look the same, and the list tells of
   them once more; nothing else makes it tell again. `ShownReporter`, which alone calls the core, drops lines that are
-  not of the newest number, and none counts between its own `setVisible(true)` and the number that answers it.
+  not of the newest number, and none counts between its own `setVisible(true)` or `renewViewing()` and the number that
+  answers it.
 - The core takes all between two messages it was told of for seen. Where a movement has passed one that nobody saw
-  (`ReportGap`), and after each movement by the app, a new viewing begins first (`setVisible(false)`, `(true)`),
-  also while the core catches up: what a sync fills in ends what was told, and what was read during a cut that missed
-  nothing counts. While the core asks the server, and where nothing waits, the new viewing waits, and nothing is told
-  until then: a fling in a read room hides nothing. With another number the core can have kept what it was told
-  (another handle of the room, another first unread message) or dropped it ("mark unread" elsewhere): so a line counts
-  by the last number it was told with, and a gap is a message between two that were both told with a later one.
+  (`ReportGap`), and after each movement by the app, a new viewing begins first (`renewViewing()`: the person never
+  left, and the divider stays), whatever the room waits for: what a sync fills in ends what was told, and what was read
+  during a cut that missed nothing counts. Also where nothing waits, since the core judges what it was told before it
+  says that something does; and a question of the core to the server goes on. With another number the core can have
+  kept what it was told (another handle of the room, another first unread message) or dropped it ("mark unread"
+  elsewhere): so a line counts by the last number it was told with, and a gap is a message between two that were both
+  told with a later one.
 - Whether the list is before the person's eyes is asked anew with each frame that is told: the key window, the page
   has appeared, no push or swipe back, nothing presented over it. The system tells nobody of its menus and sheets, so a
   list at rest is looked at twice a second. Looked at in the simulator (iOS 27.2): the opened menu of a selected
