@@ -176,7 +176,7 @@ final class RoomStage {
 
     func turn(_ to: UIInterfaceOrientationMask) async throws {
         let scene = try XCTUnwrap(window.windowScene)
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: to)) { _ in XCTFail("the phone was not turned") }
+        scene.ask(toTurn: to)
         try await waitUntil("the phone is turned") {
             scene.interfaceOrientation.isLandscape == (to != .portrait)
                 && (self.window.bounds.width > self.window.bounds.height) == (to != .portrait)
