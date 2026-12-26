@@ -417,6 +417,7 @@
     "mobile.composer.hide_keyboard": "Hide the keyboard",
     "mobile.composer.keep_editing": "Keep editing",
     "mobile.composer.kept_memory": "This room is encrypted now. This text stays only until the app is closed.",
+    "mobile.composer.kept_until_closed": "This text stays only until the app is closed.",
     "mobile.composer.not_connected": "Not connected to the server: the message was not sent.",
     "mobile.composer.quote_loading": "Loading the quoted message…",
     "mobile.composer.quote_not_loaded": "The quoted message could not be loaded: scroll up to it, or remove the quote.",

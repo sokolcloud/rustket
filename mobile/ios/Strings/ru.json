@@ -417,6 +417,7 @@
     "mobile.composer.hide_keyboard": "Скрыть клавиатуру",
     "mobile.composer.keep_editing": "Продолжить редактирование",
     "mobile.composer.kept_memory": "Эта комната теперь зашифрована. Этот текст сохранится только до закрытия приложения.",
+    "mobile.composer.kept_until_closed": "Этот текст сохранится только до закрытия приложения.",
     "mobile.composer.not_connected": "Нет соединения с сервером: сообщение не отправлено.",
     "mobile.composer.quote_loading": "Загрузка цитируемого сообщения…",
     "mobile.composer.quote_not_loaded": "Не удалось загрузить цитируемое сообщение: прокрутите к нему или уберите цитату.",

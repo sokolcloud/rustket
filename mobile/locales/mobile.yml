@@ -1106,6 +1106,12 @@ mobile.composer.kept_memory:
   es: "Esta sala ahora está cifrada. Este texto se conserva solo hasta que se cierre la aplicación."
   th: "ห้องนี้เข้ารหัสแล้ว ข้อความที่พิมพ์ไว้จะอยู่จนกว่าจะปิดแอปเท่านั้น"
   zh: "此聊天室现已加密。此文本仅保留到应用关闭为止。"
+mobile.composer.kept_until_closed:
+  en: "This text stays only until the app is closed."
+  ru: "Этот текст сохранится только до закрытия приложения."
+  es: "Este texto se conserva solo hasta que se cierre la aplicación."
+  th: "ข้อความที่พิมพ์ไว้จะอยู่จนกว่าจะปิดแอปเท่านั้น"
+  zh: "此文本仅保留到应用关闭为止。"
 mobile.composer.hide_keyboard:
   en: "Hide the keyboard"
   ru: "Скрыть клавиатуру"

@@ -3,7 +3,8 @@ import RustketKit
 
 /// What the composer of a room shows, by what its models say.
 extension ComposerValue {
-    /// `isLarge`: why nothing can be written is the list's last line then. `hasList`: messages are shown.
+    /// `isLarge`: why nothing can be written is the list's last line then, with the note (`RoomEnd`).
+    /// `hasList`: messages are shown.
     @MainActor
     init(_ model: RoomModel, isLarge: Bool, hasList: Bool, in texts: Texts) {
         let composer = model.writing.composer
@@ -37,16 +38,11 @@ extension ComposerValue {
                 id: "composer.question")
         case .closed(let reason)?:
             hasField = false
-            // Why the text came back may be the same.
-            let more = note?.text == reason ? nil : note
-            guard isLarge else {
+            if !isLarge {
                 line = Line(
-                    kind: .instead, text: texts.resolve(reason), more: (more?.text).map(texts.resolve),
-                    id: "room.bottom")
-                break
+                    kind: .instead, text: texts.resolve(reason),
+                    more: model.note(behind: reason).map(texts.resolve), id: "room.bottom")
             }
-            // The list's last line tells of the locked messages too.
-            if let more, more.kind != .locked { line = Line(more, failures: composer.failures, in: texts) }
         }
     }
 

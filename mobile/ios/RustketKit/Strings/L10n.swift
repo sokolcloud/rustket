@@ -1345,6 +1345,9 @@ public enum L10n {
     /// This room is encrypted now. This text stays only until the app is closed.
     public static let mobile_composer_kept_memory = LocalizedText(key: "mobile.composer.kept_memory", args: [])
 
+    /// This text stays only until the app is closed.
+    public static let mobile_composer_kept_until_closed = LocalizedText(key: "mobile.composer.kept_until_closed", args: [])
+
     /// Not connected to the server: the message was not sent.
     public static let mobile_composer_not_connected = LocalizedText(key: "mobile.composer.not_connected", args: [])
 

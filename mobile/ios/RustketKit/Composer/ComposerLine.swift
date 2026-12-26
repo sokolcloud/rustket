@@ -84,22 +84,33 @@ public struct ComposerNote: Equatable, Sendable, Unprinted {
     public let text: LocalizedText
 
     @MainActor
-    static func of(_ composer: ComposerModel, hasLocked: Bool) -> ComposerNote? {
+    static func of(_ composer: ComposerModel, line: ComposerLine, hasLocked: Bool) -> ComposerNote? {
         if let error = composer.error { return ComposerNote(kind: .error, text: error) }
-        if let kept = composer.keptNote { return ComposerNote(kind: .kept, text: kept) }
+        if let kept = composer.keptNote {
+            // A question has just said that the room is not encrypted any more.
+            guard case .question = line else { return ComposerNote(kind: .kept, text: kept) }
+            return ComposerNote(kind: .kept, text: L10n.mobile_composer_kept_until_closed)
+        }
         if let waits = composer.note { return ComposerNote(kind: .waiting, text: waits) }
         return hasLocked ? ComposerNote(kind: .locked, text: L10n.mobile_room_encryption_later) : nil
     }
 }
 
 extension RoomModel {
-    public var composerNote: ComposerNote? { ComposerNote.of(writing.composer, hasLocked: hasLocked) }
+    public var composerNote: ComposerNote? {
+        ComposerNote.of(writing.composer, line: ComposerLine.of(header), hasLocked: hasLocked)
+    }
+
+    /// What stands behind why nobody can write. Nil also when it says the same: why a text came back may be that.
+    public func note(behind reason: LocalizedText) -> LocalizedText? {
+        composerNote.flatMap { $0.text == reason ? nil : $0.text }
+    }
 }
 
 /// When a note is told by ear: once each time it comes. An error is told with its failure, and of locked messages the
 /// rows tell.
 public struct NoteEar: Unprinted {
-    private var last: LocalizedText?
+    private var last: ComposerNote?
     /// It stands there and is not told yet: that is done once the page is before the person's eyes.
     public private(set) var untold: LocalizedText?
 
@@ -114,7 +125,10 @@ public struct NoteEar: Unprinted {
             untold = nil
             return
         }
-        if note.text != last { (last, untold) = (note.text, note.text) }
+        // That a text is kept only in memory is one thing to tell, in whichever words.
+        let isTold = untold == nil && note.kind == .kept && last?.kind == .kept
+        if note != last, !isTold { untold = note.text }
+        last = note
     }
 
     /// What is to be told now.

@@ -417,6 +417,7 @@
     "mobile.composer.hide_keyboard": "ซ่อนแป้นพิมพ์",
     "mobile.composer.keep_editing": "แก้ไขต่อ",
     "mobile.composer.kept_memory": "ห้องนี้เข้ารหัสแล้ว ข้อความที่พิมพ์ไว้จะอยู่จนกว่าจะปิดแอปเท่านั้น",
+    "mobile.composer.kept_until_closed": "ข้อความที่พิมพ์ไว้จะอยู่จนกว่าจะปิดแอปเท่านั้น",
     "mobile.composer.not_connected": "ไม่ได้เชื่อมต่อกับเซิร์ฟเวอร์ ข้อความยังไม่ถูกส่ง",
     "mobile.composer.quote_loading": "กำลังโหลดข้อความที่อ้างอิง…",
     "mobile.composer.quote_not_loaded": "โหลดข้อความที่อ้างอิงไม่ได้: เลื่อนขึ้นไปที่ข้อความนั้น หรือนำการอ้างอิงออก",

@@ -488,8 +488,9 @@ there are and what stays in place, the views only draw.
   (`RoomArea`, `.locked`), since nothing of it is seen.
 - The typing line has its height also when nobody types, one line, or two at accessibility sizes on an upright
   phone: no row moves for it. It is not announced.
-- `room.bottom` stands in place of the field and says why nothing can be written (`ComposerLine.closed`), and that
-  encrypted messages cannot be unlocked yet when one is there. At accessibility sizes it is the list's last line, with the
+- `room.bottom` stands in place of the field and says why nothing can be written (`ComposerLine.closed`), and behind
+  it the note beside what was typed (`ComposerNote`), which can be that encrypted messages cannot be unlocked yet. At
+  accessibility sizes it is the list's last line, with the
   note on encryption, which nobody would see above the oldest message. Beside a field the locked messages are the last choice
   of `composer.line`, and give way before the list does.
 - What this version cannot do stands at the start of the conversation and in "My account".
@@ -725,10 +726,12 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
 - **What a person reads.** One sentence stands over the field, and `ComposerNote` says which when several apply: why the
   last message came back; else that the text stays only until the app is closed (`keptNote`); else what it waits for; else
   that the locked messages of the room come later. Where nobody can write, it stands behind the reason, over the text that
-  was typed (`composer.kept`); at the largest text, where the reason is the list's last line, it is a line of its own. In
-  a room that is not encrypted any more it stands behind the question that asks for a yes to that, at every text size:
-  until the answer the text is only in memory. If it does not fit beside the field and its buttons, it is not shown, and no
-  text and no button gives way to it. VoiceOver tells it once when it comes (`NoteEar`), or, when the page is not seen
+  was typed (`composer.kept`); at accessibility sizes, where the reason is the list's last line, it is there behind
+  it (`RoomEnd.more`), and the list keeps its room. In a room that is not encrypted any more it stands behind the question
+  that asks for a yes to that, at every text size: until the answer the text is only in memory, and it says so without
+  "encrypted now" (`kept_until_closed`). If it does not fit beside the field and its buttons, it is not shown; behind a
+  question it has what the question's own words, what was typed and the answer leave, and the rest is reached by scrolling.
+  No text and no button gives way to it. VoiceOver tells it once when it comes (`NoteEar`), or, when the page is not seen
   then, as soon as it is and the sentence still stands there. Why a message came back is told with its failure, but once
   with why the field has gone when both are the same (`FieldEnd`).
 - **A room opened again** has its text from the first frame on, with the cursor at the end and the keyboard closed. The
@@ -738,7 +741,8 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   (`Composers.lostTexts`). A sign-out warns, with the sentence about the encryption password when that waits too. A
   removal says it in its own question, or in the warning about the password if there is one. Nothing is deleted that was
   not named: after the yes `LeaveGuard` looks again, at the texts always and at the password until it was named, and what
-  came meanwhile has a warning of its own. What was told is not told again. Each alert keeps its words while it goes
+  came meanwhile has a warning of its own. What was told is not told again. One thing goes unnamed: a message that is still
+  on its way at the last yes, which is not unsent yet. Each alert keeps its words while it goes
   (`LeaveDialogs`).
 - **The mark** of a draft is in the room list where the core says so or the store has a draft, a message that failed or one
   that was left behind; never for a message on its way. `CoreDraft` gives the core the field's text and never reads it.

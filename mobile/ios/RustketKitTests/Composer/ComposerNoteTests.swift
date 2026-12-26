@@ -19,7 +19,9 @@ final class ComposerNoteTests: XCTestCase {
     private let composer = ComposerModel(log: { _ in })
     private let out = Out()
 
-    private func note(_ hasLocked: Bool = true) -> ComposerNote? { ComposerNote.of(composer, hasLocked: hasLocked) }
+    private func note(_ hasLocked: Bool = true, _ line: ComposerLine = .field) -> ComposerNote? {
+        ComposerNote.of(composer, line: line, hasLocked: hasLocked)
+    }
 
     /// Each one goes in the place of those that come after it.
     func testWhatOneHasToActOnGoesFirst() async {
@@ -43,8 +45,25 @@ final class ComposerNoteTests: XCTestCase {
         XCTAssertEqual(note()?.kind, .waiting)
     }
 
+    /// A question says that the room is not encrypted any more, and the note beside it nothing else.
+    func testTheWordsOfWhatIsOnlyInMemory() async {
+        composer.open(out)
+        composer.typed("Walnuts", base: composer.version)
+        composer.isInMemoryOnly = true
+        let table: [(ComposerLine, LocalizedText)] = [
+            (.unknown, L10n.mobile_composer_kept_memory),
+            (.field, L10n.mobile_composer_kept_memory),
+            (.closed(L10n.mobile_room_no_encrypted_writing), L10n.mobile_composer_kept_memory),
+            (.question(.roomOff), L10n.mobile_composer_kept_until_closed),
+        ]
+        for (number, (line, text)) in table.enumerated() {
+            XCTAssertEqual(note(true, line), ComposerNote(kind: .kept, text: text), "number \(number)")
+        }
+    }
+
     // By ear
 
+    private let asked = ComposerNote(kind: .kept, text: L10n.mobile_composer_kept_until_closed)
     private let kept = ComposerNote(kind: .kept, text: L10n.mobile_composer_kept_memory)
     private let waits = ComposerNote(kind: .waiting, text: L10n.mobile_composer_waits)
     private let unsent = ComposerNote(kind: .waiting, text: L10n.mobile_composer_unsent_waiting)
@@ -68,6 +87,8 @@ final class ComposerNoteTests: XCTestCase {
     func testANoteIsSaidOnceWhenItComes() async {
         XCTAssertEqual(said([nil, kept, kept, nil, kept]), [nil, kept.text, nil, nil, kept.text])
         XCTAssertEqual(said([unsent, kept, unsent]), [unsent.text, kept.text, unsent.text])
+        // The same thing in the words that stand beside a question.
+        XCTAssertEqual(said([kept, asked, kept, nil, asked]), [kept.text, nil, nil, nil, asked.text])
     }
 
     /// The first letter of a text brings the line back that its last one took away.
@@ -91,6 +112,7 @@ final class ComposerNoteTests: XCTestCase {
     func testOnlyWhatStillStandsIsSaidLater() async {
         XCTAssertEqual(untold([kept, kept]), kept.text)
         XCTAssertEqual(untold([waits, kept]), kept.text)
+        XCTAssertEqual(untold([kept, asked]), asked.text)
         let error = ComposerNote(kind: .error, text: L10n.mobile_composer_came_back)
         for isBusy in [true, false] {
             XCTAssertNil(untold([kept, nil], isBusy: isBusy))

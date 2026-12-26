@@ -417,6 +417,7 @@
     <string name="mobile_composer_hide_keyboard">ซ่อนแป้นพิมพ์</string>
     <string name="mobile_composer_keep_editing">แก้ไขต่อ</string>
     <string name="mobile_composer_kept_memory">ห้องนี้เข้ารหัสแล้ว ข้อความที่พิมพ์ไว้จะอยู่จนกว่าจะปิดแอปเท่านั้น</string>
+    <string name="mobile_composer_kept_until_closed">ข้อความที่พิมพ์ไว้จะอยู่จนกว่าจะปิดแอปเท่านั้น</string>
     <string name="mobile_composer_not_connected">ไม่ได้เชื่อมต่อกับเซิร์ฟเวอร์ ข้อความยังไม่ถูกส่ง</string>
     <plurals name="mobile_composer_quote_limit">
         <item quantity="other">คำตอบหนึ่งรายการอ้างอิงข้อความได้สูงสุด %1$d ข้อความ</item>

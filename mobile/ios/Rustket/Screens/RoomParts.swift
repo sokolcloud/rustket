@@ -76,16 +76,17 @@ struct RoomEnd: Equatable, Unprinted {
     var note: EncryptionNote?
     /// Why nothing can be written here.
     var reason: LocalizedText?
-    var hasLocked = false
+    /// The note beside what was typed.
+    var more: LocalizedText?
 
-    var hasWords: Bool { reason != nil || hasLocked }
+    var hasWords: Bool { reason != nil || more != nil }
 
     /// Nil: there is nothing to say.
     @MainActor
     static func of(_ model: RoomModel, note: EncryptionNote?) -> RoomEnd? {
         var end = RoomEnd(note: note)
         if case .closed(let reason) = ComposerLine.of(model.header) {
-            (end.reason, end.hasLocked) = (reason, model.hasLocked)
+            (end.reason, end.more) = (reason, model.note(behind: reason))
         }
         return end == RoomEnd() ? nil : end
     }
@@ -105,8 +106,8 @@ struct RoomEndLine: View, Unprinted {
                     if let reason = end.reason {
                         Text(verbatim: texts.resolve(reason)).comesAtOnce()
                     }
-                    if end.hasLocked {
-                        Text(verbatim: texts.resolve(L10n.mobile_room_encryption_later))
+                    if let more = end.more {
+                        Text(verbatim: texts.resolve(more))
                             .foregroundStyle(Color(.secondaryText))
                             .comesAtOnce()
                     }

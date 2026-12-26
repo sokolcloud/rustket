@@ -417,6 +417,7 @@
     <string name="mobile_composer_hide_keyboard">Hide the keyboard</string>
     <string name="mobile_composer_keep_editing">Keep editing</string>
     <string name="mobile_composer_kept_memory">This room is encrypted now. This text stays only until the app is closed.</string>
+    <string name="mobile_composer_kept_until_closed">This text stays only until the app is closed.</string>
     <string name="mobile_composer_not_connected">Not connected to the server: the message was not sent.</string>
     <plurals name="mobile_composer_quote_limit">
         <item quantity="one">A reply can quote at most %1$d message.</item>

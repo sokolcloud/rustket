@@ -34,6 +34,8 @@ final class ComposerView: UIView {
 
     private let typing = HostedView()
     private let line = HostedLine()
+    /// A question without the note behind it, never seen: how high its own words are.
+    private let ownWords = HostedView()
     private let answer = HostedView()
     /// A finger came down on the button under the question, and it was tapped.
     var answerTouched: () -> Void = {}
@@ -70,7 +72,10 @@ final class ComposerView: UIView {
     init() {
         super.init(frame: .zero)
         height.isActive = true
-        for part in [typing, line, answer, field, prompt, hideButton, sendButton, hairline] { addSubview(part) }
+        for part in [typing, line, ownWords, answer, field, prompt, hideButton, sendButton, hairline] {
+            addSubview(part)
+        }
+        ownWords.isHidden = true
         sendButton.accessibilityIdentifier = "composer.send"
         sendButton.addAction(UIAction { [weak self] _ in self?.tapped() }, for: .primaryActionTriggered)
         sendButton.addSubview(ring)
@@ -110,7 +115,13 @@ final class ComposerView: UIView {
         let old = value
         value = new
         if new.typing != old.typing { typing.show(TypingWords(words: new.typing)) }
-        if new.line != old.line { line.show(ComposerLineView(line: new.line)) }
+        if new.line != old.line {
+            line.show(ComposerLineView(line: new.line))
+            if var own = new.line, own.more != nil {
+                own.more = nil
+                ownWords.show(ComposerLineView(line: own))
+            }
+        }
         if new.question != old.question { showAnswer() }
         if new.words != old.words || new.send != old.send || new.hasField != old.hasField { showRow() }
         if (new.hasField, new.keepsPlace) != (old.hasField, old.keepsPlace) { look() }
@@ -217,7 +228,7 @@ final class ComposerView: UIView {
     var fitted: CGFloat { height.constant }
 
     /// What gives way to nothing: the row, with a field of one line, or the answer to the question and what was typed, if
-    /// that has room; and the line. `lineFits`: it is shown.
+    /// that has room beside the question's own words; and the line. `lineFits`: it is shown.
     private(set) var least: CGFloat = 0
     var lineFits: Bool { value.line == nil || heights.line > 0 }
 
@@ -234,16 +245,20 @@ final class ComposerView: UIView {
         let row = hasRow ? max(Self.button, field.leastHeight) + rest : 0
         var least = asks ? new.answer : row
         let givesWay = value.line?.givesWay == true
-        if value.line != nil, !givesWay {
-            let whole = line.height(width: bounds.width)
-            let given = min(whole, room.height - least)
-            // The rest of a long one can be scrolled to, but not in a strip where nothing can be read.
-            if given >= min(whole, Self.button) { new.line = given }
+        let hasLine = value.line != nil && !givesWay
+        let whole = hasLine ? line.height(width: bounds.width) : 0
+        // Of a question, what has to be read.
+        let own = asks && value.line?.more != nil ? ownWords.size(width: bounds.width).height.rounded(.up) : whole
+        // The rest of a long one can be scrolled to, but not in a strip where nothing can be read.
+        func given(_ height: CGFloat) -> CGFloat {
+            let given = min(height, room.height - least)
+            return given >= min(own, Self.button) ? max(0, given) : 0
         }
-        least += new.line
-        // What was typed gives way to the question and its answer.
-        let isRowShown = hasRow && (!asks || room.height - least >= row)
+        // What was typed gives way to the question and its answer, and not to the note behind them.
+        let isRowShown = hasRow && (!asks || room.height - least - given(own) >= row)
         if asks, isRowShown { least += row }
+        new.line = given(whole)
+        least += new.line
         self.least = least
         topFits = room.height - room.top >= least
         // It must not hang on an optional top: the bar over the list comes and goes with the list.

@@ -424,6 +424,7 @@ object L10nTable {
         "mobile.composer.hide_keyboard" to L10nEntry(R.string.mobile_composer_hide_keyboard, false, listOf()),
         "mobile.composer.keep_editing" to L10nEntry(R.string.mobile_composer_keep_editing, false, listOf()),
         "mobile.composer.kept_memory" to L10nEntry(R.string.mobile_composer_kept_memory, false, listOf()),
+        "mobile.composer.kept_until_closed" to L10nEntry(R.string.mobile_composer_kept_until_closed, false, listOf()),
         "mobile.composer.not_connected" to L10nEntry(R.string.mobile_composer_not_connected, false, listOf()),
         "mobile.composer.quote_limit" to L10nEntry(R.plurals.mobile_composer_quote_limit, true, listOf("count")),
         "mobile.composer.quote_loading" to L10nEntry(R.string.mobile_composer_quote_loading, false, listOf()),

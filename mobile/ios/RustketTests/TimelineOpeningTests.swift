@@ -80,7 +80,8 @@ final class TimelineOpeningTests: XCTestCase {
     func testTheLineAtTheEndIsSeen() async throws {
         for (height, last) in [(CGFloat(500), true), (300, false)] {
             room = MadeRoom(100_000..<100_040)
-            let end = RoomEnd(note: nil, reason: L10n.room_composer_block_read_only, hasLocked: true)
+            let end = RoomEnd(
+                reason: L10n.room_composer_block_read_only, more: L10n.mobile_room_encryption_later)
             room.controller.show(room.view, room.drawing, end: end)
             try await open(.accessibilityLarge, frame: CGRect(x: 0, y: 0, width: 760, height: height))
             try await expectEnd("the line at the end, \(height) high", of: last ? nil : "m:100039")

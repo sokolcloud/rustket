@@ -417,6 +417,7 @@
     "mobile.composer.hide_keyboard": "Ocultar el teclado",
     "mobile.composer.keep_editing": "Seguir editando",
     "mobile.composer.kept_memory": "Esta sala ahora está cifrada. Este texto se conserva solo hasta que se cierre la aplicación.",
+    "mobile.composer.kept_until_closed": "Este texto se conserva solo hasta que se cierre la aplicación.",
     "mobile.composer.not_connected": "Sin conexión con el servidor: el mensaje no se envió.",
     "mobile.composer.quote_loading": "Cargando el mensaje citado…",
     "mobile.composer.quote_not_loaded": "No se pudo cargar el mensaje citado: desplázate hasta él o quita la cita.",

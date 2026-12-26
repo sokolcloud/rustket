@@ -70,6 +70,7 @@ public struct LeaveAsk: Identifiable, Equatable, Sendable {
 /// Whatever would go is named before it goes, however late it came. So after each yes that would be the last one it is
 /// looked at again, the texts always and the core as long as no password was named. What is new brings the warning up,
 /// with that alone; with nothing new it goes. Each round names something, so there are no more of them than losses.
+/// One thing goes unnamed: a message that is still on its way at the last yes. It is not unsent yet.
 @MainActor
 @Observable
 public final class LeaveGuard {

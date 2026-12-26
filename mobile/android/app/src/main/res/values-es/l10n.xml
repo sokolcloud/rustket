@@ -417,6 +417,7 @@
     <string name="mobile_composer_hide_keyboard">Ocultar el teclado</string>
     <string name="mobile_composer_keep_editing">Seguir editando</string>
     <string name="mobile_composer_kept_memory">Esta sala ahora está cifrada. Este texto se conserva solo hasta que se cierre la aplicación.</string>
+    <string name="mobile_composer_kept_until_closed">Este texto se conserva solo hasta que se cierre la aplicación.</string>
     <string name="mobile_composer_not_connected">Sin conexión con el servidor: el mensaje no se envió.</string>
     <plurals name="mobile_composer_quote_limit">
         <item quantity="one">Una respuesta puede citar como máximo %1$d mensaje.</item>

@@ -69,7 +69,7 @@ final class TimelineControllerTests: XCTestCase {
         toTheEnd()
         try await still()
         XCTAssertEqual(try end(), 0, accuracy: 1)
-        room.controller.show(room.view, room.drawing, end: RoomEnd(note: nil, reason: nil, hasLocked: true))
+        room.controller.show(room.view, room.drawing, end: RoomEnd(more: L10n.mobile_room_encryption_later))
         try await still()
         let frame = try XCTUnwrap(TimelineRecorder.frame(of: room.controller))
         XCTAssertEqual(
@@ -193,7 +193,8 @@ final class TimelineControllerTests: XCTestCase {
     /// The reason at the end can be higher than the screen: whoever reads it is not taken away by a new message.
     func testAMessageAboveTheEndThatIsReadMovesNothing() async throws {
         try await open(size: .accessibilityExtraExtraExtraLarge)
-        room.end = RoomEnd(note: nil, reason: L10n.room_composer_block_read_only, hasLocked: true)
+        room.end = RoomEnd(
+            reason: L10n.room_composer_block_read_only, more: L10n.mobile_room_encryption_later)
         room.show()
         toTheEnd()
         try await still()

@@ -215,6 +215,15 @@ final class KeptTextTests: XCTestCase {
 
     // The line
 
+    private func goToTheEnd() async throws {
+        let list = try XCTUnwrap(stage.controller?.view as? UICollectionView)
+        // Lines that come on screen get their own heights.
+        for _ in 1...6 {
+            list.contentOffset.y = list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
+            try await stage.frames(5)
+        }
+    }
+
     private func encryptTheListsRow(_ on: Bool, _ revision: UInt64) throws {
         let rooms = [Records.row(RoomStage.rid, marks: on ? [.encrypted] : []), Records.row("random")]
         stage.account.set(
@@ -275,15 +284,16 @@ final class KeptTextTests: XCTestCase {
             let (why, kept) = (label(L10n.mobile_room_no_encrypted_writing), label(Self.kept))
             try await waitUntil("told") { !told.all.isEmpty }
             XCTAssertEqual(told.all, ["\(why) \(kept)"])
-            // At the largest text why is the list's last line, and this stands with the text.
-            let id = size == .large ? "room.bottom" : "composer.line"
-            try await waitUntil("the line") { self.part(id)?.label.contains(kept) == true }
-            XCTAssertEqual(part(id)?.label.contains(why), size == .large)
+            // At the largest text it is the list's last line, below the newest message.
+            if size != .large { try await goToTheEnd() }
+            try await waitUntil("the line") { self.part("room.bottom")?.label.contains(kept) == true }
+            XCTAssertEqual(part("room.bottom")?.label.contains(why), true)
+            XCTAssertNil(part("composer.line"))
             XCTAssertEqual(field.accessibilityIdentifier, "composer.kept")
             XCTAssertFalse(field.isHidden)
             try await stage.frames(60)
             XCTAssertEqual(told.all.count, 1, "said again")
-            let line = try XCTUnwrap(part(id)).object.accessibilityFrame
+            let line = try XCTUnwrap(part("room.bottom")).object.accessibilityFrame
             XCTAssertGreaterThanOrEqual(field.convert(field.bounds, to: nil).minY, line.maxY - 1)
             try await end()
         }
@@ -374,9 +384,11 @@ final class KeptTextTests: XCTestCase {
                 header: Records.header(send: .askUnencrypted(why: .roomOff, keyLocked: false)))
             // At the largest text the question leaves the list no room.
             try room.publish(asks)
-            let (why, kept) = (label(L10n.e2e_ask_room_off), label(Self.kept))
+            let (why, kept) = (label(L10n.e2e_ask_room_off), label(L10n.mobile_composer_kept_until_closed))
+            /// Both, and nothing between them.
             func isAsked() -> Bool {
-                part("composer.question").map { $0.label.contains(why) && $0.label.contains(kept) } == true
+                guard let said = part("composer.question")?.label else { return false }
+                return said.hasPrefix(why) && said.hasSuffix(kept) && said.count <= why.count + kept.count + 2
             }
             try await waitUntil("the question") { isAsked() }
             stage.app.setPath([], for: "a")
@@ -389,6 +401,50 @@ final class KeptTextTests: XCTestCase {
             XCTAssertEqual(told.all.count { $0.contains(kept) }, 1)
             XCTAssertNotNil(part("composer.agree"))
             XCTAssertFalse(files.holds("so and so"))
+            try await end()
+        }
+    }
+
+    /// What was typed is on screen beside the question with the note as it is without it, and the note has the rest.
+    func testTheNoteLeavesTheTextUnderTheQuestion() async throws {
+        let table: [(TextLanguage, UIContentSizeCategory, Bool)] = [
+            (.en, .accessibilityExtraExtraLarge, false), (.ru, .accessibilityExtraLarge, false),
+            (.en, .accessibilityLarge, true),
+        ]
+        for (language, size, isTurned) in table {
+            let what = "\(language), \(size.rawValue), turned \(isTurned)"
+            stage = try await RoomStage(language, size: size, texts: files)
+            let room = try await stage.open(Records.timeline(rows()))
+            if isTurned { try await stage.turn(.landscapeRight) }
+            field.insertText("so and so")
+            var version: UInt64 = 20
+            func give(_ header: RoomHeader) throws {
+                version += 1
+                try room.publish(Records.timeline(rows(), version: version).with(header: header))
+            }
+            func ask(note: Bool) async throws -> (text: CGRect, words: CGFloat) {
+                try give(Records.header(send: .askUnencrypted(why: .roomOff, keyLocked: false)))
+                try await waitUntil("\(what): the question, note \(note)") {
+                    let line = self.page.composer.value.line
+                    return line?.id == "composer.question" && (line?.more != nil) == note
+                        && self.part("composer.question") != nil
+                }
+                try await stage.frames(20)
+                XCTAssertFalse(field.isHidden, "\(what), note \(note): what was typed is not there")
+                let place = field.convert(field.bounds, to: nil)
+                XCTAssertTrue(stage.window.bounds.contains(place), "\(what), note \(note)")
+                XCTAssertGreaterThanOrEqual(place.minY, page.view.safeAreaInsets.top - 1, "\(what), note \(note)")
+                let words = try XCTUnwrap(part("composer.question")).object.accessibilityFrame
+                let line = try XCTUnwrap(page.composer.subviews.first { $0 is HostedLine })
+                XCTAssertLessThanOrEqual(place.maxY, words.minY + 1, "\(what), note \(note)")
+                return (place, line.bounds.height)
+            }
+            let without = try await ask(note: false)
+            try give(Records.header(encrypted: true))
+            try await waitUntil("in memory") { self.stage.model?.composerNote?.kind == .kept }
+            let with = try await ask(note: true)
+            XCTAssertEqual(with.text.height, without.text.height, accuracy: 0.5, what)
+            XCTAssertGreaterThanOrEqual(with.words, without.words, "\(what): the question's own words are cut")
             try await end()
         }
     }
@@ -459,15 +515,25 @@ final class KeptTextTests: XCTestCase {
         try await stage.open(Records.timeline(rows()))
         let (told, kept) = (listen(), label(Self.kept))
         try encryptTheListsRow(true, 20)
+        /// The page has heard of it.
         func appears(_ phase: ScenePhase) async throws {
             stage.shown.phase = phase
+            try await stage.frames(10)
+        }
+        /// Only what must not come is bounded by a time.
+        func expectNothingMore(_ what: String, line: UInt = #line) async throws {
+            let count = told.all.count
             try await Task.sleep(for: Self.moment)
+            XCTAssertEqual(told.all.count, count, what, line: line)
         }
         field.insertText("a")
         try await waitUntil("the note") { self.part("composer.line")?.label == kept }
+        // On a slow Mac it may have been told by now.
         try await appears(.inactive)
-        XCTAssertEqual(told.all, [], "nobody looks")
+        try await expectNothingMore("nobody looks")
         try await appears(.active)
+        try await waitUntil("told") { !told.all.isEmpty }
+        try await expectNothingMore("told again")
         XCTAssertEqual(told.all, [kept])
         field.deleteBackward()
         try await waitUntil("no note") { self.part("composer.line") == nil }
@@ -480,7 +546,10 @@ final class KeptTextTests: XCTestCase {
                 field.deleteBackward()
                 try await waitUntil("no note") { self.part("composer.line") == nil }
             }
+            try await expectNothingMore("nobody looks, \(count)")
             try await appears(.active)
+            if count == 2 { try await waitUntil("told") { told.all.count == 2 } }
+            try await expectNothingMore("seen again, \(count)")
             XCTAssertEqual(told.all.count, count)
         }
     }
@@ -495,10 +564,12 @@ final class KeptTextTests: XCTestCase {
         field.insertText("so and so")
         page.sendButton.sendActions(for: .primaryActionTriggered)
         try await waitUntil("at the call") { room.texts.count == 1 }
-        for _ in 0..<2 {
+        for number in 0..<2 {
             field.insertText("a")
             try await waitUntil("the line") { self.part("composer.line") != nil }
-            try await Task.sleep(for: Self.moment)
+            try await waitUntil("told") { !told.all.isEmpty }
+            // What must not come: the same once more.
+            if number > 0 { try await Task.sleep(for: Self.moment) }
             field.deleteBackward()
             try await waitUntil("no line") { self.part("composer.line") == nil }
         }

@@ -42,6 +42,15 @@ final class ComposerFitTests: XCTestCase {
                 }
             ),
             (
+                "a question with a note",
+                value {
+                    $0.hasField = false
+                    $0.question = ComposerValue.Question(why: .roomOff, yes: "Write unencrypted", waits: false)
+                    $0.line = ComposerValue.Line(
+                        kind: .instead, text: "It is not encrypted any more.", more: "This text stays only until then.")
+                }
+            ),
+            (
                 "no field",
                 value {
                     $0.hasField = false

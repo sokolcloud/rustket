@@ -457,12 +457,28 @@ final class RoomComposerTests: XCTestCase {
     func testAClosedRoomAtTheLargestText() async throws {
         stage = try await RoomStage(size: .accessibilityExtraExtraExtraLarge)
         let locked = Records.message("30", at: 30_000, body: .encrypted(reason: .locked))
-        try await stage.open(Records.timeline(rows(0..<30) + [locked]).with(header: Records.header(send: .readOnly)))
-        try await waitUntil("why") { self.part("room.bottom") != nil }
-        XCTAssertEqual(part("room.bottom")?.label.contains(label(L10n.mobile_room_encryption_later)), true)
-        XCTAssertEqual(Ear.elements(stage.window).count { $0.id == "room.bottom" }, 1)
-        XCTAssertNil(page.composer.value.line)
-        XCTAssertNil(part("composer.field"))
+        let closed = Records.timeline(rows(0..<30) + [locked]).with(header: Records.header(send: .readOnly))
+        let room = try await stage.open(closed)
+        func expectEnd(_ note: LocalizedText, line: UInt = #line) async throws {
+            try await waitUntil("why, and the note", line: line) {
+                guard let said = self.part("room.bottom")?.label else { return false }
+                return said.hasPrefix(self.label(self.reasonNotToWrite)) && said.hasSuffix(self.label(note))
+            }
+            XCTAssertEqual(Ear.elements(stage.window).count { $0.id == "room.bottom" }, 1, line: line)
+            XCTAssertNil(page.composer.value.line, line: line)
+            XCTAssertNil(part("composer.field"), line: line)
+        }
+        try await expectEnd(L10n.mobile_room_encryption_later)
+        // An error is there too, in the note's place.
+        try await stage.publish(closed.with(header: Records.header()), in: room)
+        try await waitUntil("the field") { self.field.isEditable }
+        room.onSend { _ in throw FfiError.MessageTooLong(max: 5) }
+        write("so and so")
+        tapSend()
+        try await waitUntil("an error") { self.stage.model?.composerNote?.kind == .error }
+        try await stage.publish(closed, in: room)
+        try await expectEnd(L10n.room_composer_too_long(count: 5))
+        XCTAssertTrue(isKept)
     }
 
     /// Before anything is known nothing is said, and the page does not jump when it is.
