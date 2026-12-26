@@ -456,6 +456,9 @@ jobs:
       - name: Walk 13 (a room, its messages; dark, Russian)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 13 ') }}
         timeout-minutes: 55
+        env:
+          # After an hour of tests and walks it stopped answering the audit here.
+          RUSTKET_SIMULATOR_AFRESH: 1
         shell: bash
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1

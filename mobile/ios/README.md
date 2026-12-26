@@ -716,7 +716,9 @@ The system may also refuse to start the program that holds the tests, or that pr
 simulator's accessibility, or it hangs before it has answered to Xcode. When no test of a pass has begun for one of
 these reasons, `walks.sh` boots the simulator afresh and starts the pass once more, with a line `a second start` in its
 output and in `audit.txt`. The unit tests get none: the app itself is their program. A run that a signal cut off, as at
-a step's time limit on GitHub, may leave its programs at work in the simulator: the next run boots it afresh too.
+a step's time limit on GitHub, may leave its programs at work in the simulator: the next run boots it afresh too. With
+`RUSTKET_SIMULATOR_AFRESH=1` a run does so in any case. GitHub's walk 13 asks for it: there the simulator stopped
+answering after an hour of tests and walks, and a second try in the same one cannot pass.
 
 Never reached by a walk: saving the acceptance and its failure, the start and a failed start, a
 server being added, a refused "Add", a workspace being restored, removed, waiting for the keychain or

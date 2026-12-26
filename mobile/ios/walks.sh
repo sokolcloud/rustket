@@ -16,6 +16,7 @@
 #
 # env: RUSTKET_SHOTS (the pictures' folder, default build/shots; the pass's own folder in it is
 # emptied first), RUSTKET_SIMULATOR (a simulator's id, else pick-simulator.sh chooses),
+# RUSTKET_SIMULATOR_AFRESH (not empty: it is booted afresh before the first test),
 # RUSTKET_MOCK_BIN (a built rustket-mock-rc, else cargo builds it, with CARGO_TARGET_DIR and
 # RUSTKET_CARGO_FLAGS).
 #
@@ -446,7 +447,7 @@ pass() {
 
 prepare() {
     start_mock
-    boot_simulator
+    boot_simulator ${RUSTKET_SIMULATOR_AFRESH:+afresh}
 }
 
 case "$command" in
