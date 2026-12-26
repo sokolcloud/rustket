@@ -33,6 +33,16 @@ final class Finger: UITouch {
     override func location(in view: UIView?) -> CGPoint { view?.convert(point, from: nil) ?? point }
 }
 
+extension UIWindowScene {
+    /// Whoever asks waits for the turned window: only that wait can fail. iOS 26.5 has told an error on a slow machine
+    /// and turned the phone all the same.
+    func ask(toTurn to: UIInterfaceOrientationMask) {
+        requestGeometryUpdate(.iOS(interfaceOrientations: to)) { error in
+            print("the phone is asked to turn: \(error.localizedDescription)")
+        }
+    }
+}
+
 struct TimedOut: Error, CustomStringConvertible {
     let what: String
     var description: String { "timed out waiting for \(what)" }
