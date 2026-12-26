@@ -4,6 +4,15 @@ import RustketCore
 /// The turn came too long after the tap, as with a phone that was in the pocket meanwhile: no request was made.
 struct TooLate: Error {}
 
+/// Hears of the messages of a room by whichever handle.
+@MainActor
+protocol RoomWatch: AnyObject {
+    func saw(_ room: TimelineSnapshot)
+    func discarded(_ id: String)
+    /// False: the last handle is gone.
+    func watched(_ on: Bool)
+}
+
 /// The one line of a room for all that goes out of it: a send or a retry starts only when the one before it has
 /// settled, or two of them could overtake each other in the core. It outlives the room's page and is the same for
 /// every handle of the room, each of which has a `RoomExit`.
@@ -36,6 +45,7 @@ final class OutLine {
     /// It has been busy for a while.
     private(set) var isSlow = false
 
+    @ObservationIgnored weak var keeper: (any RoomWatch)?
     @ObservationIgnored private var newest: (epoch: UInt64, version: UInt64)?
     /// What a page of the room has drawn last.
     @ObservationIgnored private var drawn: FailedSaid.At?
@@ -95,6 +105,7 @@ final class OutLine {
     func add(_ exit: RoomExit) {
         guard !isDropped else { return }
         exits = exits.filter { $0.exit != nil } + [Weak(exit: exit)]
+        keeper?.watched(true)
     }
 
     /// What waits there does not go out any more.
@@ -107,6 +118,7 @@ final class OutLine {
             if !sending.isEmpty { sending = [] }
             if !taken.isEmpty { taken = [:] }
             drawn = nil
+            keeper?.watched(false)
         }
         for turn in gone { turn.go?.resume(throwing: FfiError.UnknownRoom) }
         changed()
@@ -119,6 +131,7 @@ final class OutLine {
     func saw(_ room: TimelineSnapshot) {
         guard !isDropped, newest.map({ $0 <= (room.epoch, room.version) }) ?? true else { return }
         newest = (room.epoch, room.version)
+        keeper?.saw(room)
         let next = room.onItsWay
         guard next != sending else { return }
         sending = next
@@ -157,8 +170,9 @@ final class OutLine {
         changed()
     }
 
-    /// The message is discarded.
-    func leave(retry id: String) {
+    /// The person has thrown the message away.
+    func discarded(_ id: String) {
+        keeper?.discarded(id)
         if let turn = turns.first(where: { $0.retry == id }) { leave(turn.place) }
     }
 

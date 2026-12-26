@@ -14,6 +14,7 @@ public final class RoomWriting {
     /// The tap on "Send" has taken a message.
     @ObservationIgnored var taken: @MainActor () -> Void = {}
     @ObservationIgnored private let line: OutLine
+    @ObservationIgnored private let texts: RoomTexts
     @ObservationIgnored private let around: RoomSurroundings
     @ObservationIgnored private let tracker: CallTracker
     @ObservationIgnored private let log: @Sendable (String) -> Void
@@ -27,7 +28,7 @@ public final class RoomWriting {
         _ desk: Composers.Desk, around: RoomSurroundings, tracker: CallTracker,
         log: @escaping @Sendable (String) -> Void
     ) {
-        (composer, line) = (desk.composer, desk.line)
+        (composer, line, texts) = (desk.composer, desk.line, desk.texts)
         self.around = around
         self.tracker = tracker
         self.log = log
@@ -85,11 +86,13 @@ public final class RoomWriting {
             })
         self.exit = exit
         composer.open(exit)
+        texts.open(calls, tracker: tracker) { [weak exit] in exit?.snapshot() }
     }
 
     func take(_ room: TimelineSnapshot) {
         newest = room
         exit?.take(room)
+        texts.look(room)
         sayFailures()
     }
 
@@ -107,6 +110,8 @@ public final class RoomWriting {
     /// Gives the way out away with the room.
     func handOver() -> RoomExit? {
         guard let exit else { return nil }
+        // While the handle still takes the draft.
+        texts.close()
         composer.leave(exit)
         self.exit = nil
         newest = nil

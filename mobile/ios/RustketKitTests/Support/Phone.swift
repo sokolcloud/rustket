@@ -25,10 +25,13 @@ final class Phone {
     let log = FakeLog()
     /// The lines the test's own mistakes bring; compared at its end.
     var expectedLog: [String] = []
+    /// The files with what was typed, of the running app.
+    private(set) var texts: HeldFiles
     private weak var rustket: Rustket?
 
     init() throws {
         dirs = try TempDirs()
+        texts = HeldFiles(dirs.texts)
     }
 
     /// Starts the app and brings it to the front.
@@ -39,8 +42,10 @@ final class Phone {
         self.core = core
         window = FakeWindow()
         pictures = PictureLoader(clock: pictureClock.model) { asset, _ in asset.bytes }
+        texts = HeldFiles(dirs.texts)
         app = AppModel(
-            core: core, window: window, pictures: pictures, sendingTime: sendingTime, log: { [log] in log.write($0) })
+            core: core, window: window, pictures: pictures, sendingTime: sendingTime, texts: texts,
+            log: { [log] in log.write($0) })
         app.launch()
         app.scene(.active)
         try await waitUntil("started, it is \(startWord), log \(log.lines)") { app.lifecycle.state == .started }

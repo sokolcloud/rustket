@@ -14,6 +14,7 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
     private var seenLists: [RoomListSnapshot] = []
     private var seenTimelines: [TimelineSnapshot] = []
     private var openGate: Gate?
+    private var givenDrafts: [String] = []
 
     init(_ real: any CoreCalls) {
         self.real = real
@@ -33,6 +34,9 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
 
     /// Every timeline that an observer of a room got, in order.
     var timelines: [TimelineSnapshot] { lock.withLock { seenTimelines } }
+
+    /// The drafts that the core was given, in order.
+    var drafts: [String] { lock.withLock { givenDrafts } }
 
     /// A room that is opened from now on is there only once the gate is open.
     func holdRooms(at gate: Gate) { lock.withLock { openGate = gate } }
@@ -110,6 +114,7 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
             account, keep: { self.keep($0) }, see: { list in self.lock.withLock { self.seenLists.append(list) } },
             rooms: RecordingRooms(
                 record: { self.record($0) },
+                draft: { draft in self.lock.withLock { self.givenDrafts.append(draft) } },
                 see: { timeline in self.lock.withLock { self.seenTimelines.append(timeline) } },
                 passes: { await self.lock.withLock { self.openGate }?.pass() }))
     }
@@ -136,6 +141,7 @@ extension RecordingCore: CustomReflectable {
 /// What becomes of the calls of open rooms.
 private struct RecordingRooms: Sendable {
     let record: @Sendable (String) -> Void
+    let draft: @Sendable (String) -> Void
     let see: @Sendable (TimelineSnapshot) -> Void
     /// Runs before an opened room is given to the app.
     let passes: @Sendable () async -> Void
@@ -163,10 +169,15 @@ private final class RecordingRoomObserver: RoomObserver {
 private final class RecordingRoom: RoomCalls {
     private let real: any RoomCalls
     private let record: @Sendable (String) -> Void
+    private let draft: @Sendable (String) -> Void
 
-    init(_ real: any RoomCalls, record: @escaping @Sendable (String) -> Void) {
+    init(
+        _ real: any RoomCalls, record: @escaping @Sendable (String) -> Void,
+        draft: @escaping @Sendable (String) -> Void
+    ) {
         self.real = real
         self.record = record
+        self.draft = draft
     }
 
     func rid() -> String { real.rid() }
@@ -230,6 +241,11 @@ private final class RecordingRoom: RoomCalls {
     func discard(_ id: String) {
         record("discard \(id)")
         real.discard(id)
+    }
+
+    func setDraft(_ text: String) {
+        draft(text)
+        real.setDraft(text)
     }
 
     func detach() {
@@ -334,7 +350,7 @@ private final class RecordingAccount: AccountCalls {
     private func opened(_ room: any RoomCalls) async -> any RoomCalls {
         await rooms.passes()
         rooms.record("open")
-        return RecordingRoom(room, record: rooms.record)
+        return RecordingRoom(room, record: rooms.record, draft: rooms.draft)
     }
 
     private func keepingErrors<T>(_ call: () async throws -> T) async throws -> T {

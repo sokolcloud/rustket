@@ -23,6 +23,14 @@ struct ComposerText: Unprinted {
 
     var isComposing: Bool { composed != nil }
 
+    /// The text with the word that is being composed: what would be lost if the process ended now.
+    var whole: String {
+        guard let composed else { return text }
+        // The field has not heard of anything here.
+        var copy = self
+        return copy.resolved(composed.whole, composed.base) ?? text
+    }
+
     /// By the version that brought them.
     private var changes: [(version: UInt64, change: Change)] = []
 
@@ -70,8 +78,7 @@ struct ComposerText: Unprinted {
     /// Another field, which is empty and was never written, shows the text from now on. A word that was being composed in
     /// the one before belongs to it.
     mutating func fieldIsNew() {
-        var shown = text
-        if let composed, let whole = resolved(composed.whole, composed.base) { shown = whole }
+        let shown = whole
         (text, changes, composed) = ("", [], nil)
         version += 1
         born = version

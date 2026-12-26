@@ -19,6 +19,7 @@ final class LeaveGuardTests: XCTestCase {
     private var gates: [String: Gate] = [:]
     private var onScreen: Set<String> = ["a", "b"]
     private var signedOut: Set<String> = []
+    private var texts: Set<String> = []
 
     private func make(bound: Duration = .seconds(60)) -> LeaveGuard {
         let log = log
@@ -30,6 +31,7 @@ final class LeaveGuardTests: XCTestCase {
                 await self.gates[id]?.pass()
                 return try self.answer.get()
             },
+            texts: { self.texts.contains($0) },
             shown: { !($0 == .signOut && self.signedOut.contains($1)) && self.onScreen.contains($1) },
             leave: { self.left.append(Left(leave: $0, id: $1)) },
             log: { log.write($0) })
@@ -134,6 +136,87 @@ final class LeaveGuardTests: XCTestCase {
         try await quietWindow(0.1)
         XCTAssertNil(leave.ask)
         XCTAssertEqual(left, [])
+    }
+
+    // What is lost: each cell of the table
+
+    func testASignOutTellsOfWhatIsLost() async throws {
+        let cases: [(Bool, Bool, Set<LeaveLoss>)] = [
+            (true, false, [.password]), (false, true, [.texts]), (true, true, [.password, .texts]),
+        ]
+        for (waits, isTyped, losses) in cases {
+            answer = .success(waits)
+            texts = isTyped ? ["a"] : ["b"]
+            let leave = make()
+            leave.ask(.signOut, serverId: "a")
+            try await reach(.warning, leave)
+            let ask = try XCTUnwrap(leave.ask)
+            XCTAssertEqual(ask.losses, losses)
+            XCTAssertEqual(ask.title, waits ? L10n.e2e_sign_out_warning_title : L10n.mobile_leave_unsent_title)
+            XCTAssertEqual(
+                ask.sentences(server: "x"),
+                (waits ? [L10n.mobile_e2e_sign_out_unsure] : []) + (isTyped ? [L10n.mobile_leave_unsent] : []))
+            let before = left.count
+            leave.goOn()
+            XCTAssertEqual(left.count, before + 1)
+        }
+    }
+
+    func testARemovalTellsOfWhatIsLostOnce() async throws {
+        let body = L10n.app_remove_body(server: "x")
+        let cases: [(Bool, Bool, [LocalizedText]?, [LocalizedText])] = [
+            (false, false, nil, [body]),
+            (true, false, [L10n.mobile_e2e_remove_unsure], [body]),
+            (false, true, nil, [body, L10n.mobile_leave_unsent]),
+            (true, true, [L10n.mobile_e2e_remove_unsure, L10n.mobile_leave_unsent], [body]),
+        ]
+        for (waits, isTyped, warning, question) in cases {
+            answer = .success(waits)
+            texts = isTyped ? ["a"] : []
+            let leave = make()
+            leave.ask(.remove, serverId: "a")
+            if let warning {
+                try await reach(.warning, leave)
+                XCTAssertEqual(leave.ask?.sentences(server: "x"), warning)
+                XCTAssertEqual(leave.ask?.title, L10n.e2e_sign_out_warning_title)
+                leave.goOn()
+            }
+            try await reach(.confirm, leave)
+            XCTAssertEqual(leave.ask?.sentences(server: "x"), question)
+            XCTAssertEqual(leave.ask?.title, L10n.app_remove_title)
+            let before = left.count
+            leave.confirmed()
+            // Told once: the second answer of the core says nothing new.
+            try await waitUntil("removed") { left.count == before + 1 }
+            XCTAssertNil(leave.ask)
+        }
+    }
+
+    /// As with a password that is made behind the question.
+    func testATextThatFailsBehindTheQuestionWarnsBeforeTheRemoval() async throws {
+        let leave = make()
+        leave.ask(.remove, serverId: "a")
+        try await reach(.confirm, leave)
+        texts = ["a"]
+        leave.confirmed()
+        try await reach(.warning, leave)
+        XCTAssertEqual(leave.ask?.sentences(server: "x"), [L10n.mobile_leave_unsent])
+        XCTAssertEqual(leave.ask?.title, L10n.mobile_leave_unsent_title)
+        leave.goOn()
+        XCTAssertEqual(left, [Left(leave: .remove, id: "a")])
+    }
+
+    /// Looked up when the core has answered, not when the person asks.
+    func testTheTextsAreLookedUpWithTheAnswer() async throws {
+        let gate = Gate()
+        gates["a"] = gate
+        texts = ["a"]
+        let leave = make()
+        leave.ask(.signOut, serverId: "a")
+        try await waitUntil("asked") { asked == ["a"] }
+        texts = []
+        gate.open()
+        try await waitUntil("signed out") { !left.isEmpty }
     }
 
     func testTheCoreHasFiveSecondsToAnswer() async {

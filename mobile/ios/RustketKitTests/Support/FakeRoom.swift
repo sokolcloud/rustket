@@ -23,6 +23,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private var retryAnswer: (@Sendable (_ id: String) async throws -> Void)?
     private var agreeAnswer: (@Sendable () async throws -> Void)?
     private var given: [String] = []
+    private var givenDrafts: [String] = []
     private var most = 5000
     private var quoteAnswer: (@Sendable (_ quoted: String) async throws -> LinkTarget?)?
 
@@ -279,6 +280,11 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
         let rows = now.rows.filter { $0.id != id || $0.delivery == .sent }
         if rows.count < now.rows.count { try? publish(Records.changed(now, rows: rows)) }
     }
+
+    /// The drafts that the core was given, in order.
+    var drafts: [String] { lock.withLock { givenDrafts } }
+
+    func setDraft(_ text: String) { lock.withLock { givenDrafts.append(text) } }
 
     func detach() { lock.withLock { made.append("detach") } }
 }

@@ -1,38 +1,66 @@
 import RustketCore
 
 /// The composers of one account, one for each room, each with the room's line: a room's model ends when somebody
-/// leaves the room, the text does not, nor what is on its way.
+/// leaves the room, the text does not, nor what is on its way. What outlives them is in the `TextStore`.
 @MainActor
 final class Composers {
     struct Desk: Unprinted {
         let composer: ComposerModel
         let line: OutLine
+        let texts: RoomTexts
     }
 
     private var desks: [String: Desk] = [:]
     private var isInFront = true
+    private var isOnline = false
+    private let store: TextStore
     private let clock: ModelClock
     private let time: (any SendingTime)?
     private let log: @Sendable (String) -> Void
+    private var marked: Set<String> = []
+
+    /// The rooms in which a text of the person's waits are others.
+    var onMarks: @MainActor (Set<String>) -> Void = { _ in }
 
     init(
-        clock: ModelClock = .system, time: (any SendingTime)? = nil, log: @escaping @Sendable (String) -> Void
+        clock: ModelClock = .system, time: (any SendingTime)? = nil, store: TextStore? = nil,
+        log: @escaping @Sendable (String) -> Void
     ) {
         self.clock = clock
         self.time = time
         self.log = log
+        let store = store ?? TextStore(clock: clock, log: log)
+        self.store = store
+        store.opened = { [weak self] in self?.opened() }
+        store.changed = { [weak self] in self?.changed() }
     }
 
-    /// The same one until `drop()`.
+    /// The same one until the texts are taken away.
     func desk(_ rid: String) -> Desk {
         if let desk = desks[rid] { return desk }
-        let desk = Desk(
-            composer: ComposerModel(log: log), line: OutLine(clock: clock, time: time, isInFront: isInFront))
+        let composer = ComposerModel(before: { [store] in await store.saved() }, log: log)
+        let line = OutLine(clock: clock, time: time, isInFront: isInFront)
+        let texts = RoomTexts(rid, store, composer, clock: clock, isOnline: isOnline, log: log)
+        composer.keeper = texts
+        line.keeper = texts
+        let desk = Desk(composer: composer, line: line, texts: texts)
         desks[rid] = desk
         return desk
     }
 
     func of(_ rid: String) -> ComposerModel { desk(rid).composer }
+
+    private func opened() { for desk in desks.values { desk.texts.opened() } }
+
+    private func changed() {
+        for desk in desks.values { desk.texts.secrecyChanged() }
+        let rooms = store.rooms
+        guard rooms != marked else { return }
+        marked = rooms
+        onMarks(rooms)
+    }
+
+    // What the account tells
 
     /// The app came to the front or went to the background.
     func scene(inFront: Bool) {
@@ -40,12 +68,78 @@ final class Composers {
         for desk in desks.values { desk.line.scene(inFront: inFront) }
     }
 
-    /// The texts go, and nothing goes out any more: whoever typed them is not signed in here any more, or the
-    /// account ends.
-    func drop() {
+    func online(_ on: Bool) {
+        isOnline = on
+        for desk in desks.values { desk.texts.isOnline = on }
+    }
+
+    /// Any list says which rooms are encrypted; the whole one of the server also which are there.
+    func take(_ list: RoomListSnapshot) {
+        let rows = list.sections.flatMap(\.rooms)
+        for row in rows { store.saw(row.rid, rowIsEncrypted: row.encrypted) }
+        guard list.loaded, list.revision > 0, SpokenRules.said(list.filter) == nil else { return }
+        store.forgetMissing(in: Set(rows.map(\.rid))) { desks[$0]?.texts.isOpen == true }
+    }
+
+    func entered() { store.entered() }
+
+    func signedIn(_ user: String) { store.signedIn(user) }
+
+    /// A file that could not be read may be readable now.
+    func readAgain() { store.readAgain() }
+
+    /// Whoever is about to leave the app may not come back. Ends when it is on the disk.
+    @discardableResult
+    func save() -> Task<Void, Never> {
+        for desk in desks.values { desk.texts.giveDraft() }
+        return store.save()
+    }
+
+    /// Something of the person's would go with a sign-out: a draft, a message that failed or one from before. In doubt
+    /// it would. `isThere`: the room is still in the list.
+    func hasTexts(_ isThere: (String) -> Bool) -> Bool {
+        // Also typed before it is known by whom.
+        let typed = desks.filter { !FieldRules.isBlank($0.value.composer.whole) }.keys
+        return store.isUnread || store.rooms.union(typed).contains(where: isThere)
+    }
+
+    // How it ends
+
+    /// The server has ended the session, or somebody else is here now: the store has everything before the composers
+    /// are emptied, for the same person only.
+    func sessionEnded() {
+        store.sessionEnded(desks.mapValues(\.composer.whole))
+        drop()
+    }
+
+    /// The person has signed out: nothing stays, and nothing is written until somebody signs in.
+    func signedOut() {
+        store.signedOut()
+        drop()
+    }
+
+    /// Of `signedOut()`; not for long.
+    func deleted() async { await store.deleted() }
+
+    /// Before the workspace is removed. The texts stay in memory: the removal can fail.
+    func hold() async { await store.hold() }
+
+    func release() { store.release() }
+
+    /// The app's model ends; `idle()` ends when all is written.
+    func close() {
+        save()
+        drop()
+    }
+
+    func idle() async { await store.idle() }
+
+    /// The memory is emptied, and nothing goes out any more.
+    private func drop() {
         let all = desks.values
         desks = [:]
         // The composers first: what the lines break off then brings no text back.
+        for desk in all { desk.texts.drop() }
         for desk in all { desk.composer.drop() }
         for desk in all { desk.line.drop() }
     }

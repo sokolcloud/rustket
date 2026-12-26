@@ -231,5 +231,7 @@ final class TinyCore: RoomCalls, @unchecked Sendable {
     func retrySend(_ id: String) async throws {}
     func writeUnencrypted(_ why: UnencryptedReason) async throws {}
     func discard(_ id: String) {}
+    func setDraft(_ text: String) {}
+
     func detach() {}
 }

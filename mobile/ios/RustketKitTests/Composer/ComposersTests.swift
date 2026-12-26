@@ -17,7 +17,7 @@ final class ComposersTests: XCTestCase {
         one.leave(out)
         XCTAssertTrue(composers.of("r1") === one)
         XCTAssertTrue(FakeField(composers.of("r1")).shown == "draft one")
-        composers.drop()
+        composers.signedOut()
         XCTAssertTrue(one.text == "")
         XCTAssertFalse(composers.of("r1") === one)
         XCTAssertTrue(composers.of("r1").text == "")

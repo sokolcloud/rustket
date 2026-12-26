@@ -109,6 +109,9 @@ protocol RoomCalls: AnyObject, Sendable {
     func writeUnencrypted(_ why: UnencryptedReason) async throws
     /// Takes a message that failed or is on its way from the timeline. One on its way can still arrive.
     func discard(_ id: String)
+    /// The core's copy of what is typed, by which the room list has its mark. Queued; blank: there is none. Only
+    /// `CoreDraft` calls it.
+    func setDraft(_ text: String)
     /// No callback begins afterwards.
     func detach()
 }

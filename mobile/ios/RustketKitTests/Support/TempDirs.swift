@@ -11,12 +11,16 @@ struct TempDirs {
         for name in ["config", "data", "cache"] {
             try FileManager.default.createDirectory(at: directory(name), withIntermediateDirectories: true)
         }
+        try FileManager.default.createDirectory(at: texts, withIntermediateDirectories: true)
     }
 
     var host: HostDirs {
         HostDirs(
             configDir: directory("config").path, dataDir: directory("data").path, cacheDir: directory("cache").path)
     }
+
+    /// Where the app keeps what was typed and not sent.
+    var texts: URL { directory("data").appendingPathComponent("composer", isDirectory: true) }
 
     var configFile: URL { directory("config").appendingPathComponent("config.toml") }
 

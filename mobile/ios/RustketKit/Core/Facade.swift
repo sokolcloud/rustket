@@ -180,5 +180,7 @@ final class FacadeRoom: RoomCalls {
 
     func discard(_ id: String) { room.discard(messageId: id) }
 
+    func setDraft(_ text: String) { room.setDraft(text: text) }
+
     func detach() { room.detach() }
 }

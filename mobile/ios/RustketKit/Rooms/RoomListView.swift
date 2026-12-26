@@ -41,7 +41,9 @@ public struct RoomListView: Equatable, Sendable, Unprinted {
     public let loaded: Bool
     private let sections: [RoomSection]
 
-    init(_ list: RoomListSnapshot, folded: Set<String>) {
+    /// `texts`: the rooms in which something of the person's waits that the core does not know of.
+    init(_ list: RoomListSnapshot, folded: Set<String>, texts: Set<String> = []) {
+        let list = texts.isEmpty ? list : list.marked(texts)
         var items: [RoomItem] = []
         var seen: Set<String> = []
         for section in list.sections {
@@ -75,6 +77,28 @@ public struct RoomListView: Equatable, Sendable, Unprinted {
 extension RoomListSnapshot {
     /// As the facade gives it before the first list.
     static let none = RoomListSnapshot(revision: 0, filter: "", loaded: false, sections: [])
+
+    /// These rooms have the mark of a draft.
+    fileprivate func marked(_ rids: Set<String>) -> RoomListSnapshot {
+        let sections = sections.map { section in
+            guard section.rooms.contains(where: { !$0.hasDraft && rids.contains($0.rid) }) else { return section }
+            return RoomSection(
+                id: section.id, kind: section.kind, title: section.title,
+                rooms: section.rooms.map { rids.contains($0.rid) ? $0.withDraft : $0 }, folded: section.folded)
+        }
+        return RoomListSnapshot(revision: revision, filter: filter, loaded: loaded, sections: sections)
+    }
+}
+
+extension RoomRow {
+    fileprivate var withDraft: RoomRow {
+        RoomRow(
+            rid: rid, kind: kind, name: name, roomName: roomName, avatarUrl: avatarUrl, indicator: indicator,
+            favorite: favorite, muted: muted, readOnly: readOnly, encrypted: encrypted, invited: invited,
+            hasDraft: true,
+            dmStatus: dmStatus, lastActivityMs: lastActivityMs, preview: preview, read: read,
+            lastSeenMs: lastSeenMs, lastMessageMs: lastMessageMs, lastMessageOwn: lastMessageOwn)
+    }
 }
 
 extension [RoomSection] {

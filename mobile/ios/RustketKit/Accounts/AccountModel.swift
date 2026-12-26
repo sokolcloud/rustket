@@ -48,7 +48,8 @@ public final class AccountModel: Identifiable {
     /// has this room open.
     init(
         calls: any AccountCalls, tracker: CallTracker, browser: BrowserDriver, clock: ModelClock = .system,
-        sendingTime: (any SendingTime)? = nil, isOpen: @escaping @MainActor (String) -> Bool = { _ in false },
+        sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil,
+        isOpen: @escaping @MainActor (String) -> Bool = { _ in false },
         onShow: @escaping @MainActor () -> Void, onLeft: @escaping @MainActor () -> Void = {},
         onReachable: @escaping @MainActor () -> Void = {}, onList: @escaping @MainActor () -> Void = {},
         onSearch: @escaping @MainActor () -> Void = {},
@@ -62,7 +63,10 @@ public final class AccountModel: Identifiable {
         self.calls = calls
         self.tracker = tracker
         self.clock = clock
-        composers = Composers(clock: clock, time: sendingTime, log: log)
+        let composers = Composers(
+            clock: clock, time: sendingTime,
+            store: TextStore(server: calls.serverId(), files: texts, clock: clock, log: log), log: log)
+        self.composers = composers
         leftRooms = LeftRooms(isOpen: isOpen, tell: tell)
         self.onShow = onShow
         self.onLeft = onLeft
@@ -79,6 +83,7 @@ public final class AccountModel: Identifiable {
             strip: strip, filter: FilterSender(calls: calls, tracker: tracker, clock: clock), onSearch: onSearch)
         self.strip = strip
         self.rooms = rooms
+        composers.onMarks = { [weak rooms] in rooms?.offer(texts: $0) }
         login = LoginModel(
             calls: calls, tracker: tracker, windows: browser, state: state,
             address: { owner.account?.info.url ?? "" }, readState: { owner.account?.readState() }, onLink: onLink,
@@ -89,6 +94,7 @@ public final class AccountModel: Identifiable {
             onState: { [weak self] in self?.show($0) },
             onRoomList: {
                 rooms.take($0)
+                composers.take($0)
                 onList()
             },
             onNotice: onNotice)
@@ -102,12 +108,15 @@ public final class AccountModel: Identifiable {
     public func signOut() async {
         guard let calls, !signingOut else { return }
         signingOut = true
-        dropTexts()
+        end(.signedOut)
         signOuts += 1
         let number = signOuts
         var failure: LocalizedText?
         do {
-            try await tracker.run { try await calls.logout(everywhere: false) }
+            try await tracker.run { [composers] in
+                await composers.deleted()
+                try await calls.logout(everywhere: false)
+            }
         } catch {
             log("sign-out not confirmed: \(ErrorName.of(error))")
             failure = Sentences.afterSignOut(error)
@@ -116,6 +125,11 @@ public final class AccountModel: Identifiable {
         // Signed out before this call returned: the flag may be a later one's.
         if number == signOuts { signingOut = false }
         readState()
+        // It was refused, and somebody is signed in still: what they type from now on is kept again.
+        if number == signOuts, Self.isIn(state) {
+            composers.entered()
+            if let user = state.me?.userId { composers.signedIn(user) }
+        }
         if let failure { tell(failure) }
     }
 
@@ -186,11 +200,46 @@ public final class AccountModel: Identifiable {
     /// The page of the room has said that it is not there any more.
     func saidGone(_ rid: String) { leftRooms.saidGone(rid) }
 
-    /// Whoever wrote here leaves: nothing that was typed stays, and no room is waited for.
-    private func dropTexts() {
-        composers.drop()
+    /// How it ends for what was typed here. In each case the memory is emptied and no room is waited for.
+    private enum End {
+        /// By the person: nothing stays, also on the disk.
+        case signedOut
+        /// By the server, or somebody else is here now: it is kept for the same person.
+        case sessionEnded
+        /// The core has removed the workspace.
+        case removed
+        /// The app's model ends: all is written and nothing deleted.
+        case closed
+    }
+
+    private func end(_ end: End) {
+        switch end {
+        case .signedOut, .removed: composers.signedOut()
+        case .sessionEnded: composers.sessionEnded()
+        case .closed: composers.close()
+        }
         leftRooms.drop()
     }
+
+    /// Before the core is asked to remove the workspace: what was typed is on the disk, and nothing is written from now
+    /// on.
+    func removalBegins() async { await composers.hold() }
+
+    func removalFailed() { composers.release() }
+
+    /// Whoever is about to leave the app may not come back. Ends when what was typed is on the disk.
+    @discardableResult
+    func saveTexts() -> Task<Void, Never> { composers.save() }
+
+    /// The app is in front.
+    func readTexts() { composers.readAgain() }
+
+    /// A sign-out or a removal would delete a draft or a message that did not go out. Of a room that is not in the list
+    /// any more nobody could read it.
+    func hasTexts() -> Bool { composers.hasTexts { rooms.place($0) != .gone } }
+
+    /// After `close()`, when no call is under way any more: ends when all is on the disk.
+    func textsWritten() async { await composers.idle() }
 
     /// The app came to the front or went to the background.
     func scene(inFront: Bool) {
@@ -205,8 +254,9 @@ public final class AccountModel: Identifiable {
         return try await tracker.run { try await calls.encryptionPendingPassphrase() }
     }
 
-    func close() {
-        dropTexts()
+    /// `isRemoved`: the core has no such workspace any more.
+    func close(isRemoved: Bool = false) {
+        end(isRemoved ? .removed : .closed)
         feed?.close()
         feed = nil
         login.close()
@@ -235,10 +285,13 @@ public final class AccountModel: Identifiable {
         if session == .left || session == .replaced {
             strip.drop()
             said.drop()
-            dropTexts()
+            end(.sessionEnded)
             onLeft()
         }
-        if session != .left, [.signedIn, .suspended].contains(state.phase) { strip.show(state, at: stateSince) }
+        if session == .entered || session == .replaced { composers.entered() }
+        if Self.isIn(state), let user = state.me?.userId { composers.signedIn(user) }
+        composers.online(Self.isOnline(state))
+        if session != .left, Self.isIn(state) { strip.show(state, at: stateSince) }
         if session == .entered || session == .replaced { feed?.readList() }
         if isBack || session == .entered || session == .replaced { onReachable() }
         if case .signedOut = state.phase { signingOut = false }
@@ -246,6 +299,8 @@ public final class AccountModel: Identifiable {
         if entered { onSignedIn() }
         onShow()
     }
+
+    private static func isIn(_ state: AccountSnapshot) -> Bool { [.signedIn, .suspended].contains(state.phase) }
 
     private static func isOnline(_ state: AccountSnapshot) -> Bool {
         state.phase == .signedIn && state.connection == .online

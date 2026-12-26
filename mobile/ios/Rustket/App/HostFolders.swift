@@ -24,13 +24,19 @@ enum HostFolders {
     static func make(support: URL, caches: URL) throws -> HostDirs {
         let data = support.appendingPathComponent("rustket", isDirectory: true)
         let cache = caches.appendingPathComponent("rustket", isDirectory: true)
-        var offline = data.appendingPathComponent("offline", isDirectory: true)
-        for folder in [offline, cache] {
+        let offline = data.appendingPathComponent("offline", isDirectory: true)
+        let dirs = HostDirs(configDir: data.path, dataDir: data.path, cacheDir: cache.path)
+        for folder in [offline, texts(dirs), cache] {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
-        try offline.setResourceValues(values)
-        return HostDirs(configDir: data.path, dataDir: data.path, cacheDir: cache.path)
+        for var folder in [offline, texts(dirs)] { try folder.setResourceValues(values) }
+        return dirs
+    }
+
+    /// What was typed and not sent, for the app model. Not below `offline`, where the core deletes.
+    static func texts(_ dirs: HostDirs) -> URL {
+        URL(fileURLWithPath: dirs.dataDir, isDirectory: true).appendingPathComponent("composer", isDirectory: true)
     }
 }

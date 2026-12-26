@@ -44,7 +44,8 @@ check, and no picture is right because it is right on the newer iOS only.
   covers no button.
 - `NetworkWatch` reports a change of the default network to the core while there is one: another
   interface or VPN, a loss, a return. Where things begin is no change.
-- `HostFolders` makes `<data>/offline` and keeps it out of the backup before every start of the core.
+- `HostFolders` makes `<data>/offline` and `<data>/composer` (what was typed, see "What was typed survives") and keeps
+  them out of the backup before every start of the core.
 - `CoreFactory` calls `cleanFirstStart()` before the start: the keychain keeps the entries of a deleted
   app, and the core deletes them when it finds no configuration. Not in an app with folders of its own
   (`RUSTKET_UI_STATE`), which uses the same keychain: its first start would sign out the real app.
@@ -670,17 +671,57 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
 - `SendingTime` is the system's time in the background, one for each busy line. `App/SystemTime.swift` implements it with a
   background task for each start, apart from that of the suspension; a task ends once, also when iOS takes it back. Each
   start asks for it, but not after the system took it back, until the next tap or the return to the app.
-- `Composers.drop()` and `LeftRooms.drop()` take all away at once: at the tap on "Sign out", when a session ends, when a
-  workspace is removed, and in `AppModel.close()`. A removal that fails takes nothing. A dropped composer takes no text and
-  no room any more, whatever its field still tells; whoever comes next has another one.
+- `AccountModel.end` empties the memory at once, composers and lines: at the tap on "Sign out", when a session ends,
+  when a workspace is removed, and in `AppModel.close()`. A removal that fails takes nothing. A dropped composer takes no
+  text and no room any more, whatever its field still tells; whoever comes next has another one. What it means for the
+  disk is in "What was typed survives".
 - `mobile/rules/composer.json` holds what the apps share. `ComposerTable` reads the lists `back` and `failure`; the others
   are about quotes. Not in it, since the apps differ: no connection, no session, a room whose handle is gone.
 - Known: a refused text that comes back while the first word behind it is composed stands before that word without a line
   break: the field had nothing in it when it was written.
-- Known: what was typed lives as long as the app's process. A text like `/word` cannot be sent, since commands do not run
+- Known: a text like `/word` cannot be sent, since commands do not run
   here. Nobody counts the letters: the limit is known only from the refusal. A row may change its place when it is
   sent, for it then has the server's time. A message that the server has stored and refused all the same reads "not
   sent" until its copy comes. The server marks a room as read when one writes in it, so the unread line may go.
+
+### What was typed survives
+
+Also in `RustketKit/Composer/`. A draft, and a message between the tap on "Send" and the server's word, outlive the
+process: `TextStore`, one for each account, keeps them in `<data>/composer/<server id>.json`.
+
+- **The file** holds `{ v, user, drafts, unsent }`: for each room its draft, and the messages with their room, their id
+  (none until the core has given one) and their text. It is out of the backup, readable once the phone was unlocked after
+  its start, and replaced in one step (`TextFolder`). Only the app writes there. Without a text there is no file.
+- **It is written** at most half a second after a change, when the app is not in front any more (`.inactive`, and
+  `.background`, whose time lasts until it is written), and around each send. A write takes the texts at its last moment
+  (`LatestTexts`), so what may not be on the disk any more is not in a write that has waited.
+- **Around a send** the message is written before its call, for which the call waits at most a second: a full or slow disk
+  stops no message. A message that the store knows is in one of three states: on its way, failed, or left behind by a
+  process or a session that ended.
+- **Whose it is.** `TextOwners` decides: the texts belong to a user id. Nothing of them is shown, marked, counted or
+  written over before the core has said who is signed in. Another user id deletes the file. What was typed before the
+  file was read stands behind what it holds.
+- **After a start** a draft is in its field and has its mark in the room list. A message comes back only when somebody
+  opens the room, has a connection and sees the first page (`Unsent`): if its row is there, that says what became of it;
+  else the server is asked, once for each message and visit. If it has the message, nothing is said. If not, the text is
+  in front of the draft with `mobile.composer.came_back`, and with `came_back_unsure` when the message has no id, for then
+  nobody can ask. While it is not known yet the line says `unsent_waiting`; after an error of the server it is asked again
+  in 30 seconds, after a limit when the server says, else with the next connection. Nothing is sent by itself.
+- **The four ends.** Signing out deletes the file before the server is told, and nothing is written until somebody signs
+  in. When the server ends the session, the file keeps everything for the same person. A removal writes, stops writing,
+  and deletes once the core has removed the workspace; one that fails goes on as before. The end of the app writes and
+  deletes nothing. `LeaveGuard` tells before the first and the third what would be lost (`LeaveAsk.losses`).
+- **An encrypted room** has nothing on the disk, nor in the core's draft: `RoomSecrecy` takes the word of the list or of
+  the open room, whichever comes first, and the room's texts leave the file at once. They stay in memory, and
+  `ComposerModel.keptNote` says so. While it is not known whether the room is encrypted nothing new of it is written.
+- **The mark** of a draft is in the room list where the core says so or the store has a draft, a message that failed or one
+  that was left behind; never for a message on its way. `CoreDraft` gives the core the field's text and never reads it.
+- **How long.** The texts of a room that is missing from the whole list go 30 days after their last change. A file that is
+  not understood is put aside as `<server id>.broken`, for 30 days; one that cannot be read stays, is not written over,
+  and is read again when the app is in front. At a start the files of workspaces that the core does not know are deleted,
+  unless it knows none.
+- Known: when the system kills the app with the field open, the last half second of typing may be gone.
+- Known: a text in a room that is encrypted lives only until the app is closed, as does one of more than 1 MiB.
 
 ## Build
 

@@ -22,6 +22,8 @@ final class HostFoldersTests: XCTestCase {
         XCTAssertEqual(dirs.dataDir, support.path + "/rustket")
         XCTAssertEqual(dirs.cacheDir, caches.path + "/rustket")
         XCTAssertEqual(try excluded(dirs.dataDir + "/offline"), true)
+        XCTAssertEqual(HostFolders.texts(dirs).path, support.path + "/rustket/composer")
+        XCTAssertEqual(try excluded(HostFolders.texts(dirs).path), true)
         XCTAssertNotEqual(try excluded(dirs.dataDir), true)
 
         // A start finds what the last one left, also a folder that lost the flag.

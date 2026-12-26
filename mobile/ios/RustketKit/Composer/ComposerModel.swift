@@ -29,6 +29,20 @@ protocol RoomOut: AnyObject {
     func leave(_ place: Int, _ end: OutEnd)
 }
 
+/// Whoever keeps the texts of a room beyond its composer (`RoomTexts`). Each is told in the turn in which the text
+/// changes hands.
+@MainActor
+protocol ComposerKeeper: AnyObject {
+    /// The composer's text is another one, or the word in it that is being composed.
+    func changed()
+    /// A message has taken `text`. Its number for what follows; nil: it is not kept.
+    func took(_ text: String) -> Int?
+    /// The core has made a row of it. `room`: as it is now.
+    func noted(_ number: Int, _ id: String, in room: TimelineSnapshot)
+    /// The text of the message stands in the composer again.
+    func returned(_ number: Int)
+}
+
 /// The text typed in one room. It outlives the room's page. A text leaves it only when it is in the timeline; one that
 /// does not get there stands in front of what was typed since.
 ///
@@ -55,6 +69,10 @@ public final class ComposerModel {
 
     /// For good, by `drop()`: it takes nothing more, and "Send" is off. Whoever writes in the room again has another one.
     public private(set) var isDropped = false
+    /// A message from before is not confirmed, and nobody could be asked for it yet. Set by `RoomTexts`, as is the next.
+    var isUnconfirmed = false
+    /// The room is encrypted: what stands here is not on the disk.
+    var isInMemoryOnly = false
 
     private var content = ComposerText()
     private var isTaking = false
@@ -62,6 +80,7 @@ public final class ComposerModel {
 
     /// The newest field.
     @ObservationIgnored weak var link: FieldLink?
+    @ObservationIgnored var keeper: (any ComposerKeeper)?
     /// The message that was taken, until the call has returned.
     @ObservationIgnored private(set) var inFlight: String?
     /// Another one after each send and after `drop()`: the answer to an older one counts no more.
@@ -88,8 +107,17 @@ public final class ComposerModel {
     /// The line over the field: why the last message came back, else what a text that stands there waits for.
     public var note: LocalizedText? {
         if let error { return error }
+        if isUnconfirmed { return L10n.mobile_composer_unsent_waiting }
         return out?.isSlow == true && !FieldRules.isBlank(text) ? L10n.mobile_composer_waits : nil
     }
+
+    /// Beside a text that stands there without a field: it goes with the process.
+    public var keptNote: LocalizedText? {
+        isInMemoryOnly && !FieldRules.isBlank(text) ? L10n.mobile_composer_kept_memory : nil
+    }
+
+    /// The text with a word that is being composed.
+    var whole: String { content.whole }
 
     // The room
 
@@ -110,7 +138,9 @@ public final class ComposerModel {
 
     /// The newest field goes, and none comes in its place: a word that was being composed there belongs to the text.
     func fieldEnds() {
-        if content.isComposing { content.fieldIsNew() }
+        guard content.isComposing else { return }
+        content.fieldIsNew()
+        keeper?.changed()
     }
 
     /// The person changed the text of a field that was written last with the version `base`. `withWord`: that text with
@@ -118,6 +148,7 @@ public final class ComposerModel {
     public func typed(_ text: String, base: UInt64, withWord: String? = nil) {
         guard !isDropped else { return }
         if content.typed(text, base: base, withWord: withWord) { error = nil }
+        keeper?.changed()
         link?.tell()
     }
 
@@ -130,6 +161,7 @@ public final class ComposerModel {
         let mayGo = state == .ready && !FieldRules.isBlank(text) && ComposerLine.of(room?.header) == .field
         if let back = content.sent(text, base: base, mayGo: mayGo) {
             if back != old { error = nil }
+            keeper?.changed()
             return
         }
         guard let out, let room else { return }
@@ -138,17 +170,21 @@ public final class ComposerModel {
         isTaking = true
         number += 1
         let (number, known, place) = (number, Set(room.rows.map(\.id)), out.takePlace())
-        Task { out.leave(place, await take(text, out, place, known, number)) }
+        let kept = keeper?.took(text)
+        Task { out.leave(place, await take(text, out, place, known, number, kept)) }
     }
 
     private func take(
-        _ text: String, _ out: any RoomOut, _ place: Int, _ known: Set<String>, _ number: Int
+        _ text: String, _ out: any RoomOut, _ place: Int, _ known: Set<String>, _ number: Int,
+        _ kept: Int?
     ) async -> OutEnd {
         await before()
         // Dropped meanwhile: nothing of it goes out.
         guard number == self.number else { return .gone() }
         do {
-            _ = try await out.send(text, at: place)
+            let id = try await out.send(text, at: place)
+            // Also when the text was dropped meanwhile: the store has it.
+            if let kept { keeper?.noted(kept, id, in: out.snapshot()) }
             guard number == self.number else { return .gone() }
             settle()
             sent += 1
@@ -156,7 +192,7 @@ public final class ComposerModel {
         } catch {
             guard number == self.number else { return .gone() }
             settle()
-            return failed(error, text, out, known)
+            return failed(error, text, out, known, kept)
         }
     }
 
@@ -165,31 +201,60 @@ public final class ComposerModel {
         isTaking = false
     }
 
-    private func failed(_ error: any Error, _ text: String, _ out: any RoomOut, _ known: Set<String>) -> OutEnd {
+    private func failed(
+        _ error: any Error, _ text: String, _ out: any RoomOut, _ known: Set<String>, _ kept: Int?
+    ) -> OutEnd {
         defer { link?.tell() }
+        // First, or the text of a room that is encrypted by now would be written.
+        let room = out.snapshot()
         if error is NotWritable {
-            content.comesBack(text)
+            comesBack(text, kept)
             return .cameBack(isCertain: true)
         }
         if error is TooLate {
             says(L10n.room_timeline_not_sent)
-            content.comesBack(text)
+            comesBack(text, kept)
             return .cameBack(isCertain: true)
         }
         log("message not taken: \(ErrorName.of(error))")
-        let (room, isCertain) = (out.snapshot(), SendFailure.isCertain(error))
+        let isCertain = SendFailure.isCertain(error)
         if isCertain, Self.isSaidByLine(error, room.header) {
             self.error = nil
         } else if isCertain {
             says(SendFailure.text(error, send: room.header.send, isGone: out.isGone))
         } else if let row = room.rows.first(where: { !known.contains($0.id) && Self.isMade($0, of: text) }) {
             sent += 1
+            if let kept { keeper?.noted(kept, row.id, in: room) }
             return .gone(row: row.id)
         } else {
             says(L10n.mobile_composer_came_back_unsure)
         }
-        content.comesBack(text)
+        comesBack(text, kept)
         return .cameBack(isCertain: isCertain)
+    }
+
+    private func comesBack(_ text: String, _ kept: Int?) {
+        content.comesBack(text)
+        if let kept { keeper?.returned(kept) } else { keeper?.changed() }
+    }
+
+    // From the store
+
+    /// The draft of an earlier process or session. What was typed since stands behind it.
+    func restore(_ text: String) {
+        content.comesBack(text)
+        link?.tell()
+    }
+
+    /// A message from before that is not in the room, or of which nobody knows it.
+    func returns(_ text: String, isCertain: Bool) {
+        // Of several the one that may have gone out is said.
+        if isCertain, error != L10n.mobile_composer_came_back_unsure {
+            says(L10n.mobile_composer_came_back)
+        } else {
+            says(L10n.mobile_composer_came_back_unsure)
+        }
+        restore(text)
     }
 
     private func says(_ sentence: LocalizedText) {
@@ -221,6 +286,7 @@ public final class ComposerModel {
         number += 1
         settle()
         error = nil
+        isUnconfirmed = false
         out = nil
         content.clear()
         link?.tell()

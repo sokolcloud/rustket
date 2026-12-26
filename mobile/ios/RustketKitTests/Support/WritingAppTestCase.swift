@@ -12,23 +12,29 @@ class WritingAppTestCase: XCTestCase {
     var a: FakeAccount!
     var core: FakeCore!
     var app: AppModel!
+    /// Nil: what is typed lives as long as the app.
+    var files: HeldFiles?
 
-    override func setUp() async throws {
+    override func setUp() async throws { try await start() }
+
+    /// A new process.
+    func start(user: String? = "alice") async throws {
         a = FakeAccount("a")
         let b = FakeAccount("b")
         for account in [a!, b] {
-            account.set(Records.state(2, id: account.id, phase: .signedIn, connection: .online, user: "alice"))
+            account.set(Records.state(2, id: account.id, phase: .signedIn, connection: .online, user: user))
             account.set(list(2, "general", "random"))
         }
         core = FakeCore([a, b])
-        app = AppModel(core: core, clock: clock.model, sendingTime: time, log: { [log] in log.write($0) })
+        app = AppModel(
+            core: core, clock: clock.model, sendingTime: time, texts: files, log: { [log] in log.write($0) })
         app.launch()
         app.scene(.active)
         try await waitUntil("started") { app.screen == .home(id: "a") }
     }
 
     override func tearDown() async throws {
-        try await closeInTime(app)
+        if let app { try await closeInTime(app) }
         app = nil
         XCTAssertFalse(time.isRunning)
     }

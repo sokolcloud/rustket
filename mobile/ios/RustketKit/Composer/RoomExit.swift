@@ -122,7 +122,7 @@ final class RoomExit: RoomOut {
     /// False: there is no such message that did not go out.
     func discard(_ id: String) -> Bool {
         guard snapshot().rows.contains(where: { $0.id == id && $0.delivery != .sent }), let calls else { return false }
-        line.leave(retry: id)
+        line.discarded(id)
         calls.discard(id)
         return true
     }

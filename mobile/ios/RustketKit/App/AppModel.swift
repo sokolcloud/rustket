@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import RustketCore
 
@@ -53,6 +54,7 @@ public final class AppModel {
     @ObservationIgnored let pictures: (any AccountPictures)?
     @ObservationIgnored let clock: ModelClock
     @ObservationIgnored private let sendingTime: (any SendingTime)?
+    @ObservationIgnored private let texts: (any TextFiles)?
     @ObservationIgnored private let log: @Sendable (String) -> Void
     @ObservationIgnored private var scenes = SceneTracker()
     @ObservationIgnored private var lastSettings: AppSettings
@@ -81,21 +83,22 @@ public final class AppModel {
     }
 
     /// The core that `makeCore` gives ends with this model: the caller keeps no reference to it. `pictures`
-    /// is the caller's, for its views; this model tells it of the accounts and closes it.
+    /// is the caller's, for its views; this model tells it of the accounts and closes it. `texts`: a folder for what
+    /// was typed and not sent, which only this model writes to; without one it goes with the process.
     public convenience init<Picture>(
         log: @escaping @Sendable (String) -> Void, window: any BrowserWindow, pictures: PictureLoader<Picture>,
-        sendingTime: (any SendingTime)? = nil, makeCore: () throws -> Rustket
+        sendingTime: (any SendingTime)? = nil, texts: URL? = nil, makeCore: () throws -> Rustket
     ) throws {
         self.init(
             core: FacadeCore(try makeCore()), window: window, pictures: pictures, sendingTime: sendingTime,
-            log: log)
+            texts: texts.map { TextFolder($0) }, log: log)
     }
 
     /// Without a window a browser sign-in cannot open.
     init(
         core: any CoreCalls, window: (any BrowserWindow)? = nil, pictures: (any AccountPictures)? = nil,
         clock: ModelClock = .system, sendingTime: (any SendingTime)? = nil,
-        log: @escaping @Sendable (String) -> Void
+        texts: (any TextFiles)? = nil, log: @escaping @Sendable (String) -> Void
     ) {
         let owner = Owner()
         let tracker = CallTracker()
@@ -103,6 +106,7 @@ public final class AppModel {
         self.tracker = tracker
         self.clock = clock
         self.sendingTime = sendingTime
+        self.texts = texts
         self.log = log
         self.pictures = pictures
         network = NetworkLink(core)
@@ -112,7 +116,8 @@ public final class AppModel {
         lifecycle = LifecycleDriver(
             calls: core, tracker: tracker,
             termsPending: { owner.app?.terms.state.pending ?? true },
-            started: { _ in
+            started: {
+                owner.app?.sweepTexts(known: $0)
                 owner.app?.terms.readAgain()
                 owner.app?.roomPrefs.read()
                 owner.app?.readRule.read()
@@ -135,6 +140,7 @@ public final class AppModel {
                 guard let account = owner.app?.account(id) else { throw FfiError.UnknownServer }
                 return try await account.pendingPassphrase()
             },
+            texts: { owner.app?.account($0)?.hasTexts() ?? false },
             shown: { owner.app?.canAsk($0, $1) ?? false },
             leave: { owner.app?.go($0, from: $1) },
             changed: { owner.app?.questionChanged($0) },
@@ -188,6 +194,9 @@ public final class AppModel {
         if phase == .background { leaveWays() }
         // Hidden before the core is suspended: the lifecycle makes its calls later, in a loop of its own.
         openRooms.scene(isActive: phase == .active)
+        // Also under a sheet of the system, from which the app can be ended.
+        let saved = phase == .active ? [] : accounts.map { $0.saveTexts() }
+        if phase == .active { for account in accounts { account.readTexts() } }
         // After the move, which the core gets first.
         defer { browser.scene(active: phase == .active) }
         guard let move else { return nil }
@@ -201,7 +210,10 @@ public final class AppModel {
             return nil
         case .background:
             let move = lifecycle.moveToBackground()
-            return Task { await move.finished() }
+            return Task {
+                await move.finished()
+                for texts in saved { await texts.value }
+            }
         }
     }
 
@@ -269,6 +281,7 @@ public final class AppModel {
         let end = Task {
             await lifecycle.ended()
             await tracker.idle()
+            for account in accounts { await account.textsWritten() }
             core = nil
         }
         closing = end
@@ -284,10 +297,22 @@ public final class AppModel {
         let gone = accounts.filter { old in !next.contains { $0 === old } }
         accounts = next
         for account in gone {
-            account.close()
+            account.close(isRemoved: true)
             left(account.id)
         }
         leave.screenChanged()
+    }
+
+    /// Of workspaces that are gone, as after a removal that the process did not outlive.
+    private func sweepTexts(known: [AccountInfo]) {
+        guard let texts else { return }
+        Task { [log] in
+            do {
+                try await texts.sweep(known: Set(known.map(\.serverId)), now: Date())
+            } catch {
+                log("texts not swept: \(ErrorName.of(error))")
+            }
+        }
     }
 
     func account(_ id: String) -> AccountModel? { accounts.first { $0.id == id } }
@@ -331,6 +356,8 @@ public final class AppModel {
     private func remove(_ id: String) async {
         // Closed before this task ran.
         guard !closed, let core else { return }
+        await account(id)?.removalBegins()
+        guard !closed else { return }
         var failure: LocalizedText?
         do {
             try await tracker.run { try await core.removeServer(id) }
@@ -343,6 +370,7 @@ public final class AppModel {
         let wasEmpty = accounts.isEmpty
         removing.remove(id)
         refreshAccounts()
+        account(id)?.removalFailed()
         if wasSelected, account(id) == nil { navigator.selected = accounts.first?.id }
         // Without a workspace "add server" shows by itself: what a former visit left there goes.
         // Not when it showed already, after another removal: the person may be typing there.
@@ -355,6 +383,7 @@ public final class AppModel {
         let id = calls.serverId()
         let account = AccountModel(
             calls: calls, tracker: tracker, browser: browser, clock: clock, sendingTime: sendingTime,
+            texts: texts,
             isOpen: { [weak self] in
                 self?.navigator.path?.holds(room: $0, of: id) == true && self?.openRooms.model($0)?.phase == .open
             },

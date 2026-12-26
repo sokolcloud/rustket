@@ -27,6 +27,8 @@ public final class RoomListModel {
     /// The room whose page is open, as the list had it last.
     private var openRow: RoomRow?
 
+    /// The rooms in which a text of the person's waits, by the store.
+    @ObservationIgnored private var texts: Set<String> = []
     @ObservationIgnored private let strip: StripModel
     /// The snapshot is held, not what is drawn: a fold shows at once and lets no newer list in.
     @ObservationIgnored private var hold = ListHold(RoomListSnapshot.none)
@@ -129,6 +131,13 @@ public final class RoomListModel {
         if secrets.offer(secretsInMemory) { drawSecrets() }
     }
 
+    /// They have the mark of a draft, also where the core knows of none. No line moves by it, so it waits for nothing.
+    func offer(texts: Set<String>) {
+        guard texts != self.texts else { return }
+        self.texts = texts
+        draw()
+    }
+
     /// A finger anywhere on the list or the strip, from its first touch: a button says "pressed" 0.15 s later,
     /// and the lines may have moved under the finger by then. Its end is told after what the tap did.
     public func touch(_ down: Bool) {
@@ -222,7 +231,7 @@ public final class RoomListModel {
     }
 
     private func draw() {
-        shown = RoomListView(hold.shown, folded: isSearched(hold.shown) ? searchFolds : folds.folded)
+        shown = RoomListView(hold.shown, folded: isSearched(hold.shown) ? searchFolds : folds.folded, texts: texts)
         tell()
     }
 }

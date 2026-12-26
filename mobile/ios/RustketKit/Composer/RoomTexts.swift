@@ -1,0 +1,141 @@
+import RustketCore
+
+/// Joins one room's composer, its rows, the store and the core's draft: here a text changes hands. It lives as long as
+/// the composer.
+@MainActor
+final class RoomTexts: ComposerKeeper, RoomWatch {
+    private let rid: String
+    private let store: TextStore
+    private unowned let composer: ComposerModel
+    private let clock: ModelClock
+    private let log: @Sendable (String) -> Void
+    private let coreDraft: CoreDraft
+    /// While a page has the room open.
+    private var unsent: Unsent?
+    private var isWatched = false
+    /// Whoever typed here is not signed in any more.
+    private var isDropped = false
+    /// The account is online.
+    var isOnline: Bool { didSet { if isOnline != oldValue { unsent?.online(isOnline) } } }
+
+    init(
+        _ rid: String, _ store: TextStore, _ composer: ComposerModel, clock: ModelClock, isOnline: Bool,
+        log: @escaping @Sendable (String) -> Void
+    ) {
+        self.rid = rid
+        self.store = store
+        self.composer = composer
+        self.clock = clock
+        self.isOnline = isOnline
+        self.log = log
+        coreDraft = CoreDraft(clock: clock)
+        composer.isInMemoryOnly = store.secrecy(rid) == .secret
+        if let draft = store.draft(rid) { composer.restore(draft) }
+    }
+
+    var isOpen: Bool { unsent != nil }
+
+    /// The file has been read, or its owner is back: what it holds stands in front of what was typed since.
+    func opened() {
+        if let draft = store.draft(rid) { composer.restore(draft) }
+        changed()
+        unsent?.go()
+    }
+
+    // From the composer
+
+    func changed() {
+        guard !isDropped else { return }
+        store.typed(rid, composer.whole)
+        followed()
+    }
+
+    private func followed() { coreDraft.follow(store.secrecy(rid) == .plain ? composer.text : "") }
+
+    func took(_ text: String) -> Int? {
+        guard !isDropped else { return nil }
+        defer { followed() }
+        return store.took(rid, text, rest: composer.whole)
+    }
+
+    func noted(_ number: Int, _ id: String, in room: TimelineSnapshot) {
+        store.noted(number, id, isWatched: isWatched)
+        // Its end may have come before its id.
+        store.saw(rid, room.rows)
+    }
+
+    func returned(_ number: Int) {
+        guard !isDropped else { return }
+        store.returned(number, rid, composer.whole)
+        changed()
+    }
+
+    // From the room's line
+
+    func saw(_ room: TimelineSnapshot) {
+        store.saw(rid, room.header)
+        store.saw(rid, room.rows)
+    }
+
+    func discarded(_ id: String) { if let number = store.number(rid, id: id) { store.ended(number) } }
+
+    func watched(_ on: Bool) {
+        isWatched = on
+        if !on { store.unwatched(rid) }
+    }
+
+    /// What is known of the room's encryption may have changed.
+    func secrecyChanged() {
+        guard !isDropped else { return }
+        let isSecret = store.secrecy(rid) == .secret
+        if composer.isInMemoryOnly != isSecret { composer.isInMemoryOnly = isSecret }
+        followed()
+    }
+
+    // The page
+
+    func open(_ calls: any RoomCalls, tracker: CallTracker, room: @escaping @MainActor () -> TimelineSnapshot?) {
+        guard !isDropped else { return }
+        followed()
+        coreDraft.open(calls)
+        unsent = Unsent(self, calls, tracker: tracker, clock: clock, isOnline: isOnline, room: room, log: log)
+        unsent?.go()
+    }
+
+    func look(_ room: TimelineSnapshot) { unsent?.look(room) }
+
+    /// The room is about to be left.
+    func close() {
+        coreDraft.close()
+        unsent?.end()
+        unsent = nil
+        if composer.isUnconfirmed { composer.isUnconfirmed = false }
+    }
+
+    func giveDraft() { coreDraft.give() }
+
+    func drop() {
+        isDropped = true
+        coreDraft.drop()
+        close()
+    }
+
+    // For `Unsent`
+
+    var left: [TextStore.Message] { isDropped ? [] : store.left(rid) }
+
+    func isUnconfirmed(_ on: Bool) { if !isDropped, composer.isUnconfirmed != on { composer.isUnconfirmed = on } }
+
+    /// The server has the message.
+    func found(_ message: TextStore.Message) { store.ended(message.number) }
+
+    /// Its text stands in the field again.
+    func comesBack(_ message: TextStore.Message, isCertain: Bool) {
+        composer.returns(message.text, isCertain: isCertain)
+        returned(message.number)
+    }
+}
+
+extension RoomTexts: CustomReflectable {
+    nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
+}

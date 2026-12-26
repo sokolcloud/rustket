@@ -8,8 +8,12 @@ import os
 enum CoreFactory {
     @MainActor
     static func make(pictures: AvatarLoader, log: @escaping @Sendable (String) -> Void) throws -> AppModel {
-        try AppModel(log: log, window: BrowserSession(), pictures: pictures, sendingTime: SystemTime()) {
-            let rustket = try Rustket.withAppleKeychain(dirs: try HostFolders.make(), accessGroup: nil)
+        let dirs = try HostFolders.make()
+        return try AppModel(
+            log: log, window: BrowserSession(), pictures: pictures, sendingTime: SystemTime(),
+            texts: HostFolders.texts(dirs)
+        ) {
+            let rustket = try Rustket.withAppleKeychain(dirs: dirs, accessGroup: nil)
             if ownsKeychain { rustket.cleanFirstStart() }
             return rustket
         }
