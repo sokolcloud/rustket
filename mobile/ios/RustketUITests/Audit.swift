@@ -156,6 +156,12 @@ extension Walk {
                 // Its countdown draws it anew each second. iOS 26 says so of its texts in some audits and not in others,
                 // iOS 27 in none of 100, also of a slowed app. They do grow: `StripTextSizeTests`.
                 try note(name, type, issue.words, "\(place) (the strip, before iOS 27)")
+            } else if issue.type == .dynamicType, Self.isBefore27, let part = issue.place,
+                isEither({ $0.isNumberToNewest(part) })
+            {
+                // Said once, by iOS 26.5. The button comes and goes with the text size, which the audit changes. The
+                // number does grow: `NewestTextSizeTests`.
+                try note(name, type, issue.words, "\(place) (the button to the newest message, before iOS 27)")
             } else if issue.type == .dynamicType, shown.hasAlert {
                 // Its words grow, but not at every size.
                 try note(name, type, issue.words, "\(place) (the system's alert)")
@@ -198,7 +204,7 @@ extension Walk {
         "12": (textClipped: 51, dynamicType: 9),
         "13": (textClipped: 53, dynamicType: 14),
         "14": (textClipped: 9, dynamicType: 9),
-        "15": (textClipped: 34, dynamicType: 9),
+        "15": (textClipped: 45, dynamicType: 9),
         "16": (textClipped: 9, dynamicType: 9),
         "17": (textClipped: 17, dynamicType: 9),
         "18": (textClipped: 110, dynamicType: 21),

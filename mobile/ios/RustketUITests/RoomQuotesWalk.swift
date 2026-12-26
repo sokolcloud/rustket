@@ -101,16 +101,40 @@ final class RoomQuotesWalk: XCTestCase {
             .min { $0.height < $1.height }
     }
 
+    /// Where the finger goes, once nothing lies over it: at the largest text the composer leaves the list a few lines,
+    /// and what is asked for can be under the bar.
+    @MainActor
+    private func reach(
+        _ what: String, _ walk: Walk, _ point: @MainActor () throws -> CGPoint
+    ) async throws -> XCUICoordinate {
+        // The list goes on by itself when the finger leaves it, also after a pause: by some 160 points at the usual
+        // speed. So it goes slowly, and half as far each time it has gone past the point.
+        var (most, last) = (CGFloat.infinity, CGFloat.zero)
+        for _ in 0..<10 {
+            let (point, free) = (try point(), walk.free)
+            if free.insetBy(dx: 0, dy: 4).contains(point) {
+                return walk.app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: point.x, dy: point.y))
+            }
+            let away = free.midY - point.y
+            if away * last < 0 { most = abs(last) / 2 }
+            // Shorter ones are taps.
+            let distance = max(min(abs(away), free.height * 0.7, most), 24)
+            last = away < 0 ? -distance : distance
+            walk.drag(by: last, in: free, velocity: .slow)
+            try await walk.needRest()
+        }
+        throw Walk.Stuck(what: "\(what): cannot be reached")
+    }
+
     /// Taps there, finds the message, and goes back.
     @MainActor
     private func expect(
-        _ end: End, _ what: String, _ walk: Walk, _ server: Mock.Server, line: UInt = #line, _ point: CGPoint,
-        by touch: @MainActor (XCUICoordinate) -> Void = { $0.tap() }
+        _ end: End, _ what: String, _ walk: Walk, _ server: Mock.Server, line: UInt = #line,
+        at point: @MainActor () throws -> CGPoint, by touch: @MainActor (XCUICoordinate) -> Void = { $0.tap() }
     ) async throws {
         let asked = try await lookedFor(walk, server)
-        touch(
-            walk.app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: point.x, dy: point.y)))
+        touch(try await reach(what, walk, point))
         try await walk.need("\(what): no other room") {
             walk.element("room.title").exists && walk.element("room.title").label != "formatting"
         }
@@ -137,26 +161,33 @@ final class RoomQuotesWalk: XCTestCase {
             within: { [self.quote(.inner, of: $0, "Leo", [self.line("inner")])] })
         func at(_ words: String) throws -> CGRect { try XCTUnwrap(place(walk, words), "not there") }
         for above in [2, 8, 14] as [CGFloat] {
-            let last = try at("the last line")
-            let point = CGPoint(x: last.minX + 24, y: last.maxY - above)
-            try await expect(.outer, "\(above) above its end", walk, server, point)
+            try await expect(.outer, "\(above) above its end", walk, server) {
+                let last = try at("the last line")
+                return CGPoint(x: last.minX + 24, y: last.maxY - above)
+            }
         }
-        // At the largest text the author can lie under the bar.
-        let (first, top) = (try at("one"), try XCTUnwrap(walk.frame.free).lowerBound)
-        let start = CGPoint(x: first.minX + 12, y: max(first.minY, top) + 6)
-        try await expect(.outer, "its first line", walk, server, start)
-        let bar = CGPoint(x: try at("the last line").minX - 9, y: try at("Leo").midY)
-        try await expect(.outer, "its bar beside the inner one", walk, server, bar)
-        let last = try at("the last line")
-        try await expect(.outer, "right of its words", walk, server, CGPoint(x: last.maxX + 12, y: last.midY))
+        try await expect(.outer, "its first line", walk, server) {
+            let first = try at("one")
+            return CGPoint(x: first.minX + 12, y: first.minY + 6)
+        }
+        try await expect(.outer, "its bar beside the inner one", walk, server) {
+            CGPoint(x: try at("the last line").minX - 9, y: try at("Leo").midY)
+        }
+        try await expect(.outer, "right of its words", walk, server) {
+            let last = try at("the last line")
+            return CGPoint(x: last.maxX + 12, y: last.midY)
+        }
 
         for below in [4, 20] as [CGFloat] {
-            let leo = try at("Leo")
-            let point = CGPoint(x: leo.minX + 12, y: leo.minY + below)
-            try await expect(.inner, "the inner one, \(below) below its beginning", walk, server, point)
+            try await expect(.inner, "the inner one, \(below) below its beginning", walk, server) {
+                let leo = try at("Leo")
+                return CGPoint(x: leo.minX + 12, y: leo.minY + below)
+            }
         }
-        let words = try at("inner")
-        try await expect(.inner, "right of its words", walk, server, CGPoint(x: words.maxX + 12, y: words.midY))
+        try await expect(.inner, "right of its words", walk, server) {
+            let words = try at("inner")
+            return CGPoint(x: words.maxX + 12, y: words.midY)
+        }
         // Last: its audit changes the text size, and the place of the scroll with it.
         try await walk.shoot("quotes-01")
     }
@@ -167,12 +198,15 @@ final class RoomQuotesWalk: XCTestCase {
             last: { self.line("a link here", link: $0.address + End.link.path) },
             within: { [self.quote(.inner, of: $0, "Leo", [self.line("inner")])] })
         for share in [0.3, 0.9] as [CGFloat] {
-            let link = try walk.link(in: "row.\(Self.row)", to: "msg=demo-long-h200").frame
-            let point = CGPoint(x: link.minX + min(40, link.width / 2), y: link.minY + link.height * share)
-            try await expect(.link, "\(share) of the link", walk, server, point)
+            try await expect(.link, "\(share) of the link", walk, server) {
+                let link = try walk.link(in: "row.\(Self.row)", to: "msg=demo-long-h200").frame
+                return CGPoint(x: link.minX + min(40, link.width / 2), y: link.minY + link.height * share)
+            }
         }
-        let leo = try XCTUnwrap(place(walk, "Leo"))
-        try await expect(.inner, "the one below it", walk, server, CGPoint(x: leo.minX + 12, y: leo.minY + 6))
+        try await expect(.inner, "the one below it", walk, server) {
+            let leo = try XCTUnwrap(place(walk, "Leo"))
+            return CGPoint(x: leo.minX + 12, y: leo.minY + 6)
+        }
     }
 
     /// At the end of a room each message that comes moves the row up. The quote counts on which the finger came down.
@@ -183,14 +217,17 @@ final class RoomQuotesWalk: XCTestCase {
             last: { _ in self.line("the last line") },
             within: { [self.quote(.inner, of: $0, "Leo", [self.line("inner")])] })
         for delay in [300, 450, 600, 200, 750] {
-            let words = try XCTUnwrap(place(walk, "inner"), "not there")
             let (mark, mock) = (try await walk.needRest(), walk.mock)
             let new = Task.detached {
                 try await Task.sleep(for: .milliseconds(delay))
                 try await mock.message(server, in: "demo-blocks", from: "leo", "one more")
             }
-            let point = CGPoint(x: words.minX + 12, y: words.midY)
-            try await expect(.inner, "a message after \(delay) ms", walk, server, point) { $0.press(forDuration: 0.7) }
+            try await expect(.inner, "a message after \(delay) ms", walk, server) {
+                let words = try XCTUnwrap(place(walk, "inner"), "not there")
+                return CGPoint(x: words.minX + 12, y: words.midY)
+            } by: {
+                $0.press(forDuration: 0.7)
+            }
             try await new.value
             let tops = try walk.seen(since: mark).filter { $0.finger != nil }.compactMap {
                 $0.line("m:\(Self.row)")?.top
@@ -213,15 +250,13 @@ final class RoomQuotesWalk: XCTestCase {
             let first = try XCTUnwrap(place(walk, "one"), "not there")
             return CGPoint(x: first.minX + 12, y: first.midY)
         }
-        let start = try point()
-        walk.app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: start.x, dy: start.y)).tap()
+        try await reach("its first line", walk, point).tap()
         try await walk.need("the tap does not show it") { self.place(walk, "under the mat") != nil }
         try await walk.needRest()
         XCTAssertEqual(walk.element("room.title").label, "formatting")
         let now = try await lookedFor(walk, server)
         XCTAssertEqual(now, asked, "it leads elsewhere too")
-        try await expect(.outer, "the second tap", walk, server, try point())
+        try await expect(.outer, "the second tap", walk, server, at: point)
     }
 
     /// What does nothing by itself is a part of the quote.
@@ -237,14 +272,10 @@ final class RoomQuotesWalk: XCTestCase {
         let (walk, server) = try await atQuotes(
             last: { _ in self.line("look at this") }, within: { _ in [picture, sound, card, bare] })
         for words in ["no message", "words of it", "a card", "song.mp3", "photo.png", "look at this"] {
-            var place = try XCTUnwrap(place(walk, words), "\(words): not there")
-            let free = try XCTUnwrap(walk.frame.free)
-            if place.midY < free.lowerBound + 8 {
-                walk.scroll(older: true)
-                try await walk.needRest()
-                place = try XCTUnwrap(self.place(walk, words), "\(words): not there")
+            try await expect(.outer, words, walk, server) {
+                let place = try XCTUnwrap(place(walk, words), "\(words): not there")
+                return CGPoint(x: place.minX + 20, y: place.midY)
             }
-            try await expect(.outer, words, walk, server, CGPoint(x: place.minX + 20, y: place.midY))
         }
         try await walk.shoot("quotes-02-parts")
     }

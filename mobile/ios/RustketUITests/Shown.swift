@@ -95,6 +95,12 @@ struct Shown {
                 && strip.contains { $0.insetBy(dx: -1, dy: -1).contains(part.frame) }
     }
 
+    /// The number in the button to the newest message, by its place: the audit names the text inside.
+    func isNumberToNewest(_ part: Part) -> Bool {
+        part.id.isEmpty && part.type == .staticText && !part.label.isEmpty && part.label.allSatisfy(\.isNumber)
+            && controls.contains { $0.id == "button.newest" && $0.frame.insetBy(dx: -1, dy: -1).contains(part.frame) }
+    }
+
     private mutating func add(
         _ element: any XCUIElementSnapshot, inKeyboard: Bool, inMenu: Bool, inSearch: Bool, inRow: Bool
     ) {
