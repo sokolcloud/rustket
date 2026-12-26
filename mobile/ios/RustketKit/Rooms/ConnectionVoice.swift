@@ -29,8 +29,8 @@ public enum ConnectionKind: Hashable, Sendable {
     }
 }
 
-/// What a person was told of one account's connection. A state is offered to `next` once it held for
-/// `wait`.
+/// What a person was told of one account's connection. A state is offered to `next` once its `key` held
+/// for `Key.wait`.
 @MainActor
 @Observable
 public final class ConnectionSaid {
@@ -38,36 +38,55 @@ public final class ConnectionSaid {
     public struct Key: Equatable, Sendable, Unprinted {
         public let kind: ConnectionKind
         public let sentence: LocalizedText?
-        public let delay: Duration
-        public let taps: Int
+        /// As long as it must hold before it is said; nil: nothing is judged.
+        public let wait: Duration?
+        /// Each starts the wait anew.
+        let taps: Int
     }
+
+    /// How far the try of a tap on "Retry" is; `ended`: its outcome is not judged yet.
+    private enum Asked { case no, tapped, runs, ended }
 
     /// The taps on "Retry": the state after one is judged again, also when it never changed.
     private var taps = 0
     /// The last thing said that is not over; nil: connected, as far as the person knows.
     @ObservationIgnored private var told: (kind: ConnectionKind, sentence: LocalizedText?)?
-    /// "Retry" was tapped and its outcome not judged yet.
-    @ObservationIgnored private var asked = false
+    @ObservationIgnored private var asked = Asked.no
 
     init() {}
 
+    /// Asked for each state as it comes; the same one gives the same answer. It waits as long as the strip.
+    /// After a tap nothing is judged while the try runs, and its end is said after a moment. Nor before the
+    /// first repeat after a loss, whose begin starts the wait: most losses heal in it.
     public func key(_ state: AccountSnapshot) -> Key {
+        var runs = false
+        var isFirst = false
+        if state.phase == .signedIn, case .reconnecting(let attempt, let ms, _) = state.connection {
+            runs = ms == nil
+            isFirst = attempt <= 1
+        }
+        if runs, asked == .tapped { asked = .runs }
+        if !runs, asked == .runs { asked = .ended }
+        if asked != .no { isFirst = false }
         let kind = ConnectionKind.of(state)
-        // "Connected" is true at once, also while saved data is still on screen.
-        let delay = kind == .online ? .zero : ListRules.stripDelay(state)
-        return Key(kind: kind, sentence: kind.sentence(state), delay: delay, taps: taps)
-    }
-
-    /// As long as the strip waits, and after a tap time for its try.
-    public func wait(_ key: Key) -> Duration {
-        asked && key.kind != .online ? max(key.delay, ListRules.quiet) : key.delay
+        let wait: Duration?
+        if kind == .online {
+            // True at once, also while saved data is still on screen.
+            wait = .zero
+        } else if asked == .runs || isFirst && !runs {
+            wait = nil
+        } else {
+            let delay = ListRules.stripDelay(state)
+            wait = asked == .no ? delay : max(delay, ListRules.quiet)
+        }
+        return Key(kind: kind, sentence: kind.sentence(state), wait: wait, taps: taps)
     }
 
     /// The sentence to say; nil: nothing is said.
     public func next(_ key: Key) -> LocalizedText? {
         // What was said still stands when the app comes back.
         if key.kind == .quiet { return nil }
-        asked = false
+        asked = .no
         let before = told
         if key.kind == .online {
             told = nil
@@ -83,13 +102,13 @@ public final class ConnectionSaid {
     /// The session ended: whoever signs in next was told nothing.
     func drop() {
         told = nil
-        asked = false
+        asked = .no
     }
 
     /// "Retry" was tapped and "Connecting…" said for it.
     public func tapped() {
         told = (.connecting, nil)
-        asked = true
+        asked = .tapped
         taps += 1
     }
 }

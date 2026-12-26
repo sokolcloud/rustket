@@ -826,6 +826,259 @@ fn reconnect_and_network_change_do_nothing_while_suspended() {
     assert_eq!(mock.ddp_connections(), connections + 1);
 }
 
+/// A lost connection's attempt and whether it is waited for (else it runs).
+fn lost(s: &AccountSnapshot) -> Option<(u32, bool)> {
+    match s.connection {
+        Connection::Reconnecting {
+            attempt,
+            retry_in_ms,
+            ..
+        } => Some((attempt, retry_in_ms.is_some())),
+        _ => None,
+    }
+}
+
+/// The tries of the states after the first `from`, from the first that is
+/// not online to the last before the next that is; each must be lost.
+fn tries(rec: &Recorder, from: usize) -> Vec<(u32, bool)> {
+    let seen = rec.seen.lock().unwrap();
+    let mut tries: Vec<_> = seen.states[from..]
+        .iter()
+        .skip_while(|s| s.connection == Connection::Online)
+        .take_while(|s| s.connection != Connection::Online)
+        .map(|s| lost(s).unwrap_or_else(|| panic!("left the row: {:?}", s.connection)))
+        .collect();
+    tries.dedup();
+    tries
+}
+
+/// The DDP socket `idx` waits for its `connected`, then breaks off.
+fn fail_try(mock: &MockRc, idx: usize) {
+    mock.wait_ddp(|i, f| i == idx && f["msg"] == "connect");
+    mock.kill();
+}
+
+/// A server that is away for several tries is one state from the loss to the
+/// return: lost, with the next try waited for or running. "Retry now" does
+/// not end it and leaves a running try alone; between two tries it starts one
+/// at once, and the tries are counted anew once that one failed.
+#[test]
+fn a_lost_connection_stays_lost_until_it_is_back() {
+    let mock = MockRc::start();
+    let (_rk, account, rec) = signed_in(&mock, "life-row");
+    let gate = Gate::new();
+    mock.hold_connected(&gate);
+    let from = seen(&rec);
+    let wait = |tried: (u32, bool)| {
+        wait_after(&rec, from, &format!("{tried:?}"), |s| {
+            lost(s) == Some(tried)
+        });
+    };
+    mock.kill();
+    for attempt in 1..=3 {
+        wait((attempt, true));
+        wait((attempt, false));
+        if attempt < 3 {
+            fail_try(&mock, attempt as usize);
+        }
+    }
+    mock.wait_ddp(|i, f| i == 3 && f["msg"] == "connect");
+    // Were the try begun anew, its failure would be the first again.
+    account.reconnect();
+    fail_try(&mock, 3);
+    wait((4, true));
+    assert_eq!(mock.ddp_connections(), 4);
+    account.reconnect();
+    wait((4, false));
+    let retried = seen(&rec);
+    fail_try(&mock, 4);
+    wait_after(&rec, retried, "counted anew", |s| {
+        lost(s) == Some((1, true))
+    });
+    gate.open();
+    wait_after(&rec, retried, "online again", online);
+    let mut seen = tries(&rec, from);
+    // The last try, which succeeds at once, may show or not.
+    if seen.last() == Some(&(1, false)) {
+        seen.pop();
+    }
+    assert_eq!(
+        seen,
+        [
+            (1, true),
+            (1, false),
+            (2, true),
+            (2, false),
+            (3, true),
+            (3, false),
+            (4, true),
+            (4, false),
+            (1, true),
+        ]
+    );
+}
+
+/// "Retry now" once a second while the server takes longer than that to
+/// answer: the try that runs is the one that gets through, for a session that
+/// was lost and for one that starts.
+#[test]
+fn tapping_retry_again_and_again_does_not_keep_a_slow_server_away() {
+    let taps = |account: &Arc<Account>, mock: &MockRc| {
+        let connections = mock.ddp_connections();
+        for _ in 0..3 {
+            account.reconnect();
+            // Only a window in which nothing may happen.
+            std::thread::sleep(Duration::from_secs(1));
+            assert_eq!(mock.ddp_connections(), connections);
+        }
+    };
+    let gate = Gate::new();
+    let mock = MockRc::start();
+    let (_rk, account, rec) = signed_in(&mock, "life-taps");
+    mock.hold_connected(&gate);
+    let from = seen(&rec);
+    mock.kill();
+    wait_after(&rec, from, "the first try", |s| lost(s) == Some((1, false)));
+    mock.wait_ddp(|i, f| i == 1 && f["msg"] == "connect");
+    taps(&account, &mock);
+    let tapped = seen(&rec);
+    gate.open();
+    wait_after(&rec, tapped, "online again", online);
+    assert_eq!(mock.ddp_connections(), 2);
+
+    let gate = Gate::new();
+    let mock = MockRc::start();
+    let (_rk, account, _dirs) = account_on(&mock, "life-taps-start");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    mock.hold_connected(&gate);
+    assert_eq!(login(&account, "alice", "pw"), Ok(LoginOutcome::SignedIn));
+    mock.wait_ddp(|i, f| i == 0 && f["msg"] == "connect");
+    taps(&account, &mock);
+    gate.open();
+    wait_after(&rec, 0, "online", online);
+    assert_eq!(mock.ddp_connections(), 1);
+}
+
+/// A try whose server never answers is not held on to: a network change
+/// starts it anew, a suspension and a sign-out end it.
+#[test]
+fn a_hanging_try_ends_with_the_network_the_suspension_and_the_sign_out() {
+    let mock = MockRc::start();
+    let (rk, account, rec) = signed_in(&mock, "life-hang");
+    let gate = Gate::new();
+    mock.hold_connected(&gate);
+    let from = seen(&rec);
+    let hangs = |idx: usize| mock.wait_ddp(|i, f| i == idx && f["msg"] == "connect");
+    mock.kill();
+    wait_after(&rec, from, "the first try", |s| lost(s) == Some((1, false)));
+    hangs(1);
+    rk.network_changed(true);
+    mock.wait_ddp_end(1);
+    hangs(2);
+    assert_eq!(suspend(&rk), Ok(()));
+    mock.wait_ddp_end(2);
+    rk.resume();
+    hangs(3);
+    assert_eq!(logout(&account), Ok(()));
+    mock.wait_ddp_end(3);
+    assert_eq!(mock.ddp_connections(), 4);
+}
+
+/// The same for a session that starts, its first try and one after a failed
+/// one: the network change starts it anew at once and does not end the row.
+#[test]
+fn a_network_change_starts_a_hanging_start_anew() {
+    let mock = MockRc::start();
+    let gate = Gate::new();
+    mock.hold_connected(&gate);
+    let (rk, account, _dirs) = account_on(&mock, "life-hang-start");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    let hangs = |idx: usize| mock.wait_ddp(|i, f| i == idx && f["msg"] == "connect");
+    assert_eq!(login(&account, "alice", "pw"), Ok(LoginOutcome::SignedIn));
+    hangs(0);
+    rk.network_changed(true);
+    mock.wait_ddp_end(0);
+    hangs(1);
+    assert_eq!(account.state().connection, Connection::Connecting);
+
+    // The return forgets when the account last acted on a change.
+    assert_eq!(suspend(&rk), Ok(()));
+    let from = seen_suspended(&rec);
+    rk.resume();
+    hangs(2);
+    mock.kill();
+    wait_after(&rec, from, "its second try", |s| {
+        lost(s) == Some((1, false))
+    });
+    hangs(3);
+    let changed = seen(&rec);
+    rk.network_changed(true);
+    mock.wait_ddp_end(3);
+    hangs(4);
+    gate.open();
+    wait_after(&rec, changed, "online", online);
+    assert!(tries(&rec, changed).iter().all(|t| *t == (1, false)));
+    assert_eq!(mock.ddp_connections(), 5);
+}
+
+/// The same for a session that does not come up: the sign-in's first try is
+/// `Connecting`, each later one keeps the reason of the one before it, also
+/// after "Retry now". A suspension ends the row.
+#[test]
+fn a_session_that_cannot_start_is_lost_from_its_first_failed_try_on() {
+    let mock = MockRc::start();
+    let (rk, account, _dirs) = account_on(&mock, "life-row-start");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    let gate = Gate::new();
+    mock.hold_connected(&gate);
+    assert_eq!(login(&account, "alice", "pw"), Ok(LoginOutcome::SignedIn));
+    mock.wait_ddp(|i, f| i == 0 && f["msg"] == "connect");
+    assert_eq!(account.state().connection, Connection::Connecting);
+
+    let from = seen(&rec);
+    let wait = |from: usize, tried: (u32, bool)| {
+        wait_after(&rec, from, &format!("{tried:?}"), |s| {
+            lost(s) == Some(tried)
+        })
+        .connection
+    };
+    let reason = |c: Connection| match c {
+        Connection::Reconnecting { reason, .. } => reason.expect("no reason"),
+        other => panic!("{other:?}"),
+    };
+    fail_try(&mock, 0);
+    let first = reason(wait(from, (1, true)));
+    assert_eq!(reason(wait(from, (1, false))), first);
+    fail_try(&mock, 1);
+    wait(from, (2, true));
+    account.reconnect();
+    wait(from, (2, false));
+    let retried = seen(&rec);
+    fail_try(&mock, 2);
+    wait(retried, (1, true));
+    {
+        let seen = rec.seen.lock().unwrap();
+        let mut states = seen.states[from..]
+            .iter()
+            .skip_while(|s| s.connection == Connection::Connecting);
+        assert!(states.all(|s| lost(s).is_some()));
+    }
+
+    assert_eq!(suspend(&rk), Ok(()));
+    let from = seen_suspended(&rec);
+    let connections = mock.ddp_connections();
+    rk.resume();
+    mock.wait_ddp(|i, f| i >= connections && f["msg"] == "connect");
+    assert_eq!(account.state().connection, Connection::Connecting);
+    gate.open();
+    wait_after(&rec, from, "online", online);
+    let states = &rec.seen.lock().unwrap().states;
+    assert!(states[from..].iter().all(|s| lost(s).is_none()));
+}
+
 #[test]
 fn network_change_restarts_a_backing_off_start_and_a_waiting_sync_retry() {
     // A start waiting in its backoff starts again: its attempts count anew.
@@ -840,6 +1093,8 @@ fn network_change_restarts_a_backing_off_start_and_a_waiting_sync_retry() {
     let from = seen(&rec);
     rk.network_changed(true);
     wait_after(&rec, from, "a new first attempt", reconnecting(1));
+    // Its first try did not leave the row.
+    tries(&rec, from);
     mock.refuse(false);
 
     // A sync waiting for its retry runs now. Its timer waits an hour: only

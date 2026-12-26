@@ -271,7 +271,20 @@ data class StatusLine(
     val text: LocalizedText,
     val detail: LocalizedText? = null,
     val retry: Boolean = false,
-)
+    /**
+     * At a lost connection's first attempt, whose reason [text] leaves out: the sentence with the
+     * reason, as it stands from the second attempt on. The strip keeps the room for it. Null:
+     * [text] takes its own.
+     */
+    val textRoom: LocalizedText? = null,
+) {
+    /**
+     * Of a lost connection: the longest text its detail can be. The strip keeps the room for it,
+     * whether the countdown or "Connecting…" stands there. Null: the detail takes its own.
+     */
+    val detailRoom: LocalizedText?
+        get() = if (retry && detail != null) text("mobile.connection.next_attempt", "count" to Countdown.WIDEST) else null
+}
 
 object StatusText {
     /** Why the server signed the account out, shown above the login form. */
@@ -291,7 +304,8 @@ object StatusText {
 
     /**
      * The connection as the facade reports it. [elapsedMs] is the time since the snapshot was
-     * published (its `retry_in_ms` counts from then).
+     * published (its `retry_in_ms` counts from then). A lost connection always has a detail, the
+     * countdown or that a try runs, so that its line keeps its height from try to try.
      */
     fun connection(phase: AccountPhase, connection: Connection, elapsedMs: Long): StatusLine = when {
         phase is AccountPhase.Suspended -> StatusLine(text("mobile.connection.suspended"))
@@ -299,14 +313,19 @@ object StatusText {
         connection is Connection.Connecting -> StatusLine(text("connection.connecting"))
         connection is Connection.Online -> StatusLine(text("mobile.connection.online"))
         connection is Connection.Reconnecting -> {
-            val attempt = connection.attempt.toString()
+            val reason = connection.reason
+            fun because(why: ErrorInfo, attempt: UInt) =
+                text("connection.reconnecting_reason", "error" to ErrorText.of(why), "attempt" to attempt.toString())
             // The reason from the second attempt on, as the desktop: a one-off failure does
             // not flash an error (docs/mobile.md, "Account state"). One that does not pass by
             // itself at once.
-            val line = connection.reason?.takeIf { connection.attempt >= 2u || standing(it) }?.let {
-                text("connection.reconnecting_reason", "error" to ErrorText.of(it), "attempt" to attempt)
-            } ?: text("connection.reconnecting", "attempt" to attempt)
-            StatusLine(line, nextAttempt(connection.retryInMs, elapsedMs), retry = true)
+            val said = reason?.takeIf { connection.attempt >= 2u || standing(it) }?.let { because(it, connection.attempt) }
+            StatusLine(
+                said ?: text("connection.reconnecting", "attempt" to connection.attempt.toString()),
+                nextAttempt(connection.retryInMs, elapsedMs) ?: text("connection.connecting"),
+                retry = true,
+                textRoom = if (said == null) reason?.let { because(it, 2u) } else null,
+            )
         }
         connection is Connection.Failed ->
             StatusLine(text("connection.failed", "error" to ErrorText.of(connection.error)), retry = true)
@@ -415,6 +434,12 @@ object LoginText {
 }
 
 object Countdown {
+    /**
+     * The seconds whose wording is the longest of a countdown, in every language: the pauses are
+     * at most 60 s, and Russian's word after 52 is longer than the one after 60.
+     */
+    const val WIDEST = 52L
+
     /** Whole seconds left of [retryInMs] after [elapsedMs], rounded up; 0 once it has passed. */
     fun secondsLeft(retryInMs: ULong, elapsedMs: Long): Long {
         val left = retryInMs.toSafeLong() - elapsedMs.coerceAtLeast(0)

@@ -38,7 +38,8 @@ struct HomeStack: View {
         }
         // The connection's one voice.
         .task(id: connection) {
-            do { try await Task.sleep(for: account.said.wait(connection)) } catch { return }
+            guard let wait = connection.wait else { return }
+            do { try await Task.sleep(for: wait) } catch { return }
             if let sentence = account.said.next(connection) { Say.sentence(sentence, in: texts) }
         }
     }

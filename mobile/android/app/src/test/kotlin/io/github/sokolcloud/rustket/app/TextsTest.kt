@@ -243,9 +243,9 @@ class TextsTest {
         assertEquals("connection.reconnecting_reason", reason.text.key)
         // The first attempt's reason is not shown (the desktop's rule): a one-off failure.
         assertEquals("connection.reconnecting", StatusText.connection(signedIn, Connection.Reconnecting(1u, null, why), 0).text.key)
-        assertNull("no countdown without retry_in_ms", reason.detail)
-        // The countdown is gone once the time has passed.
-        assertNull(StatusText.connection(signedIn, Connection.Reconnecting(3u, 1_000u, null), 1_000).detail)
+        // The line keeps its two parts while a try runs, and once the time of the next has come.
+        assertEquals("connection.connecting", reason.detail?.key)
+        assertEquals("connection.connecting", StatusText.connection(signedIn, Connection.Reconnecting(3u, 1_000u, null), 1_000).detail?.key)
 
         val failed = StatusText.connection(signedIn, Connection.Failed(ErrorInfo(ErrorKind.Network, null)), 0)
         assertEquals("connection.failed", failed.text.key)

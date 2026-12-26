@@ -65,7 +65,7 @@ final class StripModelTests: XCTestCase {
                 detail(model) != L10n.mobile_connection_next_attempt(count: Int64(count))
             }
         }
-        XCTAssertNil(detail(model))
+        XCTAssertEqual(detail(model), L10n.connection_connecting)
         XCTAssertTrue(model.isShown)
         try await waitUntil("no wait") { clock.waits.isEmpty }
         show(.reconnecting(attempt: 3, retryInMs: 8000, reason: why), model)

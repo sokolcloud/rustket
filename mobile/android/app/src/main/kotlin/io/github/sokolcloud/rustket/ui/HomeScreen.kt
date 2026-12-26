@@ -50,7 +50,7 @@ fun AccountScreen(
     padding: PaddingValues,
 ) {
     val snapshot = timed.snapshot
-    val counting = snapshot.connection is Connection.Reconnecting || snapshot.sync is SyncStatus.Retrying
+    val counting = (snapshot.connection as? Connection.Reconnecting)?.retryInMs != null || snapshot.sync is SyncStatus.Retrying
     val now = rememberNow(core.clock, enabled = counting)
     val elapsed = (now - timed.receivedAtMs).coerceAtLeast(0)
     val connection = StatusText.connection(snapshot.phase, snapshot.connection, elapsed)

@@ -785,6 +785,7 @@ class AccessibilityTest {
 
     private val timeout = ErrorInfo(ErrorKind.Timeout, null)
     private val lost = account(Connection.Reconnecting(1u, 1_000u, timeout))
+    private val trying = account(Connection.Reconnecting(1u, null, timeout))
     private val connecting = account(Connection.Connecting)
     private val online = account(Connection.Online)
     private val failed = account(Connection.Failed(timeout))
@@ -797,7 +798,8 @@ class AccessibilityTest {
             connecting to (ConnectionKind.CONNECTING to "connection.connecting"),
             account(Connection.Offline) to (ConnectionKind.LOST to "mobile.connection.lost"),
             lost to (ConnectionKind.LOST to "mobile.connection.lost"),
-            // Neither the attempt nor the reason nor the seconds.
+            // Neither the attempt nor the reason nor the seconds, nor that a try runs.
+            trying to (ConnectionKind.LOST to "mobile.connection.lost"),
             account(Connection.Reconnecting(7u, 9_000u, timeout)) to (ConnectionKind.LOST to "mobile.connection.lost"),
             failed to (ConnectionKind.FAILED to "connection.failed"),
             suspended to (ConnectionKind.QUIET to null),
@@ -809,26 +811,50 @@ class AccessibilityTest {
         }
     }
 
-    /** The states as they come, each with how long it lasts; "Retry" is a tap. What is said, as [ConnectionSay] does it. */
-    private fun ConnectionSaid.says(vararg states: Pair<AccountSnapshot, Long>): List<String> = states.mapNotNull { (s, lasts) ->
-        val kind = SpokenRules.connectionKind(s)
-        val words = SpokenRules.connectionText(s)
-        if (lasts < waitMs(kind, ListRules.stripDelayMs(s)) || !next(kind, words)) null else words?.key
+    /** The states as they come, each with how long it lasts. What is said and when, as [ConnectionSay] does it: an equal key's wait goes on. */
+    private fun ConnectionSaid.saysAt(vararg states: Pair<AccountSnapshot, Long>): List<Pair<Long, String?>> {
+        val out = mutableListOf<Pair<Long, String?>>()
+        var waits: ConnectionSaid.Key? = null
+        var (now, since) = 0L to 0L
+        var judged = false
+        for ((state, lasts) in states) {
+            val key = key(state)
+            assertEquals(key, key(state))
+            if (key != waits) {
+                waits = key
+                since = now
+                judged = false
+            }
+            now += lasts
+            val due = since + (key.waitMs ?: continue)
+            if (judged || now < due) continue
+            judged = true
+            if (next(key)) out += due to key.text?.key
+        }
+        return out
     }
+
+    private fun ConnectionSaid.says(vararg states: Pair<AccountSnapshot, Long>): List<String?> = saysAt(*states).map { it.second }
 
     @Test
     fun theConnectionIsSaidOnceItHeld() {
         val said = ConnectionSaid()
         // A start that connects, a loss and a return within the delay, the background and back.
-        assertEquals(emptyList<String>(), said.says(connecting to 500, online to 60_000, lost to 1_000, connecting to 500, online to 60_000))
+        assertEquals(emptyList<String>(), said.says(connecting to 500, online to 60_000, lost to 1_000, trying to 500, online to 60_000))
         assertEquals(emptyList<String>(), said.says(suspended to 60_000, connecting to 800, online to 60_000))
         // Lost, tried again and again: once; back: once.
         assertEquals(
             listOf("mobile.connection.lost", "mobile.connection.online"),
-            said.says(lost to 3_000, connecting to 5_000, account(Connection.Reconnecting(2u, 9_000u, timeout)) to 5_000, connecting to 5_000, online to 1, online to 60_000),
+            said.says(
+                lost to 3_000, trying to 5_000,
+                account(Connection.Reconnecting(2u, 9_000u, timeout)) to 5_000, account(Connection.Reconnecting(2u, null, timeout)) to 5_000,
+                online to 1, online to 60_000,
+            ),
         )
+        // The first try is still running when the loss has held.
+        assertEquals(listOf("mobile.connection.lost", "mobile.connection.online"), said.says(lost to 500, trying to 5_000, online to 1))
         // What was said stands over the background.
-        assertEquals(listOf("mobile.connection.lost", "mobile.connection.online"), said.says(lost to 3_000, suspended to 60_000, connecting to 800, online to 1))
+        assertEquals(listOf("mobile.connection.lost", "mobile.connection.online"), said.says(lost to 500, trying to 3_000, suspended to 60_000, connecting to 800, online to 1))
         // A slow start.
         assertEquals(listOf("connection.connecting", "mobile.connection.online"), said.says(connecting to 5_000, online to 1))
         // Another reason is another failure; the same one is not.
@@ -843,15 +869,51 @@ class AccessibilityTest {
         said.tapped()
         assertEquals(1, said.taps.value)
         // Not in the same breath as "Connecting…", then again.
-        assertEquals(ListRules.QUIET_STRIP_MS, said.waitMs(ConnectionKind.FAILED, 0))
+        assertEquals(ListRules.QUIET_STRIP_MS, said.key(failed).waitMs)
         assertEquals(listOf("connection.failed"), said.says(failed to 2_000))
-        assertEquals(0L, said.waitMs(ConnectionKind.FAILED, 0))
+        assertEquals(0L, said.key(failed).waitMs)
         // "Connecting…" was said by the tap.
         said.tapped()
-        assertEquals(listOf("mobile.connection.lost"), said.says(connecting to 5_000, lost to 3_000))
+        assertEquals(listOf("mobile.connection.lost"), said.says(connecting to 5_000, lost to 500, trying to 3_000))
         said.tapped()
-        assertEquals(0L, said.waitMs(ConnectionKind.ONLINE, 0))
+        assertEquals(0L, said.key(online).waitMs)
         assertEquals(listOf("mobile.connection.online"), said.says(connecting to 500, online to 1))
+        // Tapped while lost: once more, however many tries follow.
+        assertEquals(listOf("mobile.connection.lost"), said.says(lost to 500, trying to 3_000))
+        said.tapped()
+        assertEquals(listOf("mobile.connection.lost"), said.says(trying to 5_000, lost to 3_000, trying to 5_000))
+    }
+
+    /** "Connecting…" is what a person heard: nothing against it until that try has ended. */
+    @Test
+    fun afterATapNothingIsSaidWhileItsTryRuns() {
+        val third = account(Connection.Reconnecting(3u, 9_000u, timeout))
+        val itsTry = account(Connection.Reconnecting(3u, null, timeout))
+        for (before in listOf(third, itsTry)) {
+            val said = ConnectionSaid()
+            assertEquals(listOf("mobile.connection.lost"), said.says(before to 1))
+            said.tapped()
+            // The wait begins with the failure and goes on through the tries that follow.
+            val lines = said.saysAt(before to 100, itsTry to 60_000, lost to 500, trying to 700, account(Connection.Reconnecting(2u, 900u, timeout)) to 900, itsTry to 60_000)
+            assertEquals(listOf(62_100L to "mobile.connection.lost"), lines)
+        }
+        // It got through.
+        val said = ConnectionSaid()
+        said.says(third to 1)
+        said.tapped()
+        assertEquals(listOf(30_100L to "mobile.connection.online"), said.saysAt(third to 100, itsTry to 30_000, online to 1))
+    }
+
+    /** Most losses heal in the first repeat, which has the whole wait for it. */
+    @Test
+    fun aLossThatHealsInTheFirstRepeatIsNotSaid() {
+        for (before in listOf(connecting, online)) {
+            assertEquals(emptyList<Any>(), ConnectionSaid().says(before to 900, lost to 2_000, trying to 1_900, online to 60_000))
+            // Longer, or failed too: said.
+            assertEquals(listOf(4_900L to "mobile.connection.lost"), ConnectionSaid().saysAt(before to 900, lost to 2_000, trying to 5_000))
+            val second = account(Connection.Reconnecting(2u, 4_000u, timeout))
+            assertEquals(listOf(3_000L to "mobile.connection.lost"), ConnectionSaid().saysAt(before to 900, lost to 2_000, trying to 100, second to 4_000))
+        }
     }
 
     @Test

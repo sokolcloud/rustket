@@ -585,10 +585,19 @@ pub enum SignedOutReason {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum Connection {
     Offline,
+    /// A connection is made without a loss or a failed try before it: a
+    /// start, a sign-in, a return from the background, a live connection
+    /// that is made anew (a network change). The tries after a loss are
+    /// `Reconnecting`.
     Connecting,
     Online,
-    /// The connection was lost; attempt number `attempt` follows after
-    /// `retry_in_ms`, counted from when the snapshot was published.
+    /// The connection was lost, or could not be made: said from then until
+    /// the account is online again, also while a try runs. Attempt number
+    /// `attempt` follows after `retry_in_ms`, counted from when the snapshot
+    /// was published; `None`: it is running, with `attempt` and `reason` as
+    /// they were before it. `attempt` grows from try to try;
+    /// `Account.reconnect` (between two tries) and a network change start a try that keeps the
+    /// number, and are counted anew from 1 once it failed.
     /// `reason`: why the last attempt to start the session failed (for
     /// example `Server` with "WebSocket handshake answered with HTTP 404"
     /// when a proxy passes only REST); `None` while a running session

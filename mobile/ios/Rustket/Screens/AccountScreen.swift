@@ -84,7 +84,7 @@ private struct ConnectionCard: View {
 
     private var counts: Bool {
         if case .retrying = account.state.sync { return true }
-        if case .reconnecting = account.state.connection { return true }
+        if case .reconnecting(_, .some, _) = account.state.connection { return true }
         return false
     }
 

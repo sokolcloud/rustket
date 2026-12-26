@@ -2262,8 +2262,9 @@ helpers are in `ui/Common.kt`:
   failure's sentence, and "Connected" only after one of them; each once it held as long as the strip
   waits (`ListRules.stripDelayMs`), never an attempt or a second. What was said is kept with the
   account (`ConnectionSaid`): a rotation, the background and automatic attempts repeat nothing. "Retry
-  now" (`RetryButton`) says "Connecting…" at once and its outcome after two seconds, also when the
-  state never changed. The strip and the account screen have no live region.
+  now" (`RetryButton`) says "Connecting…" at once, nothing while that try runs, and how it stands two
+  seconds after its end, also when the state never changed. A loss is not said before its first repeat
+  begins, whose begin starts the wait: most heal in it. The strip and the account screen have no live region.
 - Back from a room by a key returns the focus to the room's row (`LastRoom`, `backRow`): one pane,
   the keyboard's input mode, a row on screen, once. Back from the viewer or the player returns a screen
   reader and the keyboard to the card that opened it (`LastMedia`, `readerBackFrom`), not to a quote that shows the same picture.
@@ -2637,7 +2638,9 @@ helpers are in `ui/Common.kt`:
   same two-second pause as a connection being made, so that a cold start with a network does not
   flash it), and under a reconnect, no network, a failure or a suspension "Showing saved data"
   goes below the connection's line (the time it was saved: time of day today, else date and
-  time; none when the facade gives none). While `saved_rows` is set the room shows the saved rows
+  time; none when the facade gives none). A lost connection's detail has the room of the longest
+  countdown (`StatusLine.detailRoom`) and its sentence, at the first attempt, that of the one
+  with the reason (`StatusLine.textRoom`), so the strip has one height from try to try. While `saved_rows` is set the room shows the saved rows
   instead of the first page's spinner (`TimelineRules.loadingFirst`; the top line loads, then
   fails with retry offline) and no unread bar; the first page comes with another `viewing`, so the
   rows on screen are reported again (the facade ignored the reports meanwhile). Nothing

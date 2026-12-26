@@ -122,7 +122,7 @@ class RoomListRulesTest {
     @Test
     fun theStripsCasesHoldEveryCombination() {
         val wanted = listOf("signedIn", "suspended").flatMap { phase ->
-            listOf("offline", "connecting", "online", "reconnecting 1", "reconnecting 2", "failed").flatMap { connection ->
+            listOf("offline", "connecting", "online", "reconnecting 1", "reconnecting 2", "trying 1", "trying 2", "failed").flatMap { connection ->
                 listOf("nothing saved", "saved", "saved with a time").flatMap { saved ->
                     listOf("idle", "retrying").map { sync -> listOf(phase, connection, saved, sync) }
                 }
@@ -133,7 +133,7 @@ class RoomListRulesTest {
                 is Connection.Offline -> "offline"
                 is Connection.Connecting -> "connecting"
                 is Connection.Online -> "online"
-                is Connection.Reconnecting -> "reconnecting ${c.attempt}"
+                is Connection.Reconnecting -> "${if (c.retryInMs == null) "trying" else "reconnecting"} ${c.attempt}"
                 is Connection.Failed -> "failed"
             }
             val saved = saved(case.members.value("saved"))

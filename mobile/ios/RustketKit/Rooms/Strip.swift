@@ -4,7 +4,7 @@ import RustketCore
 ///
 /// Two times: since when the state is there, which its countdowns run from, and since when the strip
 /// has had something to say without a break, which its delay runs from. A new state does not start the
-/// second again: between two attempts the session connects, and the strip would go and come.
+/// second again: when "Retry" counts the attempts from the first anew, the strip would go and come.
 struct Strip: Unprinted {
     typealias Time = ContinuousClock.Instant
 

@@ -54,6 +54,52 @@ final class StripTextSizeTests: XCTestCase {
         }
     }
 
+    /// A lost connection's strip has one height, whether a try is waited for or runs, from the first attempt to the
+    /// second, which says why, and back to the first after a "Retry now" that failed: in every language, at every
+    /// size, on the narrowest phone and beside a wide one's button.
+    func testTheStripKeepsItsHeightFromTryToTry() {
+        let details = [
+            L10n.connection_connecting, L10n.mobile_connection_next_attempt(count: 1),
+            L10n.mobile_connection_next_attempt(count: 8), L10n.mobile_connection_next_attempt(count: 52),
+            L10n.mobile_connection_next_attempt(count: 60),
+        ]
+        let reasons = [
+            ErrorInfo(kind: .network, reason: nil), ErrorInfo(kind: .timeout, reason: nil),
+            ErrorInfo(kind: .server, reason: "WebSocket handshake answered with HTTP 502"),
+        ]
+        // As the core counts them: the last is the first one again.
+        let tries: [(attempt: UInt32, retryInMs: UInt64?)] = [
+            (1, 2000), (1, nil), (2, 4000), (2, nil), (1, 2000),
+        ]
+        let rows = reasons.map { reason in
+            tries.map {
+                Connection.reconnecting(attempt: $0.attempt, retryInMs: $0.retryInMs, reason: reason)
+                    .line(suspended: false, elapsedMs: 0)
+            }
+        }
+        let all = [details.map { StatusLine(text: sentence, detail: $0, retry: true) }] + rows
+        for language in TextLanguage.allCases {
+            let texts = Texts(directory: KitFiles.strings, language: language) { _ in }
+            for size in Self.sizes {
+                for width in [320.0, 375, 390, 430] {
+                    for row in all {
+                        let heights = row.map { line in
+                            let view = ConnectionStrip(lines: [line], retry: {})
+                                .environment(\.texts, texts)
+                                .environment(\.dynamicTypeSize, DynamicTypeSize(size) ?? .large)
+                            let host = UIHostingController(rootView: view)
+                            host.safeAreaRegions = []
+                            return host.sizeThatFits(in: CGSize(width: width, height: 100_000)).height
+                        }
+                        XCTAssertEqual(
+                            Set(heights).count, 1,
+                            "\(row[0].text.key) \(language.rawValue) \(size.rawValue) \(width): \(heights)")
+                    }
+                }
+            }
+        }
+    }
+
     /// One strip goes through all sizes, with another second at each, and looks as one made anew.
     func testTheCountdownRunsWhileTheSizeChanges() async throws {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first

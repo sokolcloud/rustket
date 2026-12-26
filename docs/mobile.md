@@ -344,7 +344,17 @@ while it is signed in without a session: `Suspended`, or after the
 session ended and before a new one starts.
 Otherwise it is `Connecting`, `Online`, `Reconnecting { attempt,
 retry_in_ms, reason }` or `Failed { error }` (the session could not start;
-`reconnect()` tries again). `reason` says why the last attempt to start the
+`reconnect()` tries again). A row of tries is one state: from a loss or a
+first failed try until the account is online again it is `Reconnecting`.
+While a try runs `retry_in_ms` is `None`, and `attempt` and `reason` are
+those from before it. A "retry now" (`reconnect()`, between two tries) and a network change do
+not end the row: their try keeps the number, and `attempt` is 1 again once
+it failed. A suspension, the session's end (`Failed`, `Offline`) and a
+sign-out do. `Connecting` is only a connection made without a loss or a
+failed try before it: a start, a sign-in, the return from a suspension, a
+retry after `Failed`, or a live connection made anew after a network change.
+The core's own `ConnectionState`, which the desktop shows, still says
+`Connecting` at every try. `reason` says why the last attempt to start the
 session failed: `Network` (unreachable), `Timeout`, `Server` (the server or
 its proxy refused; a WebSocket handshake answered with an HTTP status reads
 "WebSocket handshake answered with HTTP 404"), `RateLimited`, or `Internal`
@@ -404,7 +414,15 @@ login screen stays the same) is not signalled; it shows with the next
 state.
 
 `reconnect()`, signed in: the live session reconnects now and catches up with
-a delta sync, or a new session starts when there is none. Signed out or
+a delta sync, or a new session starts when there is none. While a try runs
+(`Connecting`, or `Reconnecting` without `retry_in_ms`) it does nothing: a
+second try beside or in place of the first would keep a slow server out of
+reach of somebody who taps again and again. A try that hangs ends by its own
+limits: 20 s for the connection up to the DDP handshake, 40 s without a sign of
+life after it, 60 s for the answer to the sign-in (a new session also asks
+`me`, 60 s, then subscribes, 30 s and at most 35 s in all, and beside that reads
+its settings, 60 s). A suspension and a sign-out end it at once; a network change
+starts it anew, a live connection's try and a new session's alike. Signed out or
 waiting: the login options are fetched again when missing or failed.
 
 `AccountNotice`, delivered in order: `SignedOut { reason }` (the
@@ -8026,9 +8044,11 @@ English. Traditional Chinese is not one of them.
 `ErrorInfo::worth_telling`, and `ErrorInfo::transient` beside them), for
 Android in `ErrorText` (`app/Texts.kt`). Change both; the JVM test `RuleParityTest` compares them.
 So are the lines about the connection: `Connection.line(suspended, elapsed_ms)`
-and `SyncStatus.line(online, elapsed_ms)` give a `StatusLine { text, detail,
-retry }` (`detail`: "next attempt in N s", counted down from `elapsed_ms`, the
-time since the state arrived; none once it is due), and
+and `SyncStatus.line(online, elapsed_ms)` give a `StatusLine { text, text_room,
+detail, retry }` (`text_room`: the longer sentence whose room the first try's one keeps; `detail`: "next attempt in N s", counted down from `elapsed_ms`, the
+time since the state arrived; once it is due and while the try runs a lost
+connection says "Connecting…" there, so that its line keeps its height, and a
+sync has none), and
 `SignedOutReason.text()` the sentence above the login form. Android has them in
 `StatusText` and `Countdown`. Which lines stand on the screen, and after what
 wait, each app decides (`strip` in Rule tables). The facade gives a text's
@@ -8511,7 +8531,8 @@ again comes with another `viewing`, which asks for the rows on screen
   the app's 2-second interval. Otherwise each signed-in account gives its
   REST clients new connections (`session::renew_rest`; a resume does so too,
   and a lost connection), runs a waiting sync retry now, reconnects its live
-  session and restarts a connection attempt waiting in its backoff. The app
+  session and starts a new session's connection attempt anew, one that runs
+  (it may hang on the old network) as one waiting in its backoff. The app
   acts at most once in 2 s and each account at most once in 10 s, since each
   reconnect resets the session's backoff; a report inside such an interval
   is acted on once at its end, so a handover from Wi-Fi to cellular is never
@@ -9048,8 +9069,8 @@ again comes with another `viewing`, which asks for the rows on screen
   the background, no grace period in the facade).
 - A server whose WebSocket endpoint answers with an error (for example a
   404 from a proxy that passes only REST) leaves a signed-in account's
-  `connection` alternating between `Connecting` and `Reconnecting` for
-  ever: the core's session runner gives up only on a rejected token, a
+  `connection` at `Reconnecting` for ever, `retry_in_ms` going to `None` at
+  each try: the core's session runner gives up only on a rejected token, a
   certificate, TLS or URL error (`rustket_core::session::runner`), and
   retries anything else with a back-off growing to 60 s. `connection` never
   becomes `Failed` and the room list stays empty (the initial load needs a

@@ -193,11 +193,15 @@ where a stack begins empty and gets its page before its root was ever drawn, a w
   usually passes in a moment waits 2 seconds, counted from when there was something to say and again from
   each return to the app. It stands still with the list. It lies over the list as an inset: no row moves when
   it comes or goes, and what it covers does not count as seen. At the very top the rooms move down with it,
-  so that it hides none. At accessibility sizes it is the list's first line instead and scrolls
+  so that it hides none. While the connection is lost it keeps its lines and its button from try to try: the
+  countdown gives its place to "Connecting…", and the longest countdown, hidden, holds that place
+  (`StatusLine.detailRoom`). At the first attempt the sentence with its reason, which the second one says, holds
+  the sentence's place the same way (`StatusLine.textRoom`). At accessibility sizes it is the list's first line instead and scrolls
   (`ListRules.head`).
 - **The connection has one voice**: `ConnectionSaid`, one per account, spoken by one task in `HomeStack`.
   The strip is plain text and no live region. Attempts and seconds are never said; "Connected" only after
-  something else was.
+  something else was. After "Retry now" nothing is said while that try runs, and how it stands two seconds after
+  its end. A loss is not said before its first repeat begins, whose begin starts the wait: most heal in it.
 - Presence, one's own included, is shown and said only while the list is loaded and no strip shows: before
   the first load the core calls everybody offline, and after a lost connection it keeps the last states. Once
   the strip has shown they stay away until it has nothing more to say, also over the background and while it

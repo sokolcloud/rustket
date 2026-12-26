@@ -50,6 +50,11 @@ pub(super) struct SessionState {
     pub(super) generation: u64,
     /// The last raw `Reconnecting` (attempt, delay), for `Connection`.
     reconnect: Option<(u32, Duration)>,
+    /// The last failed or lost try of a row that goes on (attempt, reason):
+    /// what `Connection` says while the next one runs. Gone once online and
+    /// with the session; a start that goes on with the row keeps it
+    /// ([`start`]).
+    lost: Option<(u32, Option<ErrorInfo>)>,
     /// The session could not start.
     error: Option<ErrorInfo>,
     /// A failed sync waiting for its retry: (attempt, delay in ms, error).
@@ -223,11 +228,13 @@ pub(super) fn client(actor: &Actor) -> Result<RestClient, FfiError> {
 /// Starts a new session runner (the old session, if any, is closed). The
 /// only place a runner starts: nothing starts while `lifecycle::may_start`
 /// refuses (the app is suspended), nor for a cleartext server the host does
-/// not allow (the connection shows `Failed` with `CleartextNotAllowed`).
+/// not allow (the connection shows `Failed` with `CleartextNotAllowed`). A
+/// row of tries goes on: whatever ends one stopped its session before.
 pub(super) fn start(actor: &mut Actor) {
     let Some(credentials) = actor.credentials.clone() else {
         return;
     };
+    let lost = actor.session.lost.take();
     stop(actor);
     if !lifecycle::may_start(actor) {
         lifecycle::start_refused(actor);
@@ -249,6 +256,7 @@ pub(super) fn start(actor: &mut Actor) {
         actor.rest = Some(rest);
     }
     let spec = spec(actor, credentials);
+    actor.session.lost = lost;
     actor.session.runner = Some(runner::spawn(&tokio::runtime::Handle::current(), spec));
 }
 
@@ -301,6 +309,7 @@ fn stop_with(actor: &mut Actor, away: bool) -> Option<Closing> {
         })
     });
     s.reconnect = None;
+    s.lost = None;
     s.error = None;
     s.clear_retry();
     s.cancel_owed();
@@ -370,10 +379,9 @@ pub(super) fn renew_rest(actor: &Actor) {
     }
 }
 
-/// The runner waits in its start backoff (a start attempt failed).
-pub(super) fn backing_off(actor: &Actor) -> bool {
-    let s = &actor.session;
-    s.runner.is_some() && s.handle.is_none() && s.reconnect.is_some()
+/// The session is connecting now: the runner's start, or its live connection.
+pub(super) fn try_runs(actor: &Actor) -> bool {
+    actor.session.runner.is_some() && *actor.ws.connection() == ConnectionState::Connecting
 }
 
 /// A failed sync waits for its retry: the wait ends and the sync runs now.
@@ -410,6 +418,7 @@ pub(super) fn on_runner(actor: &mut Actor, ev: RunnerEvent) {
         RunnerEvent::Event(ev) => on_event(actor, &ev),
         RunnerEvent::StartFailed(e) => {
             actor.session.runner = None;
+            actor.session.lost = None;
             if e.is_unauthorized() {
                 signout::logged_out(actor, "rejected");
                 return;
@@ -420,6 +429,7 @@ pub(super) fn on_runner(actor: &mut Actor, ev: RunnerEvent) {
         }
         RunnerEvent::Ended => {
             actor.session.handle = None;
+            actor.session.lost = None;
             if actor.is_signed_in() && *actor.ws.connection() != ConnectionState::LoggedOut {
                 actor.ws.apply_connection(ConnectionState::Disconnected);
             }
@@ -444,6 +454,14 @@ fn on_event(actor: &mut Actor, ev: &SessionEvent) {
             } => Some((*attempt, *retry_in)),
             _ => None,
         };
+        match c {
+            RcConn::Reconnecting {
+                attempt, failure, ..
+            } => actor.session.lost = Some((*attempt, failure.as_ref().map(ErrorInfo::from))),
+            // The next try of the row, or the first connection.
+            RcConn::Connecting => {}
+            RcConn::Connected | RcConn::Failed { .. } | RcConn::Closed => actor.session.lost = None,
+        }
     }
     // Events may be missed from here until a resync: rule B waits.
     let missing = match ev {
@@ -839,7 +857,14 @@ pub(super) fn connection(actor: &Actor) -> Connection {
     }
     match actor.ws.connection() {
         ConnectionState::Connected => Connection::Online,
-        ConnectionState::Connecting => Connection::Connecting,
+        ConnectionState::Connecting => match &actor.session.lost {
+            Some((attempt, reason)) => Connection::Reconnecting {
+                attempt: *attempt,
+                retry_in_ms: None,
+                reason: reason.clone(),
+            },
+            None => Connection::Connecting,
+        },
         ConnectionState::Reconnecting { attempt, reason } => Connection::Reconnecting {
             attempt: *attempt,
             retry_in_ms: actor
@@ -943,6 +968,73 @@ mod tests {
             },
         );
         assert!(retrying(actor));
+    }
+
+    /// What a try is called after each state: a loss goes on until it is
+    /// online again or the session ended, anything else is a new connection.
+    #[test]
+    fn only_a_try_after_a_loss_is_a_reconnect() {
+        let (_rk, _listener, mut actor) = signed_in_actor();
+        let event = |c: &RcConn| RunnerEvent::Event(Box::new(SessionEvent::Connection(c.clone())));
+        let lost = RcConn::Reconnecting {
+            attempt: 4,
+            retry_in: Duration::from_secs(16),
+            reason: "timeout".into(),
+            failure: Some(rocketchat::ConnectFailure::of(&rocketchat::Error::Timeout(
+                "connect",
+            ))),
+        };
+        let reconnecting = |retry_in_ms| Connection::Reconnecting {
+            attempt: 4,
+            retry_in_ms,
+            reason: Some(ErrorInfo {
+                kind: ErrorKind::Timeout,
+                reason: None,
+            }),
+        };
+        on_runner(&mut actor, event(&RcConn::Connecting));
+        assert_eq!(connection(&actor), Connection::Connecting);
+        let ends = [
+            event(&RcConn::Connected),
+            event(&RcConn::Closed),
+            event(&RcConn::Failed {
+                reason: "gone".into(),
+            }),
+            RunnerEvent::Ended,
+            RunnerEvent::StartFailed(std::sync::Arc::new(rocketchat::Error::Tls("x".into()))),
+        ];
+        for end in ends {
+            on_runner(&mut actor, event(&lost));
+            assert_eq!(connection(&actor), reconnecting(Some(16_000)));
+            on_runner(&mut actor, event(&RcConn::Connecting));
+            assert_eq!(connection(&actor), reconnecting(None));
+            let name = format!("{end:?}");
+            on_runner(&mut actor, end);
+            // As a new start leaves it.
+            actor.session.error = None;
+            on_runner(&mut actor, event(&RcConn::Connecting));
+            assert_eq!(connection(&actor), Connection::Connecting, "{name}");
+        }
+        on_runner(&mut actor, event(&lost));
+        stop(&mut actor);
+        on_runner(&mut actor, event(&RcConn::Connecting));
+        assert_eq!(connection(&actor), Connection::Connecting);
+    }
+
+    /// A connection left as connecting without a runner is no try: "Retry
+    /// now" must still start a session.
+    #[test]
+    fn no_try_runs_without_a_runner() {
+        let (_rk, _listener, mut actor) = signed_in_actor();
+        let _rt = runtime::runtime().unwrap().enter();
+        actor.ws.apply_connection(ConnectionState::Connecting);
+        assert!(!try_runs(&actor));
+        start(&mut actor);
+        assert!(try_runs(&actor));
+        runner_closed(&mut actor);
+        assert_eq!(*actor.ws.connection(), ConnectionState::Connecting);
+        assert!(!try_runs(&actor));
+        stop(&mut actor);
     }
 
     /// The timer of a retry that a network change already ran

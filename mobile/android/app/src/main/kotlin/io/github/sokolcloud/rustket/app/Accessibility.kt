@@ -257,14 +257,19 @@ enum class ConnectionKind { ONLINE, CONNECTING, LOST, FAILED, QUIET }
 
 /**
  * What a person was told of an account's connection, kept with the account (a rotation says
- * nothing again). A state is offered to [next] once it held for [waitMs]. Main thread.
+ * nothing again). A state is offered to [next] once its [key] held for [Key.waitMs]. Main thread.
  */
 class ConnectionSaid {
+    /** While it stays equal the wait goes on. [waitMs] null: nothing is judged. Each of the [taps] starts a wait anew. */
+    data class Key(val kind: ConnectionKind, val text: LocalizedText?, val waitMs: Long?, val taps: Int)
+
+    /** How far the try of a tap on "Retry" is; [ENDED]: its outcome is not judged yet. */
+    private enum class Asked { NO, TAPPED, RUNS, ENDED }
+
     /** The last thing said that is not over; null: connected, as far as the person knows. */
     private var told: Pair<ConnectionKind, LocalizedText?>? = null
 
-    /** "Retry" was tapped and its outcome was not judged yet. */
-    private var asked = false
+    private var asked = Asked.NO
     private val tapsFlow = MutableStateFlow(0)
 
     /** The taps on "Retry" so far: the state after one is judged again, also when it never changed. */
@@ -273,19 +278,39 @@ class ConnectionSaid {
     /** "Retry" was tapped, and "Connecting…" said for it. */
     fun tapped() {
         told = ConnectionKind.CONNECTING to null
-        asked = true
+        asked = Asked.TAPPED
         tapsFlow.update { it + 1 }
     }
 
-    /** How long [kind] must hold before it is said: the strip's [delayMs], and after a tap time for its try. */
-    fun waitMs(kind: ConnectionKind, delayMs: Long): Long =
-        if (asked && kind != ConnectionKind.ONLINE) maxOf(delayMs, ListRules.QUIET_STRIP_MS) else delayMs
+    /**
+     * What [snapshot] is for the voice; asked for each state as it comes, the same one gives the
+     * same answer. It waits as long as the strip. After a tap nothing is judged while the try
+     * runs, and its end is said after a moment. Nor before the first repeat after a loss, whose
+     * begin starts the wait: most losses heal in it.
+     */
+    fun key(snapshot: AccountSnapshot): Key {
+        val lost = (snapshot.connection as? Connection.Reconnecting)?.takeIf { snapshot.phase == AccountPhase.SignedIn }
+        val runs = lost != null && lost.retryInMs == null
+        if (runs && asked == Asked.TAPPED) asked = Asked.RUNS
+        if (!runs && asked == Asked.RUNS) asked = Asked.ENDED
+        val kind = SpokenRules.connectionKind(snapshot)
+        val delayMs = ListRules.stripDelayMs(snapshot)
+        val first = asked == Asked.NO && lost != null && lost.attempt <= 1u
+        val waitMs = when {
+            kind == ConnectionKind.ONLINE -> delayMs
+            asked == Asked.RUNS || first && !runs -> null
+            asked != Asked.NO -> maxOf(delayMs, ListRules.QUIET_STRIP_MS)
+            else -> delayMs
+        }
+        return Key(kind, SpokenRules.connectionText(snapshot), waitMs, tapsFlow.value)
+    }
 
-    /** The connection is [kind] with sentence [text] (a failure's differs by its reason): whether to say it. */
-    fun next(kind: ConnectionKind, text: LocalizedText?): Boolean {
+    /** [key] held as long as it must (a failure's sentence differs by its reason): whether to say it. */
+    fun next(key: Key): Boolean {
+        val (kind, text) = key
         // Paused: what was said still stands when the app comes back.
         if (kind == ConnectionKind.QUIET) return false
-        asked = false
+        asked = Asked.NO
         val before = told
         if (kind == ConnectionKind.ONLINE) {
             told = null

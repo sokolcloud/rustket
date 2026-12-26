@@ -767,7 +767,7 @@ class AccessibilityGuardTest {
         assertFalse(strip.contains("liveRegion"))
         assertFalse(ui("HomeScreen.kt").contains("liveRegion"))
         val say = function(strip, "internal fun ConnectionSay(")
-        assertTrue(say.contains("LaunchedEffect(said, kind, sentence, delayMs, taps) {\n        delay(said.waitMs(kind, delayMs))\n        if (said.next(kind, sentence))"))
+        assertTrue(say.contains("val key = remember(said, timed.snapshot, taps) { said.key(timed.snapshot) }\n    LaunchedEffect(said, key) {\n        delay(key.waitMs ?: return@LaunchedEffect)\n        if (said.next(key))"))
         // Kept with the account: a rotation says nothing again.
         assertTrue(say.contains("val said = entry.connectionSaid"))
         val retry = function(strip, "internal fun RetryButton(")
@@ -778,7 +778,11 @@ class AccessibilityGuardTest {
         // At a large font the button goes under the sentence, whole and at the end side.
         assertTrue(strip.contains("if (line.retry && LargeFont.wraps(LocalDensity.current.fontScale)) {"))
         assertTrue(strip.contains(Regex("""FlowRow\([^\n]+\{\s+Sentence\(line\)\s+Box\(contentAlignment = Alignment\.CenterEnd, modifier = Modifier\.weight\(1f\)\) \{\s+RetryButton\(core, entry, Modifier\.width\(IntrinsicSize\.Max\)\)""")))
-        assertTrue(strip.contains("maxLines = LargeFont.stripLines(LocalDensity.current.fontScale)"))
+        assertTrue(strip.contains("val lines = LargeFont.stripLines(LocalDensity.current.fontScale)\n"))
+        val sentence = function(strip, "private fun Sentence(")
+        // The sentence with its reason holds the sentence's room, the longest countdown the detail's: in the same place and style, neither seen nor read.
+        assertTrue(sentence.contains(Regex("""Box \{\s+line\.textRoom\?\.let \{ Text\(tr\(it\), style = MaterialTheme\.typography\.bodyMedium, maxLines = lines, modifier = Modifier\.alpha\(0f\)\.clearAndSetSemantics \{\}\) \}\s+Text\(tr\(line\.text\), style = MaterialTheme\.typography\.bodyMedium, maxLines = lines, overflow = TextOverflow\.Ellipsis\)""")))
+        assertTrue(sentence.contains(Regex("""line\.detail\?\.let \{ detail ->\s+Box \{\s+line\.detailRoom\?\.let \{ Text\(tr\(it\), style = MaterialTheme\.typography\.bodySmall, modifier = Modifier\.alpha\(0f\)\.clearAndSetSemantics \{\}\) \}\s+Text\(tr\(detail\), style = MaterialTheme\.typography\.bodySmall\)""")))
     }
 
     @Test

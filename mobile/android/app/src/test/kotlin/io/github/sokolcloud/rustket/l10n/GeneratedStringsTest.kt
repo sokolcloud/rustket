@@ -3,11 +3,14 @@ package io.github.sokolcloud.rustket.l10n
 import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.ListRules
 import io.github.sokolcloud.rustket.app.SavedLine
+import io.github.sokolcloud.rustket.app.StatusText
 import io.github.sokolcloud.rustket.ffi.Abilities
 import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.AccountSnapshot
 import io.github.sokolcloud.rustket.ffi.Connection
 import io.github.sokolcloud.rustket.ffi.Encryption
+import io.github.sokolcloud.rustket.ffi.ErrorInfo
+import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.PushState
 import io.github.sokolcloud.rustket.ffi.PushStatus
@@ -17,6 +20,7 @@ import io.github.sokolcloud.rustket.ffi.TextArg
 import io.github.sokolcloud.rustket.ffi.TextValue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.w3c.dom.Element
@@ -236,6 +240,50 @@ class GeneratedStringsTest {
         assertEquals(listOf("Нет соединения", "Показаны данные от 14:05"), offline.map { ru.resolve(it.text) })
         val connecting = ListRules.strip(account(Connection.Connecting), 0, SavedLine(null))
         assertEquals(listOf("Показаны сохранённые данные, идёт подключение…"), connecting.map { ru.resolve(it.text) })
+    }
+
+    /** The room the strip keeps for a lost connection's detail is that of its longest text, whatever stands there. */
+    @Test
+    fun aLostConnectionsDetailHasTheRoomOfItsLongestText() {
+        fun line(retryInMs: ULong?) = StatusText.connection(AccountPhase.SignedIn, Connection.Reconnecting(3u, retryInMs, null), 0)
+        for ((lang, dir) in languages) {
+            val texts = TextResolver(FileSource(dir, Locale.forLanguageTag(lang)) { if (lang == "ru") ru(it) else if (it == 1 && lang in listOf("en", "es")) "one" else "other" })
+            val room = texts.resolve(line(null).detailRoom!!)
+            // The longest pause of the core is 60 s.
+            for (seconds in 0uL..60uL) {
+                val now = line(seconds * 1_000u)
+                assertEquals(room, texts.resolve(now.detailRoom!!))
+                val detail = texts.resolve(now.detail!!)
+                assertTrue("$lang: $detail", detail.length <= room.length)
+            }
+        }
+        // Nothing else holds a room: a failure has no detail, a sync's goes when it is due.
+        val error = ErrorInfo(ErrorKind.Timeout, null)
+        assertNull(StatusText.connection(AccountPhase.SignedIn, Connection.Failed(error), 0).detailRoom)
+        assertNull(StatusText.sync(SyncStatus.Retrying(1u, 4_000u, error), Connection.Online, 0)!!.detailRoom)
+    }
+
+    /** The room the strip keeps for a lost connection's sentence is that of the one with its reason, which joins it at the second attempt. */
+    @Test
+    fun aLostConnectionsSentenceHasTheRoomOfItsReason() {
+        val reasons = listOf(
+            ErrorInfo(ErrorKind.Network, null), ErrorInfo(ErrorKind.Timeout, null), ErrorInfo(ErrorKind.RateLimited(null), null),
+            ErrorInfo(ErrorKind.Server, null), ErrorInfo(ErrorKind.Server, "HTTP 502"), ErrorInfo(ErrorKind.Internal, "x"),
+        )
+        for ((lang, dir) in languages) {
+            val texts = TextResolver(FileSource(dir, Locale.forLanguageTag(lang)) { "other" })
+            for (why in reasons) for (retryInMs in listOf(null, 1_000uL)) {
+                fun line(attempt: UInt) = StatusText.connection(AccountPhase.SignedIn, Connection.Reconnecting(attempt, retryInMs, why), 0)
+                val room = texts.resolve(line(1u).textRoom!!)
+                assertEquals(texts.resolve(line(2u).text), room)
+                val now = texts.resolve(line(1u).text)
+                assertTrue("$lang: $now", now.length <= room.length)
+                // From then on the sentence says it.
+                assertNull(line(2u).textRoom)
+            }
+            // Nothing will join it.
+            assertNull(StatusText.connection(AccountPhase.SignedIn, Connection.Reconnecting(1u, null, null), 0).textRoom)
+        }
     }
 
     /** Each file names its own language, which the app's resolver formats and selects plurals in. */

@@ -29,6 +29,18 @@ extension AccountModel {
     }
 }
 
+extension StatusLine {
+    /// Of a lost connection: the longest text its detail can be. The strip keeps the room for it, whether the
+    /// countdown or "Connecting…" stands there. Nil: the detail takes its own.
+    public var detailRoom: LocalizedText? {
+        retry && detail != nil ? L10n.mobile_connection_next_attempt(count: Self.widestCount) : nil
+    }
+
+    /// The seconds whose wording is the longest of a countdown, in every language: the pauses are at most
+    /// 60 seconds, and Russian's word after 52 is longer than the one after 60.
+    static let widestCount: Int64 = 52
+}
+
 extension Duration {
     /// For the facade's lines. The time since something that this process saw: it fits.
     var wholeMilliseconds: Int64 {

@@ -631,7 +631,14 @@ impl Account {
 
     /// Reconnects now. Signed in: reconnects the live session and catches up
     /// with a delta sync, or starts a new session when there is none (the
-    /// retry after `Connection.Failed`). Signed out, `Restoring` or
+    /// retry after `Connection.Failed`). While a try runs (`Connecting`, or
+    /// `Reconnecting` without `retry_in_ms`) it does nothing: that try goes
+    /// on, so that a slow server is reached however often this is called. A
+    /// try that hangs ends by its own limits: 20 s until the live connection
+    /// stands, 40 s without a sign of life after that, 60 s for each answer
+    /// (a new session's subscriptions 30 s, at most 35 s in all, beside them
+    /// the read of its settings, 60 s); a network change starts it anew.
+    /// Signed out, `Restoring` or
     /// `WaitingForSecrets`: fetches the login options again when they are
     /// missing or their last fetch failed. `WaitingForSecrets`: also asks the
     /// secret store again, like `Rustket.secrets_status()`, so a retry button

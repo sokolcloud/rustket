@@ -287,10 +287,13 @@ pub(super) fn handle(actor: &mut Actor, cmd: LifeCmd) -> ControlFlow<()> {
     match cmd {
         LifeCmd::Reconnect => {
             if actor.is_signed_in() {
+                if session::try_runs(actor) {
+                    return ControlFlow::Continue(());
+                }
                 session::renew_rest(actor);
                 // As the desktop's `RetryConnection`: the session keeps its
                 // state and catches up with a delta; a new one only when
-                // there is none (failed start, ended, still starting).
+                // there is none (failed start, ended) or its start waits.
                 match &actor.session.handle {
                     Some(h) => h.session().reconnect_now(),
                     None => session::start(actor),
@@ -553,8 +556,9 @@ fn resume(actor: &mut Actor) {
 
 /// A network change that passed the app's debounce: at most once in
 /// [`ACCOUNT_DEBOUNCE`], a waiting sync retry runs now, the live session
-/// reconnects, a start waiting in its backoff starts again. One inside the
-/// interval is acted on at its end ([`network_due`]), once.
+/// reconnects, a session that is starting (a try that runs or its backoff)
+/// starts anew. One inside the interval is acted on at its end
+/// ([`network_due`]), once.
 fn network_changed(actor: &mut Actor, now: Instant) {
     if actor.life.suspended.is_some() || !actor.is_signed_in() {
         return;
@@ -573,7 +577,7 @@ fn network_changed(actor: &mut Actor, now: Instant) {
             h.session().reconnect_now();
             true
         }
-        None if session::backing_off(actor) => {
+        None if actor.session.runner.is_some() => {
             session::start(actor);
             true
         }
@@ -901,8 +905,8 @@ impl Rustket {
     /// Returns at once. Offline reports are ignored (the sessions notice by
     /// themselves), except that one drops a change still waiting for the
     /// end of the app's interval. Otherwise each signed-in account reconnects its session,
-    /// restarts a connection attempt waiting in its backoff and runs a
-    /// waiting sync retry now. The app acts at most once in 2 s and each
+    /// starts a connection attempt anew, one that runs as one waiting in its
+    /// backoff, and runs a waiting sync retry now. The app acts at most once in 2 s and each
     /// account at most once in 10 s: a report inside such an interval is
     /// acted on when it ends (once, however many came), so a handover from
     /// Wi-Fi to cellular is never lost. Ignored while suspended, and a

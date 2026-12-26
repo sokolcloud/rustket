@@ -16,8 +16,15 @@ use crate::error::{AuthRejection, ErrorInfo, ErrorKind, FfiError, Refusal, Stora
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct StatusLine {
     pub text: LocalizedText,
-    /// When the next attempt follows, in whole seconds; `None` when that is
-    /// not known or due now.
+    /// At a lost connection's first attempt, whose reason `text` leaves out:
+    /// the sentence with the reason, as it stands from the second attempt on.
+    /// A host keeps the room for it, neither shown nor read aloud, so that the
+    /// line has one height from try to try. `None`: `text` takes its own.
+    #[uniffi(default = None)]
+    pub text_room: Option<LocalizedText>,
+    /// When the next attempt follows, in whole seconds. When none is waited
+    /// for: "Connecting…" for a lost connection, whose line so keeps its
+    /// height while a try runs; `None` for the sync.
     pub detail: Option<LocalizedText>,
     /// Whether the line offers `Account.reconnect`.
     pub retry: bool,
@@ -27,6 +34,7 @@ impl StatusLine {
     fn new(text: LocalizedText) -> Self {
         Self {
             text,
+            text_room: None,
             detail: None,
             retry: false,
         }
@@ -38,7 +46,8 @@ impl Connection {
     /// The line that says it. `suspended`: the account's phase is
     /// `Suspended`, which is all there is to say then. `elapsed_ms`: the time
     /// since the state arrived, by a monotonic clock (`retry_in_ms` counts
-    /// from then); a negative one counts as 0. The reason of a lost connection
+    /// from then); a negative one counts as 0. A lost connection always has a
+    /// detail: the countdown, or that a try runs. The reason of a lost connection
     /// is given from the second attempt on: a failure that passes at once
     /// flashes no error. That the server refuses every sign-in is said at
     /// once.
@@ -56,21 +65,29 @@ impl Connection {
                 retry_in_ms,
                 reason,
             } => {
-                let number = attempt.to_string();
-                let text = match reason.as_ref().filter(|r| *attempt >= 2 || standing(r)) {
-                    Some(reason) => key("connection.reconnecting_reason")
-                        .text("attempt", number)
-                        .localized("error", reason.text()),
-                    None => key("connection.reconnecting").text("attempt", number),
+                let because = |reason: &ErrorInfo, attempt: u32| {
+                    key("connection.reconnecting_reason")
+                        .text("attempt", attempt.to_string())
+                        .localized("error", reason.text())
+                };
+                let plain = || key("connection.reconnecting").text("attempt", attempt.to_string());
+                let (text, text_room) = match reason {
+                    Some(r) if *attempt >= 2 || standing(r) => (because(r, *attempt), None),
+                    Some(r) => (plain(), Some(because(r, 2))),
+                    None => (plain(), None),
                 };
                 StatusLine {
                     text,
-                    detail: retry_in_ms.and_then(|ms| next_attempt(ms, elapsed_ms)),
+                    text_room,
+                    detail: retry_in_ms
+                        .and_then(|ms| next_attempt(ms, elapsed_ms))
+                        .or_else(|| Some(key("connection.connecting"))),
                     retry: true,
                 }
             }
             Connection::Failed { error } => StatusLine {
                 text: key("connection.failed").localized("error", error.text()),
+                text_room: None,
                 detail: None,
                 retry: true,
             },
@@ -95,6 +112,7 @@ impl SyncStatus {
                 error,
             } => Some(StatusLine {
                 text: key("mobile.sync.failed").localized("error", error.text()),
+                text_room: None,
                 detail: next_attempt(*retry_in_ms, elapsed_ms),
                 retry: false,
             }),
@@ -767,7 +785,6 @@ mod tests {
             (C::Offline, "connection.offline", false),
             (C::Connecting, "connection.connecting", false),
             (C::Online, "mobile.connection.online", false),
-            (reconnecting(1, None, None), "connection.reconnecting", true),
             (failed, "connection.failed", true),
         ] {
             let line = connection.line(false, 0);
@@ -779,6 +796,28 @@ mod tests {
                 StatusLine::new(LocalizedText::new("mobile.connection.suspended"))
             );
         }
+    }
+
+    /// Its line keeps both parts and the button from the countdown through
+    /// the try that follows.
+    #[test]
+    fn a_lost_connection_keeps_its_detail_while_a_try_runs() {
+        let trying = Some(LocalizedText::new("connection.connecting"));
+        let waiting = LocalizedText::new("mobile.connection.next_attempt").count("count", 1);
+        for (retry, elapsed, wanted) in [
+            (Some(1_000), 0, Some(waiting)),
+            (Some(1_000), 1_000, trying.clone()),
+            (None, 0, trying),
+        ] {
+            let line = reconnecting(1, retry, None).line(false, elapsed);
+            assert_eq!(line.text.key, "connection.reconnecting");
+            assert!(line.retry);
+            assert_eq!(line.detail, wanted, "{retry:?} after {elapsed}");
+        }
+        assert_eq!(
+            reconnecting(1, None, None).line(true, 0),
+            StatusLine::new(LocalizedText::new("mobile.connection.suspended"))
+        );
     }
 
     #[test]
@@ -795,6 +834,35 @@ mod tests {
             };
             assert_eq!(line.text, wanted);
         }
+    }
+
+    /// The first attempt keeps the room of the sentence that the second one
+    /// says, whether it is waited for or runs; the others say it.
+    #[test]
+    fn a_lost_connections_first_attempt_has_the_room_of_its_reason() {
+        let exported = rustket_l10n::load(&rustket_l10n::repo_root()).unwrap();
+        for retry in [Some(1_000), None] {
+            for kind in kinds() {
+                let said =
+                    |attempt| reconnecting(attempt, retry, Some(kind.clone())).line(false, 0);
+                let second = said(2);
+                assert_eq!(second.text.key, "connection.reconnecting_reason");
+                assert_eq!(second.text_room, None);
+                let first = said(1);
+                if first.text.key == "connection.reconnecting" {
+                    assert_exported(&exported, first.text_room.as_ref().unwrap());
+                    assert_eq!(first.text_room, Some(second.text));
+                } else {
+                    // Said at once.
+                    assert_eq!(first.text_room, None);
+                }
+            }
+            // Nothing will join the sentence.
+            assert_eq!(reconnecting(1, retry, None).line(false, 0).text_room, None);
+        }
+        let timeout = reconnecting(1, None, Some(ErrorKind::Timeout));
+        assert!(timeout.line(false, 0).text_room.is_some());
+        assert_eq!(timeout.line(true, 0).text_room, None);
     }
 
     /// It does not pass by itself, and says whom to turn to.
@@ -868,6 +936,7 @@ mod tests {
             let failed = StatusLine {
                 text: LocalizedText::new("mobile.sync.failed")
                     .localized("error", LocalizedText::new("errors.network")),
+                text_room: None,
                 detail: next_attempt(4_000, 1_500),
                 retry: false,
             };
@@ -878,7 +947,7 @@ mod tests {
         }
     }
 
-    /// Seconds are rounded up; at 0 there is no detail.
+    /// Seconds are rounded up; at 0 nothing is counted.
     #[test]
     fn the_next_attempt_is_counted_down() {
         const MAX: i64 = i64::MAX;
@@ -905,7 +974,12 @@ mod tests {
             let wanted = seconds
                 .map(|s| LocalizedText::new("mobile.connection.next_attempt").count("count", s));
             let lost = reconnecting(1, Some(retry), None).line(false, elapsed);
-            assert_eq!(lost.detail, wanted, "{retry} after {elapsed}");
+            let trying = || Some(LocalizedText::new("connection.connecting"));
+            assert_eq!(
+                lost.detail,
+                wanted.clone().or_else(trying),
+                "{retry} after {elapsed}"
+            );
             let sync = retrying(retry, ErrorKind::Network).line(true, elapsed);
             assert_eq!(sync.unwrap().detail, wanted, "{retry} after {elapsed}");
         }

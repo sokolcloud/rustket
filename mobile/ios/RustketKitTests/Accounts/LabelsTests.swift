@@ -32,13 +32,65 @@ final class LabelsTests: XCTestCase {
             line(plain, detail: detail, retry: true))
         XCTAssertEqual(
             connection(.reconnecting(attempt: 2, retryInMs: nil, reason: why)),
-            line(L10n.connection_reconnecting_reason(attempt: "2", error: Sentences.text(why)), retry: true))
+            line(
+                L10n.connection_reconnecting_reason(attempt: "2", error: Sentences.text(why)),
+                detail: L10n.connection_connecting, retry: true))
         // A failure that passes at once shows no error.
         XCTAssertEqual(
             connection(.reconnecting(attempt: 1, retryInMs: nil, reason: why)),
-            line(L10n.connection_reconnecting(attempt: "1"), retry: true))
+            StatusLine(
+                text: L10n.connection_reconnecting(attempt: "1"),
+                textRoom: L10n.connection_reconnecting_reason(attempt: "2", error: Sentences.text(why)),
+                detail: L10n.connection_connecting, retry: true))
         // The time is up.
-        XCTAssertNil(connection(.reconnecting(attempt: 3, retryInMs: 1000, reason: nil), after: 1000).detail)
+        XCTAssertEqual(
+            connection(.reconnecting(attempt: 3, retryInMs: 1000, reason: nil), after: 1000).detail,
+            L10n.connection_connecting)
+    }
+
+    /// The room the strip keeps for a lost connection's detail is that of its longest text, whatever stands there.
+    func testALostConnectionsDetailHasTheRoomOfItsLongestText() throws {
+        for language in TextLanguage.allCases {
+            let texts = Texts(directory: KitFiles.strings, language: language) { XCTFail($0) }
+            let pauses: [UInt64?] = [nil] + (0...60).map { $0 * 1000 }
+            // The longest pause of the core is 60 s.
+            for ms in pauses {
+                let lost = connection(.reconnecting(attempt: 3, retryInMs: ms, reason: nil))
+                let (room, detail) = (try XCTUnwrap(lost.detailRoom), try XCTUnwrap(lost.detail))
+                XCTAssertEqual(room, L10n.mobile_connection_next_attempt(count: 52))
+                XCTAssertLessThanOrEqual(texts.resolve(detail).count, texts.resolve(room).count, language.rawValue)
+            }
+        }
+        // Nothing else holds a room: a failure has no detail, a sync's goes when it is due.
+        XCTAssertNil(connection(.failed(error: why)).detailRoom)
+        let sync = SyncStatus.retrying(attempt: 2, retryInMs: 4000, error: why).line(online: true, elapsedMs: 0)
+        XCTAssertNil(try XCTUnwrap(sync).detailRoom)
+    }
+
+    /// The room the strip keeps for a lost connection's sentence is that of the one with its reason, which joins it
+    /// at the second attempt.
+    func testALostConnectionsSentenceHasTheRoomOfItsReason() throws {
+        let reasons = [
+            ErrorInfo(kind: .network, reason: nil), ErrorInfo(kind: .timeout, reason: nil),
+            ErrorInfo(kind: .rateLimited(retryAfterMs: nil), reason: nil), ErrorInfo(kind: .server, reason: nil),
+            ErrorInfo(kind: .server, reason: "HTTP 502"), ErrorInfo(kind: .internal, reason: "x"),
+        ]
+        for language in TextLanguage.allCases {
+            let texts = Texts(directory: KitFiles.strings, language: language) { XCTFail($0) }
+            for reason in reasons {
+                for ms in [nil, 1000] as [UInt64?] {
+                    let first = connection(.reconnecting(attempt: 1, retryInMs: ms, reason: reason))
+                    let second = connection(.reconnecting(attempt: 2, retryInMs: ms, reason: reason))
+                    let room = texts.resolve(try XCTUnwrap(first.textRoom))
+                    XCTAssertEqual(room, texts.resolve(second.text))
+                    XCTAssertLessThanOrEqual(texts.resolve(first.text).count, room.count, language.rawValue)
+                    // From then on the sentence says it.
+                    XCTAssertNil(second.textRoom)
+                }
+            }
+        }
+        // Nothing will join it.
+        XCTAssertNil(connection(.reconnecting(attempt: 1, retryInMs: nil, reason: nil)).textRoom)
     }
 
     func testTheSync() {

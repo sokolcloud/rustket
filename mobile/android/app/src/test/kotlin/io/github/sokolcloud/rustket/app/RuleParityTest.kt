@@ -112,9 +112,9 @@ class RuleParityTest {
         }.also { assertEquals("${text.key}: a name twice", text.args.size, it.size) },
     )
 
-    private fun line(l: StatusLine?) = l?.let { Triple(said(it.text), it.detail?.let(::said), it.retry) }
+    private fun line(l: StatusLine?) = l?.let { listOf(said(it.text), it.textRoom?.let(::said), it.detail?.let(::said), it.retry) }
 
-    private fun line(l: RustLine?) = l?.let { Triple(said(it.text), it.detail?.let(::said), it.retry) }
+    private fun line(l: RustLine?) = l?.let { listOf(said(it.text), it.textRoom?.let(::said), it.detail?.let(::said), it.retry) }
 
     private val retries: List<ULong> =
         listOf(0u, 1u, 999u, 1_000u, 1_001u, Long.MAX_VALUE.toULong(), Long.MAX_VALUE.toULong() + 1u, ULong.MAX_VALUE)

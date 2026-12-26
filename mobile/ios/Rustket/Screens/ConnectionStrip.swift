@@ -46,12 +46,29 @@ struct ConnectionStrip: View, Unprinted {
 
     private func words(_ number: Int) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: texts.resolve(lines[number].text))
+            ZStack(alignment: .topLeading) {
+                // Holds the room of the reason that joins the sentence at the second attempt.
+                if let room = lines[number].textRoom {
+                    Text(verbatim: texts.resolve(room))
+                        .hidden()
+                        .accessibilityHidden(true)
+                }
+                Text(verbatim: texts.resolve(lines[number].text))
+            }
             if let detail = lines[number].detail {
-                Text(verbatim: texts.resolve(detail))
-                    .monospacedDigit()
-                    .foregroundStyle(Color(.secondaryText))
-                    .comesAtOnce()
+                ZStack(alignment: .topLeading) {
+                    // Holds the room of the longest countdown: the strip has one height from try to try.
+                    if let room = lines[number].detailRoom {
+                        Text(verbatim: texts.resolve(room))
+                            .monospacedDigit()
+                            .hidden()
+                            .accessibilityHidden(true)
+                    }
+                    Text(verbatim: texts.resolve(detail))
+                        .monospacedDigit()
+                        .foregroundStyle(Color(.secondaryText))
+                        .comesAtOnce()
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

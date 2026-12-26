@@ -18,7 +18,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,7 +53,7 @@ fun ConnectionStrip(core: AppCore, entry: AccountEntry, timed: TimedSnapshot, sa
     // Since when the strip has had something to say, without a break.
     val offline = ListRules.strip(snapshot, 0, saved, onlySaved).isNotEmpty()
     val since = remember(offline) { core.clock() }
-    val counting = offline && (snapshot.connection is Connection.Reconnecting || snapshot.sync is SyncStatus.Retrying)
+    val counting = offline && ((snapshot.connection as? Connection.Reconnecting)?.retryInMs != null || snapshot.sync is SyncStatus.Retrying)
     val waiting = offline && delayMs > 0
     val now = rememberNow(core.clock, enabled = counting || waiting, periodMs = if (waiting && !counting) 250 else 1_000)
     val lines = ListRules.strip(snapshot, (now - timed.receivedAtMs).coerceAtLeast(0), saved, onlySaved)
@@ -84,13 +86,19 @@ fun ConnectionStrip(core: AppCore, entry: AccountEntry, timed: TimedSnapshot, sa
 @Composable
 private fun Sentence(line: StatusLine, modifier: Modifier = Modifier) {
     Column(modifier) {
-        Text(
-            tr(line.text),
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = LargeFont.stripLines(LocalDensity.current.fontScale),
-            overflow = TextOverflow.Ellipsis,
-        )
-        line.detail?.let { Text(tr(it), style = MaterialTheme.typography.bodySmall) }
+        val lines = LargeFont.stripLines(LocalDensity.current.fontScale)
+        Box {
+            // Holds the room of the reason that joins the sentence at the second attempt.
+            line.textRoom?.let { Text(tr(it), style = MaterialTheme.typography.bodyMedium, maxLines = lines, modifier = Modifier.alpha(0f).clearAndSetSemantics {}) }
+            Text(tr(line.text), style = MaterialTheme.typography.bodyMedium, maxLines = lines, overflow = TextOverflow.Ellipsis)
+        }
+        line.detail?.let { detail ->
+            Box {
+                // Holds the room of the longest countdown: the strip has one height from try to try.
+                line.detailRoom?.let { Text(tr(it), style = MaterialTheme.typography.bodySmall, modifier = Modifier.alpha(0f).clearAndSetSemantics {}) }
+                Text(tr(detail), style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
 }
 
@@ -111,7 +119,7 @@ internal fun RetryButton(core: AppCore, entry: AccountEntry, modifier: Modifier 
 
 /**
  * Says the account's connection to a screen reader, once a change has held as long as the strip
- * waits ([ConnectionSaid], [SpokenRules.connectionKind]). The one voice of the connection: the
+ * waits ([ConnectionSaid]). The one voice of the connection: the
  * strip and the account screen are silent. One per account on screen.
  */
 @Composable
@@ -120,11 +128,9 @@ internal fun ConnectionSay(entry: AccountEntry, timed: TimedSnapshot) {
     val taps by said.taps.collectAsStateWithLifecycle()
     val say = rememberSay()
     val texts = LocalTexts.current
-    val kind = SpokenRules.connectionKind(timed.snapshot)
-    val sentence = SpokenRules.connectionText(timed.snapshot)
-    val delayMs = ListRules.stripDelayMs(timed.snapshot)
-    LaunchedEffect(said, kind, sentence, delayMs, taps) {
-        delay(said.waitMs(kind, delayMs))
-        if (said.next(kind, sentence)) sentence?.let { say(texts.resolve(it)) }
+    val key = remember(said, timed.snapshot, taps) { said.key(timed.snapshot) }
+    LaunchedEffect(said, key) {
+        delay(key.waitMs ?: return@LaunchedEffect)
+        if (said.next(key)) key.text?.let { say(texts.resolve(it)) }
     }
 }

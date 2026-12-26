@@ -47,21 +47,33 @@ final class StripTests: XCTestCase {
         XCTAssertEqual(keys(strip, 3000), [])
     }
 
-    /// Between two attempts the session connects, which alone would wait two seconds.
-    func testTheStripStaysFromAttemptToAttempt() {
+    /// The same lines and the button, whether the next attempt is waited for or runs; also when the
+    /// attempts are counted from 1 again, which alone would wait two seconds.
+    func testTheStripKeepsItsLinesFromAttemptToAttempt() {
         var strip = inFront()
+        func detail(_ ms: Int64) -> LocalizedText? {
+            let lines = strip.lines(now: at(ms), time: { _ in "" })
+            XCTAssertEqual(lines.map(\.retry), [true])
+            return lines.first?.detail
+        }
         strip.show(attempt(2, 800), at: at(0), now: at(0))
         XCTAssertEqual(keys(strip, 0), ["connection.reconnecting_reason"])
-        strip.show(state(.connecting), at: at(800), now: at(800))
-        XCTAssertEqual(keys(strip, 800), ["connection.connecting"])
+        XCTAssertEqual(detail(0), L10n.mobile_connection_next_attempt(count: 1))
+        XCTAssertEqual(detail(800), L10n.connection_connecting)
+        strip.show(attempt(2), at: at(810), now: at(810))
+        XCTAssertEqual(keys(strip, 810), ["connection.reconnecting_reason"])
+        XCTAssertEqual(detail(810), L10n.connection_connecting)
         strip.show(attempt(3, 4000), at: at(900), now: at(900))
         XCTAssertEqual(keys(strip, 900), ["connection.reconnecting_reason"])
+        XCTAssertEqual(detail(900), L10n.mobile_connection_next_attempt(count: 4))
+        strip.show(attempt(1, 2000), at: at(1000), now: at(1000))
+        XCTAssertEqual(detail(1000), L10n.mobile_connection_next_attempt(count: 2))
     }
 
     func testTheDelayRunsFromTheFirstOfSeveralStates() {
         var strip = inFront()
         strip.show(attempt(1, 500), at: at(0), now: at(0))
-        strip.show(state(.connecting), at: at(1500), now: at(1500))
+        strip.show(attempt(1), at: at(1500), now: at(1500))
         XCTAssertNil(strip.drawn)
         XCTAssertEqual(strip.next(after: at(1500)), at(2000))
         // Online in between: it starts again.
@@ -137,7 +149,7 @@ final class StripTests: XCTestCase {
         XCTAssertEqual(strip.next(after: at(500)), at(1500))
         XCTAssertEqual(detail(1500), L10n.mobile_connection_next_attempt(count: 1))
         XCTAssertEqual(strip.next(after: at(1500)), at(2500))
-        XCTAssertNil(detail(2500))
+        XCTAssertEqual(detail(2500), L10n.connection_connecting)
         XCTAssertNil(strip.next(after: at(2500)))
         // The nearer of two.
         let sync = SyncStatus.retrying(attempt: 1, retryInMs: 3200, error: why)
