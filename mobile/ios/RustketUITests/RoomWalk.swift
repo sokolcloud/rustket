@@ -192,13 +192,17 @@ final class RoomWalk: WalkCase {
     /// A late frame of a fling excuses what the list passed in its time, not what it jumped over.
     @MainActor
     func testWhatAFlingPasses() throws {
-        // Messages of 100 points in a list of 700; the third frame is late.
-        func passed(speed: Double, late: Double, jump: Double = 0) throws -> Set<Int> {
+        // Messages of 100 points in a list of 700; the third frame is late, and the fourth, which takes `next`, shows
+        // what it has `owed`.
+        func passed(
+            speed: Double, late: Double, jump: Double = 0, owed: Double = 0, next: Double = 1 / 60
+        ) throws -> Set<Int> {
             var (frames, time, place) = ([FrameLog.Frame](), 0.0, 0.0)
             for number in 0..<6 {
-                let long = number == 2 ? late : 1.0 / 60
+                let long = number == 2 ? late : number == 3 ? next : 1.0 / 60
                 time += long
-                place += speed * long + (number == 2 ? jump : 0)
+                place += number == 2 && owed > 0 ? 0 : speed * min(long, 0.5)
+                place += number == 2 ? jump : number == 3 ? owed : 0
                 let lines = (1...400).compactMap { message -> String? in
                     let bottom = 800 + place - Double(400 - message) * 100
                     guard bottom > 100, bottom < 900 else { return nil }
@@ -216,6 +220,14 @@ final class RoomWalk: WalkCase {
         XCTAssertGreaterThan(try passed(speed: 12_000, late: 0.13).count, 5, "a quick fling")
         XCTAssertEqual(try passed(speed: 3000, late: 0.13, jump: 6000), [], "it jumped")
         XCTAssertEqual(try passed(speed: 3000, late: 0.07, jump: 20_000), [], "it jumped far")
+        for next in [1.0 / 60, 0.09] {
+            let caughtUp = try passed(speed: 5000, late: 2.4, owed: 2400, next: next)
+            XCTAssertGreaterThan(caughtUp.count, 17, "17 were never seen: it stood still, then caught up")
+            let jumped = try passed(speed: 5000, late: 2.4, owed: 6000, next: next)
+            XCTAssertEqual(jumped, [], "it stood still, then jumped")
+            let prompt = try passed(speed: 5000, late: 1 / 60, owed: 2400, next: next)
+            XCTAssertEqual(prompt, [], "it did not stand still")
+        }
     }
 
     /// The same flings while the app draws its animations.

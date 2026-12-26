@@ -257,8 +257,10 @@ extension Walk {
         XCTAssertTrue(missing.isEmpty, "never seen: \(missing)", file: file, line: line)
     }
 
-    /// The messages between two frames of a fling that are far apart in time. A list that was let go only gets slower:
-    /// as many as it passes at its quickest, and one height of its own. Beyond that it jumped.
+    /// The messages between two frames of a fling that are far apart in time, or that follow such a frame: a list that
+    /// stood still for seconds shows only one frame later how far it is. A list that was let go only gets slower and
+    /// goes no further than its speed for half a second: as many as it passes at its quickest, and one height of its
+    /// own. Beyond that it jumped.
     static func passed(in seen: [FrameLog.Frame]) -> Set<Int> {
         let steps = zip(seen, seen.dropFirst()).filter { $1.movement == "fling" && $1.time > $0.time }
         let quickest =
@@ -268,15 +270,23 @@ extension Walk {
                 }
                 return nil
             }.max() ?? 0
-        var passed: Set<Int> = []
-        for (old, new) in steps where new.time - old.time > 0.05 {
+        var tall: [String: CGFloat] = [:]
+        for line in seen.flatMap(\.messages) { tall[line.id] = line.bottom - line.top }
+        let heights = tall.values.sorted()
+        guard !heights.isEmpty else { return [] }
+        let usual = heights[heights.count / 2]
+        var (passed, late) = (Set<Int>(), 0.0)
+        for (old, new) in steps {
+            let time = new.time - old.time
+            let owed = late
+            late = time > 0.05 ? late + time : 0
             let before = old.messages.compactMap { TimelineShown.number($0.id) }
             let after = new.messages.compactMap { TimelineShown.number($0.id) }
-            guard let first = before.first, let last = after.last, last < first, let free = new.free else { continue }
-            let lines = old.messages + new.messages
-            let height = lines.map { $0.bottom - $0.top }.reduce(0, +) / CGFloat(lines.count)
-            let most = quickest * CGFloat(new.time - old.time) + free.upperBound - free.lowerBound
-            if CGFloat(first - last - 1) * height <= most { passed.formUnion(last...first) }
+            guard max(late, owed) > 0, let first = before.first, let last = after.last, last < first,
+                let free = new.free
+            else { continue }
+            let most = quickest * CGFloat(min(max(late, owed), 0.5)) + free.upperBound - free.lowerBound
+            if CGFloat(first - last - 1) * usual <= most { passed.formUnion(last...first) }
         }
         return passed
     }
