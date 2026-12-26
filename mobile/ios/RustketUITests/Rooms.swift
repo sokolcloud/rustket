@@ -125,8 +125,8 @@ extension Walk {
         return last ?? 0
     }
 
-    /// Before a tap on a room without a server. At each try the strip is lower for a moment, the rooms go up and down
-    /// with it, and a tap on a row that goes from under the finger opens nothing.
+    /// Before a tap on a room without a server. The strip has its reason only after a try that failed: it is higher then,
+    /// the rooms go down with it, and a tap on a row that goes from under the finger opens nothing.
     func needStillRooms() async throws { try await needCountdown(atLeast: 4) }
 
     /// The line that says when the rooms were saved: `updating` while the app connects, else that it cannot.
