@@ -1190,6 +1190,13 @@ fn uploaded_plain(req: &Request) -> Vec<u8> {
     bytes
 }
 
+/// The files of those of `media` that went out encrypted. Uploads that run side
+/// by side arrive in any order.
+fn encrypted_uploads(media: &[Request]) -> Vec<Vec<u8>> {
+    let sealed = |m: &&Request| parts(m).iter().any(|p| p.head.contains("name=\"content\""));
+    media.iter().filter(sealed).map(uploaded_plain).collect()
+}
+
 /// An encrypted upload (§7.8): the file goes out as ciphertext under a
 /// random name, typed `application/octet-stream`, with its metadata (name,
 /// type, key, hash, description) only encrypted; the confirm carries `t:
@@ -1585,7 +1592,9 @@ fn a_waiting_encrypted_upload_starts_while_suspended() {
         assert!(r.room.uploads().is_empty(), "{:?}", r.room.uploads());
         let media = mock.requests_to("POST", &media_path());
         assert_eq!(media.len(), 3);
-        assert_eq!(uploaded_plain(&media[2]), content("hedgewick-three", 5000));
+        let sent = encrypted_uploads(&media);
+        assert_eq!(sent.len(), 3);
+        assert!(sent.contains(&content("hedgewick-three", 5000)));
         assert_eq!(mock.requests_to("POST", &confirm_path()).len(), 3);
         only_ciphertext(&mock, &["hedgewick", "-secret.bin"]);
         still_suspended(&mock, &r, connections);
@@ -1767,7 +1776,7 @@ fn a_plain_upload_never_goes_into_a_room_that_blocks_it_while_suspended() {
     only_encrypted_confirms(&mock, 1);
     let media = mock.requests_to("POST", &media_path());
     assert_eq!(media.len(), 3);
-    assert_eq!(uploaded_plain(&media[2]), content("hedgewick-late", 5000));
+    assert_eq!(encrypted_uploads(&media), [content("hedgewick-late", 5000)]);
     let all = traffic(&mock);
     assert!(all.contains("plainword"));
     for word in ["hedgewick", "w3-secret"] {
@@ -1937,7 +1946,7 @@ fn a_file_accepted_plain_goes_encrypted_when_the_room_asks_at_its_start() {
     only_encrypted_confirms(&mock, 1);
     let media = mock.requests_to("POST", &media_path());
     assert_eq!(media.len(), 3);
-    assert_eq!(uploaded_plain(&media[2]), content("hedgewick-late", 5000));
+    assert_eq!(encrypted_uploads(&media), [content("hedgewick-late", 5000)]);
     let all = traffic(&mock);
     assert!(all.contains("plainword-one") && all.contains("w2.bin"));
     for row in &stopped {
@@ -2560,11 +2569,11 @@ fn only_a_file_the_question_stopped_waits_for_the_yes() {
 
     // The question goes unanswered: the row waits for nothing, until it is
     // asked again. Seen red with `asks` as it was when the file failed.
-    let asks = |on: bool| move |u: &[UploadRow]| u.iter().any(|row| row.asks == on);
+    // The state itself is read: the observer's last list may be an older one.
     room_says(&mock, true, 6);
-    r.obs.wait_uploads("asks no more", asks(false));
+    wait_until("asks no more", || !row().asks);
     room_says(&mock, false, 7);
-    r.obs.wait_uploads("asks again", asks(true));
+    wait_until("asks again", || row().asks);
     assert_eq!(agree_room_off(&r.room), Ok(()));
     wait_gone(&r, &id);
     r.room.detach();
