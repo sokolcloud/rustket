@@ -409,6 +409,11 @@
     <string name="mobile_composer_quote_unavailable">El mensaje citado ya no está disponible aquí: quita la cita y vuelve a enviarlo.</string>
     <string name="mobile_composer_remove_quote">Quitar la cita de %1$s</string>
     <string name="mobile_composer_suggested">%2$s: %1$s</string>
+    <plurals name="mobile_composer_too_long_quotes">
+        <item quantity="one">Con sus citas, este mensaje tiene más de %1$d carácter.</item>
+        <item quantity="many">Con sus citas, este mensaje tiene más de %1$d caracteres.</item>
+        <item quantity="other">Con sus citas, este mensaje tiene más de %1$d caracteres.</item>
+    </plurals>
     <string name="mobile_composer_unsaved_edit">El mensaje que estás editando tiene cambios sin guardar. ¿Descartarlos?</string>
     <string name="mobile_composer_unsent_waiting">Un mensaje anterior todavía no está confirmado. Se comprobará cuando responda el servidor.</string>
     <string name="mobile_composer_waits">El mensaje anterior todavía se está enviando.</string>

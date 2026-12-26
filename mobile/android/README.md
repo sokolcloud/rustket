@@ -701,6 +701,8 @@ top of the list offers "Load older messages", which asks again on a tap (`RoomSe
 `LoadMoreRules`). The app's own paging (the jump to the first unread, a thread opened at a reply,
 a send that quotes a message not loaded) goes on after a `true` at once and ends by
 `has_more_before`.
+Such a send asks for no page for a message later than `loaded_from_ms`, from when on everything is
+loaded: that message is gone (`QuoteRules`).
 
 ## Searching a room
 

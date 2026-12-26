@@ -246,7 +246,7 @@ class RoomListCoreTest {
         val id = entry.serverId
         // The activity's saved state of a thread, put back: the draft and its quotes, then the edit.
         val saved = OpenThread(id, "R2", "r9", tmid = "Q")
-        val quote = QuoteDraft("q", "bob", "quoted")
+        val quote = QuoteDraft("q", "bob", "quoted", 5)
         val edit = SavedEdit("e", "edited text", true, "edited")
         core.restoreThread(saved, "typed", listOf(quote), edit)
         val c = core.threadComposer(OpenThread(id, "R2", "Q")).state.value

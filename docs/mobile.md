@@ -885,6 +885,12 @@ the notice.
   `unread_divider_id` (draw the divider above that row; it stays where the
   user began to read while the room stays visible), `typing`, and the
   reading state (Marking read, below): `reading` and `first_unread_id`.
+  `loaded_from_ms`: every message later than this time is loaded, or not
+  shown on purpose (hidden, or not readable); one at exactly this time may
+  still be above. It follows the pages, never the rows, and while the pages
+  of a thread fill a gap it stays above the gap. `None` when the time is not
+  known (before the first page) and once `has_more_before` is false. Messages
+  missed over a lost connection are absent until the resync.
 - `Room.draft()` and `Room.set_draft(text)`: the room's draft as the core
   keeps it (the desktop's drafts), whose `RoomRow.has_draft` the room list
   shows. `set_draft` only queues the change, in call order; every change of
@@ -8199,10 +8205,18 @@ member is null.
 - `quotes`: both in this order, each id once, at its first place.
 
 `older`, a quote that is not among the loaded rows (`QuoteRules`), in a room
-whose first page is loaded and where no page is loading, not in a thread:
+whose first page is loaded and where no page is loading, not in a thread (there
+the rule is the same over the thread's rows and its parent, which counts as one
+of `rows` once it is there and also when it failed to load: no page brings it):
 
-- `ids`: the quoted ids; `rows`: the loaded ones; `hasMoreBefore`; `failed`:
-  there is a `history_error`.
+- `ids`: the quoted ids; `at`: their times in the same order, a whole number
+  (`MessageRow.ts_ms`) or null when it is not known; `rows`: the loaded ids,
+  oldest first; `loadedFrom`: `TimelineSnapshot.loaded_from_ms`, or null. The
+  rows' own times do not count: an own message found by `retry_send` stands
+  above a gap. `hasMoreBefore`; `failed`: there is a `history_error`.
+- A quoted message that is not in `rows` may be above them when its time or
+  `loadedFrom` is null, or its time is not later than `loadedFrom`. Otherwise it is
+  gone: no page is asked for it, and it makes no refusal say "not loaded".
 - `needsOlder`: the send asks for an older page first; `notLoaded`: a refusal
   says that the message is not loaded, not that it is gone.
 

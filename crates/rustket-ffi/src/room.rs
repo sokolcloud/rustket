@@ -275,6 +275,7 @@ impl Room {
             thread: None,
             saved_rows: false,
             viewing: 0,
+            loaded_from_ms: None,
         }
     }
 }
@@ -733,9 +734,10 @@ impl Room {
     /// checks again when it is made, so a menu kept open a while can still
     /// be refused. Empty for a message that takes no action: `Sending`,
     /// `Failed`, a message only this client sees, a system message, a
-    /// removed one. An encrypted message lists at most react, who reacted
-    /// and delete. `Refused { MessageGone }` when the timeline shows no
-    /// such message.
+    /// removed one. An encrypted message never lists `CopyLink`, and `Quote`
+    /// and `Edit` only while it is shown decrypted (`Edit` also only where
+    /// the edit would go out encrypted). `Refused { MessageGone }` when the
+    /// timeline shows no such message.
     pub async fn message_actions(
         &self,
         message_id: String,

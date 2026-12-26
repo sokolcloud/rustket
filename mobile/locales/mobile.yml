@@ -1002,6 +1002,24 @@ mobile.composer.quote_limit_many:
   es: "Una respuesta puede citar como máximo %{count} mensajes."
   th: "คำตอบหนึ่งรายการอ้างอิงข้อความได้สูงสุด %{count} ข้อความ"
   zh: "一条回复最多可引用 %{count} 条消息。"
+mobile.composer.too_long_quotes_one:
+  en: "With its quotes this message is longer than %{count} character."
+  ru: "Вместе с цитатами сообщение длиннее %{count} символа."
+  es: "Con sus citas, este mensaje tiene más de %{count} carácter."
+  th: "เมื่อรวมการอ้างอิงแล้ว ข้อความนี้ยาวเกิน %{count} ตัวอักษร"
+  zh: "加上引用后，此消息超过 %{count} 个字符。"
+mobile.composer.too_long_quotes_few:
+  en: "With its quotes this message is longer than %{count} characters."
+  ru: "Вместе с цитатами сообщение длиннее %{count} символов."
+  es: "Con sus citas, este mensaje tiene más de %{count} caracteres."
+  th: "เมื่อรวมการอ้างอิงแล้ว ข้อความนี้ยาวเกิน %{count} ตัวอักษร"
+  zh: "加上引用后，此消息超过 %{count} 个字符。"
+mobile.composer.too_long_quotes_many:
+  en: "With its quotes this message is longer than %{count} characters."
+  ru: "Вместе с цитатами сообщение длиннее %{count} символов."
+  es: "Con sus citas, este mensaje tiene más de %{count} caracteres."
+  th: "เมื่อรวมการอ้างอิงแล้ว ข้อความนี้ยาวเกิน %{count} ตัวอักษร"
+  zh: "加上引用后，此消息超过 %{count} 个字符。"
 mobile.composer.remove_quote:
   en: "Remove the quote of %{user}"
   ru: "Убрать цитату %{user}"

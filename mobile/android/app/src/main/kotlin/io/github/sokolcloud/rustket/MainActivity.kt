@@ -432,12 +432,14 @@ class MainActivity : ComponentActivity() {
         outState.putStringArray("$prefix$QUOTE_IDS", quotes.map { it.id }.toTypedArray())
         outState.putStringArray("$prefix$QUOTE_AUTHORS", quotes.map { it.author }.toTypedArray())
         outState.putStringArray("$prefix$QUOTE_EXCERPTS", quotes.map { it.excerpt }.toTypedArray())
+        outState.putLongArray("$prefix$QUOTE_TIMES", DraftRules.quoteTimesForSavedState(quotes))
     }
 
     private fun readQuotes(state: Bundle, prefix: String): List<QuoteDraft> = DraftRules.quotesFromSavedState(
         state.getStringArray("$prefix$QUOTE_IDS"),
         state.getStringArray("$prefix$QUOTE_AUTHORS"),
         state.getStringArray("$prefix$QUOTE_EXCERPTS"),
+        state.getLongArray("$prefix$QUOTE_TIMES"),
     )
 
     /** A message being edited, whole or not at all (a cut text saved would cut the message). */
@@ -786,6 +788,7 @@ private const val THREAD = "nav.thread."
 private const val QUOTE_IDS = "quote_ids"
 private const val QUOTE_AUTHORS = "quote_authors"
 private const val QUOTE_EXCERPTS = "quote_excerpts"
+private const val QUOTE_TIMES = "quote_times"
 private const val EDIT_ID = "edit_id"
 private const val EDIT_TEXT = "edit_text"
 private const val EDIT_CHANGED = "edit_changed"

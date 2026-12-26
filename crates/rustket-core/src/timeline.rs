@@ -182,6 +182,14 @@ impl Pagination {
         let reached = self.walk.as_ref().map(|w| w.reached);
         self.has_more_before && (self.last_page_dropped || reached > self.window_floor)
     }
+
+    /// The `ts` (ms) the pages have come down to without a gap: the window's
+    /// floor, or, while the pages of a thread fill a gap, how far the filling
+    /// has come. `None` before a page said so.
+    fn reached(&self) -> Option<i64> {
+        let floor = self.window_floor?;
+        Some(self.walk.as_ref().map_or(floor, |w| w.reached.max(floor)))
+    }
 }
 
 /// A first page that failed over rows it was to replace
@@ -886,10 +894,18 @@ impl Timeline {
     /// thread that is being filled; always true before the first page.
     pub fn unloaded_after(&self, since: i64) -> bool {
         let p = &self.pagination;
-        let reached = p.walk.as_ref().map(|w| w.reached);
-        p.window_floor.is_none_or(|floor| {
-            p.has_more_before && reached.map_or(floor, |r| r.max(floor)) > since
-        })
+        p.reached()
+            .is_none_or(|reached| p.has_more_before && reached > since)
+    }
+
+    /// The `ts` (ms) from which on the history is loaded, the value
+    /// [`Self::unloaded_after`] compares with; others at exactly this time
+    /// may be missing. `None` while no page has said it, and once the start
+    /// of the room (thread) is reached.
+    pub fn loaded_from(&self) -> Option<i64> {
+        let p = &self.pagination;
+        p.reached()
+            .filter(|r| p.has_more_before && !matches!(*r, i64::MIN | i64::MAX))
     }
 
     // --- pagination -----------------------------------------------------------
@@ -1602,6 +1618,52 @@ mod tests {
         // The start of the room is loaded: nothing more.
         t.pagination.has_more_before = false;
         assert!(!t.unloaded_after(0));
+    }
+
+    /// The time follows the pages, one of hidden replies too, and no row
+    /// that came another way. Seen red with the oldest row's time.
+    #[test]
+    fn loaded_from_follows_the_pages() {
+        let mut t = Timeline::new_room("r");
+        t.insert_pending(msg("own", "r", 100, "me"));
+        t.upsert(msg("live", "r", 5000, "u"));
+        assert_eq!(t.loaded_from(), None, "no page yet");
+        let c = t.begin_load_older().unwrap();
+        assert_eq!(t.loaded_from(), None);
+        t.finish_load_older(c, Ok(vec![msg("a", "r", 4000, "u")]));
+        assert_eq!(t.loaded_from(), Some(4000));
+        // The server's copy of an own message above the pages.
+        assert!(t.upsert_from(msg("own", "r", 100, "me"), false));
+        assert_eq!(t.get("own").unwrap().state, DeliveryState::Sent);
+        assert_eq!(t.loaded_from(), Some(4000));
+        let mut hidden = msg("reply", "r", 3000, "u");
+        hidden.tmid = Some("p".into());
+        let c = t.begin_load_older().unwrap();
+        t.finish_load_older(c, Ok(vec![hidden]));
+        assert_eq!(t.pagination.last_page_added, 0);
+        assert_eq!(t.loaded_from(), Some(3000));
+        // A failed page moves nothing.
+        let c = t.begin_load_older().unwrap();
+        t.finish_load_older(c, Err("offline".into()));
+        assert_eq!(t.loaded_from(), Some(3000));
+        t.reset();
+        assert_eq!(t.loaded_from(), None, "loaded again");
+    }
+
+    /// Neither the start of the room nor a first page without a message that
+    /// has a time gives one out. Seen red without the filter.
+    #[test]
+    fn loaded_from_is_never_a_made_up_time() {
+        let mut t = Timeline::new_room("r");
+        let c = t.begin_load_older().unwrap();
+        t.finish_load_older(c, Ok(vec![]));
+        assert!(t.pagination.loaded && t.pagination.has_more_before);
+        assert_eq!(t.loaded_from(), None);
+        let mut t = Timeline::new_room("r");
+        let c = t.begin_load_older().unwrap();
+        t.finish_load_older(c, Ok(vec![msg("a", "r", 4000, "u")]));
+        t.pagination.has_more_before = false;
+        assert_eq!(t.loaded_from(), None, "the start of the room");
     }
 
     #[test]

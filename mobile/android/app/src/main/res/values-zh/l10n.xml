@@ -407,6 +407,9 @@
     <string name="mobile_composer_quote_unavailable">被引用的消息在此已不可用：请移除引用后重新发送。</string>
     <string name="mobile_composer_remove_quote">移除对 %1$s 的引用</string>
     <string name="mobile_composer_suggested">%2$s：%1$s</string>
+    <plurals name="mobile_composer_too_long_quotes">
+        <item quantity="other">加上引用后，此消息超过 %1$d 个字符。</item>
+    </plurals>
     <string name="mobile_composer_unsaved_edit">你正在编辑的消息有未保存的更改。要放弃吗？</string>
     <string name="mobile_composer_unsent_waiting">之前有一条消息尚未确认。服务器响应后将进行检查。</string>
     <string name="mobile_composer_waits">上一条消息仍在发送中。</string>

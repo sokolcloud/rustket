@@ -407,6 +407,9 @@
     <string name="mobile_composer_quote_unavailable">ข้อความที่อ้างอิงไม่มีอยู่ที่นี่แล้ว: นำการอ้างอิงออกแล้วส่งอีกครั้ง</string>
     <string name="mobile_composer_remove_quote">นำการอ้างอิงข้อความของ %1$s ออก</string>
     <string name="mobile_composer_suggested">%2$s: %1$s</string>
+    <plurals name="mobile_composer_too_long_quotes">
+        <item quantity="other">เมื่อรวมการอ้างอิงแล้ว ข้อความนี้ยาวเกิน %1$d ตัวอักษร</item>
+    </plurals>
     <string name="mobile_composer_unsaved_edit">ข้อความที่คุณกำลังแก้ไขมีการเปลี่ยนแปลงที่ยังไม่บันทึก ละทิ้งหรือไม่</string>
     <string name="mobile_composer_unsent_waiting">ข้อความก่อนหน้านี้ยังไม่ได้รับการยืนยัน ระบบจะตรวจสอบเมื่อเซิร์ฟเวอร์ตอบกลับ</string>
     <string name="mobile_composer_waits">ข้อความก่อนหน้านี้ยังกำลังส่งอยู่</string>

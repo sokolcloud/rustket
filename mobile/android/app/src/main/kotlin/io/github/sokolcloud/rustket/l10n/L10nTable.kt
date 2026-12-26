@@ -412,6 +412,7 @@ object L10nTable {
         "mobile.composer.quote_unavailable" to L10nEntry(R.string.mobile_composer_quote_unavailable, false, listOf()),
         "mobile.composer.remove_quote" to L10nEntry(R.string.mobile_composer_remove_quote, false, listOf("user")),
         "mobile.composer.suggested" to L10nEntry(R.string.mobile_composer_suggested, false, listOf("count", "kind")),
+        "mobile.composer.too_long_quotes" to L10nEntry(R.plurals.mobile_composer_too_long_quotes, true, listOf("count")),
         "mobile.composer.unsaved_edit" to L10nEntry(R.string.mobile_composer_unsaved_edit, false, listOf()),
         "mobile.composer.unsent_waiting" to L10nEntry(R.string.mobile_composer_unsent_waiting, false, listOf()),
         "mobile.composer.waits" to L10nEntry(R.string.mobile_composer_waits, false, listOf()),

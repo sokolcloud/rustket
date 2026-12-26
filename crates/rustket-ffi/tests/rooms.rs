@@ -713,6 +713,10 @@ fn stored(rooms: &RoomsMock, id: &str) -> Option<serde_json::Value> {
 }
 
 fn sends(name: &str) -> Sends {
+    sends_in(name, QUIET)
+}
+
+fn sends_in(name: &str, rid: &str) -> Sends {
     let s = setup(name);
     let script = Script::default();
     let (rooms, next) = (s.rooms.clone(), script.clone());
@@ -741,7 +745,7 @@ fn sends(name: &str) -> Sends {
         }
     });
     let obs = RoomRec::new();
-    let room = open(&s.account, QUIET, &obs).unwrap();
+    let room = open(&s.account, rid, &obs).unwrap();
     obs.wait_timeline("the first page", first_page);
     Sends {
         s,
@@ -929,6 +933,33 @@ fn a_retry_finds_the_message() {
     let of_id = |(_, m): &(i64, serde_json::Value)| m["_id"] == id.as_str();
     let history = s.s.rooms.history.lock().unwrap();
     assert_eq!(history[QUIET].iter().filter(|m| of_id(m)).count(), 1);
+}
+
+/// `loaded_from_ms` follows the pages of a room, not an own message that a
+/// retry finds above them, and is gone at the start of the room. Seen red
+/// with the time of the oldest row.
+#[test]
+fn loaded_from_follows_the_pages_of_a_room() {
+    if proxied() {
+        return;
+    }
+    let s = sends_in("loaded-from", MAIN);
+    let from = || s.room.snapshot().loaded_from_ms;
+    assert_eq!(from(), Some(T0 + 70_000));
+    let id = s.lost("sent long ago");
+    set_time(&s.s.rooms, MAIN, &id, T0 + 5_500);
+    assert_eq!(retry(&s.room, &id), Ok(()));
+    s.sent_once(&id);
+    let t = s.room.snapshot();
+    assert_eq!((&t.rows[0].id, t.rows[0].ts_ms), (&id, T0 + 5_500));
+    assert_eq!(t.loaded_from_ms, Some(T0 + 70_000));
+    // The next page repeats the oldest message of the one before.
+    assert_eq!(older(&s.room), Ok(true));
+    assert_eq!(from(), Some(T0 + 21_000));
+    assert_eq!(older(&s.room), Ok(true));
+    let t = s.room.snapshot();
+    assert_eq!((t.rows.len(), t.has_more_before), (121, false));
+    assert_eq!(t.loaded_from_ms, None);
 }
 
 /// The first attempt arrives between the question and the retry, which the

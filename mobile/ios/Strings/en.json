@@ -1261,6 +1261,7 @@
   },
   "plurals": {
     "mobile.composer.quote_limit": { "one": "A reply can quote at most %{count} message.", "many": "A reply can quote at most %{count} messages." },
+    "mobile.composer.too_long_quotes": { "one": "With its quotes this message is longer than %{count} character.", "many": "With its quotes this message is longer than %{count} characters." },
     "mobile.connection.next_attempt": { "one": "Next attempt in %{count} second", "many": "Next attempt in %{count} seconds" },
     "mobile.error.rate_limited_minutes": { "one": "Too many attempts. Try again in %{count} minute.", "many": "Too many attempts. Try again in %{count} minutes." },
     "mobile.error.rate_limited_seconds": { "one": "Too many attempts. Try again in %{count} second.", "many": "Too many attempts. Try again in %{count} seconds." },

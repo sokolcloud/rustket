@@ -410,6 +410,12 @@
     <string name="mobile_composer_quote_unavailable">Цитируемое сообщение здесь больше недоступно: уберите цитату и отправьте снова.</string>
     <string name="mobile_composer_remove_quote">Убрать цитату %1$s</string>
     <string name="mobile_composer_suggested">%2$s: %1$s</string>
+    <plurals name="mobile_composer_too_long_quotes">
+        <item quantity="one">Вместе с цитатами сообщение длиннее %1$d символа.</item>
+        <item quantity="few">Вместе с цитатами сообщение длиннее %1$d символов.</item>
+        <item quantity="many">Вместе с цитатами сообщение длиннее %1$d символов.</item>
+        <item quantity="other">Вместе с цитатами сообщение длиннее %1$d символов.</item>
+    </plurals>
     <string name="mobile_composer_unsaved_edit">В редактируемом сообщении есть несохранённые изменения. Отменить их?</string>
     <string name="mobile_composer_unsent_waiting">Одно из прежних сообщений ещё не подтверждено. Оно будет проверено, когда сервер ответит.</string>
     <string name="mobile_composer_waits">Предыдущее сообщение ещё отправляется.</string>

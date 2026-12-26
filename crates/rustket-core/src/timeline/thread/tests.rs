@@ -187,6 +187,46 @@ fn one_wish_fills_a_gap() {
     }
 }
 
+/// The time from which on a thread is loaded: above a gap until it is filled,
+/// none at the thread's start. Seen red with the floor alone.
+#[test]
+fn loaded_from_stays_above_a_gap() {
+    let (mut t, _) = opened();
+    assert_eq!(t.loaded_from(), Some(31_000));
+    found(&mut t, "m5", 5000);
+    assert_eq!(t.loaded_from(), Some(31_000));
+    let s = Server::with(70);
+    load(&mut t, &s, 10).unwrap();
+    assert!(t.pagination.last_page_dropped);
+    let mut seen = Vec::new();
+    while t.pagination.asks_again() {
+        load(&mut t, &s, 10).unwrap();
+        let from = t.loaded_from().unwrap();
+        for (ts, id, _) in &s.0 {
+            assert!(*ts < from || t.contains(id), "{id} is missing above {from}");
+        }
+        seen.push(from);
+    }
+    assert_eq!(seen, [61_000, 51_000, 41_000, 31_000]);
+    load_all(&mut t, &s, 10);
+    assert_eq!(t.loaded_from(), None);
+}
+
+/// The pages start over with one that has no reply with a time: nothing is
+/// known, and no made-up time goes out. Seen red without the filter.
+#[test]
+fn loaded_from_is_unknown_while_the_pages_start_over_blind() {
+    let (mut t, _) = opened();
+    let mut s = Server::with(100);
+    for r in &mut s.0[..10] {
+        r.2 = false;
+    }
+    load(&mut t, &s, 10).unwrap();
+    assert_eq!(load(&mut t, &s, 10), Some(0));
+    assert!(t.unloaded_after(99_000));
+    assert_eq!(t.loaded_from(), None);
+}
+
 /// An entry without a `ts` says nothing of how far the pages came. Seen red
 /// with its `_updatedAt` for it.
 #[test]

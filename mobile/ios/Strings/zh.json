@@ -1261,6 +1261,7 @@
   },
   "plurals": {
     "mobile.composer.quote_limit": { "many": "一条回复最多可引用 %{count} 条消息。" },
+    "mobile.composer.too_long_quotes": { "many": "加上引用后，此消息超过 %{count} 个字符。" },
     "mobile.connection.next_attempt": { "many": "%{count} 秒后再次尝试" },
     "mobile.error.rate_limited_minutes": { "many": "尝试次数过多。请在 %{count} 分钟后重试。" },
     "mobile.error.rate_limited_seconds": { "many": "尝试次数过多。请在 %{count} 秒后重试。" },

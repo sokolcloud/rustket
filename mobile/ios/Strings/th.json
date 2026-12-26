@@ -1261,6 +1261,7 @@
   },
   "plurals": {
     "mobile.composer.quote_limit": { "many": "คำตอบหนึ่งรายการอ้างอิงข้อความได้สูงสุด %{count} ข้อความ" },
+    "mobile.composer.too_long_quotes": { "many": "เมื่อรวมการอ้างอิงแล้ว ข้อความนี้ยาวเกิน %{count} ตัวอักษร" },
     "mobile.connection.next_attempt": { "many": "ลองครั้งถัดไปใน %{count} วินาที" },
     "mobile.error.rate_limited_minutes": { "many": "พยายามหลายครั้งเกินไป โปรดลองอีกครั้งใน %{count} นาที" },
     "mobile.error.rate_limited_seconds": { "many": "พยายามหลายครั้งเกินไป โปรดลองอีกครั้งใน %{count} วินาที" },

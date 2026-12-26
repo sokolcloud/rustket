@@ -123,6 +123,16 @@ pub struct TimelineSnapshot {
     /// number, and none has 0.
     #[uniffi(default)]
     pub viewing: u64,
+    /// Every message the server has later than this time (`ts_ms`) is loaded,
+    /// or not shown on purpose (hidden, or not readable); one at exactly this
+    /// time may still be above. Of the older ones some may be loaded (an own
+    /// message found by `Room.retry_send`, a thread's rows below a gap that is
+    /// being filled). `None` when that time is not
+    /// known, before the first page above all, and when everything is loaded
+    /// (`has_more_before` is false). After a lost connection the messages
+    /// missed meanwhile are absent until the resync brings them.
+    #[uniffi(default = None)]
+    pub loaded_from_ms: Option<i64>,
 }
 
 /// What a room waits for before it is marked read by itself (rule B of the
@@ -868,6 +878,7 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>, kept: &mut Excerpts) -> Option
         thread: None,
         saved_rows: t.has_seeded(),
         viewing: input.viewing,
+        loaded_from_ms: t.loaded_from(),
     })
 }
 
@@ -983,6 +994,7 @@ pub(crate) fn thread_snapshot(input: &ThreadInput<'_>) -> Option<TimelineSnapsho
         }),
         saved_rows: t.has_seeded(),
         viewing: input.viewing,
+        loaded_from_ms: t.loaded_from(),
     })
 }
 

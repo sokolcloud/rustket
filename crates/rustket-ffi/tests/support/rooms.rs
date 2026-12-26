@@ -424,6 +424,15 @@ impl RoomsMock {
     }
 }
 
+/// Message `id` in the history of `rid` was sent at `ts`.
+pub fn set_time(rooms: &RoomsMock, rid: &str, id: &str, ts: i64) {
+    let mut history = rooms.history.lock().unwrap();
+    let stored = history.get_mut(rid).unwrap();
+    let (at, m) = stored.iter_mut().find(|(_, m)| m["_id"] == id).unwrap();
+    *at = ts;
+    m["ts"] = json!(iso(ts));
+}
+
 fn take_one(n: &AtomicUsize) -> bool {
     let mut v = n.load(Ordering::SeqCst);
     while v > 0 {

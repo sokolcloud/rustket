@@ -63,12 +63,19 @@ class ComposerRulesTest {
 
     @Test
     fun whetherAQuoteNeedsOlderPages() = run("older") { case ->
-        val quoted = ids(case, "ids")
+        val quotedIds = ids(case, "ids")
+        val at = case.list("at").map {
+            if (it is Json.Null) null else (it as? Json.Number)?.text?.toLongOrNull() ?: RuleTable.unknown("time in \"at\"", it)
+        }
+        if (at.size != quotedIds.size) RuleTable.unknown("number of times", at.size)
+        val quoted = quotedIds.zip(at) { id, ts -> QuoteDraft(id, "bob", "text", ts) }
+        // The rows' own times say nothing: they are far below every time of the table.
         val rows = ids(case, "rows").mapIndexed { i, id -> message(id, i.toLong()) }
         val snapshot = timeline(
             *rows.toTypedArray(),
             more = case.bool("hasMoreBefore"),
             error = ErrorInfo(ErrorKind.Network, null).takeIf { case.bool("failed") },
+            from = case.longOrNull("loadedFrom"),
         )
         val wanted = case.bool("needsOlder") to case.bool("notLoaded")
         wanted to (QuoteRules.needsOlder(snapshot, quoted) to QuoteRules.notLoaded(snapshot, quoted))

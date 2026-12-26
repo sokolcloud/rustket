@@ -54,7 +54,7 @@ class RoomReplyTest {
         return s
     }
 
-    private fun quote(id: String) = QuoteDraft(id, "bob", "text $id")
+    private fun quote(id: String, ts: Long? = null) = QuoteDraft(id, "bob", "text $id", ts)
 
     @Test
     fun theQuoteBarShowsTheAuthorAndTheStartOfTheText() {
@@ -63,6 +63,7 @@ class RoomReplyTest {
         val draft = ReplyRules.draft(row, MessageModels.of(row, null))
         assertEquals("m", draft.id)
         assertEquals("bob", draft.author)
+        assertEquals("when it was sent", 1L, draft.tsMs)
         assertEquals("x".repeat(ReplyRules.EXCERPT) + "…", draft.excerpt)
         // A picture without text: its name.
         val pic = message(
@@ -88,11 +89,12 @@ class RoomReplyTest {
         c.removeQuote("b")
         assertTrue(c.state.value.quotes.isEmpty())
         // After the process died: the saved quotes come back, unless some were chosen meanwhile.
-        val saved = DraftRules.quotesForSavedState(listOf(quote("a"), quote("b")))
+        val saved = DraftRules.quotesForSavedState(listOf(quote("a", 5), quote("b")))
         val back = DraftRules.quotesFromSavedState(
             saved.map { it.id }.toTypedArray(),
             saved.map { it.author }.toTypedArray(),
             saved.map { it.excerpt }.toTypedArray(),
+            DraftRules.quoteTimesForSavedState(saved),
         )
         assertEquals(saved, back)
         val fresh = Composer()
@@ -103,8 +105,30 @@ class RoomReplyTest {
         chosen.restoreQuotes(back)
         assertEquals(listOf("c"), chosen.state.value.quotes.map { it.id })
         // A damaged state restores nothing; the saved state keeps a bounded number.
-        assertTrue(DraftRules.quotesFromSavedState(arrayOf("a"), arrayOf(), arrayOf("x")).isEmpty())
+        assertTrue(DraftRules.quotesFromSavedState(arrayOf("a"), arrayOf(), arrayOf("x"), longArrayOf(1)).isEmpty())
         assertEquals(DraftRules.MAX_SAVED_QUOTES, DraftRules.quotesForSavedState((1..50).map { quote("q$it") }).size)
+    }
+
+    @Test
+    fun theTimesOfTheQuotesComeBackAfterAProcessDeath() {
+        val quotes = listOf(quote("a", 5), quote("b"), quote("c", 0))
+        val times = DraftRules.quoteTimesForSavedState(quotes)
+        fun back(times: LongArray?) = DraftRules.quotesFromSavedState(
+            quotes.map { it.id }.toTypedArray(),
+            quotes.map { it.author }.toTypedArray(),
+            quotes.map { it.excerpt }.toTypedArray(),
+            times,
+        )
+        assertEquals(quotes, back(times))
+        // A state saved without them, or one whose list does not match: the quotes, no time known.
+        val unknown = quotes.map { it.copy(tsMs = null) }
+        for (other in listOf(null, longArrayOf(), longArrayOf(5), times + 7L)) assertEquals(unknown, back(other))
+        // The activity keeps them with the quotes' other parts, for the room and the thread alike.
+        val path = "src/main/kotlin/io/github/sokolcloud/rustket/MainActivity.kt"
+        val file = listOf(java.io.File(path), java.io.File("app/$path")).first { it.isFile }
+        val activity = SourceGuard.stripComments(file.readText())
+        assertTrue(activity.contains("outState.putLongArray(\"\$prefix\$QUOTE_TIMES\", DraftRules.quoteTimesForSavedState(quotes))"))
+        assertTrue(activity.contains("state.getLongArray(\"\$prefix\$QUOTE_TIMES\"),"))
     }
 
     @Test
@@ -276,6 +300,118 @@ class RoomReplyTest {
     }
 
     @Test
+    fun aSendThatQuotesADeletedMessageAsksForNoPage() = runBlocking<Unit> {
+        val c = Composer()
+        val s = opened(c)
+        room.publish(timeline(message("a", 10), message("b", 20), more = true, from = 10))
+        s.timeline.await("first page") { it?.rows?.size == 2 }
+        room.older = { room.publish(timeline(message("old", 1), message("a", 10), message("b", 20))) }
+        room.sendAnswer = { throw FfiException.InvalidArgument("quoted") }
+        c.addQuote(quote("gone", 15))
+        c.type("answer")
+        s.send(c, SendAvailability.Allowed)
+        val gone = c.state.await("refused") { !it.sending && it.error != null }
+        assertEquals(text("mobile.composer.quote_unavailable"), gone.error)
+        assertEquals(listOf(quote("gone", 15)), gone.quotes)
+        assertEquals(listOf("send:answer|quoting:gone"), room.calls.filter { it == "older" || it.startsWith("send") })
+    }
+
+    /** An own message a retry found on the server stands above a gap, in a room and in a thread. */
+    @Test
+    fun aQuoteInTheGapBelowAFoundMessageIsLoaded() = runBlocking<Unit> {
+        val info = io.github.sokolcloud.rustket.ffi.ThreadInfo(
+            "P", message("P", 1), null, text("room_panel.thread"), 60u, io.github.sokolcloud.rustket.ffi.FollowState.FOLLOWING, null,
+        )
+        for (thread in listOf(null, info)) {
+            val c = Composer()
+            val s = opened(c)
+            room.calls.clear()
+            room.publish(timeline(message("found", 5), message("new", 20), more = true, thread = thread, from = 20))
+            s.timeline.await("first page") { it?.rows?.size == 2 }
+            room.older = {
+                room.publish(timeline(message("found", 5), message("old", 10), message("new", 20), more = true, thread = thread, from = 10))
+            }
+            c.addQuote(quote("old", 10))
+            c.type("answer")
+            s.send(c, SendAvailability.Allowed)
+            waitUntil("sent") { room.calls.any { it.startsWith("send") } }
+            assertEquals(
+                listOf("older", "send:answer|quoting:old"),
+                room.calls.filter { it == "older" || it.startsWith("send") },
+            )
+        }
+    }
+
+    @Test
+    fun aQuoteEarlierThanTheLoadedRowsIsLoadedOnlyUntilItsTime() = runBlocking<Unit> {
+        val c = Composer()
+        val s = opened(c)
+        room.publish(timeline(message("new", 20), more = true, from = 20))
+        s.timeline.await("first page") { it?.rows?.size == 1 }
+        // The page reaches past the time of both; one of them is not on it.
+        room.older = { room.publish(timeline(message("older", 5), message("old", 10), message("new", 20), more = true, from = 5)) }
+        c.addQuote(quote("old", 10))
+        c.type("answer")
+        s.send(c, SendAvailability.Allowed)
+        waitUntil("sent") { "send:answer|quoting:old" in room.calls }
+        assertEquals(1, room.calls.count { it == "older" })
+        c.state.await("sent") { !it.sending }
+        room.publish(timeline(message("new", 20), more = true, epoch = 2u, from = 20))
+        s.timeline.await("first page again") { it?.rows?.size == 1 }
+        room.calls.clear()
+        room.sendAnswer = { throw FfiException.InvalidArgument("quoted") }
+        c.addQuote(quote("gone", 8))
+        c.type("again")
+        s.send(c, SendAvailability.Allowed)
+        val gone = c.state.await("refused") { !it.sending && it.error != null }
+        assertEquals(text("mobile.composer.quote_unavailable"), gone.error)
+        assertEquals(1, room.calls.count { it == "older" })
+    }
+
+    /** The refusal is judged by the timeline the facade has, not by the one the observer has got so far. */
+    @Test
+    fun aRefusalIsJudgedByTheNewestTimeline() = runBlocking<Unit> {
+        val c = Composer()
+        val s = opened(c)
+        room.publish(timeline(message("new", 20), more = true, from = 20))
+        s.timeline.await("first page") { it?.rows?.size == 1 }
+        room.older = { room.published = timeline(message("older", 5), message("new", 20), more = true, from = 5) }
+        room.sendAnswer = { throw FfiException.InvalidArgument("quoted") }
+        c.addQuote(quote("gone", 10))
+        c.type("answer")
+        s.send(c, SendAvailability.Allowed)
+        val gone = c.state.await("refused") { !it.sending && it.error != null }
+        assertEquals(text("mobile.composer.quote_unavailable"), gone.error)
+        assertEquals(1, room.calls.count { it == "older" })
+    }
+
+    @Test
+    fun noRowSaysWhatIsLoaded() {
+        val failed = Delivery.Failed(ErrorInfo(ErrorKind.Network, null))
+        val own = arrayOf(
+            message("sending", 1, delivery = Delivery.Sending),
+            message("failed", 2, delivery = failed),
+            message("told", 3, ephemeral = true),
+            // Found on the server by a retry: above a gap.
+            message("found", 4),
+        )
+        val mixed = timeline(*own, message("a", 10), message("b", 20), more = true, from = 10)
+        assertTrue(QuoteRules.needsOlder(mixed, listOf(quote("z", 5))))
+        assertFalse(QuoteRules.needsOlder(mixed, listOf(quote("z", 11))))
+        // Before the first page no time is known, whatever rows there are: nothing is known to be gone.
+        val saved = timeline(message("a", 10), more = true, loaded = false, saved = true)
+        assertTrue(QuoteRules.notLoaded(saved, listOf(quote("z", 11))))
+    }
+
+    @Test
+    fun aTextTooLongWithItsQuotesSaysSo() {
+        fun of(max: UInt, quoting: Boolean) = SendText.failure(ErrorInfo(ErrorKind.MessageTooLong(max), null), quoting = quoting)
+        assertEquals(text("room_composer.too_long", "count" to 5000L), of(5000u, quoting = false))
+        assertEquals(text("mobile.composer.too_long_quotes", "count" to 5000L), of(5000u, quoting = true))
+        for (n in listOf(1u, 2u, 5u, 21u)) assertResolvable(of(n, quoting = true))
+    }
+
+    @Test
     fun aReplyQuotesAtMostWhatARestartKeeps() {
         val c = Composer()
         for (i in 1..Composer.MAX_QUOTES) assertTrue(c.addQuote(quote("q$i")))
@@ -297,21 +433,25 @@ class RoomReplyTest {
         val info = io.github.sokolcloud.rustket.ffi.ThreadInfo(
             "P", parent, null, text("room_panel.thread"), 60u, io.github.sokolcloud.rustket.ffi.FollowState.FOLLOWING, null,
         )
-        val thread = timeline(message("r60", 60), more = true, thread = info)
+        val thread = timeline(message("r60", 60), more = true, thread = info, from = 60)
         // The parent is never a row: quoting it needs no older page, nor is a refusal blamed on it.
-        assertFalse(QuoteRules.needsOlder(thread, listOf("P")))
-        assertFalse(QuoteRules.notLoaded(thread, listOf("P")))
+        assertFalse(QuoteRules.needsOlder(thread, listOf(quote("P"))))
+        assertFalse(QuoteRules.notLoaded(thread, listOf(quote("P"))))
         // A reply above the loaded page still does.
-        assertTrue(QuoteRules.needsOlder(thread, listOf("P", "r1")))
+        assertTrue(QuoteRules.needsOlder(thread, listOf(quote("P"), quote("r1"))))
+        // By its time as in a room: one above what is loaded, and one deleted below that.
+        assertTrue(QuoteRules.needsOlder(thread, listOf(quote("P", 1), quote("r1", 2))))
+        assertFalse(QuoteRules.needsOlder(thread, listOf(quote("P", 1), quote("r61", 61))))
+        assertFalse(QuoteRules.notLoaded(thread, listOf(quote("P", 1), quote("r61", 61))))
         // A parent that failed to load is never brought by a page either (V2).
         val failed = timeline(
             message("r60", 60),
             more = true,
             thread = info.copy(parent = null, parentError = io.github.sokolcloud.rustket.ffi.ErrorInfo(io.github.sokolcloud.rustket.ffi.ErrorKind.Network, null)),
         )
-        assertFalse(QuoteRules.needsOlder(failed, listOf("P")))
+        assertFalse(QuoteRules.needsOlder(failed, listOf(quote("P"))))
         // Still loading (no error): it may yet come with the thread, not with a page; asked as before.
-        assertTrue(QuoteRules.needsOlder(timeline(message("r60", 60), more = true, thread = info.copy(parent = null)), listOf("P")))
+        assertTrue(QuoteRules.needsOlder(timeline(message("r60", 60), more = true, thread = info.copy(parent = null)), listOf(quote("P"))))
     }
 
     @Test

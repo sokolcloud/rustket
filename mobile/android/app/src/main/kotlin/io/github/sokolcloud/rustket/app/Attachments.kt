@@ -284,23 +284,29 @@ object AttachmentRules {
 
 object QuoteRules {
     /**
-     * Whether a send quoting [ids] waits for an older page of [snapshot] first: the facade quotes
+     * Whether a send quoting [quotes] waits for an older page of [snapshot] first: the facade quotes
      * only rows of the loaded timeline, and a quote kept across leaving the room or a restart may
-     * be of a message above the first page. Not while a page loads or after a failed one.
+     * be of a message above the first page. Not while a page loads or after a failed one, nor for
+     * a message that is gone ([mayBeAbove]).
      */
-    fun needsOlder(snapshot: TimelineSnapshot?, ids: List<String>): Boolean =
+    fun needsOlder(snapshot: TimelineSnapshot?, quotes: List<QuoteDraft>): Boolean =
         snapshot != null &&
             snapshot.firstPageLoaded &&
             !snapshot.loadingBefore &&
             snapshot.historyError == null &&
             snapshot.hasMoreBefore &&
-            missing(snapshot, ids)
+            mayBeAbove(snapshot, quotes)
 
-    /** Whether a quote of [ids] the facade refused may be of a message not loaded yet (older pages remain). */
-    fun notLoaded(snapshot: TimelineSnapshot?, ids: List<String>): Boolean =
-        snapshot != null && snapshot.hasMoreBefore && missing(snapshot, ids)
+    /** Whether one of [quotes] the facade refused may be of a message not loaded yet (older pages remain). */
+    fun notLoaded(snapshot: TimelineSnapshot?, quotes: List<QuoteDraft>): Boolean =
+        snapshot != null && snapshot.hasMoreBefore && mayBeAbove(snapshot, quotes)
 
-    private fun missing(snapshot: TimelineSnapshot, ids: List<String>): Boolean {
+    /**
+     * Whether one of [quotes] is no loaded row and may be above them: one later than the time from
+     * which on everything is loaded (`loadedFromMs`, a room's or a thread's) is gone. At the same
+     * time it may be above.
+     */
+    private fun mayBeAbove(snapshot: TimelineSnapshot, quotes: List<QuoteDraft>): Boolean {
         val rows = snapshot.rows.mapTo(HashSet(snapshot.rows.size + 1)) { it.id }
         snapshot.thread?.let { t ->
             // A thread's parent is loaded with it, never a row of its pages.
@@ -308,7 +314,8 @@ object QuoteRules {
             // A parent that failed to load is never on a page either: paging cannot bring it.
             if (t.parentError != null) rows += t.tmid
         }
-        return ids.any { it !in rows }
+        val from = snapshot.loadedFromMs
+        return quotes.any { it.id !in rows && (it.tsMs == null || from == null || it.tsMs <= from) }
     }
 }
 

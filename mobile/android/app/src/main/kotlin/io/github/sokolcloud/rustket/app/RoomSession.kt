@@ -1048,7 +1048,7 @@ class RoomSession(
     private suspend fun sendText(h: RoomHandle, composer: Composer, out: Outgoing, alsoToRoom: Boolean): Boolean {
         try {
             try {
-                loadQuoted(h, out.quoting)
+                loadQuoted(h, out.quotes)
             } finally {
                 composer.lookingUp(false)
             }
@@ -1064,13 +1064,13 @@ class RoomSession(
         } catch (e: FfiException) {
             if (e is FfiException.Refused && e.refusal == Refusal.COMMAND_NOT_SENT && out.quoting.isEmpty()) return true
             log("send refused: ${e.javaClass.simpleName}")
-            val now = flows.timeline.value
+            val now = published(h)
             composer.refused(
                 SendText.failure(
                     e,
                     now?.header?.send,
                     quoting = out.quoting.isNotEmpty(),
-                    quoteNotLoaded = QuoteRules.notLoaded(now, out.quoting),
+                    quoteNotLoaded = QuoteRules.notLoaded(now, out.quotes),
                 ),
             )
         } catch (e: Exception) {
@@ -1120,12 +1120,12 @@ class RoomSession(
     }
 
     /**
-     * Loads older pages while a quoted message of [ids] may be above them ([QuoteRules.needsOlder]),
+     * Loads older pages while a quoted message of [quotes] may be above them ([QuoteRules.needsOlder]),
      * at most [JumpRules.MAX_PAGES], each time waiting for the page; stops at a failure, the
      * start of the room or the room left (the facade then says what it quotes).
      */
-    private suspend fun loadQuoted(h: RoomHandle, ids: List<String>) {
-        if (ids.isEmpty()) return
+    private suspend fun loadQuoted(h: RoomHandle, quotes: List<QuoteDraft>) {
+        if (quotes.isEmpty()) return
         var pages = 0
         // After a `true`: the timeline that answer published (the observer may get it later).
         var next: TimelineSnapshot? = null
@@ -1136,7 +1136,7 @@ class RoomSession(
                 flows.timeline.first { it == null || !it.loadingBefore }
             } ?: return
             next = null
-            if (!QuoteRules.needsOlder(snapshot, ids) || ++pages > JumpRules.MAX_PAGES) return
+            if (!QuoteRules.needsOlder(snapshot, quotes) || ++pages > JumpRules.MAX_PAGES) return
             // The composer says that the send waits for the pages (cleared by the caller).
             composer.lookingUp(true)
             val (loaded, after) = try {

@@ -623,6 +623,45 @@ fn thread_paging() {
     assert_eq!(offsets, ["0", "47", "97"]);
 }
 
+/// `loaded_from_ms` follows the pages of a thread, not an own reply that a
+/// retry finds above them, and is gone at the thread's start. Seen red with
+/// the time of the oldest row.
+#[test]
+fn loaded_from_follows_the_pages_of_a_thread() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = thread_setup("t-loaded-from");
+    let p = T0 + 200_000;
+    add_thread(&s, "p1", 120, p);
+    let obs = RoomRec::new();
+    let th = open_thread(&s.account, THREADS, "p1", &obs).unwrap();
+    let t = obs.wait_timeline("the first page", loaded);
+    assert_eq!(t.loaded_from_ms, Some(p + 71_000));
+    // Stored, and the answer lost.
+    let rooms = s.rooms.clone();
+    s.mock
+        .route_fn("POST", "/api/v1/chat.sendMessage", move |r| {
+            rooms.send_reply(r);
+            Reply::cut()
+        });
+    let id = reply(&th, "sent long ago", false).unwrap();
+    obs.wait_timeline("unsure", |t| row(t, &id).is_some_and(|r| r.maybe_sent));
+    set_time(&s.rooms, THREADS, &id, p + 5_500);
+    assert_eq!(retry(&th, &id), Ok(()));
+    let t = obs.wait_timeline("found", |t| is_sent(t, &id));
+    assert_eq!((&t.rows[0].id, t.rows[0].ts_ms), (&id, p + 5_500));
+    assert_eq!(t.loaded_from_ms, Some(p + 71_000));
+    assert_eq!(older(&th), Ok(true));
+    let t = th.snapshot();
+    assert_eq!(t.rows.len(), 101);
+    assert_eq!(t.loaded_from_ms, Some(t.rows[1].ts_ms));
+    assert_eq!(older(&th), Ok(true));
+    let t = th.snapshot();
+    assert_eq!((t.rows.len(), t.has_more_before), (121, false));
+    assert_eq!(t.loaded_from_ms, None);
+}
+
 /// A thread that is loaded again (an import) keeps its rows, not trusted,
 /// until its page, and asks for that page only. Seen red (a further page)
 /// when the page is compared with the rows it replaced.

@@ -44,8 +44,8 @@ object SendText {
      * Why `send` or `retry_send` refused (thrown), or why a row failed (`Delivery.Failed`).
      * [send]: the room's header now, whose reason a `RoomNotWritable` refusal says; [quoting]:
      * the send quoted messages, which is what an `InvalidArgument` refuses then (the field is
-     * never empty when it sends); [quoteNotLoaded]: a quoted message may be above the pages
-     * loaded ([QuoteRules.notLoaded]) rather than gone.
+     * never empty when it sends) and what may make a text too long; [quoteNotLoaded]: a quoted
+     * message may be above the pages loaded ([QuoteRules.notLoaded]) rather than gone.
      */
     fun failure(
         error: ErrorInfo,
@@ -54,7 +54,8 @@ object SendText {
         quoteNotLoaded: Boolean = false,
     ): LocalizedText =
         when (val kind = error.kind) {
-            is ErrorKind.MessageTooLong -> text("room_composer.too_long", "count" to kind.max.toLong())
+            is ErrorKind.MessageTooLong ->
+                text(if (quoting) "mobile.composer.too_long_quotes" else "room_composer.too_long", "count" to kind.max.toLong())
             ErrorKind.EncryptionRequired -> encryptionRequired(send)
             ErrorKind.InvalidArgument -> when {
                 !quoting -> ErrorText.room(error)
@@ -111,16 +112,20 @@ object SendText {
 
 /**
  * A message the composer quotes: its id (what the facade takes), and what the quote bar shows,
- * as the desktop's composer shows it: the author and the start of the text.
+ * as the desktop's composer shows it: the author and the start of the text. [tsMs]: when the message
+ * was sent; null when it is not known (a state saved by an app that did not keep it).
  */
-data class QuoteDraft(val id: String, val author: String, val excerpt: String) {
+data class QuoteDraft(val id: String, val author: String, val excerpt: String, val tsMs: Long? = null) {
     // The user's data: never in a log line through toString.
     override fun toString(): String = "QuoteDraft(length=${excerpt.length})"
 }
 
 /** What a send takes out of the composer. */
-data class Outgoing(val text: String, val quoting: List<String>) {
-    override fun toString(): String = "Outgoing(length=${text.length}, quotes=${quoting.size})"
+data class Outgoing(val text: String, val quotes: List<QuoteDraft>) {
+    /** The quoted ids. */
+    val quoting: List<String> = quotes.map { it.id }
+
+    override fun toString(): String = "Outgoing(length=${text.length}, quotes=${quotes.size})"
 }
 
 /**
@@ -468,7 +473,7 @@ class Composer {
     }
 
     /**
-     * Starts a send in a room that allows it ([send]): the trimmed text and the quoted ids to
+     * Starts a send in a room that allows it ([send]): the trimmed text and the quotes to
      * send, or null when there is nothing to send, a send is under way or the room does not take
      * messages. The field and the quotes empty at once.
      */
@@ -478,7 +483,7 @@ class Composer {
         inFlight = s.text
         inFlightQuotes = s.quotes
         replace("", s.copy(sending = true, error = null, quotes = emptyList()))
-        Outgoing(s.text.trim(), s.quotes.map { it.id })
+        Outgoing(s.text.trim(), s.quotes)
     }
 
     /** The facade took the message (its row is in the timeline): its quotes are gone with it. */
@@ -579,7 +584,7 @@ object ReplyRules {
         val line = model.body.orEmpty().firstOrNull { b -> b.runs.any { it.text.isNotBlank() } }
             ?.runs?.joinToString("") { it.text }?.lineSequence()?.firstOrNull { it.isNotBlank() }
             ?: firstName(model.attachments).orEmpty()
-        return QuoteDraft(row.id, author, cut(line.trim(), EXCERPT))
+        return QuoteDraft(row.id, author, cut(line.trim(), EXCERPT), row.tsMs)
     }
 
     /**
@@ -640,12 +645,28 @@ object DraftRules {
     /** The quotes that go into the saved state with the draft: at most [MAX_SAVED_QUOTES]. */
     fun quotesForSavedState(quotes: List<QuoteDraft>): List<QuoteDraft> = quotes.take(MAX_SAVED_QUOTES)
 
-    /** The quotes of a saved state; none when its lists do not match (an older or damaged state). */
-    fun quotesFromSavedState(ids: Array<String>?, authors: Array<String>?, excerpts: Array<String>?): List<QuoteDraft> {
+    /** The times of [quotes] for the saved state, [NO_TIME] where it is not known. */
+    fun quoteTimesForSavedState(quotes: List<QuoteDraft>): LongArray = LongArray(quotes.size) { quotes[it].tsMs ?: NO_TIME }
+
+    /**
+     * The quotes of a saved state; none when its lists do not match (an older or damaged state).
+     * Without [times], or with another number of them, the quotes come back with no time known.
+     */
+    fun quotesFromSavedState(
+        ids: Array<String>?,
+        authors: Array<String>?,
+        excerpts: Array<String>?,
+        times: LongArray?,
+    ): List<QuoteDraft> {
         if (ids == null || authors == null || excerpts == null) return emptyList()
         if (ids.size != authors.size || ids.size != excerpts.size) return emptyList()
-        return ids.indices.take(MAX_SAVED_QUOTES).map { QuoteDraft(ids[it], authors[it], excerpts[it]) }
+        return ids.indices.take(MAX_SAVED_QUOTES).map { i ->
+            val time = times?.takeIf { it.size == ids.size }?.get(i)
+            QuoteDraft(ids[i], authors[i], excerpts[i], time.takeIf { it != NO_TIME })
+        }
     }
+
+    private const val NO_TIME = Long.MIN_VALUE
 
     const val MAX_SAVED_QUOTES = 20
 }

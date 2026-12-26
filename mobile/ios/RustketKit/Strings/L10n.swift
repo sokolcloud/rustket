@@ -1316,6 +1316,12 @@ public enum L10n {
         LocalizedText(key: "mobile.composer.suggested", args: [TextArg(name: "count", value: count.textValue), TextArg(name: "kind", value: kind.textValue)])
     }
 
+    /// one: With its quotes this message is longer than %{count} character.
+    /// many: With its quotes this message is longer than %{count} characters.
+    public static func mobile_composer_too_long_quotes(count: Int64) -> LocalizedText {
+        LocalizedText(key: "mobile.composer.too_long_quotes", args: [TextArg(name: "count", value: .count(value: count))])
+    }
+
     /// The message you are editing has unsaved changes. Discard them?
     public static let mobile_composer_unsaved_edit = LocalizedText(key: "mobile.composer.unsaved_edit", args: [])
 

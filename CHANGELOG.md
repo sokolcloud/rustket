@@ -73,6 +73,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a server refuses every sign-in because of its own settings, Rustket says
   so at once and asks you to tell the server's administrator, instead of only
   "Connecting…".
+- Android app: a reply that quotes a deleted message says at once that the
+  message is no longer available, instead of loading older messages first, and a
+  message that is too long only because of its quotes says so.
 - Android app: a quick flick past unread messages no longer marks the room as
   read, and the "Unread messages" line stays where your reading began.
 - Android app: a link to a message, opened right after you return to the app,
