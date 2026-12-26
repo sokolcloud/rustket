@@ -352,6 +352,25 @@ class AccessibilityGuardTest {
     }
 
     @Test
+    fun theEncryptionBannerIsOneRow() {
+        val code = ui("Encryption.kt")
+        val banner = function(code, "fun EncryptionBannerView(")
+        for (gone in listOf("FlowRow", "maxLines")) assertFalse(gone, banner.contains(gone))
+        assertEquals("only Retry is a text button", 1, Regex("""\bTextButton\(""").findAll(banner).count())
+        assertTrue(banner.contains("TextButton(onClick = onAction, enabled = banner.actionEnabled, modifier = place.heightIn(min = 48.dp))"))
+        // The words take the width the rest leaves, are the button of the two kinds that open something, and are announced once.
+        assertTrue(banner.contains("val opens = banner.kind == EncryptionBannerKind.ENTER || banner.kind == EncryptionBannerKind.SAVE\n"))
+        assertTrue(banner.contains(".then(if (opens) Modifier.clickable(onClickLabel = action, role = Role.Button, onClick = onAction).heightIn(min = 48.dp) else Modifier)"))
+        assertEquals(1, Regex("""liveRegion = LiveRegionMode\.Polite""").findAll(banner).count())
+        val order = listOf(
+            ".weight(1f)", ".then(if (opens)", "liveRegion = LiveRegionMode.Polite", "tr(banner.text)", "if (banner.kind == EncryptionBannerKind.SAVE) {", "Icon(AppIcons.Folded, contentDescription = null",
+            "if (banner.later) {", "IconButton(onClick = onLater, modifier = Modifier.size(48.dp))", "Icon(AppIcons.Close, contentDescription = str(R.string.e2e_later)", "if (failed && !under) retry(Modifier)", "if (under) retry(Modifier.align(Alignment.End)",
+        ).map(banner::indexOf)
+        assertTrue("$order", order.first() >= 0 && order == order.sorted())
+        assertTrue(function(code, "fun EncryptionBannerLine(").contains("onLater = model::later,"))
+    }
+
+    @Test
     fun anAvatarsLetterIsNotRead() {
         val avatar = ui("Avatar.kt")
         for (start in listOf("private fun Letter(", "private fun Placeholder(")) {

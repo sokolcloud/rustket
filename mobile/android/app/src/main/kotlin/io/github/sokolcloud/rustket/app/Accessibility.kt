@@ -623,6 +623,11 @@ object LargeFont {
 
     private const val KEY_BESIDE_DP = 340f
 
+    /** Whether Retry of the encryption banner, [widthDp] wide, stands under its words: beside it they would have less than about half of the width. */
+    fun retryUnder(scale: Float, widthDp: Float): Boolean = widthDp / scale < RETRY_BESIDE_DP
+
+    private const val RETRY_BESIDE_DP = 260f
+
     /** Whether a failed upload's buttons stand under its text; a low window has no height for that. */
     fun uploadButtonsUnder(scale: Float, windowHeightDp: Int): Boolean = scale >= 1.3f && windowHeightDp >= QuoteBars.LOW_WINDOW_DP
 

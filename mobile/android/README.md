@@ -442,7 +442,8 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   (`SaveTargetTest`), quotes and cards taller than Compose lets a height be fixed and the place kept
   after "Show more" (`TallRowsTest`), the page of a message's text (`SelectTextScreenTest`: the longest text
   a row can carry, the selection's bar and copy, its keys and its saved state), the bar over unread messages
-  in one line, with pictures (`UnreadBarScreenTest`), the questions before a sign-out and a removal, with pictures
+  in one line, with pictures (`UnreadBarScreenTest`), the encryption banner of each kind in one row, with
+  pictures (`EncryptionBannerScreenTest`), the questions before a sign-out and a removal, with pictures
   (`LeaveDialogTest`), the real picture process (`PictureServiceTest`: its pixels
   against a decode in the app, the viewer's and the send sheet's too, what it cannot reach, and that
   its crash, hang, memory or lie ends only itself; `ObedientPictureService` of the debug build does
@@ -1523,6 +1524,9 @@ would go out unencrypted too.
   but `PassphraseNeeded`), "Save your new E2E password" with "Show password" (never hidden), the
   keys' failure with one fixed sentence per `EncryptionFailure` and Retry (off while the facade
   or a retry of ours runs), "disabled by the administrator" for `ReadOnly`; nothing otherwise.
+  It is one row (`EncryptionBannerView`; `EncryptionBannerScreenTest` measures it): the words are the
+  button that opens the sheet or the save screen, a cross at the end is "Later", and Retry stands at
+  the end too, under the words where they would have too little width beside it (`LargeFont.retryUnder`).
   The account screen has the row "End-to-end encryption" with the state in words; a tap opens
   the sheet or the save screen where the state has one.
 - The account screen's own keys (`app/EncryptionKeys.kt`: `KeyRules`, `KeysModel`; under the

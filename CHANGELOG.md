@@ -84,6 +84,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "Connecting…".
 - Android app: the bar over unread messages is one quiet line: its words jump to
   the first of them, the two ticks mark the room as read.
+- Android app: the banner about your E2E password over the rooms is one row: a tap
+  on its words opens it, the cross puts off entering the password.
 - Android app: a reply that quotes a deleted message says at once that the
   message is no longer available, instead of loading older messages first, and a
   message that is too long only because of its quotes says so.

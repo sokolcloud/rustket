@@ -8,7 +8,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -85,6 +84,7 @@ import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.AccountEntry
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.EncryptedRoomBody
+import io.github.sokolcloud.rustket.app.EncryptionBanner
 import io.github.sokolcloud.rustket.app.EncryptionBannerKind
 import io.github.sokolcloud.rustket.app.EncryptionLine
 import io.github.sokolcloud.rustket.app.EncryptionModel
@@ -106,12 +106,9 @@ import kotlinx.coroutines.launch
 
 /**
  * The account's encryption banner above its room list (docs/mobile.md, "End-to-end
- * encryption"), from `AccountSnapshot.encryption` and nothing else: the passphrase is needed
- * (with "Enter password" and "Later"), a generated one waits to be saved ("Show password"; never
- * hidden), the keys failed (why, and Retry, off while a retry runs), the administrator turned
- * encryption off. Nothing in the other states.
+ * encryption"), from `AccountSnapshot.encryption` and nothing else. Nothing in the states
+ * without one.
  */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun EncryptionBannerLine(core: AppCore, entry: AccountEntry, timed: TimedSnapshot) {
     val model = entry.encryption
@@ -119,6 +116,26 @@ fun EncryptionBannerLine(core: AppCore, entry: AccountEntry, timed: TimedSnapsho
     val retrying by model.retrying.collectAsStateWithLifecycle()
     val e = timed.snapshot.encryption
     val banner = EncryptionRules.banner(e, hidden, retrying) ?: return
+    EncryptionBannerView(
+        banner,
+        onAction = {
+            when (val open = EncryptionRules.opens(e)) {
+                null -> model.retry()
+                else -> core.openEncryption(entry.serverId, open)
+            }
+        },
+        onLater = model::later,
+    )
+}
+
+/**
+ * The banner as one row. The passphrase is needed: the words open its sheet, a cross is "Later".
+ * A generated one waits to be saved: the whole row opens the save screen, nothing hides it. The
+ * keys failed: why, and Retry at the end, off while a retry runs, under the words where they
+ * have too little width beside it ([LargeFont.retryUnder]). The administrator turned encryption off: the words alone.
+ */
+@Composable
+internal fun EncryptionBannerView(banner: EncryptionBanner, onAction: () -> Unit, onLater: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val (back, front) = when (banner.kind) {
         EncryptionBannerKind.ENTER -> scheme.tertiaryContainer to scheme.onTertiaryContainer
@@ -126,38 +143,51 @@ fun EncryptionBannerLine(core: AppCore, entry: AccountEntry, timed: TimedSnapsho
         EncryptionBannerKind.FAILED -> scheme.errorContainer to scheme.onErrorContainer
         EncryptionBannerKind.READ_ONLY -> scheme.surfaceContainerHigh to scheme.onSurfaceVariant
     }
+    val scale = LocalDensity.current.fontScale
+    val action = banner.action?.let { tr(it) }
+    val opens = banner.kind == EncryptionBannerKind.ENTER || banner.kind == EncryptionBannerKind.SAVE
+    val retry = @Composable { place: Modifier ->
+        TextButton(onClick = onAction, enabled = banner.actionEnabled, modifier = place.heightIn(min = 48.dp)) { Text(action.orEmpty()) }
+    }
     Surface(color = back, contentColor = front, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = if (banner.action == null) 8.dp else 0.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
-                Icon(
-                    if (banner.kind == EncryptionBannerKind.FAILED) AppIcons.Error else AppIcons.EncryptionKey,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Column(Modifier.padding(end = 12.dp)) {
-                    Text(tr(banner.text), style = MaterialTheme.typography.bodyMedium)
-                    banner.detail?.let { Text(tr(it), style = MaterialTheme.typography.bodySmall) }
-                }
-            }
-            if (banner.action != null || banner.later) {
-                FlowRow(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+        ByWidth { width ->
+            val failed = banner.kind == EncryptionBannerKind.FAILED
+            val under = failed && LargeFont.retryUnder(scale, width.value)
+            val beside = banner.later || (failed && !under)
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = if (beside) 4.dp else 0.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(if (opens) Modifier.clickable(onClickLabel = action, role = Role.Button, onClick = onAction).heightIn(min = 48.dp) else Modifier)
+                            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+                            .padding(start = 16.dp, end = if (beside) 4.dp else 16.dp, top = 8.dp, bottom = if (under) 0.dp else 8.dp),
+                    ) {
+                        Icon(
+                            if (failed) AppIcons.Error else AppIcons.EncryptionKey,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(tr(banner.text), style = MaterialTheme.typography.bodyMedium)
+                            banner.detail?.let { Text(tr(it), style = MaterialTheme.typography.bodySmall) }
+                        }
+                        if (banner.kind == EncryptionBannerKind.SAVE) {
+                            // Leaves the Spanish words one line at a 130 % font, 360 dp wide (from Android 14 on).
+                            Spacer(Modifier.width(4.dp))
+                            Icon(AppIcons.Folded, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                    }
                     if (banner.later) {
-                        TextButton(onClick = model::later, modifier = Modifier.heightIn(min = 48.dp)) { Text(str(R.string.e2e_later)) }
+                        IconButton(onClick = onLater, modifier = Modifier.size(48.dp)) {
+                            Icon(AppIcons.Close, contentDescription = str(R.string.e2e_later), modifier = Modifier.size(20.dp))
+                        }
                     }
-                    banner.action?.let { action ->
-                        TextButton(
-                            onClick = {
-                                when (val open = EncryptionRules.opens(e)) {
-                                    null -> model.retry()
-                                    else -> core.openEncryption(entry.serverId, open)
-                                }
-                            },
-                            enabled = banner.actionEnabled,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text(tr(action)) }
-                    }
+                    if (failed && !under) retry(Modifier)
                 }
+                if (under) retry(Modifier.align(Alignment.End).padding(end = 4.dp))
             }
         }
     }
