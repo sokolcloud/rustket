@@ -33,7 +33,7 @@ mod pickers;
 mod policies;
 mod privacy;
 mod sidebar;
-mod widgets;
+pub(crate) mod widgets;
 
 pub use mentions::{
     CheckReport as MentionCheckReport, GroupCheck as MentionGroupCheck, Issue as MentionIssue,
@@ -178,6 +178,8 @@ pub fn reveal_storage<M: Send + 'static>() -> Task<M> {
 
 /// How often the Help tab refreshes.
 const HELP_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
+/// How often the General tab does, and the proxy dialog: they say what the system has set.
+pub(crate) const PROXY_REFRESH: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The selected theme's display name.
 fn theme_name(v: &SettingsView<'_>) -> String {
@@ -256,6 +258,8 @@ pub enum Message {
     AutostartLoaded(Option<autostart::State>),
     AutostartSet(bool, Result<autostart::State, String>),
     RegisterHandler,
+    /// The Proxy card (`crate::proxy`), handled by the app.
+    Proxy(crate::proxy::Message),
     ClearImageCache,
     /// Disk cache cap in MiB (`UiPrefs::image_cache_mb`).
     SetImageCacheMb(u32),
@@ -286,7 +290,7 @@ pub enum Message {
     RemoveHiddenWord(usize),
     SetHiddenWholeWord(bool),
     Close,
-    /// Nothing (the Help tab's refresh tick; its inert samples need a
+    /// Nothing (the refresh tick of the Help and General tabs; its inert samples need a
     /// message but never send it).
     Noop,
     /// Put the policy report (the `--dump-policy` JSON) on the clipboard.
@@ -327,6 +331,8 @@ pub struct SettingsView<'a> {
     pub secrets_system: bool,
     /// The secret store is switching backends (the memory-only switch waits).
     pub secrets_switching: bool,
+    /// The Proxy card (General tab).
+    pub proxy: crate::proxy::view::Data<'a>,
     /// Whether a tray exists and the window can be hidden to it.
     pub tray: TraySupport,
     /// Offline cache (`crate::cache`): `Some((bytes on disk, clearing))`
@@ -361,6 +367,8 @@ pub struct Settings {
     /// Launch at login waits for the user's approval in System Settings.
     pub autostart_approval: bool,
     pub autostart_busy: bool,
+    /// The fields of the Proxy card once one was touched.
+    pub proxy: Option<Box<crate::proxy::Form>>,
     /// Id of the sidebar group whose deletion awaits confirmation.
     pub confirm_delete: Option<String>,
     /// The sidebar group being created or edited.
@@ -422,6 +430,7 @@ impl Settings {
             autostart: None,
             autostart_approval: false,
             autostart_busy: false,
+            proxy: None,
             confirm_delete: None,
             group_draft: None,
             confirm_reset: false,
@@ -588,6 +597,7 @@ impl Settings {
                 }
             }
             Message::RegisterHandler => Action::effect(Effect::RegisterUrlHandler),
+            Message::Proxy(m) => Action::effect(Effect::Proxy(m)),
             Message::ClearImageCache => {
                 Action::effect(Effect::ClearImageCache).with(Effect::Toast(
                     BannerKind::Success,
@@ -680,15 +690,16 @@ impl Settings {
         }
     }
 
-    /// While the Help tab is shown and the window is `visible` (not hidden
-    /// to the tray), a tick keeps its time-dependent lines (pause until,
-    /// working hours) fresh.
+    /// While the window is `visible` (not hidden to the tray), a tick keeps
+    /// what changes by itself fresh: the Help tab's time-dependent lines
+    /// (pause until, working hours) and the General tab's Proxy card.
     pub fn subscription(&self, visible: bool) -> Subscription<Message> {
-        if self.tab == Tab::Help && visible {
-            iced::time::every(HELP_REFRESH).map(|_| Message::Noop)
-        } else {
-            Subscription::none()
-        }
+        let every = match self.tab {
+            Tab::Help if visible => HELP_REFRESH,
+            Tab::General if visible => PROXY_REFRESH,
+            _ => return Subscription::none(),
+        };
+        iced::time::every(every).map(|_| Message::Noop)
     }
 
     /// The page: tab navigation and the current tab's cards. Takes the view

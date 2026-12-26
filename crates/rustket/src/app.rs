@@ -11,6 +11,7 @@ mod later;
 mod links;
 mod mention_groups;
 mod policy_state;
+mod proxy;
 mod quiet;
 pub(crate) mod reminders;
 pub(crate) mod revocations;
@@ -44,7 +45,7 @@ use rustket_core::config::{AppConfig, IndicatorScheme, Theme as ThemePref, Token
 use rustket_core::indicators::{RcSignal, rc_workspace_signal};
 use rustket_core::policy::{Policy, Snapshot};
 use rustket_core::room_list;
-use rustket_core::secrets::{FilePolicy, MemoryStore, SecretBackend, SecretStore, SwitchableStore};
+use rustket_core::secrets::{FilePolicy, SecretBackend, SecretStore, SwitchableStore};
 use rustket_ui::Mode;
 use rustket_ui::widget::{BannerKind, Toast};
 
@@ -52,7 +53,7 @@ use crate::component;
 use crate::config_writer::ConfigWriter;
 use crate::deeplink::PendingLogin;
 use crate::images::{self, Images};
-use crate::message::{Message, ModalMessage, SecretsReady};
+use crate::message::{Message, ModalMessage};
 use crate::room;
 use crate::screens::add_server::{self, AddServer};
 use crate::single_instance::ListenerSlot;
@@ -197,6 +198,8 @@ pub enum Modal {
     Missed(crate::drafts::missed::Missed),
     /// Pause notifications until a custom time (`crate::quiet`).
     PauseCustom(crate::later::when::WhenPicker),
+    /// The proxy setting, from "Add a workspace" (`crate::proxy`).
+    Proxy(Box<crate::proxy::Form>),
 }
 
 impl Modal {
@@ -250,6 +253,8 @@ pub struct App {
     pub secret_backend: Option<SecretBackend>,
     /// Token writes and purges, one at a time (`app::secret_writes`).
     secret_writes: secret_writes::SecretWrites,
+    /// The proxy setting (`crate::proxy`).
+    pub proxy: crate::proxy::Proxy,
     /// `SwitchableStore::apply_policy` is running.
     pub secrets_switching: bool,
     /// Whether the user started the running switch (not a policy
@@ -471,6 +476,10 @@ impl App {
             secret_switch: None,
             secret_backend: None,
             secret_writes: secret_writes::SecretWrites::default(),
+            proxy: crate::proxy::Proxy {
+                process: flags.desktop.then(crate::proxy::process),
+                ..Default::default()
+            },
             secrets_switching: false,
             secrets_switch_by_user: false,
             secrets_file_warning_deferred: false,
@@ -519,29 +528,26 @@ impl App {
             #[cfg(feature = "self-update")]
             updater: crate::updater::Updater::new(flags.desktop),
         };
+        // The password follows once the secret store is open; nothing connects before.
+        app.apply_proxy();
         app.active = app.initial_active(app.config.active_server.clone());
         if added_servers {
             let _ = app.save_config_unasked();
         }
         let wanted = app.startup_token_reads();
         let mode = flags.secrets;
+        let proxy = app.wants_proxy_password();
         let policy = app.secrets_file_policy();
         app.secrets_opened_with = policy;
         let open = Task::perform(
-            async move { tokio::task::spawn_blocking(move || open_secrets(mode, policy, wanted)).await },
+            async move {
+                tokio::task::spawn_blocking(move || open_secrets(mode, policy, wanted, proxy)).await
+            },
             |r| match r {
                 Ok(s) => Message::SecretsReady(s),
                 Err(e) => {
                     tracing::error!(error = %e, "secret store task failed");
-                    Message::SecretsReady(SecretsReady {
-                        store: Arc::new(SwitchableStore::new(
-                            Box::new(MemoryStore::new()),
-                            SecretBackend::Memory,
-                            None,
-                        )),
-                        tokens: Vec::new(),
-                        notices: Vec::new(),
-                    })
+                    Message::SecretsReady(secrets::not_opened())
                 }
             },
         );
@@ -1374,8 +1380,10 @@ impl App {
             Message::TokenUser(sid, creds, r) => self.on_token_user(sid, creds, r),
             Message::SamlLinkLogin(sid, token, r) => self.on_saml_link_login(sid, token, r),
             Message::TokenStored(sid, r) => self.on_token_stored(&sid, r),
+            Message::ProxyPasswordStored(r) => self.on_proxy_password_stored(r),
+            Message::Proxy(m) => self.on_proxy(m),
             Message::RetryConnection(sid) => {
-                self.reconnect(&sid);
+                self.retry_connection(&sid);
                 Task::none()
             }
             Message::LoggedOut(sid, r) => {

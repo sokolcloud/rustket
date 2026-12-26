@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use rocketchat::proxy::Client;
 use semver::Version;
 use serde::Deserialize;
 use url::Url;
@@ -110,15 +111,17 @@ impl Endpoints {
 
 /// HTTP client for the API and downloads: the shared rustls config and user
 /// agent, redirects only to GitHub hosts over https.
-pub fn client() -> Result<reqwest::Client, UpdateError> {
-    let tls = rocketchat::TlsConfig::new()
-        .build()
-        .map_err(|e| UpdateError::Network(e.to_string()))?;
-    tls.reqwest_builder()
-        .redirect(policy(Endpoints::current().override_origin()))
-        .read_timeout(READ_TIMEOUT)
-        .build()
-        .map_err(|e| network(&e))
+pub fn client() -> Result<Client, UpdateError> {
+    client_over(&rocketchat::TlsConfig::new().build().map_err(network)?)
+}
+
+/// Goes the way that `tls` names for each address.
+pub(super) fn client_over(tls: &rocketchat::TlsContext) -> Result<Client, UpdateError> {
+    let redirects = policy(Endpoints::current().override_origin());
+    tls.client(&tls.ways().rules, |b| {
+        b.redirect(redirects).read_timeout(READ_TIMEOUT)
+    })
+    .map_err(network)
 }
 
 fn policy(origin: Option<url::Origin>) -> reqwest::redirect::Policy {
@@ -223,7 +226,7 @@ pub fn rate_limit(
 /// the highest version among the last 20 releases. `Ok(None)`: nothing
 /// usable (no releases yet, or only drafts).
 pub async fn fetch_release(
-    http: &reqwest::Client,
+    http: &Client,
     ep: &Endpoints,
     prereleases: bool,
 ) -> Result<Option<Release>, UpdateError> {
@@ -238,7 +241,7 @@ pub async fn fetch_release(
         .header("X-GitHub-Api-Version", "2022-11-28")
         .send()
         .await
-        .map_err(|e| network(&e))?;
+        .map_err(network)?;
     let status = resp.status().as_u16();
     match status {
         200 => {}
@@ -257,7 +260,7 @@ pub async fn fetch_release(
         }
     }
     let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| network(&e))? {
+    while let Some(chunk) = resp.chunk().await.map_err(network)? {
         if body.len() + chunk.len() > BODY_MAX {
             return Err(UpdateError::BadRelease("response too large".into()));
         }
@@ -373,9 +376,13 @@ fn truncate(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
-pub(super) fn network(e: &reqwest::Error) -> UpdateError {
+pub(super) fn network(e: impl Into<rocketchat::Error>) -> UpdateError {
+    let e = e.into();
+    if let rocketchat::Error::Proxy(failure) = e {
+        return UpdateError::Proxy(failure);
+    }
     let mut text = e.to_string();
-    let mut source = std::error::Error::source(e);
+    let mut source = std::error::Error::source(&e);
     while let Some(s) = source {
         text.push_str(": ");
         text.push_str(&s.to_string());
@@ -392,12 +399,22 @@ fn unix_now() -> i64 {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(in crate::updater) mod tests {
     use super::*;
 
     const LATEST: &[u8] = include_bytes!("../../tests/fixtures/github_release_latest.json");
     const LIST: &[u8] = include_bytes!("../../tests/fixtures/github_releases.json");
     const REPO_SLUG: &str = "sokolcloud/rustket";
+
+    /// Goes direct, and follows redirects anywhere.
+    pub(in crate::updater) fn direct_client() -> Client {
+        let rules = rocketchat::proxy::Rules::direct();
+        let tls = rocketchat::TlsConfig::new().build().unwrap();
+        tls.client(&rules, |b| {
+            b.redirect(reqwest::redirect::Policy::limited(10))
+        })
+        .unwrap()
+    }
 
     fn ep() -> Endpoints {
         Endpoints::new(GITHUB_API, REPO_SLUG)
@@ -707,7 +724,7 @@ mod tests {
         ])
         .await;
         let ep = Endpoints::new(api, REPO_SLUG);
-        let http = reqwest::Client::new();
+        let http = direct_client();
         let r = fetch_release(&http, &ep, false).await.unwrap().unwrap();
         assert_eq!(r.version, Version::new(0, 2, 2));
         // The override origin is not GitHub: only github.com assets of the repo remain.
@@ -736,7 +753,7 @@ mod tests {
         let api = serve(vec![response("200 OK", "", &big)]).await;
         let ep = Endpoints::new(api, REPO_SLUG);
         assert!(matches!(
-            fetch_release(&reqwest::Client::new(), &ep, false).await,
+            fetch_release(&direct_client(), &ep, false).await,
             Err(UpdateError::BadRelease(_))
         ));
     }

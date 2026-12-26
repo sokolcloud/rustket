@@ -303,8 +303,12 @@ impl Updater {
                 if let UpdateError::RateLimited { reset } = &e {
                     self.not_before = *reset;
                 }
-                let record =
-                    !matches!(e, UpdateError::Network(_) | UpdateError::RateLimited { .. });
+                let record = !matches!(
+                    e,
+                    UpdateError::Network(_)
+                        | UpdateError::Proxy(_)
+                        | UpdateError::RateLimited { .. }
+                );
                 self.phase = prev.unwrap_or_else(|| Phase::CheckFailed(e.clone()));
                 CheckResult {
                     record,
@@ -908,19 +912,17 @@ mod tests {
         );
 
         // Errors: network and rate limit are not recorded; the reset is kept.
-        u.phase = Phase::Idle;
-        u.start_check(CheckOrigin::Tick);
-        let r = u.on_checked(
-            CheckOrigin::Tick,
-            Err(UpdateError::Network("x".into())),
-            &cur(),
-            false,
-        );
-        assert!(!r.record && r.notice.is_none());
-        assert!(matches!(
-            u.phase,
-            Phase::CheckFailed(UpdateError::Network(_))
-        ));
+        // A proxy's failure is treated as the network's.
+        for e in [
+            UpdateError::Network("x".into()),
+            UpdateError::Proxy(rocketchat::proxy::ProxyFailure::Unreachable),
+        ] {
+            u.phase = Phase::Idle;
+            u.start_check(CheckOrigin::Tick);
+            let r = u.on_checked(CheckOrigin::Tick, Err(e.clone()), &cur(), false);
+            assert!(!r.record && r.notice.is_none());
+            assert!(matches!(&u.phase, Phase::CheckFailed(shown) if *shown == e));
+        }
         u.start_check(CheckOrigin::Manual);
         let e = UpdateError::RateLimited { reset: Some(42) };
         let r = u.on_checked(CheckOrigin::Manual, Err(e.clone()), &cur(), false);

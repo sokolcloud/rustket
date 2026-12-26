@@ -940,7 +940,9 @@ fn receipts_error_text(
             // takes: never "Wrong username or password".
             E::Unauthorized { .. } if !connected => t!("errors.network").into_owned(),
             E::Unauthorized { .. } => t!("app.session_expired").into_owned(),
-            E::Timeout(_) | E::Tls(_) | E::Certificate { .. } => crate::error::user_text(e),
+            E::Timeout(_) | E::Proxy(_) | E::Tls(_) | E::Certificate { .. } => {
+                crate::error::user_text(e)
+            }
             E::Http(_) if e.is_transient() => crate::error::user_text(e),
             _ => t!("errors.unexpected_answer").into_owned(),
         },
@@ -2666,6 +2668,11 @@ mod tests {
         assert_eq!(
             receipts_error_text(F::Other, &e, false),
             t!("errors.network")
+        );
+        let e = rocketchat::Error::Proxy(rocketchat::proxy::ProxyFailure::Refused);
+        assert_eq!(
+            receipts_error_text(F::Other, &e, true),
+            t!("errors.proxy_refused")
         );
     }
 

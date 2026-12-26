@@ -62,6 +62,7 @@ pub mod os_events;
 #[cfg(test)]
 mod overflow_shots;
 pub mod policy;
+pub mod proxy;
 pub mod quiet;
 pub mod reads;
 #[cfg(unix)]

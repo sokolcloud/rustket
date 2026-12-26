@@ -109,7 +109,7 @@ Why each switch matters (the installer is an Inno Setup installer, `packaging/wi
 - `/SP-`: no "This will install..." question at the start.
 - `/CLOSEAPPLICATIONS`: lets the installer close a running `rustket.exe` that it
   must replace (Rustket's own updater passes it too). Whether this works across
-  sessions when the installer runs as SYSTEM is not yet verified (section 8); a
+  sessions when the installer runs as SYSTEM is not yet verified (section 9); a
   computer startup script avoids the question, because no user is signed in.
 - `/LOG="..."`: a log file to read when something fails.
 
@@ -232,7 +232,7 @@ When a later release raises the template revision, the policy URIs stay the same
 (they depend on the application name, the category and the policy name only). Do
 not ingest the new file under a second identifier with the same application name,
 which would define the same URIs twice: put the new `rustket.admx` into the value of
-the existing `ADMXInstall` row. This is not yet verified (section 8).
+the existing `ADMXInstall` row. This is not yet verified (section 9).
 
 Value formats:
 
@@ -245,7 +245,7 @@ Value formats:
 
 A list value alternates item numbers and items, separated by the character U+F000
 (written `&#xF000;`). These formats follow Microsoft's documentation for
-ADMX-backed policies; with Rustket's template they are not yet verified (section 8).
+ADMX-backed policies; with Rustket's template they are not yet verified (section 9).
 
 **Other MDMs** (Workspace ONE, Fleet and others) use the same Policy CSP: the same
 two URIs and values.
@@ -376,7 +376,7 @@ Its Policies page leaves them out; `--dump-policy` reports them as not applicabl
   ```
 
   Standard output avoids a path that the Mac App Store build's sandbox may refuse;
-  `--dump-policy` in the Mac App Store build is not yet verified (section 8). Run as
+  `--dump-policy` in the Mac App Store build is not yet verified (section 9). Run as
   root (as Jamf runs scripts), it may not see a profile that was
   installed for a user rather than for the device.
 
@@ -728,7 +728,85 @@ Rustket. Rustket's keys that the official app has no counterpart for include
 Most of the official app's overrides are re-applied at each start and can be changed
 by the user until then; Rustket's keys stay locked while the policy is in force.
 
-## 8. What has been verified
+## 8. Behind a proxy
+
+**Do this:** set the proxy of the system as for every other program. Rustket follows it
+without a key of its own. Where the proxy comes from a script or asks for a Windows
+sign-in, see the ways round below.
+
+What Rustket reads, unless the user chose "No proxy" or "Manual" in **Settings → General
+→ Proxy** (there is no policy key for this choice):
+
+| System | What is read |
+|---|---|
+| All, first | the environment variables `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, also in lower case. If one of the first three is set, the settings of the system are not read; `NO_PROXY` alone adds to their exceptions |
+| Windows | the user's proxy under Settings → Network & internet → Proxy (`Internet Settings` in the registry) with its exceptions; the computer's when the Windows policy "Make proxy settings per-machine" is on. The separate proxy of WinHTTP (`netsh winhttp`) is not read |
+| macOS | the web, secure web and SOCKS proxies of the active network service with the list of hosts to bypass, also when a profile sets them |
+| Linux | GNOME and the desktops that keep the setting in `org.gnome.system.proxy` (Cinnamon, MATE, Budgie, Pantheon and others); KDE Plasma (`kioslaverc`). On other desktops only the variables count |
+
+- A change of the system's settings is taken up while Rustket runs. A change of the
+  variables needs a restart.
+- HTTP, HTTPS and SOCKS5 proxies are supported, without a sign-in or with a user name and
+  a password (Basic). SOCKS4 is not.
+- A connection to the computer itself (`localhost`, `127.0.0.1`) never goes through a proxy.
+- Rustket does not go round a proxy that is down or refuses it. The user reads that it was
+  the proxy.
+- Links, browser sign-ins and video calls open in the browser, which has its own settings.
+
+**Configuration scripts and automatic detection (PAC, WPAD)** are not run. Rustket then
+connects directly or through the fixed proxy that is set beside the script. The Proxy card
+says so, with one exception: on Windows Rustket does not look for automatic detection
+("Automatically detect settings"), and the card does not mention it; where nothing else is
+set, it says that no proxy is set on the computer. A script whose address is set is
+mentioned on Windows too.
+
+Where the direct connection is not enough, give Rustket the address of the proxy that the
+script or the detection would name. There is no policy key for it. Either set the variables
+`HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` for the users (they count for other programs
+that read them too), or set a fixed proxy with its exceptions in the system beside the
+script, or have users choose Manual on the Proxy card and enter it there.
+
+**NTLM, Kerberos (Negotiate) and Digest** are not supported: the user reads that the proxy
+asks for a kind of sign-in that Rustket does not have. Either let the names of the
+Rocket.Chat servers through the proxy without a sign-in, or run a helper program on the
+computer that signs in to the proxy (for example Px or Cntlm) and enter its address, such
+as `127.0.0.1:3128`, under Manual.
+
+**A password set by hand** is kept in the user's keyring and sent only to the proxy it was
+entered for. Without a usable keyring it goes, like the sign-in tokens, into a file that is
+not encrypted; where `AllowSecretsFile` is `false`, or the user chose "Never store secrets in
+a file", it stays in memory and is entered again after each start. When a password is
+replaced or deleted while the keyring is locked or away, the old one is not used again and is
+deleted from the keyring at a later start. With As in the system or No proxy the password
+stays saved; the card says so and has a button that deletes it.
+
+Rustket never writes the password into `config.toml`. If somebody writes one there by hand, as
+`password` or before the `@` of the proxy's address, the next start takes it out of the file,
+also when the address cannot be read. Anywhere else in the file it stays. A `config.toml` with
+a mistake in its syntax is not corrected: it is put aside whole as `config.toml.broken-…` in
+the same folder and holds whatever was written into it by hand, until you delete it.
+
+To an HTTP or SOCKS5 proxy the password goes unencrypted. After the proxy has refused it,
+Rustket pauses before it sends it again, first for 1 to 5, later for up to 30 minutes, so that
+it does not lock the account in your directory; saving the setting or **Retry now** tries it at
+once. While the proxy gives no answer to it, Rustket tries again for each server after one
+minute, then every five. An address that the proxy denies must get a 403 from it, not a 407:
+Rustket takes a 407 for a wrong password, and two addresses with such an answer can hold back
+the others for up to 30 minutes.
+
+**The live connection and ports.** Messages arrive over a WebSocket, which goes through the
+proxy in a tunnel (`CONNECT`), also to an `http://` server. Many proxies, Squid with its
+recommended rules among them, allow `CONNECT` only to port 443. For a server on another
+port, such as `https://chat.example.com:8443` or `http://chat.example.com:3000`, either
+allow the port on the proxy or, if the computers reach the server without the proxy, add
+the server to the exceptions of the system or of the Proxy card.
+
+**TLS inspection.** If the proxy opens encrypted connections, install your company's root
+certificate in the certificate store of the system, as for browsers. Rustket checks
+certificates against that store and needs no setting. Do not use exceptions for single
+certificates (`AllowCertificateExceptions`) for this.
+
+## 9. What has been verified
 
 "Automated test" means a test that runs in this project's continuous integration on a
 real machine of that system. "Unit test" means the logic was tested with simulated
@@ -758,3 +836,4 @@ checked by an administrator on a managed fleet yet.
 | `rustket-policy-check.sh` | unit test with a simulated Rustket (Linux reading with `python3`; the macOS reading with `osascript` runs in CI on macOS) |
 | `rustket-policy-check.ps1` | not yet verified on a real system |
 | Sign-in through an identity provider with conditional access | not yet verified on a real system |
+| Proxies of section 8: reading the settings, tunnels, sign-in | unit test and tests with simulated proxies; not yet verified behind a company's proxy |

@@ -1,4 +1,4 @@
-//! General tab: language, window and startup, keyboard, messages,
+//! General tab: language, window and startup, keyboard, messages, the proxy,
 //! `rocketchat://` links.
 
 use crate::i18n::t;
@@ -180,6 +180,7 @@ pub(super) fn view<'a>(s: &'a Settings, v: &SettingsView<'a>) -> Vec<Element<'a,
         behaviour,
         keyboard,
         messages,
+        crate::proxy::view::card(s.proxy.as_deref(), &v.proxy).map(Message::Proxy),
         section(t!("settings.integration").into_owned(), vec![links]),
     ]
 }

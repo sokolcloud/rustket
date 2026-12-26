@@ -113,3 +113,9 @@ add_server.cert_trust:
   es: "Confiar en este certificado"
   th: "เชื่อถือใบรับรองนี้"
   zh: "信任此证书"
+add_server.proxy:
+  en: "Proxy…"
+  ru: "Прокси…"
+  es: "Proxy…"
+  th: "พร็อกซี…"
+  zh: "代理…"

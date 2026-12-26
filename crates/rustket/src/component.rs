@@ -173,6 +173,8 @@ pub enum Effect {
     AccountDeleted,
     /// Remove the component's server (asks for confirmation).
     RemoveServer,
+    /// A message of the settings' Proxy card.
+    Proxy(crate::proxy::Message),
     /// Open the "register rocketchat:// handler" dialog.
     RegisterUrlHandler,
     /// Drop the image cache (memory and disk) of every server.

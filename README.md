@@ -154,13 +154,26 @@ The same version is on the
 `Rustket-<version>-<build>-android.apk`, marked as a pre-release; both are signed with
 the same key, so one updates the other.
 
+### Behind a proxy
+
+The desktop app connects through the proxy that is set on the computer, with
+its exceptions: from the variables `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and
+`NO_PROXY`, else from the settings of Windows, macOS, GNOME (and the desktops
+that keep them in the same place) or KDE. **Settings → General → Proxy** shows
+what is in use and sets another one by hand, with exceptions, a user name and a
+password, or none at all. The same settings open from **Proxy…** where you add a
+workspace. HTTP, HTTPS and SOCKS5 proxies work, with a user name and a password
+(Basic) or without. Configuration scripts (PAC) and Windows sign-in at the proxy
+(NTLM, Kerberos) do not: the [administrator guide](docs/enterprise.md#8-behind-a-proxy)
+says what to do instead.
+
 ### For administrators
 
 Rustket 0.4.0 and later read enterprise policy from Group Policy and other Windows
 management tools, macOS configuration profiles and root-owned files on Linux. The
 [administrator guide](docs/enterprise.md) covers silent installation, the
 templates (`Rustket-<version>-policy-templates.zip` on the releases page) and
-diagnostics, including what has been verified on real systems so far (its section 8);
+diagnostics, including what has been verified on real systems so far (its section 9);
 [docs/policies.md](docs/policies.md) is the reference of every key.
 
 Push notifications of the mobile app: a Rocket.Chat server delivers them through
@@ -400,7 +413,8 @@ ICED_BACKEND=tiny-skia rustket
 | Diagnostic log (only with **Settings → Privacy & storage → Keep a diagnostic log file**, off by default) | `~/.local/state/rustket/logs/rustket.log` (`$XDG_STATE_HOME`), private to the user; renamed to `rustket.1.log` (replacing the previous one) at 2 MiB. No passwords, tokens or message text |
 | Crash notes (always; the file appears with the first crash) | `crash.log` in the same folder, private to the user; one line per crash with the time, the version, the system, the thread and the place in the code. The error's own text only when it is a fixed one from the source code, never one that could quote a message. Renamed to `crash.1.log` (replacing the previous one) at 256 KiB. Nothing is sent anywhere |
 | Auth tokens and E2E keys | the desktop keyring (Secret Service: GNOME Keyring, KWallet, KeePassXC) |
-| Fallback without a keyring | `~/.local/share/rustket/secrets.json`: **not encrypted** (mode 0600 on Linux/macOS); the app warns about it at startup. With **Settings → Privacy & storage → Never store secrets in a file** on, nothing is written: tokens and E2E keys stay in memory until you quit, so you sign in and enter your E2E password after every restart |
+| The proxy's password, if you enter one | the same keyring, together with the address and the user name it belongs to; only the address, the exceptions and the user name are in `config.toml` |
+| Fallback without a keyring | `~/.local/share/rustket/secrets.json`: **not encrypted** (mode 0600 on Linux/macOS); the app warns about it at startup. With **Settings → Privacy & storage → Never store secrets in a file** on, nothing is written: tokens, E2E keys and the proxy's password stay in memory until you quit, so you sign in and enter the passwords after every restart |
 | Start on login | `~/.config/autostart/rustket.desktop` |
 | Link handler (source builds) | `~/.local/share/applications/rustket-url-handler.desktop` |
 

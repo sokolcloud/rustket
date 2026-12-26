@@ -27,6 +27,8 @@ pub enum Message {
     Checked(u64, ServerUrl, Result<Box<ServerProbe>, ProbeError>),
     TrustCertificate,
     RejectCertificate,
+    /// "Proxy…": the app opens the dialog.
+    Proxy,
     Cancel,
 }
 
@@ -38,6 +40,7 @@ pub enum Out {
         probe: Box<ServerProbe>,
         pins: Vec<(String, Fingerprint)>,
     },
+    Proxy,
     Cancel,
 }
 
@@ -153,6 +156,7 @@ impl AddServer {
                 self.cert_prompt = None;
                 self.error = Some(t!("add_server.certificate_rejected").into_owned());
             }
+            Message::Proxy => return (Task::none(), Out::Proxy),
             Message::Cancel => return (Task::none(), Out::Cancel),
         }
         (Task::none(), Out::None)
@@ -196,6 +200,9 @@ impl AddServer {
             ),
         ]
         .spacing(SPACE_4);
+        // Without a workspace there is no way to the settings.
+        body = body
+            .push(ghost_button(t!("add_server.proxy"), Some(Message::Proxy)).width(Length::Fill));
         if self.can_cancel {
             body = body.push(
                 ghost_button(t!("add_server.cancel"), Some(Message::Cancel)).width(Length::Fill),

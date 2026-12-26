@@ -735,6 +735,12 @@ impl App {
                 Message::CloseModal,
                 Message::Quiet,
             ),
+            Modal::Proxy(form) => crate::proxy::view::as_dialog(
+                form,
+                &self.proxy_view_data(),
+                Message::Proxy,
+                Message::CloseModal,
+            ),
             Modal::ReadAll {
                 server_id,
                 rids,

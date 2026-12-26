@@ -508,14 +508,6 @@ async fn every_place_marks_what_it_asks_for() {
     use rocketchat::models::{Room, RoomType, Subscription};
     use rustket_core::Change;
     use rustket_core::session::runner::{self, RunnerEvent};
-    // The session would go to the proxy.
-    if ["HTTP_PROXY", "ALL_PROXY", "http_proxy", "all_proxy"]
-        .iter()
-        .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()))
-    {
-        eprintln!("skipped: a proxy is set");
-        return;
-    }
     let mock = MockRc::start();
     let spec = crate::session::SessionSpec {
         server_id: ServerId("s".into()),

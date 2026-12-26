@@ -170,6 +170,7 @@ impl Seat {
             )),
             tokens: vec![(sid.clone(), Some("tokA".into()))],
             notices: vec![],
+            proxy: Default::default(),
         }));
         drop(guard);
         let mut seat = Self {

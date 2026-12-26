@@ -45,6 +45,17 @@ impl Fixture {
             secret_backend: Some(SecretBackend::Keyring),
             secrets_system: true,
             secrets_switching: false,
+            proxy: crate::proxy::view::Data {
+                prefs: &self.config.proxy,
+                saved: &crate::proxy::Saved::Nothing,
+                store: Some(SecretBackend::Keyring),
+                kept: crate::proxy::Kept::Stored,
+                installed: std::sync::Arc::new(rocketchat::proxy::Installed {
+                    rules: rocketchat::proxy::Rules::direct(),
+                    revision: 0,
+                }),
+                unread: false,
+            },
             tray: TraySupport {
                 available: true,
                 can_hide: true,

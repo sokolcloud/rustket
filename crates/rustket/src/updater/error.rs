@@ -7,6 +7,8 @@ use std::path::PathBuf;
 pub enum UpdateError {
     #[error("network error: {0}")]
     Network(String),
+    #[error("{0}")]
+    Proxy(rocketchat::proxy::ProxyFailure),
     /// `reset`: unix seconds when the next request may succeed.
     #[error("GitHub API rate limit exceeded")]
     RateLimited { reset: Option<i64> },

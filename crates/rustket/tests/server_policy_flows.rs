@@ -113,6 +113,7 @@ fn boot(app: &mut App, store: &Arc<MemoryStore>) -> usize {
         )),
         tokens,
         notices: vec![],
+        proxy: Default::default(),
     }))
     .units()
 }
@@ -423,6 +424,7 @@ async fn not_allowed_entry_is_not_started() {
         )),
         tokens: vec![(evil.clone(), Some("T-U2".into()))],
         notices: vec![],
+        proxy: Default::default(),
     }));
     assert!(stopped(&a, evil));
     // A retry connects nothing either.
@@ -1789,6 +1791,7 @@ fn boot_on(app: &mut App, store: &Arc<MemoryStore>, backend: SecretBackend) {
         store: Arc::new(SwitchableStore::new(Box::new(store.clone()), backend, None)),
         tokens,
         notices: vec![],
+        proxy: Default::default(),
     }));
 }
 

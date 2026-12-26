@@ -40,6 +40,7 @@ fn driver(flags: Flags, sid: &ServerId, token: &str) -> Driver {
         )),
         tokens: vec![(sid.clone(), Some(token.to_owned()))],
         notices: vec![],
+        proxy: Default::default(),
     }));
     d
 }

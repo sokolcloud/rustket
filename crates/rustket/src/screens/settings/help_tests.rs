@@ -532,7 +532,8 @@ fn samples_are_inert() {
     }
 }
 
-/// The refresh tick runs only on the Help tab while the window is shown.
+/// The refresh tick runs only on the Help tab and on the General one (its
+/// Proxy card), while the window is shown.
 #[test]
 fn help_tick_only_while_shown() {
     use iced::advanced::subscription::into_recipes;
@@ -543,7 +544,7 @@ fn help_tick_only_while_shown() {
             let n = into_recipes(s.subscription(visible)).len();
             assert_eq!(
                 n,
-                usize::from(tab == Tab::Help && visible),
+                usize::from(matches!(tab, Tab::Help | Tab::General) && visible),
                 "{tab:?} {visible}"
             );
         }

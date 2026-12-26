@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use iced::futures::{SinkExt, Stream};
+use rocketchat::proxy::Client;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -30,7 +31,7 @@ pub enum DlEvent {
 /// Downloads `asset` of `release` into `dir` (`<cache>/updates/<version>/`).
 /// The last event is always `Done`.
 pub fn download(
-    http: reqwest::Client,
+    http: Client,
     release: Release,
     asset: Asset,
     dir: PathBuf,
@@ -57,7 +58,7 @@ pub fn download(
 /// The steps of [`download`]: checksum lookup, cache hit or a verified
 /// download through a `.part` file.
 pub(crate) async fn run(
-    http: &reqwest::Client,
+    http: &Client,
     ep: &Endpoints,
     release: &Release,
     asset: &Asset,
@@ -98,7 +99,7 @@ pub(crate) async fn run(
 
 /// The digest of `name` from the release's `SHA256SUMS`.
 async fn expected_digest(
-    http: &reqwest::Client,
+    http: &Client,
     ep: &Endpoints,
     release: &Release,
     name: &str,
@@ -117,23 +118,23 @@ async fn expected_digest(
     lookup(&parse_sums(&text), name).ok_or_else(no_sum)
 }
 
-async fn get(http: &reqwest::Client, url: &str) -> Result<reqwest::Response, UpdateError> {
+async fn get(http: &Client, url: &str) -> Result<reqwest::Response, UpdateError> {
     let resp = http
         .get(url)
         .header(reqwest::header::ACCEPT, "application/octet-stream")
         .send()
         .await
-        .map_err(|e| network(&e))?;
+        .map_err(network)?;
     match resp.status().as_u16() {
         200 => Ok(resp),
         code => Err(UpdateError::Http(code)),
     }
 }
 
-async fn get_capped(http: &reqwest::Client, url: &str, max: u64) -> Result<Vec<u8>, UpdateError> {
+async fn get_capped(http: &Client, url: &str, max: u64) -> Result<Vec<u8>, UpdateError> {
     let mut resp = get(http, url).await?;
     let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| network(&e))? {
+    while let Some(chunk) = resp.chunk().await.map_err(network)? {
         if (body.len() + chunk.len()) as u64 > max {
             return Err(UpdateError::BadRelease("checksum file too large".into()));
         }
@@ -146,7 +147,7 @@ async fn get_capped(http: &reqwest::Client, url: &str, max: u64) -> Result<Vec<u
 /// exactly `size` bytes with the digest `sha` arrived. `progress` gets the
 /// received byte count at most every 100 ms and once at the end.
 pub async fn fetch_verified(
-    http: &reqwest::Client,
+    http: &Client,
     url: &str,
     size: u64,
     sha: [u8; 32],
@@ -168,7 +169,7 @@ pub async fn fetch_verified(
 }
 
 async fn stream_to(
-    http: &reqwest::Client,
+    http: &Client,
     url: &str,
     size: u64,
     sha: [u8; 32],
@@ -185,7 +186,7 @@ async fn stream_to(
     let mut hasher = Sha256::new();
     let mut received = 0u64;
     let mut last = Instant::now();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| network(&e))? {
+    while let Some(chunk) = resp.chunk().await.map_err(network)? {
         received += chunk.len() as u64;
         if received > size {
             return Err(UpdateError::SizeMismatch);
@@ -257,6 +258,7 @@ pub(crate) fn safe_file_name(name: &str) -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use super::super::github::tests::direct_client;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
@@ -310,6 +312,43 @@ mod tests {
         |_| {}
     }
 
+    /// The check and the download go through the proxy, and what it refuses is
+    /// not called the network's failure. (An `http` address, which a proxy gets
+    /// whole.)
+    #[tokio::test]
+    async fn a_proxy_carries_the_updater() {
+        use super::super::github::{Endpoints, client_over, fetch_release};
+        use rocketchat::proxy::{ProxyFailure, Rules, SignIn};
+        let data = b"the package".to_vec();
+        let api = Endpoints::new("http://api.test", "a/b");
+        let asks = "407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"x\"";
+        let routes = HashMap::from([
+            ("http://files.test/ok".to_owned(), response("200 OK", &data)),
+            (api.latest_url(), response(asks, b"")),
+            ("http://files.test/asks".to_owned(), response(asks, b"")),
+        ]);
+        let (proxy, seen) = serve(routes).await;
+        let rules = Rules::manual(&proxy, "", SignIn::None);
+        let tls = rocketchat::TlsConfig::new().proxy(rules).build().unwrap();
+        let http = client_over(&tls).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("pkg");
+        let len = data.len() as u64;
+        let sha = digest(&data);
+        let url = "http://files.test/ok";
+        fetch_verified(&http, url, len, sha, &dest, &mut noop())
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), data);
+        let asked = UpdateError::Proxy(ProxyFailure::SignIn { refused: false });
+        let url = "http://files.test/asks";
+        let e = fetch_verified(&http, url, len, sha, &dest, &mut noop()).await;
+        assert_eq!(e.unwrap_err(), asked);
+        let e = fetch_release(&http, &api, false).await;
+        assert_eq!(e.unwrap_err(), asked);
+        assert!(seen.lock().unwrap().iter().all(|p| p.contains(".test/")));
+    }
+
     #[tokio::test]
     async fn fetch_verified_cases() {
         let data = vec![7u8; 300_000];
@@ -324,7 +363,7 @@ mod tests {
         corrupt[5] = 0;
         routes.insert("/corrupt".to_owned(), response("200 OK", &corrupt));
         let (base, _) = serve(routes).await;
-        let http = reqwest::Client::new();
+        let http = direct_client();
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("pkg.AppImage");
 
@@ -388,7 +427,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("f");
         let got = fetch_verified(
-            &reqwest::Client::new(),
+            &direct_client(),
             &format!("{base}/chunked"),
             5000,
             [0; 32],
@@ -436,7 +475,7 @@ mod tests {
         );
         let (base, seen) = serve(routes).await;
         let ep = Endpoints::new(format!("{base}/api"), REPO_SLUG);
-        let http = reqwest::Client::new();
+        let http = direct_client();
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("9.9.9");
         let (rel, asset) = release(&base, name, data.len() as u64, true);
@@ -480,7 +519,7 @@ mod tests {
         );
         let (base, seen) = serve(routes).await;
         let ep = Endpoints::new(format!("{base}/api"), REPO_SLUG);
-        let http = reqwest::Client::new();
+        let http = direct_client();
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("v");
 

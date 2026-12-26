@@ -29,6 +29,7 @@ fn m(msg: Msg) -> Message {
 pub fn error_text(e: &UpdateError) -> String {
     match e {
         UpdateError::Network(_) => t!("updater.error_network").into_owned(),
+        UpdateError::Proxy(failure) => crate::error::proxy_text(*failure),
         UpdateError::RateLimited { .. } => t!("updater.error_rate_limited").into_owned(),
         UpdateError::Http(code) => t!("updater.error_http", code = code).into_owned(),
         UpdateError::BadRelease(_) => t!("updater.error_bad_release").into_owned(),
@@ -528,6 +529,7 @@ mod tests {
             UpdateError::Translocated,
             UpdateError::Unsupported,
             UpdateError::Cancelled,
+            UpdateError::Proxy(rocketchat::proxy::ProxyFailure::Refused),
         ];
         let texts: Vec<String> = all.iter().map(error_text).collect();
         for (e, t) in all.iter().zip(&texts) {
@@ -537,6 +539,7 @@ mod tests {
         assert!(texts[2].contains("502"));
         assert!(texts[13].contains("dnf") && texts[13].contains('1'));
         assert!(texts[14].contains("/opt/x"));
+        assert_eq!(texts[18], t!("errors.proxy_refused"));
         let none = error_text(&UpdateError::Tool {
             tool: "swap (mv)".into(),
             code: None,

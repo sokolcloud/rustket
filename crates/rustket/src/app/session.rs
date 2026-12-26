@@ -332,6 +332,7 @@ impl App {
         let task = task.map(Message::AddServer);
         match out {
             add_server::Out::None => task,
+            add_server::Out::Proxy => Task::batch([task, self.open_proxy()]),
             add_server::Out::Cancel => {
                 self.screen = self.workspace_screen();
                 task
@@ -556,7 +557,18 @@ impl App {
         // After the clear: a purge queued behind this one reads what is left.
         tasks.push(self.secret_write_done());
         if let Some(e) = error {
-            tasks.push(self.toast(BannerKind::Warning, t!("app.secrets_not_deleted"), e));
+            let mut left = self.config.pending_secret_deletions.iter();
+            if left.any(|key| key != crate::proxy::SECRET_KEY) {
+                let title = t!("app.secrets_not_deleted");
+                tasks.push(self.toast(BannerKind::Warning, title, e.clone()));
+            }
+            if self
+                .config
+                .is_secret_deletion_pending(crate::proxy::SECRET_KEY)
+            {
+                let title = t!("settings.proxy_password_not_deleted");
+                tasks.push(self.toast(BannerKind::Warning, title, e));
+            }
         }
         Task::batch(tasks)
     }
@@ -983,6 +995,7 @@ pub(in crate::app) mod tests {
             store: Arc::new(SwitchableStore::new(Box::new(store.clone()), backend, None)),
             tokens,
             notices: vec![],
+            proxy: Default::default(),
         }));
         (app, sid, store)
     }
@@ -1033,6 +1046,7 @@ pub(in crate::app) mod tests {
             )),
             tokens,
             notices: vec![],
+            proxy: Default::default(),
         }));
         app.open_urls = false;
         app
@@ -1932,6 +1946,7 @@ pub(in crate::app) mod tests {
             )),
             tokens: vec![(sid.clone(), Some("T1".into()))],
             notices: vec![],
+            proxy: Default::default(),
         }));
         assert_eq!(signed_in(&app, &sid).as_deref(), Some("U1"));
     }
@@ -2121,6 +2136,7 @@ pub(in crate::app) mod tests {
             )),
             tokens: vec![(sid.clone(), Some("stale".to_owned()))],
             notices: vec![],
+            proxy: Default::default(),
         }));
         assert!(app.secret_writes.idle());
         (app, sid, store)
@@ -2376,6 +2392,7 @@ pub(in crate::app) mod tests {
                 (sb.clone(), Some("stale".to_owned())),
             ],
             notices: vec![],
+            proxy: Default::default(),
         }));
         let _release = Release(store.clone());
         let mut d = Driver::default();

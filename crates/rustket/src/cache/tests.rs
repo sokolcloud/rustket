@@ -616,6 +616,7 @@ impl Env {
             )),
             tokens: vec![(sid.clone(), Some("tok".into()))],
             notices: vec![],
+            proxy: Default::default(),
         }));
         let dir = server_dir(&base, &sid);
         let e = Self { tmp, app, sid, dir };

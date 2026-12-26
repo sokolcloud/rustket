@@ -57,7 +57,7 @@
     },
     "AllowSecretsFile": {
       "title": "Allow storing sign-in secrets in a file",
-      "description": "true or not set: when no system keyring is usable, Rustket may keep sign-in secrets in a plain file, and users may choose memory-only storage in Settings. false: secrets are never written to a file; without a keyring they are kept in memory only, and after each start users sign in again and enter their E2E password again. The Mac App Store version ignores it: it never writes such a file. A change applies while Rustket runs, within a few minutes.",
+      "description": "true or not set: when no system keyring is usable, Rustket may keep sign-in secrets and the password of a proxy in a plain file, and users may choose memory-only storage in Settings. false: secrets are never written to a file; without a keyring they are kept in memory only, and after each start users sign in again and enter their E2E password and the password of the proxy again. The Mac App Store version ignores it: it never writes such a file. A change applies while Rustket runs, within a few minutes.",
       "type": "boolean"
     },
     "NotificationPreview": {

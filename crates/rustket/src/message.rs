@@ -26,6 +26,8 @@ pub struct SecretsReady {
     pub tokens: Vec<(ServerId, Option<String>)>,
     /// Localised notices from opening the store (fallbacks, migrations).
     pub notices: Vec<String>,
+    /// The proxy's password.
+    pub proxy: crate::proxy::Saved,
 }
 
 impl std::fmt::Debug for SecretsReady {
@@ -258,6 +260,10 @@ pub enum Message {
     /// Login with a server-generated SAML token (`Decision::ConfirmSaml`).
     SamlLinkLogin(ServerId, String, Res<LoginResult>),
     TokenStored(ServerId, Result<(), String>),
+    /// The proxy's password was brought to the secret store, or not (why).
+    ProxyPasswordStored(Result<(), String>),
+    /// The proxy dialog (`crate::proxy`).
+    Proxy(crate::proxy::Message),
     RetryConnection(ServerId),
     LoggedOut(ServerId, Result<(), String>),
     /// A new token nobody could be shown was to be revoked: the token's name,
@@ -473,6 +479,8 @@ impl Message {
             | Self::PurgeStaleMedia
             | Self::DeepLinks(..)
             | Self::RetryConnection(..)
+            | Self::ProxyPasswordStored(..)
+            | Self::Proxy(..)
             | Self::StarKeptNext
             | Self::HandlerQueried(..)
             | Self::HandlerRegistered(..)

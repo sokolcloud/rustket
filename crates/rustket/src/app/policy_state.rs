@@ -528,6 +528,7 @@ mod tests {
             )),
             tokens,
             notices: vec![],
+            proxy: Default::default(),
         }));
         (a, [signed, other])
     }

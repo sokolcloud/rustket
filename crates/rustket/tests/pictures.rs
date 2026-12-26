@@ -174,6 +174,7 @@ impl Desk {
             )),
             tokens: token.into_iter().collect(),
             notices: vec![],
+            proxy: Default::default(),
         }));
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         Self {

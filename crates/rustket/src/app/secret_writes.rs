@@ -5,7 +5,8 @@
 //! the token that login just wrote, and a token write that lands after the
 //! account signed out would leave a token nothing marks for deletion. So the
 //! next operation starts only when the running one reported back
-//! (`Message::TokenStored`, `Message::SecretsPurged`); a purge reads the keys
+//! (`Message::TokenStored`, `Message::SecretsPurged`,
+//! `Message::ProxyPasswordStored`); a purge reads the keys
 //! when it starts; a token write is skipped when its server signed out or
 //! logged in again after the login. The facade does the same with an async
 //! lock (`rustket-ffi`, `AppShared::secret_writes`).
@@ -22,6 +23,7 @@ use rustket_core::secrets::SecretBackend;
 
 use super::App;
 use crate::message::Message;
+use crate::proxy::{Kept, SECRET_KEY};
 
 #[derive(Default)]
 pub(crate) struct SecretWrites {
@@ -37,6 +39,9 @@ enum Op {
     /// starts.
     Purge,
     Token(TokenWrite),
+    /// Stores the proxy's password as it is when this starts; one that went meanwhile is
+    /// [`Op::Purge`]'s.
+    Proxy,
 }
 
 /// The token of a login, to store. No `Debug`: it carries the token.
@@ -51,6 +56,11 @@ struct TokenWrite {
 impl SecretWrites {
     fn generation(&self, sid: &ServerId) -> u64 {
         self.generations.get(sid).copied().unwrap_or(0)
+    }
+
+    /// Whether the proxy's password is to be stored after the running operation.
+    pub(super) fn proxy_waits(&self) -> bool {
+        self.queue.iter().any(|op| matches!(op, Op::Proxy))
     }
 
     /// Whether an operation runs or waits.
@@ -90,6 +100,16 @@ impl App {
         self.next_secret_write()
     }
 
+    /// Stores the proxy's password, once the store is open.
+    pub(super) fn store_proxy_password(&mut self) -> Task<Message> {
+        self.proxy.kept = Kept::Waiting;
+        if self.secrets.is_none() {
+            return Task::none();
+        }
+        self.secret_writes.queue.push_back(Op::Proxy);
+        self.next_secret_write()
+    }
+
     /// `sid` signed out or logged in again: a token write of an earlier
     /// login that has not started stores nothing.
     pub(super) fn supersede_token_writes(&mut self, sid: &ServerId) {
@@ -113,6 +133,10 @@ impl App {
             };
             let task = match op {
                 Op::Purge => self.purge_task(),
+                Op::Proxy => self.proxy.saved.secret().cloned().map(|secret| {
+                    self.secret_task(move |st| secret.store(st))
+                        .map(Message::ProxyPasswordStored)
+                }),
                 Op::Token(w) if self.secret_writes.generation(&w.sid) != w.generation => {
                     tracing::debug!(server = %w.sid, "token write superseded before it ran");
                     None
@@ -135,8 +159,14 @@ impl App {
     /// The purge of the keys pending now; `None` when there is nothing to
     /// delete or no store yet.
     fn purge_task(&self) -> Option<Task<Message>> {
-        let keys = self.config.pending_secret_deletions.clone();
+        let mut keys = self.config.pending_secret_deletions.clone();
         let store = self.secrets.clone()?;
+        // In memory is the new password; the old one is where only the keyring can delete it.
+        if self.secret_backend.is_some_and(SecretBackend::is_memory)
+            && self.proxy.saved.secret().is_some()
+        {
+            keys.retain(|key| key != SECRET_KEY);
+        }
         if keys.is_empty() {
             return None;
         }

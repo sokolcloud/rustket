@@ -51,6 +51,7 @@ fn signed_out(dir: &std::path::Path, p: Arc<Policy>) -> (App, ServerId) {
         )),
         tokens: vec![],
         notices: vec![],
+        proxy: Default::default(),
     }));
     assert!(app.servers[&sid].login.is_some());
     (app, sid)

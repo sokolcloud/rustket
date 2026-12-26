@@ -51,7 +51,7 @@ to something invalid (section 6).
 | `UpdateMode` | enum `prompt`, `notify`, `off` | R | `prompt`: check on schedule, install when the user clicks (today's behaviour). `notify`: report a new version, never install. `off`: no check, no network request | `off` |
 | `AllowPasswordLogin` | bool | R | `false`: the password form is hidden (on a server with `LDAP_Enable` it is also the LDAP form) | `false` |
 | `AllowTokenLogin` | bool | R | `false`: the personal-access-token login is hidden | `false` |
-| `AllowSecretsFile` | bool | R | `false`: secrets are never written to a plain file when the keyring is unusable | `false` |
+| `AllowSecretsFile` | bool | R | `false`: secrets (sign-in tokens, E2E keys, the password of a proxy) are never written to a plain file when the keyring is unusable | `false` |
 | `NotificationPreview` | bool | R | Forces whether notifications show the message text | `false` |
 | `HardwareAcceleration` | bool | C | Forces the renderer choice (`false`: CPU renderer) | ignored |
 | `LaunchAtLogin` | bool | C | Forces the launch-at-login registration | ignored |

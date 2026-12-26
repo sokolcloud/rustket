@@ -276,6 +276,7 @@ async fn secrets_file_forbidden() {
         )),
         tokens: vec![],
         notices: vec![],
+        proxy: Default::default(),
     }));
     assert!(!a.secrets_switching);
 
@@ -319,6 +320,7 @@ fn file_store_ready(backend: SecretBackend) -> Message {
         )),
         tokens: vec![],
         notices: vec![],
+        proxy: Default::default(),
     })
 }
 

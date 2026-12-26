@@ -27,7 +27,7 @@ impl<T> fmt::Display for Choice<T> {
 }
 
 /// A titled card with rows separated by dividers.
-pub(super) fn section<'a, M: 'a>(title: String, rows: Vec<Element<'a, M>>) -> Element<'a, M> {
+pub(crate) fn section<'a, M: 'a>(title: String, rows: Vec<Element<'a, M>>) -> Element<'a, M> {
     let mut col = column![].spacing(SPACE_3);
     let n = rows.len();
     for (i, r) in rows.into_iter().enumerate() {
@@ -167,16 +167,16 @@ pub(super) fn action_row<'a>(
 }
 
 /// A secondary caption line.
-pub(super) fn caption<'a>(s: String) -> rustket_ui::widget::text::Text<'a> {
+pub(crate) fn caption<'a>(s: String) -> rustket_ui::widget::text::Text<'a> {
     text(s).size(TEXT_CAPTION).style(style::text_secondary)
 }
 
 /// A row of mutually exclusive buttons (wrapping in narrow windows).
-pub(super) fn segmented<'a, T: Clone + PartialEq + 'a>(
+pub(crate) fn segmented<'a, T: Clone + PartialEq + 'a, M: Clone + 'a>(
     current: &T,
     options: Vec<(T, String)>,
-    to_msg: fn(T) -> Message,
-) -> Element<'a, Message> {
+    to_msg: fn(T) -> M,
+) -> Element<'a, M> {
     let mut r = row![].spacing(SPACE_2);
     for (value, label) in options {
         let selected = *current == value;

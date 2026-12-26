@@ -105,6 +105,7 @@ fn app_with(names: &[&str]) -> (App, Vec<ServerId>) {
         )),
         tokens: vec![],
         notices: vec![],
+        proxy: Default::default(),
     }));
     let mut ids = Vec::new();
     for (i, name) in names.iter().enumerate() {

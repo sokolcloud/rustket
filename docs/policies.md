@@ -205,7 +205,7 @@ Enabled or not configured: the sign-in screen offers signing in with a personal 
 
 **Allow storing sign-in secrets in a file**
 
-Enabled or not configured: when no system keyring is usable, Rustket may keep sign-in secrets in a plain file, and users may choose memory-only storage in Settings. Disabled: secrets are never written to a file; without a keyring they are kept in memory only, and after each start users sign in again and enter their E2E password again. The Mac App Store version ignores it: it never writes such a file. A change applies while Rustket runs, within a few minutes.
+Enabled or not configured: when no system keyring is usable, Rustket may keep sign-in secrets and the password of a proxy in a plain file, and users may choose memory-only storage in Settings. Disabled: secrets are never written to a file; without a keyring they are kept in memory only, and after each start users sign in again and enter their E2E password and the password of the proxy again. The Mac App Store version ignores it: it never writes such a file. A change applies while Rustket runs, within a few minutes.
 
 | | |
 |---|---|

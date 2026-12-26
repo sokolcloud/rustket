@@ -283,6 +283,11 @@ impl App {
             ),
             _ => {}
         }
+        // The proxy dialog says what the system has set, which can change.
+        if matches!(self.modals.last(), Some(Modal::Proxy(_))) && !self.desktop.hidden {
+            let every = crate::screens::settings::PROXY_REFRESH;
+            subs.push(iced::time::every(every).map(|_| Message::Noop));
+        }
         for m in &self.modals {
             match m {
                 Modal::CreateRoom(sid, c) => subs.push(

@@ -467,6 +467,7 @@ mod tests {
             )),
             tokens: vec![(sid.clone(), Some("T-U1".into()))],
             notices: vec![],
+            proxy: Default::default(),
         }));
         assert!(a.servers[&sid].credentials.is_some());
         let uploads = [
@@ -528,6 +529,7 @@ mod tests {
             )),
             tokens,
             notices: vec![],
+            proxy: Default::default(),
         }));
         assert!(a.servers[&sid].login.is_some());
         let before = a.servers[&sid].generation;

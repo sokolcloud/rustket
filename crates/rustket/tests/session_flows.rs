@@ -27,17 +27,6 @@ use mock_rc::{Gate, MockRc, TOKEN, UID, WAIT};
 
 const HISTORY: &str = "/api/v1/rooms.history";
 
-/// Requests to a loopback server would go to the proxy.
-fn proxied() -> bool {
-    let set = ["HTTP_PROXY", "ALL_PROXY", "http_proxy", "all_proxy"]
-        .iter()
-        .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
-    if set {
-        eprintln!("skipped: a proxy is set");
-    }
-    set
-}
-
 type Answers = tokio::sync::mpsc::UnboundedSender<Message>;
 
 struct Rig {
@@ -141,6 +130,7 @@ impl Rig {
             store: Arc::new(store),
             tokens: vec![(sid.clone(), Some(TOKEN.into()))],
             notices: vec![],
+            proxy: Default::default(),
         }));
         let generation = app.servers[&sid].generation;
         let load = Message::InitialLoaded(sid.clone(), generation, 0, Ok(Box::new(data)));
@@ -240,9 +230,6 @@ impl Rig {
 /// its room sync waits for it: a deletion is in the one or on the other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_room_sync_waits_for_a_missing_watch() {
-    if proxied() {
-        return;
-    }
     const SYNC: &str = "/api/v1/chat.syncMessages";
     let mock = MockRc::start();
     mock.forbid_subs(|f| {
@@ -293,9 +280,6 @@ async fn a_room_sync_waits_for_a_missing_watch() {
 /// The delay over, the owed parts are asked, unless a sync started since.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owed_parts_are_asked() {
-    if proxied() {
-        return;
-    }
     const PERMISSIONS: &str = "/api/v1/permissions.listAll";
     let mut data = initial();
     data.owed = Owed {
@@ -393,9 +377,6 @@ async fn load_answer(rig: &mut Rig) -> Message {
 /// reload that drops the rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rows_shown_at_the_start_stay() {
-    if proxied() {
-        return;
-    }
     for watch in ["there", "refused", "never"] {
         let mock = MockRc::start();
         history_of(&mock, &Arc::default(), false);
@@ -440,9 +421,6 @@ async fn rows_shown_at_the_start_stay() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_loss_and_an_older_page_before_the_load_leave_nothing_deleted() {
     use rocketchat::session::ConnectionState as Conn;
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let gone = Arc::new(AtomicBool::new(false));
     history_of(&mock, &gone, false);
@@ -493,9 +471,6 @@ async fn a_loss_and_an_older_page_before_the_load_leave_nothing_deleted() {
 /// live message under them, and the page is asked again until it arrives.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_page_of_a_reload_is_asked_again() {
-    if proxied() {
-        return;
-    }
     let mock = MockRc::start();
     let gone = Arc::new(AtomicBool::new(false));
     history_of(&mock, &gone, false);

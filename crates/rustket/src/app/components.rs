@@ -340,6 +340,7 @@ impl App {
                     }
                     Task::none()
                 }
+                Effect::Proxy(m) => self.on_proxy(m),
                 Effect::RegisterUrlHandler => self.open_register_handler(),
                 Effect::ClearImageCache => self.clear_image_cache(),
                 Effect::ClearOfflineCache => crate::cache::clear_all(self),
@@ -1026,6 +1027,7 @@ impl App {
             secret_backend: self.secret_backend,
             secrets_system: self.secrets_mode == SecretsMode::System,
             secrets_switching: self.secrets_switching,
+            proxy: self.proxy_view_data(),
             tray: self.desktop.tray_support(),
             offline_cache: self
                 .offline

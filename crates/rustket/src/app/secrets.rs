@@ -78,6 +78,8 @@ impl App {
             tasks.push(self.apply_secrets_file_policy(self.config.ui.secrets_memory_only, false));
         }
         tasks.push(self.purge_pending_secrets());
+        // Before anything connects.
+        tasks.push(self.on_proxy_password(s.proxy));
         #[cfg(feature = "self-update")]
         tasks.push(crate::updater::app::boot(self));
         tasks.push(self.start_workspaces());
@@ -272,9 +274,12 @@ impl App {
     ) -> Task<Message> {
         self.secrets_switching = false;
         let by_user = std::mem::take(&mut self.secrets_switch_by_user);
-        self.secret_backend = Some(backend);
+        let moved = self.secret_backend.replace(backend) != Some(backend);
         let locked = self.policy.locks(LockedPref::SecretsMemoryOnly);
         let mut tasks = Vec::new();
+        if moved {
+            tasks.push(self.proxy_password_moved());
+        }
         let mut rolled_back = false;
         if let Some(e) = error {
             tasks.push(self.toast(BannerKind::Error, t!("settings.secrets_switch_failed"), e));
@@ -375,11 +380,13 @@ fn notice_text(n: &SecretNotice, backend: SecretBackend) -> Option<String> {
     Some(text)
 }
 
-/// Opens the secret store and reads the tokens (blocking).
+/// Opens the secret store and reads the tokens (blocking); `proxy`: the
+/// proxy's password too.
 pub(super) fn open_secrets(
     mode: SecretsMode,
     policy: FilePolicy,
     wanted: Vec<(ServerId, String)>,
+    proxy: bool,
 ) -> SecretsReady {
     let (store, notices) = match mode {
         SecretsMode::Memory => (
@@ -393,11 +400,41 @@ pub(super) fn open_secrets(
             (store, texts.collect())
         }
     };
+    read_secrets(store, notices, wanted, proxy)
+}
+
+/// What the start goes on with when the store could not be opened at all.
+pub(super) fn not_opened() -> SecretsReady {
+    SecretsReady {
+        store: Arc::new(SwitchableStore::new(
+            Box::new(MemoryStore::new()),
+            SecretBackend::Memory,
+            None,
+        )),
+        tokens: Vec::new(),
+        notices: Vec::new(),
+        proxy: crate::proxy::Saved::Unreadable,
+    }
+}
+
+/// What the start needs from the open store (blocking).
+pub(super) fn read_secrets(
+    store: SwitchableStore,
+    notices: Vec<String>,
+    wanted: Vec<(ServerId, String)>,
+    proxy: bool,
+) -> SecretsReady {
     let tokens = read_tokens(&store, wanted);
+    let proxy = if proxy {
+        crate::proxy::Saved::read(&store)
+    } else {
+        crate::proxy::Saved::Nothing
+    };
     SecretsReady {
         store: Arc::new(store),
         tokens,
         notices,
+        proxy,
     }
 }
 
@@ -432,6 +469,7 @@ mod policy_tests {
                 store: Arc::new(store),
                 tokens: Vec::new(),
                 notices: notice_text(&notice, backend).into_iter().collect(),
+                proxy: Default::default(),
             });
             let bodies: Vec<&str> = app.toasts.iter().map(|t| t.body.as_str()).collect();
             assert_eq!(bodies, [&*says], "{backend:?}");

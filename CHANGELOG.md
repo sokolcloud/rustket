@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   older one does not start with it. Without a key such a push is refused and
   no longer passed to Rocket.Chat's gateway, which cannot deliver it. The
   official apps' pushes are passed on as before.
+- Desktop app: connections through a proxy. Rustket uses the one that is set on the
+  computer, with its exceptions, also for live messages; Settings → General → Proxy
+  shows it and sets another one by hand, with a user name and a password, or
+  none. HTTP, HTTPS and SOCKS5 proxies work; configuration scripts (PAC) and
+  Windows sign-in at the proxy do not. The password is kept in the system
+  keyring, and a refused one is tried again only after growing pauses, so that
+  it does not lock an account.
 - Android app: "Select text…" in a message's menu opens its text on a page of
   its own, where any part can be selected, copied or shared.
 

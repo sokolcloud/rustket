@@ -100,6 +100,7 @@ fn start(dir: &Path) -> (App, ServerId) {
         )),
         tokens: vec![(sid.clone(), Some("tok".into()))],
         notices: vec![],
+        proxy: Default::default(),
     }));
     (app, sid)
 }
