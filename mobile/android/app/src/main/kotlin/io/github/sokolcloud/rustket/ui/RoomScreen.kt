@@ -7,7 +7,6 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -546,22 +545,44 @@ private fun Typing(text: String?) {
     }
 }
 
-/** The bar of an unread room: what it is, "jump to the first unread" and "mark read", as the desktop's bar. */
+/**
+ * The bar of an unread room, one quiet line: its words jump to the first unread, the ticks mark the room read, as
+ * the desktop's bar. Where it cannot jump the words are no button.
+ */
 @Composable
-private fun UnreadBarLine(bar: UnreadBar, onJump: () -> Unit, onMarkRead: () -> Unit) {
-    Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp)) {
-            Text(
-                tr(bar.title),
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            FlowRow(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+internal fun UnreadBarLine(bar: UnreadBar, onJump: () -> Unit, onMarkRead: () -> Unit) {
+    val spoken = SpokenRules.unreadBar(tr(bar.title), tr(bar.words))
+    val jump = bar.jumpLabel?.let { tr(it) }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 4.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .weight(1f)
+                    .then(if (bar.canJump) Modifier.clickable(onClickLabel = jump, role = Role.Button, onClick = onJump) else Modifier)
+                    .heightIn(min = 48.dp)
+                    // The arrow stands under the one of "Back".
+                    .padding(start = if (bar.canJump) 19.dp else 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            ) {
                 if (bar.canJump) {
-                    TextButton(onClick = onJump) { Text(str(R.string.room_timeline_jump_first_unread)) }
+                    Icon(AppIcons.ArrowUp, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(fontDp(18.sp)))
+                    Spacer(Modifier.width(8.dp))
                 }
-                TextButton(onClick = onMarkRead) { Text(str(R.string.room_timeline_mark_read)) }
+                Text(
+                    tr(bar.words),
+                    // A count in Russian is one line at a 130 % font, 360 dp wide.
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { contentDescription = spoken },
+                )
+            }
+            IconButton(onClick = onMarkRead, modifier = Modifier.size(48.dp)) {
+                Icon(AppIcons.DoneAll, contentDescription = str(R.string.room_timeline_mark_read), modifier = Modifier.size(20.dp))
             }
         }
     }

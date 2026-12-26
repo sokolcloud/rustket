@@ -93,6 +93,9 @@ object SpokenRules {
     /** A status text that was just set, after [status] (the word "Status"); a cleared one: the [presence] that is left. */
     fun statusSet(status: String, typed: String, presence: String?): String? = (said(typed) ?: presence)?.let { about(status, it) }
 
+    /** The unread bar's line: its [title], and the [words] it shows where they are others. */
+    fun unreadBar(title: String, words: String): String = if (words == title) title else menuTitle(title, words)
+
     /** A row's action that says of which room it is: [label] and the [room]'s name. */
     fun ofRoom(label: String, room: String): String = menuTitle(label, room)
 

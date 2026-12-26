@@ -313,6 +313,18 @@ data class UnreadBar(
 ) {
     val title: LocalizedText
         get() = count?.let { text("room_timeline.unread_count", "count" to it) } ?: text("room_timeline.unread")
+
+    /** The one line it shows: a count is worth saying; without one, where a tap goes. */
+    val words: LocalizedText
+        get() = if (canJump && count == null) JUMP else title
+
+    /** What a tap on [words] does, where they do not say it themselves. */
+    val jumpLabel: LocalizedText?
+        get() = JUMP.takeIf { canJump && words != it }
+
+    private companion object {
+        val JUMP = text("room_timeline.jump_first_unread")
+    }
 }
 
 object UnreadBarRules {
@@ -335,7 +347,7 @@ object UnreadBarRules {
      *
      * The number is said only where the server counts every message: a direct conversation
      * (Rocket.Chat's default `Unread_Count_DM`), from the room list's [row]; in a channel or
-     * group the count is the mentions alone, so the bar says "Unread messages" there. It offers
+     * group the count is the mentions alone, so the bar has none there ([UnreadBar.words]). It offers
      * "jump to the first unread" when the facade names that row or while it may be older than
      * the loaded rows.
      */

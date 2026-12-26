@@ -36,8 +36,8 @@ internal val Brand = Color(0xFF1059CB)
 private val BrandDark = Color(0xFFADC6FF)
 private val OnBrandDark = Color(0xFF002E69)
 
-private val LightColors = lightColorScheme(primary = Brand)
-private val DarkColors = darkColorScheme(primary = BrandDark, onPrimary = OnBrandDark)
+internal val LightColors = lightColorScheme(primary = Brand)
+internal val DarkColors = darkColorScheme(primary = BrandDark, onPrimary = OnBrandDark)
 
 /** The app's colours, light or dark, with the wallpaper's colours from Android 12 on. */
 fun rustketColors(context: Context, dark: Boolean): ColorScheme =

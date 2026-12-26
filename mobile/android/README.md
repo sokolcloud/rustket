@@ -441,7 +441,8 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   Android 10 and later, and the browser of before is put back), what "Save to phone" writes to
   (`SaveTargetTest`), quotes and cards taller than Compose lets a height be fixed and the place kept
   after "Show more" (`TallRowsTest`), the page of a message's text (`SelectTextScreenTest`: the longest text
-  a row can carry, the selection's bar and copy, its keys and its saved state), the questions before a sign-out and a removal, with pictures
+  a row can carry, the selection's bar and copy, its keys and its saved state), the bar over unread messages
+  in one line, with pictures (`UnreadBarScreenTest`), the questions before a sign-out and a removal, with pictures
   (`LeaveDialogTest`), the real picture process (`PictureServiceTest`: its pixels
   against a decode in the app, the viewer's and the send sheet's too, what it cannot reach, and that
   its crash, hang, memory or lie ends only itself; `ObedientPictureService` of the debug build does
@@ -2456,9 +2457,11 @@ helpers are in `ui/Common.kt`:
   under `CatchingUp` and `AskingServer` a bar not on screen yet shows after a second, or four while
   the facade asks the server, so that an incoming message does not flash it, and a bar on screen
   stays (a reconnect makes the room catch up). Its inputs travel inside the published `TimelineView`
-  (`waitedLong`, `firstBelow`, `firstShown`), so that no frame mixes two states. It offers "jump to
-  the first unread" (to the facade's `first_unread_id`, paging back while the state is
-  `OlderMessages`) and "mark read" (without threads, as the desktop's bar). The composer
+  (`waitedLong`, `firstBelow`, `firstShown`), so that no frame mixes two states. It is one quiet row
+  (`UnreadBarLine`; `UnreadBarScreenTest` measures it): its words, the count or "Jump to first unread",
+  are the button that jumps (to the facade's `first_unread_id`, paging back while the state is
+  `OlderMessages`; no button where it cannot), and two ticks at the end mark the room read (without
+  threads, as the desktop's bar). The composer
   (`app/Composer`): the field empties when a send starts and stays editable, one send at a time, a
   refused send puts its text back with the reason (kept until the text changes or the next send;
   each `Refusal` has its own sentence; a slash command runs with `run_command`, Input helpers

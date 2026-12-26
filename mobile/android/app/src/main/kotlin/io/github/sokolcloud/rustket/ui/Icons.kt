@@ -54,6 +54,7 @@ object AppIcons {
     val Expanded = filled("expanded", "M16.59,8.59L12,13.17 7.41,8.59 6,10l6,6 6,-6z")
     val Send = filled("send", "M2.01,21L23,12 2.01,3 2,10l15,2 -15,2z")
     val ArrowDown = filled("arrow_down", "M20,12l-1.41,-1.41L13,16.17V4h-2v12.17l-5.58,-5.59L4,12l8,8 8,-8z")
+    val ArrowUp = filled("arrow_up", "M4,12l1.41,1.41L11,7.83V20h2V7.83l5.58,5.59L20,12l-8,-8 -8,8z")
     val Attachment = filled(
         "attachment",
         "M16.5,6v11.5c0,2.21 -1.79,4 -4,4s-4,-1.79 -4,-4V5c0,-1.38 1.12,-2.5 2.5,-2.5s2.5,1.12 2.5,2.5v10.5" +
@@ -265,6 +266,11 @@ object AppIcons {
             "l-9.83,9.83 1.41,1.41L19,6.41V10h2V3h-7z",
     )
     val Check = filled("check", "M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z")
+    val DoneAll = filled(
+        "done_all",
+        "M18,7l-1.41,-1.41 -6.34,6.34 1.41,1.41L18,7zM22.24,5.59L11.66,16.17 7.48,12l-1.41,1.41L11.66,19l12,-12 " +
+            "-1.42,-1.41zM0.41,13.41L6,19l1.41,-1.41L1.83,12 0.41,13.41z",
+    )
     val Add = filled("add", "M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z")
 
     // A thread's bell (Material Symbols' notifications, notifications_off, notifications_none).

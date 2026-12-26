@@ -399,6 +399,22 @@ class RoomReadingTest {
     }
 
     @Test
+    fun theUnreadBarSaysOneLine() {
+        val jump = text("room_timeline.jump_first_unread")
+        // A count, and what a tap does; without one the words are what the tap does, and nothing says it again.
+        val counted = UnreadBar(3, canJump = true)
+        assertEquals(counted.title to jump, counted.words to counted.jumpLabel)
+        val plain = UnreadBar(null, canJump = true)
+        assertEquals(jump to null, plain.words to plain.jumpLabel)
+        for (still in listOf(UnreadBar(3, canJump = false), UnreadBar(null, canJump = false))) {
+            assertEquals(still.title to null, still.words to still.jumpLabel)
+        }
+        assertResolvable(jump)
+        assertEquals("3 unread messages", SpokenRules.unreadBar("3 unread messages", "3 unread messages"))
+        assertEquals("Unread messages, Jump to first unread", SpokenRules.unreadBar("Unread messages", "Jump to first unread"))
+    }
+
+    @Test
     fun theDividerStaysWhereItWasWhileTheFacadeNamesNone() {
         val read = timeline(message("a", 1), message("u", 2), divider = "u")
         // Shown again with nothing new (a jump to the bottom, a menu): the facade drops it, the drawing keeps it.

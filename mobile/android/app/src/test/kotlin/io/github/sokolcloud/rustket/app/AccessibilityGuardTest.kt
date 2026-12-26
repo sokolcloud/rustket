@@ -339,6 +339,19 @@ class AccessibilityGuardTest {
     }
 
     @Test
+    fun theUnreadBarIsOneRowOfTwoStops() {
+        val bar = function(ui("RoomScreen.kt"), "fun UnreadBarLine(")
+        for (gone in listOf("FlowRow", "TextButton", "Column", "secondaryContainer")) assertFalse(gone, bar.contains(gone))
+        assertTrue(bar.contains("color = MaterialTheme.colorScheme.surfaceContainer,\n        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,"))
+        // The words take the width the ticks leave, wrap, and are a button only where there is a place to jump to.
+        val order = listOf(".weight(1f)", ".then(if (bar.canJump) Modifier.clickable(onClickLabel = jump, role = Role.Button, onClick = onJump) else Modifier)", ".heightIn(min = 48.dp)", "tr(bar.words),\n", "maxLines = 3", "contentDescription = spoken", "IconButton(onClick = onMarkRead, modifier = Modifier.size(48.dp))").map(bar::indexOf)
+        assertTrue("$order", order.first() >= 0 && order == order.sorted())
+        assertTrue(bar.contains("if (bar.canJump) {\n                    Icon(AppIcons.ArrowUp, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(fontDp(18.sp)))"))
+        assertTrue(bar.contains("Icon(AppIcons.DoneAll, contentDescription = str(R.string.room_timeline_mark_read)"))
+        assertTrue(bar.contains("SpokenRules.unreadBar(tr(bar.title), tr(bar.words))"))
+    }
+
+    @Test
     fun anAvatarsLetterIsNotRead() {
         val avatar = ui("Avatar.kt")
         for (start in listOf("private fun Letter(", "private fun Placeholder(")) {

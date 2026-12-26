@@ -27,6 +27,8 @@ import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.ffi.TextValue
 import io.github.sokolcloud.rustket.ui.Brand
+import io.github.sokolcloud.rustket.ui.DarkColors
+import io.github.sokolcloud.rustket.ui.LightColors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -408,12 +410,24 @@ class AccessibilityTest {
         assertFalse(SubmitRules.takesTap(busy = false, enabled = false))
     }
 
+    private fun contrast(a: Color, b: Color): Float {
+        val (dark, light) = listOf(a.luminance(), b.luminance()).sorted()
+        return (light + 0.05f) / (dark + 0.05f)
+    }
+
+    @Test
+    fun theUnreadBarIsQuietAndReadable() {
+        for ((name, c) in mapOf("light" to LightColors, "dark" to DarkColors)) {
+            val ground = c.surfaceContainer
+            assertTrue("$name words", contrast(c.onSurfaceVariant, ground) >= 4.5f)
+            assertTrue("$name arrow", contrast(c.primary, ground) >= 3f)
+            // Told from the room's ground, and not by much.
+            assertTrue("$name ground ${contrast(ground, c.surface)}", contrast(ground, c.surface) in 1.03f..1.3f)
+        }
+    }
+
     @Test
     fun theBrandBlueReadsAsTextOnEveryLightSurface() {
-        fun contrast(a: Color, b: Color): Float {
-            val (dark, light) = listOf(a.luminance(), b.luminance()).sorted()
-            return (light + 0.05f) / (dark + 0.05f)
-        }
         val c = lightColorScheme(primary = Brand)
         val surfaces = mapOf(
             "surface" to c.surface,
