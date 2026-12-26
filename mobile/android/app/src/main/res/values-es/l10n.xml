@@ -729,6 +729,8 @@
     <string name="mobile_room_reaction">%2$s: %1$s</string>
     <string name="mobile_room_reaction_mine">%2$s: %1$s, incluido tú</string>
     <string name="mobile_room_remove_reaction">Quitar reacción</string>
+    <string name="mobile_room_select_text">Seleccionar texto…</string>
+    <string name="mobile_room_select_text_title">Seleccionar texto</string>
     <string name="mobile_room_sending">Enviando…</string>
     <string name="mobile_room_show_message">Mostrar mensaje</string>
     <string name="mobile_room_spoiler">Spoiler: toca para mostrarlo</string>
@@ -1241,6 +1243,7 @@
     <string name="room_timeline_act_reply_thread">Responder en hilo</string>
     <string name="room_timeline_act_report">Denunciar</string>
     <string name="room_timeline_act_unfollow">Dejar de seguir hilo</string>
+    <string name="room_timeline_action_failed">Error: %1$s</string>
     <string name="room_timeline_cancel">Cancelar</string>
     <string name="room_timeline_close">Cerrar</string>
     <string name="room_timeline_copied">Copiado al portapapeles</string>

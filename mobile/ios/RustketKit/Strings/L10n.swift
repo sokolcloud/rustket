@@ -2320,6 +2320,12 @@ public enum L10n {
     /// Remove reaction
     public static let mobile_room_remove_reaction = LocalizedText(key: "mobile.room.remove_reaction", args: [])
 
+    /// Select text…
+    public static let mobile_room_select_text = LocalizedText(key: "mobile.room.select_text", args: [])
+
+    /// Select text
+    public static let mobile_room_select_text_title = LocalizedText(key: "mobile.room.select_text_title", args: [])
+
     /// Sending…
     public static let mobile_room_sending = LocalizedText(key: "mobile.room.sending", args: [])
 
@@ -3906,6 +3912,11 @@ public enum L10n {
 
     /// Unfollow thread
     public static let room_timeline_act_unfollow = LocalizedText(key: "room_timeline.act_unfollow", args: [])
+
+    /// %{action} failed
+    public static func room_timeline_action_failed(action: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "room_timeline.action_failed", args: [TextArg(name: "action", value: action.textValue)])
+    }
 
     /// Cancel
     public static let room_timeline_cancel = LocalizedText(key: "room_timeline.cancel", args: [])

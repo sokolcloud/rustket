@@ -206,12 +206,17 @@ object SpokenRules {
             is Screen.Notices -> resolve(text("legal.third_party"))
             is Screen.Viewer -> screen.media.name?.let(::said) ?: resolve(text("preview.image"))
             is Screen.Video -> screen.media.name?.let(::said) ?: resolve(text("preview.video"))
+            is Screen.SelectText -> selectTitle(screen.text, resolve)
             is Screen.Failed -> resolve(failed(screen.error))
             Screen.Terms -> resolve(text("legal.terms_title"))
             is Screen.AgeClosed -> resolve(AgeTexts.title(screen.why))
             Screen.Diagnostics -> null
         }?.let(::said)
     }
+
+    /** The title of [text]'s page as a screen reader hears it: what it is for and whose message it is. */
+    fun selectTitle(text: OpenText, resolve: (LocalizedText) -> String): String =
+        menuTitle(resolve(text("mobile.room.select_text_title")), text.author)
 
     /** The sentence of an account that stopped after an error: its screen's line and its title. */
     fun failed(error: ErrorInfo): LocalizedText = text("mobile.account.failed", "error" to ErrorText.of(error))
@@ -317,6 +322,7 @@ class LastRoom {
             is Screen.Panel -> screen.room
             is Screen.Viewer -> screen.media.room
             is Screen.Video -> screen.media.room
+            is Screen.SelectText -> screen.text.room
             else -> null
         }
     }
@@ -324,15 +330,23 @@ class LastRoom {
 
 /**
  * The picture or video the viewer or the player showed, for a screen reader: it goes back to the
- * card that opened it ([OpenMedia.card]; a message and its quote show the same picture). Main thread.
+ * card that opened it ([OpenMedia.card]; a message and its quote show the same picture). So does the
+ * message whose text was on its page ([takeRow]). Main thread.
  */
 class LastMedia {
     private var url: String? = null
     private var card: String? = null
 
+    /** The message of the text's page: its room, its thread and its id. */
+    private var row: Triple<OpenRoom, OpenThread?, String>? = null
+
     /** [screen] is shown. */
     fun seen(screen: Screen) {
         val media = when (screen) {
+            is Screen.SelectText -> {
+                row = Triple(screen.text.room, screen.text.thread, screen.text.id)
+                return
+            }
             is Screen.Viewer -> screen.media
             is Screen.Video -> screen.media
             else -> return
@@ -348,8 +362,12 @@ class LastMedia {
     fun take(url: String, card: String? = null): Boolean =
         (isOf(url) && (card == null || this.card == null || this.card == card)).also { if (it) forget() }
 
+    /** The message of [room] or its [thread] whose text was on its page, once. */
+    fun takeRow(room: OpenRoom, thread: OpenThread?): String? = row?.takeIf { it.first == room && it.second == thread }?.third?.also { row = null }
+
     /** The screen under it is there: a card that scrolls in later takes nothing. */
     fun forget() {
+        row = null
         url = null
         card = null
     }

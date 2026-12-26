@@ -711,6 +711,8 @@
     <string name="mobile_room_reaction">%2$s：%1$s</string>
     <string name="mobile_room_reaction_mine">%2$s：%1$s，包括你</string>
     <string name="mobile_room_remove_reaction">移除回应</string>
+    <string name="mobile_room_select_text">选择文本…</string>
+    <string name="mobile_room_select_text_title">选择文本</string>
     <string name="mobile_room_sending">正在发送…</string>
     <string name="mobile_room_show_message">显示消息</string>
     <string name="mobile_room_spoiler">剧透 — 轻触以显示</string>
@@ -1189,6 +1191,7 @@
     <string name="room_timeline_act_reply_thread">在讨论串中回复</string>
     <string name="room_timeline_act_report">举报</string>
     <string name="room_timeline_act_unfollow">取消关注讨论串</string>
+    <string name="room_timeline_action_failed">%1$s失败</string>
     <string name="room_timeline_cancel">取消</string>
     <string name="room_timeline_close">关闭</string>
     <string name="room_timeline_copied">已复制到剪贴板</string>

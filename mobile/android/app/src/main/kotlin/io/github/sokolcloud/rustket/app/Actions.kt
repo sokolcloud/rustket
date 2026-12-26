@@ -25,6 +25,7 @@ enum class MenuItem(val key: String, val group: Int) {
     QUOTE("room_timeline.act_quote", 0),
     REACTIONS("room_timeline.act_reactions", 0),
     COPY_TEXT("room_timeline.act_copy_text", 1),
+    SELECT_TEXT("mobile.room.select_text", 1),
     COPY_LINK("room_timeline.act_copy_link", 1),
     EDIT("room_timeline.act_edit", 2),
     FOLLOW("room_timeline.act_follow", 2),
@@ -39,19 +40,22 @@ object MenuRules {
      * Whether the facade may list actions for [row]: a message of the server (sent, not only on
      * this device), with a text, an encrypted body or attachments, not a system message or a
      * removed one. The facade lists nothing for the others (`message_actions`), so their menu
-     * is the app's own: "Copy text" for a row with text.
+     * is the app's own ([TEXT]) for a row with text.
      */
     fun mayAct(row: MessageRow): Boolean =
         row.delivery == Delivery.Sent && !row.ephemeral && (row.body is MessageBody.Rich || row.body is MessageBody.Encrypted)
 
+    /** What the app itself offers for a row with text: "Copy text" and, right after it, "Select text…". */
+    val TEXT = listOf(MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT)
+
     /**
-     * The menu's entries for the facade's [actions] (in its order), with the app's "Copy text"
+     * The menu's entries for the facade's [actions] (in its order), with the app's own ([TEXT])
      * for a row with text ([hasText]) where the desktop's menu has it (after "Who reacted",
      * before "Copy link"). "React" is the row of quick reactions above them ([quick]), not an
      * entry.
      */
     fun entries(actions: List<MessageAction>, hasText: Boolean): List<MenuItem> {
-        val out = ArrayList<MenuItem>(actions.size + 1)
+        val out = ArrayList<MenuItem>(actions.size + TEXT.size)
         var copied = !hasText
         for (a in actions) {
             val item = when (a) {
@@ -68,12 +72,12 @@ object MenuRules {
                 MessageAction.REPORT_USER -> MenuItem.REPORT_USER
             } ?: continue
             if (!copied && item.group >= MenuItem.COPY_TEXT.group) {
-                out += MenuItem.COPY_TEXT
+                out += TEXT
                 copied = true
             }
             out += item
         }
-        if (!copied) out += MenuItem.COPY_TEXT
+        if (!copied) out += TEXT
         return out
     }
 
@@ -236,6 +240,19 @@ object WhoRules {
 
 object ClipboardRules {
     /**
+     * Runs [put], which hands a text to the system's clipboard, and gives the sentence for one it
+     * did not take (more than it holds, say); null when it took it.
+     */
+    inline fun refused(put: () -> Unit): LocalizedText? = try {
+        put()
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: RuntimeException) {
+        text("room_timeline.action_failed", "action" to text("room_timeline.act_copy_text"))
+    }
+
+    /**
      * What the app says after a copy on Android [sdk]: nothing from 13 on (the system shows its
      * own confirmation), a short line before. A copy of a [cut] text says so on every version:
      * the system's confirmation does not.
@@ -324,7 +341,7 @@ class MessageActions(
     fun openMenu(row: MessageRow, model: MessageModel, hasText: Boolean) {
         val n = synchronized(this) { ++seq }
         if (!MenuRules.mayAct(row)) {
-            if (hasText) menuFlow.value = MenuState.Open(row, model, listOf(MenuItem.COPY_TEXT), false, clock(), n)
+            if (hasText) menuFlow.value = MenuState.Open(row, model, MenuRules.TEXT, false, clock(), n)
             return
         }
         val h = handle() ?: return
@@ -368,7 +385,7 @@ class MessageActions(
 
     /**
      * A tap on [item] of the open menu: the menu closes and the entry is returned for the
-     * screen to do (quote, copy) after the calls here (who reacted, the link, edit, delete) have
+     * screen to do (quote, copy, select) after the calls here (who reacted, the link, edit, delete) have
      * started; null when the menu is not filled yet or was filled a moment ago (a tap meant for
      * the empty menu).
      */
@@ -382,7 +399,7 @@ class MessageActions(
             MenuItem.DELETE -> askDelete(m.id)
             MenuItem.FOLLOW, MenuItem.UNFOLLOW -> follow(m.row.tmid ?: m.id, m.id, item == MenuItem.FOLLOW)
             // The report sheet is the account's: the screen opens it ([ReportTarget]).
-            MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.COPY_LINK, MenuItem.REPLY_THREAD, MenuItem.REPORT, MenuItem.REPORT_USER -> Unit
+            MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT, MenuItem.COPY_LINK, MenuItem.REPLY_THREAD, MenuItem.REPORT, MenuItem.REPORT_USER -> Unit
         }
         return m
     }

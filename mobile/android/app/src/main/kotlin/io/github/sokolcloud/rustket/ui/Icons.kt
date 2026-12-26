@@ -216,6 +216,11 @@ object AppIcons {
         "M16,1H4c-1.1,0 -2,0.9 -2,2v14h2V3h12V1zM19,5H8c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h11c1.1,0 2,-0.9 " +
             "2,-2V7c0,-1.1 -0.9,-2 -2,-2zM19,21H8V7h11v14z",
     )
+    // Four corners and lines of text between them.
+    val SelectText = filled(
+        "select_text",
+        "M3,3h5v2H5v3H3V3zM16,3h5v5h-2V5h-3V3zM3,16h2v3h3v2H3v-5zM19,16h2v5h-5v-2h3v-3zM7,8h10v2H7V8zM7,11h10v2H7v-2zM7,14h6v2H7v-2z",
+    )
     val Link = filled(
         "link",
         "M3.9,12c0,-1.71 1.39,-3.1 3.1,-3.1h4V7H7c-2.76,0 -5,2.24 -5,5s2.24,5 5,5h4v-1.9H7c-1.71,0 -3.1,-1.39 " +

@@ -1105,6 +1105,18 @@ mobile.refusal.unknown_emoji:
   es: "Este emoji no está disponible en este servidor."
   th: "อีโมจินี้ไม่มีในเซิร์ฟเวอร์นี้"
   zh: "此服务器上没有这个表情符号。"
+mobile.room.select_text:
+  en: "Select text…"
+  ru: "Выделить текст…"
+  es: "Seleccionar texto…"
+  th: "เลือกข้อความ…"
+  zh: "选择文本…"
+mobile.room.select_text_title:
+  en: "Select text"
+  ru: "Выделить текст"
+  es: "Seleccionar texto"
+  th: "เลือกข้อความ"
+  zh: "选择文本"
 mobile.room.quick_reaction:
   en: "React with %{emoji}"
   ru: "Реакция %{emoji}"

@@ -292,7 +292,7 @@ fun MessageLine(
     }
     val mayAct = MenuRules.mayAct(row)
     val pending = row.delivery == Delivery.Sending
-    val menuLabel = tr(text(ReplyRules.menuLabel(mayAct)))
+    val menuLabel = tr(text(ReplyRules.MENU_LABEL))
     val openMenu = if (hasText || mayAct) ({ actions.openMenu(row, model, hasText) }) else null
     val longPress = if (openMenu == null) {
         Modifier

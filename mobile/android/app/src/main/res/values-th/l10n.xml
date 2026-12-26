@@ -711,6 +711,8 @@
     <string name="mobile_room_reaction">%2$s: %1$s</string>
     <string name="mobile_room_reaction_mine">%2$s: %1$s รวมถึงคุณ</string>
     <string name="mobile_room_remove_reaction">นำความรู้สึกออก</string>
+    <string name="mobile_room_select_text">เลือกข้อความ…</string>
+    <string name="mobile_room_select_text_title">เลือกข้อความ</string>
     <string name="mobile_room_sending">กำลังส่ง…</string>
     <string name="mobile_room_show_message">แสดงข้อความ</string>
     <string name="mobile_room_spoiler">สปอยเลอร์ — แตะเพื่อแสดง</string>
@@ -1189,6 +1191,7 @@
     <string name="room_timeline_act_reply_thread">ตอบกลับในเธรด</string>
     <string name="room_timeline_act_report">รายงาน</string>
     <string name="room_timeline_act_unfollow">เลิกติดตามเธรด</string>
+    <string name="room_timeline_action_failed">%1$s ไม่สำเร็จ</string>
     <string name="room_timeline_cancel">ยกเลิก</string>
     <string name="room_timeline_close">ปิด</string>
     <string name="room_timeline_copied">คัดลอกไปยังคลิปบอร์ดแล้ว</string>

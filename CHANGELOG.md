@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   older one does not start with it. Without a key such a push is refused and
   no longer passed to Rocket.Chat's gateway, which cannot deliver it. The
   official apps' pushes are passed on as before.
+- Android app: "Select text…" in a message's menu opens its text on a page of
+  its own, where any part can be selected, copied or shared.
 
 ### Fixed
 

@@ -702,6 +702,7 @@ class AccessibilityTest {
         SpokenRules.paneTitle(screen, names, placeholder, spoken)
 
     private val media = OpenMedia(OpenRoom("S", "R"), null, MediaKind.PICTURE, "/file-upload/1/a.png", "a.png")
+    private val selected = Screen.SelectText(OpenText(OpenRoom("S", "R"), null, "m", 1, "Bob", "hello", false, emptyMap()))
     private val screens = listOf(
         Screen.Starting to "mobile.app.starting",
         Screen.StartFailed(text("errors.network")) to "errors.network",
@@ -724,6 +725,8 @@ class AccessibilityTest {
         Screen.Notices("S") to "legal.third_party",
         Screen.Viewer(media) to "a.png",
         Screen.Video(media.copy(kind = MediaKind.VIDEO, name = "b.mp4")) to "b.mp4",
+        // Not a direct message's own title, which is the author's name too.
+        selected to "mobile.room.select_text_title, Bob",
         Screen.Failed("S", ErrorInfo(ErrorKind.Internal, "x")) to "mobile.account.failed",
         Screen.Terms to "legal.terms_title",
         Screen.AgeClosed(AgeReason.ADULTS) to "mobile.age.adults_title",
@@ -842,7 +845,7 @@ class AccessibilityTest {
         assertEquals("R", back.take("S"))
         assertNull(back.take("S"))
         // Over the room, and a room opened from such a screen.
-        for (over in listOf(Screen.Thread("S", "R", "T"), Screen.ThreadList("S", "R"), Screen.Search("S", "R"), Screen.Panel("S", "R", PanelKind.FILES), Screen.Viewer(media), Screen.Video(media))) {
+        for (over in listOf(Screen.Thread("S", "R", "T"), Screen.ThreadList("S", "R"), Screen.Search("S", "R"), Screen.Panel("S", "R", PanelKind.FILES), Screen.Viewer(media), Screen.Video(media), selected)) {
             assertEquals("$over", "R", after(over, home).take("S"))
         }
         assertEquals("Q", after(room, Screen.Room("S", "Q"), home).take("S"))
@@ -857,6 +860,22 @@ class AccessibilityTest {
         // The list's index 0 is the newest, at the bottom.
         val order = (0..3).sortedBy(TimelineRules::rowOrder)
         assertEquals(listOf(3, 2, 1, 0), order)
+    }
+
+    @Test
+    fun aScreenReaderComesBackToTheMessageOfAText() {
+        val last = LastMedia()
+        last.seen(Screen.Room("S", "R"))
+        assertNull(last.takeRow(OpenRoom("S", "R"), null))
+        last.seen(selected)
+        last.seen(Screen.Room("S", "R"))
+        assertNull(last.takeRow(OpenRoom("S", "Q"), null))
+        assertNull(last.takeRow(OpenRoom("S", "R"), OpenThread("S", "R", "T")))
+        assertEquals("m", last.takeRow(OpenRoom("S", "R"), null))
+        assertNull(last.takeRow(OpenRoom("S", "R"), null))
+        last.seen(selected)
+        last.forget()
+        assertNull(last.takeRow(OpenRoom("S", "R"), null))
     }
 
     @Test

@@ -15,6 +15,11 @@
         <intent>
             <action android:name="android.support.customtabs.action.CustomTabsService" />
         </intent>
+        <!-- The other apps' entries ("Translate") in the bar of a selected text. -->
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
     </queries>
 
     <!-- Backups are off for now: stored secrets are encrypted with a device-only Keystore

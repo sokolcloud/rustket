@@ -29,11 +29,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlin.coroutines.cancellation.CancellationException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -72,7 +74,7 @@ class MessageActionsTest {
         val all = listOf(MessageAction.REACT, MessageAction.REPLY_IN_THREAD) + MessageAction.entries.filter { it != MessageAction.REACT && it != MessageAction.REPLY_IN_THREAD }
         assertEquals(
             listOf(
-                MenuItem.REPLY_THREAD, MenuItem.QUOTE, MenuItem.REACTIONS, MenuItem.COPY_TEXT, MenuItem.COPY_LINK, MenuItem.EDIT,
+                MenuItem.REPLY_THREAD, MenuItem.QUOTE, MenuItem.REACTIONS, MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT, MenuItem.COPY_LINK, MenuItem.EDIT,
                 MenuItem.DELETE, MenuItem.FOLLOW, MenuItem.UNFOLLOW, MenuItem.REPORT, MenuItem.REPORT_USER,
             ),
             MenuRules.entries(all, hasText = true),
@@ -80,7 +82,7 @@ class MessageActionsTest {
         // Someone else's message as the facade lists it: the reports after following, before a delete.
         assertEquals(
             listOf(
-                MenuItem.REPLY_THREAD, MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.COPY_LINK, MenuItem.FOLLOW, MenuItem.REPORT,
+                MenuItem.REPLY_THREAD, MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT, MenuItem.COPY_LINK, MenuItem.FOLLOW, MenuItem.REPORT,
                 MenuItem.REPORT_USER, MenuItem.DELETE,
             ),
             MenuRules.entries(
@@ -95,7 +97,7 @@ class MessageActionsTest {
         assertEquals(listOf(MenuItem.REPORT_USER), MenuRules.entries(listOf(MessageAction.REPORT_USER), hasText = false))
         // A read-only room's message: no Copy text before the reports' group.
         assertEquals(
-            listOf(MenuItem.COPY_TEXT, MenuItem.COPY_LINK, MenuItem.FOLLOW, MenuItem.REPORT, MenuItem.REPORT_USER),
+            listOf(MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT, MenuItem.COPY_LINK, MenuItem.FOLLOW, MenuItem.REPORT, MenuItem.REPORT_USER),
             MenuRules.entries(listOf(MessageAction.COPY_LINK, MessageAction.FOLLOW, MessageAction.REPORT, MessageAction.REPORT_USER), hasText = true),
         )
         assertTrue(MenuRules.quick(all))
@@ -108,9 +110,9 @@ class MessageActionsTest {
         assertEquals(emptyList<MenuItem>(), MenuRules.entries(listOf(MessageAction.REACT), hasText = false))
         assertFalse(MenuRules.quick(listOf(MessageAction.QUOTE)))
         // Copy text before what follows it on the desktop, after what comes before it.
-        assertEquals(listOf(MenuItem.COPY_TEXT, MenuItem.DELETE), MenuRules.entries(listOf(MessageAction.DELETE), hasText = true))
-        assertEquals(listOf(MenuItem.QUOTE, MenuItem.COPY_TEXT), MenuRules.entries(listOf(MessageAction.QUOTE), hasText = true))
-        assertEquals(listOf(MenuItem.COPY_TEXT), MenuRules.entries(emptyList(), hasText = true))
+        assertEquals(listOf(MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT, MenuItem.DELETE), MenuRules.entries(listOf(MessageAction.DELETE), hasText = true))
+        assertEquals(listOf(MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT), MenuRules.entries(listOf(MessageAction.QUOTE), hasText = true))
+        assertEquals(listOf(MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT), MenuRules.entries(emptyList(), hasText = true))
         assertEquals(emptyList<MenuItem>(), MenuRules.entries(emptyList(), hasText = false))
         // The facade's order is kept, not sorted again.
         assertEquals(
@@ -174,7 +176,7 @@ class MessageActionsTest {
         assertNull(a.choose(MenuItem.DELETE))
         answer.complete(listOf(MessageAction.REACT, MessageAction.DELETE))
         val filled = open(a)
-        assertEquals(listOf(MenuItem.COPY_TEXT, MenuItem.DELETE), filled.entries)
+        assertEquals(listOf(MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT, MenuItem.DELETE), filled.entries)
         assertTrue(filled.quick)
         // A tap at the moment it filled was meant for the empty menu.
         assertNull(a.choose(MenuItem.DELETE))
@@ -222,7 +224,7 @@ class MessageActionsTest {
             assertFalse(row.id, MenuRules.mayAct(row))
             a.openMenu(row, model(row), hasText = true)
             val m = a.menu.value as MenuState.Open
-            assertEquals(row.id, listOf(MenuItem.COPY_TEXT), m.entries)
+            assertEquals(row.id, listOf(MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT), m.entries)
             assertFalse(m.quick)
             assertTrue("taken at once", m.takesTap(now.get()))
             a.dismissMenu()
@@ -231,11 +233,11 @@ class MessageActionsTest {
         }
         assertTrue("never asked", room.calls.none { it.startsWith("actions:") })
         assertTrue(MenuRules.mayAct(message("x", 1, body = MessageBody.Encrypted(EncryptedReason.LOCKED))))
-        // Sent, but the facade lists nothing now: "Copy text" alone, or no menu.
+        // Sent, but the facade lists nothing now: the app's own entries alone, or no menu.
         room.actionsAnswer = { emptyList() }
         val row = message("m", 1)
         a.openMenu(row, model(row), hasText = true)
-        assertEquals(listOf(MenuItem.COPY_TEXT), open(a).entries)
+        assertEquals(listOf(MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT), open(a).entries)
         a.openMenu(row, model(row), hasText = false)
         a.menu.await("no menu") { it == MenuState.Closed }
     }
@@ -743,6 +745,18 @@ class MessageActionsTest {
         assertEquals(text("room_timeline.link_copied"), ClipboardRules.confirmation(26, link = true))
         assertResolvable(text("room_timeline.copied"))
         assertResolvable(text("room_timeline.link_copied"))
+    }
+
+    @Test
+    fun aCopyTheClipboardRefusesIsSaid() {
+        var taken = 0
+        assertNull(ClipboardRules.refused { taken++ })
+        assertEquals(1, taken)
+        val said = ClipboardRules.refused { throw RuntimeException("too large") }
+        assertEquals(text("room_timeline.action_failed", "action" to text("room_timeline.act_copy_text")), said)
+        assertResolvable(said!!)
+        // Leaving the room meanwhile is no refusal.
+        assertThrows(CancellationException::class.java) { ClipboardRules.refused { throw CancellationException("left") } }
     }
 
     @Test

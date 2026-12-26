@@ -126,6 +126,11 @@ data class NavState(
      */
     val media: OpenMedia? = null,
     /**
+     * A message's text on its own page, over the room or thread its menu was opened in (only
+     * while that is on screen: [ScreenRules.normal]). Never saved.
+     */
+    val text: OpenText? = null,
+    /**
      * A room being opened from a target (a search's row, the directory, a mention, a link), over
      * the room list of its account; it gives way to [room] once the facade answered. Not saved.
      */
@@ -357,6 +362,9 @@ sealed interface Screen {
     /** A video's player, over its room or thread. */
     data class Video(val media: OpenMedia) : Screen
 
+    /** A message's text to select from, over its room or thread. */
+    data class SelectText(val text: OpenText) : Screen
+
     data class Failed(val serverId: String, val error: ErrorInfo) : Screen
 
     data object Diagnostics : Screen
@@ -387,6 +395,7 @@ object ScreenRules {
         if (n.search != null && n.search.room != n.room) n = n.copy(search = null)
         if (n.panels != null && (n.panels.room != n.room || n.panels.kinds.isEmpty())) n = n.copy(panels = null)
         if (n.media != null && !mediaOver(n, n.media)) n = n.copy(media = null)
+        if (n.text != null && !textOver(n, n.text)) n = n.copy(text = null)
         n = normalBelow(n)
         if (n.appSettings != null && n.appSettings != n.accountScreen) n = n.copy(appSettings = null)
         if (n.profile != null && n.profile != n.accountScreen) n = n.copy(profile = null)
@@ -472,6 +481,7 @@ object ScreenRules {
             search = null,
             panels = null,
             media = null,
+            text = null,
             opening = null,
             below = pushed(nav).filter { it.room != room },
         )
@@ -487,6 +497,7 @@ object ScreenRules {
             search = layer.search,
             panels = layer.panels,
             media = null,
+            text = null,
             opening = null,
             below = nav.below.dropLast(1),
         )
@@ -517,7 +528,7 @@ object ScreenRules {
     /**
      * [nav] with what was over the room list dropped, for what the list opens (a row, a found
      * row, "new", the directory, search everywhere): the room and its thread, thread list,
-     * search, panels, media, an open under way and the rooms below. Beside a room (two panes) the
+     * search, panels, media, text, an open under way and the rooms below. Beside a room (two panes) the
      * new screen replaces it; on a phone nothing is over the list then.
      */
     fun fromList(nav: NavState): NavState {
@@ -531,6 +542,7 @@ object ScreenRules {
             search = null,
             panels = null,
             media = null,
+            text = null,
             opening = null,
             below = emptyList(),
             directory = nav.directory?.takeIf { it != under },
@@ -565,6 +577,18 @@ object ScreenRules {
     /** [nav] with [media] over its room or thread, while that is on screen. */
     fun openMedia(nav: NavState, media: OpenMedia): NavState =
         if (nav.media == null && mediaOver(nav, media)) nav.copy(media = media) else nav
+
+    /** Whether [text]'s room or thread is the screen of [nav], with nothing else over it. */
+    private fun textOver(nav: NavState, text: OpenText): Boolean =
+        nav.room == text.room &&
+            nav.accountScreen == null &&
+            nav.media == null &&
+            nav.thread == text.thread &&
+            (text.thread != null || nav.threadList == null && nav.search?.front != true && nav.panels?.front != true)
+
+    /** [nav] with [text]'s page over its room or thread, while that is on screen. */
+    fun openText(nav: NavState, text: OpenText): NavState =
+        if (nav.text == null && textOver(nav, text)) nav.copy(text = text) else nav
 
     /** The thread [nav] holds open (over its room), null when none. */
     fun thread(nav: NavState): OpenThread? = normal(nav).thread
@@ -739,6 +763,7 @@ object ScreenRules {
                     MediaKind.PICTURE -> Screen.Viewer(nav.media)
                     MediaKind.VIDEO -> Screen.Video(nav.media)
                 }
+                nav.room?.serverId == id && nav.text != null && textOver(nav, nav.text) -> Screen.SelectText(nav.text)
                 nav.room?.serverId == id -> nav.thread?.takeIf { it.room == nav.room }
                     ?.let { Screen.Thread(id, it.rid, it.id, it.tmid) }
                     ?: nav.threadList?.takeIf { it.room == nav.room }?.let { Screen.ThreadList(id, it.rid) }
@@ -790,6 +815,7 @@ object ScreenRules {
         // Back to the app's settings when they are under the notices, else to the account screen.
         is Screen.Notices -> nav.copy(notices = null)
         is Screen.Viewer, is Screen.Video -> nav.copy(media = null)
+        is Screen.SelectText -> nav.copy(text = null)
         // The account's own screens, the start, the terms and the closed app: back leaves the app, as from a
         // home screen.
         Screen.Starting, is Screen.StartFailed, is Screen.Restoring, is Screen.WaitingForSecrets,

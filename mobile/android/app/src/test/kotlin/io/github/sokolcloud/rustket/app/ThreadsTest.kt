@@ -133,7 +133,7 @@ class ThreadsTest {
         assertEquals(text("room_timeline.rc_thread_dot_unread"), ThreadRules.markLabel(ThreadMark(BadgeVariant.THREAD, true)))
         // A plain dot has words too, whatever its colour.
         for (v in BadgeVariant.entries) assertEquals(text("room_timeline.rc_thread_dot_unread"), ThreadRules.markLabel(ThreadMark(v, false)))
-        assertEquals(listOf(MenuItem.REPLY_THREAD, MenuItem.QUOTE, MenuItem.COPY_TEXT), MenuRules.entries(listOf(MessageAction.REPLY_IN_THREAD, MessageAction.QUOTE), true))
+        assertEquals(listOf(MenuItem.REPLY_THREAD, MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT), MenuRules.entries(listOf(MessageAction.REPLY_IN_THREAD, MessageAction.QUOTE), true))
     }
 
     // The thread's list and session
@@ -480,7 +480,7 @@ class ThreadsTest {
     @Test
     fun theMenuFollowsAndUnfollowsTheThreadOfAMessage() = runBlocking<Unit> {
         assertEquals(
-            listOf(MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.FOLLOW),
+            listOf(MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT, MenuItem.FOLLOW),
             MenuRules.entries(listOf(MessageAction.QUOTE, MessageAction.FOLLOW), true),
         )
         assertEquals(listOf(MenuItem.UNFOLLOW, MenuItem.DELETE), MenuRules.entries(listOf(MessageAction.UNFOLLOW, MessageAction.DELETE), false))
@@ -492,7 +492,7 @@ class ThreadsTest {
         val reply = message("r1", 2, tmid = "P")
         s.actions.openMenu(reply, MessageModels.of(reply, null), true)
         val menu = s.actions.menu.await("filled") { it is MenuState.Open && it.entries != null } as MenuState.Open
-        assertEquals(listOf(MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.FOLLOW, MenuItem.UNFOLLOW), menu.entries)
+        assertEquals(listOf(MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT, MenuItem.FOLLOW, MenuItem.UNFOLLOW), menu.entries)
         waitUntil("armed") { s.actions.choose(MenuItem.FOLLOW) != null }
         // A reply's id follows its thread; the thread's bell is off meanwhile.
         waitUntil("followed") { "follow:r1|true" in handle.calls }

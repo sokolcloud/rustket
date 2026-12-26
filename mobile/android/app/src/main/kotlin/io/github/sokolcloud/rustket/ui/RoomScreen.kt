@@ -685,6 +685,21 @@ private fun Messages(
     val landed = remember { FocusRequester() }
     // The newest message, for a screen reader that pressed the button to it.
     var called by remember { mutableStateOf<String?>(null) }
+    // Back from the page of a message's text: the keyboard and a screen reader go on at the message, while it is on screen.
+    val lastMedia = LocalLastMedia.current
+    LaunchedEffect(lastMedia, listState) {
+        val id = lastMedia.takeRow(session.key, session.thread) ?: return@LaunchedEffect
+        withFrameNanos {}
+        val key = currentView.indexOf(id)?.let { currentView.items.getOrNull(it) }?.key ?: return@LaunchedEffect
+        if (listState.layoutInfo.visibleItemsInfo.none { it.key == key }) return@LaunchedEffect
+        if (input.inputMode == InputMode.Keyboard) {
+            landing = id
+            withFrameNanos {}
+            withFrameNanos {}
+            landed.requestFocus()
+        }
+        called = id
+    }
     // Where the session asks the list to go: the first unread (or the oldest row), the bottom.
     val request by session.scroll.collectAsStateWithLifecycle()
     LaunchedEffect(request, listState) {

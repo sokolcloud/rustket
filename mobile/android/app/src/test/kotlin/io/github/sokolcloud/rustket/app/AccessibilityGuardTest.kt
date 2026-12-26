@@ -721,6 +721,8 @@ class AccessibilityGuardTest {
         assertTrue(function(ui("RoomScreen.kt"), "fun RoomTitle(").contains(".semantics(mergeDescendants = true) { heading() }"))
         assertTrue(ui("RoomScreen.kt").substringAfter("fun ThreadTitle(").contains("Text(info?.let { tr(it.title) } ?: \"\", $title"))
         assertTrue(function(ui("ThreadListScreen.kt"), "fun ThreadListTitle(").contains("Text(str(R.string.room_header_threads), $title"))
+        assertTrue(function(ui("SelectTextScreen.kt"), "fun SelectTextTitle(").contains("Text(str(R.string.mobile_room_select_text_title), $title"))
+        assertTrue(function(shell, "private fun ScreenBar(").contains("title = { SelectTextTitle(screen.text.author) },"))
         assertTrue(function(ui("LoginScreen.kt"), "fun LoginScreen(").contains("style = MaterialTheme.typography.headlineSmall, modifier = Modifier.readerStop(top).semantics { heading() })"))
     }
 

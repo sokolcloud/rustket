@@ -201,7 +201,8 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   `MessageGone`, a chip's tap, the quick row and the picker, who reacted, the editing state and each
   outcome of a save, the draft and reply kept aside, the leave question, delete, the link and the
   clipboard's confirmation, "Report" and "Report user" in the facade's order and the target each
-  names), `ReportsTest` (the report sheet: the text counted and trimmed as the facade does, the
+  names), `SelectTextTest` (the page of a message's text: what it shows, its copy's mark, where it stands,
+  what closes it, nothing saved, logged or reported), `ReportsTest` (the report sheet: the text counted and trimmed as the facade does, the
   field's bound and its "characters left", "Report" enabled and sent once, each end and its
   sentence, what is kept and what goes, a sheet closed while its report runs; source guards: the
   sheet opened only from the menu's two entries and the card's row, the description in no log
@@ -439,7 +440,8 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   result of an Auth Tab (`SignInTabTest`: the test package stands in as the default browser,
   Android 10 and later, and the browser of before is put back), what "Save to phone" writes to
   (`SaveTargetTest`), quotes and cards taller than Compose lets a height be fixed and the place kept
-  after "Show more" (`TallRowsTest`), the questions before a sign-out and a removal, with pictures
+  after "Show more" (`TallRowsTest`), the page of a message's text (`SelectTextScreenTest`: the longest text
+  a row can carry, the selection's bar and copy, its keys and its saved state), the questions before a sign-out and a removal, with pictures
   (`LeaveDialogTest`), the real picture process (`PictureServiceTest`: its pixels
   against a decode in the app, the viewer's and the send sheet's too, what it cannot reach, and that
   its crash, hang, memory or lie ends only itself; `ObedientPictureService` of the debug build does
@@ -690,7 +692,7 @@ line (48 dp, "Show message" to TalkBack) shows the message, as the desktop's cli
 no way back but a new timeline: the shown rows are kept with the list's memory of the timeline
 (`ListMemory.shown`: a rotation and scrolling away keep them, leaving the room or a new timeline
 forgets them). The long press on a collapsed row is its menu as on any row (that is where "Report"
-is), without "Copy text". Elsewhere (thread list previews, pinned, starred and mentions lists,
+is), without "Copy text" and "Select text…". Elsewhere (thread list previews, pinned, starred and mentions lists,
 search, quotes, the room list's preview, notifications) the app draws what the facade gives and
 adds nothing: those show such messages as before, as the desktop does.
 
@@ -1609,7 +1611,7 @@ would go out unencrypted too.
   no rows, or as one strip (title, line, action) above the rows the facade sends; under it locked
   and waiting rows are one short "Encrypted message" line. A decrypted row carries a lock by its
   time (a grouped row: at the end of its text) and, for `DECRYPTED_PLAINTEXT_EDITED`, the
-  desktop's note; its "Copy text" is marked sensitive. An `Encrypted` body shows the desktop's
+  desktop's note; its "Copy text" is marked sensitive, and so is a copy from its "Select text…" page. An `Encrypted` body shows the desktop's
   placeholder for its reason (`TOO_LARGE`: "Encrypted message"), and a locked one opens the sheet
   while the passphrase is needed. The thread list, the message lists (their hits carry no mark)
   and the room list show what the facade sends.
@@ -2016,7 +2018,7 @@ it is from the window's sides (`sheetSides`).
   beside the list: the list itself (then a quiet "Choose a conversation"), "Opening…" (a found
   row being opened), a room, a thread, the thread list, the room's search and the screens of
   its details (`besideList`). Every other screen (sign-in, add server, the account screens,
-  search everywhere, the directory, "new", the viewer, the player) takes the whole window. With
+  search everywhere, the directory, "new", the viewer, the player, a message's text) takes the whole window. With
   a room beside the list, "Directory", "search messages in all rooms" and a kind of "new" open
   over the whole window and drop the room (`ScreenRules.fromList`); Back from them returns to
   two panes with the placeholder. The navigation does not change otherwise: Back from a room
@@ -2464,10 +2466,10 @@ helpers are in `ui/Common.kt`:
   on a message (`app/Actions`: `MessageActions`, `MenuRules`, `QuickRules`; `ui/MessageActions`): a
   long press opens the message's menu as a sheet, at once, and fills it with what
   `Room.message_actions` lists, asked again each time, in the facade's order (the desktop's) plus
-  "Copy text" where the desktop's menu has it; nothing in it takes a tap until the answer is in and a
+  "Copy text" where the desktop's menu has it and "Select text…" right after it; nothing in it takes a tap until the answer is in and a
   moment has passed, and `MessageGone` closes it with its sentence. A row the facade lists nothing
-  for (on its way, failed, only on this device, a system or removed message) has only "Copy text"
-  (or no menu). When `React` is listed the sheet starts with Rocket.Chat's mobile app's six default
+  for (on its way, failed, only on this device, a system or removed message) has only those
+  two (or no menu, without a text). When `React` is listed the sheet starts with Rocket.Chat's mobile app's six default
   reactions (a given one is marked and its tap removes it, by its key) and "Add reaction", a small
   picker of about a hundred common emoji in the desktop's groups. A reaction chip (48 dp to touch)
   sets or removes the user's reaction where `RoomHeader.can_react` allows it, by the chip's key; it
@@ -2489,7 +2491,25 @@ helpers are in `ui/Common.kt`:
   dialog. "Report" and "Report user" (the facade's `Report`, `ReportUser`, after following and
   before "Delete") open the report sheet for the message or its author, on the handle of the
   timeline the row was shown in (the room's or the thread's; Reports and blocks below). "Copy link" copies `message_link`, "Copy text" the row's whole text; below Android 13 the
-  app confirms a copy, from 13 on the system does. Every action runs in the room's session: an answer
+  app confirms a copy, from 13 on the system does. "Select text…" opens the same text (`CopyRules.text`) on
+  a page of its own over the room or thread (`Screen.SelectText`, `app/SelectText`, `ui/SelectTextScreen`),
+  with "This message is too long…" under it, not selectable, where the core cut it. It is the platform's
+  `TextView` with `setTextIsSelectable`, not Compose's `SelectionContainer`: Compose's bar has no "Share"
+  (other apps' entries, "Translate", need the manifest's query for `PROCESS_TEXT`).
+  Nothing in it can be tapped; the bar's "Copy" is the page's own, so that a decrypted message's is
+  marked sensitive. A copy the system's clipboard refuses (more than it takes) is said, there and by "Copy
+  text" (`ClipboardRules.refused`). The view gets the text as it is, on the main thread: with a
+  `PrecomputedText` Android 16 selects another word than the one pressed (`SelectTextScreenTest`, which also
+  measures a page of 256 KiB). A text of over 10,000 lines, with a run of over 20,000 characters without a
+  space, or with over 30,000 to shape (emoji, symbols, the scripts Roboto has no letters for; a change of
+  the font, a tab and a direction mark count three each, an ideograph nothing else), ends there with the
+  same line under it (`SelectRules`: the platform would lay it out or draw it for seconds on the main
+  thread, or run out of memory). The page keeps the text it was opened with (`OpenText`) when the
+  message changes, and goes with the message (`TextWatch`: gone from the rows it stood among, or from a
+  first page that reaches back past it), the room, the thread and the sign-in. It takes the room's place
+  on screen, so nothing of the room is reported as seen; a rotation
+  keeps the page and its place, a process death brings the room back (only the place is ever saved).
+  Arrows and Page Up/Down scroll it, and Back returns a screen reader or the keyboard to the message. Every action runs in the room's session: an answer
   after the room was left says nothing. "Quote" (the facade's `Quote`): the composer shows each quote's author and the start of its text with a
   cancel button (at most 20 per reply, the bars scroll in a bounded place), the quotes go with the
   next send (`SendOptions.quoting`; a quote of a message above the loaded pages first loads older

@@ -841,6 +841,7 @@ class AppCore(
             }
         }
         scope.launch { navFlow.map { ScreenRules.thread(it) }.distinctUntilChanged().collect(::switchThread) }
+        scope.launch { navFlow.map { it.text }.distinctUntilChanged().collectLatest { it?.let { text -> closeWhenGone(text) } } }
         scope.launch { navFlow.map { ScreenRules.threadList(it) }.distinctUntilChanged().collect(::switchThreadList) }
         // A sound stops when its room or thread screen is left for good.
         audio?.let { a -> scope.launch { navFlow.collect { nav -> a.stopWhere { !it.place.kept(nav) } } } }
@@ -2729,6 +2730,18 @@ class AppCore(
 
     /** Opens [media] over its room or thread, while that is on screen. */
     fun openMedia(media: OpenMedia) = updateNav { ScreenRules.openMedia(it, media) }
+
+    /** Opens [text]'s page over its room or thread, while that is on screen; it closes once the message is gone ([closeWhenGone]). */
+    fun openText(text: OpenText) = updateNav { ScreenRules.openText(it, text) }
+
+    /** Closes [text]'s page when its message is no longer in the timeline it was opened from. */
+    private suspend fun closeWhenGone(text: OpenText) {
+        val watch = TextWatch(text.id, text.tsMs)
+        (if (text.thread != null) threadSessionFlow else sessionFlow)
+            .flatMapLatest { s -> s?.takeIf { it.key == text.room && it.thread == text.thread }?.timeline ?: flowOf(null) }
+            .first { it != null && watch.gone(it) }
+        updateNav { if (it.text === text) it.copy(text = null) else it }
+    }
 
     /** The account of an image is gone (removed). */
     class AccountGone : Exception()

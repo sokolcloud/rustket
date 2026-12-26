@@ -170,6 +170,7 @@ room_timeline.not_sent
 room_timeline.retry
 room_timeline.discard
 room_timeline.act_copy_text
+room_timeline.action_failed
 room_timeline.copied
 room_timeline.replies
 # Thread titles the facade emits (ThreadInfo.title).

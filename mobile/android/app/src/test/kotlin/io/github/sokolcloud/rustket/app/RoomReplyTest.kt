@@ -479,9 +479,9 @@ class RoomReplyTest {
     @Test
     fun theLongPressSaysWhatItsMenuHolds() {
         // A message the facade may list actions for: "More"; one it lists none for: its one entry.
-        assertEquals("room_timeline.more", ReplyRules.menuLabel(mayAct = true))
-        assertEquals("room_timeline.act_copy_text", ReplyRules.menuLabel(mayAct = false))
-        for (q in listOf(true, false)) assertResolvable(text(ReplyRules.menuLabel(q)))
+        // Also for a row the facade lists nothing for: its menu has two entries.
+        assertEquals("room_timeline.more", ReplyRules.MENU_LABEL)
+        assertResolvable(text(ReplyRules.MENU_LABEL))
     }
 
     @Test

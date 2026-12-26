@@ -41,6 +41,7 @@ class LayoutTest {
         Screen.Diagnostics,
         Screen.Terms,
         Screen.AgeClosed(AgeReason.ADULTS),
+        Screen.SelectText(OpenText(room, null, "m", 1, "Bob", "text", false, emptyMap())),
     )
 
     private val beside = setOf(Screen.Home::class, Screen.Opening::class, Screen.Room::class, Screen.Thread::class, Screen.ThreadList::class, Screen.Search::class, Screen.Panel::class)
@@ -73,11 +74,12 @@ class LayoutTest {
         Screen.Diagnostics -> 23
         Screen.Terms -> 24
         is Screen.AgeClosed -> 25
+        is Screen.SelectText -> 26
     }
 
     @Test
     fun everyKindIsListed() {
-        assertEquals((0..25).toList(), all.map(::kind))
+        assertEquals((0..26).toList(), all.map(::kind))
     }
 
     @Test

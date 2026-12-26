@@ -63,17 +63,18 @@ import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.EncryptionRules
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.ClipboardRules
+import io.github.sokolcloud.rustket.app.CopyRules
 import io.github.sokolcloud.rustket.app.KindIcon
 import io.github.sokolcloud.rustket.app.MenuItem
 import io.github.sokolcloud.rustket.app.MenuRules
 import io.github.sokolcloud.rustket.app.MenuState
+import io.github.sokolcloud.rustket.app.OpenText
 import io.github.sokolcloud.rustket.app.PickerEmoji
 import io.github.sokolcloud.rustket.app.QuickReaction
 import io.github.sokolcloud.rustket.app.QuickRules
 import io.github.sokolcloud.rustket.app.ReportRules
 import io.github.sokolcloud.rustket.app.QuoteDraft
 import io.github.sokolcloud.rustket.app.ReplyRules
-import io.github.sokolcloud.rustket.app.RichRules
 import io.github.sokolcloud.rustket.app.RoomSession
 import io.github.sokolcloud.rustket.app.RowTexts
 import io.github.sokolcloud.rustket.app.Screen
@@ -85,14 +86,13 @@ import io.github.sokolcloud.rustket.app.TimelineView
 import io.github.sokolcloud.rustket.app.WhoRules
 import io.github.sokolcloud.rustket.app.WhoState
 import io.github.sokolcloud.rustket.app.text
-import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.ReactionUsers
 import io.github.sokolcloud.rustket.ffi.Reactor
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -194,7 +194,7 @@ private const val REACTION_WAIT_MS = 15_000L
 
 /**
  * The menu of a message, as Rocket.Chat's mobile app shows it: a sheet headed by the quick
- * reactions, then what the facade lists (with "Copy text"), in the desktop's order and groups.
+ * reactions, then what the facade lists (with "Copy text" and "Select text…"), in the desktop's order and groups.
  * Empty, with a progress mark, until the facade answered.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -216,7 +216,7 @@ private fun MenuSheet(
     // The row as it is now (its reactions change while the menu is open); the one it opened for when gone.
     val row = rowIn(view, menu.id) ?: menu.row
     // The sheet is named by its message.
-    val label = tr(text(ReplyRules.menuLabel(MenuRules.mayAct(row))))
+    val label = tr(text(ReplyRules.MENU_LABEL))
     val title = SpokenRules.menuTitle(label, row.author.name.ifBlank { row.author.username.orEmpty() })
     ModalBottomSheet(onDismissRequest = actions::dismissMenu, modifier = Modifier.sheetTitle(title), sheetState = rememberSheetState(skipPartiallyExpanded = rememberWholeSheet())) {
         Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).sheetSides().padding(bottom = 8.dp)) {
@@ -248,21 +248,18 @@ private fun MenuSheet(
                         MenuItem.QUOTE -> onQuote(ReplyRules.draft(open.row, open.model))
                         MenuItem.REPLY_THREAD -> ThreadRules.opening(open.row).let { session.openThread(it.id, it.tmid, ThreadFocus.Composer) }
                         MenuItem.COPY_TEXT -> copyScope.launch {
-                            val copied = when (val body = open.row.body) {
-                                // The whole text, not the prefix drawn: built off the main thread, its
-                                // times formatted back on it (the formats are not thread-safe).
-                                is MessageBody.Rich -> {
-                                    val blocks = withContext(Dispatchers.Default) { RichRules.unformatted(body.text, me) }
-                                    RichRules.plain(blocks, formats.stamp)
-                                }
-                                is MessageBody.System -> resolver.resolve(body.text)
-                                else -> ""
-                            }
+                            val copied = CopyRules.text(open.row.body, me, formats.stamp, resolver::resolve)
                             if (copied.isEmpty()) return@launch
                             // A decrypted row's text is marked sensitive, as the passphrase's copy.
-                            clipboard.setClipEntry(ClipEntry(clipOf("message", copied, EncryptionRules.copyExtras(open.row))))
-                            ClipboardRules.confirmation(Build.VERSION.SDK_INT, link = false, cut = ClipboardRules.cut(open.row.body))
+                            val refused = ClipboardRules.refused {
+                                clipboard.setClipEntry(ClipEntry(clipOf("message", copied, EncryptionRules.copyExtras(open.row))))
+                            }
+                            (refused ?: ClipboardRules.confirmation(Build.VERSION.SDK_INT, link = false, cut = ClipboardRules.cut(open.row.body)))
                                 ?.let(core::post)
+                        }
+                        MenuItem.SELECT_TEXT -> copyScope.launch {
+                            val shown = CopyRules.text(open.row.body, me, formats.stamp, resolver::resolve)
+                            withContext(Dispatchers.Default) { OpenText.of(session.key, session.thread, open.row, shown) }?.let(core::openText)
                         }
                         MenuItem.COPY_LINK -> copyScope.launch {
                             val link = actions.link(open.id) ?: return@launch
@@ -285,6 +282,7 @@ private fun MenuItem.icon(): ImageVector = when (this) {
     MenuItem.QUOTE -> AppIcons.Quote
     MenuItem.REACTIONS -> AppIcons.Reactors
     MenuItem.COPY_TEXT -> AppIcons.Copy
+    MenuItem.SELECT_TEXT -> AppIcons.SelectText
     MenuItem.COPY_LINK -> AppIcons.Link
     MenuItem.EDIT -> AppIcons.Edit
     MenuItem.DELETE -> AppIcons.Delete

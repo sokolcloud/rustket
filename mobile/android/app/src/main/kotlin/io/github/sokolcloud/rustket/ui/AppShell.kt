@@ -216,7 +216,7 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
         val title = SpokenRules.paneTitle(screen, names, placeholder = twoPanes, resolve = texts::resolve)
         // The keyboard goes back to the room's row in the list ([LastRoom]).
         val lastRoom = remember { LastRoom() }
-        // A screen reader goes back to the card a picture was opened from ([LastMedia]).
+        // A screen reader goes back to the card a picture was opened from, or to the message of a text ([LastMedia]).
         val lastMedia = remember { LastMedia() }
         SideEffect {
             lastRoom.seen(screen, twoPanes)
@@ -230,7 +230,7 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
             val first = opened == null
             opened = screen
             if (twoPanes && !first) backStop.takeLost()
-            if (screen !is Screen.Viewer && screen !is Screen.Video) {
+            if (screen !is Screen.Viewer && screen !is Screen.Video && screen !is Screen.SelectText) {
                 delay(CARDS_MS)
                 lastMedia.forget()
             }
@@ -514,6 +514,10 @@ private fun ScreenBar(
     when {
         // The viewer and the player draw their own bar over the picture.
         screen is Screen.Viewer || screen is Screen.Video -> Unit
+        screen is Screen.SelectText -> TopAppBar(
+            navigationIcon = { BackButton { core.back(screen) } },
+            title = { SelectTextTitle(screen.text.author) },
+        )
         screen is Screen.Room && roomState != null -> TopAppBar(
             navigationIcon = { BackButton { core.backFrom(screen) } },
             title = { RoomTitle(core, screen.serverId, screen.rid, roomState) },
@@ -745,6 +749,7 @@ private fun Body(
         is Screen.Notices -> screen.serverId
         is Screen.Viewer -> screen.media.serverId
         is Screen.Video -> screen.media.serverId
+        is Screen.SelectText -> screen.text.room.serverId
         is Screen.Failed -> screen.serverId
         Screen.Starting, is Screen.StartFailed, is Screen.AddServer, Screen.Diagnostics, Screen.Terms, is Screen.AgeClosed -> null
     }
@@ -805,6 +810,7 @@ private fun Screens(
         is Screen.Notices -> NoticesScreen(padding)
         is Screen.Viewer -> key(screen.media) { ViewerScreen(core, screen, padding) }
         is Screen.Video -> key(screen.media) { VideoScreen(core, screen, padding) }
+        is Screen.SelectText -> key(screen.text) { SelectTextScreen(screen.text, padding, core::post) }
         // Drawn by the shell alone (Shell).
         Screen.Diagnostics, Screen.Terms, is Screen.AgeClosed -> Unit
     }

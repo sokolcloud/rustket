@@ -738,6 +738,8 @@
     <string name="mobile_room_reaction">%2$s: %1$s</string>
     <string name="mobile_room_reaction_mine">%2$s: %1$s, в том числе вы</string>
     <string name="mobile_room_remove_reaction">Убрать реакцию</string>
+    <string name="mobile_room_select_text">Выделить текст…</string>
+    <string name="mobile_room_select_text_title">Выделить текст</string>
     <string name="mobile_room_sending">Отправляется…</string>
     <string name="mobile_room_show_message">Показать сообщение</string>
     <string name="mobile_room_spoiler">Спойлер — нажмите, чтобы показать</string>
@@ -1267,6 +1269,7 @@
     <string name="room_timeline_act_reply_thread">Ответить в треде</string>
     <string name="room_timeline_act_report">Пожаловаться</string>
     <string name="room_timeline_act_unfollow">Не следить за тредом</string>
+    <string name="room_timeline_action_failed">Не удалось: %1$s</string>
     <string name="room_timeline_cancel">Отмена</string>
     <string name="room_timeline_close">Закрыть</string>
     <string name="room_timeline_copied">Скопировано в буфер обмена</string>

@@ -587,11 +587,8 @@ object ReplyRules {
         return QuoteDraft(row.id, author, cut(line.trim(), EXCERPT), row.tsMs)
     }
 
-    /**
-     * The label TalkBack reads for a row's long-press: "More" when the facade may list actions
-     * for it ([mayAct], [MenuRules.mayAct]), otherwise the one entry its menu holds, "Copy text".
-     */
-    fun menuLabel(mayAct: Boolean): String = if (mayAct) "room_timeline.more" else "room_timeline.act_copy_text"
+    /** The label TalkBack reads for a row's long-press, which opens its menu: "More". */
+    const val MENU_LABEL = "room_timeline.more"
 
     private fun firstName(nodes: List<AttachmentNode>): String? = nodes.firstNotNullOfOrNull { node ->
         when (val s = node.shown) {
