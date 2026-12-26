@@ -229,10 +229,12 @@ final class RoomQuotesWalk: XCTestCase {
                 $0.press(forDuration: 0.7)
             }
             try await new.value
-            let tops = try walk.seen(since: mark).filter { $0.finger != nil }.compactMap {
-                $0.line("m:\(Self.row)")?.top
+            // Within one press: another finger may have scrolled to the quote.
+            let presses = try walk.seen(since: mark).split { $0.finger == nil || $0.movement != "none" }
+            for press in presses {
+                let tops = press.compactMap { $0.line("m:\(Self.row)")?.top }
+                if let low = tops.min(), let high = tops.max(), high - low > 12 { return }
             }
-            if let low = tops.min(), let high = tops.max(), high - low > 12 { return }
         }
         XCTFail("the row never moved under the finger")
     }

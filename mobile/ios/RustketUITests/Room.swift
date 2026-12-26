@@ -226,7 +226,7 @@ extension Walk {
     }
 
     /// Each frame shows the messages of the room without one missing or twice, one right below the other, and no
-    /// place is empty. Together the frames show all of `numbers`, but for what a fling passed between two frames: a
+    /// place is empty. Together the frames show all of `numbers`, but for what a fling `passed` between two frames: a
     /// Mac under load shows eight in a second, and the list goes further than its height from one to the next.
     func expectWhole(
         _ seen: [FrameLog.Frame], in rid: String = "demo-long", _ numbers: ClosedRange<Int>,
@@ -252,15 +252,33 @@ extension Walk {
             XCTAssertTrue(fills, "an empty place in frame \(frame.number)", file: file, line: line)
             guard follows, joins, fills else { return }
         }
-        var passed: Set<Int> = []
-        for (old, new) in zip(seen, seen.dropFirst()) where new.movement == "fling" && new.time - old.time > 0.05 {
-            let before = old.messages.compactMap { TimelineShown.number($0.id) }
-            let after = new.messages.compactMap { TimelineShown.number($0.id) }
-            guard let first = before.first, let last = after.last, last < first else { continue }
-            passed.formUnion(last...first)
-        }
+        let passed = Self.passed(in: seen)
         let missing = numbers.filter { !all.contains($0) && !passed.contains($0) }
         XCTAssertTrue(missing.isEmpty, "never seen: \(missing)", file: file, line: line)
+    }
+
+    /// The messages between two frames of a fling that are far apart in time. A list that was let go only gets slower:
+    /// as many as it passes at its quickest, and one height of its own. Beyond that it jumped.
+    static func passed(in seen: [FrameLog.Frame]) -> Set<Int> {
+        let steps = zip(seen, seen.dropFirst()).filter { $1.movement == "fling" && $1.time > $0.time }
+        let quickest =
+            steps.compactMap { old, new -> CGFloat? in
+                for line in old.messages {
+                    if let same = new.line(line.id) { return abs(same.top - line.top) / CGFloat(new.time - old.time) }
+                }
+                return nil
+            }.max() ?? 0
+        var passed: Set<Int> = []
+        for (old, new) in steps where new.time - old.time > 0.05 {
+            let before = old.messages.compactMap { TimelineShown.number($0.id) }
+            let after = new.messages.compactMap { TimelineShown.number($0.id) }
+            guard let first = before.first, let last = after.last, last < first, let free = new.free else { continue }
+            let lines = old.messages + new.messages
+            let height = lines.map { $0.bottom - $0.top }.reduce(0, +) / CGFloat(lines.count)
+            let most = quickest * CGFloat(new.time - old.time) + free.upperBound - free.lowerBound
+            if CGFloat(first - last - 1) * height <= most { passed.formUnion(last...first) }
+        }
+        return passed
     }
 }
 

@@ -515,6 +515,8 @@ there are and what stays in place, the views only draw.
   grows (`FollowRules.follows`), also while the keyboard, a question or a short message leaves it no room at all.
   Whoever scrolls on to the list's end stays there and has the button again.
 - Known: the last line is below the screen then, and nothing says so but the scroll indicator.
+- Known: whoever has scrolled so that this last line begins right at the list's upper end, to a point or two, is at the
+  newest message again once something has taken all of the list's room and given it back.
 - Known: while a phone is turned to landscape up to 198 points above the composer are empty, with the keyboard open
   415 in the first frame and then 94 (`WritingController`): UIKit moves the lines itself. At rest nothing is.
 

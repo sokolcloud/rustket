@@ -189,6 +189,35 @@ final class RoomWalk: WalkCase {
         return max(judged.jump, judged.flash, judged.ahead / 2, judged.behind / 4)
     }
 
+    /// A late frame of a fling excuses what the list passed in its time, not what it jumped over.
+    @MainActor
+    func testWhatAFlingPasses() throws {
+        // Messages of 100 points in a list of 700; the third frame is late.
+        func passed(speed: Double, late: Double, jump: Double = 0) throws -> Set<Int> {
+            var (frames, time, place) = ([FrameLog.Frame](), 0.0, 0.0)
+            for number in 0..<6 {
+                let long = number == 2 ? late : 1.0 / 60
+                time += long
+                place += speed * long + (number == 2 ? jump : 0)
+                let lines = (1...400).compactMap { message -> String? in
+                    let bottom = 800 + place - Double(400 - message) * 100
+                    guard bottom > 100, bottom < 900 else { return nil }
+                    return #"{"id": "m:long-h\#(message)", "top": \#(bottom - 100), "bottom": \#(bottom)}"#
+                }
+                let frame = #"""
+                    {"number": \#(number), "time": \#(time), "movement": "fling", "isActive": true,
+                    "free": [100, 800], "lines": [\#(lines.joined(separator: ","))]}
+                    """#
+                frames.append(try JSONDecoder().decode(FrameLog.Frame.self, from: Data(frame.utf8)))
+            }
+            return Walk.passed(in: frames)
+        }
+        XCTAssertEqual(try passed(speed: 6000, late: 1 / 60), [], "no late frame")
+        XCTAssertGreaterThan(try passed(speed: 12_000, late: 0.13).count, 5, "a quick fling")
+        XCTAssertEqual(try passed(speed: 3000, late: 0.13, jump: 6000), [], "it jumped")
+        XCTAssertEqual(try passed(speed: 3000, late: 0.07, jump: 20_000), [], "it jumped far")
+    }
+
     /// The same flings while the app draws its animations.
     @MainActor
     func testPagesAnimated() async throws {
