@@ -758,7 +758,7 @@ final class RoomPlaceTests: XCTestCase {
     /// Turns the phone and waits for it.
     private func turn(_ to: UIInterfaceOrientationMask) async throws {
         let scene = try XCTUnwrap(window.windowScene)
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: to)) { _ in XCTFail("the phone was not turned") }
+        scene.ask(toTurn: to)
         try await waitUntil("the phone is turned") {
             self.isLandscape == (to != .portrait) && self.bar.transitionCoordinator == nil
         }
