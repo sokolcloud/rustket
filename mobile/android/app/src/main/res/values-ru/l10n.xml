@@ -424,10 +424,10 @@
     <string name="mobile_confirm_warning">Продолжайте, лишь если вы сами только что вошли через браузер.</string>
     <string name="mobile_connection_lost">Соединение потеряно</string>
     <plurals name="mobile_connection_next_attempt">
-        <item quantity="one">Следующая попытка через %1$d секунду</item>
-        <item quantity="few">Следующая попытка через %1$d секунды</item>
-        <item quantity="many">Следующая попытка через %1$d секунд</item>
-        <item quantity="other">Следующая попытка через %1$d секунд</item>
+        <item quantity="one">Повтор через %1$d секунду</item>
+        <item quantity="few">Повтор через %1$d секунды</item>
+        <item quantity="many">Повтор через %1$d секунд</item>
+        <item quantity="other">Повтор через %1$d секунд</item>
     </plurals>
     <string name="mobile_connection_online">Подключено</string>
     <string name="mobile_connection_suspended">Нет соединения: приложение приостановлено в фоне</string>

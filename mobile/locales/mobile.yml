@@ -409,19 +409,19 @@ mobile.connection.suspended:
   zh: "离线：应用在后台已暂停"
 mobile.connection.next_attempt_one:
   en: "Next attempt in %{count} second"
-  ru: "Следующая попытка через %{count} секунду"
+  ru: "Повтор через %{count} секунду"
   es: "Próximo intento en %{count} segundo"
   th: "ลองครั้งถัดไปใน %{count} วินาที"
   zh: "%{count} 秒后再次尝试"
 mobile.connection.next_attempt_few:
   en: "Next attempt in %{count} seconds"
-  ru: "Следующая попытка через %{count} секунды"
+  ru: "Повтор через %{count} секунды"
   es: "Próximo intento en %{count} segundos"
   th: "ลองครั้งถัดไปใน %{count} วินาที"
   zh: "%{count} 秒后再次尝试"
 mobile.connection.next_attempt_many:
   en: "Next attempt in %{count} seconds"
-  ru: "Следующая попытка через %{count} секунд"
+  ru: "Повтор через %{count} секунд"
   es: "Próximo intento en %{count} segundos"
   th: "ลองครั้งถัดไปใน %{count} วินาที"
   zh: "%{count} 秒后再次尝试"
