@@ -512,7 +512,8 @@ there are and what stays in place, the views only draw.
 - The list's last line can be higher than the screen. Where it leaves the newest message no room at the list's end, a
   room opens at the end of that message, and the button leads there (`TimelineController.newest`,
   `RevealPlace.showsNewestAtEnd`). A list that shows the newest message at its end goes on doing so whatever comes or
-  grows (`FollowRules.follows`). Whoever scrolls on to the list's end stays there and has the button again.
+  grows (`FollowRules.follows`), also while the keyboard, a question or a short message leaves it no room at all.
+  Whoever scrolls on to the list's end stays there and has the button again.
 - Known: the last line is below the screen then, and nothing says so but the scroll indicator.
 - Known: while a phone is turned to landscape up to 198 points above the composer are empty, with the keyboard open
   415 in the first frame and then 94 (`WritingController`): UIKit moves the lines itself. At rest nothing is.

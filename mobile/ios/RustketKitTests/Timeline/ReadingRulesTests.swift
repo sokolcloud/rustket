@@ -172,6 +172,18 @@ final class ReadingRulesTests: XCTestCase {
         XCTAssertTrue(follows(-900, 600))
     }
 
+    /// The keyboard and what stands over it can take all of the list.
+    func testTheNewestIsFollowedWhileNothingIsFree() {
+        func follows(_ bottom: CGFloat, isAtBottom: Bool = false) -> Bool {
+            FollowRules.follows(top: bottom - 80, bottom: bottom, in: 100...100, isAtBottom: isAtBottom)
+        }
+        XCTAssertTrue(follows(100))
+        XCTAssertTrue(follows(100, isAtBottom: true))
+        XCTAssertFalse(follows(40, isAtBottom: true), "somebody reads a high last line")
+        XCTAssertFalse(follows(140), "somebody reads further up")
+        XCTAssertFalse(follows(60), "somebody reads further down")
+    }
+
     /// Below it stands a last line that fills the screen.
     func testANewestMessageAboveTheScreenIsNotSeen() {
         func shows(_ top: CGFloat) -> Bool {

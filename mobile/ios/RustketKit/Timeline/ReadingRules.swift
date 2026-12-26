@@ -172,14 +172,15 @@ public enum FollowRules {
             && VisibleRows.isSeen(top: line.top, bottom: line.bottom, in: standing.free)
     }
 
-    /// Whether a list that nobody moves goes on showing its newest message, whatever comes or grows: it is seen to its
-    /// end, and it or the last line below it ends where the free area does.
+    /// Whether a list that nobody moves goes on showing its newest message, whatever comes or grows: it ends where the
+    /// free area does, also while nothing is free and nobody sees it, or it is seen and the last line below it ends
+    /// there.
     public static func follows(
         top: CGFloat, bottom: CGFloat, in free: ClosedRange<CGFloat>, isAtBottom: Bool
     ) -> Bool {
         let below = bottom - free.upperBound
-        return below <= TimelineAnchor.nearEnd && (isAtBottom || below > -1)
-            && VisibleRows.isSeen(top: top, bottom: bottom, in: free)
+        return below <= TimelineAnchor.nearEnd
+            && (below > -1 || isAtBottom && VisibleRows.isSeen(top: top, bottom: bottom, in: free))
     }
 }
 

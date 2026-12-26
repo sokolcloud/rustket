@@ -523,7 +523,9 @@ final class WritingController: UIViewController {
             putHolder()
             holder.layer.removeAllAnimations()
             upperCover.isHidden = true
-            timeline?.cover(top: isTopShown ? top : 0, bottom: covered, lift: was)
+            // No more than there is: the end of a list of which nothing is free would stand above its upper end.
+            let most = max(0, view.bounds.height - view.safeAreaInsets.bottom - upperEnd)
+            timeline?.cover(top: isTopShown ? top : 0, bottom: min(covered, most), lift: was)
             timeline?.isCovered = hasNoRoom
             hasComeNow = false
         }

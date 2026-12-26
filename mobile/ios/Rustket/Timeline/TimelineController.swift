@@ -442,8 +442,8 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         newestMessage.map { .line(id: layout.table.lines[$0].id, edge: .bottom, at: free.upperBound) } ?? .bottom
     }
 
-    /// The list shows the newest message at its end, with these insets or those it has: it goes on doing so. Not where
-    /// somebody has gone further down, to read a high last line.
+    /// The list shows the newest message at its end, with these insets or those it has, or would if it had any room: it
+    /// goes on doing so. Not where somebody has gone further down, to read a high last line.
     func isAtNewest(_ insets: UIEdgeInsets? = nil) -> Bool {
         guard isPlaced, movement == .none, let newestMessage else { return false }
         let insets = insets ?? list.adjustedContentInset
