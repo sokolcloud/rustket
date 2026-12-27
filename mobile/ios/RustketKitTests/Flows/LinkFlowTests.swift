@@ -200,8 +200,11 @@ final class LinkFlowTests: TimelineFlowTestCase {
         try await start()
         if isOnTop { _ = try await read(rid) }
         try await mock.answer(.message, .hold)
+        // A page that comes first may hold the message, and then the server is not asked for it.
+        try await mock.answer(.history, .hold)
         phone.app.handleLink("rocketchat://room?host=\(mock.url)&path=\(path)%3Fmsg%3D\(message)")
         try await mock.heard(1, "GET", "/api/v1/chat.getMessage")
+        try await mock.answer(.history, .ok)
         XCTAssertTrue(places(rid))
         await phone.app.scene(.background)?.value
         XCTAssertFalse(phone.app.isOnTheWay)
