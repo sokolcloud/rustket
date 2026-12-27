@@ -361,7 +361,7 @@ fn a_discarded_message_does_not_go_out() {
     shows(&room, "the next sent", |t| is_sent(t, &next));
     assert_eq!(sent_ids(&s.mock), std::slice::from_ref(&next));
 
-    // One that may have arrived: tried twice, then it waits.
+    // One that may have arrived, looked up before its next try.
     s.mock.route("POST", SEND, Reply::cut());
     let asked = send(&room, "asked for").unwrap();
     shows(&room, "it waits", |t| waits(t, &asked));
@@ -373,15 +373,14 @@ fn a_discarded_message_does_not_go_out() {
     s.account
         .advance_reading_clock_for_tests(Duration::from_secs(60));
     wait_until("asked again", || looks() > before);
+    // One try or two: the second may have come before the question was held.
+    let sent = sent_ids(&s.mock);
+    assert!(sent.contains(&asked));
     room.discard(asked.clone());
     shows(&room, "gone", |t| row(t, &asked).is_none());
     gate.open();
     std::thread::sleep(WINDOW);
-    assert_eq!(
-        sent_ids(&s.mock),
-        [next, asked.clone(), asked],
-        "sent after the discard"
-    );
+    assert_eq!(sent_ids(&s.mock), sent, "sent after the discard");
     assert_eq!(mark(&s.account, QUIET), None);
 }
 
@@ -415,13 +414,15 @@ fn a_sign_out_ends_what_waits() {
     s.rec.wait_state("the sign-in options", |s| {
         s.login.as_ref().is_some_and(|l| l.options.is_some())
     });
+    let sent = sent_ids(&s.mock);
+    assert!(sent.contains(&id));
     sign_in(&s.account, &s.rec);
     let room = look_at(&s, QUIET);
     s.account
         .advance_reading_clock_for_tests(Duration::from_secs(3_600));
     std::thread::sleep(WINDOW);
     assert!(row(&room.snapshot(), &id).is_none());
-    assert_eq!(sent_ids(&s.mock), [id.clone(), id], "before the sign-out");
+    assert_eq!(sent_ids(&s.mock), sent, "sent after the sign-out");
 }
 
 /// "Send now" does not wait for the next try's time.

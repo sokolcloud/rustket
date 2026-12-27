@@ -249,6 +249,8 @@ class SearchCoreTest {
         m.state.await("the field again") { it.block == null }
         core.back(Screen.Search(id, "A"))
 
+        // A room that answers none ends its screen.
+        room("A").threadListAnswer = { filter, text, observer -> FakeList(filter, text, observer) }
         core.openThreadList(key, ThreadQuery())
         val list = core.threadListSession.await("the thread list") { it != null }!!
         says(SearchBlock.ASKS, 5uL)

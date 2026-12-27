@@ -121,17 +121,23 @@ class AgeCoreTest {
         return core to id
     }
 
-    /** Waits for the check's end too: a request before it is that check ([AgeModel]). */
-    private suspend fun close(core: AppCore) {
+    private fun close(core: AppCore) {
         age.mandatory = { true }
-        core.checkAge()
-        core.age.await("closed") { it.closed != null && !it.checking }
+        checked(core, "closed") { it.closed != null }
     }
 
-    private suspend fun open(core: AppCore) {
+    private fun open(core: AppCore) {
         age.mandatory = { false }
+        checked(core, "open") { it.closed == null }
+    }
+
+    /**
+     * Asks until [answer] is there and the check has ended: a request while a check runs is that
+     * check ([AgeModel]), which may have read the answer from before.
+     */
+    private fun checked(core: AppCore, what: String, answer: (AgeState) -> Boolean) {
         core.checkAge()
-        core.age.await("open") { it.closed == null && !it.checking }
+        waitUntil(what) { core.age.value.let { answer(it) && !it.checking }.also { if (!it) core.checkAge() } }
     }
 
     private fun screen(core: AppCore, phase: AccountPhase?): Screen =
