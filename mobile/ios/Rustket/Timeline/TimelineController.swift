@@ -14,21 +14,22 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     var leaves: ((TimelineHold?, UInt64) -> Void)?
 
     /// No line of the Kit has these ids. The note is the last line of all.
-    private static let endId = "end"
-    private static let noteId = "end.note"
+    static let endId = "end"
+    static let noteId = "end.note"
 
-    private let layout = TimelineLayout()
+    let layout = TimelineLayout()
     /// Tells the room's reading what stands before the person's eyes.
     private(set) lazy var witness = TimelineWitness(self) { [unowned self] in
         list.isTracking ? list.panGestureRecognizer.location(in: nil).y : nil
     }
-    private lazy var list = makeList()
-    private var source: UICollectionViewDiffableDataSource<Int, TimelineKey>?
+    private(set) lazy var list = makeList()
+    /// Set with the list.
+    var source: UICollectionViewDiffableDataSource<Int, TimelineKey>?
     private(set) var drawing: TimelineDrawing
     /// The one whose lines are laid out.
-    private var shown: RustketKit.TimelineView?
+    private(set) var shown: RustketKit.TimelineView?
     /// What stands below the newest message as the list's last lines.
-    private var end: RoomEnd?
+    private(set) var end: RoomEnd?
     private var endRevision: UInt64 = 0
     private var noteRevision: UInt64 = 0
     /// Where the list begins.
@@ -61,7 +62,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     /// The line it went to last, and its offset then, until something else moves it.
     private var went: (line: String, offset: CGFloat)?
     /// How often a line was drawn into a cell: what the list costs, on any phone.
-    private(set) var cellsDrawn = 0
+    var cellsDrawn = 0
     private(set) var movement = Movement.none { didSet { watch() } }
     /// What covers the list's lower end is still on its way on screen, and the list with it.
     var isUnderWay: () -> Bool = { false }
@@ -236,10 +237,6 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     /// The line at this place of the list.
     func line(_ item: Int) -> TimelineLine? {
         layout.table.lines.indices.contains(item) ? layout.table.lines[item] : nil
-    }
-
-    private func cell(_ id: String) -> TimelineCell? {
-        layout.table.index(of: id).flatMap { list.cellForItem(at: IndexPath(item: $0, section: 0)) as? TimelineCell }
     }
 
     private func tellTop() {
@@ -608,32 +605,6 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     }
 
     func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { movement = .none }
-
-    // The cells
-
-    private func makeList() -> UICollectionView {
-        let list = UICollectionView(frame: .zero, collectionViewLayout: layout)
-        list.delegate = self
-        list.alwaysBounceVertical = true
-        list.allowsSelection = false
-        list.backgroundColor = .systemBackground
-        list.accessibilityIdentifier = "timeline"
-        let cell = UICollectionView.CellRegistration<TimelineCell, TimelineKey> { [weak self] cell, _, key in
-            self?.draw(key.id, in: cell)
-        }
-        source = UICollectionViewDiffableDataSource(collectionView: list) { list, path, key in
-            list.dequeueConfiguredReusableCell(using: cell, for: path, item: key)
-        }
-        return list
-    }
-
-    private func draw(_ id: String, in cell: TimelineCell) {
-        cellsDrawn += 1
-        cell.light(id == lit)
-        if id == Self.endId, let first = end?.first { return cell.show(RoomEndLine(end: first), texts: drawing.texts) }
-        if id == Self.noteId, let note = end?.more { return cell.show(RoomNoteLine(note: note), texts: drawing.texts) }
-        cell.show(layout.table.index(of: id).map { layout.table.lines[$0] }, shown?.item(id), drawing)
-    }
 }
 
 extension TimelineController: CustomReflectable {
