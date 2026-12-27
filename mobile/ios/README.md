@@ -1010,6 +1010,9 @@ has a line `a second try` with how many failures of the first one were left out.
 that hangs in both, or in another test, fails. Such a line is looked at as a failure is: the times in the log tell a slow
 Mac from an app that hung.
 
+On a slow Mac iOS 26.5 at times says that the phone was turned and leaves the window as it is, for good. After 15
+seconds the walk turns the phone back and once more, with a line `turned-twice`. An app that does not turn fails.
+
 What lies over something else in the picture of a room is looked at in two snapshots: one can fall into a change of the
 strip. What only the first one had is a line `in one snapshot` with the places.
 

@@ -240,14 +240,26 @@ final class Walk {
     /// Turns the phone and waits until the window has turned: on the way it is larger than the screen and lies
     /// askew, and a tap goes elsewhere.
     func turn(to orientation: UIDeviceOrientation = .landscapeLeft) async throws {
+        let from = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = orientation
+        if try await wait(15, { isTurned(to: orientation) }) { return }
+        // On a slow machine iOS 26.5 at times says that the phone was turned and leaves the window as it is, for good.
+        // Turned back and once more it goes; an app that does not turn stays as it is and fails here.
+        try note("turned-twice-\(method)", "\(orientation.rawValue) after \(from.rawValue)", "\(window)")
+        XCUIDevice.shared.orientation = orientation.isLandscape ? .portrait : .landscapeLeft
+        try await Task.sleep(nanoseconds: 2_000_000_000)
         XCUIDevice.shared.orientation = orientation
         try await needTurned(to: orientation)
     }
 
     func needTurned(to orientation: UIDeviceOrientation) async throws {
+        try await need("the window does not turn") { isTurned(to: orientation) }
+    }
+
+    private func isTurned(to orientation: UIDeviceOrientation) -> Bool {
         let (short, long) = (Self.screen.width, Self.screen.height)
         let size = orientation.isLandscape ? CGSize(width: long, height: short) : Self.screen
-        try await need("the window does not turn") { window == CGRect(origin: .zero, size: size) }
+        return window == CGRect(origin: .zero, size: size)
     }
 
     /// Upright, in points.
