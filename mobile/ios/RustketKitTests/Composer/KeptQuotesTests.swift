@@ -186,6 +186,43 @@ final class KeptQuotesTests: KeptTextsTestCase {
         XCTAssertEqual(after.note, L10n.mobile_composer_came_back_unsure)
     }
 
+    /// It has a row and an id, and the core has lost it with the process: nobody has it but the file.
+    func testAMessageThatWaitedForTheConnectionComesBackWithItsQuotes() async throws {
+        let quoted = Records.message("quoted1", body: RowRecords.plain("x"))
+        let (model, room) = try await open(quoted)
+        _ = model.writing.composer.choose(quote("quoted1"))
+        tap("Walnuts", model.writing.composer)
+        try await waitUntil("a row") { room.snapshot().rows.count == 2 }
+        try room.settle("own-1", .waiting(reason: .connection))
+        try await waitUntil("noted") { disk.holds("own-1") }
+        XCTAssertTrue(model.writing.composer.text == "")
+        XCTAssertEqual(ids(model.writing.composer), [])
+        try await restart()
+        app.open(.room(rid: "general"))
+        let next = try XCTUnwrap(app.room("general"))
+        try await waitUntil("open") { next.phase == .open && a.opened.count == 1 }
+        let after = a.opened[0]
+        after.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) }
+        try after.publish(Records.timeline([quoted], version: 200))
+        let composer = next.writing.composer
+        try await waitUntil("back") { composer.text == "Walnuts" }
+        XCTAssertEqual(ids(composer), ["quoted1"])
+        XCTAssertEqual(composer.error, L10n.mobile_composer_came_back)
+        try await written()
+        try await quietWindow(0.1)
+        XCTAssertTrue(composer.text == "Walnuts", "twice")
+        XCTAssertEqual(ids(composer), ["quoted1"])
+        XCTAssertEqual(after.count("send"), 0, "it goes out by itself")
+        composer.send(composer.text, base: composer.version)
+        try await waitUntil("sent") { after.snapshot().rows.count == 2 }
+        XCTAssertTrue(after.texts == ["Walnuts"])
+        XCTAssertEqual(after.quotes, [["quoted1"]])
+        try after.settle("own-1")
+        try await waitUntil("settled") { disk.names.isEmpty }
+        XCTAssertTrue(composer.text == "")
+        XCTAssertEqual(ids(composer), [])
+    }
+
     // Quotes alone
 
     func testQuotesAloneAreKeptAndAreNoDraft() async throws {

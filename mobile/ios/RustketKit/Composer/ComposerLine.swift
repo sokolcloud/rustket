@@ -81,6 +81,8 @@ public struct ComposerNote: Equatable, Sendable, Unprinted {
     public enum Kind: Sendable {
         /// Why the last message came back.
         case error
+        /// A message waits for the older pages with what it quotes, and can be stopped.
+        case loading
         /// The text goes with the app.
         case kept
         /// A message before it is on its way, or not confirmed.
@@ -97,6 +99,9 @@ public struct ComposerNote: Equatable, Sendable, Unprinted {
     static func of(_ composer: ComposerModel, header: RoomHeader?, hasLocked: Bool) -> ComposerNote? {
         guard let header, ComposerLine.of(header) != .unknown else { return nil }
         if let error = composer.error { return ComposerNote(kind: .error, text: error) }
+        if composer.state == .loading {
+            return ComposerNote(kind: .loading, text: L10n.mobile_composer_quote_loading)
+        }
         if let kept = composer.keptNote {
             // The room may not be encrypted any more, or not yet as far as its header tells.
             let isEncrypted = header.encryption.encrypted
@@ -122,6 +127,7 @@ extension RoomModel {
 /// rows tell.
 public struct NoteEar: Unprinted {
     private var last: ComposerNote?
+    private var isLoading = false
     /// It stands there and is not told yet: that is done once the page is before the person's eyes.
     public private(set) var untold: LocalizedText?
 
@@ -130,6 +136,16 @@ public struct NoteEar: Unprinted {
     /// To be told of each change. `isBusy`: a message is on its way, and what a text waits for comes and goes with the
     /// text's first letter.
     public mutating func next(_ note: ComposerNote?, isBusy: Bool) {
+        let wasLoading = isLoading
+        isLoading = note?.kind == .loading
+        if let note, isLoading {
+            guard !wasLoading else { return }
+            // The note in whose place it stands comes back after it, and is not told twice.
+            if untold != nil { last = nil }
+            untold = note.text
+            return
+        }
+        if wasLoading { untold = nil }
         guard let note, note.kind == .kept || note.kind == .waiting else {
             // One that has gone untold comes as a new one.
             if !isBusy || untold != nil { last = nil }

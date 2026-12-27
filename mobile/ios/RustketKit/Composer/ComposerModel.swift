@@ -73,6 +73,14 @@ public final class ComposerModel {
         case full
     }
 
+    /// The person's last choice of a message, also of one that was quoted already.
+    public struct Chosen: Equatable, Sendable, Unprinted {
+        public let id: String
+        /// Another one with each choice.
+        public let number: Int
+    }
+
+    public private(set) var chosen: Chosen?
     /// In the order in which they were chosen, each message once.
     public private(set) var quotes: [Quote] = []
     /// Why the last message came back. It stays until the text or the quotes are others.
@@ -243,11 +251,16 @@ public final class ComposerModel {
     /// Nil: nobody writes here any more.
     func choose(_ quote: Quote) -> Choice? {
         guard !isDropped else { return nil }
-        if quotes.contains(where: { $0.id == quote.id }) { return .there }
+        let next = Chosen(id: quote.id, number: (chosen?.number ?? 0) + 1)
+        if quotes.contains(where: { $0.id == quote.id }) {
+            chosen = next
+            return .there
+        }
         // With those on their way, which may come back.
         let ids = Set((inFlight?.quotes ?? []).map(\.id) + quotes.map(\.id) + [quote.id])
         guard ids.count <= QuoteRules.most else { return .full }
         quotes.append(quote)
+        chosen = next
         quotesChanged()
         return .added
     }
@@ -457,6 +470,7 @@ public final class ComposerModel {
         words = { _ in nil }
         content.clear()
         quotes = []
+        chosen = nil
         link?.tell()
     }
 }

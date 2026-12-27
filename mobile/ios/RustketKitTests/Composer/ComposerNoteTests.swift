@@ -108,6 +108,16 @@ final class ComposerNoteTests: XCTestCase {
         XCTAssertEqual(said([kept, asked, kept, nil, asked]), [kept.text, nil, nil, nil, asked.text])
     }
 
+    /// The note in whose place it stands comes back after it.
+    func testTheLoadingIsSaidOnceEachTime() async {
+        let loads = ComposerNote(kind: .loading, text: L10n.mobile_composer_quote_loading)
+        XCTAssertEqual(said([nil, loads, loads, nil, loads], isBusy: true), [nil, loads.text, nil, nil, loads.text])
+        XCTAssertEqual(said([kept, loads, kept]), [kept.text, loads.text, nil])
+        XCTAssertEqual(untold([kept, loads]), loads.text)
+        XCTAssertEqual(untold([kept, loads, kept]), kept.text, "it was never said")
+        XCTAssertNil(untold([loads, nil], isBusy: true), "it was over at once")
+    }
+
     /// The first letter of a text brings the line back that its last one took away.
     func testWhatATextWaitsForIsSaidOnceForAMessage() async {
         XCTAssertEqual(said([waits, nil, waits], isBusy: true), [waits.text, nil, nil])

@@ -16,6 +16,12 @@ final class ComposerFitTests: XCTestCase {
 
     private let words = ComposerValue.Words(field: "Message", send: "Send", hide: "Hide the keyboard")
 
+    private func bars(_ count: Int) -> [ComposerValue.Bar] {
+        (0..<count).map {
+            ComposerValue.Bar(id: "\($0)", title: "Quote of Leo", excerpt: "So and so", remove: "Remove")
+        }
+    }
+
     private var values: [(String, ComposerValue)] {
         func value(_ change: (inout ComposerValue) -> Void) -> ComposerValue {
             var value = ComposerValue(words: words)
@@ -30,6 +36,22 @@ final class ComposerFitTests: XCTestCase {
                 "a line that gives way",
                 value {
                     $0.typing = "Leo is typing"
+                    $0.line = ComposerValue.Line(kind: .note, text: short, givesWay: true)
+                }
+            ),
+            ("a quote", value { $0.quotes = bars(1) }),
+            (
+                "quotes and a line",
+                value {
+                    $0.typing = "Leo is typing"
+                    $0.quotes = bars(4)
+                    $0.line = ComposerValue.Line(kind: .error, text: short)
+                }
+            ),
+            (
+                "quotes and a line that gives way",
+                value {
+                    $0.quotes = bars(3)
                     $0.line = ComposerValue.Line(kind: .note, text: short, givesWay: true)
                 }
             ),

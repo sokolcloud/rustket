@@ -57,36 +57,3 @@ extension HostedView: CustomReflectable {
     /// `dump` would print its words.
     nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
 }
-
-/// A line of words that scrolls where not all of it has room.
-final class HostedLine: UIScrollView {
-    private let words = HostedView()
-
-    init() {
-        super.init(frame: .zero)
-        contentInsetAdjustmentBehavior = .never
-        // A tap on the clock is the list's.
-        scrollsToTop = false
-        alwaysBounceVertical = false
-        addSubview(words)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    func show(_ view: some View) {
-        words.show(view)
-        contentOffset = .zero
-        setNeedsLayout()
-    }
-
-    func height(width: CGFloat) -> CGFloat { words.size(width: width).height.rounded(.up) }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let size = CGSize(width: bounds.width, height: height(width: bounds.width))
-        words.frame = CGRect(origin: .zero, size: size)
-        if contentSize != size { contentSize = size }
-        isScrollEnabled = size.height > bounds.height
-    }
-}

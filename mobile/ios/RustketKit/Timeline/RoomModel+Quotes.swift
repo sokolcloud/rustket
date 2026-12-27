@@ -38,10 +38,21 @@ extension RoomModel {
 
     private func name(_ words: QuoteWords?, atMs: Int64?) -> LocalizedText {
         if let author = words?.author, !author.isEmpty { return L10n.room_composer_quoting(user: author) }
-        guard let atMs, let newest, let time = setting?.rows(newest.header).recent(atMs) else {
-            return L10n.room_composer_format_quote
+        return recent(atMs).map { L10n.mobile_room_quote_at(time: $0) } ?? L10n.room_composer_format_quote
+    }
+
+    /// What the button is called that takes the quote away.
+    public func removal(of quote: Quote) -> LocalizedText {
+        if let author = quote.words?.author, !author.isEmpty { return L10n.mobile_composer_remove_quote(user: author) }
+        guard let time = recent(quote.atMs) else {
+            return L10n.mobile_composer_remove_quote(user: L10n.room_composer_format_quote)
         }
-        return L10n.mobile_room_quote_at(time: time)
+        return L10n.mobile_composer_remove_quote(user: time)
+    }
+
+    private func recent(_ atMs: Int64?) -> String? {
+        guard let atMs, let newest else { return nil }
+        return setting?.rows(newest.header).recent(atMs)
     }
 
     /// "Copy text". Nil: there is none to be copied.

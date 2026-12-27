@@ -45,8 +45,7 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
         acts.uncover = { [weak model] in model?.openSpoilers(of: $0) }
         acts.retry = { [weak model] in model?.writing.retry($0) }
         acts.discard = { [weak model] in model?.writing.discard($0) }
-        // The bar moves the lines.
-        acts.quote = { [weak model, weak acts] in if model?.quote($0) == .added { acts?.linesMove() } }
+        acts.quote = { [weak model] in model?.quote($0) }
         acts.copy = { [weak keeper = context.coordinator] in keeper?.copy($0) }
         acts.selectText = { [weak keeper = context.coordinator] in keeper?.selectText($0) }
         acts.isRetrying = { [weak model] in model?.writing.isRetrying($0) ?? false }
@@ -80,6 +79,8 @@ final class RoomKeeper {
     private var cut: Int?
     /// The page of "Select text…". There is never more than one.
     private weak var textPage: TextPage?
+    /// The choice of a quote whose bar has come.
+    private var chosen: ComposerModel.Chosen?
 
     init(_ model: RoomModel) {
         self.model = model
@@ -91,8 +92,7 @@ final class RoomKeeper {
         field.typed = { [weak self] in self?.typed($0, $1, $2) }
         field.sent = { [weak self] text, base in
             self?.cut = nil
-            // No bar of a quote is drawn yet: a text with quotes would not go out.
-            self?.link?.sent(text, base: base, seen: [])
+            self?.sent(text, base)
         }
         field.wasCut = { [weak self] in self?.wasCut() }
         page.toNewest = { [weak self, weak model] in
@@ -100,6 +100,15 @@ final class RoomKeeper {
             model?.reading.goToNewest()
         }
         page.composer.hides = { [weak self] in self?.linesMove() }
+        page.composer.removes = { [weak self, weak model] in
+            self?.linesMove()
+            model?.writing.composer.removeQuote($0)
+        }
+        page.composer.cancels = { [weak self, weak model] in
+            self?.linesMove()
+            model?.writing.composer.stopLoading()
+        }
+        chosen = model.writing.composer.chosen
         page.agreed = { [weak model] in model?.writing.agree($0) }
         page.gate.seen = { [weak self] in
             if case .question(let why) = ComposerLine.of(self?.model?.header) { self?.say(ComposerLine.text(of: why)) }
@@ -173,9 +182,23 @@ final class RoomKeeper {
         var value = value
         if cut != nil, value.hasField { value.line = ComposerValue.Line(kind: .note, text: tooLong) }
         let isNewError = value.line?.kind == .error && value.line != page.composer.value.line
+        // The bar moves the lines above it.
+        if let new = value.chosen, new != chosen {
+            chosen = new
+            linesMove()
+        }
         page.show(value)
+        if let stop = page.composer.stop() { Say.changed(stop) }
         // The person has sent and waits: the keyboard goes for the reason, once. The text is in the field again.
         if isNewError, !page.place.lineFits { page.field.closeKeyboard() }
+    }
+
+    /// Only what the person has seen goes out: the bars on the page are told, not the quotes of the model.
+    private func sent(_ text: String, _ base: UInt64) {
+        let composer = page.composer
+        link?.sent(text, base: base, seen: composer.seenQuotes)
+        // The keyboard has left the bars no room so far. The text is in the field again.
+        if composer.seenQuotes.count < composer.value.quotes.count { page.field.closeKeyboard() }
     }
 
     private func typed(_ text: String, _ base: UInt64, _ withWord: String?) {

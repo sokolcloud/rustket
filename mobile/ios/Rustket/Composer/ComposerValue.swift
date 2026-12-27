@@ -21,6 +21,20 @@ struct ComposerValue: Equatable, Unprinted {
         var number = 0
         /// It is the first to go where there is little room, as who is typing.
         var givesWay = false
+        /// The words of a button that ends what the line tells of.
+        var cancel: String?
+    }
+
+    /// A message that the next one quotes.
+    struct Bar: Equatable, Identifiable, Unprinted {
+        let id: String
+        let title: String
+        /// In grey, or why the message cannot be quoted any more.
+        let excerpt: String?
+        /// The words of its button.
+        let remove: String
+
+        var spoken: String { [title, excerpt].compactMap { $0 }.joined(separator: ", ") }
     }
 
     enum Sending {
@@ -60,6 +74,10 @@ struct ComposerValue: Equatable, Unprinted {
     /// Who is typing.
     var typing: String?
     var line: Line?
+    /// Under the line, in the order in which they were chosen. Only with a field.
+    var quotes: [Bar] = []
+    /// Its bar comes into sight, with each choice anew.
+    var chosen: ComposerModel.Chosen?
     /// Without it nothing can be written. A text that stands there can still be read, chosen and copied.
     var hasField = true
     /// Without a field: its place stays empty, for nobody knows yet whether there is one.
@@ -86,8 +104,34 @@ struct ComposerPlace: Equatable {
 /// The line over the field.
 struct ComposerLineView: View, Unprinted {
     let line: ComposerValue.Line?
+    var cancel: @MainActor () -> Void = {}
+
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
+        if let button = line?.cancel {
+            let layout =
+                textSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+            layout {
+                words
+                Button(action: cancel) {
+                    Text(verbatim: button).whole().font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 16)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("composer.cancel")
+            }
+            .comesAtOnce()
+        } else {
+            words
+        }
+    }
+
+    @ViewBuilder
+    private var words: some View {
         if let line {
             Group {
                 switch line.kind {
@@ -96,14 +140,14 @@ struct ComposerLineView: View, Unprinted {
                 case .waiting:
                     HStack(spacing: 8) {
                         ProgressView().accessibilityHidden(true)
-                        words(line.text)
+                        grey(line.text)
                     }
                 case .note:
-                    words(line.text)
+                    grey(line.text)
                 case .instead:
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: line.text).whole()
-                        if let more = line.more { words(more) }
+                        if let more = line.more { grey(more) }
                     }
                 }
             }
@@ -118,7 +162,7 @@ struct ComposerLineView: View, Unprinted {
         }
     }
 
-    private func words(_ text: String) -> some View {
+    private func grey(_ text: String) -> some View {
         Text(verbatim: text).whole().foregroundStyle(Color(.secondaryText))
     }
 }

@@ -27,6 +27,14 @@ extension ComposerValue {
             keepsPlace = true
         case .field?:
             line = note.map { Line($0, failures: composer.failures, in: texts) }
+            quotes = composer.quotes.map { quote in
+                Bar(
+                    id: quote.id, title: texts.resolve(model.name(of: quote)),
+                    excerpt: composer.gone.contains(quote.id)
+                        ? texts.resolve(L10n.mobile_refusal_message_gone) : quote.words?.excerpt,
+                    remove: texts.resolve(model.removal(of: quote)))
+            }
+            chosen = composer.chosen
         case .question(let why)?:
             hasField = false
             question = Question(
@@ -62,6 +70,8 @@ extension ComposerValue.Line {
         let text = texts.resolve(note.text)
         switch note.kind {
         case .error: self.init(kind: .error, text: text, number: failures)
+        case .loading:
+            self.init(kind: .waiting, text: text, cancel: texts.resolve(L10n.room_composer_cancel))
         case .kept: self.init(kind: .note, text: text)
         case .waiting: self.init(kind: .waiting, text: text)
         case .locked: self.init(kind: .note, text: text, givesWay: true)
