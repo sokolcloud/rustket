@@ -75,6 +75,85 @@ final class LeftRoomsTests: WritingAppTestCase {
         XCTAssertTrue(model.writing.composer.text == "")
     }
 
+    // What the core sends by itself
+
+    private func waiting(_ id: String, _ reason: WaitReason = .connection) -> MessageRow {
+        Records.message(id, body: RowRecords.plain("words"), mine: true, delivery: .waiting(reason: reason))
+    }
+
+    /// The list says it of the room, and nothing else does; its text is kept until the server has it, for hours.
+    func testAMessageThatWaitsIsNotToldOfAndItsRoomIsKept() async throws {
+        let (model, room) = try await open(waiting("a"))
+        XCTAssertEqual(model.writing.composer.state, .ready)
+        leave()
+        clock.advance(by: OutLine.longest * 100)
+        try await quietWindow(0.1)
+        detached(room, 0)
+        XCTAssertFalse(time.isRunning, "the system's time is not for hours")
+        // The core tries it, in vain and then not.
+        try room.settle("a", .sending)
+        try room.settle("a", .waiting(reason: .nextTry))
+        try await quietWindow(0.1)
+        detached(room, 0)
+        XCTAssertNil(app.messages.current)
+        try room.settle("a", .sending)
+        try room.settle("a")
+        try await waitUntil("let go of") { room.count("detach") == 1 }
+        XCTAssertNil(app.messages.current)
+    }
+
+    func testAMessageThatWaitedAndIsRefusedInALeftRoomIsTold() async throws {
+        let (_, room) = try await open(waiting("a"))
+        leave()
+        try room.settle("a", Self.failure)
+        try await waitUntil("told") { app.messages.current != nil }
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        detached(room)
+    }
+
+    /// On its way when the room is left, and the network goes.
+    func testAMessageThatComesToWaitInALeftRoom() async throws {
+        let (model, room) = try await open()
+        model.writing.composer.send("hello", base: 0)
+        try await waitUntil("a row") { room.snapshot().onItsWay.count == 1 }
+        leave()
+        try room.settle("own-1", .waiting(reason: .connection))
+        try await quietWindow(0.1)
+        clock.advance(by: OutLine.longest * 2)
+        try await quietWindow(0.1)
+        detached(room, 0)
+        XCTAssertNil(app.messages.current)
+        XCTAssertFalse(time.isRunning)
+        try room.settle("own-1")
+        try await waitUntil("let go of") { room.count("detach") == 1 }
+        XCTAssertNil(app.messages.current)
+    }
+
+    /// Hours without a network, and the room is looked at again and again.
+    func testOneHandleIsKeptHoweverOftenARoomIsOpened() async throws {
+        var rooms: [FakeRoom] = []
+        for _ in 0..<4 {
+            let (_, room) = try await open(waiting("a"))
+            rooms.append(room)
+            leave()
+        }
+        try await waitUntil("the others are let go of") { rooms.dropLast().allSatisfy { $0.count("detach") == 1 } }
+        detached(rooms[3], 0)
+        try rooms[3].settle("a", Self.failure)
+        try await waitUntil("told") { app.messages.current != nil }
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        XCTAssertEqual(rooms.map { $0.count("detach") }, [1, 1, 1, 1])
+    }
+
+    func testARoomThatEndsTakesWhatWaitedThereWithIt() async throws {
+        let (_, room) = try await open(waiting("a"))
+        leave()
+        try room.end(.gone)
+        try await waitUntil("told") { app.messages.current != nil }
+        XCTAssertEqual(try said(), L10n.mobile_room_left_gone(room: "general"))
+        detached(room)
+    }
+
     func testRetriesThatWaitGoOnInALeftRoom() async throws {
         let (model, room) = try await open(failed("a"), failed("b"))
         model.writing.retry("a")

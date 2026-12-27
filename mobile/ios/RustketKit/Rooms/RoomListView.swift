@@ -93,13 +93,15 @@ extension RoomListSnapshot {
 }
 
 extension RoomRow {
+    /// A field of the facade with a default that is missing here is lost without a word: `RoomListViewTests`.
     fileprivate var withDraft: RoomRow {
         RoomRow(
             rid: rid, kind: kind, name: name, roomName: roomName, avatarUrl: avatarUrl, indicator: indicator,
             favorite: favorite, muted: muted, readOnly: readOnly, encrypted: encrypted, invited: invited,
             hasDraft: true,
             dmStatus: dmStatus, lastActivityMs: lastActivityMs, preview: preview, read: read,
-            lastSeenMs: lastSeenMs, lastMessageMs: lastMessageMs, lastMessageOwn: lastMessageOwn)
+            lastSeenMs: lastSeenMs, lastMessageMs: lastMessageMs, lastMessageOwn: lastMessageOwn,
+            unsent: unsent)
     }
 }
 

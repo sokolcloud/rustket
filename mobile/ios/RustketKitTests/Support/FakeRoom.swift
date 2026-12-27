@@ -258,7 +258,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
         switch snapshot().rows.first(where: { $0.id == id })?.delivery {
         case .sent?, nil: throw FfiError.InvalidArgument(reason: "not a message that failed")
         case .sending?: return
-        case .failed?:
+        case .failed?, .waiting?:
             try refuse()
             try settle(id, .sending)
         }

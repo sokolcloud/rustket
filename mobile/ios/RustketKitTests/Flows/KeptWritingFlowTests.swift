@@ -87,7 +87,8 @@ final class KeptWritingFlowTests: WritingFlowTestCase {
     func testAMessageThatTheServerHasIsNotSaidToBeLost() async throws {
         try await enterRoom()
         try await mock.echo(.never)
-        try await mock.answer(.send, .lost)
+        // The server has it, and the app ends before its answer.
+        try await mock.answer(.send, .hold)
         write("Did the kettle boil")
         try await mock.heard(1, "POST", "/api/v1/chat.sendMessage")
         try await onDisk("\"id\"")
@@ -107,9 +108,10 @@ final class KeptWritingFlowTests: WritingFlowTestCase {
         try await enterRoom()
         try await mock.answer(.send, .cut)
         write("Did the parcel leave")
-        try await row("Did the parcel leave", .maybeSent)
+        try await row("Did the parcel leave", .waits(.nextTry))
         try await onDisk("\"id\"")
         try await end()
+        let before = try await mock.sent().count
         try await startAgain()
         try await openRoom()
         try await waitUntil("back", timeout: 30) { shown == "Did the parcel leave" }
@@ -119,7 +121,7 @@ final class KeptWritingFlowTests: WritingFlowTestCase {
         try await quietWindow(0.3)
         XCTAssertTrue(shown == "Did the parcel leave")
         let sent = try await mock.sent().count
-        XCTAssertEqual(sent, 1, "it does not go out by itself")
+        XCTAssertEqual(sent, before, "it does not go out by itself")
         try await mock.answer(.send, .ok)
     }
 

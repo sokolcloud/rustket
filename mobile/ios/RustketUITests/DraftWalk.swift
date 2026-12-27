@@ -106,7 +106,7 @@ final class DraftWalk: WalkCase {
         try await walk.openField()
         try await walk.write(Self.text)
         let id = try await walk.send(Self.text)
-        try await walk.needFailed(id, maybeSent: true)
+        try await walk.needWaiting(id, "cache.waiting_retry")
         walk.app.terminate()
         try await walk.mock.answer(server, on: .send, how: .ok)
         try await place.start()
@@ -216,10 +216,16 @@ final class DraftWalk: WalkCase {
 extension Walk {
     /// Whether the row of the room says that a text waits there, beside its other words.
     func needDraft(in rid: String, _ on: Bool) async throws {
-        let (row, mark) = (element("room.\(rid)"), try words("mobile.room_mark.draft"))
+        try await needMark("mobile.room_mark.draft", in: rid, on)
+    }
+
+    /// One of the marks of what is written there. A message that needs the person goes before one that waits, and both
+    /// before a draft.
+    func needMark(_ key: String, in rid: String, _ on: Bool) async throws {
+        let (row, mark) = (element("room.\(rid)"), try words(key))
         // At the largest text it can lie below what is built.
         if !row.exists { try await reachRow("room.\(rid)") }
-        try await need("the row \(on ? "does not say" : "says") \"Draft\"") {
+        try await need("the row \(on ? "does not say" : "says") \"\(key)\"", timeout: 90) {
             row.exists && row.label.components(separatedBy: ", ").contains(mark) == on
         }
     }
@@ -261,7 +267,7 @@ extension Walk {
         try await needFailed(try await send(text), maybeSent: false)
         try await write(text)
         try await goBack()
-        try await needDraft(in: Self.withKeys, true)
+        try await needMark("mobile.room_mark.not_sent", in: Self.withKeys, true)
         return server
     }
 

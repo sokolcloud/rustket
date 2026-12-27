@@ -98,8 +98,8 @@ final class Composers {
         return store.save()
     }
 
-    /// What of the person's would go with a sign-out or a removal: drafts, and messages that failed or are from before,
-    /// also of a session that has ended. In doubt both. `isThere`: the room is still in the list.
+    /// What of the person's would go with a sign-out or a removal: drafts, and messages that failed, wait or are from
+    /// before, also of a session that has ended. In doubt both. `isThere`: the room is still in the list.
     func lostTexts(_ isThere: (String) -> Bool) -> Set<LeaveLoss> {
         if store.isUnread || store.hasTextsOfNobody { return [.drafts, .messages] }
         // Also typed before it is known by whom.

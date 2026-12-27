@@ -41,7 +41,7 @@ final class OutLine {
     /// On their way in the newest timeline.
     private var sending: Set<String> = []
     /// The retries that the core has taken, with the first timeline that shows it, until one is drawn in which the
-    /// message has failed all the same.
+    /// message has failed or waits all the same.
     private var taken: [String: FailedSaid.At] = [:]
     /// It has been busy for a while.
     private(set) var isSlow = false
@@ -77,8 +77,8 @@ final class OutLine {
     /// It waits for its turn, or its call is under way.
     func isRetrying(_ id: String) -> Bool { turns.contains { $0.retry == id } }
 
-    /// Of a row that is drawn as failed: a retry of it is under way, or the core has taken one and the row does not show
-    /// it yet.
+    /// Of a row that is drawn with its buttons: a retry of it is under way, or the core has taken one and the row does
+    /// not show it yet.
     func hasRing(_ id: String) -> Bool { isRetrying(id) || taken[id] != nil }
 
     /// The core has taken a retry. `after`: the room once it had.
@@ -94,7 +94,7 @@ final class OutLine {
     func drew(_ room: TimelineSnapshot) {
         let now = FailedSaid.At(room)
         drawn = now
-        for (id, after) in taken where now.has(after) && room.failed(id) != nil { taken[id] = nil }
+        for (id, after) in taken where now.has(after) && room.unsent(id) != nil { taken[id] = nil }
     }
 
     func isSending(_ id: String) -> Bool { sending.contains(id) }
@@ -210,7 +210,7 @@ final class OutLine {
     // How long
 
     /// The room is left while it is busy: it is not waited for without an end.
-    func waitsWithoutPage() { if limit == nil { startLimit() } }
+    func waitsWithoutPage() { if isBusy, limit == nil { startLimit() } }
 
     /// Back in front the messages on their way get their time anew: the core has been asleep, and the clock has not.
     /// A tap that waits gets no younger by it.

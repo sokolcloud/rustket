@@ -34,8 +34,8 @@ public final class RoomWriting {
         self.log = log
     }
 
-    /// Of a row that is drawn as failed: its "Retry" was tapped, and what became of that is not drawn yet. A ring stands
-    /// in place of its buttons.
+    /// Of a row that is drawn with its buttons: its "Retry" or "Send now" was tapped, and what became of that is not
+    /// drawn yet. A ring stands in their place.
     public func isRetrying(_ id: String) -> Bool { line.hasRing(id) }
 
     public func retry(_ id: String) { exit?.retry(id) }
@@ -105,7 +105,7 @@ public final class RoomWriting {
     /// The core has ended the room.
     func ended(isGone: Bool) { exit?.ended(isGone: isGone) }
 
-    var isWaitedFor: Bool { exit?.isWaitedFor ?? false }
+    func isWaitedFor() -> Bool { exit?.isWaitedFor() ?? false }
 
     /// Gives the way out away with the room.
     func handOver() -> RoomExit? {
@@ -126,8 +126,8 @@ public final class RoomWriting {
     /// While nobody looks they wait, but for those that were there from the start.
     private func sayFailures() {
         guard let newest, !failures.hasBegun || around.isInFront() else { return }
-        let failed = failures.next(newest)
-        guard let next = WritingSaid(id: sayings + 1, failed: failed, send: newest.header.send) else { return }
+        let unsent = failures.next(newest)
+        guard let next = WritingSaid(id: sayings + 1, unsent: unsent, send: newest.header.send) else { return }
         sayings += 1
         said = next
     }

@@ -122,7 +122,10 @@ extension Walk {
 
     /// The server has given it back.
     func needSent(_ id: String) async throws {
-        let others = ["mobile.room.sending", "mobile.room.maybe_sent", "room_timeline.not_sent"]
+        let others = [
+            "mobile.room.sending", "mobile.room.maybe_sent", "room_timeline.not_sent", "mobile.room.waiting",
+            "cache.waiting_earlier", "cache.waiting_retry",
+        ]
         try await need("the message does not become a sent one", timeout: 90) {
             element("row.\(id)").exists && others.allSatisfy { (try? says(id, $0)) == false }
         }
@@ -136,6 +139,15 @@ extension Walk {
         try await needPageRest()
     }
 
+    /// The app sends it by itself: for want of a connection once there is one, after the one before it, or after a
+    /// pause, the first of which is 15 seconds. `key`: which of them it says.
+    func needWaiting(_ id: String, _ key: String) async throws {
+        try await need("the message does not wait so", timeout: 90) { (try? says(id, key)) == true }
+        for name in ["retry", "discard"] { try await need(button("row.\(id).\(name)"), "row.\(name)") }
+        try await needPageRest()
+    }
+
+    /// "Retry" or "Send now".
     func tapRetry(of id: String) async throws {
         let retry = button("row.\(id).retry")
         XCTAssertTrue(retry.isEnabled, "\"Retry\" is off")
@@ -152,13 +164,20 @@ extension Walk {
     // What the server has
 
     /// `chat.sendMessage` came in for exactly these `texts`, in this order; and those that say `stored` stand in the
-    /// room once each, in this order, beside no other message of the person.
+    /// room once each, in this order, beside no other message of the person. A message that the server did not keep is
+    /// tried again by itself: such tries of one after the other count once.
     func expectServer(
         _ server: Mock.Server, _ rid: String, _ texts: [(text: String, stored: Bool)],
         file: StaticString = #filePath, line: UInt = #line
     ) async throws {
         let end = Date().addingTimeInterval(20)
-        while try await mock.sent(server).count < texts.count, Date() < end {
+        func sent() async throws -> [Mock.Sending] {
+            try await mock.sent(server).reduce(into: []) { all, next in
+                if let last = all.last, last.id == next.id, !last.stored, !next.stored { return }
+                all.append(next)
+            }
+        }
+        while try await sent().count < texts.count, Date() < end {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         // One too many would come on the heels of what the walk did last.
@@ -166,7 +185,7 @@ extension Walk {
         func number(_ text: String) -> String {
             texts.firstIndex { $0.text == text }.map { "text \($0 + 1)" } ?? "another text"
         }
-        let sent = try await mock.sent(server)
+        let sent = try await sent()
         XCTAssertEqual(
             sent.map { "\(number($0.text)), stored \($0.stored), \($0.rid == rid)" },
             texts.map { "\(number($0.text)), stored \($0.stored), true" }, "what was sent", file: file, line: line)

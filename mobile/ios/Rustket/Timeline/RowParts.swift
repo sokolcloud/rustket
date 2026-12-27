@@ -81,9 +81,10 @@ struct FailedParts: View, Unprinted {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 SymbolLine(
-                    symbol: line.isMaybeSent ? "questionmark.circle.fill" : "exclamationmark.circle.fill",
-                    text: line.text, color: Color(.errorText))
-                Text(verbatim: line.reason).foregroundStyle(Color(.secondaryText))
+                    symbol: symbol, text: line.text, color: Color(line.mark == .waits ? .secondaryText : .errorText))
+                if let reason = line.reason {
+                    Text(verbatim: reason).foregroundStyle(Color(.secondaryText)).comesAtOnce()
+                }
             }
             .font(.footnote)
             let layout =
@@ -97,6 +98,14 @@ struct FailedParts: View, Unprinted {
             .opacity(isRetrying ? 0 : 1)
             .allowsHitTesting(!isRetrying)
             .overlay(alignment: .leading) { if isRetrying { ProgressView().comesAtOnce() } }
+        }
+    }
+
+    private var symbol: String {
+        switch line.mark {
+        case .notSent: "exclamationmark.circle.fill"
+        case .maybeSent: "questionmark.circle.fill"
+        case .waits: "clock"
         }
     }
 

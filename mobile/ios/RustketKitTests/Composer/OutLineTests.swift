@@ -107,6 +107,31 @@ final class OutLineTests: XCTestCase {
         XCTAssertEqual(handle.room.snapshot().rows.map(\.id), ["a"])
     }
 
+    /// "Send now" of a message that the core sends by itself. Without a network the core takes it, and it waits on.
+    func testOneThatWaitsIsSentNowAndHasItsRingUntilItIsDrawn() async throws {
+        let waiting = Records.message("a", mine: true, delivery: .waiting(reason: .nextTry))
+        let handle = handle(waiting)
+        XCTAssertFalse(line.isBusy, "it holds up nothing")
+        line.drew(handle.room.snapshot())
+        handle.room.onRetry { [room = handle.room] _ in
+            try room.settle("a", .waiting(reason: .connection))
+            // The fake would send it.
+            throw FfiError.Network(reason: "x")
+        }
+        handle.exit.retry("a")
+        XCTAssertTrue(line.hasRing("a"))
+        try await waitUntil("answered") { !line.isBusy }
+        XCTAssertFalse(line.hasRing("a"))
+        XCTAssertEqual(told, [SendFailure.text(FfiError.Network(reason: "x"), send: .allowed, isGone: false)])
+        XCTAssertEqual(log.lines, ["retry refused: network"])
+
+        line.took("a", after: Records.timeline([sending("a")], version: 90))
+        XCTAssertTrue(line.hasRing("a"))
+        line.drew(Records.timeline([waiting], version: 91))
+        XCTAssertFalse(line.hasRing("a"), "it waits again")
+        XCTAssertTrue(handle.exit.discard("a"))
+    }
+
     /// The answer of the call and the drawing overtake each other.
     func testTheRingOfARetryThatWasTaken() async {
         func room(_ version: UInt64, _ rows: MessageRow..., epoch: UInt64 = 1) -> TimelineSnapshot {
@@ -297,7 +322,7 @@ final class OutLineTests: XCTestCase {
             try await waitUntil("through") { !line.isBusy }
             XCTAssertEqual(handle.made, ["retry a"])
             XCTAssertFalse(line.isRetrying("b"))
-            XCTAssertNotNil(handle.room.snapshot().failed("b"))
+            XCTAssertNotNil(handle.room.snapshot().unsent("b"))
             // As before the tap: the next one is a new one.
             handle.exit.retry("b")
             try await waitUntil("the second") { handle.made == ["retry a", "retry b"] }

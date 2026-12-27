@@ -68,8 +68,8 @@ final class WriteGalleryWalk: WalkCase {
         try await walk.expectServer(server, Self.quiet, [(said.mixed, true)])
     }
 
-    /// A message on its way with another one behind it, one that may have been sent, one that was refused, and one that
-    /// is back in the field.
+    /// A message on its way with another one behind it; one that is sent again later with one that waits for it; both
+    /// refused; and one that is back in the field.
     @MainActor
     func testFailures() async throws {
         let (walk, server, said) = try await enter()
@@ -85,16 +85,23 @@ final class WriteGalleryWalk: WalkCase {
         XCTAssertEqual(walk.button("composer.send").value as? String, waits)
         try await walk.shootWriting("failures-01-waits", holds: said.second, audited: true, still: false)
         try walk.auditAlone("failures-01-waits")
+        // The one that is held was stored, and the app finds it.
         try await walk.mock.answer(server, on: .send, how: .cut)
-        try await walk.needFailed(first, maybeSent: true)
-        try await walk.shootWriting("failures-02-maybe", holds: said.second)
-
-        try await walk.mock.answer(server, on: .send, how: .refused)
+        try await walk.needSent(first)
         let second = try await walk.send(said.second)
-        try await walk.needFailed(second, maybeSent: false)
-        try await walk.shootWriting("failures-03-not-sent", holds: "")
+        try await walk.needWaiting(second, "cache.waiting_retry")
+        try await walk.shootWriting("failures-02-waits", holds: "")
+        try await walk.write(said.one)
+        let third = try await walk.send(said.one)
+        try await walk.needWaiting(third, "cache.waiting_earlier")
+        try await walk.shootWriting("failures-03-behind", holds: "")
+
+        // Each is tried in its turn, after its pause.
+        try await walk.mock.answer(server, on: .send, how: .refused)
+        try await walk.needFailed(third, maybeSent: false)
+        try await walk.shootWriting("failures-04-not-sent", holds: "")
         try await walk.closeKeyboardByButton()
-        try await walk.shootWriting("failures-04-both", holds: "")
+        try await walk.shootWriting("failures-05-both", holds: "")
 
         try await walk.mock.longest(server, 5)
         // What the server tells after the setting comes after it.
@@ -104,9 +111,9 @@ final class WriteGalleryWalk: WalkCase {
         try await walk.write(said.one)
         walk.button("composer.send").tap()
         try await walk.needLine(try walk.words("room_composer.too_long", count: 5))
-        try await walk.shootWriting("failures-05-too-long", holds: said.one)
-        // The one that is held was stored.
-        try await walk.expectServer(server, Self.quiet, [(said.first, true), (said.second, false)])
+        try await walk.shootWriting("failures-06-too-long", holds: said.one)
+        try await walk.expectServer(
+            server, Self.quiet, [(said.first, true), (said.second, false), (said.one, false)])
     }
 
     /// Each sentence in place of the field, with a text that was typed and without. That of an archived room cannot be
@@ -170,7 +177,7 @@ final class WriteGalleryWalk: WalkCase {
         try await walk.mock.answer(server, on: .send, how: .cut)
         try await walk.openField()
         try await walk.write(said.one)
-        try await walk.needFailed(try await walk.send(said.one), maybeSent: true)
+        try await walk.needWaiting(try await walk.send(said.one), "cache.waiting_retry")
         walk.app.terminate()
         try await walk.mock.answer(server, on: .send, how: .ok)
         walk.launch(state: state)

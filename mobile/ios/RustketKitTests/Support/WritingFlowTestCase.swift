@@ -84,7 +84,11 @@ class WritingFlowTestCase: TimelineFlowTestCase {
         }
     }
 
-    enum Ends { case sending, sent, notSent, maybeSent }
+    enum Ends {
+        case sending, sent, notSent
+        /// The core sends it by itself; nil: for whatever reason not yet.
+        case waits(WaitReason?)
+    }
 
     /// The one row with this text has come to this; its id.
     @discardableResult
@@ -95,7 +99,8 @@ class WritingFlowTestCase: TimelineFlowTestCase {
             case .sending: row.delivery == .sending
             case .sent: row.delivery == .sent
             case .notSent: row.isFailed && !row.maybeSent
-            case .maybeSent: row.isFailed && row.maybeSent
+            case .waits(nil): row.isWaiting
+            case .waits(let reason?): row.delivery == .waiting(reason: reason)
             }
         }
         XCTAssertEqual(rows(text).count, 1, line: line)
@@ -115,11 +120,16 @@ class WritingFlowTestCase: TimelineFlowTestCase {
     }
 
     /// The room on the server holds these messages, each once and in this order, after those from before; and these
-    /// requests were made: the text, and whether it was stored.
+    /// requests were made: the text, and whether it was stored. The core tries again by itself what the server did not
+    /// store: such requests of one after the other count once.
     func server(
         holds texts: [String], sent requests: [(String, Bool)], in rid: String = quiet, line: UInt = #line
     ) async throws {
-        let (stored, sent) = (try await mock.history(rid).dropFirst(before), try await mock.sent())
+        let stored = try await mock.history(rid).dropFirst(before)
+        let sent: [MockServer.Outgoing] = try await mock.sent().reduce(into: []) { all, next in
+            if let last = all.last, last.id == next.id, !last.stored, !next.stored { return }
+            all.append(next)
+        }
         XCTAssertTrue(stored.map(\.msg) == texts, "the room, \(stored.count) messages", line: line)
         XCTAssertTrue(sent.map(\.text) == requests.map(\.0), "the requests, \(sent.count)", line: line)
         XCTAssertEqual(sent.map(\.stored), requests.map(\.1), line: line)

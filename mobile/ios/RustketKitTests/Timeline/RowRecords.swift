@@ -208,7 +208,7 @@ func strings(in value: Any) -> [String] {
         case .reactions(let reactions):
             return reactions.chips.flatMap { [$0.emoji, $0.count] } + [reactions.more ?? ""]
         case .thread(let line): return [line.replies, line.lastReply ?? "", line.unread?.words ?? ""]
-        case .failed(let line): return [line.text, line.reason] + line.actions.map(\.name)
+        case .failed(let line): return [line.text, line.reason ?? ""] + line.actions.map(\.name)
         }
     case let block as RichBlock:
         return strings(in: block.kind) + block.runs.flatMap { [$0.text, $0.link?.absoluteString ?? ""] }

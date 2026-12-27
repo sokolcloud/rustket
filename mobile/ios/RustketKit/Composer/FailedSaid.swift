@@ -1,8 +1,8 @@
 import RustketCore
 
-/// The messages that failed and of which that was not said yet. A failure counts also when the row was never seen on
-/// its way: without a network a send fails within milliseconds, and the timelines between are skipped. The first
-/// timeline only fills what is known.
+/// The messages that failed or wait to be sent by themselves, and of which that was not said yet. It counts also when
+/// the row was never seen on its way: without a network a send fails within milliseconds, and the timelines between are
+/// skipped. One that waits is said once, however often it is tried. The first timeline only fills what is known.
 struct FailedSaid: Unprinted {
     /// The place of a timeline among those of its room.
     struct At: Equatable, Sendable {
@@ -21,38 +21,54 @@ struct FailedSaid: Unprinted {
         let after: At
     }
 
-    /// The failures known, with the timeline in which each was seen first.
-    private var known: [String: At]?
+    private struct Known {
+        /// The timeline in which it was seen so first.
+        let at: At
+        let isWaiting: Bool
+    }
+
+    private var known: [String: Known]?
+    /// Those that were said to wait.
+    private var waited: Set<String> = []
     /// Those not judged yet.
     private var retries: [String: Retry] = [:]
 
     var hasBegun: Bool { known != nil }
 
-    /// From `after` on a failure of this row is a new one. `next` is to be asked again: it may be there already.
+    /// From `after` on it is new when this row fails or waits. `next` is to be asked again: it may do so already.
     mutating func retried(_ id: String, before: TimelineSnapshot, after: TimelineSnapshot) {
         retries[id] = Retry(before: At(before), after: At(after))
+        waited.remove(id)
     }
 
-    /// The rows whose failure is to be said now.
+    /// The rows of which it is to be said now.
     mutating func next(_ room: TimelineSnapshot) -> [MessageRow] {
-        let (now, failed) = (At(room), room.rows.filter(\.isFailed))
+        let (now, unsent) = (At(room), room.rows.filter(\.isUnsent))
+        let judged = retries.filter { now.has($0.value.after) }
+        defer {
+            for id in judged.keys { retries[id] = nil }
+            // Not of a timeline from before the person's tap.
+            for row in unsent where row.isWaiting && retries[row.id] == nil { waited.insert(row.id) }
+        }
+        func seen(_ row: MessageRow) -> Known { Known(at: now, isWaiting: row.isWaiting) }
         guard let old = known else {
-            known = Dictionary(failed.map { ($0.id, now) }) { first, _ in first }
+            known = Dictionary(unsent.map { ($0.id, seen($0)) }) { first, _ in first }
             return []
         }
-        let judged = retries.filter { now.has($0.value.after) }
-        let new = failed.filter { row in
-            guard let since = old[row.id] else { return true }
-            // Failed before the retry and failed after it: again. One that was said since is not.
+        let new = unsent.filter { row in
+            guard let since = old[row.id], since.isWaiting == row.isWaiting else {
+                return !row.isWaiting || !waited.contains(row.id)
+            }
+            // The same before the retry and after it: again. One that was said since is not.
             guard let retry = judged[row.id], retry.after.epoch == now.epoch else { return false }
-            return since.epoch == retry.before.epoch && since.version <= retry.before.version
+            return since.at.epoch == retry.before.epoch && since.at.version <= retry.before.version
         }
         // A row that is only gone for now, as in a timeline that loads anew, stays known.
-        let (there, stillFailed) = (Set(room.rows.map(\.id)), Set(failed.map(\.id)))
-        var next = old.filter { !there.contains($0.key) || stillFailed.contains($0.key) }
-        for row in new { next[row.id] = now }
+        let (there, stillUnsent) = (Set(room.rows.map(\.id)), Set(unsent.map(\.id)))
+        var next = old.filter { !there.contains($0.key) || stillUnsent.contains($0.key) }
+        for row in unsent where next[row.id]?.isWaiting != row.isWaiting { next[row.id] = seen(row) }
+        for row in new { next[row.id] = seen(row) }
         known = next
-        for id in judged.keys { retries[id] = nil }
         return new
     }
 }
@@ -75,20 +91,30 @@ public struct WritingSaid: Equatable, Sendable, Unprinted {
         self.why = why
     }
 
-    /// Of one row why it failed, of several their number, those that may have been sent apart.
-    init?(id: Int, failed rows: [MessageRow], send: SendAvailability) {
-        guard let row = rows.first, case .failed(let error) = row.delivery else { return nil }
+    /// Of one row why it was not sent, of several their number, those that may have been sent and those that go out by
+    /// themselves apart.
+    init?(id: Int, unsent rows: [MessageRow], send: SendAvailability) {
+        guard let row = rows.first else { return nil }
         guard rows.count == 1 else {
-            let unsure = rows.count(where: \.maybeSent)
-            let not = rows.count - unsure
+            let waiting = rows.count(where: \.isWaiting)
+            let unsure = rows.count(where: { $0.maybeSent && !$0.isWaiting })
+            let not = rows.count - unsure - waiting
             var texts: [LocalizedText] = []
             if not > 0 { texts.append(L10n.mobile_room_not_sent_count(count: "\(not)")) }
             if unsure > 0 { texts.append(L10n.mobile_room_maybe_sent_count(count: "\(unsure)")) }
+            if waiting > 0 { texts.append(L10n.mobile_room_waiting_count(count: "\(waiting)")) }
             self.init(id: id, texts)
             return
         }
-        let lines = SendFailure.lines(error, maybeSent: row.maybeSent, send: send)
-        self.init(id: id, lines.text, why: row.maybeSent ? nil : lines.why)
+        switch row.delivery {
+        case .sent, .sending: return nil
+        case .waiting(let reason):
+            let lines = SendFailure.lines(reason)
+            self.init(id: id, [lines.text], why: lines.why)
+        case .failed(let error):
+            let lines = SendFailure.lines(error, maybeSent: row.maybeSent, send: send)
+            self.init(id: id, [lines.text], why: row.maybeSent ? nil : lines.why)
+        }
     }
 
     public func words(_ texts: Texts) -> String {

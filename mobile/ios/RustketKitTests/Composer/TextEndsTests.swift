@@ -481,6 +481,11 @@ final class TextEndsTests: KeptTextsTestCase {
         XCTAssertEqual(account.lostTexts(), [], "it is on its way")
         try room.settle("own-1", Self.failure)
         try await waitUntil("failed") { account.lostTexts() == [.messages] }
+        // One that would go out by itself goes with the sign-out as well.
+        try room.settle("own-1", .sending)
+        try await waitUntil("on its way") { account.lostTexts().isEmpty }
+        try room.settle("own-1", .waiting(reason: .connection))
+        try await waitUntil("waits") { account.lostTexts() == [.messages] }
         type("Pecans", composer)
         XCTAssertEqual(account.lostTexts(), [.drafts, .messages])
         try await pause()

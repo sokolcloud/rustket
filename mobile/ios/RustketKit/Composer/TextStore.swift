@@ -13,8 +13,8 @@ final class TextStore {
     enum State {
         /// On its way out of this process, or its row is.
         case going
-        /// Its row says that it failed.
-        case failed
+        /// Its row says that it failed, or that it is sent later: it may stay so for hours.
+        case stays
         /// Nobody here waits for its end: `Unsent` finds it out.
         case left
     }
@@ -142,7 +142,7 @@ final class TextStore {
             if row.delivery == .sent {
                 isSent = remove(number)
             } else {
-                let state = row.isFailed ? State.failed : .going
+                let state = row.isUnsent ? State.stays : .going
                 if states[number] != state { (states[number], isOther) = (state, true) }
             }
         }
@@ -170,7 +170,7 @@ final class TextStore {
 
     var draftRooms: Set<String> { owners.isOpen ? Set(drafts.keys) : [] }
 
-    /// Of the messages that failed or were left behind, never of one that is on its way.
+    /// Of the messages that failed, wait or were left behind, never of one that is on its way.
     var messageRooms: Set<String> {
         owners.isOpen ? Set(messages.filter { states[$0.number] != .going }.map(\.rid)) : []
     }

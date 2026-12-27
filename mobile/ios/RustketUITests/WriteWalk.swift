@@ -134,30 +134,27 @@ final class WriteWalk: WalkCase {
             server, Self.quiet, [("The first box is full.", true), ("The second one is empty.", true)])
     }
 
-    /// The answer of the server is lost: nobody knows whether the message arrived, and "Retry" makes no second one.
+    /// The answer of the server is lost. The app asks for the message and sends it again by itself, after a pause or by
+    /// "Send now", and makes no second one.
     @MainActor
     func testLostAnswers() async throws {
         let (walk, server) = try await enter()
         try await walk.openField()
-        // It never arrived.
+        // It never arrived, and the second try at once neither.
         try await walk.mock.answer(server, on: .send, how: .cut)
         try await walk.write("The door is open.")
         let cut = try await walk.send("The door is open.")
-        try await walk.needFailed(cut, maybeSent: true)
+        try await walk.needWaiting(cut, "cache.waiting_retry")
         try await walk.shoot("lost-01-cut")
         try await walk.mock.answer(server, on: .send, how: .ok)
         try await walk.tapRetry(of: cut)
         try await walk.needSent(cut)
 
-        // It is there, and nothing tells the app.
+        // It is there, and nothing tells the app: it finds it.
         try await walk.mock.echo(server, .never)
         try await walk.mock.answer(server, on: .send, how: .lost)
         try await walk.write("The window is closed.")
-        let lost = try await walk.send("The window is closed.")
-        try await walk.needFailed(lost, maybeSent: true)
-        try await walk.mock.answer(server, on: .send, how: .ok)
-        try await walk.tapRetry(of: lost)
-        try await walk.needSent(lost)
+        try await walk.needSent(try await walk.send("The window is closed."))
         try await walk.shoot("lost-02-sent")
         try await walk.expectServer(
             server, Self.quiet,
@@ -199,7 +196,8 @@ final class WriteWalk: WalkCase {
             server, Self.quiet, [("Who has the list?", false), ("Then a short one.", true)])
     }
 
-    /// Without a network a message is not sent and says so, and goes out by "Retry" once there is one.
+    /// Without a network messages wait and say so, in the room and in the list. Once there is one they go out by
+    /// themselves in their order, though nobody looks at the room.
     @MainActor
     func testWithoutNetwork() async throws {
         let (walk, server) = try await enter()
@@ -207,18 +205,27 @@ final class WriteWalk: WalkCase {
         try await walk.mock.port(server, open: false)
         try await walk.need("no strip without a network") { walk.hasStrip }
         try await walk.write("The train is late.")
-        let id = try await walk.send("The train is late.")
-        try await walk.needFailed(id, maybeSent: false)
-        try await walk.shoot("network-01-not-sent", still: false)
+        let first = try await walk.send("The train is late.")
+        try await walk.needWaiting(first, "mobile.room.waiting")
+        // It holds up nothing.
+        try await walk.write("I will take the bus.")
+        let second = try await walk.send("I will take the bus.")
+        try await walk.needWaiting(second, "mobile.room.waiting")
+        try await walk.shoot("network-01-wait", still: false)
+        try await walk.goBack()
+        try await walk.needMark("mobile.room.waiting", in: Self.quiet, true)
+        XCTAssertFalse(walk.element("message.text").exists, "a message about what only waits")
+        try await walk.shoot("network-02-list", still: false)
         try await walk.mock.port(server, open: true)
-        try await walk.needLiveRoom()
-        try await walk.needPageRest()
-        // It does not go out with the connection.
-        try await walk.needFailed(id, maybeSent: false)
-        try await walk.tapRetry(of: id)
-        try await walk.needSent(id)
-        try await walk.shoot("network-02-sent")
-        try await walk.expectServer(server, Self.quiet, [("The train is late.", true)])
+        try await walk.needMark("mobile.room.waiting", in: Self.quiet, false)
+        try await walk.needLiveRooms()
+        try await walk.openRoom(Self.quiet, "quiet-corner")
+        try await walk.needSent(first)
+        try await walk.needSent(second)
+        XCTAssertTrue(walk.typed.isEmpty, "the text of a sent message is in the field")
+        try await walk.shoot("network-03-sent")
+        try await walk.expectServer(
+            server, Self.quiet, [("The train is late.", true), ("I will take the bus.", true)])
     }
 
     /// To the home screen while a message is on its way: it settles there or after the way back.
@@ -240,7 +247,8 @@ final class WriteWalk: WalkCase {
         try await walk.expectServer(server, Self.quiet, [("The tea is ready.", true)])
     }
 
-    /// "Send" and at once back to the rooms: their page says of which room a message may have been sent.
+    /// "Send" and at once back to the rooms: their page says in which room a message was refused. One whose answer is
+    /// lost is nothing to be told of: the app finds it out by itself.
     @MainActor
     func testLeaving() async throws {
         let (walk, server) = try await enter()
@@ -248,22 +256,37 @@ final class WriteWalk: WalkCase {
         try await walk.mock.answer(server, on: .send, how: .hold)
         try await walk.openField()
         try await walk.write("The lift is out of order.")
-        let id = try await walk.send("The lift is out of order.")
+        let lost = try await walk.send("The lift is out of order.")
         try await walk.goBack()
         // Only now, or the answer would be there before the way back.
         try await walk.mock.answer(server, on: .send, how: .cut)
+        let isTold = try await walk.wait(3) { walk.element("message.text").exists }
+        XCTAssertFalse(isTold, "a message about what the app finds out by itself")
+        try await walk.needMark("mobile.room.waiting", in: Self.quiet, false)
+        try await walk.openRoom(Self.quiet, "quiet-corner")
+        try await walk.needSent(lost)
+        XCTAssertTrue(walk.typed.isEmpty, "the text of the message is in the field")
+
+        // On its way until the app is told whether the server has it.
+        try await walk.mock.answer(server, on: .message, how: .hold)
+        try await walk.openField()
+        try await walk.write("Take the stairs.")
+        let refused = try await walk.send("Take the stairs.")
+        try await walk.goBack()
+        try await walk.mock.answer(server, on: .send, how: .refused)
+        try await walk.mock.answer(server, on: .message, how: .ok)
         try await walk.need(walk.element("message.text"), "message.text")
         XCTAssertEqual(
             walk.element("message.text").label,
-            try walk.words("mobile.room.left_maybe_sent", ["room": "quiet-corner"]))
+            try walk.words("mobile.room.left_not_sent", ["room": "quiet-corner"]))
+        try await walk.needMark("mobile.room_mark.not_sent", in: Self.quiet, true)
         try await walk.shoot("leaving-01-rooms", audited: true)
         try await walk.needMessageToGo()
-        try await walk.mock.answer(server, on: .send, how: .ok)
         try await walk.openRoom(Self.quiet, "quiet-corner")
-        // The room's newest page has it.
-        try await walk.needSent(id)
+        try await walk.needFailed(refused, maybeSent: false)
         XCTAssertTrue(walk.typed.isEmpty, "the text of the message is in the field")
-        try await walk.expectServer(server, Self.quiet, [("The lift is out of order.", true)])
+        try await walk.expectServer(
+            server, Self.quiet, [("The lift is out of order.", true), ("Take the stairs.", false)])
     }
 
     /// The room is left and opened again: the typed text is there, and the keyboard stays closed.

@@ -160,7 +160,7 @@ public struct ThreadLine: Equatable, Sendable, Unprinted {
     public let unread: ThreadDot?
 }
 
-/// What the person can do with a message that did not go out.
+/// What the person can do with a message that did not go out, or not yet.
 public struct FailedAction: Equatable, Sendable, Unprinted {
     public enum Kind: Hashable, CaseIterable, Sendable { case retry, discard }
 
@@ -171,12 +171,14 @@ public struct FailedAction: Equatable, Sendable, Unprinted {
 }
 
 public struct FailedLine: Equatable, Sendable, Unprinted {
-    /// That it was not sent, or that nobody knows it.
+    /// Its symbol, and whether the line has the colour of an error.
+    public enum Mark: Hashable, CaseIterable, Sendable { case notSent, maybeSent, waits }
+
+    public let mark: Mark
+    /// That it was not sent, that nobody knows it, or what it waits for.
     public let text: String
-    /// It has another symbol then.
-    public let isMaybeSent: Bool
-    public let reason: String
-    /// "Retry" is off where nobody may write.
+    public let reason: String?
+    /// "Retry" and "Send now" are off where nobody may write, and "Send now" while the keys of the room are not there.
     public let actions: [FailedAction]
     /// Said while a retry waits.
     let waits: String
@@ -213,7 +215,7 @@ public struct RowFace: Equatable, Sendable, Unprinted {
     public let parts: [RowPart]
     public let spoken: RowSpoken
 
-    /// Of a message that did not go out.
+    /// Of a message that did not go out, or not yet.
     public var failed: FailedLine? {
         parts.lazy.compactMap { part -> FailedLine? in
             if case .failed(let line) = part { return line } else { return nil }
@@ -324,17 +326,12 @@ private struct RowBuilding {
             time: context.formats.time(row.tsMs) ?? "", marks: Self.marks(row, context.texts))
     }
 
-    private static func isWaiting(_ row: MessageRow) -> Bool {
-        if case .waiting = row.delivery { true } else { false }
-    }
-
     private static func marks(_ row: MessageRow, _ texts: Texts) -> [MessageMark] {
         let marks: [(MessageMark.Kind, Bool, LocalizedText)] = [
             (.encrypted, row.encrypted != nil, L10n.e2e_encrypted_message),
             (.readable, row.openLock, L10n.e2e_msg_not_encrypted),
             (.edited, row.edited, L10n.room_render_edited),
             (.sending, row.delivery == .sending, L10n.mobile_room_sending),
-            (.sending, isWaiting(row), L10n.mobile_room_waiting),
         ]
         return marks.filter(\.1).map { MessageMark(kind: $0.0, words: texts.resolve($0.2)) }
     }
@@ -467,16 +464,29 @@ private struct RowBuilding {
     }
 
     private var failed: FailedLine? {
-        guard case .failed(let error) = row.delivery else { return nil }
+        switch row.delivery {
+        case .sent, .sending: return nil
+        case .failed(let error):
+            let lines = SendFailure.lines(error, maybeSent: row.maybeSent, send: context.send)
+            return line(row.maybeSent ? .maybeSent : .notSent, lines.text, lines.why, L10n.room_timeline_retry)
+        case .waiting(let reason):
+            let lines = SendFailure.lines(reason)
+            // Until its keys are there the core takes no "Send now".
+            let takesIt = reason != .encryption
+            return line(.waits, lines.text, lines.why, L10n.scheduled_send_now, isOn: takesIt)
+        }
+    }
+
+    private func line(
+        _ mark: FailedLine.Mark, _ text: LocalizedText, _ why: LocalizedText?, _ again: LocalizedText,
+        isOn: Bool = true
+    ) -> FailedLine {
         let texts = context.texts
-        let lines = SendFailure.lines(error, maybeSent: row.maybeSent, send: context.send)
-        let retry = FailedAction(
-            kind: .retry, name: texts.resolve(L10n.room_timeline_retry), isOn: context.line == .field)
+        let retry = FailedAction(kind: .retry, name: texts.resolve(again), isOn: isOn && context.line == .field)
         let discard = FailedAction(kind: .discard, name: texts.resolve(L10n.room_timeline_discard), isOn: true)
         return FailedLine(
-            text: texts.resolve(lines.text), isMaybeSent: row.maybeSent, reason: texts.resolve(lines.why),
-            actions: [retry, discard],
-            waits: texts.resolve(L10n.mobile_room_sending))
+            mark: mark, text: texts.resolve(text), reason: why.map(texts.resolve),
+            actions: [retry, discard], waits: texts.resolve(L10n.mobile_room_sending))
     }
 
     private static func text(_ reason: EncryptedReason, isExplained: Bool) -> LocalizedText {

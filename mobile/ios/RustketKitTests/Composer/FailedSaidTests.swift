@@ -12,6 +12,10 @@ final class FailedSaidTests: XCTestCase {
 
     private func sending(_ id: String) -> MessageRow { Records.message(id, mine: true, delivery: .sending) }
 
+    private func waiting(_ id: String, _ reason: WaitReason = .connection, maybe: Bool = false) -> MessageRow {
+        Records.message(id, mine: true, delivery: .waiting(reason: reason), maybeSent: maybe)
+    }
+
     private func room(_ version: UInt64, _ rows: MessageRow..., epoch: UInt64 = 1) -> TimelineSnapshot {
         Records.timeline(rows, epoch: epoch, version: version)
     }
@@ -55,10 +59,54 @@ final class FailedSaidTests: XCTestCase {
         XCTAssertEqual(next(room(1, failed("b"), epoch: 2)), [])
     }
 
+    /// The core tries it over and over: that is said once, and again after a tap of the person or when it fails.
+    func testAMessageThatWaitsIsSaidOnceHoweverOftenItIsTried() async {
+        var said = FailedSaid()
+        func next(_ room: TimelineSnapshot) -> [String] { said.next(room).map(\.id) }
+        XCTAssertEqual(next(room(1, waiting("old"), sending("a"))), [], "it was there from the start")
+        XCTAssertEqual(next(room(2, waiting("old"), waiting("a"))), ["a"])
+        XCTAssertEqual(next(room(3, waiting("old", .nextTry), waiting("a", .earlier))), [], "another reason")
+        XCTAssertEqual(next(room(4, sending("old"), waiting("a"))), [])
+        XCTAssertEqual(next(room(5, waiting("old"), sending("a"))), [], "the core has tried it")
+        XCTAssertEqual(next(room(6, waiting("old"), waiting("a"))), [], "and it waits again")
+        // The person's tap, without a timeline between.
+        said.retried("a", before: room(6, waiting("a")), after: room(8, sending("a")))
+        XCTAssertEqual(next(room(7, waiting("old"), waiting("a"))), [], "from before the tap")
+        XCTAssertEqual(next(room(9, waiting("old"), waiting("a"))), ["a"])
+        XCTAssertEqual(next(room(10, waiting("old"), waiting("a"))), [])
+        // And with one.
+        said.retried("a", before: room(10, waiting("a")), after: room(11, sending("a")))
+        XCTAssertEqual(next(room(11, waiting("old"), sending("a"))), [])
+        XCTAssertEqual(next(room(12, waiting("old"), waiting("a"))), ["a"])
+        // Refused, and tapped again without a network.
+        XCTAssertEqual(next(room(13, failed("old"), failed("a"))), ["old", "a"])
+        XCTAssertEqual(next(room(14, failed("old"), failed("a"))), [])
+        said.retried("a", before: room(14, failed("a")), after: room(15, waiting("a")))
+        XCTAssertEqual(next(room(15, failed("old"), waiting("a"))), ["a"])
+        XCTAssertEqual(next(room(16, failed("old"), waiting("a"))), [])
+    }
+
+    func testWhatWaitsIsSaidWithWhatForAndSeveralByTheirNumber() async {
+        func words(_ rows: MessageRow...) -> String? {
+            WritingSaid(id: 1, unsent: rows, send: .allowed)?.words(.english)
+        }
+        let texts = Texts.english
+        XCTAssertEqual(
+            words(waiting("a")),
+            SpokenRules.about(texts.resolve(L10n.mobile_room_waiting), texts.resolve(L10n.mobile_room_waiting_why)))
+        XCTAssertEqual(words(waiting("a", .roomKey, maybe: true)), texts.resolve(L10n.cache_waiting_key_plain))
+        let two = texts.resolve(L10n.mobile_room_waiting_count(count: "2"))
+        XCTAssertEqual(words(waiting("a"), waiting("b", maybe: true)), two)
+        XCTAssertEqual(
+            words(waiting("a"), failed("b"), waiting("c"), failed("d", .timeout, maybe: true)),
+            "Messages not sent: 1, Messages that may have been sent: 1, \(two)")
+        XCTAssertNil(words(sending("a")))
+    }
+
     /// Android's `aFailedSendSaysWhyAndSeveralTheirNumber`.
     func testAFailureSaysWhyAndSeveralTheirNumber() async {
         func words(_ rows: MessageRow...) -> String? {
-            WritingSaid(id: 1, failed: rows, send: .allowed)?.words(.english)
+            WritingSaid(id: 1, unsent: rows, send: .allowed)?.words(.english)
         }
         XCTAssertNil(words())
         XCTAssertEqual(

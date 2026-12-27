@@ -644,18 +644,23 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
   else is "may have been sent" (`MessageRow.maybeSent`), and so is a call that ends without the core's own refusal
   (`SendFailure.isCertain`): its text comes back with that sentence, unless a new row of ours with these words is
   there. In doubt the text stands twice.
-- Nothing is sent by itself: each request follows a tap. "Retry" is on only where there is a field, "Discard"
-  always (`FailedAction.isOn`). A refused retry is told only of a row that is still failed.
+- **What waits goes out by itself** (`Delivery.waiting`; the core's rule, "Sent by itself" in `docs/mobile.md`): written
+  without a connection, behind one that waits, or after a send that failed in passing. Its row says what it waits for, in
+  grey and with a clock (`FailedLine.mark`), and offers "Send now" and "Discard"; no "Send now" while the keys of its room
+  are not there. It holds up nothing in the line of the room. Only what the server refuses has failed, and what was
+  tried in vain for minutes. By ear a message that waits is told of once, however often it is tried (`FailedSaid`).
+- "Retry" and "Send now" are on only where there is a field, "Discard" always (`FailedAction.isOn`). A refused one is told
+  only of a row that is still not sent.
 - The ring of a retry stays until a timeline is drawn that shows what became of it (`OutLine.hasRing`), or until the
   retry has ended without being taken: its buttons never come between ring and "Sending…".
 - After a "Discard" no other one takes a tap for 800 ms (`QuestionGate.delay`), by VoiceOver neither: the message before
   comes to the place of the discarded one, its "Discard" under the finger. "Retry" does not wait.
-- Several messages that failed are told by ear by their numbers, "not sent" first and "may have been sent" apart.
+- Several messages are told by ear by their numbers, "not sent" first, then "may have been sent", then those that wait.
 - **One line for each room** (`OutLine`): a send or a retry starts only when no message of ours is on its way in the
   newest timeline, or two of them could overtake each other in the core. The place in the line is taken at the tap and
   given back when the row is known, so there is no gap before the first timeline that shows it. `SendCall` looks once
   more directly before the call. While the line is busy the button waits; a retry waits in it, in the order of the taps.
-- **Nothing goes out hours after its tap.** When its turn comes more than `OutLine.longest` (95 s) after the last start
+- **No tap that waits in the line acts hours later.** When its turn comes more than `OutLine.longest` (95 s) after the last start
   in the line, or after its own tap if that was later, no call is made. A retry is given up without a word: its row is as
   before, with its buttons. A text comes back as "not sent". The clock decides at the moment of the turn. 95 s is what one
   retry can take in the core and a little more: 2 s for the disk, 10 s each to ask for the message and for its
@@ -666,7 +671,9 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
   messages have settled, at most `OutLine.longest` after the last start: without the handle "Send" and at once Back would
   send nothing. One message then names the room if something was not sent or may have been, also a retry that was given
   up; none if the room is open again. That time runs out only while the app is in front and begins anew when it comes
-  back there: in the pocket the core sleeps and the clock does not. It makes no old tap young.
+  back there: in the pocket the core sleeps and the clock does not. It makes no old tap young. Of a message that waits to
+  be sent by itself nothing is told, for the list says it of the room; the newest handle stays as long as it waits, so
+  that its text is kept until the server has it, and a refusal is told.
 - **A room that ends after it was left** takes its messages with it: `mobile.room.left_gone` says so, once, if something
   of it was not known to be sent. So does a call that is answered with `UnknownRoom`, which mostly comes before the
   room's own word. Not when its page was open and has said that the room is gone, and not at the end of a session.
@@ -700,8 +707,9 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   `.background`, whose time lasts until it is written), and around each send. A write takes the texts at its last moment
   (`LatestTexts`), so what may not be on the disk any more is not in a write that has waited.
 - **Around a send** the message is written before its call, for which the call waits at most a second: a full or slow disk
-  stops no message. A message that the store knows is in one of three states: on its way, failed, or left behind by a
-  process or a session that ended.
+  stops no message. A message that the store knows is in one of three states: on its way; failed or waiting; or left
+  behind by a process or a session that ended. The app does not use the core's own keeping of unsent messages
+  (`set_keep_unsent`): one that waited when the process ended comes back into the field.
 - **Whose it is.** `TextOwners` decides: the texts belong to a user id. Nothing of them is shown, marked or
   written over before the core has said who is signed in; only the question before leaving counts them. Another user
   id deletes the file. What was typed before the file was read stands behind what it holds. A deletion that the disk
@@ -752,8 +760,9 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   came meanwhile has a warning of its own. What was told is not told again. One thing goes unnamed: a message that is still
   on its way at the last yes, which is not unsent yet. Each alert keeps its words while it goes
   (`LeaveDialogs`).
-- **The mark** of a draft is in the room list where the core says so or the store has a draft, a message that failed or one
-  that was left behind; never for a message on its way. `CoreDraft` gives the core the field's text and never reads it.
+- **The mark** of a draft is in the room list where the core says so or the store has a draft, a message that failed or
+  waits, or one that was left behind; never for a message on its way. What the core says of a message goes before it
+  (`RowRules.typedMark`): "Not sent", then that it waits. `CoreDraft` gives the core the field's text and never reads it.
 - **How long.** The texts of a room that is missing from the whole list go 30 days after their last change. A file that is
   not understood is deleted, and the log says why; one that cannot be read stays, is not written over, and is read again
   when the app is in front. At a start the files of workspaces that the core does not know are deleted, unless it knows
@@ -860,8 +869,8 @@ last is `stuck-<test>`.
 | `15-room-taps-light-en` | light, English: a room without its server, "Retry" of a page and of the first one, a start without a server, a room that goes, "Show message", spoilers, links, a link beside a spoiler, a tap on each part of a quote and of the quote within it |
 | `16-blocks-largest-th` | light, Thai, the largest text: every kind of message, the bar over unread ones, the button to the newest, the taps on quotes of pass 15 |
 | `17-reading-light-en` | light, English: what marks a room as read and what does not: opening it, the way to the first unread message, flings, flicks and a finger, messages that come at the end, further up, after leaving, under Notification Center, Control Center, an alert, and from iOS 27 on the menu of a text and the sheet that shares it, over a lost connection; rooms with nothing to see; a server that refuses |
-| `18-write-light-en` | light, English: writing in a room: the keyboard comes and goes by a finger and by its button, five lines, an answer meanwhile; in the middle of the messages; two messages one after the other; lost answers, refusals, no network, "Retry" and "Discard"; the home screen and the way back right after "Send"; the first message of a room; a room that is closed for writing or loses its encryption while a text stands in the field |
-| `19-write-dark-ru` | dark, Russian: every state of the lower end of a room: the field empty, with one line, five and three scripts, "Send" waiting, failed messages, a text that came back after a new start and its mark in the list, the questions before one leaves, the error, each sentence in place of the field, the question, who is typing, the button to the newest, the open lock |
+| `18-write-light-en` | light, English: writing in a room: the keyboard comes and goes by a finger and by its button, five lines, an answer meanwhile; in the middle of the messages; two messages one after the other; lost answers, refusals, messages that wait for a network and go out by themselves, "Send now" and "Discard"; the home screen and the way back right after "Send"; the first message of a room; a room that is closed for writing or loses its encryption while a text stands in the field |
+| `19-write-dark-ru` | dark, Russian: every state of the lower end of a room: the field empty, with one line, five and three scripts, "Send" waiting, messages that wait and that failed, a text that came back after a new start and its mark in the list, the questions before one leaves, the error, each sentence in place of the field, the question, who is typing, the button to the newest, the open lock |
 | `20-write-largest-th` | light, Thai, the largest text: the same, and landscape |
 | `21-drafts-light-en` | light, English: what was typed and is not sent: a draft and its mark over a new start; the app ended while a message is on its way, and after a lost one, whose text comes back; "Send" and at once back; the questions before a sign-out and a removal, with and without an encryption password nobody has seen; signed in again, with nothing left |
 
@@ -1166,7 +1175,8 @@ the rules below that can be read there.
 - A reply in a thread is gone to only when it stands in the room too: there are no threads yet.
 - There is no button to join a room that is only looked at.
 - A failed message can also say that it may have been sent, and "Retry" is not offered where nobody may write.
-- Without a connection or a session a message says "Not connected to the server: the message was not sent."
+- Without a connection a message waits and goes out by itself while the app is open; without a session it says "Not
+  connected to the server: the message was not sent."
 - An encrypted room has no field, also where Android writes in it.
 - The messages and retries of a room go out one after the other, and a room that is left waits for its own and says when
   one was not sent.

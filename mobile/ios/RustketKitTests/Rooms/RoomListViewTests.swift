@@ -112,4 +112,26 @@ final class RoomListViewTests: XCTestCase {
                 revision: marked.revision, filter: marked.filter, loaded: marked.loaded, sections: sections,
                 unreadTotal: marked.unreadTotal, caughtUp: marked.caughtUp), list)
     }
+
+    /// Nor of its row, whose fields are copied one by one: each has a value here that is not its default.
+    func testARowWithAMarkIsTheSameRow() throws {
+        func row(hasDraft: Bool) -> RoomRow {
+            RoomRow(
+                rid: "general", kind: .direct, name: "Leo", roomName: "leo", avatarUrl: "https://a.example.com/leo",
+                indicator: Indicator(count: 2, variant: .mention, dot: true, highlighted: true, marked: true),
+                favorite: true, muted: true, readOnly: true, encrypted: true, invited: true, hasDraft: hasDraft,
+                dmStatus: .away, lastActivityMs: 1,
+                preview: RoomPreview(kind: .text, text: L10n.mobile_text(text: "x"), tsMs: 2), read: true,
+                lastSeenMs: 3, lastMessageMs: 4, lastMessageOwn: true, unsent: .waiting)
+        }
+        let list = Records.list(1, Records.section("s", row(hasDraft: false)))
+        let marked = try XCTUnwrap(list.marked(["general"]).sections.row("general"))
+        XCTAssertEqual(marked, row(hasDraft: true))
+        for field in Mirror(reflecting: marked).children {
+            let name = field.label ?? ""
+            XCTAssertNotEqual(field.value as? Bool, false, "\(name) needs a value in this test")
+            let value = Mirror(reflecting: field.value)
+            XCTAssertFalse(value.displayStyle == .optional && value.children.isEmpty, "\(name) needs a value, too")
+        }
+    }
 }

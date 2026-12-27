@@ -132,14 +132,14 @@ final class RowValueTests: XCTestCase {
     func testARowKnowsItsOwnAndOnItsWay() {
         let value = RowValue(R.row(author: R.author(isMe: true), delivery: .sending), in: R.context())
         XCTAssertTrue(value.isMine && value.isPending)
-        // One that waits says so beside its name.
+        // One that waits says so in its own line, not beside its name.
         let row = R.row(author: R.author(isMe: true), delivery: .waiting(reason: .connection))
         let waiting = RowValue(row, in: R.context())
         XCTAssertFalse(waiting.isPending)
         guard case .header(let header)? = waiting.face(startsGroup: true).parts.first else {
             return XCTFail("no header")
         }
-        XCTAssertEqual(header.marks.map(\.words), ["Waiting for the connection"])
+        XCTAssertEqual(header.marks, [])
         let other = RowValue(R.row(), in: R.context())
         XCTAssertFalse(other.isMine || other.isPending)
         XCTAssertEqual([other.id, String(other.revision), String(other.atMs)], ["m", "7", String(R.at)])
@@ -179,8 +179,8 @@ final class RowValueTests: XCTestCase {
             let line = failed(kind, maybe: true)
             XCTAssertEqual(line?.text, Texts.english.resolve(L10n.mobile_room_maybe_sent))
             XCTAssertEqual(line?.reason, Texts.english.resolve(L10n.mobile_room_maybe_sent_why))
-            XCTAssertEqual(line?.isMaybeSent, true)
-            XCTAssertEqual(failed(kind)?.isMaybeSent, false)
+            XCTAssertEqual(line?.mark, .maybeSent)
+            XCTAssertEqual(failed(kind)?.mark, .notSent)
             XCTAssertEqual(line?.actions.map(\.kind), [.retry, .discard])
             XCTAssertEqual(line?.actions.map(\.isOn), [true, true])
         }
@@ -195,6 +195,32 @@ final class RowValueTests: XCTestCase {
             XCTAssertFalse(face(R.row(delivery: delivery, maybeSent: true)).names.contains("failed"))
         }
         XCTAssertEqual(failed(.network)?.actions.map(\.name), ["Retry", "Discard"])
+    }
+
+    /// It goes out by itself: no error, and the person may send it at once or throw it away.
+    func testAMessageThatWaitsSaysWhatForAndIsNoFailure() {
+        let cases: [(WaitReason, LocalizedText, LocalizedText?, Bool)] = [
+            (.connection, L10n.mobile_room_waiting, L10n.mobile_room_waiting_why, true),
+            (.earlier, L10n.cache_waiting_earlier, nil, true), (.nextTry, L10n.cache_waiting_retry, nil, true),
+            // No tap brings the keys, and one that goes out readable for want of them says so before the tap.
+            (.encryption, L10n.cache_waiting_key, nil, false), (.roomKey, L10n.cache_waiting_key_plain, nil, true),
+        ]
+        for (reason, text, why, isOn) in cases {
+            let row = R.row(delivery: .waiting(reason: reason), maybeSent: true)
+            for (send, mayWrite) in [(SendAvailability.allowed, true), (.readOnly, false)] {
+                let face = face(row, R.context(send: send))
+                let line = face.failed
+                XCTAssertEqual(line?.mark, .waits, "\(reason)")
+                XCTAssertEqual(line?.text, Texts.english.resolve(text), "\(reason)")
+                XCTAssertEqual(line?.reason, why.map(Texts.english.resolve), "\(reason)")
+                XCTAssertEqual(line?.actions.map(\.name), ["Send now", "Discard"], "\(reason)")
+                XCTAssertEqual(line?.actions.map(\.isOn), [isOn && mayWrite, true], "\(reason)")
+                XCTAssertTrue(face.spoken.label.contains(Texts.english.resolve(text)), "\(reason)")
+                XCTAssertFalse(strings(in: face).contains { $0.lowercased().contains("not sent") }, "\(reason)")
+                XCTAssertEqual(
+                    face.spoken.actions.map(\.name), isOn && mayWrite ? ["Send now", "Discard"] : ["Discard"])
+            }
+        }
     }
 
     func testRetryIsOffWhereNobodyMayWrite() {

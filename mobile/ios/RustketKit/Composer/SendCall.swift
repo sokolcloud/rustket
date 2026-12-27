@@ -54,10 +54,19 @@ extension TimelineSnapshot {
     /// The messages of this phone that the server has not answered yet.
     var onItsWay: Set<String> { Set(rows.lazy.filter { $0.delivery == .sending }.map(\.id)) }
 
-    /// Nil: it did not fail, or is not there.
-    func failed(_ id: String) -> MessageRow? { rows.first { $0.id == id && $0.isFailed } }
+    /// Those that the core sends by itself, later.
+    var waiting: Set<String> { Set(rows.lazy.filter(\.isWaiting).map(\.id)) }
+
+    /// Nil: it is on its way or sent, or is not there.
+    func unsent(_ id: String) -> MessageRow? { rows.first { $0.id == id && $0.isUnsent } }
 }
 
 extension MessageRow {
     var isFailed: Bool { if case .failed = delivery { true } else { false } }
+
+    /// The core sends it by itself, later.
+    var isWaiting: Bool { if case .waiting = delivery { true } else { false } }
+
+    /// It is neither on its way nor sent: the person can send it or throw it away.
+    var isUnsent: Bool { isFailed || isWaiting }
 }

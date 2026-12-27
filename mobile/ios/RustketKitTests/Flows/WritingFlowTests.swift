@@ -57,11 +57,11 @@ final class WritingFlowTests: WritingFlowTestCase {
 
     func testTwoRetriesGoOutInTheOrderOfTheTaps() async throws {
         try await enterRoom()
-        try await mock.answer(.send, .error)
+        try await mock.answer(.send, .refused)
         var ids: [String] = []
         for text in ["Lorry is late", "Take the van"] {
             write(text)
-            ids.append(try await row(text, .maybeSent))
+            ids.append(try await row(text, .notSent))
             try await ready()
         }
         try await mock.answer(.send, .hold)
@@ -75,7 +75,7 @@ final class WritingFlowTests: WritingFlowTestCase {
         try await quietWindow(0.3)
         let count = try await mock.sent().count
         XCTAssertEqual(count, 3, "the second waits")
-        try await row("Lorry is late", .maybeSent)
+        try await row("Lorry is late", .notSent)
         try await mock.answer(.send, .ok)
         for text in ["Take the van", "Lorry is late"] { try await row(text, .sent) }
         try await ready()
@@ -89,13 +89,15 @@ final class WritingFlowTests: WritingFlowTestCase {
             ])
     }
 
-    func testAnAnswerThatDoesNotComeMayHaveBeenSent() async throws {
+    /// It is tried again at once, and in vain; then after a pause, or by "Send now".
+    func testAnAnswerThatDoesNotComeIsWaitedForByTheCore() async throws {
         try await enterRoom()
         for (number, how) in [MockServer.Answer.cut, .error].enumerated() {
             let text = "Unsure number \(number)"
             try await mock.answer(.send, how)
             write(text)
-            let id = try await row(text, .maybeSent)
+            let id = try await row(text, .waits(.nextTry))
+            try await ready()
             try await mock.answer(.send, .ok)
             room.writing.retry(id)
             let after = try await row(text, .sent)
@@ -107,47 +109,72 @@ final class WritingFlowTests: WritingFlowTestCase {
     }
 
     /// The server has it, and nobody told. The core asks for it before it would send it again.
-    func testALostAnswerIsLookedUpByARetryAndFoundByASync() async throws {
+    func testALostAnswerIsLookedUpByItself() async throws {
         try await enterRoom()
         try await mock.echo(.never)
         try await mock.answer(.send, .lost)
         write("Lost and found")
-        let id = try await row("Lost and found", .maybeSent)
-        try await mock.answer(.send, .ok)
-        room.writing.retry(id)
-        try await row("Lost and found", .sent)
+        let id = try await row("Lost and found", .sent)
         try await mock.heard(1, "GET", "/api/v1/chat.getMessage")
         try await ready()
-
-        try await mock.answer(.send, .lost)
-        write("Found by the sync")
-        let other = try await row("Found by the sync", .maybeSent)
-        try await mock.kill()
-        try await row("Found by the sync", .sent)
-        // The tap comes too late.
-        room.writing.retry(other)
-        room.writing.discard(other)
+        // A tap comes too late.
+        room.writing.retry(id)
+        room.writing.discard(id)
         try await quietWindow(0.3)
         XCTAssertNil(phone.app.messages.current)
-        try await server(
-            holds: ["Lost and found", "Found by the sync"],
-            sent: [("Lost and found", true), ("Found by the sync", true)])
+        try await server(holds: ["Lost and found"], sent: [("Lost and found", true)])
     }
 
-    func testWithoutAConnectionItWasNotSent() async throws {
+    func testWithoutAConnectionMessagesWaitAndGoOutInTheirOrder() async throws {
         try await enterRoom()
         try await mock.port(open: false)
         try await waitUntil("away", timeout: 30) { account.state.connection != .online }
         write("Down the well")
-        let id = try await row("Down the well", .notSent)
+        let id = try await row("Down the well", .waits(.connection))
+        // It holds up nothing.
+        try await ready()
+        write("After the bucket")
+        try await row("After the bucket", .waits(.connection))
+        try await ready()
+        // "Send now" has nowhere to go: it waits on, and no ring stays.
+        room.writing.retry(id)
+        try await waitUntil("answered", timeout: 30) { !room.writing.isRetrying(id) && composer.state == .ready }
+        try await row("Down the well", .waits(nil))
+        phone.app.messages.close(phone.app.messages.current?.id ?? -1)
+        let count = try await mock.sent().count
+        XCTAssertEqual(count, 0)
         try await mock.port(open: true)
         account.reconnect()
-        try await online()
-        try await quietWindow(0.3)
-        try await row("Down the well", .notSent)
-        room.writing.retry(id)
-        try await row("Down the well", .sent)
-        try await server(holds: ["Down the well"], sent: [("Down the well", true)])
+        for text in ["Down the well", "After the bucket"] { try await row(text, .sent) }
+        try await ready()
+        XCTAssertNil(phone.app.messages.current)
+        try await server(
+            holds: ["Down the well", "After the bucket"],
+            sent: [("Down the well", true), ("After the bucket", true)])
+    }
+
+    /// Nobody looks at the room, and its text is kept until the server has it.
+    func testWhatWaitsGoesOutFromALeftRoom() async throws {
+        try await enterRoom()
+        try await mock.port(open: false)
+        try await waitUntil("away", timeout: 30) { account.state.connection != .online }
+        write("Up the ladder")
+        try await row("Up the ladder", .waits(.connection))
+        for _ in 0..<2 {
+            leave()
+            try await openRoom()
+        }
+        leave()
+        try await quietWindow(0.2)
+        XCTAssertNil(phone.app.messages.current)
+        XCTAssertEqual(phone.core.count("detach"), 2, "one handle is enough")
+        XCTAssertFalse(time.isRunning)
+        try await mock.port(open: true)
+        account.reconnect()
+        try await waitUntil("let go of", timeout: 60) { phone.core.count("detach") == 3 }
+        XCTAssertNil(phone.app.messages.current)
+        try await server(holds: ["Up the ladder"], sent: [("Up the ladder", true)])
+        XCTAssertEqual(account.lostTexts(), [])
     }
 
     func testARefusalByTheServer() async throws {
@@ -156,7 +183,8 @@ final class WritingFlowTests: WritingFlowTestCase {
             let text = "Turned away \(number)"
             try await mock.answer(.send, how)
             write(text)
-            let id = try await row(text, .notSent)
+            // A limit ends by itself, and what is refused for good needs the person.
+            let id = try await row(text, how == .limit ? .waits(nil) : .notSent)
             try await mock.answer(.send, .ok)
             room.writing.retry(id)
             try await row(text, .sent)
@@ -166,30 +194,31 @@ final class WritingFlowTests: WritingFlowTestCase {
         try await server(holds: [one, two], sent: [(one, false), (one, true), (two, false), (two, true)])
     }
 
-    /// While its retry waits for its turn the message turns out to be there.
-    func testARetryOfAMessageThatWentOutByItselfSaysNothing() async throws {
+    /// "Send now" while a "Retry" is under way: it waits for its turn like any other.
+    func testSendNowWaitsForItsTurn() async throws {
         try await enterRoom()
-        try await mock.echo(.never)
         try await mock.answer(.send, .refused)
         write("Never arrived")
         let first = try await row("Never arrived", .notSent)
         try await ready()
-        try await mock.answer(.send, .lost)
-        write("Arrived all along")
-        let second = try await row("Arrived all along", .maybeSent)
+        try await mock.answer(.send, .cut)
+        write("Not yet there")
+        let second = try await row("Not yet there", .waits(.nextTry))
+        try await ready()
         try await mock.answer(.send, .hold)
         room.writing.retry(first)
         room.writing.retry(second)
         try await row("Never arrived", .sending)
-        try await mock.kill()
-        try await row("Arrived all along", .sent)
+        XCTAssertTrue(room.writing.isRetrying(second))
         try await mock.answer(.send, .ok)
-        try await row("Never arrived", .sent)
+        for text in ["Never arrived", "Not yet there"] { try await row(text, .sent) }
         try await ready()
         XCTAssertNil(phone.app.messages.current)
         try await server(
-            holds: ["Arrived all along", "Never arrived"],
-            sent: [("Never arrived", false), ("Arrived all along", true), ("Never arrived", true)])
+            holds: ["Never arrived", "Not yet there"],
+            sent: [
+                ("Never arrived", false), ("Not yet there", false), ("Never arrived", true), ("Not yet there", true),
+            ])
     }
 
     func testATextThatIsTooLongComesBack() async throws {
@@ -396,7 +425,7 @@ final class WritingFlowTests: WritingFlowTestCase {
         try await ready()
         try await mock.answer(.send, .cut)
         write("Perhaps there")
-        let maybe = try await row("Perhaps there", .maybeSent)
+        let maybe = try await row("Perhaps there", .waits(.nextTry))
         room.writing.discard(maybe)
         try await waitUntil("gone") { rows("Perhaps there").isEmpty }
         try await ready()

@@ -54,6 +54,17 @@ enum SendFailure {
         return (L10n.room_timeline_not_sent, why == L10n.room_timeline_not_sent ? L10n.mobile_error_internal : why)
     }
 
+    /// The lines of one that is sent by itself: no error, it only waits.
+    static func lines(_ reason: WaitReason) -> (text: LocalizedText, why: LocalizedText?) {
+        switch reason {
+        case .connection: return (L10n.mobile_room_waiting, L10n.mobile_room_waiting_why)
+        case .earlier: return (L10n.cache_waiting_earlier, nil)
+        case .nextTry: return (L10n.cache_waiting_retry, nil)
+        case .encryption: return (L10n.cache_waiting_key, nil)
+        case .roomKey: return (L10n.cache_waiting_key_plain, nil)
+        }
+    }
+
     /// `send` threw before it made a row: the message has not gone out. Of all else nobody knows it.
     static func isCertain(_ error: any Error) -> Bool {
         guard let kind = (error as? FfiError)?.info().kind else { return false }

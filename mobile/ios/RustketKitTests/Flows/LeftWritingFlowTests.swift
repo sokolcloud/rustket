@@ -13,6 +13,21 @@ final class LeftWritingFlowTests: WritingFlowTestCase {
         XCTAssertEqual(composer.state, .waiting)
     }
 
+    /// On its way until `refuse`: its answer was lost, and the core's question for it is held.
+    private func holdToRefuse(_ text: String) async throws {
+        try await mock.answer(.message, .hold)
+        try await mock.answer(.send, .cut)
+        write(text)
+        try await mock.heard(1, "GET", "/api/v1/chat.getMessage")
+        try await row(text, .sending)
+        XCTAssertEqual(composer.state, .waiting)
+    }
+
+    private func refuse() async throws {
+        try await mock.answer(.send, .refused)
+        try await mock.answer(.message, .ok)
+    }
+
     private var detached: Int { phone.core.count("detach") }
 
     func testARoomThatIsLeftWithAHeldSend() async throws {
@@ -52,10 +67,10 @@ final class LeftWritingFlowTests: WritingFlowTestCase {
         try await mock.echo(.never)
         try await hold("Did it arrive")
         leave()
-        // Breaks off what is held; the server has it.
+        // Breaks off what is held; the server has it, and the core finds it by itself.
         try await mock.answer(.send, .cut)
-        try await said(L10n.mobile_room_left_maybe_sent(room: "quiet-corner"))
-        XCTAssertEqual(detached, 1)
+        try await waitUntil("let go of", timeout: 30) { detached == 1 }
+        XCTAssertNil(phone.app.messages.current)
         try await openRoom()
         try await row("Did it arrive", .sent)
         try await mock.answer(.send, .refused)
@@ -77,22 +92,19 @@ final class LeftWritingFlowTests: WritingFlowTestCase {
 
     func testARoomThatIsOpenAgainSaysTheFailureItself() async throws {
         try await enterRoom()
-        try await mock.echo(.never)
-        try await hold("Wait for me")
+        try await holdToRefuse("Wait for me")
         leave()
         try await openRoom()
         XCTAssertEqual(composer.state, .waiting, "from its first timeline")
-        try await mock.answer(.send, .cut)
-        try await row("Wait for me", .maybeSent)
+        try await refuse()
+        try await row("Wait for me", .notSent)
         try await waitUntil("the first handle", timeout: 30) { detached == 1 }
         try await ready()
         try await quietWindow(0.2)
         XCTAssertNil(phone.app.messages.current)
         XCTAssertNotNil(phone.app.room(Self.quiet))
         timeEnded(1)
-        try await mock.kill()
-        try await row("Wait for me", .sent)
-        try await server(holds: ["Wait for me"], sent: [("Wait for me", true)])
+        try await server(holds: [], sent: [("Wait for me", false)])
     }
 
     func testARetryThatWaitsGoesOutAfterTheRoomWasLeft() async throws {
@@ -146,19 +158,18 @@ final class LeftWritingFlowTests: WritingFlowTestCase {
 
     func testAnotherWorkspaceWithAHeldSend() async throws {
         try await enterRoom()
-        try await mock.echo(.never)
-        try await hold("Meanwhile elsewhere")
+        try await holdToRefuse("Meanwhile elsewhere")
         let second = try await MockServer.start(scene: "empty")
         _ = try await phone.add(second.url)
         XCTAssertNil(phone.app.room(Self.quiet))
         XCTAssertEqual(detached, 0)
-        try await mock.answer(.send, .cut)
-        try await said(L10n.mobile_room_left_maybe_sent(room: "quiet-corner"))
+        try await refuse()
+        try await said(L10n.mobile_room_left_not_sent(room: "quiet-corner"))
         XCTAssertEqual(detached, 1)
         timeEnded(1)
         phone.app.select(account.id)
         try await openRoom()
-        try await row("Meanwhile elsewhere", .sent)
+        try await row("Meanwhile elsewhere", .notSent)
     }
 
     func testTheBackgroundWithAHeldSend() async throws {

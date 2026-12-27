@@ -25,7 +25,7 @@ struct Mock {
     }
 
     /// Whose answers `answer` sets, and how they come from then on. `ok` also lets go what is held.
-    enum Asked: String { case options, login, rooms, avatars, history, read, sync, send }
+    enum Asked: String { case options, login, rooms, avatars, history, read, sync, message, send }
     /// `lost` and `refused`: of a send alone.
     enum How: String { case ok, hold, cut, error, lost, refused }
 

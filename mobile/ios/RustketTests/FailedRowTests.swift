@@ -17,8 +17,10 @@ final class FailedRowTests: RoomReadingTestCase {
         Records.message(id, at: Int64(id)! * 1000, body: R.plain("words"), mine: true, delivery: Self.failure)
     }
 
-    private func line(_ send: SendAvailability = .allowed) throws -> FailedLine {
-        let row = R.row(delivery: Self.failure)
+    private func line(
+        _ send: SendAvailability = .allowed, _ delivery: Delivery = FailedRowTests.failure
+    ) throws -> FailedLine {
+        let row = R.row(delivery: delivery)
         return try XCTUnwrap(RowValue(row, in: R.context(send: send)).face(startsGroup: true).failed)
     }
 
@@ -78,8 +80,10 @@ final class FailedRowTests: RoomReadingTestCase {
 
     func testTheRingIsAsHighAsTheButtons() throws {
         for size in [DynamicTypeSize.large, .accessibility5] {
-            for send in [SendAvailability.allowed, .readOnly] {
-                let line = try line(send)
+            for line in [
+                try line(), try line(.readOnly), try line(.allowed, .waiting(reason: .connection)),
+                try line(.allowed, .waiting(reason: .encryption)),
+            ] {
                 let heights = [false, true].map { isRetrying in
                     let host = UIHostingController(
                         rootView: FailedParts(line: line, id: "1", isRetrying: isRetrying) { _ in }
@@ -90,6 +94,25 @@ final class FailedRowTests: RoomReadingTestCase {
                 XCTAssertEqual(heights[0], heights[1])
             }
         }
+    }
+
+    /// One that waits for the keys of its room: the button that would do nothing keeps its place.
+    func testSendNowIsOffWhileTheKeysAreNotThere() async throws {
+        stage = try await RoomStage()
+        var frames: [CGRect] = []
+        for (reason, isOn) in [(WaitReason.nextTry, true), (.encryption, false)] {
+            let line = try line(.allowed, .waiting(reason: reason))
+            XCTAssertNil(line.reason)
+            stage.window.rootViewController = UIHostingController(
+                rootView: FailedParts(line: line, id: "1", isRetrying: false) { _ in }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading))
+            try await waitUntil("the buttons") { Ear.element("row.1.discard", in: self.stage.window) != nil }
+            let now = try element("row.1.retry").object
+            XCTAssertEqual(now.accessibilityLabel, "Send now")
+            XCTAssertEqual(now.accessibilityTraits.contains(.notEnabled), !isOn)
+            frames.append(now.accessibilityFrame)
+        }
+        XCTAssertEqual(frames[0], frames[1])
     }
 
     // On the page

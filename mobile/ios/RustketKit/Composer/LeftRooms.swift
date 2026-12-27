@@ -1,7 +1,8 @@
 import RustketCore
 
 /// The rooms of one account that were left while something of them was on its way. Each keeps its handle until that
-/// has settled, at most `OutLine.longest`; then one message tells of what did not go out.
+/// has settled, at most `OutLine.longest`, or as long as the core has something there to send by itself; then one
+/// message tells of what did not go out.
 @MainActor
 final class LeftRooms {
     @MainActor
@@ -27,7 +28,7 @@ final class LeftRooms {
 
     /// Closes the model, and the room when nothing of it is on its way.
     func take(_ model: RoomModel) {
-        guard model.writing.isWaitedFor, let opened = model.handOver(), let exit = opened.exit else {
+        guard model.writing.isWaitedFor(), let opened = model.handOver(), let exit = opened.exit else {
             return model.close()
         }
         let left = Left(opened, exit)
@@ -43,6 +44,10 @@ final class LeftRooms {
                 left.exit.ended(isGone: false)
                 self.letGo(left)
             })
+        // One handle for each room is enough, however often it is opened while a message waits.
+        for old in rooms where old !== left && old.opened.calls.rid() == opened.calls.rid() {
+            if exit.takeOver(old.exit) { letGo(old) }
+        }
         look(left)
     }
 
@@ -72,9 +77,10 @@ final class LeftRooms {
         guard rooms.contains(where: { $0 === left }), isOver || left.exit.isThrough else { return }
         if left.exit.knowsOfEnd { return gone(left) }
         let room = left.exit.snapshot()
-        // Told already: the line has heard of that timeline and has asked here.
-        guard rooms.contains(where: { $0 === left }) else { return }
+        // Told already: the line has heard of that timeline and has asked here. Or something waits again.
+        guard rooms.contains(where: { $0 === left }), isOver || left.exit.isThrough else { return }
         let end = left.exit.end()
+        if isOver, end == nil, left.exit.hasWaiting { return }
         // Before this one is let go of, which the line tells the other.
         let other = rooms.last { $0 !== left && $0.opened.calls.rid() == room.rid }
         if let end { other?.exit.inherit(end) }

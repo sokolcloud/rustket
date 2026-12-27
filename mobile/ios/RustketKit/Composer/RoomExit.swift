@@ -31,6 +31,8 @@ final class RoomExit: RoomOut {
     private struct Left {
         /// Of these rows a failure is to be told.
         var rows: Set<String>
+        /// Those that the core sends by itself, in the last timeline looked at.
+        var waiting: Set<String>
         var cameBack: LeftEnd?
         /// True: nobody waits any longer.
         let changed: @MainActor (Bool) -> Void
@@ -87,10 +89,10 @@ final class RoomExit: RoomOut {
 
     // The rows
 
-    /// The person's tap on a failed row. It waits for its turn; one for each row.
+    /// The person's tap on a row that failed or waits. It waits for its turn; one for each row.
     func retry(_ id: String) {
         let now = snapshot()
-        guard calls != nil, !line.isRetrying(id), now.failed(id) != nil, ComposerLine.of(now.header) == .field else {
+        guard calls != nil, !line.isRetrying(id), now.unsent(id) != nil, ComposerLine.of(now.header) == .field else {
             return
         }
         let place = line.takePlace(self, retry: id)
@@ -112,7 +114,7 @@ final class RoomExit: RoomOut {
             left?.rows.insert(id)
             // The line in place of the field says why, or the row stands there as before the tap; and it may have gone
             // out meanwhile, by itself.
-            guard !(error is NotWritable), !(error is TooLate), calls != nil, snapshot().failed(id) != nil else {
+            guard !(error is NotWritable), !(error is TooLate), calls != nil, snapshot().unsent(id) != nil else {
                 return
             }
             log("retry refused: \(ErrorName.of(error))")
@@ -168,6 +170,10 @@ final class RoomExit: RoomOut {
         guard calls != nil else { return }
         if (last.epoch, last.version) <= (room.epoch, room.version) { last = room }
         if line.saw(room, isFresh: false) { snapshot() }
+        // The line hears only of those that are on their way.
+        guard let old = left?.waiting, old != last.waiting else { return }
+        left?.waiting = last.waiting
+        onChange(false)
     }
 
     /// The core has ended the room.
@@ -189,30 +195,44 @@ final class RoomExit: RoomOut {
     // A room that is left
 
     /// Something of it is on its way or waits: without a handle a message would not go out, and nobody would hear of
-    /// one that fails.
-    var isWaitedFor: Bool { calls != nil && line.isBusy }
+    /// one that fails. One that the core sends by itself needs none, but its text is kept until the server has it. The
+    /// room is asked: its last timeline can be on its way to the main actor still.
+    func isWaitedFor() -> Bool { calls != nil && (snapshot().rows.contains(where: \.isWaiting) || line.isBusy) }
 
     /// `changed` runs after each change; with true when it was waited for long enough.
     func leaveRoom(_ changed: @escaping @MainActor (Bool) -> Void) {
         page = nil
-        left = Left(rows: line.onItsWay, changed: changed)
+        left = Left(rows: line.onItsWay.union(last.waiting), waiting: last.waiting, changed: changed)
         line.waitsWithoutPage()
+    }
+
+    /// Of an earlier handle of the same room, of which nothing is on its way any more: it can be let go of then.
+    func takeOver(_ other: RoomExit) -> Bool {
+        guard let old = other.left, !line.isBusy else { return false }
+        left?.rows.formUnion(old.rows)
+        if let end = old.cameBack { left?.add(end) }
+        return true
     }
 
     func onChange(_ isOver: Bool) { left?.changed(isOver) }
 
     /// Nothing of this handle is on its way or waits.
     var isThrough: Bool {
-        !line.holds(self) && !(left?.rows.contains { line.isSending($0) } ?? false)
+        !line.holds(self) && !hasWaiting && !(left?.rows.contains { line.isSending($0) } ?? false)
     }
 
-    /// What of it is to be told now; nil: nothing.
-    func end() -> LeftEnd? {
+    /// The core sends something of it by itself. That may take hours, as without a network.
+    var hasWaiting: Bool { left.map { !$0.rows.isDisjoint(with: last.waiting) } ?? false }
+
+    /// What of it is to be told now; nil: nothing. `isGone`: the room is, and what waited there with it.
+    func end(isGone: Bool = false) -> LeftEnd? {
         var end = left?.cameBack
         // Not waited for any longer: at its call it may have gone out, before that it has not.
         if line.holds(self) { end = LeftEnd.worse(end, isCalling ? .maybeSent : .notSent) }
         for row in last.rows where left?.rows.contains(row.id) == true && row.delivery != .sent {
-            end = LeftEnd.worse(end, row.isFailed && !row.maybeSent ? .notSent : .maybeSent)
+            // The list says it of the room.
+            if row.isWaiting, !isGone { continue }
+            end = LeftEnd.worse(end, row.isUnsent && !row.maybeSent ? .notSent : .maybeSent)
         }
         return end
     }
@@ -220,7 +240,7 @@ final class RoomExit: RoomOut {
     /// As `end()`, when the core has just ended the room. The line is not asked: it would call the row settled.
     func endOfRoom() -> (name: String, end: LeftEnd?) {
         if let now = calls?.snapshot(), (last.epoch, last.version) <= (now.epoch, now.version) { last = now }
-        return (last.header.name, end())
+        return (last.header.name, end(isGone: true))
     }
 
     /// Of an earlier handle of the same room, which was left as well: it is told once.

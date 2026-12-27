@@ -136,6 +136,7 @@ struct FailureCase: Decodable {
         "fileHashMismatch": .fileHashMismatch, "fileKeyMissing": .fileKeyMissing, "imageTooLarge": .imageTooLarge,
         "filesMustBeEncrypted": .filesMustBeEncrypted, "callsNoProvider": .callsNoProvider,
         "callsNotEnabled": .callsNotEnabled, "callOver": .callOver, "callLinkRefused": .callLinkRefused,
-        "forwardRefused": .forwardRefused, "other": .other,
+        "forwardRefused": .forwardRefused, "maybeEncrypted": .maybeEncrypted,
+        "encryptionUnknown": .encryptionUnknown, "other": .other,
     ]
 }
