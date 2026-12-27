@@ -35,6 +35,9 @@ internal class FakeLoop : Loop {
         return Loop.Timer { timers -= due }
     }
 
+    /** Whether something waits for this moment. */
+    fun waitsFor(at: Long): Boolean = timers.any { it.at == at }
+
     fun <R> on(block: () -> R): R = executor.submit(Callable(block)).get(WAIT_MS, TimeUnit.MILLISECONDS)
 
     /** Moves the clock, and what fell due comes late. */
@@ -129,6 +132,10 @@ internal enum class Act { WELL, CANNOT, WAIT, HANG, LIE, SHORT, CRASH, MARK, VAN
 internal class FakePicture(val name: String) {
     @Volatile
     var freed = false
+
+    /** The number of the frame in it. */
+    @Volatile
+    var holds = 0
 }
 
 /** The system with a picture process that answers, dies, hangs or lies as told by [act]. */
@@ -188,6 +195,7 @@ internal class FakeSystem(private val loop: FakeLoop, override val old: Boolean 
         val connects = starts ?: return null
         val process = Process(events, 100 + processes.size)
         processes += process
+        mostAlive.accumulateAndGet(processes.count { !it.dead }, ::maxOf)
         if (connects) events.connected(process)
         return DecoderSystem.Bound {
             unbound.incrementAndGet()
@@ -221,6 +229,46 @@ internal class FakeSystem(private val loop: FakeLoop, override val old: Boolean 
         override fun drop() = Unit
     }
 
+    val films = CopyOnWriteArrayList<FakeFilm>()
+
+    /** What becomes of the picture named at its frame so-and-so, from 1 on; and what that frame says. */
+    @Volatile
+    var actAt: (String, Int) -> Act = { _, _ -> Act.WELL }
+
+    @Volatile
+    var frameAt: (String, Int) -> Wire.Frame = { _, _ -> Wire.Frame(FRAME_MS, last = false) }
+
+    /** The frames asked for, in their order. */
+    val asked = CopyOnWriteArrayList<String>()
+
+    /** The most processes alive at once. */
+    val mostAlive = AtomicInteger()
+
+    override fun film(size: Wire.Size) = FakeFilm(size).also { films += it }
+
+    /** The process writes the number of its frame into it. */
+    class FakeFilm(val size: Wire.Size) : DecoderSystem.Film<FakePicture> {
+        @Volatile
+        var holds = 0
+
+        @Volatile
+        var closed = false
+        val pictures = listOf(FakePicture("one"), FakePicture("other"))
+        private var at = 0
+
+        override fun take(): FakePicture {
+            check(!closed && pictures.none { it.freed })
+            at = 1 - at
+            return pictures[at].also { it.holds = holds }
+        }
+
+        override fun close() {
+            closed = true
+        }
+
+        override fun free() = pictures.forEach { it.freed = true }
+    }
+
     override fun free(picture: FakePicture) {
         picture.freed = true
     }
@@ -239,6 +287,7 @@ internal class FakeSystem(private val loop: FakeLoop, override val old: Boolean 
         var bound = true
         private val ends = CopyOnWriteArrayList<FakePipe.End>()
         private val sources = ConcurrentHashMap<Int, ByteArray>()
+        private val playing = ConcurrentHashMap<Int, FakeFilm>()
         private var mark: FakePipe.End? = null
 
         fun die() {
@@ -302,8 +351,41 @@ internal class FakeSystem(private val loop: FakeLoop, override val old: Boolean 
                     waitUntil { sources.containsKey(args[0] as Int) }
                     intArrayOf(Wire.OK, 100, 100)
                 }
+                Wire.PLAY -> {
+                    val name = name(args[0] as Int)
+                    order += name
+                    playing[args[0] as Int] = args[3] as FakeFilm
+                    act(key(args[0]), name, act(name)) ?: intArrayOf(Wire.OK)
+                }
+                Wire.FRAME -> {
+                    val film = playing.getValue(args[0] as Int)
+                    val name = name(args[0] as Int)
+                    film.holds++
+                    asked += "$name ${film.holds}"
+                    val frame = frameAt(name, film.holds)
+                    act(key(args[0]), name, actAt(name, film.holds)) ?: intArrayOf(Wire.OK, frame.ms, if (frame.last) 1 else 0)
+                }
                 else -> decode(key(args[0]).also { samples += args[1] as Int }, name(args[0] as Int), take(args[5]), args[3] as Int)
             }
+        }
+
+        /** null: it goes well. */
+        private fun act(session: Any, name: String, act: Act): IntArray? {
+            when (act) {
+                Act.WELL -> return null
+                Act.CANNOT -> return intArrayOf(Wire.CANNOT)
+                Act.LIE -> return intArrayOf(Wire.OK, -1, 0)
+                Act.WAIT -> hang(session) { name in released }
+                Act.HANG -> hang(session) { false }
+                Act.CRASH -> {
+                    records[pid] = loop.now()
+                    die()
+                }
+                Act.MARK -> die(Wire.MARK_MEMORY)
+                else -> die()
+            }
+            if (dead) throw Broke()
+            return null
         }
 
         private fun name(id: Int) = String(sources[id] ?: ByteArray(0)).trimEnd('.')
@@ -348,6 +430,10 @@ internal class FakeSystem(private val loop: FakeLoop, override val old: Boolean 
 
         private fun well(side: Int) = intArrayOf(Wire.OK, side, side, Wire.CONFIG_8888, 1)
     }
+
+    companion object {
+        const val FRAME_MS = 40
+    }
 }
 
 /** A decoder of bitmaps whose picture process the system refuses: it counts who wanted it. */
@@ -362,6 +448,8 @@ internal class NoDecoderSystem : DecoderSystem<android.graphics.Bitmap> {
     override fun file(file: File) = throw IOException()
 
     override fun sheet(shape: Wire.Shape) = throw IOException()
+
+    override fun film(size: Wire.Size) = throw IOException()
 
     override fun free(picture: android.graphics.Bitmap) = Unit
 

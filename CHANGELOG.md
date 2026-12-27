@@ -184,6 +184,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is not possible with secrets kept in memory only.
 - Android app: when a server did not confirm a sign-out, or was removed, the device's
   push token is replaced.
+- Android app: moving pictures (GIF, WebP) in the viewer are decoded in a separate, isolated
+  process, as all other pictures are: a broken one can no longer end the app, and large
+  ones play more smoothly.
 
 ## [0.6.0] - 2026-12-25
 

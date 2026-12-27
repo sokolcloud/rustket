@@ -1341,8 +1341,8 @@ class AccessibilityGuardTest {
         assertTrue(bar.contains("maxLines = 2,"))
         assertTrue(bar.contains("if (playing) R.string.mobile_viewer_pause else R.string.mobile_viewer_play"))
         // Animations off in the system: a moving picture starts only at a tap.
-        assertTrue(viewer.contains("if (ValueAnimator.areAnimatorsEnabled()) (drawable as? Animatable)?.start()"))
-        assertTrue(viewer.contains("playing = moving?.playing,"))
+        assertTrue(viewer.contains("decoder?.player(plays = ValueAnimator.areAnimatorsEnabled())"))
+        assertTrue(viewer.contains("playing = playing,"))
         val files = ui("Files.kt")
         assertTrue(files.contains("core.background { keep(ref != null, file?.path?.let(::File), target)?.let(core::post) }"))
         assertTrue(files.contains("text = { DialogText { Text(str(R.string.mobile_files_no_app)) } },"))

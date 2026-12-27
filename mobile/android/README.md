@@ -1336,6 +1336,30 @@ no push.
   send sheet shows the mark of the file's kind until its small picture comes (`smallPicture`), and sends
   without it.
 
+What moves in the viewer, a GIF or a WebP by its type and by what its header says
+(`PictureHeader.moving`), plays from Android 9 on in a second such process (`MovingPictureService`,
+`:moving`), so that it neither holds up the other pictures nor is blamed for them; before that its first
+frame is shown.
+
+- The app asks for one frame after the other (`Wire.PLAY`, `Wire.FRAME`; `decoder/Player`). The process draws
+  each, at most 1280 px on its longer side, into one piece of memory that the app made and mapped
+  before it handed it over, and says how long it is to be seen (kept between 10 ms and 10 s; none given is
+  not the end). The app copies it into one of two bitmaps of its own, the one that nobody draws any more:
+  a frame the screen did not draw is not written over, and no more are asked for. A late one is followed
+  by the next, never by several at once.
+- One picture plays at a time, and the process goes with it: at once when the person goes on to another
+  picture, leaves the viewer or the app, and after a minute of pause. Back again, or at a tap, it plays from its first
+  frame, the last one staying until then; one that was paused waits for the tap. With "Remove animations" only the first
+  frame is asked for until a tap.
+- 5 s for a frame. When the process ends over it, it plays once more from the start; the second time its last frame
+  stays, or the still picture from `:pictures`, without a word and without a play button. After an end that nothing
+  explains, or without a process, the button is there: a tap tries again. Its still picture is judged by
+  itself. An end during a pause is no matter.
+- A file that does not move after all ("cannot" from the process) is shown as a still picture.
+- `Animated` hands its callback to the drawable at every draw: the drawable holds it weakly, and in
+  a release build R8 drops a field nobody reads. Without it no frame has a time. The tests on a device run a
+  debug build, so play a GIF in the release package after a change there.
+
 What a decoder that was taken over could still do: draw a wrong picture, also in place of a later one,
 until the process is let go; use the processor until its time is up; see the pictures that come
 after, of other rooms and accounts too, and the path and name of a file that was handed over opened (the
@@ -1346,9 +1370,8 @@ Still decoded in the app itself, under the header check (App structure, `Picture
 (`HeifHere`, by the platform's own test of the first box and its brands, `Wire.isHeif`: a file that only
 resembles one goes to the process; the system reads them in its media services, which an isolated
 process cannot reach; one at a time, given up after 30 s; while one is stuck the others are the file they
-are, in the viewer "not now" with "Retry"), also those of the viewer and the send sheet;
-and what moves in the viewer, a GIF or a WebP by its type and by what its header says
-(`PictureHeader.moving`). One the viewer cannot play is a still picture from the process.
+are, in the viewer "not now" with "Retry"), also those of the viewer and the send sheet. Nothing else:
+`DecoderGuardTest` holds that only `decoder/PlatformWork` names a decoder of the system.
 
 The camera app writes its picture straight into the app's outgoing directory and may keep that file open:
 it can change the file after the header check, also while the process reads it, and before it is sent.
@@ -1385,8 +1408,8 @@ not exported, paths limited to `rustket/downloads` and `rustket/outgoing` in
   download's `content_type` with `PictureRoutes`' rules (SVG and non-images are never decoded:
   the file's actions instead), then by what the file's header says of the memory a decode holds
   (`PictureFrames`, below) and the bounds the picture process reads after it, sampled down by powers of two so that
-  neither side passes 4096 px. The decoding runs in that process (The picture process). A GIF or WebP that moves
-  plays in the app through `ImageDecoder` from API 28, still below. A photo stands as it was taken in the
+  neither side passes 4096 px. The decoding runs in that process (The picture process), and a GIF or WebP that moves
+  plays in one of its own from API 28 (`decoder/Player`, `FramePainter`), still below. A photo stands as it was taken in the
   row, the viewer, the send sheet and as an avatar: `PlatformWork` turns the finished picture by its
   EXIF tag (all eight values), which `ExifTurn` reads: the one entry in the first directory of the first
   block of a JPEG, PNG or WebP, never with the platform's `ExifInterface` (it reads the whole file and

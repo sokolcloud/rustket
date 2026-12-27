@@ -29,7 +29,7 @@ internal sealed interface Decoded<out T> {
  * and when the app's screens are hidden. All state lives on [loop]; the conversations run on [threads].
  */
 internal class DecoderLink<T : Any>(
-    private val system: DecoderSystem<T>,
+    private val system: DecoderSystem<*>,
     private val loop: Loop,
     private val threads: Executor,
     private val idleMs: Long,
@@ -38,9 +38,19 @@ internal class DecoderLink<T : Any>(
     private val changed: () -> Unit,
     /** A file that rested may run again. */
     private val restEnded: (String) -> Unit,
+    parallel: Int = DecoderPolicy.PARALLEL,
 ) {
-    class Job<T : Any>(file: String, val request: PictureRequest, private val free: (T) -> Unit, private val answer: (Decoded<T>) -> Unit) :
-        DecoderPolicy.Ticket(file, request.heavy, request.asked, request.front) {
+    class Job<T : Any>(
+        file: String,
+        val request: PictureRequest,
+        /** How long it may still run once its caller went; null: to its end. */
+        val lastMs: Long?,
+        private val free: (T) -> Unit,
+        /** Whether it came out so well that nothing is held against its file any more. */
+        val well: (T) -> Boolean = { true },
+        private val answer: (Decoded<T>) -> Unit,
+        val talk: (Line) -> Ended<T>,
+    ) : DecoderPolicy.Ticket(file, request.heavy, request.asked, request.front) {
         /** Its caller went. */
         internal var left = false
         private var answered = false
@@ -48,6 +58,10 @@ internal class DecoderLink<T : Any>(
         internal fun finish(result: Decoded<T>) {
             if (!left && !answered) answer(result) else (result as? Decoded.Picture)?.let { free(it.picture) }
             answered = true
+        }
+
+        internal fun free(ended: Ended<T>) {
+            (ended as? Ended.Done)?.let { free(it.picture) }
         }
     }
 
@@ -57,7 +71,7 @@ internal class DecoderLink<T : Any>(
     }
 
     private inner class Child(val bound: DecoderSystem.Bound, val remote: Remote, val pid: Int, val since: Long, val mark: DecoderSystem.PipeEnd) {
-        val running = ArrayList<Job<T>>()
+        val running = LinkedHashMap<Job<T>, Line>()
 
         /** What it had in hand when it ended, or did not bring to an end. */
         val broken = ArrayList<Job<T>>()
@@ -75,7 +89,7 @@ internal class DecoderLink<T : Any>(
         var stuck: Loop.Timer? = null
     }
 
-    private val policy = DecoderPolicy(loop::now, system.old)
+    private val policy = DecoderPolicy(loop::now, system.old, parallel)
     private val ids = java.util.concurrent.atomic.AtomicInteger()
     private val buffers = ThreadLocal<ByteBuffer>()
 
@@ -108,6 +122,8 @@ internal class DecoderLink<T : Any>(
     /** Whether a picture handed over now is decoded: the app is on the screen and the process can be had. */
     val available: StateFlow<Boolean> = availableFlow.asStateFlow()
 
+    fun now(): Long = loop.now()
+
     /** Conversations begun, and the process of the last one (tests). */
     @Volatile
     var sessions = 0
@@ -135,13 +151,14 @@ internal class DecoderLink<T : Any>(
 
     /**
      * The caller of [job] went: it leaves the queue, or its picture is freed when it comes. The one a person
-     * looked at may take long: after [LAST_MS] more its process goes, and what else ran there runs again.
+     * looked at may take long: after [Job.lastMs] more its process goes, and what else ran there runs again.
      */
     fun leave(job: Job<T>) = loop.post {
         job.left = true
         policy.leave(job)
         val c = child
-        if (job.request.front && c != null && job in c.running) loop.later(LAST_MS) { if (job in c.running) end(c, End.LetGo) }
+        if (job.lastMs == null || c == null || job !in c.running) return@post
+        if (job.lastMs == 0L) end(c, End.LetGo) else loop.later(job.lastMs) { if (job in c.running) end(c, End.LetGo) }
     }
 
     /** A picture may follow soon: the process starts beside its download. */
@@ -319,18 +336,18 @@ internal class DecoderLink<T : Any>(
     }
 
     private fun run(c: Child, job: Job<T>) {
-        c.running += job
         c.files += job.file
         sessions++
         var timer: Loop.Timer? = null
         // A number is used once: a late one-way call must not close the session after it.
-        val session = Session(system, c.remote, ids.incrementAndGet(), job.request, policy.endedAlone(job.file), loop::now, ::buffer) { ms ->
+        val line = Line(c.remote, ids.incrementAndGet(), policy.endedAlone(job.file), loop::now, ::buffer, loop::later) { ms ->
             timer?.cancel()
             timer = ms?.let { loop.later(it) { if (job in c.running) end(c, End.Blamed(job)) } }
         }
+        c.running[job] = line
         try {
             threads.execute {
-                val ended = session.run()
+                val ended = job.talk(line)
                 loop.post { back(c, job, ended) }
             }
         } catch (_: OutOfMemoryError) {
@@ -344,9 +361,9 @@ internal class DecoderLink<T : Any>(
         buffers.get()?.takeIf { it.capacity() >= bytes } ?: ByteBuffer.allocateDirect(bytes).also(buffers::set)
 
     private fun back(c: Child, job: Job<T>, ended: Ended<T>) {
-        if (!c.running.remove(job)) {
+        if (c.running.remove(job) == null) {
             // Given up long ago; its thread is there again.
-            (ended as? Ended.Done)?.let { system.free(it.picture) }
+            job.free(ended)
             stuckThreads--
             review()
             return pump()
@@ -354,7 +371,7 @@ internal class DecoderLink<T : Any>(
         when (ended) {
             is Ended.Done, Ended.Cannot, Ended.Passing -> {
                 c.useful = c.useful || ended != Ended.Passing
-                val woke = policy.finished(job, well = ended is Ended.Done)
+                val woke = policy.finished(job, well = ended is Ended.Done && job.well(ended.picture))
                 job.finish(
                     when (ended) {
                         is Ended.Done -> Decoded.Picture(ended.picture)
@@ -404,6 +421,7 @@ internal class DecoderLink<T : Any>(
         }
         c.mark.close()
         c.bound.unbind()
+        c.running.values.forEach(Line::stop)
         if (why != End.LetGo) {
             ends++
             lastEnd = c.why
@@ -416,7 +434,7 @@ internal class DecoderLink<T : Any>(
         judged = c
         c.stuck = loop.later(STUCK_MS) {
             stuckThreads += c.running.size
-            c.broken += c.running
+            c.broken += c.running.keys
             c.running.clear()
             judge(c)
         }

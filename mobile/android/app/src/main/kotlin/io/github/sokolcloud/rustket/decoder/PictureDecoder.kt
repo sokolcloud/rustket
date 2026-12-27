@@ -3,6 +3,7 @@ package io.github.sokolcloud.rustket.decoder
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import java.util.concurrent.Executor
@@ -33,10 +34,16 @@ class PictureDecoder<T : Any> internal constructor(
     log: (String) -> Unit,
     events: PictureDecoderEvents,
     private val heif: HeifHere<T>,
+    /** The way to the process of what moves; null: nothing plays. */
+    private val films: DecoderSystem<T>? = null,
 ) {
     private val free: (T) -> Unit = system::free
+    private val pictures = system
 
-    internal val link = DecoderLink(system, loop, threads, idleMs, log, events::availableChanged, events::restEnded)
+    internal val link = DecoderLink<T>(system, loop, threads, idleMs, log, events::availableChanged, events::restEnded)
+
+    /** One picture plays at a time, in a process that goes with it. What it does is no matter for [available]. */
+    internal val moving = films?.let { DecoderLink<Boolean>(it, loop, threads, idleMs = 0, { line -> log("moving, $line") }, {}, {}, parallel = 1) }
 
     /** False while the app's screens are hidden, and while the picture process cannot be had. */
     val available: StateFlow<Boolean> get() = link.available
@@ -49,13 +56,22 @@ class PictureDecoder<T : Any> internal constructor(
         if (Wire.isHeif(request.source.head())) return heif.picture(request)
         val file = request.source.id()
         return suspendCancellableCoroutine { caller ->
-            val job = DecoderLink.Job(file, request, free) { result: Decoded<T> ->
-                caller.resume(result) { _, late, _ -> (late as? Decoded.Picture)?.let { free(it.picture) } }
-            }
+            val job = DecoderLink.Job<T>(
+                file, request, if (request.front) DecoderLink.LAST_MS else null, free,
+                answer = { result -> caller.resume(result) { _, late, _ -> (late as? Decoded.Picture)?.let { free(it.picture) } } },
+                talk = { Session(pictures, it, request).run() },
+            )
             caller.invokeOnCancellation { link.leave(job) }
             link.submit(job)
         }
     }
+
+    /**
+     * Plays a GIF or a WebP that moves ([PictureRequest.side]: the longer side it is brought to); null: nothing plays
+     * here. [plays]: at once, else it shows its first frame.
+     */
+    internal fun player(plays: Boolean, request: (asked: Boolean) -> PictureRequest): Player<T>? =
+        if (films == null || moving == null) null else Player(moving, films, plays, request)
 
     /** A picture may follow soon. */
     fun expect() = link.expect()
@@ -64,10 +80,16 @@ class PictureDecoder<T : Any> internal constructor(
     fun asked() = link.asked()
 
     /** The app's first screen is there. */
-    fun shown() = link.shown()
+    fun shown() {
+        link.shown()
+        moving?.shown()
+    }
 
     /** The app's last screen went. */
-    fun hidden() = link.hidden()
+    fun hidden() {
+        link.hidden()
+        moving?.hidden()
+    }
 
     companion object {
         /** The decoder over [service], a [PictureService]. */
@@ -76,6 +98,7 @@ class PictureDecoder<T : Any> internal constructor(
             events: PictureDecoderEvents,
             service: Class<out PictureService> = PictureService::class.java,
             smallPipes: Boolean = false,
+            moving: Class<out PictureService> = MovingPictureService::class.java,
         ): PictureDecoder<Bitmap> {
             val low = context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
             val loop = SystemLoop()
@@ -87,6 +110,8 @@ class PictureDecoder<T : Any> internal constructor(
                 log = { Log.i(TAG, it) },
                 events = events,
                 heif = HeifHere(loop, free = Bitmap::recycle, decode = ::decodeHere),
+                // The system plays them from Android 9 on.
+                films = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) AndroidDecoderSystem(context.applicationContext, moving) else null,
             )
         }
 

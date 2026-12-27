@@ -20,6 +20,9 @@ internal interface DecoderSystem<T : Any> {
     /** An empty picture to be filled from the top. */
     fun sheet(shape: Wire.Shape): Sheet<T>
 
+    /** Memory both processes hold, for the frames of a picture that plays; from Android 9 on. */
+    fun film(size: Wire.Size): Film<T>
+
     /** Frees a picture nobody waits for any more. */
     fun free(picture: T)
 
@@ -59,6 +62,18 @@ internal interface DecoderSystem<T : Any> {
         fun ready(ms: Long): Boolean
     }
 
+    /** One whole frame in memory that the picture process writes too, and the app's own two pictures of it, shown by turns. An argument of [Remote]. */
+    interface Film<T> : Closeable {
+        /** The frame that lies there now, in the picture that [take] did not give the last time. */
+        fun take(): T
+
+        /** The memory goes; the pictures stay. */
+        override fun close()
+
+        /** The pictures go; nobody draws them any more. */
+        fun free()
+    }
+
     interface Sheet<T> {
         /** [rows] rows from [top] on, at the start of [from]. */
         fun put(from: ByteBuffer, top: Int, rows: Int)
@@ -75,7 +90,7 @@ internal interface DecoderSystem<T : Any> {
  * the copy) is another exception.
  */
 internal interface Remote {
-    /** [args] are ints, longs and ends of pipes. */
+    /** [args] are ints, longs, ends of pipes and [DecoderSystem.Film]s. */
     fun ask(code: Int, vararg args: Any): IntArray
 
     /** One-way. */

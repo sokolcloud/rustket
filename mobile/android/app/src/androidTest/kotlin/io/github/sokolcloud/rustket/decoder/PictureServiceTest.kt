@@ -226,8 +226,8 @@ class PictureServiceTest {
         smallPicture(StagedCopy(file, "a", type, file.length()), target, decoder)
 
     /** As the viewer asks: the process reads the app's file itself. */
-    private fun PictureDecoder<Bitmap>.viewed(bytes: ByteArray, type: String?, asked: Boolean = false): Viewed = onDisk(bytes) { file ->
-        val own = ViewerFileDecoder(LocalFile(file.path, type, bytes.size.toLong()), this, asked)
+    private fun PictureDecoder<Bitmap>.viewed(bytes: ByteArray, type: String?, asked: Boolean = false, still: Boolean = false): Viewed = onDisk(bytes) { file ->
+        val own = ViewerFileDecoder(LocalFile(file.path, type, bytes.size.toLong()), this, asked, still)
         runBlocking { withTimeout(120_000) { ViewerRules.decode(type, own, Viewed.FileOnly, Viewed.Gone) } }
     }
 
@@ -546,18 +546,20 @@ class PictureServiceTest {
         assertEquals(0, decoder.link.ends)
     }
 
-    /** One picture in a file of the kind that may move is decoded in the process; one that does move is played by the app, as before. */
+    /** What may move by its bytes has a player ([MovingPictureTest]); everything else is a still picture, whatever its type. */
     @Test
-    fun onlyWhatMovesIsDecodedInTheApp() {
+    fun onlyWhatMayMoveHasAPlayer() {
         val decoder = decoder()
         // 1×1, two frames; without the second it is a still picture.
         val head = "GIF89a".toByteArray() + byteArrayOf(1, 0, 1, 0, 0x80.toByte(), 0, 0, 0, 0, 0, -1, -1, -1)
         val frame = byteArrayOf(0x21, 0xF9.toByte(), 4, 0, 10, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0)
         val end = byteArrayOf(0x3B)
-        assertTrue(decoder.viewed(head + frame + end, "image/gif") is Viewed.Still)
-        assertEquals(1, decoder.link.sessions)
-        val two = decoder.viewed(head + frame + frame + end, "image/gif")
-        assertTrue("$two", if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) two is Viewed.Moving && decoder.link.sessions == 1 else two is Viewed.Still)
+        val plays = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+        for (file in listOf(head + frame + end, head + frame + frame + end)) {
+            assertTrue(if (plays) decoder.viewed(file, "image/gif") is Viewed.Moving else decoder.viewed(file, "image/gif") is Viewed.Still)
+            assertTrue(decoder.viewed(file, "image/gif", still = true) is Viewed.Still)
+        }
+        assertEquals("nothing runs before the player does", 0, decoder.moving?.sessions ?: 0)
         // By its bytes, not by the type it was sent with.
         val sessions = decoder.link.sessions
         val jpeg = picture(40, 30, alpha = false).file(Bitmap.CompressFormat.JPEG)

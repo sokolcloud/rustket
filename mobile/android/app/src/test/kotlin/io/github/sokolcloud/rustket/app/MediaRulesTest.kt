@@ -336,7 +336,11 @@ class MediaRulesTest {
         assertTrue(viewer.contains("var zoom by remember(painter, media)"))
         // One picture decoded at a time: the next one's file makes a new holder, whose predecessor is stopped and freed.
         assertEquals(1, Regex("""decodeForViewer\(f, """).findAll(viewer).count())
-        assertTrue(viewer.contains("val viewed = remember(ref, done) {"))
+        assertTrue(viewer.contains("val viewed = remember(ref, done, still) {"))
+        // What moves plays only while its screen is started, and only the picture on it; left, its frames go.
+        assertTrue(viewer.contains("var asStill by remember(ref, done) {"))
+        assertTrue(Regex("""LaunchedEffect\(moving, lifecycle\) \{[^}]*repeatOnLifecycle\(Lifecycle\.State\.STARTED\) \{\s+launch \{ painter\.follow\(\) \}\s+withContext\(Dispatchers\.Default\) \{ player\.run\(""").containsMatchIn(viewer))
+        assertTrue(viewer.contains("DisposableEffect(moving) { onDispose { moving?.first?.clear() } }"))
         // The next picture's own download from the first look on (DownloadStateTest).
         assertEquals(1, Regex("collectAsStateWithLifecycle").findAll(source("ui/Files.kt").substringAfter("fun downloadState(")).count())
         assertTrue(source("ui/Files.kt").contains("val state = downloadState(flow)"))

@@ -3,16 +3,9 @@ package io.github.sokolcloud.rustket.ui
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.ImageDecoder
-import android.graphics.drawable.Animatable
-import android.graphics.drawable.Animatable2
-import android.graphics.drawable.AnimatedImageDrawable
-import android.graphics.drawable.Drawable
 import android.net.ConnectivityManager
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import androidx.annotation.RequiresApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,7 +36,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -66,9 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.InputMode
@@ -136,14 +126,17 @@ import io.github.sokolcloud.rustket.decoder.Decoded as InProcess
 import io.github.sokolcloud.rustket.decoder.PictureDecoder
 import io.github.sokolcloud.rustket.decoder.PictureRequest
 import io.github.sokolcloud.rustket.decoder.PictureSource
+import io.github.sokolcloud.rustket.decoder.Player
 import io.github.sokolcloud.rustket.decoder.Wire
 import java.io.File
 import java.io.FileNotFoundException
-import java.io.IOException
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** The viewer's picture once decoded. */
 internal sealed interface Decoded {
@@ -154,8 +147,8 @@ internal sealed interface Decoded {
         val image = bitmap.asImageBitmap()
     }
 
-    /** A moving picture (GIF, WebP on API 28+), played while shown. */
-    class Moving(val drawable: Drawable) : Decoded
+    /** A GIF or WebP that may move (API 28+): [player] says whether it does, once it runs. */
+    class Moving(val player: Player<Bitmap>) : Decoded
 
     /** Not a raster picture this viewer decodes, too large, broken or out of memory: the file's actions instead. */
     data object FileOnly : Decoded
@@ -167,22 +160,16 @@ internal sealed interface Decoded {
     data class NotNow(val noProcess: Boolean) : Decoded
 }
 
-/** A header too large for the viewer ([ViewerRules.plan]), seen by the animated decoder. */
-private class TooLarge : RuntimeException()
-
-/** A GIF or WebP of one picture, seen by the animated decoder before it decoded any of it. */
-private class NotMoving : RuntimeException()
-
 /**
  * [file] for [ViewerRules.decode]: a still picture is decoded, sampled down, in the picture process
- * ([decoder]; HEIC and AVIF as [PictureDecoder] says), which reads the file itself; a GIF or WebP that moves in the
- * app through `ImageDecoder` where it can play them, and as a still picture where that one fails.
- * [asked]: a person tapped for it.
+ * ([decoder]; HEIC and AVIF as [PictureDecoder] says), which reads the file itself; a GIF or WebP that moves
+ * is played by a process of its own, unless a [still] picture is wanted of it. [asked]: a person tapped for it.
  */
 internal class ViewerFileDecoder(
     private val file: LocalFile,
     private val decoder: PictureDecoder<Bitmap>?,
     private val asked: Boolean = false,
+    private val still: Boolean = false,
 ) : ViewerDecoder<Decoded> {
     private val header by lazy { FileBytes.header(file.path) }
 
@@ -191,11 +178,8 @@ internal class ViewerFileDecoder(
     override fun header(): PictureHeader = header
 
     override suspend fun decode(plan: (width: Int, height: Int) -> ViewerDecode.Decode?): Decoded? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && ViewerRules.moves(file.contentType, header)) moving(plan)?.let { return it }
-        val side = ViewerRules.MAX_DECODED
-        val request = PictureRequest(PictureSource.OnDisk(File(file.path)), header.heavy, PictureFrames.limit(), side, asked, front = true) { w, h ->
-            plan(w, h)?.let { Wire.Plan(it.sample, Wire.VIEW, side, small = false) }
-        }
+        if (!still && ViewerRules.moves(file.contentType, header)) player(plan)?.let { return Decoded.Moving(it) }
+        val request = request(ViewerRules.MAX_DECODED, asked, plan)
         val answer = decoder?.decode(request) ?: InProcess.NoDecoder
         if (answer !is InProcess.Picture && !exists()) throw FileNotFoundException()
         return when (answer) {
@@ -206,26 +190,19 @@ internal class ViewerFileDecoder(
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.P)
-    private fun moving(plan: (width: Int, height: Int) -> ViewerDecode.Decode?): Decoded? = try {
-        val drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(File(file.path))) { into, info, _ ->
-            if (!info.isAnimated) throw NotMoving()
-            into.setTargetSampleSize((plan(info.size.width, info.size.height) ?: throw TooLarge()).sample)
+    private fun request(side: Int, asked: Boolean, plan: (width: Int, height: Int) -> ViewerDecode.Decode?) =
+        PictureRequest(PictureSource.OnDisk(File(file.path)), header.heavy, PictureFrames.limit(), side, asked, front = true) { w, h ->
+            plan(w, h)?.let { Wire.Plan(it.sample, Wire.VIEW, side, small = false) }
         }
-        (drawable as? AnimatedImageDrawable)?.let { Decoded.Moving(it) }
-    } catch (_: TooLarge) {
-        Decoded.FileOnly
-    } catch (_: IOException) {
-        // The still picture, if anything.
-        null
-    } catch (_: RuntimeException) {
-        null
-    }
+
+    /** It plays at once, unless the person switched animations off in the system. */
+    private fun player(plan: (width: Int, height: Int) -> ViewerDecode.Decode?): Player<Bitmap>? =
+        decoder?.player(plays = ValueAnimator.areAnimatorsEnabled()) { asked -> request(Wire.PLAYED, asked, plan) }
 }
 
 /** [file] decoded for the viewer, off the main thread ([ViewerRules.decode]): never an SVG, never what is not a picture, never the end of the process. */
-private suspend fun decodeForViewer(file: LocalFile, decoder: PictureDecoder<Bitmap>?, retry: ViewerRetry): Decoded =
-    ViewerRules.decode(file.contentType, ViewerFileDecoder(file, decoder, retry.asked), Decoded.FileOnly, Decoded.Gone)
+private suspend fun decodeForViewer(file: LocalFile, decoder: PictureDecoder<Bitmap>?, retry: ViewerRetry, still: Boolean): Decoded =
+    ViewerRules.decode(file.contentType, ViewerFileDecoder(file, decoder, retry.asked, still), Decoded.FileOnly, Decoded.Gone)
         // Without a process the tap still stands.
         .also { if ((it as? Decoded.NotNow)?.noProcess != true) retry.ran() }
 
@@ -233,8 +210,6 @@ private suspend fun decodeForViewer(file: LocalFile, decoder: PictureDecoder<Bit
 private fun free(d: Decoded) {
     if (d is Decoded.Still) d.bitmap.recycle()
 }
-
-private val MAIN = Handler(Looper.getMainLooper())
 
 /**
  * The still picture of [viewed], and [thumb] in its size while the bitmap is dropped: one painter all
@@ -250,75 +225,42 @@ private class StillPainter(private val viewed: ViewedPicture<Decoded>, private v
     }
 }
 
-/**
- * Draws a [Drawable] as a Compose painter: an animated one plays while remembered, unless the
- * person switched animations off in the system; [toggle] stops and starts it.
- */
-private class DrawablePainter(private val drawable: Drawable) : Painter(), RememberObserver {
-    private var frames by mutableIntStateOf(0)
+private val MAIN = Handler(Looper.getMainLooper())
 
-    private val callback = object : Drawable.Callback {
-        override fun invalidateDrawable(who: Drawable) {
-            frames++
-        }
+/** The frames of [player] as they come ([follow]). */
+private class FramePainter(private val player: Player<Bitmap>) : Painter() {
+    private var frame by mutableStateOf<Player.Frame<Bitmap>?>(null)
 
-        override fun scheduleDrawable(who: Drawable, what: Runnable, `when`: Long) {
-            MAIN.postAtTime(what, `when`)
-        }
+    /** The last one [Player.drawn] was told of. */
+    private var told: Player.Frame<Bitmap>? = null
 
-        override fun unscheduleDrawable(who: Drawable, what: Runnable) {
-            MAIN.removeCallbacks(what)
-        }
-    }
-
-    /** Whether it plays now (an animation with an end stops by itself). */
-    var playing by mutableStateOf(false)
+    /** Of its own, and the same for all frames: what is laid out by it is not laid out for each. */
+    override var intrinsicSize: Size by mutableStateOf(Size.Unspecified)
         private set
 
-    private val played = object : Animatable2.AnimationCallback() {
-        // Posted: it may come after the next start or stop, so what holds now counts.
-        override fun onAnimationStart(d: Drawable?) = look()
-
-        override fun onAnimationEnd(d: Drawable?) = look()
-    }
-
-    private fun look() {
-        playing = (drawable as? Animatable)?.isRunning == true
-    }
-
-    fun toggle() {
-        val a = drawable as? Animatable ?: return
-        if (a.isRunning) a.stop() else a.start()
-        look()
-    }
-
-    override val intrinsicSize: Size
-        get() = Size(drawable.intrinsicWidth.toFloat(), drawable.intrinsicHeight.toFloat())
+    /** The first frame is there. */
+    val begun: Boolean get() = intrinsicSize != Size.Unspecified
 
     override fun DrawScope.onDraw() {
-        // Read so that each new frame draws again.
-        frames
-        drawIntoCanvas { canvas ->
-            drawable.setBounds(0, 0, size.width.roundToInt(), size.height.roundToInt())
-            drawable.draw(canvas.nativeCanvas)
-        }
+        val frame = frame ?: return
+        drawImage(frame.picture.asImageBitmap(), dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()))
+        // After this pass, which hands over what is drawn now, nobody reads the frame before any more.
+        if (told !== frame) MAIN.post { player.drawn(frame) }
+        told = frame
     }
 
-    override fun onRemembered() {
-        drawable.callback = callback
-        (drawable as? Animatable2)?.registerAnimationCallback(played)
-        if (ValueAnimator.areAnimatorsEnabled()) (drawable as? Animatable)?.start()
-        look()
+    /** Shows each frame; the next one is not written before this one was drawn. */
+    suspend fun follow() = player.frame.filterNotNull().collect {
+        frame = it
+        intrinsicSize = Size(it.picture.width.toFloat(), it.picture.height.toFloat())
+        player.shows(it)
     }
 
-    override fun onForgotten() = stop()
-
-    override fun onAbandoned() = stop()
-
-    private fun stop() {
-        (drawable as? Animatable2)?.unregisterAnimationCallback(played)
-        (drawable as? Animatable)?.stop()
-        drawable.callback = null
+    /** Draws nothing from here on; the pictures go. */
+    fun clear() {
+        frame = null
+        intrinsicSize = Size.Unspecified
+        player.clear()
     }
 }
 
@@ -370,7 +312,10 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
     val latestThumb by rememberUpdatedState(thumbBitmap)
     // Without a thumbnail there is nothing to stay with: the file's actions then.
     val retry = remember(ref, done) { ViewerRetry(decoder?.available ?: emptyFlow()) }
-    val viewed = remember(ref, done) {
+    // What was to move and showed not even a first frame: its still picture, and the player for its button.
+    var asStill by remember(ref, done) { mutableStateOf<Player<Bitmap>?>(null) }
+    val still = asStill != null
+    val viewed = remember(ref, done, still) {
         ViewedPicture<Decoded>(
             { it is Decoded.Still },
             ::free,
@@ -382,19 +327,30 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
     LaunchedEffect(viewed, lifecycle) {
         val f = done ?: return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            viewed.whileStarted { Decoding.keepOrFree(Dispatchers.Default, ::free) { decodeForViewer(f, decoder, retry) } }
+            viewed.whileStarted { Decoding.keepOrFree(Dispatchers.Default, ::free) { decodeForViewer(f, decoder, retry, still) } }
         }
     }
-    val decoded = viewed.decoded
+    val moving = (asStill ?: (viewed.decoded as? Decoded.Moving)?.player)?.takeUnless { place.gone }?.let { p -> remember(p) { FramePainter(p) to p } }
+    LaunchedEffect(moving, lifecycle) {
+        val (painter, player) = moving ?: return@LaunchedEffect
+        // Left or stopped, its process ends at once; back again it begins anew, its last frame staying until then.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            launch { painter.follow() }
+            withContext(Dispatchers.Default) { player.run(still = { asStill = player }) }
+        }
+    }
+    DisposableEffect(moving) { onDispose { moving?.first?.clear() } }
+    val plays = moving?.first?.takeIf { it.begun }
+    val playing = moving?.second?.button?.collectAsStateWithLifecycle()?.value
+    // Nothing yet, as long as it is not known to move.
+    val decoded = viewed.decoded.takeUnless { it is Decoded.Moving }
     var bar by rememberSaveable { mutableStateOf(true) }
-    val moving = (decoded as? Decoded.Moving)?.takeUnless { place.gone }?.let { d -> remember(d) { DrawablePainter(d.drawable) } }
-
     // "Retry" goes while it tries: a screen reader is sent to the next failure, which it would cut off itself.
     val failureStop = rememberReaderStop()
     var tries by remember(ref) { mutableIntStateOf(0) }
     var tried by remember(ref) { mutableIntStateOf(0) }
     val failed = state as? DownloadState.Failed
-    val notNow = viewed.putOff
+    val notNow = viewed.putOff && plays == null
     val why = failed?.let { tr(it.error) } ?: if (notNow) str(R.string.mobile_viewer_not_now) else null
     val reader = rememberTouchExploration()
     val say = rememberSay()
@@ -417,23 +373,22 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black).padding(padding)) {
-        val picture = if (place.gone) null else when (val d = decoded) {
+        val picture = if (place.gone) null else plays ?: when (decoded) {
             is Decoded.Still -> remember(viewed) { StillPainter(viewed) { latestThumb } }
-            is Decoded.Moving -> moving
             Decoded.FileOnly, Decoded.Gone -> null
             // Put off, it is not the answer that stays.
-            is Decoded.NotNow, null -> thumbBitmap?.let { remember(it) { BitmapPainter(it) } }
+            is Decoded.Moving, is Decoded.NotNow, null -> thumbBitmap?.let { remember(it) { BitmapPainter(it) } }
         }
         // One call for all three, also without one: the next picture takes the place and the focus of the last.
         Zoomable(picture ?: NoPicture, media, place, turn, stay = { turner?.stay() }, onTap = { bar = !bar })
         if (place.gone) {
             OnBlack(str(R.string.room_timeline_image_gone), modifier = Modifier.align(Alignment.Center).padding(24.dp))
-        } else if (decoded == Decoded.FileOnly) {
+        } else if (plays == null && decoded == Decoded.FileOnly) {
             NotAPicture(media, actor)
-        } else if (decoded == Decoded.Gone) {
+        } else if (plays == null && decoded == Decoded.Gone) {
             FileGone(onDownload = startDecodable)
         }
-        if (!place.gone && (decoded == null || viewed.dropped)) {
+        if (!place.gone && plays == null && (decoded == null || viewed.dropped)) {
             // Over the thumbnail white words need a ground of their own.
             val worded = state is DownloadState.Running || state is DownloadState.Failed || notNow
             Column(
@@ -471,14 +426,14 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
                 }
             }
         }
-        if (bar || place.gone || decoded == Decoded.FileOnly || decoded == Decoded.Gone) {
+        if (bar || place.gone || plays == null && (decoded == Decoded.FileOnly || decoded == Decoded.Gone)) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.align(Alignment.TopCenter)) {
                 MediaBar(
                     media.name,
                     actor.takeUnless { place.gone },
                     onBack = { core.back(screen) },
-                    playing = moving?.playing,
-                    onPlayPause = { moving?.toggle() },
+                    playing = playing,
+                    onPlayPause = { moving?.second?.toggle() },
                 )
                 if (where != null) UnderBar(where)
                 when (place.older) {

@@ -2,17 +2,26 @@ package io.github.sokolcloud.rustket.decoder
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.ColorSpace
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
 import android.media.MediaDataSource
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import android.os.SystemClock
 import android.system.Os
 import android.system.OsConstants
 import androidx.annotation.RequiresApi
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
 import java.io.FileDescriptor
+import java.io.FileInputStream
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import kotlin.math.max
 
 /** A picture's file where it is decoded. */
@@ -30,11 +39,20 @@ internal interface Decoding {
 
     /** The finished picture of [plan], upright, 8888 or 565 in sRGB, for [Wire.VIEW] also 8888 in Display P3; null when it cannot be decoded. */
     fun picture(from: Raw, plan: Wire.Plan): Bitmap?
+
+    /** The moving picture, brought to [size]; null when it does not move. */
+    fun moving(from: Raw, size: Wire.Size): Moving?
+}
+
+/** A picture that plays, a frame at a time. */
+internal interface Moving {
+    /** Draws the frame that is due onto [canvas], which holds nothing. Its time counts from when this was called. */
+    fun draw(canvas: Canvas): Wire.Frame
 }
 
 /**
- * The platform's decoders. Nothing else in the app names them but the viewer for a picture that
- * moves, and only the picture process ([PictureService]) and [HeifHere] call this.
+ * The platform's decoders. Nothing else in the app names them, and only the picture processes
+ * ([PictureService]) and [HeifHere] call this.
  */
 internal object PlatformWork : Decoding {
     private fun decode(from: Raw, options: BitmapFactory.Options): Bitmap? = when (from) {
@@ -81,6 +99,80 @@ internal object PlatformWork : Decoding {
         val middle = Bitmap.createBitmap(scaled, (scaled.width - side) / 2, (scaled.height - side) / 2, side, side)
             .also { if (it !== scaled) scaled.recycle() }
         return upright(middle, from)
+    }
+
+    /** From Android 9 on. Whatever has one frame only is left before any of it is decoded. */
+    override fun moving(from: Raw, size: Wire.Size): Moving? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        var gif = false
+        val drawable = try {
+            ImageDecoder.decodeDrawable(ImageDecoder.createSource(held(from))) { decoder, info, _ ->
+                if (!info.isAnimated) throw Still()
+                gif = info.mimeType == "image/gif"
+                // The process can have no other bitmap.
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setTargetColorSpace(Strips.SRGB)
+                decoder.setTargetSize(size.width, size.height)
+            }
+        } catch (_: Still) {
+            null
+        }
+        return (drawable as? AnimatedImageDrawable)?.let { Animated(it, gif) }
+    }
+
+    private class Still : RuntimeException()
+
+    /** All bytes of the file. An isolated process may map a file it was given from Android 10 on. */
+    private fun held(from: Raw): ByteBuffer = when (from) {
+        is Raw.Bytes -> ByteBuffer.wrap(from.bytes)
+        is Raw.Open -> {
+            val size = Os.fstat(from.file).st_size
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // Not closed: the descriptor is the session's.
+                FileInputStream(from.file).channel.map(FileChannel.MapMode.READ_ONLY, 0, size)
+            } else {
+                if (size > MOST_READ) throw IOException("too large")
+                val bytes = ByteArray(size.toInt())
+                var at = 0
+                while (at < bytes.size) {
+                    val n = Os.pread(from.file, bytes, at, bytes.size - at, at.toLong())
+                    if (n <= 0) throw IOException("cut short")
+                    at += n
+                }
+                ByteBuffer.wrap(bytes)
+            }
+        }
+    }
+
+    private const val MOST_READ = 32L shl 20
+
+    /** It decodes each next frame as it is drawn, and says through its callback when it wants to be drawn again. */
+    @RequiresApi(Build.VERSION_CODES.P)
+    private class Animated(private val drawable: AnimatedImageDrawable, private val gif: Boolean) : Moving {
+        private var inMs: Long? = null
+
+        // The drawable holds it weakly, and R8 drops a field that nothing reads: [draw] does.
+        private val callback = object : Drawable.Callback {
+            override fun invalidateDrawable(who: Drawable) = Unit
+
+            override fun scheduleDrawable(who: Drawable, what: Runnable, `when`: Long) {
+                // Whole milliseconds, rounded down: drawn a moment too early it would show the same frame again.
+                inMs = `when` - SystemClock.uptimeMillis() + 1
+            }
+
+            override fun unscheduleDrawable(who: Drawable, what: Runnable) = Unit
+        }
+
+        init {
+            drawable.start()
+        }
+
+        override fun draw(canvas: Canvas): Wire.Frame {
+            inMs = null
+            drawable.callback = callback
+            drawable.draw(canvas)
+            return FrameTime.of(drawable.isRunning, inMs, gif)
+        }
     }
 
     /**

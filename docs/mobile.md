@@ -7277,8 +7277,10 @@ workspace version, Android X.Y.Z can be tagged only between the desktop's
   to replace a build: tag the next build number.
 - Before the tag, by hand: `./gradlew connectedDebugAndroidTest` on emulators
   of API 34 and 36, and of API 26 as well when `decoder/` of the Android app
-  changed. CI starts no emulator, so nothing about the real picture process
-  (`mobile/android/README.md`, The picture process) is proven there.
+  changed. CI starts no emulator, so nothing about the real picture processes
+  (`mobile/android/README.md`, The picture process) is proven there. When `decoder/`
+  changed, also play a GIF in the viewer of the release package: the tests run a
+  debug build, and R8 can take from a release what holds a frame's time.
 
 ### What a build records
 

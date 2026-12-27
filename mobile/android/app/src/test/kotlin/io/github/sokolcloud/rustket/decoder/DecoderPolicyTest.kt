@@ -215,6 +215,30 @@ class DecoderPolicyTest {
         }
     }
 
+    /** Its process has nobody else in it. */
+    @Test
+    fun aMovingPictureIsConvictedByStrikesOnly() {
+        val moving = DecoderPolicy({ time }, old = false, parallel = 1)
+        repeat(20) {
+            moving.runInto(End.Unexplained, "gif", asked = true)
+            moving.drain()
+            time += DecoderPolicy.WINDOW_MS + DecoderPolicy.REST_MS
+            assertFalse(moving.isConvicted("gif"))
+        }
+        // The one the person went on from ends for the next.
+        repeat(3) { assertEquals(emptyList<Verdict>(), moving.runInto(End.LetGo, "left")).also { moving.drain() } }
+        assertFalse(moving.isSuspect("left"))
+        moving.runInto(End.Crashed, "bad")
+        val next = moving.put("next")
+        moving.put("third")
+        assertEquals(next, moving.startNext())
+        assertNull("one at a time", moving.next())
+        moving.finished(next, well = false)
+        moving.finished(moving.startNext()!!, well = false)
+        moving.ended(End.Crashed, listOf(moving.startNext()!!))
+        assertEquals(listOf(Verdict.CONVICTED), moving.settled().map { it.second })
+    }
+
     @Test
     fun anUnexplainedEndIsTriedOnceMoreAloneThenRests() {
         assertEquals(emptyList<Verdict>(), policy.runInto(End.Unexplained, "large"))

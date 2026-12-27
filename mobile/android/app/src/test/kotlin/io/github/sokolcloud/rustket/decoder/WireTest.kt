@@ -68,6 +68,32 @@ class WireTest {
     }
 
     @Test
+    fun aMovingPicturesAnswersAreChecked() {
+        assertEquals(Wire.Answer.Said(Unit), Wire.playing(intArrayOf(Wire.OK)))
+        assertEquals(Wire.Answer.Cannot, Wire.playing(intArrayOf(Wire.CANNOT)))
+        for (lie in listOf(intArrayOf(), intArrayOf(0), intArrayOf(Wire.OK, 1), intArrayOf(Wire.CANNOT, 0))) assertEquals(Wire.Answer.Lie, Wire.playing(lie))
+        assertEquals(Wire.Answer.Said(Wire.Frame(70, last = false)), Wire.frame(intArrayOf(Wire.OK, 70, 0)))
+        assertEquals(Wire.Answer.Said(Wire.Frame(0, last = true)), Wire.frame(intArrayOf(Wire.OK, 0, 1)))
+        assertEquals(Wire.Answer.Cannot, Wire.frame(intArrayOf(Wire.CANNOT)))
+        for (lie in listOf(intArrayOf(), intArrayOf(Wire.OK), intArrayOf(Wire.OK, 70), intArrayOf(Wire.OK, -1, 0), intArrayOf(Wire.OK, 70, 2), intArrayOf(Wire.OK, 70, 0, 0), intArrayOf(3, 70, 0))) {
+            assertEquals(lie.toList().toString(), Wire.Answer.Lie, Wire.frame(lie))
+        }
+    }
+
+    @Test
+    fun aMovingPictureIsPlayedAt1280AtMost() {
+        fun played(w: Int, h: Int) = Wire.played(Wire.Size(w, h), Wire.PLAYED).let { it.width to it.height }
+        assertEquals(1280 to 720, played(1920, 1080))
+        assertEquals(720 to 1280, played(1080, 1920))
+        // Not halved for a little too much, never made larger.
+        assertEquals(1280 to 1280, played(1300, 1300))
+        assertEquals(1280 to 40, played(1280, 40))
+        assertEquals(1 to 1, played(1, 1))
+        assertEquals(1280 to 1, played(65_535, 1))
+        assertEquals(1280 to 1280, played(Int.MAX_VALUE, Int.MAX_VALUE))
+    }
+
+    @Test
     fun heicAndAvifNeverGoToThePictureProcess() {
         for (brand in listOf("heic", "mif1", "msf1", "hevc", "avif", "avis")) assertTrue(brand, Wire.isHeif(box(brand)))
         // By any of its brands, as the platform.

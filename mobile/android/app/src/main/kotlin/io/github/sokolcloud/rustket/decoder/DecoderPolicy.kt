@@ -32,7 +32,12 @@ internal sealed interface End {
  * [old]: Android 8.0 and 8.1, where the system tells nothing of an end: one picture at a
  * time, no second try after an end that nothing explains, and a rest that only a tap ends.
  */
-internal class DecoderPolicy(private val now: () -> Long, private val old: Boolean) {
+internal class DecoderPolicy(
+    private val now: () -> Long,
+    private val old: Boolean,
+    /** So many run at once. */
+    private val parallel: Int = PARALLEL,
+) {
     /**
      * One request for the picture of [file] ([FileId]); [asked]: a person tapped for it, which lets it run through a rest
      * once; [front]: a person looks at it alone, so it goes before the others.
@@ -102,7 +107,7 @@ internal class DecoderPolicy(private val now: () -> Long, private val old: Boole
     /** The picture to start now: one a person looks at alone, light ones, heavy ones one by one, then suspects, each alone. */
     fun next(): Ticket? {
         val at = now()
-        if (running.size >= (if (old || at < slowUntil) 1 else PARALLEL) || running.any { it.alone }) return null
+        if (running.size >= (if (old || at < slowUntil) 1 else parallel) || running.any { it.alone }) return null
         val (suspects, others) = waiting.partition { files[it.file]?.suspect == true }
         val heavyRuns = running.any { it.heavy }
         val may = others.filter { !it.heavy || !heavyRuns }

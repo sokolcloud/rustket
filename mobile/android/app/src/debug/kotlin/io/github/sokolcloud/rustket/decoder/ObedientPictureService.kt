@@ -1,6 +1,7 @@
 package io.github.sokolcloud.rustket.decoder
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Process
 import android.system.Os
 import android.system.OsConstants
@@ -15,9 +16,10 @@ import java.net.Socket
 
 /**
  * Debug builds only, for the tests on a device: a picture process that does what a word behind the
- * end of a small PNG tells it (`PictureServiceTest`), and decodes any other picture as usual.
+ * end of a small PNG tells it (`PictureServiceTest`), and decodes any other picture as usual. The
+ * word for one that moves stands behind its end as if it were a PNG's, the number of a frame before it.
  */
-internal class ObedientPictureService : PictureService() {
+internal open class ObedientPictureService : PictureService() {
     override val decoding: Decoding = object : Decoding {
         override fun bounds(from: Raw): Wire.Size? = PlatformWork.bounds(from)
 
@@ -43,6 +45,33 @@ internal class ObedientPictureService : PictureService() {
                 }
             }
             return PlatformWork.picture(from, plan)
+        }
+
+        override fun moving(from: Raw, size: Wire.Size): Moving? {
+            val plays = PlatformWork.moving(from, size) ?: return null
+            val at = word(from).substringBefore(' ').toIntOrNull() ?: return plays
+            val said = word(from).substringAfter(' ')
+            var drawn = 0
+            return object : Moving {
+                override fun draw(canvas: Canvas): Wire.Frame {
+                    if (++drawn == at) {
+                        when (said) {
+                            "die" -> {
+                                Process.sendSignal(Process.myTid(), 11)
+                                Thread.sleep(60_000)
+                            }
+                            "hang" -> while (true) Thread.sleep(1_000)
+                            "throw" -> throw NoSuchMethodError()
+                            "vanish" -> {
+                                Process.killProcess(Process.myPid())
+                                Thread.sleep(60_000)
+                            }
+                            "lie" -> return Wire.Frame(-1, last = false)
+                        }
+                    }
+                    return plays.draw(canvas)
+                }
+            }
         }
     }
 
@@ -77,3 +106,6 @@ internal class ObedientPictureService : PictureService() {
         const val OPAQUE = 0xFF shl 24
     }
 }
+
+/** The same for what moves, which has a process of its own. */
+internal class ObedientMovingService : ObedientPictureService()

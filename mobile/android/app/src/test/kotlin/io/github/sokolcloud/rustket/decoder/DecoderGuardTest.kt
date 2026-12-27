@@ -27,14 +27,7 @@ class DecoderGuardTest {
 
     @Test
     fun thePlatformsDecodersAreNamedInOnePlace() {
-        // The viewer still plays what moves in the app, and only that.
-        assertEquals(setOf("PlatformWork.kt", "ViewerScreen.kt"), naming(decoders))
-        val viewer = sources.entries.single { it.key.name == "ViewerScreen.kt" }.value.lines().filterNot { it.startsWith("import ") }.joinToString("\n")
-        assertEquals(setOf("ImageDecoder", "AnimatedImageDrawable"), decoders.findAll(viewer).map { it.value }.toSet())
-        assertEquals(1, Regex("""ImageDecoder\.decode\w+\(""").findAll(viewer).count())
-        assertTrue("if (!info.isAnimated) throw NotMoving()" in viewer.substringAfter("private fun moving("))
-        assertEquals(listOf("if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && ViewerRules.moves(file.contentType, header)) moving(plan)?.let { return it }"),
-            viewer.lines().map(String::trim).filter { "moving(plan)" in it })
+        assertEquals(setOf("PlatformWork.kt"), naming(decoders))
         assertEquals(
             setOf("PlatformWork.kt", "PictureService.kt", "HeifHere.kt", "ObedientPictureService.kt"),
             naming(Regex("""\bPlatformWork\b""")),
@@ -45,6 +38,13 @@ class DecoderGuardTest {
         for ((file, code) in sources) {
             if (file.parentFile?.name == "decoder" && "ImageDecoder" in code) assertTrue(file.name, "ALLOCATOR_SOFTWARE" in code)
         }
+    }
+
+    /** Else a release build loses it at the first garbage collection, and every frame with it its time: the tests on a device run a debug build. */
+    @Test
+    fun whoTellsAFramesTimeIsHeldWhileItPlays() {
+        val draw = sources.entries.single { it.key.name == "PlatformWork.kt" }.value.substringAfter("override fun draw(canvas: Canvas)").substringBefore("return ")
+        assertTrue("drawable.callback = callback" in draw)
     }
 
     @Test
@@ -63,13 +63,16 @@ class DecoderGuardTest {
 
     @Test
     fun everyPictureServiceIsIsolated() {
-        for ((path, name) in listOf("src/main" to ".decoder.PictureService", "src/debug" to ".decoder.ObedientPictureService")) {
+        for ((path, names) in listOf("src/main" to listOf("PictureService", "MovingPictureService"), "src/debug" to listOf("ObedientPictureService", "ObedientMovingService"))) {
             val manifest = file("$path/AndroidManifest.xml").readText().replace(Regex("""<!--[\s\S]*?-->"""), "")
             val services = Regex("""<service\b[^>]*>""").findAll(manifest).map { it.value }.filter { ".decoder." in it }.toList()
-            assertEquals(1, services.size)
-            assertTrue("\"$name\"" in services.single())
-            assertTrue("android:isolatedProcess=\"true\"" in services.single())
-            assertTrue("android:exported=\"false\"" in services.single())
+            assertEquals(names.map { ".decoder.$it" }, services.map { it.substringAfter("android:name=\"").substringBefore('"') })
+            for (service in services) {
+                assertTrue("android:isolatedProcess=\"true\"" in service)
+                assertTrue("android:exported=\"false\"" in service)
+            }
+            // What moves neither holds up the other pictures nor is blamed for them.
+            assertEquals(2, services.map { it.substringAfter("android:process=\"").substringBefore('"') }.toSet().size)
         }
     }
 

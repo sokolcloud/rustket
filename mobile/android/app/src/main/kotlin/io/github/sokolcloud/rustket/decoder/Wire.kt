@@ -24,6 +24,12 @@ internal object Wire {
     /** One-way: session. */
     const val CLOSE = 5
 
+    /** session, width, height, the memory both sides hold for one frame of that size: status ([CANNOT]: also what does not move). */
+    const val PLAY = 6
+
+    /** session: status, how long it is to be seen in ms, whether it is the last. It lies in the memory [PLAY] brought. */
+    const val FRAME = 7
+
     const val OK = 1
 
     /** The picture cannot be decoded; the process is well. */
@@ -54,6 +60,10 @@ internal object Wire {
 
     const val SOURCE_MS = 5_000L
     const val OPEN_MS = 5_000L
+    const val FRAME_MS = 5_000L
+
+    /** The longer side a moving picture is played at. */
+    const val PLAYED = 1_280
 
     /** How long a picture of [w]×[h] may take by its [rule], the reading of its pixels included. */
     fun decodeMs(w: Int, h: Int, rule: Int): Long =
@@ -94,6 +104,29 @@ internal object Wire {
     }
 
     data class Size(val width: Int, val height: Int)
+
+    /** The size at which a moving picture of [size] is played: its longer side at most [side]. */
+    fun played(size: Size, side: Int): Size {
+        val longer = maxOf(size.width, size.height)
+        if (longer <= side) return size
+        fun by(it: Int) = (it.toLong() * side / longer).toInt().coerceAtLeast(1)
+        return Size(by(size.width), by(size.height))
+    }
+
+    /** Whether it plays. */
+    fun playing(reply: IntArray): Answer<Unit> = when {
+        reply.contentEquals(intArrayOf(CANNOT)) -> Answer.Cannot
+        reply.contentEquals(intArrayOf(OK)) -> Answer.Said(Unit)
+        else -> Answer.Lie
+    }
+
+    data class Frame(val ms: Int, val last: Boolean)
+
+    fun frame(reply: IntArray): Answer<Frame> = when {
+        reply.contentEquals(intArrayOf(CANNOT)) -> Answer.Cannot
+        reply.size != 3 || reply[0] != OK || reply[1] < 0 || reply[2] !in 0..1 -> Answer.Lie
+        else -> Answer.Said(Frame(reply[1], reply[2] == 1))
+    }
 
     fun open(reply: IntArray): Answer<Size> = when {
         reply.contentEquals(intArrayOf(CANNOT)) -> Answer.Cannot

@@ -4,15 +4,20 @@ import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SharedMemory
 import android.os.SystemClock
 import android.system.Os
 import android.system.OsConstants
+import androidx.annotation.RequiresApi
+import androidx.core.graphics.createBitmap
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -23,6 +28,12 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
+
+/**
+ * What moves plays in a process of its own (`:moving`), for as long as the viewer shows it: it neither
+ * holds up the other pictures nor is blamed for them.
+ */
+internal class MovingPictureService : PictureService()
 
 /**
  * The picture process (`:pictures`, an isolated one: no permission, no network, no file of the
@@ -66,8 +77,46 @@ internal open class PictureService : Service() {
         @Volatile
         var size: Wire.Size? = null
 
+        @Volatile
+        var played: Played? = null
+
+        /** It plays, and nothing runs until the app asks for the next frame. */
+        val waits: Boolean get() = played != null && due.get() == 0L
+
+        fun close() {
+            file?.close()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) played?.close()
+        }
+
         /** When what runs now must have ended ([SystemClock.uptimeMillis]); 0 while nothing does. */
         val due = AtomicLong()
+    }
+
+    /** A picture that plays, and the memory its frames go into. */
+    @RequiresApi(Build.VERSION_CODES.P)
+    private class Played(private val moving: Moving, private val memory: ByteBuffer, size: Wire.Size) {
+        private val bitmap = createBitmap(size.width, size.height, colorSpace = Strips.SRGB)
+        private val canvas = Canvas(bitmap)
+        private var closed = false
+
+        @Synchronized
+        fun frame(): Wire.Frame {
+            if (closed) throw IOException("closed")
+            val since = SystemClock.uptimeMillis()
+            // Through what is see-through the frame before would show.
+            bitmap.eraseColor(Color.TRANSPARENT)
+            val frame = moving.draw(canvas)
+            memory.rewind()
+            Strips.tight(bitmap).copyPixelsToBuffer(memory)
+            val took = SystemClock.uptimeMillis() - since
+            return if (frame.ms <= 0) frame else frame.copy(ms = (frame.ms - took).coerceAtLeast(0).toInt())
+        }
+
+        @Synchronized
+        fun close() {
+            if (!closed) SharedMemory.unmap(memory)
+            closed = true
+        }
     }
 
     /** The system's own handler is left out on purpose: it would tell the person that the app has stopped, over one bad picture. */
@@ -80,7 +129,7 @@ internal open class PictureService : Service() {
 
     private val door = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-            if (code !in Wire.HELLO..Wire.CLOSE) return super.onTransact(code, data, reply, flags)
+            if (code !in Wire.HELLO..Wire.FRAME) return super.onTransact(code, data, reply, flags)
             dieQuietly()
             guarded(failed = { reply?.cannot() }) {
                 when (code) {
@@ -88,7 +137,9 @@ internal open class PictureService : Service() {
                     Wire.SOURCE -> source(data)
                     Wire.OPEN -> open(data, reply)
                     Wire.DECODE -> decode(data, reply)
-                    Wire.CLOSE -> sessions.remove(data.readInt())?.file?.close()
+                    Wire.PLAY -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) play(data, reply) else reply?.cannot()
+                    Wire.FRAME -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) frame(data, reply) else reply?.cannot()
+                    Wire.CLOSE -> sessions.remove(data.readInt())?.close()
                 }
             }
             return true
@@ -223,6 +274,40 @@ internal open class PictureService : Service() {
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun play(data: Parcel, reply: Parcel?) {
+        val session = sessions[data.readInt()]
+        val size = Wire.Size(data.readInt(), data.readInt())
+        SharedMemory.CREATOR.createFromParcel(data).use { memory ->
+            val raw = session?.raw ?: throw IOException("no session")
+            val whole = session.size ?: throw IOException("not opened")
+            session.runs(Wire.decodeMs(whole.width, whole.height, Wire.VIEW))
+            try {
+                val moving = decoding.moving(raw, size) ?: throw IOException("does not move")
+                session.played = Played(moving, memory.mapReadWrite(), size)
+            } finally {
+                session.due.set(0)
+            }
+        }
+        reply?.writeInt(Wire.OK)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun frame(data: Parcel, reply: Parcel?) {
+        val session = sessions[data.readInt()]
+        val played = session?.played ?: throw IOException("does not play")
+        session.runs(Wire.FRAME_MS)
+        opened.release()
+        val frame = try {
+            played.frame()
+        } finally {
+            session.due.set(0)
+        }
+        reply?.writeInt(Wire.OK)
+        reply?.writeInt(frame.ms)
+        reply?.writeInt(if (frame.last) 1 else 0)
+    }
+
     /** All rows of [picture] into the pipe, from the top. */
     private fun pour(picture: Bitmap, into: ParcelFileDescriptor) {
         val buffer = strips.get() ?: throw IOException("no buffer")
@@ -264,10 +349,13 @@ internal open class PictureService : Service() {
     /** What runs now ends within [ms], and the app's own clock comes first. */
     private fun Session.runs(ms: Long): Long = (SystemClock.uptimeMillis() + ms + LATER_MS).also(due::set)
 
-    /** Ends the process over its memory or its time; sleeps while no session is open. */
+    /** Ends the process over its memory or its time; sleeps while no session is open or the one that is only waits. */
     private fun watch() {
         while (true) {
-            while (sessions.isEmpty()) opened.acquire()
+            while (sessions.values.all { it.waits }) {
+                opened.acquire()
+                opened.drainPermits()
+            }
             // Not `toList()`, which fails when the only session closes meanwhile.
             val open = ArrayList(sessions.values)
             val now = SystemClock.uptimeMillis()

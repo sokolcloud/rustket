@@ -16,5 +16,10 @@
             android:exported="false"
             android:isolatedProcess="true"
             android:process=":obedient" />
+        <service
+            android:name=".decoder.ObedientMovingService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":obedientmoving" />
     </application>
 </manifest>

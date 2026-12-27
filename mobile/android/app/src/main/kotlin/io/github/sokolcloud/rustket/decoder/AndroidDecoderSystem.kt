@@ -12,10 +12,12 @@ import android.os.IBinder
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
+import android.os.SharedMemory
 import android.os.Trace
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
+import androidx.annotation.RequiresApi
 import androidx.core.graphics.createBitmap
 import java.io.File
 import java.nio.ByteBuffer
@@ -106,6 +108,11 @@ internal class AndroidDecoderSystem(
 
     override fun sheet(shape: Wire.Shape): DecoderSystem.Sheet<Bitmap> = BitmapSheet(shape)
 
+    override fun film(size: Wire.Size): DecoderSystem.Film<Bitmap> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) throw UnsupportedOperationException()
+        return SharedFilm(size)
+    }
+
     override fun free(picture: Bitmap) = picture.recycle()
 
     override fun crashed(pid: Int, since: Long): Boolean {
@@ -176,6 +183,7 @@ private class BinderRemote(private val binder: IBinder) : Remote {
                     is Int -> data.writeInt(arg)
                     is Long -> data.writeLong(arg)
                     is Descriptor -> arg.descriptor.writeToParcel(data, 0)
+                    is SharedFilm -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) arg.write(data)
                     else -> throw IllegalArgumentException()
                 }
             }
@@ -199,6 +207,38 @@ private class BinderRemote(private val binder: IBinder) : Remote {
         /** More than any answer takes. */
         const val MOST = 64
     }
+}
+
+/** Mapped before the other side has it: what that one does to its own share cannot take the app's away. */
+@RequiresApi(Build.VERSION_CODES.P)
+private class SharedFilm(private val size: Wire.Size) : DecoderSystem.Film<Bitmap> {
+    private val memory = SharedMemory.create(null, size.width * size.height * 4)
+    private val frame: ByteBuffer = try {
+        memory.mapReadOnly()
+    } catch (e: Exception) {
+        memory.close()
+        throw e
+    }
+    private val pictures = arrayOfNulls<Bitmap>(2)
+    private var at = 0
+
+    fun write(into: Parcel) = memory.writeToParcel(into, 0)
+
+    override fun take(): Bitmap {
+        at = 1 - at
+        val picture = pictures[at] ?: Strips.tight(createBitmap(size.width, size.height, colorSpace = Strips.SRGB)).also { pictures[at] = it }
+        frame.rewind()
+        picture.copyPixelsFromBuffer(frame)
+        picture.prepareToDraw()
+        return picture
+    }
+
+    override fun close() {
+        SharedMemory.unmap(frame)
+        memory.close()
+    }
+
+    override fun free() = pictures.forEach { it?.recycle() }
 }
 
 /** A bitmap filled from the top, through a strip when it is larger than the buffer. */

@@ -1,6 +1,8 @@
 package io.github.sokolcloud.rustket.decoder
 
 import java.nio.ByteBuffer
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /** What the caller wants decoded. */
 internal class PictureRequest(
@@ -39,27 +41,67 @@ internal sealed interface Ended<out T> {
     data object Broken : Ended<Nothing>
 }
 
+/** What [DecoderLink] gives a conversation. */
+internal class Line(
+    val remote: Remote,
+    val id: Int,
+    /** The system was perhaps short of memory at its last try: a [Wire.VIEW] comes at half the size. */
+    val coarser: Boolean,
+    val now: () -> Long,
+    /** One of at least so many bytes, at most [Wire.STRIP]. */
+    val buffer: (bytes: Int) -> ByteBuffer,
+    private val later: (ms: Long, block: () -> Unit) -> Loop.Timer,
+    /**
+     * Sets the time from now on by which the app lets the process go, which frees every blocked
+     * step; null: no limit.
+     */
+    val limit: (Long?) -> Unit,
+) {
+    private val lock = ReentrantLock()
+    private val changed = lock.newCondition()
+    private var turns = 0
+    private var stopped = false
+
+    /** The process goes, or nobody wants the picture any more: whoever waits here goes on. */
+    fun stop() = lock.withLock {
+        stopped = true
+        changed.signalAll()
+    }
+
+    /** What a [wait] waits for may have changed. */
+    fun look() = lock.withLock {
+        turns++
+        changed.signalAll()
+    }
+
+    /** Blocks until [left] says 0, asked again after the ms it says and at each [look]; false: stopped. */
+    fun wait(left: () -> Long): Boolean {
+        while (true) {
+            val turn = lock.withLock { if (stopped) return false else turns }
+            val ms = left()
+            if (ms <= 0) return true
+            val timer = later(ms, ::look)
+            lock.withLock { while (!stopped && turns == turn) changed.await() }
+            timer.cancel()
+        }
+    }
+}
+
 /**
  * One picture's conversation with the picture process, on one thread, blocking: the file goes
- * through a pipe, or as it lies on the disk, the size comes back, the pixels come through another pipe. Every descriptor is
- * closed however it ends. [limit] sets the time from now on by which the app lets the process go,
- * which frees every blocked step; null: no limit.
+ * through a pipe, or as it lies on the disk, and the size comes back. Every descriptor is closed however it ends.
  */
-internal class Session<T : Any>(
-    private val system: DecoderSystem<T>,
-    private val remote: Remote,
-    private val id: Int,
-    private val request: PictureRequest,
-    /** The system was perhaps short of memory at its last try: a [Wire.VIEW] comes at half the size. */
-    private val coarser: Boolean,
-    private val now: () -> Long,
-    /** One of at least so many bytes, at most [Wire.STRIP]. */
-    private val buffer: (bytes: Int) -> ByteBuffer,
-    private val limit: (Long?) -> Unit,
+internal abstract class Conversation<R : Any>(
+    protected val system: DecoderSystem<*>,
+    protected val line: Line,
+    protected val request: PictureRequest,
 ) {
-    private class Lie : Exception()
+    protected class Lie : Exception()
 
-    fun run(): Ended<T> = try {
+    protected val remote get() = line.remote
+    protected val id get() = line.id
+
+    fun run(): Ended<R> = try {
         talk()
     } catch (_: Broke) {
         Ended.Broken
@@ -70,7 +112,7 @@ internal class Session<T : Any>(
     } catch (_: OutOfMemoryError) {
         Ended.Passing
     } finally {
-        limit(null)
+        line.limit(null)
         try {
             remote.tell(Wire.CLOSE, id)
         } catch (_: Exception) {
@@ -80,19 +122,63 @@ internal class Session<T : Any>(
         }
     }
 
-    private fun talk(): Ended<T> {
-        val size = system.section("picture open") {
-            send()
-            limit(Wire.OPEN_MS)
-            Wire.open(remote.ask(Wire.OPEN, id)).said()
-        } ?: return Ended.Cannot
+    protected abstract fun talk(): Ended<R>
+
+    /** null: it cannot be decoded. */
+    protected fun open(): Wire.Size? = system.section("picture open") {
+        send()
+        line.limit(Wire.OPEN_MS)
+        Wire.open(remote.ask(Wire.OPEN, id)).said()
+    }
+
+    private fun send() = when (val source = request.source) {
+        is PictureSource.Bytes -> send(source.bytes)
+        is PictureSource.OnDisk -> system.file(source.file).use {
+            line.limit(Wire.SOURCE_MS)
+            remote.tell(Wire.SOURCE, id, request.limit, Wire.WHOLE_FILE, it)
+        }
+    }
+
+    private fun send(bytes: ByteArray) {
+        val pipe = system.pipe()
+        try {
+            line.limit(Wire.SOURCE_MS)
+            remote.tell(Wire.SOURCE, id, request.limit, bytes.size, pipe.reading)
+            pipe.reading.close()
+            var at = 0
+            try {
+                while (at < bytes.size) at += pipe.writing.write(bytes, at)
+            } catch (_: Exception) {
+                // Nobody reads: the next call says what became of it.
+            }
+        } finally {
+            pipe.close()
+        }
+    }
+
+    /** null: it cannot be decoded. */
+    protected fun <A> Wire.Answer<A>.said(): A? = when (this) {
+        is Wire.Answer.Said -> value
+        Wire.Answer.Cannot -> null
+        Wire.Answer.Lie -> throw Lie()
+    }
+}
+
+/** A still picture: its pixels come through a pipe. */
+internal class Session<T : Any>(
+    private val pictures: DecoderSystem<T>,
+    line: Line,
+    request: PictureRequest,
+) : Conversation<T>(pictures, line, request) {
+    override fun talk(): Ended<T> {
+        val size = open() ?: return Ended.Cannot
         val asked = request.plan(size.width, size.height) ?: return Ended.Cannot
-        val plan = if (coarser && asked.rule == Wire.VIEW) asked.copy(sample = asked.sample * 2) else asked
+        val plan = if (line.coarser && asked.rule == Wire.VIEW) asked.copy(sample = asked.sample * 2) else asked
         val pipe = system.pipe()
         try {
             val ms = Wire.decodeMs(size.width, size.height, plan.rule)
-            val until = now() + ms
-            limit(ms)
+            val until = line.now() + ms
+            line.limit(ms)
             val shape = system.section("picture decode") {
                 val reply = try {
                     remote.ask(Wire.DECODE, id, plan.sample, plan.rule, plan.side, if (plan.small) 1 else 0, pipe.writing)
@@ -107,35 +193,10 @@ internal class Session<T : Any>(
         }
     }
 
-    private fun send() = when (val source = request.source) {
-        is PictureSource.Bytes -> send(source.bytes)
-        is PictureSource.OnDisk -> system.file(source.file).use {
-            limit(Wire.SOURCE_MS)
-            remote.tell(Wire.SOURCE, id, request.limit, Wire.WHOLE_FILE, it)
-        }
-    }
-
-    private fun send(bytes: ByteArray) {
-        val pipe = system.pipe()
-        try {
-            limit(Wire.SOURCE_MS)
-            remote.tell(Wire.SOURCE, id, request.limit, bytes.size, pipe.reading)
-            pipe.reading.close()
-            var at = 0
-            try {
-                while (at < bytes.size) at += pipe.writing.write(bytes, at)
-            } catch (_: Exception) {
-                // Nobody reads: the next call says what became of it.
-            }
-        } finally {
-            pipe.close()
-        }
-    }
-
     /** Reads exactly the pixels of [shape], whatever the process still sends after them. */
     private fun copy(from: DecoderSystem.PipeEnd, shape: Wire.Shape, until: Long): Ended<T> {
-        val buffer = buffer(minOf(Wire.STRIP.toLong(), shape.rowBytes.toLong() * shape.height).toInt())
-        val sheet = system.sheet(shape)
+        val buffer = line.buffer(minOf(Wire.STRIP.toLong(), shape.rowBytes.toLong() * shape.height).toInt())
+        val sheet = pictures.sheet(shape)
         var whole = false
         try {
             val most = buffer.capacity() / shape.rowBytes
@@ -145,7 +206,7 @@ internal class Session<T : Any>(
                 buffer.clear()
                 buffer.limit(rows * shape.rowBytes)
                 while (buffer.hasRemaining()) {
-                    val left = until - now()
+                    val left = until - line.now()
                     if (left <= 0 || !from.ready(left)) return Ended.Late
                     if (from.read(buffer) <= 0) throw Broke()
                 }
@@ -158,12 +219,5 @@ internal class Session<T : Any>(
         } finally {
             if (!whole) sheet.drop()
         }
-    }
-
-    /** null: it cannot be decoded. */
-    private fun <R> Wire.Answer<R>.said(): R? = when (this) {
-        is Wire.Answer.Said -> value
-        Wire.Answer.Cannot -> null
-        Wire.Answer.Lie -> throw Lie()
     }
 }
