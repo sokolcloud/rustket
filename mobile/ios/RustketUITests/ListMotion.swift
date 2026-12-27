@@ -82,7 +82,11 @@ struct ListMotion {
                 // As many frames as in the step before, two in one, or one after two in one: after a long frame
                 // several steps in a row can hold two.
                 let one = old * Self.left
-                var ways = [(by: one, isDouble: isDouble), (by: one * (1 + Self.left), isDouble: true)]
+                // Two in one after two in one lie two frames apart.
+                var ways = [
+                    (by: isDouble ? one * Self.left : one, isDouble: isDouble),
+                    (by: one * (1 + Self.left), isDouble: true),
+                ]
                 if isDouble || abs(old - steps[index - 2].by * way * Self.left) > 1 {
                     ways.append((by: one * Self.left / (1 + Self.left), isDouble: false))
                 }

@@ -99,6 +99,16 @@ final class RoomWalk: WalkCase {
                 XCTAssertGreaterThan(shifted, 1, "late at \(place), a frame after it: \(by)")
             }
         }
+        // Two in one three times, each in the time of one frame, and then one: nothing is out of place.
+        for place in [5, 12, 20, 45] {
+            let late = [place: 4.0, place + 1: 1, place + 2: 1, place + 3: 1]
+            let ways = [place + 1: 2.0, place + 2: 2, place + 3: 2]
+            XCTAssertLessThanOrEqual(try fling(hangs: ways, late: late), 1, "three times after \(place)")
+            for by in [3.0, -3, 30, -30] {
+                let shifted = try fling(hangs: ways, late: late, shift: (place + 6, by), back: true)
+                XCTAssertGreaterThan(shifted, 1, "three times after \(place), a frame after it: \(by)")
+            }
+        }
         // One frame's way after the time of six, and the rest in the next one, also in the last frames of all.
         for place in [12, 45, 70, 80, 84, 88] {
             let made = try fling(hangs: [place + 1: 6], late: [place: 6, place + 1: 1])
