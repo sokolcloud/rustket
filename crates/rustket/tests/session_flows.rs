@@ -182,7 +182,7 @@ impl Rig {
             }
         };
         let ready = tokio::time::timeout(WAIT, ready).await.unwrap();
-        let ready = Message::Server(sid.clone(), generation, ready);
+        let ready = Message::Server(sid.clone(), generation, ready.into());
         let rig = Self {
             mock,
             app,
@@ -214,7 +214,11 @@ impl Rig {
 
     fn tell(&mut self, e: SessionEvent) {
         let event = ServerEvent::Event(Box::new(e));
-        self.update(Message::Server(self.sid.clone(), self.generation(), event));
+        self.update(Message::Server(
+            self.sid.clone(),
+            self.generation(),
+            event.into(),
+        ));
     }
 
     /// The app's update; its tasks run on (timers among them) and answer to
@@ -288,7 +292,9 @@ async fn a_room_sync_waits_for_a_missing_watch() {
     };
     let (sid, generation) = (rig.sid.clone(), rig.generation());
     let event = ServerEvent::Event(Box::new(resync));
-    let task = rig.app.update(Message::Server(sid, generation, event));
+    let task = rig
+        .app
+        .update(Message::Server(sid, generation, event.into()));
     let running = tokio::spawn(outputs(task));
     let delta = rig.mock.wait_request(|r| {
         r.is("GET", "/api/v1/subscriptions.get") && r.query_param("updatedSince").is_some()

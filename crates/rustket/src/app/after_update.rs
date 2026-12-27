@@ -57,6 +57,17 @@ fn client_before_session(s: &ServerState, url: &str) -> rocketchat::Result<RestC
     Ok(rest)
 }
 
+/// The sidebar keeps the open room's and thread's rows where they are.
+pub(super) fn track_open(s: &mut ServerState, prefs: &UiPrefs) {
+    let active_thread = s
+        .active_room
+        .as_ref()
+        .and_then(|r| s.rooms.get(r))
+        .and_then(|rv| rv.panel.thread_tmid());
+    s.sidebar
+        .track_active(&s.workspace, s.active_room.as_deref(), active_thread, prefs);
+}
+
 impl App {
     /// Applies pending workspace changes to derived views and fetches wanted images.
     pub(super) fn after_update(&mut self) -> Task<Message> {
@@ -246,17 +257,7 @@ impl App {
                 .progress()
                 .filter(|_| !threads_collapsed && !s.workspace.from_cache());
             s.sidebar.set_thread_progress(progress);
-            let active_thread = s
-                .active_room
-                .as_ref()
-                .and_then(|r| s.rooms.get(r))
-                .and_then(|rv| rv.panel.thread_tmid());
-            s.sidebar.track_active(
-                &s.workspace,
-                s.active_room.as_deref(),
-                active_thread,
-                &self.config.ui,
-            );
+            track_open(s, &self.config.ui);
             s.sidebar.refresh(
                 &s.workspace,
                 &self.config.ui,

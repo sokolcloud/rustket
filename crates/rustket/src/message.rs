@@ -14,7 +14,7 @@ use crate::error::Res;
 use crate::images::FetchResult;
 use crate::room;
 use crate::screens::{add_server, login};
-use crate::session::ServerEvent;
+use crate::session::Lot;
 use crate::workspace::{rail, sidebar, titlebar};
 
 /// The secret store opened at startup plus the tokens read from it.
@@ -228,8 +228,8 @@ pub enum Message {
     SidebarResized(f32),
     /// Room component message: server, session epoch, room id.
     Room(ServerId, u64, String, room::Message),
-    /// Session subscription output: server, session generation, event.
-    Server(ServerId, u64, ServerEvent),
+    /// Session subscription output: server, session generation, events.
+    Server(ServerId, u64, Lot),
     /// Tagged with the session generation and the sync's number
     /// (`rustket_core::sync::driver::Run::link`), as `Resynced`.
     InitialLoaded(ServerId, u64, u64, Res<Box<InitialData>>),

@@ -284,7 +284,7 @@ async fn forced_logout_shows_the_login_of_the_open_page() {
         let _ = app.update(Message::Server(
             sid.clone(),
             g,
-            ServerEvent::Event(Box::new(SessionEvent::ForceLogout { session_id: None })),
+            ServerEvent::Event(Box::new(SessionEvent::ForceLogout { session_id: None })).into(),
         ));
         assert!(app.servers[&sid].credentials.is_none());
         assert!(app.servers[&sid].login.is_some());
@@ -344,7 +344,7 @@ async fn background_server_logout_is_announced() {
     let _ = app.update(Message::Server(
         bg.clone(),
         g,
-        ServerEvent::Event(Box::new(SessionEvent::ForceLogout { session_id: None })),
+        ServerEvent::Event(Box::new(SessionEvent::ForceLogout { session_id: None })).into(),
     ));
     assert_eq!(app.active.as_ref(), Some(&ids[0]));
     assert_eq!(app.toasts.len(), 1);

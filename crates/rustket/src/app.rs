@@ -14,6 +14,9 @@ pub mod keyring;
 mod keys;
 mod later;
 mod links;
+mod lots;
+#[cfg(test)]
+mod lots_tests;
 mod mention_groups;
 pub mod owed;
 mod policy_state;
@@ -1044,10 +1047,27 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let flushes = matches!(message, Message::FlushImages);
+        // Dropped at the end: the session's next lot is formed after the pass.
+        let _token = match &message {
+            Message::Server(_, _, lot) => lot.token.clone(),
+            _ => None,
+        };
         let task = match self.admit(message) {
             Ok(m) => self.update_inner(m),
             Err(dropped) => dropped,
         };
+        let pass = self.pass();
+        // The frame to come may show less: looked at once after it.
+        if !flushes && self.images.is_crowded() {
+            images::VIEW_MISSES.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        Task::batch([task, pass])
+    }
+
+    /// What follows from the changes of a message: once after it, and within
+    /// a lot of a session's events where one of them asks for it
+    /// (`app/lots.rs`).
+    fn pass(&mut self) -> Task<Message> {
         self.reconcile_prefs();
         let after = self.after_update();
         let confirm = self.show_next_confirmation();
@@ -1060,11 +1080,7 @@ impl App {
             self.owed_after_update(),
         ]);
         self.drop_orphaned_read_all();
-        // The frame to come may show less: looked at once after it.
-        if !flushes && self.images.is_crowded() {
-            images::VIEW_MISSES.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        Task::batch([task, after, confirm, unused, unread])
+        Task::batch([after, confirm, unused, unread])
     }
 
     fn update_inner(&mut self, message: Message) -> Task<Message> {
@@ -1253,18 +1269,7 @@ impl App {
                 })
             }
             Message::Room(sid, epoch, rid, m) => self.on_room(sid, epoch, rid, m),
-            Message::Server(sid, generation, ev) => {
-                let current = self
-                    .servers
-                    .get(&sid)
-                    .is_some_and(|s| s.is_session(generation));
-                if !current {
-                    tracing::debug!(server = %sid, "dropping event of an old session");
-                    return Task::none();
-                }
-                let omni = self.omni_on_event(&sid, &ev);
-                Task::batch([omni, self.on_server_event(sid, ev)])
-            }
+            Message::Server(sid, generation, lot) => self.on_server_lot(sid, generation, lot),
             Message::Omni(sid, epoch, m) => self.on_omni(sid, epoch, m),
             Message::Threads(sid, epoch, m) => self.on_threads(sid, epoch, m),
             Message::Flags(sid, epoch, m) => self.on_flags(sid, epoch, m),

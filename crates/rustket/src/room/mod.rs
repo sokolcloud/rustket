@@ -1544,16 +1544,62 @@ impl RoomView {
         }
     }
 
-    /// Called after workspace changes were applied (realtime events, syncs).
-    pub fn on_changes(&mut self, changes: &Changes, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
-        ctx.workspace.note_newer(&self.rid);
-        self.timeline.follow_last_seen(ctx.workspace);
+    /// Up to where (ms) the room and its open thread were marked read.
+    #[cfg(test)]
+    pub(crate) fn marked(&self) -> (Option<i64>, Option<i64>) {
+        (self.marked_upto, self.panel.thread_marked())
+    }
+
+    /// What the read marks of the room and its open thread are decided by.
+    #[cfg(test)]
+    pub(crate) fn read_state(&self, ws: &Workspace) -> String {
+        format!(
+            "due {} readable {} announced {:?} visible {} {} thread {:?}",
+            self.wants_auto_read(ws),
+            self.was_readable,
+            self.announced,
+            self.visible,
+            self.timeline.read_state(),
+            self.panel.read_state(ws),
+        )
+    }
+
+    /// Between two events of a lot: the read marks as after a single event
+    /// ([`Self::set_visible`], [`Self::on_changes`]), as the next one may take
+    /// back what they are decided by.
+    pub fn after_event(&mut self, ctx: &mut UpdateCtx<'_>) -> Task<Message> {
+        let mut tasks = vec![self.set_visible(self.visible, ctx)];
+        let changes = ctx.workspace.pending_changes();
+        let changed = changes.rooms.contains(&self.rid);
+        let messages = changes.timelines.contains(&self.rid);
+        if messages {
+            self.timeline.follow_rows(ctx.workspace, &self.rid);
+        }
+        let thread = self.panel.thread_tmid();
+        let replies = thread.is_some_and(|t| changes.threads.contains(t));
+        self.follow_server(changed, ctx.workspace);
+        if (changed || messages) && self.wants_auto_read(ctx.workspace) {
+            tasks.push(self.mark_read(ctx));
+        }
+        if changed || (replies && ctx.workspace.settings().read_receipts_enabled()) {
+            tasks.push(self.mark_thread_read(ctx));
+        }
+        Task::batch(tasks)
+    }
+
+    /// What the server says is read here. `changed`: the room or its
+    /// subscription did.
+    fn follow_server(&mut self, changed: bool, ws: &mut Workspace) {
+        ws.note_newer(&self.rid);
+        self.timeline.follow_last_seen(ws);
+        if !changed {
+            return;
+        }
         // The server says the room is read: everything up to `ls` was seen.
         // With read receipts on an alert held by unread threads stays after
         // a read (`room_read_due`), so `ls` counts then too.
-        let receipts = ctx.workspace.settings().read_receipts_enabled();
-        if changes.rooms.contains(&self.rid)
-            && let Some(sub) = ctx.workspace.subscription(&self.rid)
+        let receipts = ws.settings().read_receipts_enabled();
+        if let Some(sub) = ws.subscription(&self.rid)
             && sub.unread == 0
             && (!sub.alert || (receipts && sub.has_unread_threads()))
             && let Some(ls) = &sub.ls
@@ -1563,16 +1609,19 @@ impl RoomView {
         // While nobody looks at the room, the unread divider follows the
         // server's `ls` (like the web's `updateSubscription`): back in the
         // room it sits above what arrived meanwhile.
-        if changes.rooms.contains(&self.rid)
-            && !self.visible
-            && ctx
-                .workspace
+        if !self.visible
+            && ws
                 .subscription(&self.rid)
                 .is_some_and(|s| s.unread > 0 || s.alert)
         {
-            let (_, seen) = self.timeline.counted_seen(ctx.workspace);
-            ctx.workspace.refresh_unread_since_past(&self.rid, seen);
+            let (_, seen) = self.timeline.counted_seen(ws);
+            ws.refresh_unread_since_past(&self.rid, seen);
         }
+    }
+
+    /// Called after workspace changes were applied (realtime events, syncs).
+    pub fn on_changes(&mut self, changes: &Changes, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
+        self.follow_server(changes.rooms.contains(&self.rid), ctx.workspace);
         // Joined after a preview the server refused to show: load the history
         // (not a first page that waits for the room watch).
         let history = if changes.rooms.contains(&self.rid)

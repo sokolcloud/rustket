@@ -160,7 +160,7 @@ fn ev(app: &App, sid: &ServerId, e: SessionEvent) -> Message {
     Message::Server(
         sid.clone(),
         app.servers[sid].generation,
-        ServerEvent::Event(Box::new(e)),
+        ServerEvent::Event(Box::new(e)).into(),
     )
 }
 
@@ -574,7 +574,8 @@ async fn stale_results_of_an_old_session_are_dropped() {
         old_epoch,
         ServerEvent::Event(Box::new(SessionEvent::LoggedOut {
             reason: "old".into(),
-        })),
+        }))
+        .into(),
     ));
     assert_eq!(signed_in(&app, &sid).as_deref(), Some("B"));
 }

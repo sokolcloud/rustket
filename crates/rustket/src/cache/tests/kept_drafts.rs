@@ -127,7 +127,7 @@ impl Env {
             reason: "expired".into(),
         };
         let e = crate::session::ServerEvent::Event(Box::new(e));
-        let _ = self.app.update(Message::Server(sid, epoch, e));
+        let _ = self.app.update(Message::Server(sid, epoch, e.into()));
     }
 
     fn login_reason(&self) -> String {

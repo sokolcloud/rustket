@@ -127,6 +127,8 @@ pub struct Timeline {
     /// re-arms the sensor (a row moved or dropped by a rebuild reports no
     /// hide, so only the current generation counts).
     unread_in_view: Option<(String, u64)>,
+    /// An own message came while scrolled up: the next pass jumps down to it.
+    jump: bool,
     /// The messages that count as seen while their read mark waits, is on its
     /// way or failed, by id, with their time (ms), and the subscription's `ls`
     /// they were counted at ([`Self::count_seen`]).
@@ -181,6 +183,7 @@ impl Timeline {
             seek: None,
             picked: None,
             unread_in_view: None,
+            jump: false,
             seen: HashMap::new(),
             seen_ls: None,
             seen_count: SeenCount::default(),
@@ -192,6 +195,16 @@ impl Timeline {
     /// longer).
     pub(crate) fn set_first_page_waits(&mut self, waits: bool) {
         self.first_page_waits = waits;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_state(&self) -> String {
+        let mut seen: Vec<_> = self.seen.iter().collect();
+        seen.sort();
+        // Set with the first of them.
+        let since = (!seen.is_empty()).then_some((self.seen_count, self.seen_ls));
+        let bottom = self.follow.at_bottom;
+        format!("seen {seen:?} {since:?} bottom {bottom}")
     }
 
     #[cfg(test)]
@@ -690,6 +703,19 @@ impl Timeline {
         self.reading.came()
     }
 
+    /// The built rows after the messages changed: with every event of a lot,
+    /// as what was in view says nothing about the rows that came after it.
+    pub(super) fn follow_rows(&mut self, ws: &rustket_core::Workspace, rid: &str) {
+        let Some(tl) = ws.timeline(rid) else {
+            return;
+        };
+        // What was in view among rows the page replaces says nothing after it.
+        if tl.has_seeded() {
+            self.unread_in_view = None;
+        }
+        self.jump |= self.follow.on_changes(tl);
+    }
+
     fn on_messages(&mut self, changes: &Changes, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
         if !changes.timelines.contains(ctx.rid) {
             return Action::none();
@@ -704,12 +730,9 @@ impl Timeline {
         }
         // The read receipts dialog's message turned read by everyone.
         let receipts = self.items.follow_receipts(ctx).task.map(Message::Item);
-        // What was in view among rows the page replaces says nothing after it.
-        if tl.has_seeded() {
-            self.unread_in_view = None;
-        }
         // An own message written while scrolled up: jump down to it.
-        let jump = self.follow.on_changes(tl);
+        self.follow_rows(ctx.workspace, ctx.rid);
+        let jump = std::mem::take(&mut self.jump);
         let place = self.reading.follow(&self.scroll_id, &self.follow, tl);
         // The rows may have moved by it.
         let look = self.reading.look(&self.scroll_id, &self.follow, Some(tl));

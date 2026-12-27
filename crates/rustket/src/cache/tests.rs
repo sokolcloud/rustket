@@ -2030,7 +2030,7 @@ impl Live {
     fn event(&mut self, e: rocketchat::SessionEvent) {
         let (sid, epoch) = (self.e.sid.clone(), self.e.s().generation);
         let e = crate::session::ServerEvent::Event(Box::new(e));
-        self.update(Message::Server(sid, epoch, e));
+        self.update(Message::Server(sid, epoch, e.into()));
     }
 
     /// The session loses its connection.

@@ -272,7 +272,7 @@ impl Desk {
     fn event(&mut self, e: SessionEvent) {
         let generation = self.app.servers[&self.sid].generation;
         let e = ServerEvent::Event(Box::new(e));
-        self.send(Message::Server(self.sid.clone(), generation, e));
+        self.send(Message::Server(self.sid.clone(), generation, e.into()));
     }
 
     /// Signed in, with the room `r1` open and one message that shows `urls`.

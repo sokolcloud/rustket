@@ -599,8 +599,8 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     every drop until it is read); one event alone passes whatever its weight, and control events
     (connection, `Degraded`, resyncs) are never dropped. The gauge bounds the session's own
     queue only: the core runner hands the events it read on through a channel of 16
-    (`runner::EVENT_BUFFER`), and on the desktop iced's own queue (about 200 messages) comes
-    after it; both count events, not weight.
+    (`runner::EVENT_BUFFER`), and on the desktop up to 64 (`session::LOT_MAX`) wait after it for
+    the app while it applies up to 64 more; all count events, not weight.
   - Before it, the DDP feed (the frames read and not yet decoded by the session, e.g. while a
     start waits for its subscriptions) holds `feed_capacity` frames that together weigh at most
     as much as one frame may (`DdpConfig::broadcast_weight` = `max_frame_weight`); a frame

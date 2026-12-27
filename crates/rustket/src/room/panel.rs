@@ -314,6 +314,22 @@ impl Panel {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn thread_marked(&self) -> Option<i64> {
+        match &self.body {
+            Some(Body::Thread(t)) => t.marked(),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn read_state(&self, ws: &Workspace) -> Option<String> {
+        match &self.body {
+            Some(Body::Thread(t)) => Some(t.read_state(ws)),
+            _ => None,
+        }
+    }
+
     /// The shown thread's composer shows a dialog: the room composer then
     /// draws none of its own (both would get every key).
     pub fn thread_dialog_shown(&self, ws: &Workspace) -> bool {

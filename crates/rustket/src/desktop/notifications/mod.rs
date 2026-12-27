@@ -862,6 +862,15 @@ impl Notifications {
         Task::future(futures::future::join_all(futs)).discard()
     }
 
+    /// The shown notifications, in a fixed order.
+    #[cfg(test)]
+    pub(crate) fn entries(&self) -> Vec<String> {
+        let entry = |(t, e): (&Target, &Entry)| format!("{t:?} {e:?}");
+        let mut all: Vec<_> = self.shown.iter().map(entry).collect();
+        all.sort();
+        all
+    }
+
     /// Number of rooms with a shown notification.
     pub fn len(&self) -> usize {
         self.shown.len()

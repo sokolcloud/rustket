@@ -288,7 +288,7 @@ impl Seat {
         self.tell(Message::Server(
             self.sid.clone(),
             generation,
-            ServerEvent::Event(Box::new(e)),
+            ServerEvent::Event(Box::new(e)).into(),
         ));
     }
 

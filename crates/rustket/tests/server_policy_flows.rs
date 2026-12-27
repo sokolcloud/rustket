@@ -335,7 +335,7 @@ async fn signed_in_managed_server_takes_the_site_name() {
         let _ = a.update(Message::Server(
             sid.clone(),
             generation,
-            ServerEvent::Event(Box::new(ev)),
+            ServerEvent::Event(Box::new(ev)).into(),
         ));
     };
     for sid in &ids {
@@ -1327,7 +1327,7 @@ async fn go_live(
     let _ = a.update(Message::Server(
         sid.clone(),
         generation,
-        ServerEvent::Ready(SessionHandle::new(Arc::new(session))),
+        ServerEvent::Ready(SessionHandle::new(Arc::new(session))).into(),
     ));
     assert!(a.servers[sid].session.is_some());
     events
@@ -1389,7 +1389,7 @@ async fn enter_phase(
     let mut events = None;
     let send = |a: &mut App, ev: ServerEvent| {
         let generation = a.servers[sid].generation;
-        let _ = a.update(Message::Server(sid.clone(), generation, ev));
+        let _ = a.update(Message::Server(sid.clone(), generation, ev.into()));
     };
     if matches!(
         phase,
@@ -2340,7 +2340,7 @@ async fn retry_connection_during_a_sync_lets_the_next_session_sync() {
         a.update(Message::Server(
             sid.clone(),
             generation,
-            ServerEvent::Event(Box::new(SessionEvent::Ready { me: Box::new(me) })),
+            ServerEvent::Event(Box::new(SessionEvent::Ready { me: Box::new(me) })).into(),
         ))
     };
 
@@ -2353,7 +2353,7 @@ async fn retry_connection_during_a_sync_lets_the_next_session_sync() {
     assert_eq!(epoch, old);
 
     // The session ends; Retry connection starts a new one.
-    let _ = a.update(Message::Server(sid.clone(), old, ServerEvent::Ended));
+    let _ = a.update(Message::Server(sid.clone(), old, ServerEvent::Ended.into()));
     let _ = a.update(Message::RetryConnection(sid.clone()));
     assert_eq!(a.servers[sid].generation, old + 1);
 

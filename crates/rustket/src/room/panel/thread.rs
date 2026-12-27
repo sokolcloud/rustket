@@ -921,6 +921,24 @@ impl Thread {
         Task::batch(tasks)
     }
 
+    #[cfg(test)]
+    pub(super) fn marked(&self) -> Option<i64> {
+        self.read_upto
+    }
+
+    #[cfg(test)]
+    pub(super) fn read_state(&self, ws: &Workspace) -> String {
+        let parent = self.parent.as_ref().map(|p| &p.message.id);
+        let due = reads::thread_read_due(
+            ws.thread(&self.tmid)
+                .is_some_and(|t| self.thread_unread(ws, t.rid())),
+            ws.settings().read_receipts_enabled(),
+            reads::newest_reply_from_others(ws, &self.tmid),
+            self.read_upto,
+        );
+        format!("{} parent {parent:?} due {due}", self.tmid)
+    }
+
     pub fn on_changes(&mut self, changes: &Changes, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
         self.items.follow_pictures(ctx);
         let viewer = self.after_viewer(ctx);

@@ -585,6 +585,20 @@ impl Sidebar {
         self.thread_progress = progress;
     }
 
+    /// How often the sections were computed or patched.
+    #[cfg(test)]
+    pub(crate) fn computed(&self) -> u64 {
+        self.sections_rev
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kept(&self) -> String {
+        format!(
+            "{:?} {:?} {:?}",
+            self.kept_unread, self.kept_unread_first, self.kept_thread
+        )
+    }
+
     /// A room opened while unread is kept as unread until another room is
     /// opened: it stays in the Unread section, and in the unread block of a
     /// section that lists unread rooms first, so reading it does not move its

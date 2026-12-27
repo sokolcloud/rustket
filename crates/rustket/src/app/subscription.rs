@@ -115,7 +115,7 @@ impl App {
             if let Some(spec) = s.spec().filter(|_| !self.is_suspended(&s.id)) {
                 subs.push(
                     session::subscription(spec)
-                        .map(|(sid, generation, ev)| Message::Server(sid, generation, ev)),
+                        .map(|(sid, generation, lot)| Message::Server(sid, generation, lot)),
                 );
             }
             subs.push(crate::e2e::subscription(s));
