@@ -33,7 +33,8 @@ Rustket is a client for team chat servers that run the Rocket.Chat server
 software. Each server is operated by an organization or community (for
 example your employer), not by us, except the demo workspace we run for
 app store reviewers. When you add a server and sign in,
-Rustket talks directly to that server: your messages, files, profile,
+Rustket talks directly to that server, or on a computer through the proxy
+that is set there or in Rustket: your messages, files, profile,
 contacts there and presence go to it and come from it. What that server
 does with your data is governed by its operator's own privacy policy and
 terms. Ask your workspace's administrators about them.
@@ -88,6 +89,9 @@ belongs to, or where you send it yourself.
   folder in your user profile, unless you choose to keep them in memory only
   (Settings, Privacy & storage). The Mac App Store version keeps them in
   memory only in that case.
+- The password of a proxy, if you enter one: in the same place as the
+  sign-in tokens. It is sent only to that proxy. The proxy's address and
+  your user name there are kept in the settings.
 - Caches: images, avatars and recent messages, so the app opens quickly
   and works briefly offline. Encrypted messages are saved only in the
   encrypted form. Unencrypted messages in an encrypted room, for example
@@ -313,6 +317,12 @@ receive notifications.
   tells your servers that you are away. It does not tell anyone that you
   are typing; Rustket on a computer does. Your servers also see the app's
   version and the kind of system it runs on.
+- On a computer, through a proxy, when one is set there or in Rustket. Its
+  operator, for example your employer, sees your IP address and which
+  servers and websites Rustket connects to. It can read what is sent only
+  if the server is used without encryption (an `http://` address), or if
+  your computer trusts a certificate of the operator that opens encrypted
+  connections.
 - To your web browser, when you open a link, sign in with an external
   provider, or start or join a video call. A call can also open in the
   calling service's own app. The website or app you open then has its own

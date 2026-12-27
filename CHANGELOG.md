@@ -23,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   none. HTTP, HTTPS and SOCKS5 proxies work; configuration scripts (PAC) and
   Windows sign-in at the proxy do not. The password is kept in the system
   keyring, and a refused one is tried again only after growing pauses, so that
-  it does not lock an account.
+  it does not lock an account. The privacy policy now says what the operator of
+  a proxy can see.
 - Android app: "Select text…" in a message's menu opens its text on a page of
   its own, where any part can be selected, copied or shared.
 
