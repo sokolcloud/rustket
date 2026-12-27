@@ -1279,6 +1279,10 @@
     <string name="room_timeline_dl_error_permission">No permission to write the file</string>
     <string name="room_timeline_empty_title">No messages yet</string>
     <string name="room_timeline_history_failed">Couldn\'t load older messages.</string>
+    <string name="room_timeline_image_gone">This picture is no longer here</string>
+    <string name="room_timeline_image_next">Next picture</string>
+    <string name="room_timeline_image_place">%2$s of %1$s</string>
+    <string name="room_timeline_image_previous">Previous picture</string>
     <string name="room_timeline_in_thread">Replied in a thread</string>
     <string name="room_timeline_in_thread_of">Replied in a thread: %1$s</string>
     <string name="room_timeline_jump_first_unread">Jump to first unread</string>

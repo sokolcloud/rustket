@@ -5,6 +5,7 @@ use crate::i18n::t;
 use chrono::Local;
 use iced::widget::{Column, button, column, container, image, progress_bar, row, space};
 use iced::{Alignment, Color, ContentFit, Element, Length, Padding, Theme, border};
+use rocketchat::ServerUrl;
 use rocketchat::models::{AttachmentField, Message, MessageAttachment, MessageUrl};
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
@@ -24,7 +25,7 @@ use rustket_core::links::{Link, host_of, leads};
 use super::fold::{self, Budget, Shown};
 use super::md::{Cx, blocks_for, format_date_with, mrkdwn_paragraph, quote};
 use super::preview::preview_handle;
-use super::{FileRef, ImageRef, RenderCtx, RenderMsg, Transfer, safe_url};
+use super::{FileRef, ImageRef, Picture, RenderCtx, RenderMsg, RenderState, Transfer, safe_url};
 
 use crate::images::is_server_avatar;
 
@@ -90,6 +91,84 @@ fn cards(a: &MessageAttachment, depth: usize) -> usize {
         0
     };
     1 + nested
+}
+
+/// The pictures of `msg` that open in the viewer, in their order: none inside
+/// a quote or a system message and none behind a collapsed attachment. Counts
+/// as [`card`] does.
+pub(crate) fn pictures(msg: &Message, server: &ServerUrl, state: &RenderState) -> Vec<Picture> {
+    let mut out = Vec::new();
+    let hidden = || crate::e2e::view::placeholder::<()>(msg).is_some();
+    if msg.attachments.is_none() || msg.is_system() || hidden() {
+        return out;
+    }
+    let mut counter = 0;
+    for a in msg.attachments.iter().flatten() {
+        pictures_of(a, msg, server, state, &mut counter, 0, &mut out);
+    }
+    out
+}
+
+fn pictures_of(
+    a: &MessageAttachment,
+    msg: &Message,
+    server: &ServerUrl,
+    state: &RenderState,
+    counter: &mut usize,
+    depth: usize,
+    out: &mut Vec<Picture>,
+) {
+    let idx = *counter;
+    *counter += 1;
+    if a.kind.as_deref() == Some("removed-file") {
+        return;
+    }
+    if a.is_quote() {
+        *counter += cards(a, depth) - 1;
+        return;
+    }
+    let collapsed = a.collapsed.unwrap_or(false) != state.is_toggled(&msg.id, idx);
+    if a.image_url.is_some() {
+        if !collapsed {
+            out.push(Picture {
+                image: image_ref(a, &msg.id, server),
+                size: a.image_size.or(a.size),
+                ts: msg.ts.map(|t| t.timestamp_millis()),
+            });
+        }
+        return;
+    }
+    if is_file_card(a) {
+        return;
+    }
+    if collapsed && a.title.as_deref().is_some_and(|t| !t.is_empty()) {
+        *counter += cards(a, depth) - 1;
+        return;
+    }
+    if depth + 1 < MAX_NESTING {
+        for n in a.attachments.iter().flatten() {
+            pictures_of(n, msg, server, state, counter, depth + 1, out);
+        }
+    }
+}
+
+/// What a press on the picture of `a` opens.
+fn image_ref(a: &MessageAttachment, mid: &str, server: &ServerUrl) -> ImageRef {
+    let preview = server.absolute(a.image_url.as_deref().unwrap_or_default());
+    // The lightbox shows the original upload (`title_link`) when there is one.
+    let url = a
+        .title_link
+        .as_deref()
+        .filter(|_| a.kind.as_deref() == Some("file"))
+        .map_or_else(|| preview.clone(), |l| server.absolute(l));
+    let title = a.title.clone().or_else(|| a.image_alt.clone());
+    ImageRef {
+        mid: mid.to_owned(),
+        url,
+        preview,
+        title: title.unwrap_or_default(),
+        mime: a.image_type.clone(),
+    }
 }
 
 /// The name the card of `a` shows ([`card`]). It is shown whole: a file's name
@@ -282,12 +361,6 @@ fn image_attachment(a: &MessageAttachment, cx: &Cx<'_, '_>) -> El {
     let thumb = rc
         .server
         .absolute(a.image_url.as_deref().unwrap_or_default());
-    // The lightbox shows the original upload (`title_link`) when there is one.
-    let full = a
-        .title_link
-        .as_deref()
-        .filter(|_| a.kind.as_deref() == Some("file"))
-        .map_or_else(|| thumb.clone(), |l| rc.server.absolute(l));
     let loaded = rc.images.get(rc.server_id, &thumb);
     let (w, h) = match (a.image_dimensions, loaded) {
         (Some(d), _) if d.width > 0 && d.height > 0 => (d.width as f32, d.height as f32),
@@ -325,23 +398,13 @@ fn image_attachment(a: &MessageAttachment, cx: &Cx<'_, '_>) -> El {
             })
             .into(),
     };
-    let title = a
-        .title
-        .clone()
-        .or_else(|| a.image_alt.clone())
-        .unwrap_or_default();
     button(content)
         .padding(0)
         .style(style::button_bare)
-        .on_press_maybe(rc.interactive.then(|| {
-            RenderMsg::OpenImage(ImageRef {
-                mid: cx.mid.to_owned(),
-                url: full,
-                preview: thumb,
-                title,
-                mime: a.image_type.clone(),
-            })
-        }))
+        .on_press_maybe(
+            rc.interactive
+                .then(|| RenderMsg::OpenImage(image_ref(a, cx.mid, rc.server))),
+        )
         .into()
 }
 

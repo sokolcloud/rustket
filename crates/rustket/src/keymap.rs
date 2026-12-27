@@ -362,6 +362,14 @@ pub const GROUPS: &[Group] = &[
         ],
     },
     Group {
+        label: "shortcuts.group_pictures",
+        entries: &[Entry {
+            label: "shortcuts.picture_step",
+            chords: &[&[Token::Left], &[Token::Right]],
+            bound: Bound::Other,
+        }],
+    },
+    Group {
         label: "shortcuts.group_later",
         entries: &[
             Entry {
@@ -715,11 +723,11 @@ mod tests {
         let mut seen: Vec<String> = Vec::new();
         let mut reserved = Vec::new();
         for g in GROUPS {
-            // Catch-up and Later keys only act in their views: Enter and
+            // Catch-up, picture and Later keys only act in their views: Enter and
             // Up are the composer's elsewhere.
             let scoped = matches!(
                 g.label,
-                "shortcuts.group_catch_up" | "shortcuts.group_later"
+                "shortcuts.group_catch_up" | "shortcuts.group_pictures" | "shortcuts.group_later"
             );
             for e in g.entries {
                 for chord in e.chords {

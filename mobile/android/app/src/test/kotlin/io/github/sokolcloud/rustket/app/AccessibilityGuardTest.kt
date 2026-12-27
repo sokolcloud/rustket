@@ -1301,14 +1301,21 @@ class AccessibilityGuardTest {
     fun theViewersPictureCanBeZoomedWithoutAGesture() {
         // One node for the thumbnail and the original: it keeps the focus.
         assertEquals(1, calls(ui("ViewerScreen.kt"), Regex("""\bZoomable\(""")).size)
-        assertTrue(ui("ViewerScreen.kt").contains("if (picture != null) Zoomable(picture, media, onTap = { bar = !bar })"))
+        assertTrue(ui("ViewerScreen.kt").contains("Zoomable(picture ?: NoPicture, media, place, turn, stay = { turner?.stay() }, onTap = { bar = !bar })"))
+        // Nor a new one for the next picture.
+        assertTrue(ui("AppShell.kt").contains("is Screen.Viewer -> ViewerScreen(core, screen, padding)"))
         val zoomable = function(ui("ViewerScreen.kt"), "private fun Zoomable(")
         assertTrue(zoomable.contains("stateDescription = times"))
         // Not a recomposition for each frame of a pinch.
         assertTrue(zoomable.contains("derivedStateOf { ZoomRules.times(zoom.scale) }"))
         assertTrue(zoomable.contains(") + sides.mapNotNull { (side, label) ->"))
-        assertTrue(zoomable.contains("zoom = ZoomRules.key(zoom, key, fitW, fitH, boxW, boxH) ?: return@onKeyEvent false"))
+        assertTrue(zoomable.contains("change(ZoomRules.key(zoom, key, fitW, fitH, boxW, boxH) ?: return@onKeyEvent false)"))
         assertTrue(zoomable.contains("if (e.nativeKeyEvent.repeatCount == 0) onTap()"))
+        // The other pictures without a swipe, named; only those there are.
+        assertTrue(zoomable.contains("Turn.OLDER to str(R.string.room_timeline_image_previous),"))
+        assertTrue(zoomable.contains("Turn.NEWER to str(R.string.room_timeline_image_next),"))
+        assertTrue(zoomable.contains("} + turns.filter { (way, _) -> place.can(way) }.map { (way, label) ->"))
+        assertTrue(zoomable.contains("val way = SwipeRules.key(key, zoom.zoomed && painter !== NoPicture)"))
         // Seen on black, and not scaled with the picture.
         val at = listOf(".onKeyEvent {", ".onFocusChanged {", ".border(2.dp, if (focused) Color.White else Color.Transparent)", ".focusable()", ".graphicsLayer {").map(zoomable::indexOf)
         assertTrue("$at", at.all { it >= 0 } && at == at.sorted())
@@ -1319,7 +1326,7 @@ class AccessibilityGuardTest {
         val viewer = ui("ViewerScreen.kt")
         val video = ui("VideoScreen.kt")
         assertTrue(function(viewer, "internal fun OnBlack(").contains("liveRegion = LiveRegionMode.Polite"))
-        assertEquals(4, calls(viewer, Regex("""\bOnBlack\(""")).size)
+        assertEquals(5, calls(viewer, Regex("""\bOnBlack\(""")).size)
         assertEquals(3, calls(video, Regex("""\bOnBlack\(""")).size)
         assertTrue(video.contains("video.contentDescription = media.name ?: "))
         // "Download" and "Cancel download" are one button, and stopping is said.

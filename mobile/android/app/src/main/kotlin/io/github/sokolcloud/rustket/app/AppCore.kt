@@ -402,6 +402,13 @@ class AppCore(
 
     /** Counts the changes of [navFlow], each after it. */
     private val navChanges = MutableStateFlow(0L)
+
+    /** The way of the viewer's picture along its room's pictures ([switchPictures]). */
+    private val turnerFlow = MutableStateFlow<PictureTurner?>(null)
+    private var turnerJob: Job? = null
+
+    /** The picture a restored state had open and the navigation it opens over, until it is there or given up ([reopen]). */
+    @Volatile private var reopening: Pair<SavedPicture, NavState>? = null
     private val messagesFlow = MutableStateFlow<List<UserMessage>>(emptyList())
     private val warningFlow = MutableStateFlow<LinkRoute.Warning?>(null)
     private val roomRequestFlow = MutableStateFlow<RoomRequest?>(null)
@@ -670,6 +677,9 @@ class AppCore(
      */
     val session: StateFlow<RoomSession?> = sessionFlow.asStateFlow()
 
+    /** The way of the viewer's picture along the pictures around it. */
+    val pictures: StateFlow<PictureTurner?> = turnerFlow.asStateFlow()
+
     /** The open thread of the thread screen ([NavState.thread]), over the room's [session]. */
     val threadSession: StateFlow<RoomSession?> = threadSessionFlow.asStateFlow()
 
@@ -802,6 +812,7 @@ class AppCore(
         }
         scope.launch { navFlow.map { it.directory }.distinctUntilChanged().collect(::switchDirectory) }
         scope.launch { navFlow.map { it.pick }.distinctUntilChanged().collect(::switchPicker) }
+        scope.launch { navFlow.map { nav -> nav.media?.takeIf { it.kind == MediaKind.PICTURE } }.distinctUntilChanged().collect(::switchPictures) }
         scope.launch {
             // Also the accounts: a search restored after a process death waits for its account.
             navFlow.map { it.searchAll }
@@ -1122,7 +1133,16 @@ class AppCore(
      * The activity's saved navigation after the process was killed in the background: applied
      * once, only while nothing has changed the navigation since the start.
      */
-    fun restoreNav(saved: SavedNav) = updateNav {
+    fun restoreNav(saved: SavedNav) {
+        applySaved(saved)
+        val nav = navFlow.value
+        if (saved.picture != null && nav.room != null && nav.room == saved.room) {
+            reopening = saved.picture to nav
+            scope.launch { reopen(saved.picture, nav) }
+        }
+    }
+
+    private fun applySaved(saved: SavedNav) = updateNav {
         if (it != NavState(atStart = it.atStart)) return@updateNav it
         val restored = saved.applyTo(it)
         // The list's filter and search text come back with it.
@@ -1417,7 +1437,9 @@ class AppCore(
         val searchText = nav.search?.room?.let(texts::get)
         val allText = searchAll.value?.takeIf { it.serverId == nav.searchAll }?.state?.value?.text
         val edits = nav.panels?.takeIf { it.top == PanelKind.EDIT }?.let { settingsForm(it.room)?.edits() }
-        return SavedNav.of(nav, threadListQuery(), preview, form, previews, searchText, texts, allText, edits)
+        // One that is still to open again after an earlier death is kept.
+        fun picture() = nav.media?.takeIf { it.kind == MediaKind.PICTURE }?.let(::savedPicture) ?: reopening?.takeIf { sameScreen(it.second, nav) }?.first
+        return SavedNav.of(nav, threadListQuery(), preview, form, previews, searchText, texts, allText, edits, picture())
     }
 
     // Searching a room's messages
@@ -2836,8 +2858,99 @@ class AppCore(
      */
     val pendingSave = java.util.concurrent.atomic.AtomicReference<FileRef?>(null)
 
+    /** The viewer's file action that waits for a download; a step to an older page's picture is not made under it. */
+    val viewerFile = WaitingFile { turnerFlow.value?.stay() }
+
     /** Opens [media] over its room or thread, while that is on screen. */
     fun openMedia(media: OpenMedia) = updateNav { ScreenRules.openMedia(it, media) }
+
+    /** Ends the way of the viewer left, starts the one from [media] unless the viewer went there itself. */
+    private fun switchPictures(media: OpenMedia?) {
+        if (media != null && turnerFlow.value?.knows(media) == true) return
+        turnerJob?.cancel()
+        viewerFile.clear()
+        val turner = media?.let { m ->
+            PictureTurner(m, loadOlder = { olderPictures(m) }) { from, to -> updateNav { ScreenRules.turnPicture(it, from, to) } }
+        }
+        turnerFlow.value = turner
+        turnerJob = turner?.takeIf { media.from != PictureFrom.QUOTE }?.start(scope, pictureRows(media))
+    }
+
+    private fun sessionsOf(thread: OpenThread?) = if (thread != null) threadSessionFlow else sessionFlow
+
+    /** The timeline [thread] of [room], or the room's own, while its session is there. */
+    private fun sessionOf(room: OpenRoom, thread: OpenThread?): Flow<RoomSession?> =
+        sessionsOf(thread).map { s -> s?.takeIf { it.key == room && it.thread == thread } }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun filesOf(room: OpenRoom): RoomFilesModel? = panelFlow.value[PanelKey(room, PanelKind.FILES)] as? RoomFilesModel
+
+    /** The pictures [media] can go on to, as they are now ([PictureRows]). */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun pictureRows(media: OpenMedia): Flow<PictureRow?> =
+        if (media.from == PictureFrom.FILES) {
+            panelFlow.map { filesOf(media.room) }.distinctUntilChanged()
+                .flatMapLatest { it?.state ?: flowOf(null) }
+                .map { it?.let { files -> PictureRows.of(files, media.room) } }
+        } else {
+            sessionOf(media.room, media.thread).distinctUntilChanged().flatMapLatest { s ->
+                s?.view?.map { PictureRows.of(it, media.room, media.thread, s.shownRows(it.epoch)) } ?: flowOf(null)
+            }
+        }
+
+    private fun olderPictures(media: OpenMedia) {
+        if (media.from == PictureFrom.FILES) {
+            val files = filesOf(media.room) ?: return
+            if (files.state.value.error != null) files.retry() else files.reachedEnd()
+        } else {
+            sessionsOf(media.thread).value?.takeIf { it.key == media.room && it.thread == media.thread }?.loadOlder()
+        }
+    }
+
+    /** The place of the viewer's picture for the saved state; null when its message is not loaded. */
+    private fun savedPicture(media: OpenMedia): SavedPicture? {
+        val id = media.card ?: return null
+        if (media.from == PictureFrom.FILES) return SavedPicture(id, 0, media.from, null)
+        val view = sessionsOf(media.thread).value?.takeIf { it.key == media.room && it.thread == media.thread }?.view?.value ?: return null
+        return PictureRows.saved(view, media)
+    }
+
+    /**
+     * After a process death: the viewer opens on [saved] over [nav]'s room or thread again. A message
+     * that is not on the first page is shown there as a search hit is; a file only from the list's
+     * first page. Another screen meanwhile ends it, and so does [REOPEN_MS]: a picture that comes up
+     * later would come unasked.
+     */
+    private suspend fun reopen(saved: SavedPicture, nav: NavState) {
+        coroutineScope {
+            val work = launch {
+                val media = if (saved.from == PictureFrom.FILES) savedFile(saved, nav) else savedPicture(saved, nav)
+                media?.let(::openMedia)
+            }
+            val watch = launch {
+                navFlow.first { !sameScreen(it, nav) }
+                work.cancel()
+            }
+            work.invokeOnCompletion { watch.cancel() }
+        }
+        reopening = null
+    }
+
+    private fun sameScreen(a: NavState, b: NavState) = ScreenRules.decide(StartState.Started, a, listOfNotNull(a.selected), AccountPhase.SignedIn, false) ==
+        ScreenRules.decide(StartState.Started, b, listOfNotNull(b.selected), AccountPhase.SignedIn, false)
+
+    private suspend fun savedFile(saved: SavedPicture, nav: NavState): OpenMedia? {
+        val room = nav.room ?: return null
+        val files = panelFlow.map { filesOf(room) }.filterNotNull().first()
+        val row = files.state.first { it.loaded || it.error != null }.hits.firstOrNull { it.fileId == saved.id } ?: return null
+        return row.takeIf { FilesRules.tap(it) == FileTap.VIEW }?.let { PictureRows.media(it, room) }
+    }
+
+    private suspend fun savedPicture(saved: SavedPicture, nav: NavState): OpenMedia? {
+        val room = nav.room ?: return null
+        val session = sessionOf(room, nav.thread).filterNotNull().first()
+        return withTimeoutOrNull(REOPEN_MS) { PictureRows.find(saved, session.view, room, nav.thread, session::show) }
+    }
 
     /** Opens [text]'s page over its room or thread, while that is on screen; it closes once the message is gone ([closeWhenGone]). */
     fun openText(text: OpenText) = updateNav { ScreenRules.openText(it, text) }
@@ -3621,6 +3734,9 @@ class AppCore(
 
         /** How long a tapped notification waits for its room to arrive in the account's list. */
         const val PUSH_ROOM_WAIT_MS = 15_000L
+
+        /** How long a restored room may take until the viewer opens on its picture again ([reopen]). */
+        const val REOPEN_MS = 15_000L
 
         /** How long the push token's start waits for the first answer of the age check. */
         const val AGE_WAIT_MS = 10_000L

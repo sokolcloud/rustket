@@ -101,6 +101,7 @@ import io.github.sokolcloud.rustket.app.MessageSearch
 import io.github.sokolcloud.rustket.app.MessageSearchRules
 import io.github.sokolcloud.rustket.app.NotifyRules
 import io.github.sokolcloud.rustket.app.OpenMedia
+import io.github.sokolcloud.rustket.app.PictureRows
 import io.github.sokolcloud.rustket.app.OpenRoom
 import io.github.sokolcloud.rustket.app.PanelKey
 import io.github.sokolcloud.rustket.app.PanelKind
@@ -646,7 +647,7 @@ private fun FileListRow(core: AppCore, serverId: String, room: OpenRoom, row: Fi
     val share = str(R.string.mobile_files_share)
     val onTap: () -> Unit = {
         when (tap) {
-            FileTap.VIEW -> core.openMedia(OpenMedia(room, null, MediaKind.PICTURE, row.url, row.name))
+            FileTap.VIEW -> core.openMedia(PictureRows.media(row, room))
             FileTap.VIDEO -> actor.play()
             // The player's sheet shows while it is the app's sound ([FilesPlayer]).
             FileTap.PLAY -> core.audio?.let { a -> if (a.state.value?.track != track) a.toggle(track) }

@@ -191,6 +191,18 @@ shortcuts.search:
   es: "Buscar mensajes en todas las salas"
   th: "ค้นหาข้อความในทุกห้อง"
   zh: "在所有聊天室中搜索消息"
+shortcuts.group_pictures:
+  en: "Picture viewer"
+  ru: "Просмотр изображений"
+  es: "Visor de imágenes"
+  th: "โปรแกรมดูรูปภาพ"
+  zh: "图片查看器"
+shortcuts.picture_step:
+  en: "Previous / next picture"
+  ru: "Предыдущее / следующее изображение"
+  es: "Imagen anterior / siguiente"
+  th: "รูปภาพก่อนหน้า / ถัดไป"
+  zh: "上一张 / 下一张图片"
 shortcuts.group_later:
   en: "Later"
   ru: "Позже"

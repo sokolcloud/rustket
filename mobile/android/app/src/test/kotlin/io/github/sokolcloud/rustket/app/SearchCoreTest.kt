@@ -105,6 +105,50 @@ class SearchCoreTest {
     private fun screen(): Screen = ScreenRules.decide(StartState.Started, core.nav.value, core.accounts.value.map { it.serverId }, AccountPhase.SignedIn, false)
 
     @Test
+    fun theViewerGoesAlongTheRoomsPictures() = runBlocking<Unit> {
+        val id = signedIn()
+        val key = OpenRoom(id, "A")
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        val a = onScreen(id, "A")
+        val fake = room("A")
+        fun row(name: String, ts: Long) = message(name, ts, attachments = listOf(AttachmentFixtures.image(name = "secret $name")))
+        fake.publish(timeline(row("m2", 2), row("m3", 3), more = true))
+        a.view.await("view") { it.messages == 2 }
+        val last = PictureRows.of(a.view.value, key, null, emptySet())!!.pictures[1].media
+        core.openMedia(last)
+        val turner = core.pictures.await("its way") { it != null }!!
+        turner.state.await("its row") { it.canOlder }
+        turner.turn(Turn.OLDER)
+        assertEquals("m2", core.nav.value.media?.card)
+        waitUntil("the older page asked for") { fake.calls.count { it == "older" } == 1 }
+
+        // Which one of which message: no address and no name.
+        val saved = core.savedNav()
+        assertEquals(SavedPicture("m2", 0, PictureFrom.MESSAGES, 2), saved.picture)
+        assertFalse(saved.picture.toString().contains("secret"))
+
+        // A step waits for that page; saving the shown picture forgets it.
+        fake.publish(timeline(row("m2", 2), row("m3", 3), more = true).copy(loadingBefore = true))
+        turner.state.await("on its way") { it.older == OlderPictures.LOADING }
+        turner.turn(Turn.OLDER)
+        core.viewerFile.ask()
+
+        // The page is there: the same way goes on.
+        fake.publish(timeline(row("m1", 1), row("m2", 2), row("m3", 3)))
+        turner.state.await("the whole number") { it.place == 2 to 3 }
+        assertSame(turner, core.pictures.value)
+        assertEquals("m2", core.nav.value.media?.card)
+        turner.turn(Turn.OLDER)
+        assertEquals("m1", core.nav.value.media?.card)
+        assertEquals(1, fake.calls.count { it == "older" })
+
+        core.back(screen())
+        assertEquals(Screen.Room(id, "A"), screen())
+        core.pictures.await("the way ended") { it == null }
+        assertNull(core.savedNav().picture)
+    }
+
+    @Test
     fun aHitOfTheRoomIsRevealedThereAndBackReturnsToTheSameSearch() = runBlocking<Unit> {
         val id = signedIn()
         val key = OpenRoom(id, "A")

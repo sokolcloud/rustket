@@ -32,6 +32,7 @@ use crate::e2e::outgoing::{SearchBlock, room_search_block};
 use crate::e2e::room::Searched;
 use crate::error::Res;
 use crate::room::render::char_prefix;
+use crate::room::timeline::pictures::{self, Row};
 use crate::room::timeline::{Viewer, ViewerMsg};
 use crate::room::{Action, Effect, UpdateCtx, ViewCtx};
 
@@ -646,8 +647,34 @@ impl Messages {
     pub fn update(&mut self, msg: Msg, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
         let forgotten = self.forget_words(ctx);
         let mut a = self.handle(msg, ctx);
-        a.task = Task::batch([forgotten, a.task]);
+        a.task = Task::batch([forgotten, a.task, self.serve_viewer(ctx)]);
         a
+    }
+
+    /// Tells the open lightbox which pictures the list has and loads the next
+    /// page when it asks for one.
+    fn serve_viewer(&mut self, ctx: &UpdateCtx<'_>) -> Task<Msg> {
+        let asked = self.load_for_viewer(ctx);
+        if self.viewer.goes_along() && self.list.loaded {
+            let mut messages: Vec<&RcMessage> = self.list.items.iter().rev().collect();
+            messages.sort_by_key(|m| m.ts.map(|t| t.timestamp_millis()));
+            let shown = &self.viewer.render;
+            let row = Row {
+                pictures: pictures::of_messages(messages, ctx.server, shown, |_| false),
+                older: self.list.older(),
+                ..Row::default()
+            };
+            self.viewer.follow(row, ctx);
+        }
+        Task::batch([asked, self.load_for_viewer(ctx)])
+    }
+
+    fn load_for_viewer(&mut self, ctx: &UpdateCtx<'_>) -> Task<Msg> {
+        if !self.viewer.take_page() {
+            return Task::none();
+        }
+        let more = self.list.begin_more();
+        more.map_or_else(Task::none, |req| self.fetch(req, ctx).task)
     }
 
     fn handle(&mut self, msg: Msg, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {

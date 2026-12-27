@@ -21,7 +21,8 @@ use serde_json::json;
 
 use super::actions::{self, Act};
 use super::dialogs::{self, Dialog};
-use super::viewer::{Viewer, ViewerMsg};
+use super::pictures;
+use super::viewer::{Viewer, ViewerMsg, opens_image};
 use crate::error::Res;
 use crate::room::panel::Kind;
 use crate::room::render::{self, RenderMsg};
@@ -277,6 +278,25 @@ impl Interactions {
         Some(reacted.borrow())
     }
 
+    /// Tells the open lightbox which pictures the list has now.
+    pub(crate) fn follow_pictures(&mut self, ctx: &UpdateCtx<'_>) {
+        if !self.viewer.goes_along() {
+            return;
+        }
+        let row = pictures::of_source(
+            ctx.workspace,
+            ctx.rid,
+            &self.source,
+            ctx.server,
+            &self.viewer.render,
+            &ctx.prefs.hidden_words,
+            &self.viewer.collapse,
+        );
+        if let Some(row) = row {
+            self.viewer.follow(row, ctx);
+        }
+    }
+
     /// Forgets state of messages that are gone (`contains` tells which exist).
     pub fn prune(&mut self, contains: impl Fn(&str) -> bool) {
         if let Some(
@@ -297,7 +317,14 @@ impl Interactions {
 
     pub fn update(&mut self, msg: Msg, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
         match msg {
-            Msg::View(m) => self.viewer.update(m, ctx).map(Msg::View),
+            Msg::View(m) => {
+                let opens = opens_image(&m);
+                let a = self.viewer.update(m, ctx).map(Msg::View);
+                if opens {
+                    self.follow_pictures(ctx);
+                }
+                a
+            }
             Msg::Act(mid, act) => {
                 self.menu = None;
                 self.act(&mid, act, ctx)

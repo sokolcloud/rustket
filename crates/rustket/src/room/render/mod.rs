@@ -36,7 +36,7 @@ use rustket_ui::theme::{Mode, SPACE_1};
 use super::ViewCtx;
 use crate::images::Images;
 
-pub(crate) use attachments::file_label;
+pub(crate) use attachments::{file_label, pictures};
 pub use linkify::{MAX_URL_LEN, find_links, safe_url};
 pub(crate) use md::mention_is_mine;
 pub use md::{EmojiPiece, emoji_element, emoji_piece, format_timestamp};
@@ -92,6 +92,50 @@ pub struct ImageRef {
     pub title: String,
     /// `image_type` of the attachment.
     pub mime: Option<String>,
+}
+
+/// A picture that opens in the viewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Picture {
+    pub image: ImageRef,
+    /// Bytes of its file, when known.
+    pub size: Option<u64>,
+    /// The time (ms) of its message.
+    pub ts: Option<i64>,
+}
+
+impl Picture {
+    /// Whether it is the one that `image` opens.
+    pub fn is(&self, image: &ImageRef) -> bool {
+        (&self.image.url, &self.image.mid) == (&image.url, &image.mid)
+    }
+
+    /// What [`Self::is`] compares.
+    pub fn key(&self) -> (&str, &str) {
+        (&self.image.url, &self.image.mid)
+    }
+}
+
+/// The picture file `f` of a files list opens in the viewer.
+pub(crate) fn file_picture(
+    f: &rocketchat::models::FileItem,
+    server: &rocketchat::ServerUrl,
+) -> Option<Picture> {
+    if f.type_group.as_deref() != Some("image") {
+        return None;
+    }
+    let url = server.absolute(f.download_path()?);
+    Some(Picture {
+        image: ImageRef {
+            mid: f.id.clone(),
+            preview: url.clone(),
+            url,
+            title: f.name.clone(),
+            mime: f.mime.clone(),
+        },
+        size: Some(f.size),
+        ts: None,
+    })
 }
 
 /// A file attachment to download.

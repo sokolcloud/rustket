@@ -14,6 +14,7 @@ mod actions;
 mod dialogs;
 pub mod interact;
 pub(crate) mod list;
+pub(crate) mod pictures;
 mod poll_card;
 pub(crate) mod row;
 pub(crate) mod select;
@@ -77,6 +78,9 @@ pub enum Message {
     Revealed(String, f32),
     /// The highlight with this stamp ends.
     Unselect(u64),
+    /// Whether the row of the message is on the screen, after the viewer closed.
+    LookFor(String),
+    Looked(String, bool),
     /// Leave selection mode (Cancel, Escape).
     ClearPicks,
     /// Forward the selected messages (asks for the target room).
@@ -108,6 +112,9 @@ pub struct Timeline {
     /// Jumped-to message and the stamp of its highlight.
     selected: Option<(String, u64)>,
     stamp: u64,
+    /// The message of the picture last seen in the viewer that was closed: its
+    /// row is looked for.
+    returning: Option<String>,
     seek: Option<Seek>,
     /// Selected messages (`None`: not selecting).
     picked: Option<BTreeSet<String>>,
@@ -165,6 +172,7 @@ impl Timeline {
             scroll_id: iced::widget::Id::unique(),
             selected: None,
             stamp: 0,
+            returning: None,
             seek: None,
             picked: None,
             unread_in_view: None,
@@ -385,7 +393,20 @@ impl Timeline {
                 self.pick(&mid, ctx)
             }
             Message::Item(ItemMsg::Pick(mid)) => self.pick(&mid, ctx),
-            Message::Item(m) => self.items.update(m, ctx).map(Message::Item),
+            Message::Item(m) => {
+                let a = self.items.update(m, ctx).map(Message::Item);
+                self.after_viewer(a)
+            }
+            Message::LookFor(mid) => {
+                let task = list::is_on_screen(self.scroll_id.clone(), row_id(&mid));
+                Action::task(task.map(move |on| Message::Looked(mid.clone(), on)))
+            }
+            Message::Looked(mid, on_screen) => {
+                if self.returning.take_if(|m| *m == mid).is_none() || on_screen {
+                    return Action::none();
+                }
+                self.select(&mid, ctx)
+            }
             Message::ClearPicks => {
                 self.picked = None;
                 Action::none()
@@ -446,6 +467,35 @@ impl Timeline {
                 Action::none()
             }
         }
+    }
+
+    /// What the lightbox asks of its list: the next older page, and once it is
+    /// closed the message of the picture last seen.
+    fn after_viewer(&mut self, mut action: Action<Message>) -> Action<Message> {
+        if self.items.viewer.take_page() && !self.first_page_waits {
+            action = action.with(Effect::LoadOlder);
+        }
+        if let Some(mid) = self.items.viewer.take_last_seen() {
+            self.returning = Some(mid.clone());
+            // After the frame that gives the row its id.
+            let look = Task::perform(tokio::time::sleep(Duration::from_millis(60)), move |_| {
+                Message::LookFor(mid.clone())
+            });
+            action.task = Task::batch([action.task, look]);
+        }
+        action
+    }
+
+    #[cfg(test)]
+    pub(crate) fn viewer_zoomed(&self) -> bool {
+        self.items.viewer.zoomed()
+    }
+
+    /// The list and the row that is looked for after the viewer closed.
+    #[cfg(test)]
+    pub(crate) fn returning_row(&self) -> Option<(iced::widget::Id, iced::widget::Id)> {
+        let mid = self.returning.as_ref()?;
+        Some((self.scroll_id.clone(), row_id(mid)))
     }
 
     /// Shows the first unread message ([`Self::first_unread`]), loading older
@@ -615,6 +665,12 @@ impl Timeline {
     }
 
     pub fn on_changes(&mut self, changes: &Changes, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
+        self.items.follow_pictures(ctx);
+        let a = self.on_messages(changes, ctx);
+        self.after_viewer(a)
+    }
+
+    fn on_messages(&mut self, changes: &Changes, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
         if !changes.timelines.contains(ctx.rid) {
             return Action::none();
         }
@@ -742,7 +798,7 @@ impl Timeline {
                 receipt: None,
             };
             let el = list::row(env, &common, r, flags);
-            let el = if flags.selected {
+            let el = if flags.selected || self.returning.as_ref() == Some(&m.id) {
                 list::anchored(el, &m.id)
             } else {
                 el

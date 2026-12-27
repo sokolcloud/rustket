@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mention badges.
 - Desktop app: "Reply in direct message" in a message's menu opens the direct message
   with its author and quotes the message there. A draft in it stays.
+- Desktop and Android apps: the picture viewer goes on to the previous and the next
+  picture of the room, the thread or the files list: with the arrow keys and buttons at
+  the sides on the desktop, with a swipe, the arrow keys or a screen reader's actions on
+  Android. Older pictures are loaded as you reach them.
 
 ### Fixed
 

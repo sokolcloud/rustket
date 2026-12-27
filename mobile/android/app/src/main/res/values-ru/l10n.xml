@@ -1333,6 +1333,10 @@
     <string name="room_timeline_dl_error_permission">Нет прав на запись файла</string>
     <string name="room_timeline_empty_title">Сообщений пока нет</string>
     <string name="room_timeline_history_failed">Не удалось загрузить ранние сообщения.</string>
+    <string name="room_timeline_image_gone">Этого изображения здесь больше нет</string>
+    <string name="room_timeline_image_next">Следующее изображение</string>
+    <string name="room_timeline_image_place">%2$s из %1$s</string>
+    <string name="room_timeline_image_previous">Предыдущее изображение</string>
     <string name="room_timeline_in_thread">Ответ в треде</string>
     <string name="room_timeline_in_thread_of">Ответ в треде: %1$s</string>
     <string name="room_timeline_jump_first_unread">К первому непрочитанному</string>

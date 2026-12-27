@@ -1,4 +1,5 @@
-//! Up/Down for suggestion lists under a text field.
+//! Up/Down for suggestion lists under a text field, Left/Right for what can be
+//! gone along.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::overlay;
@@ -16,12 +17,34 @@ pub fn arrow_keys<'a, Message: 'a>(
     Element::new(ArrowKeys {
         content: content.into(),
         on_move: Box::new(on_move),
+        sideways: false,
+        on_handled: None,
+    })
+}
+
+/// Wraps `content`: ArrowLeft/ArrowRight that nothing inside took publish
+/// `on_move(-1)` / `on_move(1)`, a held key again and again. `on_handled` is
+/// published once something inside took a press, a drag or the wheel.
+pub fn side_keys<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    on_move: impl Fn(i32) -> Message + 'a,
+    on_handled: Option<Message>,
+) -> Element<'a, Message> {
+    Element::new(ArrowKeys {
+        content: content.into(),
+        on_move: Box::new(on_move),
+        sideways: true,
+        on_handled,
     })
 }
 
 struct ArrowKeys<'a, Message> {
     content: Element<'a, Message>,
     on_move: Box<dyn Fn(i32) -> Message + 'a>,
+    /// Left and Right, after the content, whatever has the focus.
+    sideways: bool,
+    /// Told once per view.
+    on_handled: Option<Message>,
 }
 
 impl<Message> Widget<Message, Theme, iced::Renderer> for ArrowKeys<'_, Message> {
@@ -104,6 +127,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for ArrowKeys<'_, Message> 
             modifiers,
             ..
         }) = event
+            && !self.sideways
             && modifiers.is_empty()
             && super::layer::has_focus(&mut self.content, &mut tree.children[0], layout, renderer)
         {
@@ -126,6 +150,33 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for ArrowKeys<'_, Message> 
             shell,
             viewport,
         );
+        if shell.is_event_captured()
+            && let Event::Mouse(
+                mouse::Event::WheelScrolled { .. }
+                | mouse::Event::ButtonPressed(mouse::Button::Left)
+                | mouse::Event::CursorMoved { .. },
+            ) = event
+            && let Some(message) = self.on_handled.take()
+        {
+            shell.publish(message);
+        }
+        if self.sideways
+            && !shell.is_event_captured()
+            && let Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(named),
+                modifiers,
+                ..
+            }) = event
+            && modifiers.is_empty()
+        {
+            let step = match named {
+                keyboard::key::Named::ArrowLeft => -1,
+                keyboard::key::Named::ArrowRight => 1,
+                _ => return,
+            };
+            shell.publish((self.on_move)(step));
+            shell.capture_event();
+        }
     }
 
     fn mouse_interaction(

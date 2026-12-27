@@ -2,8 +2,12 @@ package io.github.sokolcloud.rustket.l10n
 
 import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.ListRules
+import io.github.sokolcloud.rustket.app.MediaKind
+import io.github.sokolcloud.rustket.app.OpenMedia
+import io.github.sokolcloud.rustket.app.OpenRoom
 import io.github.sokolcloud.rustket.app.SavedLine
 import io.github.sokolcloud.rustket.app.StatusText
+import io.github.sokolcloud.rustket.app.ViewerPlace
 import io.github.sokolcloud.rustket.ffi.Abilities
 import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.AccountSnapshot
@@ -193,6 +197,13 @@ class GeneratedStringsTest {
             val title = FileSource(dir, Locale.ROOT) { "other" }.string(entry.res, arrayOf("general"))
             assertTrue("$lang: $title", title.endsWith(" · general") && title.length > " · general".length)
         }
+    }
+
+    @Test
+    fun thePlaceOfAPictureIsItsNumberOfAll() {
+        val place = ViewerPlace(OpenMedia(OpenRoom("s", "R"), null, MediaKind.PICTURE, "u", null), place = 2 to 4)
+        val said = languages.associate { (lang, dir) -> lang to TextResolver(FileSource(dir, Locale.ROOT) { "other" }).resolve(place.where!!) }
+        assertEquals(mapOf("en" to "2 of 4", "ru" to "2 из 4", "es" to "2 de 4", "th" to "2 จาก 4", "zh" to "第 2 张，共 4 张"), said)
     }
 
     @Test

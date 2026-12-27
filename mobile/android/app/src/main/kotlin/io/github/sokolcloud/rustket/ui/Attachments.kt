@@ -61,6 +61,7 @@ import io.github.sokolcloud.rustket.app.TapRules
 import io.github.sokolcloud.rustket.app.FileKind
 import io.github.sokolcloud.rustket.app.FileSizes
 import io.github.sokolcloud.rustket.app.KindIcon
+import io.github.sokolcloud.rustket.app.PictureFrom
 import io.github.sokolcloud.rustket.app.PictureKind
 import io.github.sokolcloud.rustket.app.PictureLoader
 import io.github.sokolcloud.rustket.app.RichBlock
@@ -84,10 +85,16 @@ class AttachmentContext(
     val longPressLabel: String? = null,
     /** Where pictures open full screen, files download and sounds play; null: they take no tap. */
     val media: MediaContext? = null,
-)
+) {
+    /** For what is inside a quote: a picture there opens alone. */
+    fun inQuote(): AttachmentContext =
+        AttachmentContext(serverId, formats, revealed, onReveal, open, goToQuoted, clock, onLongPress, longPressLabel, media?.inQuote())
+}
 
-/** The app and the room or thread screen a row is drawn on, for its pictures, files and sounds; [card]: the row's message. */
-class MediaContext(val core: AppCore, val place: MediaPlace, val card: String? = null)
+/** The app and the room or thread screen a row is drawn on, for its pictures, files and sounds; [card]: the row's message; [quoted]: inside a quote of it. */
+class MediaContext(val core: AppCore, val place: MediaPlace, val card: String? = null, val quoted: Boolean = false) {
+    fun inQuote(): MediaContext = MediaContext(core, place, card, quoted = true)
+}
 
 /** A tap on a part of an attachment that keeps the row's long-press. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -185,7 +192,7 @@ private fun PictureView(p: Shown.Picture, cx: AttachmentContext) {
         val open = if (media != null && TapRules.picture(shown, p.fullUrl != null) == PictureTap.VIEWER) {
             Modifier.readerBackFrom(p.fullUrl ?: p.url, media.card).tap(cx, viewerLabel) {
                 media.core.openMedia(
-                    OpenMedia(media.place.room, media.place.thread, MediaKind.PICTURE, p.fullUrl ?: p.url, p.name, p.url, box, media.card),
+                    OpenMedia(media.place.room, media.place.thread, MediaKind.PICTURE, p.fullUrl ?: p.url, p.name, p.url, box, media.card, if (media.quoted) PictureFrom.QUOTE else PictureFrom.MESSAGES),
                 )
             }
         } else {
@@ -441,7 +448,7 @@ private fun QuoteView(q: Shown.Quote, children: List<AttachmentNode>, cx: Attach
                 }
                 q.linkHost?.let { LinkHost(it) }
                 Caption(q.text, cx)
-                if (children.isNotEmpty()) Attachments(children, cx)
+                if (children.isNotEmpty()) Attachments(children, remember(cx) { cx.inQuote() })
             }
         }
     }

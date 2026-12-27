@@ -69,6 +69,9 @@ pub enum Msg {
     Revealed(String, f32),
     /// The highlight with this stamp ends.
     Unselect(u64),
+    /// Whether the row of the message is on the screen, after the viewer closed.
+    LookFor(String),
+    Looked(String, bool),
     JumpToLatest,
 }
 
@@ -106,6 +109,9 @@ pub struct Thread {
     /// The revealed reply and the stamp of its highlight.
     selected: Option<(String, u64)>,
     stamp: u64,
+    /// The message of the picture last seen in the viewer that was closed: its
+    /// row is looked for.
+    returning: Option<String>,
     /// `open_thread` ran: `close_thread` is due when the view goes away.
     opened: bool,
     /// The last page request.
@@ -138,6 +144,7 @@ impl Thread {
             read_undo: None,
             visible: false,
             focus: None,
+            returning: None,
             selected: None,
             stamp: 0,
             opened: false,
@@ -442,7 +449,10 @@ impl Thread {
         match msg {
             Msg::Item(m) => {
                 let a = self.items.update(m, ctx);
-                self.route(a, ctx)
+                let viewer = self.after_viewer(ctx);
+                let mut a = self.route(a, ctx);
+                a.task = Task::batch([a.task, viewer]);
+                a
             }
             Msg::Composer(m) => {
                 let before = self.pending_count(ctx.workspace);
@@ -670,6 +680,27 @@ impl Thread {
                     Action::none()
                 }
             }
+            Msg::LookFor(mid) => {
+                let task = list::is_on_screen(self.scroll_id.clone(), row_id(&mid));
+                Action::task(task.map(move |on| Msg::Looked(mid.clone(), on)))
+            }
+            Msg::Looked(mid, on_screen) => {
+                if self.returning.take_if(|m| *m == mid).is_none() || on_screen {
+                    return Action::none();
+                }
+                if mid == self.tmid {
+                    // The parent stands at the top.
+                    return Action::task(iced::widget::operation::snap_to(
+                        self.scroll_id.clone(),
+                        iced::widget::scrollable::RelativeOffset::END,
+                    ));
+                }
+                self.focus = Some(mid);
+                let reveal = self.reveal_focus(ctx);
+                // Not one to look for when it has gone meanwhile.
+                self.focus = None;
+                Action::task(reveal)
+            }
             Msg::Unselect(stamp) => {
                 if self.selected.as_ref().is_some_and(|(_, s)| *s == stamp) {
                     self.selected = None;
@@ -771,7 +802,32 @@ impl Thread {
         ])
     }
 
+    /// What the lightbox asks of its list (as in the room's timeline).
+    fn after_viewer(&mut self, ctx: &mut UpdateCtx<'_>) -> Task<Msg> {
+        let mut tasks = Vec::new();
+        if self.items.viewer.take_page() {
+            tasks.push(self.load_page(ctx));
+        }
+        if let Some(mid) = self.items.viewer.take_last_seen() {
+            self.returning = Some(mid.clone());
+            // After the frame that gives the row its id.
+            tasks.push(Task::perform(
+                tokio::time::sleep(Duration::from_millis(60)),
+                move |_| Msg::LookFor(mid.clone()),
+            ));
+        }
+        Task::batch(tasks)
+    }
+
     pub fn on_changes(&mut self, changes: &Changes, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
+        self.items.follow_pictures(ctx);
+        let viewer = self.after_viewer(ctx);
+        let mut a = self.on_messages(changes, ctx);
+        a.task = Task::batch([a.task, viewer]);
+        a
+    }
+
+    fn on_messages(&mut self, changes: &Changes, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
         let mut tasks = Vec::new();
         let mut effects = Vec::new();
         let c = Self::with_composer(self.composer.on_changes(changes, ctx));
@@ -981,10 +1037,14 @@ impl Thread {
             unread_before: false,
             sequential: false,
         };
-        col = col.push(
-            list::id_key(&parent.message.id),
-            list::row(env, &common_, &parent_row, flags(&parent.message, false)).map(Msg::Item),
-        );
+        let parent_el =
+            list::row(env, &common_, &parent_row, flags(&parent.message, false)).map(Msg::Item);
+        let parent_el = if self.returning.as_ref() == Some(&self.tmid) {
+            list::anchored(parent_el, &self.tmid)
+        } else {
+            parent_el
+        };
+        col = col.push(list::id_key(&parent.message.id), parent_el);
         let count = parent.message.tcount.unwrap_or(0).max(
             tl.iter()
                 .filter(|i| !i.is_pending())
@@ -1029,7 +1089,7 @@ impl Thread {
             let m = &r.item.message;
             let f = flags(m, r.sequential);
             let el = list::row(env, &common_, r, f).map(Msg::Item);
-            let el = if f.selected {
+            let el = if f.selected || self.returning.as_ref() == Some(&m.id) {
                 list::anchored(el, &m.id)
             } else {
                 el

@@ -77,6 +77,17 @@ impl<T> Paged<T> {
         self.loaded && self.next_offset < self.total
     }
 
+    /// What the pictures viewer is told of the pages that are not loaded.
+    pub(crate) fn older(&self) -> crate::room::timeline::pictures::Older {
+        use crate::room::timeline::pictures::Older;
+        match &self.state {
+            _ if self.is_busy() => Older::Loading,
+            LoadState::Failed(_) => Older::Failed,
+            _ if self.has_more() => Older::More,
+            _ => Older::Nothing,
+        }
+    }
+
     pub fn is_busy(&self) -> bool {
         matches!(self.state, LoadState::Loading | LoadState::LoadingMore)
     }

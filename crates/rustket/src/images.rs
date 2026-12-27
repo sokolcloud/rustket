@@ -354,9 +354,19 @@ pub struct Images {
     want_seq: Cell<u64>,
     generations: HashMap<ServerId, u64>,
     disk_dir: Option<PathBuf>,
+    /// What the viewer needs in full size ([`Self::keep_full`]).
+    full: RefCell<Option<Full>>,
     /// How far the tests' clock is ahead.
     #[cfg(test)]
     ahead: Duration,
+}
+
+/// Keys of the pictures in full size that are of use.
+struct Full {
+    /// May be on their way.
+    fetched: HashSet<String>,
+    /// Stay decoded once they are there.
+    kept: HashSet<String>,
 }
 
 struct Failed {
@@ -415,6 +425,8 @@ struct InFlight {
     own: bool,
     started: Instant,
     asked: u64,
+    /// Ends it ([`Images::keep_full`]).
+    abort: Option<iced::task::Handle>,
 }
 
 impl Default for Images {
@@ -446,6 +458,7 @@ impl Images {
             want_seq: Cell::new(0),
             generations: HashMap::new(),
             disk_dir,
+            full: RefCell::new(None),
             #[cfg(test)]
             ahead: Duration::ZERO,
         }
@@ -495,6 +508,14 @@ impl Images {
 
     fn show(&self, server_id: &ServerId, url: &str, full: bool) -> Option<&Loaded> {
         let key = key_of(url, full);
+        if full && let Some(f) = &mut *self.full.borrow_mut() {
+            // Shown again, after another viewer.
+            for of_use in [&mut f.fetched, &mut f.kept] {
+                if !of_use.contains(&*key) {
+                    of_use.insert(key.clone().into_owned());
+                }
+            }
+        }
         if self.asks(&key)
             && self.want(ImageRequest {
                 full,
@@ -517,6 +538,59 @@ impl Images {
     pub fn full_failed(&self, url: &str) -> bool {
         let key = key_of(url, true);
         self.failed.contains_key(&*key) || self.initials.contains(&*key)
+    }
+
+    /// The viewer went to another picture or closed: of the pictures in full
+    /// size only `kept` stay decoded, and only `fetched` are fetched on; the
+    /// other fetches end ([`Self::settle_full`]).
+    pub fn keep_full<'a>(
+        &self,
+        fetched: impl IntoIterator<Item = &'a str>,
+        kept: impl IntoIterator<Item = &'a str>,
+    ) {
+        let keys = |urls: &mut dyn Iterator<Item = &'a str>| -> HashSet<String> {
+            urls.map(|u| key_of(u, true).into_owned()).collect()
+        };
+        let fetched = keys(&mut fetched.into_iter());
+        let mut kept = keys(&mut kept.into_iter());
+        kept.extend(fetched.iter().cloned());
+        self.wanted
+            .borrow_mut()
+            .retain(|r, _| !r.full || fetched.contains(&r.key()));
+        *self.full.borrow_mut() = Some(Full { fetched, kept });
+    }
+
+    /// Lets go of what [`Self::keep_full`] did not name.
+    fn settle_full(&mut self) {
+        let full = self.full.get_mut().take();
+        if let Some(f) = &full {
+            let gone =
+                |k: &String, of_use: &HashSet<String>| k.ends_with(FULL) && !of_use.contains(k);
+            let old: Vec<String> = self
+                .cache
+                .keys()
+                .filter(|k| gone(k, &f.kept))
+                .cloned()
+                .collect();
+            for k in old {
+                self.remove(&k);
+            }
+            self.in_flight.retain(|k, flight| {
+                let ends = gone(k, &f.fetched);
+                if ends && let Some(h) = &flight.abort {
+                    h.abort();
+                }
+                !ends
+            });
+        }
+        *self.full.get_mut() = full;
+    }
+
+    /// The running fetch of `key` can be ended with `handle`.
+    pub fn runs_as(&mut self, key: &str, handle: iced::task::Handle) {
+        if let Some(f) = self.in_flight.get_mut(key) {
+            f.abort = Some(handle);
+        }
     }
 
     /// What a memoised view of `url` shows, which counts as shown.
@@ -695,6 +769,7 @@ impl Images {
         own: impl Fn(&ImageRequest, bool) -> Option<bool>,
     ) -> Vec<ImageRequest> {
         self.want_batch.set(self.want_batch.get().wrapping_add(1));
+        self.settle_full();
         self.make_way();
         let mut running: HashMap<(ServerId, bool), usize> = HashMap::new();
         for f in self.in_flight.values() {
@@ -758,6 +833,7 @@ impl Images {
                     own: key.1,
                     started: self.now(),
                     asked: q.at.1,
+                    abort: None,
                 },
             );
             out.push(req);
@@ -813,6 +889,13 @@ impl Images {
         };
         if generation != self.generation(server_id) {
             return false;
+        }
+        // Given up while its answer was already here.
+        if url.ends_with(FULL)
+            && let Some(f) = &*self.full.borrow()
+            && !f.kept.contains(&url)
+        {
+            return true;
         }
         self.crowded.remove(&url);
         let (old, asked, took) = match fetch {
@@ -1045,8 +1128,8 @@ impl Images {
     }
 
     /// Brings what [`Self::evict`] and [`Self::shrink`] left under [`Self::most`],
-    /// one picture in full size aside: the viewer shows one, for which there is
-    /// always room. Those asked for longest ago go, and wait, the faces of a list
+    /// the pictures in full size aside: the viewer has at most three, for which
+    /// there is always room. Those asked for longest ago go, and wait, the faces of a list
     /// beside the rooms last.
     fn crowd_out(&mut self) {
         let (most, most_bytes) = self.most();
@@ -2181,6 +2264,70 @@ mod tests {
         let queued = images.wanted.borrow().len();
         images.get(&a, "a1999");
         assert_eq!(images.wanted.borrow().len(), queued);
+    }
+
+    /// Of the viewer's pictures only the named ones stay decoded or on their
+    /// way; the others' fetches end and leave their slots.
+    #[test]
+    fn pictures_in_full_size_are_let_go() {
+        let mut images = Images::new(None);
+        let sid = ServerId("s".into());
+        let want = |images: &Images, url: &str| {
+            images.want(ImageRequest {
+                full: true,
+                ..ImageRequest::new(sid.clone(), url.into())
+            })
+        };
+        let has = |images: &Images, url: &str| images.contains(&key_of(url, true));
+        let come = |images: &mut Images, url: &str| {
+            images.finish(
+                &sid,
+                0,
+                key_of(url, true).into(),
+                Ok(Fetched::Image(img(64))),
+            );
+        };
+        images.finish(&sid, 0, "a".into(), Ok(Fetched::Image(img(8))));
+        for url in ["a", "b", "c", "d"] {
+            images.keep_full([url], ["a", "b", "c", "d"]);
+            assert!(want(&images, url));
+            assert_eq!(images.take_wanted(|_| true).len(), 1);
+            come(&mut images, url);
+        }
+        images.keep_full(["c"], ["b", "d"]);
+        images.take_wanted(|_| true);
+        assert_eq!(
+            ["a", "b", "c", "d"].map(|u| has(&images, u)),
+            [false, true, true, true]
+        );
+        assert!(images.contains("a"), "the small copy is the message's");
+
+        // Shown: d. On its way, a step ahead: e. Waiting: f.
+        images.keep_full(["d", "e"], ["c"]);
+        assert!(want(&images, "e"));
+        assert_eq!(images.take_wanted(|_| true).len(), 1);
+        let (_task, handle) = iced::Task::<()>::none().abortable();
+        images.runs_as(&key_of("e", true), handle.clone());
+        images.take_wanted(|_| true);
+        assert!(!handle.is_aborted() && images.fetching() == 1);
+        // The person goes the other way.
+        images.keep_full(["c", "b"], ["d"]);
+        assert!(images.take_wanted(|_| true).is_empty(), "both are there");
+        assert!(handle.is_aborted());
+        assert_eq!(images.fetching(), 0);
+        // Its answer was already here.
+        come(&mut images, "e");
+        assert!(!has(&images, "e"));
+        // One that waits for its turn does not go out at all.
+        images.keep_full(["c", "f"], []);
+        assert!(want(&images, "f"));
+        images.keep_full(["c"], []);
+        assert!(images.take_wanted(|_| true).is_empty());
+        // Shown again by a view that nothing named meanwhile.
+        assert!(images.get_full(&sid, "e").is_none());
+        assert_eq!(images.take_wanted(|_| true).len(), 1);
+        come(&mut images, "e");
+        assert!(has(&images, "e"));
     }
 
     /// Re-review #12/#7: LRU bounded by entries and bytes; used entries stay.

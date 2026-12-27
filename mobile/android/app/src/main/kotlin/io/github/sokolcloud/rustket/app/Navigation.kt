@@ -123,8 +123,8 @@ data class NavState(
     val profile: String? = null,
     /**
      * A picture or video on its own screen, over the room or thread it was opened from (only
-     * while that is on screen: [ScreenRules.normal]). Not saved: after a process death the room
-     * (or thread) shows.
+     * while that is on screen: [ScreenRules.normal]). A picture is saved by its place
+     * ([SavedPicture]) and opens again once its message is there; a video is not.
      */
     val media: OpenMedia? = null,
     /**
@@ -208,6 +208,8 @@ data class SavedNav(
     val appSettings: String? = null,
     /** The own profile's screen over [accountScreen] ([NavState.profile]); never its edits. */
     val profile: String? = null,
+    /** The viewer's picture over [room] or its [thread]. */
+    val picture: SavedPicture? = null,
 ) {
     companion object {
         /**
@@ -229,6 +231,7 @@ data class SavedNav(
             layerTexts: Map<OpenRoom, String> = emptyMap(),
             searchAllText: String? = null,
             settings: SettingsEdits? = null,
+            picture: SavedPicture? = null,
         ): SavedNav {
             val top = nav.room?.takeIf { !preview }
             val under = nav.below.map { it.room }.filter { it !in previews }
@@ -261,6 +264,7 @@ data class SavedNav(
                 settings?.takeIf { panels?.top == PanelKind.EDIT && !it.isEmpty },
                 appSettings = nav.appSettings?.takeIf { it == nav.accountScreen },
                 profile = nav.profile?.takeIf { it == nav.accountScreen },
+                picture = picture?.takeIf { top != null },
             )
         }
     }
@@ -599,6 +603,9 @@ object ScreenRules {
             nav.media == null &&
             nav.thread == thread &&
             (thread != null || nav.threadList == null && nav.search?.front != true && nav.panels?.front != true)
+
+    /** [nav] with the picture [to] in the viewer in place of [from]; unchanged when that is no longer there. */
+    fun turnPicture(nav: NavState, from: OpenMedia, to: OpenMedia): NavState = if (nav.media == from) nav.copy(media = to) else nav
 
     /** [nav] with [text]'s page over its room or thread, while that is on screen. */
     fun openText(nav: NavState, text: OpenText): NavState =

@@ -810,7 +810,8 @@ private fun Screens(
         is Screen.AppSettings -> AppSettingsScreen(core, screen.serverId, settingsScroll, padding)
         is Screen.Profile -> if (entry != null) ProfileScreen(core, entry, timed?.snapshot?.me, padding)
         is Screen.Notices -> NoticesScreen(padding)
-        is Screen.Viewer -> key(screen.media) { ViewerScreen(core, screen, padding) }
+        // Not keyed by its picture: going on to the next one keeps the bar and the focus.
+        is Screen.Viewer -> ViewerScreen(core, screen, padding)
         is Screen.Video -> key(screen.media) { VideoScreen(core, screen, padding) }
         is Screen.SelectText -> key(screen.text) { SelectTextScreen(screen.text, padding, core::post) }
         is Screen.Pick -> key(screen.pick) { PickScreen(core, screen, padding) }

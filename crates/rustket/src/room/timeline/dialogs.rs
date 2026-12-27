@@ -5,7 +5,8 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 
 use crate::i18n::t;
-use iced::widget::{button, column, container, image, row, scrollable, text_input};
+use iced::alignment::Horizontal;
+use iced::widget::{button, column, container, image, row, scrollable, space, text_input};
 use iced::{Alignment, ContentFit, Element, Length};
 use rocketchat::RcDate;
 use rocketchat::models::ReadReceipt;
@@ -17,12 +18,13 @@ use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL, font_semibold,
 };
 use rustket_ui::widget::{
-    AvatarShape, avatar, danger_button, dialog, ellipsis, empty_state, icon_button_with,
-    loading_placeholder, prose, reaction_pill, secondary_button, shown_name, spinner, text,
-    text::is_blank,
+    AvatarShape, avatar, danger_button, dialog, ellipsis, empty_state, hover_box, icon_button_with,
+    loading_placeholder, prose, reaction_pill, secondary_button, shown_name, side_keys, spinner,
+    text, text::is_blank,
 };
 
 use super::interact::Msg as Message;
+use super::pictures::{Older, Walk, Way};
 use super::viewer::ViewerMsg;
 use crate::images::Loaded;
 use crate::room::ViewCtx;
@@ -958,13 +960,66 @@ pub enum Picture<'a> {
         copy: Option<&'a Loaded>,
         failed: bool,
     },
+    /// Deleted while it was shown.
+    Gone,
 }
 
-/// Full-window image viewer: fit or 1:1 with zoom, open in browser, save.
-pub fn lightbox(img: &ImageRef, zoom: bool, shown: Picture<'_>) -> Element<'static, ViewerMsg> {
+/// The buttons at both sides of the lightbox, shown under the pointer and
+/// while one has the focus. The older pictures are on the left in every
+/// language.
+fn beside<'a>(body: Element<'a, ViewerMsg>, walk: &Walk) -> Element<'a, ViewerMsg> {
+    let side = |way: Way, i: Icon, label: String, align: Horizontal| -> Element<'a, ViewerMsg> {
+        let msg = walk.can(way).then_some(ViewerMsg::Go(way));
+        let button =
+            container(icon_button_with(i, msg, label, false, 40.0)).style(style::container_popover);
+        container(button)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(align)
+            .align_y(Alignment::Center)
+            .into()
+    };
+    let previous = t!("room_timeline.image_previous").into_owned();
+    let next = t!("room_timeline.image_next").into_owned();
+    let layers = vec![
+        side(Way::Older, Icon::ChevronLeft, previous, Horizontal::Left),
+        side(Way::Newer, Icon::ChevronRight, next, Horizontal::Right),
+    ];
+    hover_box(body, layers, |_, _| container::Style::default()).into()
+}
+
+/// The place in the row, and what is known of the pages before it.
+fn place<'a>(walk: &Walk) -> Element<'a, ViewerMsg> {
+    let small = |s: String| text(s).size(TEXT_SMALL).style(style::text_hint);
+    match (walk.older(), walk.place()) {
+        (Some(Older::Loading), _) => row![
+            spinner(16.0),
+            small(t!("room_timeline.loading_older").into_owned())
+        ]
+        .spacing(SPACE_2)
+        .align_y(Alignment::Center)
+        .into(),
+        (Some(Older::Failed), _) => small(t!("room_timeline.history_failed").into_owned()).into(),
+        (_, Some((n, all))) => {
+            small(t!("room_timeline.image_place", n = n, all = all).into_owned()).into()
+        }
+        _ => space().into(),
+    }
+}
+
+/// Full-window image viewer: fit or 1:1 with zoom, open in browser, save; with
+/// `walk` also the way to the pictures before and after it.
+pub fn lightbox(
+    img: &ImageRef,
+    zoom: bool,
+    shown: Picture<'_>,
+    walk: Option<&Walk>,
+) -> Element<'static, ViewerMsg> {
+    let gone = matches!(shown, Picture::Gone);
     let tool =
         |i: Icon, label: String, msg: ViewerMsg, active: bool| -> Element<'static, ViewerMsg> {
-            icon_button_with(i, Some(msg), label, active, 32.0)
+            let works = !gone || matches!(msg, ViewerMsg::CloseImage);
+            icon_button_with(i, works.then_some(msg), label, active, 32.0)
         };
     let header = row![
         ellipsis(img.title.clone())
@@ -1005,6 +1060,7 @@ pub fn lightbox(img: &ImageRef, zoom: bool, shown: Picture<'_>) -> Element<'stat
     let (loaded, failed) = match shown {
         Picture::Full(l) => (Some(l), false),
         Picture::Small { copy, failed } => (copy, failed),
+        Picture::Gone => (None, false),
     };
     let sentence = || t!("room_timeline.image_not_loaded").into_owned();
     let body: Element<'static, ViewerMsg> = match loaded {
@@ -1022,17 +1078,31 @@ pub fn lightbox(img: &ImageRef, zoom: bool, shown: Picture<'_>) -> Element<'stat
         )
         .center(Length::Fill)
         .into(),
+        None if gone => empty_state(
+            Icon::Image,
+            t!("room_timeline.image_gone").into_owned(),
+            String::new(),
+        ),
         None if failed => empty_state(Icon::Image, sentence(), String::new()),
         None => loading_placeholder(None),
+    };
+    let stay = (zoom && walk.is_some_and(Walk::waits)).then_some(ViewerMsg::Stay);
+    let walk = walk.filter(|w| w.can(Way::Older) || w.can(Way::Newer));
+    let body = match walk {
+        Some(w) => beside(body, w),
+        None => body,
     };
     let small = |s: String| text(s).size(TEXT_SMALL).style(style::text_hint);
     let below: Element<'static, ViewerMsg> = match shown {
         Picture::Full(l) => small(format!("{} × {}", l.width, l.height)).into(),
-        Picture::Small { copy: None, .. } => small(String::new()).into(),
+        Picture::Gone | Picture::Small { copy: None, .. } => small(String::new()).into(),
         Picture::Small { failed: true, .. } => small(sentence()).into(),
         Picture::Small { .. } => spinner(16.0),
     };
-    container(
+    let below = row![container(below).width(Length::Fill)]
+        .push(walk.map(place))
+        .align_y(Alignment::Center);
+    let card = container(
         column![
             header,
             container(body).height(Length::Fill).width(Length::Fill),
@@ -1043,8 +1113,9 @@ pub fn lightbox(img: &ImageRef, zoom: bool, shown: Picture<'_>) -> Element<'stat
     .padding(SPACE_4)
     .width(Length::Fill)
     .height(Length::Fill)
-    .style(style::container_modal)
-    .into()
+    .style(style::container_modal);
+    let go = |step| ViewerMsg::Go(if step < 0 { Way::Older } else { Way::Newer });
+    side_keys(card, go, stay)
 }
 
 #[cfg(test)]

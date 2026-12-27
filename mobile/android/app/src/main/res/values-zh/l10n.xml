@@ -1252,6 +1252,10 @@
     <string name="room_timeline_dl_error_permission">没有写入文件的权限</string>
     <string name="room_timeline_empty_title">暂无消息</string>
     <string name="room_timeline_history_failed">无法加载更早的消息。</string>
+    <string name="room_timeline_image_gone">这张图片已不在这里</string>
+    <string name="room_timeline_image_next">下一张图片</string>
+    <string name="room_timeline_image_place">第 %2$s 张，共 %1$s 张</string>
+    <string name="room_timeline_image_previous">上一张图片</string>
     <string name="room_timeline_in_thread">已在讨论串中回复</string>
     <string name="room_timeline_in_thread_of">已在讨论串中回复：%1$s</string>
     <string name="room_timeline_jump_first_unread">跳到第一条未读</string>

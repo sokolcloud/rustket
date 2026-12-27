@@ -12,6 +12,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -62,7 +63,8 @@ class Downloads(
     /** Whether a downloaded file is still on the disk (the facade removes unused files). */
     private val exists: (path: String) -> Boolean,
 ) {
-    private class Run(val job: Job)
+    /** [loose]: only the viewer looks at it ([look]), so that [giveUp] may end it. */
+    private class Run(val job: Job, var loose: Boolean)
 
     private val lock = Any()
     private val states = HashMap<String, MutableStateFlow<DownloadState>>()
@@ -84,18 +86,37 @@ class Downloads(
      * [maxBytes]) unless it runs or its file is here; a failed one starts again. Returns false
      * when nothing new started.
      */
-    fun start(url: String, name: String?, maxBytes: Long? = null): Boolean {
+    fun start(url: String, name: String?, maxBytes: Long? = null): Boolean = begin(url, name, maxBytes, loose = false)
+
+    /** As [start], for a picture somebody looks at or may look at next: [giveUp] ends it as long as nobody called [start] for it. */
+    fun look(url: String, name: String?, maxBytes: Long?): Boolean = begin(url, name, maxBytes, loose = true)
+
+    /** Stops the download of [url] that only [look] asked for. */
+    fun giveUp(url: String) {
+        val run = synchronized(lock) {
+            val run = runs[url]?.takeIf { it.loose } ?: return
+            runs.remove(url)
+            states[url]?.value = DownloadState.Idle
+            run
+        }
+        run.job.cancel()
+    }
+
+    private fun begin(url: String, name: String?, maxBytes: Long?, loose: Boolean): Boolean {
         val run: Run
         synchronized(lock) {
             val state = flow(url)
             when (val s = state.value) {
-                is DownloadState.Running -> return false
+                is DownloadState.Running -> {
+                    if (!loose) runs[url]?.loose = false
+                    return false
+                }
                 is DownloadState.Done -> if (exists(s.file.path)) return false
                 DownloadState.Idle, is DownloadState.Failed -> Unit
             }
             state.value = DownloadState.Running(0, null)
             val job = scope.launch(start = CoroutineStart.LAZY) { transfer(url, name, maxBytes, state) }
-            run = Run(job)
+            run = Run(job, loose)
             runs[url] = run
             started++
         }
@@ -166,6 +187,66 @@ class Downloads(
             jobs
         }
         jobs.forEach { it.cancel() }
+    }
+}
+
+/**
+ * The viewer's file action that waits for its picture's download, whichever picture is shown by now:
+ * one at a time, a newer one takes its place. It lasts as long as the viewer is open (a rotation too)
+ * and is never saved. [asked]: called for each action a person asks for.
+ */
+class WaitingFile(private val asked: () -> Unit = {}) {
+    private data class Waiting(val ref: FileRef, val action: FileAction)
+
+    private val lock = Any()
+    private var last = 0
+    private val flow = MutableStateFlow<Waiting?>(null)
+
+    /** A person asks for an action: the one that waited is forgotten. The answer is for [wait]. */
+    fun ask(): Int {
+        asked()
+        return next()
+    }
+
+    /** The viewer is left: nothing waits any more. */
+    fun clear() {
+        next()
+    }
+
+    private fun next(): Int = synchronized(lock) {
+        flow.value = null
+        ++last
+    }
+
+    /** [action] waits for [ref]'s download, which was started, unless something newer was asked for than [ask]. */
+    fun wait(ask: Int, ref: FileRef, action: FileAction) = synchronized(lock) {
+        if (ask == last) flow.value = Waiting(ref, action)
+    }
+
+    /**
+     * Hands each action to [ready] once its file is there, or to [ended] what its download ended in
+     * instead; each once. Runs until cancelled.
+     */
+    suspend fun serve(
+        state: (FileRef) -> StateFlow<DownloadState>?,
+        ready: (FileRef, FileAction, LocalFile) -> Unit,
+        ended: (FileRef, DownloadState) -> Unit,
+    ) {
+        flow.collectLatest { w ->
+            w ?: return@collectLatest
+            val end = state(w.ref)?.first { it !is DownloadState.Running } ?: DownloadState.Idle
+            if (!flow.compareAndSet(w, null)) return@collectLatest
+            if (end is DownloadState.Done) ready(w.ref, w.action, end.file) else ended(w.ref, end)
+        }
+    }
+
+    companion object {
+        /** What is said when a download ended in [end] without its file; null when the viewer shows it itself ([onScreen]). */
+        fun sentence(end: DownloadState, onScreen: Boolean): LocalizedText? = when {
+            end !is DownloadState.Failed -> text("room_render.download_failed", "error" to text("mobile.error.cancelled"))
+            onScreen -> null
+            else -> end.error
+        }
     }
 }
 

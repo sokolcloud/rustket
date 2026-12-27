@@ -1306,6 +1306,10 @@
     <string name="room_timeline_dl_error_permission">Sin permiso para escribir el archivo</string>
     <string name="room_timeline_empty_title">Aún no hay mensajes</string>
     <string name="room_timeline_history_failed">No se pudieron cargar los mensajes anteriores.</string>
+    <string name="room_timeline_image_gone">Esta imagen ya no está aquí</string>
+    <string name="room_timeline_image_next">Imagen siguiente</string>
+    <string name="room_timeline_image_place">%2$s de %1$s</string>
+    <string name="room_timeline_image_previous">Imagen anterior</string>
     <string name="room_timeline_in_thread">Respondió en un hilo</string>
     <string name="room_timeline_in_thread_of">Respondió en un hilo: %1$s</string>
     <string name="room_timeline_jump_first_unread">Ir al primer mensaje sin leer</string>

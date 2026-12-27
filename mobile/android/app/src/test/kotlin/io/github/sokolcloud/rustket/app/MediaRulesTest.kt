@@ -333,7 +333,24 @@ class MediaRulesTest {
         assertTrue(Regex("""repeatOnLifecycle\(Lifecycle\.State\.STARTED\) \{\s+viewed\.whileStarted \{ Decoding\.keepOrFree\(""").containsMatchIn(viewer))
         // One painter for the picture and its return: the zoom is remembered by painter.
         assertTrue(viewer.contains("is Decoded.Still -> remember(viewed) { StillPainter(viewed) { latestThumb } }"))
-        assertTrue(viewer.contains("var zoom by remember(painter)"))
+        assertTrue(viewer.contains("var zoom by remember(painter, media)"))
+        // One picture decoded at a time: the next one's file makes a new holder, whose predecessor is stopped and freed.
+        assertEquals(1, Regex("""decodeForViewer\(f, """).findAll(viewer).count())
+        assertTrue(viewer.contains("val viewed = remember(ref, done) {"))
+        // The next picture's own download from the first look on (DownloadStateTest).
+        assertEquals(1, Regex("collectAsStateWithLifecycle").findAll(source("ui/Files.kt").substringAfter("fun downloadState(")).count())
+        assertTrue(source("ui/Files.kt").contains("val state = downloadState(flow)"))
+        // A touch goes on, and a swipe ends where it began, when the picture arrives under the finger.
+        assertEquals(listOf("media", "media"), Regex("""\.pointerInput\(([^)]*)\)""").findAll(viewer.substringAfter("private fun Zoomable(")).map { it.groupValues[1] }.toList())
+        assertTrue(Regex("""\} finally \{\s+(?://[^\n]+\s+)?if \(swiping\) onAside\(0f\)""").containsMatchIn(viewer))
+        // A file action stays with its picture, and every zoom and move forgets a step that waits.
+        assertTrue(viewer.contains("rememberFileActor(core, ref, ViewerRules.cap(FileAction.SAVE), core.viewerFile)"))
+        assertTrue(viewer.contains("ServeWaitingFile(core, ref.takeUnless { place.gone })"))
+        assertEquals(listOf("zoom = to"), Regex("(?<![\\w.])zoom = [^\n]+").findAll(viewer).map { it.value }.toList())
+        assertTrue(viewer.contains("if (to != zoom) latestStay()"))
+        // A touch the system took over (its back gesture) turns nothing.
+        assertTrue(Regex("""val taken = event\.changes\.any \{ it\.isConsumed \}\s+if \(taken\) break""").containsMatchIn(viewer))
+        assertFalse(viewer.contains("systemGestureExclusion"))
         // Read as it draws; the bitmap itself only where it is made and freed.
         assertTrue(viewer.contains("val image = if (viewed.dropped) thumb() else (viewed.decoded as? Decoded.Still)?.image"))
         assertEquals(listOf("d.bitmap.recycle"), Regex("""\bd\.bitmap\.\w+""").findAll(viewer).map { it.value }.toList())

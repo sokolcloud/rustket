@@ -1252,6 +1252,10 @@
     <string name="room_timeline_dl_error_permission">ไม่มีสิทธิ์เขียนไฟล์</string>
     <string name="room_timeline_empty_title">ยังไม่มีข้อความ</string>
     <string name="room_timeline_history_failed">โหลดข้อความก่อนหน้าไม่ได้</string>
+    <string name="room_timeline_image_gone">รูปภาพนี้ไม่อยู่ที่นี่แล้ว</string>
+    <string name="room_timeline_image_next">รูปภาพถัดไป</string>
+    <string name="room_timeline_image_place">%2$s จาก %1$s</string>
+    <string name="room_timeline_image_previous">รูปภาพก่อนหน้า</string>
     <string name="room_timeline_in_thread">ตอบกลับในเธรด</string>
     <string name="room_timeline_in_thread_of">ตอบกลับในเธรด: %1$s</string>
     <string name="room_timeline_jump_first_unread">ไปที่ข้อความแรกที่ยังไม่ได้อ่าน</string>

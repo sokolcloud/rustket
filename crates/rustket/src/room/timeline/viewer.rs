@@ -13,6 +13,7 @@ use rustket_ui::widget::BannerKind;
 
 use super::actions;
 use super::dialogs;
+use super::pictures::{Older, Row, Step, Walk, Way};
 use super::transfer::{self, DlEvent};
 use crate::images::ImageRequest;
 use crate::room::panel::Kind;
@@ -23,7 +24,11 @@ use crate::room::{Action, Effect, UpdateCtx, ViewCtx};
 pub enum ViewerMsg {
     Render(RenderMsg),
     CloseImage,
+    /// To the picture before or after the shown one.
+    Go(Way),
     ToggleZoom,
+    /// The zoomed picture is moved or zoomed further while a step waits.
+    Stay,
     /// Download the lightbox image privately and open it in the image viewer.
     OpenImageExternally,
     SaveImage,
@@ -37,6 +42,17 @@ struct Lightbox {
     image: ImageRef,
     /// 1:1 with panning and wheel zoom instead of fit-to-window.
     zoom: bool,
+    along: Along,
+}
+
+/// Where the lightbox can go on to.
+#[derive(Debug, Clone, PartialEq)]
+enum Along {
+    /// The list it was opened in has not said yet.
+    Unknown,
+    /// Its picture stands in no row.
+    Alone,
+    Row(Box<Walk>),
 }
 
 #[derive(Debug, Default)]
@@ -45,6 +61,10 @@ pub struct Viewer {
     /// Hidden-word matches of a timeline's or thread's rows.
     pub(crate) collapse: super::list::CollapseCache,
     lightbox: Option<Lightbox>,
+    /// The list is to load its next older page ([`Self::take_page`]).
+    page: bool,
+    /// The message the lightbox was left at ([`Self::take_last_seen`]).
+    last_seen: Option<String>,
 }
 
 /// Whether `m` opens the lightbox (lists of several rooms remember the
@@ -83,42 +103,173 @@ impl Viewer {
 
     /// Shows `image` in the lightbox (fetched right away).
     pub fn open_image(&mut self, image: ImageRef, ctx: &UpdateCtx<'_>) {
-        ctx.images.want(ImageRequest {
-            full: true,
-            ..ImageRequest::new(ctx.server_id.clone(), image.url.clone())
+        self.last_seen = None;
+        self.page = false;
+        self.lightbox = Some(Lightbox {
+            image,
+            zoom: false,
+            along: Along::Unknown,
         });
-        self.lightbox = Some(Lightbox { image, zoom: false });
+        self.fetch(ctx);
     }
 
     pub fn close_image(&mut self) {
         self.lightbox = None;
     }
 
+    #[cfg(test)]
+    pub(crate) fn zoomed(&self) -> bool {
+        self.lightbox.as_ref().is_some_and(|lb| lb.zoom)
+    }
+
+    fn walk(&self) -> Option<&Walk> {
+        match &self.lightbox.as_ref()?.along {
+            Along::Row(w) => Some(w),
+            _ => None,
+        }
+    }
+
+    /// Asks for the shown picture in full size and for the one a step ahead,
+    /// and lets go of what is neither shown nor next to it.
+    fn fetch(&self, ctx: &UpdateCtx<'_>) {
+        let Some(lb) = &self.lightbox else {
+            return;
+        };
+        let walk = self.walk();
+        let ahead = walk.and_then(Walk::ahead).map(|p| p.image.url.as_str());
+        let beside = walk.into_iter().flat_map(Walk::neighbours);
+        let fetched = || std::iter::once(lb.image.url.as_str()).chain(ahead);
+        ctx.images
+            .keep_full(fetched(), beside.map(|p| p.image.url.as_str()));
+        for url in fetched() {
+            ctx.images.want(ImageRequest {
+                full: true,
+                ..ImageRequest::new(ctx.server_id.clone(), url.to_owned())
+            });
+        }
+    }
+
+    /// Whether the list the lightbox was opened in is asked for its pictures
+    /// ([`Self::follow`]).
+    pub(crate) fn goes_along(&self) -> bool {
+        self.lightbox
+            .as_ref()
+            .is_some_and(|lb| lb.along != Along::Alone)
+    }
+
+    /// The pictures of the list the lightbox was opened in, as they are now.
+    pub(crate) fn follow(&mut self, row: Row, ctx: &UpdateCtx<'_>) {
+        let Some(lb) = &mut self.lightbox else {
+            return;
+        };
+        match &mut lb.along {
+            Along::Alone => {}
+            Along::Unknown => {
+                lb.along =
+                    Walk::new(row, &lb.image).map_or(Along::Alone, |w| Along::Row(Box::new(w)));
+            }
+            Along::Row(w) => {
+                if w.follow(row) == Step::Moved {
+                    self.moved(ctx);
+                }
+            }
+        }
+    }
+
+    fn go(&mut self, way: Way, ctx: &UpdateCtx<'_>) {
+        let Some(Lightbox {
+            along: Along::Row(w),
+            ..
+        }) = &mut self.lightbox
+        else {
+            return;
+        };
+        match w.step(way) {
+            Step::Moved => self.moved(ctx),
+            Step::Load => self.page = true,
+            Step::Stays => {}
+        }
+    }
+
+    fn stay(&mut self) {
+        if let Some(Lightbox {
+            along: Along::Row(w),
+            ..
+        }) = &mut self.lightbox
+        {
+            w.stay();
+        }
+    }
+
+    /// Another picture of the row is shown: from fit size, and with the page
+    /// before it on its way when it is the oldest loaded one.
+    fn moved(&mut self, ctx: &UpdateCtx<'_>) {
+        if let Some(lb) = &mut self.lightbox
+            && let Along::Row(w) = &lb.along
+        {
+            lb.image = w.shown().image.clone();
+            lb.zoom = false;
+            self.page |= w.older() == Some(Older::More);
+        }
+        self.fetch(ctx);
+    }
+
+    /// Whether the list has to load its next older page (told once).
+    pub(crate) fn take_page(&mut self) -> bool {
+        std::mem::take(&mut self.page)
+    }
+
+    /// The message of the picture the closed lightbox showed last, when it had
+    /// gone on from the one it was opened with (told once).
+    pub(crate) fn take_last_seen(&mut self) -> Option<String> {
+        self.last_seen.take()
+    }
+
     /// The lightbox, if open (shown as a modal by the room view).
     pub fn overlay(&self, ctx: &ViewCtx<'_>) -> Option<Element<'static, ViewerMsg>> {
         let lb = self.lightbox.as_ref()?;
         let (url, preview) = (&lb.image.url, &lb.image.preview);
-        let shown = match ctx.images.get_full(ctx.server_id, url) {
-            Some(full) => dialogs::Picture::Full(full),
-            None => dialogs::Picture::Small {
+        let walk = self.walk();
+        let shown = if walk.is_some_and(Walk::is_gone) {
+            dialogs::Picture::Gone
+        } else if let Some(full) = ctx.images.get_full(ctx.server_id, url) {
+            dialogs::Picture::Full(full)
+        } else {
+            dialogs::Picture::Small {
                 copy: ctx.images.peek(preview),
                 failed: ctx.images.full_failed(url),
-            },
+            }
         };
-        Some(dialogs::lightbox(&lb.image, lb.zoom, shown))
+        Some(dialogs::lightbox(&lb.image, lb.zoom, shown, walk))
     }
 
     pub fn update(&mut self, msg: ViewerMsg, ctx: &mut UpdateCtx<'_>) -> Action<ViewerMsg> {
         match msg {
             ViewerMsg::Render(r) => self.render_msg(r, ctx),
             ViewerMsg::CloseImage => {
-                self.lightbox = None;
+                self.last_seen = self
+                    .walk()
+                    .filter(|w| w.has_moved() && !w.is_gone())
+                    .map(|w| w.shown().image.mid.clone());
+                if let Some(lb) = self.lightbox.take() {
+                    let shown = [lb.image.url.as_str()];
+                    ctx.images.keep_full(shown, []);
+                }
+                Action::none()
+            }
+            ViewerMsg::Go(way) => {
+                self.go(way, ctx);
                 Action::none()
             }
             ViewerMsg::ToggleZoom => {
                 if let Some(lb) = &mut self.lightbox {
                     lb.zoom = !lb.zoom;
                 }
+                self.stay();
+                Action::none()
+            }
+            ViewerMsg::Stay => {
+                self.stay();
                 Action::none()
             }
             ViewerMsg::OpenImageExternally => match &self.lightbox {
@@ -450,6 +601,270 @@ mod tests {
         images.finish(&sid, 0, key, Ok(Fetched::Initials));
         let (texts, _, moves) = look(&images);
         assert!(texts.contains(sentence) && !moves, "{texts}");
+    }
+
+    /// The neighbour a step ahead is fetched after a step only, and given up
+    /// when the person turns; no more than three stay decoded.
+    #[test]
+    fn a_step_fetches_the_one_ahead() {
+        let mut images = Images::new(None);
+        let prefs = rustket_core::config::UiPrefs::default();
+        let sid = rustket_core::ServerId("s".into());
+        let server = rocketchat::ServerUrl::parse("http://localhost:3000").unwrap();
+        let mut ws = rustket_core::Workspace::new();
+        let picture = |n: usize| render::Picture {
+            image: ImageRef {
+                mid: format!("m{n}"),
+                url: format!("u{n}"),
+                preview: String::new(),
+                title: String::new(),
+                mime: None,
+            },
+            size: None,
+            ts: None,
+        };
+        let row = Row {
+            pictures: (0..6).map(picture).collect(),
+            ..Row::default()
+        };
+        let mut v = Viewer::new();
+        // What goes out after `m`, and what still runs then.
+        let mut after = |m: ViewerMsg, answer: &[&str]| {
+            let opens = opens_image(&m);
+            let mut ctx = UpdateCtx {
+                server_id: &sid,
+                server: &server,
+                rid: "r",
+                workspace: &mut ws,
+                session: None,
+                images: &images,
+                prefs: &prefs,
+            };
+            let _ = v.update(m, &mut ctx);
+            if opens {
+                v.follow(row.clone(), &ctx);
+            }
+            let mut out: Vec<String> = images
+                .take_wanted(|_| true)
+                .iter()
+                .map(|r| r.url.clone())
+                .collect();
+            out.sort();
+            for r in answer {
+                let full = ImageRequest {
+                    full: true,
+                    ..ImageRequest::new(sid.clone(), (*r).into())
+                };
+                images.finish(
+                    &sid,
+                    0,
+                    full.key(),
+                    Ok(Fetched::Image(self::picture([9; 3], 4))),
+                );
+            }
+            (out.join(" "), images.fetching(), images.len())
+        };
+        let open = ViewerMsg::Render(RenderMsg::OpenImage(picture(1).image));
+        let is = |s: &str, running, kept| (s.to_owned(), running, kept);
+        assert_eq!(after(open, &["u1"]), is("u1", 0, 1));
+        assert_eq!(after(ViewerMsg::Go(Way::Newer), &["u2"]), is("u2 u3", 1, 2));
+        // Back: u3 is given up, and the one on the other side goes out.
+        assert_eq!(after(ViewerMsg::Go(Way::Older), &["u0"]), is("u0", 0, 3));
+        assert_eq!(after(ViewerMsg::Go(Way::Newer), &["u3"]), is("u3", 0, 3));
+        assert_eq!(after(ViewerMsg::Go(Way::Newer), &["u4"]), is("u4", 0, 3));
+        assert_eq!(after(ViewerMsg::Go(Way::Newer), &["u5"]), is("u5", 0, 3));
+        // Closed, only the shown one is of use.
+        assert_eq!(after(ViewerMsg::CloseImage, &[]), is("", 0, 1));
+    }
+
+    /// The buttons at the sides stand under the pointer and where the Tab key
+    /// has gone, and do what they say.
+    #[test]
+    fn the_buttons_at_the_sides() {
+        use iced::mouse::Cursor;
+        use iced_runtime::user_interface::{Cache, UserInterface};
+        rust_i18n::set_locale("en");
+        let images = Images::new(None);
+        let picture = |n: i64| render::Picture {
+            image: ImageRef {
+                mid: n.to_string(),
+                url: n.to_string(),
+                preview: String::new(),
+                title: format!("{n}.png"),
+                mime: None,
+            },
+            size: None,
+            ts: Some(n),
+        };
+        let row = Row {
+            pictures: (1..=3).map(picture).collect(),
+            ..Row::default()
+        };
+        let walk = Walk::new(row, &picture(2).image).unwrap();
+        let view = || {
+            let none = dialogs::Picture::Small {
+                copy: images.peek(""),
+                failed: true,
+            };
+            dialogs::lightbox(&picture(2).image, false, none, Some(&walk))
+        };
+        let texts = crate::tree_probe::texts(view()).join("|");
+        assert!(texts.contains("2 of 3"), "{texts}");
+        if let Some(dir) = std::env::var_os("RUSTKET_SHOT_DIR") {
+            crate::tree_probe::shoot_in(
+                view(),
+                800.0,
+                500.0,
+                dir.as_ref(),
+                "lightbox_sides",
+                rustket_ui::theme::Mode::Light,
+                Some(iced::Point::new(400.0, 250.0)),
+            );
+        }
+        let size = iced::Size::new(800.0, 500.0);
+        let mut renderer = crate::tree_probe::renderer();
+        // What a click at `x`, in the middle of the height, publishes.
+        for (x, want) in [
+            (40.0, Some(Way::Older)),
+            (760.0, Some(Way::Newer)),
+            (400.0, None),
+        ] {
+            let mut ui = UserInterface::build(view(), size, Cache::new(), &mut renderer);
+            let at = iced::Point::new(x, 250.0);
+            let mouse = iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left);
+            let release = iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left);
+            let mut out = Vec::new();
+            for e in [
+                iced::mouse::Event::CursorMoved { position: at },
+                mouse,
+                release,
+            ] {
+                let _ = ui.update(
+                    &[iced::Event::Mouse(e)],
+                    Cursor::Available(at),
+                    &mut renderer,
+                    &mut iced::advanced::clipboard::Null,
+                    &mut out,
+                );
+            }
+            let gone: Vec<_> = out
+                .iter()
+                .filter_map(|m| match m {
+                    ViewerMsg::Go(w) => Some(*w),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(gone, Vec::from_iter(want), "{x}");
+        }
+        // Tab: the four tools of the header, then the two sides.
+        let mut ui = UserInterface::build(view(), size, Cache::new(), &mut renderer);
+        for _ in 0..5 {
+            crate::tree_probe::run_operations(
+                &mut ui,
+                &renderer,
+                rustket_ui::widget::focus_cycle::<()>(true).discard(),
+            );
+        }
+        let mut out = Vec::new();
+        let _ = ui.update(
+            &[crate::tree_probe::enter()],
+            Cursor::Unavailable,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut out,
+        );
+        assert!(matches!(out[..], [ViewerMsg::Go(Way::Older)]), "{out:?}");
+    }
+
+    /// A step that waits for an older page is forgotten when the person zooms,
+    /// and when they move or zoom a zoomed picture meanwhile.
+    #[test]
+    fn a_waiting_step_is_not_made_under_the_hand() {
+        use iced::mouse::{Button, Cursor, Event as Mouse, ScrollDelta};
+        use iced_runtime::user_interface::{Cache, UserInterface};
+        let images = Images::new(None);
+        let prefs = rustket_core::config::UiPrefs::default();
+        let sid = rustket_core::ServerId("s".into());
+        let server = rocketchat::ServerUrl::parse("http://localhost:3000").unwrap();
+        let mut ws = rustket_core::Workspace::new();
+        let one = |n: i64| render::Picture {
+            image: ImageRef {
+                mid: n.to_string(),
+                url: n.to_string(),
+                preview: String::new(),
+                title: String::new(),
+                mime: None,
+            },
+            size: None,
+            ts: Some(n),
+        };
+        let row = |from: i64, older| Row {
+            pictures: (from..=6).map(one).collect(),
+            older,
+            ..Row::default()
+        };
+        let mut ctx = UpdateCtx {
+            server_id: &sid,
+            server: &server,
+            rid: "r",
+            workspace: &mut ws,
+            session: None,
+            images: &images,
+            prefs: &prefs,
+        };
+        let full = picture([9; 3], 300);
+        let size = iced::Size::new(800.0, 500.0);
+        let at = iced::Point::new(400.0, 250.0);
+        let moved = Mouse::CursorMoved { position: at };
+        let wheel = Mouse::WheelScrolled {
+            delta: ScrollDelta::Lines { x: 0.0, y: 1.0 },
+        };
+        let press = Mouse::ButtonPressed(Button::Left);
+        // What `events` over the picture make of the step that waits.
+        let mut shown_after = |zoom: bool, events: &[Mouse]| {
+            let mut v = Viewer::new();
+            v.open_image(one(5).image, &ctx);
+            v.follow(row(5, Older::More), &ctx);
+            if zoom {
+                let _ = v.update(ViewerMsg::ToggleZoom, &mut ctx);
+            }
+            let _ = v.update(ViewerMsg::Go(Way::Older), &mut ctx);
+            v.follow(row(5, Older::Loading), &ctx);
+            assert!(v.walk().unwrap().waits());
+            let mut out = Vec::new();
+            let mut renderer = crate::tree_probe::renderer();
+            let shown = dialogs::Picture::Full(&full);
+            let view = dialogs::lightbox(&one(5).image, zoom, shown, v.walk());
+            let mut ui = UserInterface::build(view, size, Cache::new(), &mut renderer);
+            for e in events {
+                let _ = ui.update(
+                    &[iced::Event::Mouse(*e)],
+                    Cursor::Available(at),
+                    &mut renderer,
+                    &mut iced::advanced::clipboard::Null,
+                    &mut out,
+                );
+            }
+            drop(ui);
+            for m in out {
+                let _ = v.update(m, &mut ctx);
+            }
+            v.follow(row(3, Older::More), &ctx);
+            v.walk().unwrap().shown().ts
+        };
+        assert_eq!(shown_after(true, &[moved]), Some(4), "only looked at");
+        assert_eq!(shown_after(false, &[moved, wheel, press]), Some(4));
+        assert_eq!(shown_after(true, &[wheel]), Some(5));
+        assert_eq!(shown_after(true, &[press]), Some(5));
+
+        let mut v = Viewer::new();
+        v.open_image(one(5).image, &ctx);
+        v.follow(row(5, Older::More), &ctx);
+        let _ = v.update(ViewerMsg::Go(Way::Older), &mut ctx);
+        let _ = v.update(ViewerMsg::ToggleZoom, &mut ctx);
+        v.follow(row(3, Older::More), &ctx);
+        assert_eq!(v.walk().unwrap().shown().ts, Some(5));
+        assert!(v.zoomed());
     }
 
     #[test]

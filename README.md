@@ -379,6 +379,7 @@ ICED_BACKEND=tiny-skia rustket
   goes on, → skips, ← goes back) and Ctrl+Shift+M opens Activity; the same
   shortcut closes them again.
 - Ctrl+Shift+S opens Later (↑/↓ select, Enter opens, E marks done).
+- In the picture viewer ← and → go to the previous and the next picture.
 - Ctrl+Shift+D opens Drafts & scheduled and Ctrl+Shift+F the search across
   rooms.
 - In the message field: Ctrl+B bold, Ctrl+I italic, Ctrl+Shift+X

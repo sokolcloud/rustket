@@ -21,6 +21,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,7 +32,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.DownloadState
@@ -43,6 +47,7 @@ import io.github.sokolcloud.rustket.app.PickedRules
 import io.github.sokolcloud.rustket.app.SaveRules
 import io.github.sokolcloud.rustket.app.SaveStep
 import io.github.sokolcloud.rustket.app.TapRules
+import io.github.sokolcloud.rustket.app.WaitingFile
 import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import java.io.File
@@ -272,16 +277,21 @@ class FileActor(
 
 private val IDLE: StateFlow<DownloadState> = MutableStateFlow(DownloadState.Idle)
 
+/** The value of [flow]: of the one given now from the first composition with it on, never the last one's. */
+@Composable
+internal fun downloadState(flow: StateFlow<DownloadState>): State<DownloadState> = key(flow) { flow.collectAsStateWithLifecycle() }
+
 /**
  * [ref]'s download (at most [maxBytes]) and what waits for it: an action asked for before the
  * file was here is carried out once the download is done (kept across a rotation), and
- * forgotten when it fails or is cancelled. [play] is [FileActor.play]'s own action.
+ * forgotten when it fails or is cancelled. [play] is [FileActor.play]'s own action. With [waiting]
+ * the action waits there instead, for a screen that goes on to other files ([ServeWaitingFile]).
  */
 @Composable
-fun rememberFileActor(core: AppCore, ref: FileRef, maxBytes: Long? = null, play: (() -> Unit)? = null): FileActor {
+fun rememberFileActor(core: AppCore, ref: FileRef, maxBytes: Long? = null, waiting: WaitingFile? = null, play: (() -> Unit)? = null): FileActor {
     val downloads = remember(core, ref.serverId) { core.downloads(ref.serverId) }
     val flow = remember(downloads, ref.url) { downloads?.state(ref.url) ?: IDLE }
-    val state = flow.collectAsStateWithLifecycle()
+    val state = downloadState(flow)
     val host = LocalFileHost.current
     val onPlay by rememberUpdatedState(play)
     // An action name, "play" for [play], or null.
@@ -300,10 +310,11 @@ fun rememberFileActor(core: AppCore, ref: FileRef, maxBytes: Long? = null, play:
     }
     val scope = rememberCoroutineScope()
     val tries = remember(ref) { mutableIntStateOf(0) }
-    return remember(ref, flow, downloads, host, tries) {
+    return remember(ref, flow, downloads, host, tries, waiting) {
         FileActor(ref, state, tries) { action ->
             // Whether the file is still here, and a start (which looks too), off the main thread;
             // the action itself back on it.
+            val ask = waiting?.ask()
             scope.launch {
                 val s = flow.value
                 val there = s is DownloadState.Done && withContext(Dispatchers.IO) { File(s.file.path).isFile }
@@ -314,9 +325,26 @@ fun rememberFileActor(core: AppCore, ref: FileRef, maxBytes: Long? = null, play:
                     // Before the start: a failure seen after it belongs to this try.
                     tries.intValue++
                     withContext(Dispatchers.IO) { downloads?.start(ref.url, ref.name, maxBytes) }
-                    pending = action
+                    if (waiting != null && ask != null) waiting.wait(ask, ref, FileAction.valueOf(action)) else pending = action
                 }
             }
+        }
+    }
+}
+
+/** Carries out what waits in the viewer's [AppCore.viewerFile] while the screen is started; [shown]: the file whose own failure is on the screen. */
+@Composable
+fun ServeWaitingFile(core: AppCore, shown: FileRef?) {
+    val host = LocalFileHost.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val onScreen by rememberUpdatedState(shown)
+    LaunchedEffect(core, host, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            core.viewerFile.serve(
+                { core.downloads(it.serverId)?.state(it.url) },
+                ready = { ref, action, file -> host?.perform(action, file, ref) },
+                ended = { ref, end -> WaitingFile.sentence(end, ref == onScreen)?.let { core.post(it) } },
+            )
         }
     }
 }

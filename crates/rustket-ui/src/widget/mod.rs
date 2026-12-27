@@ -37,7 +37,7 @@ pub mod text;
 mod timeline;
 mod window_chrome;
 
-pub use arrow_keys::arrow_keys;
+pub use arrow_keys::{arrow_keys, side_keys};
 pub use avatar::{
     AVATAR_COLORS, Avatar, AvatarShape, AvatarSource, avatar, avatar_color, initials,
 };

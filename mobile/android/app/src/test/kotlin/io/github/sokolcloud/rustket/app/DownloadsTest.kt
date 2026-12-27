@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -57,6 +58,148 @@ class DownloadsTest {
     private fun gate(url: String) = CompletableDeferred<Unit>().also { gates[url] = it }
 
     private fun state(url: String) = downloads.state(url).value
+
+    @Test
+    fun aNeighbourGoneAwayFromIsGivenUp() = runBlocking<Unit> {
+        val loads = ViewerLoads(downloads, 64)
+        val (a, b, c) = listOf("a", "b", "c").map { FileRef("s", it, null) }
+        for (url in listOf("a", "b", "c")) gate(url)
+        loads.want(a, b)
+        loads.load(a)
+        loads.load(b)
+        // Never wanted: a late call starts nothing.
+        loads.load(c)
+        waitUntil("both started") { calls.size == 2 }
+        // On to the neighbour: its download goes on, the one left behind ends.
+        loads.want(b)
+        waitUntil("the first given up") { cancelled.toList() == listOf("a") }
+        assertEquals(DownloadState.Idle, state("a"))
+        assertTrue(state("b") is DownloadState.Running)
+        loads.want(b, c)
+        loads.load(c)
+        waitUntil("the next started") { calls.size == 3 }
+        // The other way.
+        loads.want(b, a)
+        waitUntil("the neighbour given up") { cancelled.toList() == listOf("a", "c") }
+        assertFalse(calls.any { it.startsWith("a") && calls.indexOf(it) > 1 })
+        // The viewer left: the shown one goes on, as before.
+        loads.load(a)
+        waitUntil("the last neighbour started") { calls.size == 4 }
+        loads.leave()
+        waitUntil("the last neighbour given up") { cancelled.size == 3 }
+        assertTrue(state("b") is DownloadState.Running)
+    }
+
+    @Test
+    fun aFileSavedMeanwhileIsNotGivenUp() = runBlocking<Unit> {
+        val loads = ViewerLoads(downloads, 64)
+        val a = FileRef("s", "a", null)
+        val gate = gate("a")
+        loads.want(a)
+        loads.load(a)
+        waitUntil("started") { calls.size == 1 }
+        // "Save to phone", a file card's tap.
+        assertFalse(downloads.start("a", null))
+        loads.want(FileRef("s", "b", null))
+        gate.complete(Unit)
+        waitUntil("done") { state("a") is DownloadState.Done }
+        assertEquals(emptyList<String>(), cancelled.toList())
+    }
+
+    private val served = CopyOnWriteArrayList<String>()
+
+    /** The files whose downloads a [serve] has begun to wait for. */
+    private val watched = CopyOnWriteArrayList<String>()
+
+    private fun serve(waiting: WaitingFile) = scope.launch {
+        waiting.serve(
+            { ref -> downloads.state(ref.url).also { watched += ref.url } },
+            ready = { ref, action, file -> served += "$action ${ref.url} ${file.path}" },
+            ended = { ref, end -> served += "${ref.url} ${WaitingFile.sentence(end, onScreen = false)?.key}" },
+        )
+    }
+
+    /** As `rememberFileActor` does for a tap in the viewer. */
+    private fun WaitingFile.tap(url: String, action: FileAction) {
+        val ask = ask()
+        downloads.start(url, null)
+        wait(ask, FileRef("s", url, null), action)
+    }
+
+    @Test
+    fun aSaveStaysWithItsPictureWhateverIsShown() {
+        val (a, b) = FileRef("s", "a", null) to FileRef("s", "b", null)
+        val loads = ViewerLoads(downloads, 64)
+        val gate = gate("a")
+        loads.want(a)
+        loads.load(a)
+        val waiting = WaitingFile()
+        val screen = serve(waiting)
+        waiting.tap("a", FileAction.SAVE)
+        waitUntil("it waits") { watched.size == 1 }
+        // A swipe; the next one is there at once.
+        loads.want(b)
+        loads.load(b)
+        waitUntil("the next one") { state("b") is DownloadState.Done }
+        // A rotation: another screen serves.
+        screen.cancel()
+        serve(waiting)
+        waitUntil("it waits again") { watched.size == 2 }
+        assertEquals(emptyList<String>(), served.toList())
+        gate.complete(Unit)
+        waitUntil("saved") { served.isNotEmpty() }
+        assertEquals(listOf("SAVE a /cache/a"), served.toList())
+        // Once.
+        waiting.tap("b", FileAction.SHARE)
+        waitUntil("shared") { served.size == 2 }
+        assertEquals("SHARE b /cache/b", served[1])
+    }
+
+    @Test
+    fun aNewerFileActionTakesThePlaceOfTheOneThatWaits() {
+        var asked = 0
+        val waiting = WaitingFile { asked++ }
+        val gates = listOf("a", "b", "c", "d").map(::gate)
+        serve(waiting)
+        // One whose start took longer than the next tap.
+        val late = waiting.ask()
+        waiting.tap("b", FileAction.SAVE)
+        downloads.start("a", null)
+        waiting.wait(late, FileRef("s", "a", null), FileAction.SAVE)
+        waiting.tap("c", FileAction.OPEN_WITH)
+        gates.take(3).forEach { it.complete(Unit) }
+        waitUntil("the newest") { served.isNotEmpty() && listOf("a", "b", "c").all { state(it) is DownloadState.Done } }
+        assertEquals(3, asked)
+        // The viewer left: what waits is forgotten, also what comes in late.
+        val left = waiting.ask()
+        downloads.start("d", null)
+        waiting.clear()
+        waiting.wait(left, FileRef("s", "d", null), FileAction.SAVE)
+        gates[3].complete(Unit)
+        waitUntil("done") { state("d") is DownloadState.Done }
+        waiting.tap("a", FileAction.SHARE)
+        waitUntil("the last") { served.size >= 2 }
+        assertEquals(listOf("OPEN_WITH c /cache/c", "SHARE a /cache/a"), served.toList())
+    }
+
+    @Test
+    fun aWaitingActionWhoseDownloadEndsWithoutAFileIsSaid() {
+        val waiting = WaitingFile()
+        serve(waiting)
+        errors["a"] = FfiException.Refused(Refusal.FILE_TOO_LARGE)
+        waiting.tap("a", FileAction.SAVE)
+        waitUntil("the failure") { served.size == 1 }
+        gate("b")
+        waiting.tap("b", FileAction.SAVE)
+        downloads.cancel("b")
+        waitUntil("the cancel") { served.size == 2 }
+        assertEquals(listOf("a mobile.refusal.file_too_large", "b room_render.download_failed"), served.toList())
+        // The shown picture's failure stands on the screen, a cancel does not.
+        val failed = state("a")
+        assertNull(WaitingFile.sentence(failed, onScreen = true))
+        assertResolvable(WaitingFile.sentence(failed, onScreen = false)!!)
+        assertResolvable(WaitingFile.sentence(DownloadState.Idle, onScreen = true)!!)
+    }
 
     @Test
     fun twoAskersShareOneRequest() = runBlocking<Unit> {

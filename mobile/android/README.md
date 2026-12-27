@@ -166,6 +166,8 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   ended login, the reading rule, the server's version), `RoomListTest` (each field of a row to what
   is drawn, folded sections, a list and its filter, the first load, the strip and its saved line,
   links to rooms, the room screen, the settings), `RoomTimeTest`, `PictureLoaderTest`,
+  `PictureRowTest` (the pictures the viewer goes along, its place while they change, the older page, the
+  neighbour fetched beforehand, the saved picture, what a swipe and an arrow ask for),
   `RowStabilityTest` (a message row that did not change is not composed again: the types its functions
   take, against `compose-stability.conf` and the compiled classes), the picture process's
   tests (`decoder/`: `DecoderPolicyTest` for order, blame and rests, `WireTest` for what is taken from it,
@@ -181,7 +183,8 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   attachment kind to what is drawn, with missing fields, the nesting, a picture's place, sizes, the
   bounds of a row's texts, a file's address), `DownloadsTest` (one request per address for two
   askers, progress from another thread, cancel and its late progress, a failure kept until asked
-  again, the errors' sentences, sign-out, a file the facade removed), `MediaRulesTest` (what a
+  again, the errors' sentences, sign-out, a file the facade removed, what the viewer gives up, its action that
+  waits for a file), `DownloadStateTest` (the next picture never has the last one's state), `MediaRulesTest` (what a
   tap on each attachment kind does in each state, the type handed to another app, the viewer's
   decode rules and sampling, a decoder that fails or runs out of memory, a decode freed after its
   screen was left, the picture freed while its screen is stopped, the bars over a black screen, the viewer's download caps, a picture shown as a file, the addresses the app
@@ -1327,7 +1330,10 @@ not exported, paths limited to `rustket/downloads` and `rustket/outgoing` in
   on a tap; everything dropped at sign-out and when the account is removed. The facade's progress
   calls arrive on its callback thread and only set the flow's value, and only for the download
   that is current. `ui/Files` (`rememberFileActor`) runs a file's action once its download is
-  done (kept across a rotation).
+  done (kept across a rotation). In the viewer the action stays with its picture when the person goes
+  on to another one (`AppCore.viewerFile`, a `WaitingFile`, served by `ServeWaitingFile`): it is carried
+  out when that file is there, as long as the viewer is open; a newer one takes its place, and a download
+  that fails or is cancelled ends it with the sentence of a failed download. It is in no saved state.
 - A message's picture: a tap (also while it loads) opens the viewer (`Screen.Viewer`,
   `NavState.media` over the room or thread; `ui/ViewerScreen`); a failed one is tried again on a
   tap; a picture shown as a file in its place (an SVG, a type the app does not decode) acts as a
@@ -1370,8 +1376,23 @@ not exported, paths limited to `rustket/downloads` and `rustket/outgoing` in
   `MainActivity.keepBars` sets them as they are, after it.
   Back closes it; a still picture's bitmap (up to 64 MB) is freed when the viewer is left and while its
   screen is stopped, and decoded again on return: the thumbnail is drawn in its size meanwhile by the
-  same painter, so the zoom and the focus stay, also when that decode fails (`ViewedPicture`). Not
-  restored after a process death (the room is).
+  same painter, so the zoom and the focus stay, also when that decode fails (`ViewedPicture`).
+- The viewer goes on to the pictures around the one it shows (`app/PictureRow`): `PictureRows` is the one
+  rule of what is among them (the loaded messages of the room or thread, or the files list it was opened
+  from; none of a collapsed row, none inside a quote, which opens alone, no SVG), `PictureWalk` of the
+  place while messages come and go, `PictureTurner` (held by `AppCore`, so it survives a rotation) asks
+  for the next older page once the oldest is reached. A swipe over a picture that is not zoomed, the left
+  and right arrows and a screen reader's "Previous picture" and "Next picture" turn (`SwipeRules`); the
+  older one is on the left in a right-to-left language too, and the system's back gesture at the edge
+  stays the system's. A step that waits for an older page is forgotten once the person zooms or moves the
+  picture or asks for a file action (`PictureWalk.stay`). The bar shows "3 of 12" once the whole number is known. The next picture starts
+  fitted. Only the shown one is decoded. The next on the way is downloaded beforehand when the shown one
+  is there, it has at most 8 MiB and the network is not metered (`AheadRules`); what was gone away from
+  is given up, unless it is being saved or opened too (`ViewerLoads`, `Downloads.giveUp`). A picture
+  deleted meanwhile says so and can be passed. After a process death the same picture opens again over
+  its room, thread or files: the saved state has its message's id, which picture of it and its time
+  (`SavedPicture`), no address and no name; in the files only one of the list's first page. A video is
+  not restored.
 - A file card (`ui/FileCards`): a tap downloads it (a ring with the progress; a tap cancels) and
   opens it: `ACTION_VIEW` with the type `FileTypes.forOtherApp` gives (the download's
   `content_type`, else the extension's from `MimeTypeMap`, else `application/octet-stream`); the
@@ -1498,8 +1519,7 @@ system leaves the process alone):
 
 Not there yet: sharing into Rustket from another app, files that go on being sent on Android 13 and
 earlier (it would take a foreground service), pictures of other hosts (link
-previews, integration cards: not loaded, the owner's decision), a pager through a room's
-pictures, recording a voice message. Audio and video are downloaded whole before they play, and
+previews, integration cards: not loaded, the owner's decision), recording a voice message. Audio and video are downloaded whole before they play, and
 the app strips no EXIF (the server's setting does).
 
 ## Input helpers
@@ -2375,8 +2395,8 @@ helpers are in `ui/Common.kt`:
   window has the focus back, which moves the screen).
 - Two buttons side by side at the end of a form are `TwoButtons` (halves at scale 1, wrapped above) or a `FlowRow`.
 - The viewer's picture says its zoom and has actions for the zoom and for each side with more of the
-  picture (`ZoomRules.move`); with a keyboard + and − zoom, the arrows move a zoomed picture (they leave it
-  otherwise), Enter shows and hides the bar. The original replaces the thumbnail in the same node, which
+  picture (`ZoomRules.move`); with a keyboard + and − zoom, the arrows move a zoomed picture (otherwise
+  left and right go to the picture before and after it, which actions do for a screen reader), Enter shows and hides the bar. The original replaces the thumbnail in the same node, which
   keeps the focus. After "Retry" a screen reader goes to the next failure. An animation starts by itself only while the system's
   animations are on, and the bar has a pause button for it. The video says the file's name.
 - At a font scale above 1 names get two lines (`nameLines`) and a line's parts wrap

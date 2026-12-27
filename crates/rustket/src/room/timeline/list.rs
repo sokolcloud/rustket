@@ -700,6 +700,60 @@ pub(crate) fn reveal_at(
     })
 }
 
+/// Whether at least half of row `row` (or of the view, for a taller one) is to
+/// be seen in scrollable `scroll`; `false` also for a row that is not built.
+pub(crate) fn is_on_screen(scroll: iced::widget::Id, row: iced::widget::Id) -> Task<bool> {
+    iced::advanced::widget::operate(look_for(scroll, row))
+}
+
+/// The operation of [`is_on_screen`].
+pub(crate) fn look_for(scroll: iced::widget::Id, row: iced::widget::Id) -> OnScreen {
+    let locate = Locate {
+        scroll,
+        row,
+        viewport: None,
+        found: None,
+    };
+    OnScreen(locate, 0.0)
+}
+
+/// Looks with [`Locate`] and at the offset from the top.
+pub(crate) struct OnScreen(Locate, f32);
+
+impl Operation<bool> for OnScreen {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<bool>)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&iced::widget::Id>, bounds: Rectangle) {
+        self.0.container(id, bounds);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+        translation: Vector,
+        state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if id == Some(&self.0.scroll) {
+            self.1 = translation.y;
+        }
+        self.0
+            .scrollable(id, bounds, content_bounds, translation, state);
+    }
+
+    fn finish(&self) -> Outcome<bool> {
+        let (Some((view, content)), Some(row)) = (self.0.viewport, self.0.found) else {
+            return Outcome::Some(false);
+        };
+        let top = row.y - content.y - self.1;
+        let seen = (top + row.height).min(view.height) - top.max(0.0);
+        Outcome::Some(seen >= row.height.min(view.height) / 2.0)
+    }
+}
+
 /// Rows built initially and added per step when scrolling up.
 pub(crate) const WINDOW: usize = 60;
 pub(crate) const WINDOW_STEP: usize = 40;

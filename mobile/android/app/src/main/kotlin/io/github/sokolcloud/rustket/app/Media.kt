@@ -31,8 +31,9 @@ enum class MediaKind { PICTURE, VIDEO }
 /**
  * A picture or a video on its own screen, over the room or thread it was opened from ([room],
  * [thread]): [url] is the file's address (a picture's `full_url`), [name] its shown name;
- * a picture's [thumb] and [box] are the timeline's, shown at once; [card] is the message it was tapped in ([LastMedia]). Not kept across a process
- * death (the room is).
+ * a picture's [thumb] and [box] are the timeline's, shown at once; [card] is the message it was tapped in ([LastMedia]), or
+ * the file of the files list; [from]: which pictures it goes on to ([PictureRows]). Of a picture the
+ * saved state keeps only its place ([SavedPicture]), of a video nothing.
  */
 data class OpenMedia(
     val room: OpenRoom,
@@ -43,6 +44,7 @@ data class OpenMedia(
     val thumb: String? = null,
     val box: ImageBox? = null,
     val card: String? = null,
+    val from: PictureFrom = PictureFrom.MESSAGES,
 ) {
     val serverId: String get() = room.serverId
 

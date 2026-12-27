@@ -168,6 +168,10 @@ room_timeline.jump_to_latest
 room_timeline.new_messages
 room_timeline.not_sent
 room_timeline.retry
+room_timeline.image_previous
+room_timeline.image_next
+room_timeline.image_place
+room_timeline.image_gone
 room_timeline.discard
 room_timeline.act_copy_text
 room_timeline.action_failed

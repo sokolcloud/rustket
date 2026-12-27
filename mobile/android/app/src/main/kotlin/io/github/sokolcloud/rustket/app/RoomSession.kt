@@ -479,7 +479,7 @@ class RoomSession(
     /** The list's top line, which shows a failed page, is laid out. */
     @Volatile private var topOnScreen = false
     private var drawnDivider: String? = null
-    private var list: ListMemory? = null
+    @Volatile private var list: ListMemory? = null
     private val reporter = ShownReporter(renew = { handle?.renewViewing() }) { id, viewing -> handle?.messageShown(id, viewing) }
     private val trigger = PagingTrigger()
     private val phaseFlow = MutableStateFlow<RoomPhase>(RoomPhase.Opening)
@@ -959,6 +959,9 @@ class RoomSession(
         if (shown.snapshot != null && epoch != shown.epoch) return ListMemory(epoch)
         return ListMemory(epoch).also { list = it }
     }
+
+    /** The collapsed rows of timeline [epoch] the user showed ([ListMemory.shown]). */
+    fun shownRows(epoch: ULong): Set<String> = list?.takeIf { it.epoch == epoch }?.shown?.value ?: emptySet()
 
     /** The list that reported left the composition (a rotation, leaving the screen, a new timeline). */
     fun layoutGone() = synchronized(lock) {

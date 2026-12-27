@@ -1708,6 +1708,8 @@ pub(crate) use tests::overflow_shot;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    mod pictures;
+
     use super::*;
     use rocketchat::models::UserRef;
     use rocketchat::models::{Message as RcMessage, Room, RoomType, Subscription as Sub, User};
@@ -4635,6 +4637,8 @@ mod tests {
             key,
             physical_key: Physical::Code(match named {
                 Named::Escape => Code::Escape,
+                Named::ArrowLeft => Code::ArrowLeft,
+                Named::ArrowRight => Code::ArrowRight,
                 _ => Code::Enter,
             }),
             location: Location::Standard,

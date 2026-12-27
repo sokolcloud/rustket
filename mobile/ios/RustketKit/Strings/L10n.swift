@@ -4101,6 +4101,20 @@ public enum L10n {
     /// Couldn't load older messages.
     public static let room_timeline_history_failed = LocalizedText(key: "room_timeline.history_failed", args: [])
 
+    /// This picture is no longer here
+    public static let room_timeline_image_gone = LocalizedText(key: "room_timeline.image_gone", args: [])
+
+    /// Next picture
+    public static let room_timeline_image_next = LocalizedText(key: "room_timeline.image_next", args: [])
+
+    /// %{n} of %{all}
+    public static func room_timeline_image_place(all: some TextArgument, n: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "room_timeline.image_place", args: [TextArg(name: "all", value: all.textValue), TextArg(name: "n", value: n.textValue)])
+    }
+
+    /// Previous picture
+    public static let room_timeline_image_previous = LocalizedText(key: "room_timeline.image_previous", args: [])
+
     /// Replied in a thread
     public static let room_timeline_in_thread = LocalizedText(key: "room_timeline.in_thread", args: [])
 

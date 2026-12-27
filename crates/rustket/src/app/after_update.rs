@@ -426,9 +426,16 @@ impl App {
             };
             let dir = self.images.server_dir(&req.server_id);
             let (sid, key) = (req.server_id.clone(), req.key());
-            tasks.push(Task::perform(images::fetch(rest, dir, req), move |r| {
+            let (full, name) = (req.full, key.clone());
+            let mut task = Task::perform(images::fetch(rest, dir, req), move |r| {
                 Message::ImageLoaded(sid.clone(), generation, key.clone(), r)
-            }));
+            });
+            if full {
+                let (abortable, handle) = task.abortable();
+                self.images.runs_as(&name, handle);
+                task = abortable;
+            }
+            tasks.push(task);
         }
         Task::batch(tasks)
     }

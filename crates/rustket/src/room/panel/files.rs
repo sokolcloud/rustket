@@ -18,7 +18,8 @@ use super::paged::{LoadState, PageReq, Paged};
 use crate::e2e::outgoing::room_search_block;
 use crate::e2e::room::{Searched, search_note};
 use crate::error::Res;
-use crate::room::render::{FileRef, ImageRef, RenderMsg, Transfer};
+use crate::room::render::{FileRef, RenderMsg, Transfer};
+use crate::room::timeline::pictures::{self, Row};
 use crate::room::timeline::{Viewer, ViewerMsg};
 use crate::room::{Action, UpdateCtx, ViewCtx};
 
@@ -137,8 +138,31 @@ impl Files {
     pub fn update(&mut self, msg: Msg, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
         let forgotten = self.forget_query(ctx);
         let mut a = self.handle(msg, ctx);
-        a.task = Task::batch([forgotten, a.task]);
+        a.task = Task::batch([forgotten, a.task, self.serve_viewer(ctx)]);
         a
+    }
+
+    /// Tells the open lightbox which pictures the list has and loads the next
+    /// page when it asks for one.
+    fn serve_viewer(&mut self, ctx: &UpdateCtx<'_>) -> Task<Msg> {
+        let asked = self.load_for_viewer(ctx);
+        if self.viewer.goes_along() && self.list.loaded {
+            let row = Row {
+                pictures: pictures::of_files(&self.list.items, ctx.server),
+                older: self.list.older(),
+                ..Row::default()
+            };
+            self.viewer.follow(row, ctx);
+        }
+        Task::batch([asked, self.load_for_viewer(ctx)])
+    }
+
+    fn load_for_viewer(&mut self, ctx: &UpdateCtx<'_>) -> Task<Msg> {
+        if !self.viewer.take_page() {
+            return Task::none();
+        }
+        let more = self.list.begin_more();
+        more.map_or_else(Task::none, |req| self.fetch(req, ctx).task)
     }
 
     fn handle(&mut self, msg: Msg, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
@@ -273,13 +297,10 @@ impl Files {
                     };
                     // Images open in the lightbox, audio/video in the player.
                     let open = match (f.type_group.as_deref(), &file) {
-                        (Some("image"), Some(file)) => Some(RenderMsg::OpenImage(ImageRef {
-                            mid: file.mid.clone(),
-                            url: file.url.clone(),
-                            preview: file.url.clone(),
-                            title: file.name.clone(),
-                            mime: file.mime.clone(),
-                        })),
+                        (Some("image"), Some(_)) => {
+                            crate::room::render::file_picture(f, ctx.server)
+                                .map(|p| RenderMsg::OpenImage(p.image))
+                        }
                         (Some("video" | "audio"), Some(file)) => {
                             Some(RenderMsg::Play(file.clone()))
                         }

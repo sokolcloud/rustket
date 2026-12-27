@@ -78,6 +78,8 @@ import io.github.sokolcloud.rustket.app.OpenThreadList
 import io.github.sokolcloud.rustket.app.QuoteDraft
 import io.github.sokolcloud.rustket.app.SavedEdit
 import io.github.sokolcloud.rustket.app.SavedNav
+import io.github.sokolcloud.rustket.app.SavedPicture
+import io.github.sokolcloud.rustket.app.PictureFrom
 import io.github.sokolcloud.rustket.app.SettingsEdits
 import io.github.sokolcloud.rustket.app.ThemeRules
 import io.github.sokolcloud.rustket.app.ThreadQuery
@@ -357,6 +359,13 @@ class MainActivity : ComponentActivity() {
         // The thread over the room: the message it was opened by, and the thread's own id.
         outState.putString(KEY_THREAD, nav.thread?.id)
         outState.putString(KEY_THREAD_TMID, nav.thread?.tmid)
+        // The viewer's picture: which one of which message, no address and no name.
+        nav.picture?.let { p ->
+            outState.putString(KEY_PICTURE, p.id)
+            outState.putInt(KEY_PICTURE_NTH, p.nth)
+            outState.putString(KEY_PICTURE_FROM, p.from.name)
+            p.tsMs?.let { outState.putLong(KEY_PICTURE_TIME, it) }
+        }
         // The thread list over the room (under that thread or not): its pill and search text.
         outState.putBoolean(KEY_THREAD_LIST, nav.threadList != null)
         nav.listQuery?.let { q ->
@@ -489,7 +498,14 @@ class MainActivity : ComponentActivity() {
             settings = readSettings(state),
             appSettings = state.getString(KEY_APP_SETTINGS),
             profile = state.getString(KEY_PROFILE),
+            picture = readPicture(state),
         )
+    }
+
+    private fun readPicture(state: Bundle): SavedPicture? {
+        val id = state.getString(KEY_PICTURE) ?: return null
+        val from = PictureFrom.entries.firstOrNull { it.name == state.getString(KEY_PICTURE_FROM) } ?: return null
+        return SavedPicture(id, state.getInt(KEY_PICTURE_NTH), from, if (state.containsKey(KEY_PICTURE_TIME)) state.getLong(KEY_PICTURE_TIME) else null)
     }
 
     private fun putSettings(outState: Bundle, e: SettingsEdits) {
@@ -736,6 +752,10 @@ private const val KEY_SELECTED = "nav.selected"
 private const val KEY_ROOM_SERVER = "nav.room.server"
 private const val KEY_ROOM = "nav.room.rid"
 private const val KEY_ACCOUNT = "nav.account"
+private const val KEY_PICTURE = "nav.picture"
+private const val KEY_PICTURE_NTH = "nav.picture.nth"
+private const val KEY_PICTURE_FROM = "nav.picture.from"
+private const val KEY_PICTURE_TIME = "nav.picture.time"
 private const val KEY_APP_SETTINGS = "nav.app_settings"
 private const val KEY_PROFILE = "nav.profile"
 
