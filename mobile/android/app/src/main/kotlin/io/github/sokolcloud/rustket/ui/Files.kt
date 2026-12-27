@@ -3,6 +3,7 @@ package io.github.sokolcloud.rustket.ui
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
@@ -37,6 +38,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.sokolcloud.rustket.R
+import io.github.sokolcloud.rustket.ShareActivity
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.DownloadState
 import io.github.sokolcloud.rustket.app.FileAction
@@ -130,7 +132,10 @@ class FileHost(
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         send.clipData = ClipData.newRawUri(null, uri)
         try {
-            context.startActivity(Intent.createChooser(send, context.getString(R.string.mobile_files_share)))
+            // Not to Rustket itself, which reads no file of its own provider.
+            val chooser = Intent.createChooser(send, context.getString(R.string.mobile_files_share))
+                .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, ShareActivity::class.java)))
+            context.startActivity(chooser)
         } catch (_: ActivityNotFoundException) {
             noApp(ref)
         }

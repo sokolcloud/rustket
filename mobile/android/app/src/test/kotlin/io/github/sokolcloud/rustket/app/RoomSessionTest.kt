@@ -159,8 +159,13 @@ class FakeRoom : RoomHandle {
     @Volatile
     var coreDraft = ""
 
+    /** Holds the answer of [draft] while set. */
+    @Volatile
+    var draftGate: CompletableDeferred<Unit>? = null
+
     override suspend fun draft(): String {
         check()
+        draftGate?.await()
         return coreDraft
     }
 

@@ -2602,6 +2602,9 @@ public enum L10n {
     /// Waiting for the server…
     public static let mobile_search_all_waiting = LocalizedText(key: "mobile.search_all.waiting", args: [])
 
+    /// The files chosen before were not sent.
+    public static let mobile_send_files_left = LocalizedText(key: "mobile.send_files.left", args: [])
+
     /// At most %{count} files at a time: the others were not taken.
     public static func mobile_send_files_only_first(count: some TextArgument) -> LocalizedText {
         LocalizedText(key: "mobile.send_files.only_first", args: [TextArg(name: "count", value: count.textValue)])
@@ -2665,6 +2668,27 @@ public enum L10n {
 
     /// The room's settings have unsaved changes. Discard them?
     public static let mobile_settings_unsaved = LocalizedText(key: "mobile.settings.unsaved", args: [])
+
+    /// The shared text will be in the message field once you finish editing.
+    public static let mobile_share_in_after_edit = LocalizedText(key: "mobile.share_in.after_edit", args: [])
+
+    /// Nothing was shared. Sign in to Rustket first, then share again.
+    public static let mobile_share_in_again = LocalizedText(key: "mobile.share_in.again", args: [])
+
+    /// The shared text was too long: its end was cut off.
+    public static let mobile_share_in_cut = LocalizedText(key: "mobile.share_in.cut", args: [])
+
+    /// There is nothing here that Rustket can send.
+    public static let mobile_share_in_nothing = LocalizedText(key: "mobile.share_in.nothing", args: [])
+
+    /// Nothing was shared. Accept the terms of use first, then share again.
+    public static let mobile_share_in_terms = LocalizedText(key: "mobile.share_in.terms", args: [])
+
+    /// Share to
+    public static let mobile_share_in_title = LocalizedText(key: "mobile.share_in.title", args: [])
+
+    /// Workspace
+    public static let mobile_share_in_workspace = LocalizedText(key: "mobile.share_in.workspace", args: [])
 
     /// The message was deleted.
     public static let mobile_show_gone = LocalizedText(key: "mobile.show.gone", args: [])

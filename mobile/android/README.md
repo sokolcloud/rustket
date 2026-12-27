@@ -1556,10 +1556,55 @@ system leaves the process alone):
 - Known limits: after a kill the job may come back only when the app is next opened. A server's own limit on the
   time of a request (Node's default is five minutes) ends a slow upload, which is then said as a failure.
 
-Not there yet: sharing into Rustket from another app, files that go on being sent on Android 13 and
+Not there yet: files that go on being sent on Android 13 and
 earlier (it would take a foreground service), pictures of other hosts (link
 previews, integration cards: not loaded, the owner's decision), recording a voice message. Audio and video are downloaded whole before they play, and
 the app strips no EXIF (the server's setting does).
+
+## Shared from other apps
+
+Rustket stands in other apps' "Share" for a text and for files of any type (`ACTION_SEND`,
+`ACTION_SEND_MULTIPLE`). The rules are in `app/ShareIn.kt`; nothing is ever sent by a share itself.
+
+- **The way in** is `ShareActivity`, an activity of its own that shows nothing, not the main one: it
+  runs in the task of the app that shares; the main activity's task, which Recents keeps and starts again,
+  never gets the share's intent; and the one main activity keeps its room and its half-written text. It hands the
+  content to `AppCore.takeShare` in memory, brings the app to the front as the launcher does and ends when the
+  files are copied, since the permission to read them ends with it. If the person comes back to
+  the other app before, it ends then: returning early ends the copying, and files not copied yet "could not be
+  read". Its window takes no touch and no key, so that in a split window the app under it can be used
+  meanwhile (seen on Android 8; Android 16 lets no touch through to another app's activity until the copying ends). An activity made again and an
+  intent from Recents share nothing (`ShareRules.takes`). Where the app that shares runs in Rustket's own task (a
+  viewer that a room's file was opened in) it starts itself once more in a task of its own, since the main
+  activity's way to the front ends what stands over it (`Shared.within`). Rustket's own share menus leave it out.
+- **The text**: styled text as plain; the subject (at most 1,000 characters of it) in front as a line of its own unless the text holds it; at
+  most 32,000 characters (what a draft's saved state keeps), more is cut and said. The server's own limit is said by
+  the refusal of a send, as for a typed text. It comes behind the room's draft, after the core's was read
+  (`RoomSession.draftRead`). Where it would be read as a slash command a character of no width
+  (U+200B) stands before it, so that "Send" sends it as a message. Where a message is being edited an edit without
+  a change ends; behind a changed one the text waits aside with the draft, which a sentence says.
+- **The files**: only `content:` addresses of other apps, never one of a provider whose name is or begins with
+  the app's own (`ShareRules.own`, `PickedRules`); at most 10, more are said. They are copied
+  at once by the rules of a picked file (`Staging`), one after the other, together at most 2 GiB and never the
+  last 256 MiB of the disk, into directories named `share-…`: these go when the page or the room is left, and
+  after a process death at the next start whatever their age. The server's limit counts when the room is
+  open. The "Send files" sheet takes the copies as picked items (`SharedFile`), also while they are made, with the
+  text as its message; what may go into an encrypted room, and how, is that sheet's as for any file.
+- **The page** is the one that picks where a forwarded message goes (`OpenPick.share`, `TargetRooms.WRITE`: encrypted
+  rooms too, where this device can write), over whatever is on screen; the workspace is chosen on
+  it when several are signed in, and named when it is the only one signed in of several. The page has a workspace of
+  its own: the app's selection changes only when a room is picked. Files that waited in the "Send files" sheet of a
+  room in another workspace go then, as with any room opened there, and a sentence says so (`AppCore.sayFilesLeft`).
+  The rooms are asked again when the account's list has others (`RoomPicker.start`), and until they are known once
+  the page shows that they are asked, or that there is no connection, never "No matches" (`PickRules.known`; the
+  page of a forwarded message too). Back on it ends the share and leads to the other app (`AppCore.leaves`), or to what
+  was under it where that app runs in Rustket's task. The
+  room opens over the one that was on screen; a room that takes nothing any more leads back to the page. A newer
+  share takes an older one's place. In memory only: no saved state, log line or `toString` has any of it; once in
+  the composer the text is a draft like any other (an encrypted room's is not written to the disk).
+- **Nothing is kept for later**: while the terms are pending, or with nobody signed in (also a sign-out under
+  the page), the share is dropped and a sentence says to share again; the closed app (Age check) says why itself.
+- Not there: direct targets in the share menu (sharing shortcuts).
 
 ## Input helpers
 
@@ -1761,8 +1806,8 @@ would go out unencrypted too.
   `FileOptions.readable` (not where it answers for a switched-off encryption, or that was answered
   before: `FileRoute.readableBySend`), without which the facade refuses such a file ("The encryption has just
   changed. Look at what the room says now."); an open send sheet whose room
-  stopped taking files says the refusal over its files. The app takes no share, paste or drop of a file from
-  outside, so these two sheets are every way in. A pending upload (or a Retry) refused
+  stopped taking files says the refusal over its files. The app takes no paste or drop of a file, and what
+  another app shares comes through the send sheet, so these two sheets are every way in. A pending upload (or a Retry) refused
   `EncryptionRequired` says "Not sent: the file could no longer be encrypted", Retry and Discard
   still offered; a Retry the room refuses leaves its refusal as the row's line (`FilesMustBeEncrypted`:
   "Files cannot be sent unencrypted in an encrypted room"), not the earlier failure. A received encrypted file (`Attachment.encrypted`) is drawn as a plain one, with
@@ -2036,7 +2081,7 @@ Terms of use). The gate is the app's:
 - **Nothing from outside.** The entries from outside the app are `MainActivity.takeLink` (a
   `VIEW` of a `rocketchat://` link) and `MainActivity.takeSignIn` (the link an Auth Tab ended
   with) → `AppCore.handleLink`, and `MainActivity.takePush` (a
-  notification's tap) → `AppCore.openPush`; the app takes no share. Both ask
+  notification's tap) → `AppCore.openPush`, and `ShareActivity` → `AppCore.takeShare`. All ask
   `AppCore.fromOutside` first, which drops the entry while the terms are pending (the activity's
   intent is replaced either way, so nothing is kept: a link can carry a credential).
   `TermsGuardTest` names the entries and fails on a new intent filter, a new read of an intent's

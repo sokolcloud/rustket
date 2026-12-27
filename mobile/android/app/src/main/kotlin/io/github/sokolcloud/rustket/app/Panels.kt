@@ -34,7 +34,7 @@ object PanelRules {
     fun frontKey(nav: NavState): PanelKey? {
         val room = nav.room ?: return null
         val panels = nav.panels?.takeIf { it.front && it.room == room } ?: return null
-        if (nav.thread != null || nav.threadList != null || nav.search?.front == true || nav.media != null || nav.text != null || nav.accountScreen != null) return null
+        if (nav.thread != null || nav.threadList != null || nav.search?.front == true || nav.media != null || nav.text != null || nav.pick != null || nav.accountScreen != null) return null
         return PanelKey(room, panels.top, panels.about(panels.top))
     }
 

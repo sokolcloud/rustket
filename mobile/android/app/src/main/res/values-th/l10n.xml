@@ -808,6 +808,7 @@
     <string name="mobile_search_all_too_long">ข้อความค้นหายาวเกินไป</string>
     <string name="mobile_search_all_too_many">ผลลัพธ์มากเกินไป: โปรดจำกัดการค้นหาให้แคบลง</string>
     <string name="mobile_search_all_waiting">กำลังรอเซิร์ฟเวอร์…</string>
+    <string name="mobile_send_files_left">ไฟล์ที่เลือกไว้ก่อนหน้านี้ไม่ได้ถูกส่ง</string>
     <string name="mobile_send_files_only_first">ได้สูงสุด %1$s ไฟล์ต่อครั้ง: ไฟล์อื่นไม่ได้ถูกเลือก</string>
     <string name="mobile_send_files_preparing">กำลังเตรียม…</string>
     <string name="mobile_send_files_read_failed">อ่านไฟล์นี้ไม่ได้</string>
@@ -828,6 +829,13 @@
     <string name="mobile_settings_read_rule_scope">สำหรับทุกเวิร์กสเปซบนอุปกรณ์นี้</string>
     <string name="mobile_settings_saving">กำลังบันทึก…</string>
     <string name="mobile_settings_unsaved">การตั้งค่าห้องมีการเปลี่ยนแปลงที่ยังไม่บันทึก ละทิ้งหรือไม่</string>
+    <string name="mobile_share_in_after_edit">ข้อความที่แชร์จะอยู่ในช่องข้อความเมื่อคุณแก้ไขเสร็จ</string>
+    <string name="mobile_share_in_again">ยังไม่ได้แชร์อะไร เข้าสู่ระบบ Rustket ก่อน แล้วแชร์อีกครั้ง</string>
+    <string name="mobile_share_in_cut">ข้อความที่แชร์ยาวเกินไป ส่วนท้ายถูกตัดออก</string>
+    <string name="mobile_share_in_nothing">ไม่มีสิ่งที่ Rustket ส่งได้</string>
+    <string name="mobile_share_in_terms">ยังไม่ได้แชร์อะไร ยอมรับข้อกำหนดการใช้งานก่อน แล้วแชร์อีกครั้ง</string>
+    <string name="mobile_share_in_title">แชร์ไปที่</string>
+    <string name="mobile_share_in_workspace">เวิร์กสเปซ</string>
     <string name="mobile_show_gone">ข้อความถูกลบแล้ว</string>
     <string name="mobile_show_not_found">ไม่พบข้อความ: ข้อความถูกลบหรือคุณไม่มีสิทธิ์ดู</string>
     <string name="mobile_show_quote_not_found">ข้อความนี้อยู่ในการสนทนาอื่นหรือถูกลบแล้ว</string>

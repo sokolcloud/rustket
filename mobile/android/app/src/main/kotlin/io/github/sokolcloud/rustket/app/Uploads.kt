@@ -158,6 +158,9 @@ interface PickedItem {
 
     /** Its bytes; throws [IOException] (or [SecurityException]) when they cannot be read. */
     fun open(): InputStream
+
+    /** The sheet that took it does not want it any more, maybe before it began to copy. */
+    fun left() = Unit
 }
 
 /** A picked item copied into the app's outgoing directory, ready to send. */
@@ -196,6 +199,9 @@ object Staging {
 
     /** The start of the name of a directory that holds a picture for `set_avatar` (one call's copy, never an upload's). */
     const val AVATAR_PREFIX = "avatar-"
+
+    /** The start of the name of a directory that holds a file another app shared ([Shared]). */
+    const val SHARE_PREFIX = "share-"
 
     private const val MAX_EXTENSION = 16
     private val TYPE = Regex("^[a-z0-9][a-z0-9!#$&^_.+-]{0,62}/[a-z0-9][a-z0-9!#$&^_.+-]{0,62}$")
@@ -372,9 +378,9 @@ object Staging {
     /**
      * Removes what is under [root] that is not in [keep] (directories of uploads still listed,
      * by path) and was last changed more than [maxAgeMs] before [nowMs]: the copies an earlier
-     * process left. An avatar's copy ([AVATAR_PREFIX]) last changed before [avatarsBefore] (this
-     * process's start) goes whatever its age: no upload lists it, and the call it was made for
-     * has answered or never will. Returns how many went.
+     * process left. An avatar's copy ([AVATAR_PREFIX]) and a shared file's ([SHARE_PREFIX]) last
+     * changed before [avatarsBefore] (this process's start) go whatever their age: no upload of this
+     * process lists them, and what they were made for has ended. Returns how many went.
      */
     fun sweep(root: File, keep: Set<File>, nowMs: Long, maxAgeMs: Long = DAY_MS, avatarsBefore: Long = Long.MIN_VALUE): Int {
         val kept = keep.mapTo(HashSet()) { it.absoluteFile }
@@ -382,8 +388,8 @@ object Staging {
         for (child in root.listFiles().orEmpty()) {
             if (child.absoluteFile in kept) continue
             val newest = maxOf(child.lastModified(), child.listFiles()?.maxOfOrNull { it.lastModified() } ?: 0L)
-            val earlierAvatar = child.name.startsWith(AVATAR_PREFIX) && newest < avatarsBefore
-            if (!earlierAvatar && nowMs - newest <= maxAgeMs) continue
+            val earlier = (child.name.startsWith(AVATAR_PREFIX) || child.name.startsWith(SHARE_PREFIX)) && newest < avatarsBefore
+            if (!earlier && nowMs - newest <= maxAgeMs) continue
             if (child.deleteRecursively()) removed++
         }
         return removed

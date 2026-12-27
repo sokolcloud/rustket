@@ -34,6 +34,7 @@ import io.github.sokolcloud.rustket.ffi.UserRef
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.emptyFlow
@@ -553,6 +554,7 @@ class AppCore(
             if (push.configured) push.prefs.markClear()
             lifecycle.closed()
             uploads.close()
+            dropShare()
             audio?.stop()
             pushCancels.all()
         } else {
@@ -570,7 +572,7 @@ class AppCore(
 
     /**
      * The one check in front of everything that comes from outside the app (a `rocketchat://`
-     * link, a notification's tap): false while the terms are pending or the app is closed by the
+     * link, a notification's tap, another app's share): false while the terms are pending or the app is closed by the
      * age check (which no log line says), and the caller then drops it (not kept for later: a link
      * can carry a credential). [what] names the entry in the log, nothing of its content.
      */
@@ -836,6 +838,7 @@ class AppCore(
             // last one handled, and `navFlow` would drop it with what was opened meanwhile.
             navChanges.collect {
                 val nav = navFlow.value
+                checkShare()
                 cardFlow.value?.let { c -> if (c.over != nav && navFlow.value != c.over) closeCard(c) }
                 // So does the report sheet (its text goes with it; a report under way goes on).
                 for (e in accountsFlow.value) e.report.closeUnless { over -> over == nav || navFlow.value == over }
@@ -1147,8 +1150,7 @@ class AppCore(
     }
 
     private fun applySaved(saved: SavedNav) = updateNav {
-        if (it != NavState(atStart = it.atStart)) return@updateNav it
-        val restored = saved.applyTo(it)
+        val restored = saved.applyTo(ScreenRules.untouched(it) ?: return@updateNav it)
         // The list's filter and search text come back with it.
         restored.threadList?.let { list -> listStart = list to (saved.listQuery ?: ThreadQuery()) }
         // The new room's form comes back with what was typed in it.
@@ -1164,7 +1166,7 @@ class AppCore(
         }
         // The search of every room comes back with its text, asked once when it is shown.
         restored.searchAll?.let { searchAllHolder.startWith(it, saved.searchAllText.orEmpty()) }
-        restored
+        it.pick?.let { share -> ScreenRules.openShare(restored, share) } ?: restored
     }
 
     /** Every change of the navigation: a thread stays only over its own room ([ScreenRules.normal]). */
@@ -1258,7 +1260,7 @@ class AppCore(
         if (NewRules.isMe((line.target as? AppTarget.User)?.username.orEmpty(), me(pick.serverId))) return
         dropRoomRequest()
         val opening = OpenTarget(pick.serverId, line.target, line.title, ids.getAndIncrement(), pick = pick)
-        updateNav { if (it.pick === pick) ScreenRules.opening(it, opening, over = true) else it }
+        updateNav { if (it.pick === pick) ScreenRules.openPicked(it, opening) else it }
     }
 
     /** Ends the search of the page left, starts the one of [pick]. */
@@ -1267,10 +1269,134 @@ class AppCore(
         pickerFlow.value = null
         val entry = pick?.let { entry(it.serverId) } ?: return
         val modelScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
-        val model = RoomPicker(pick, modelScope, searchPauseMs, { text -> startCalls.forwardTargets(entry.account, text, pick.rooms) }, log)
+        val model = RoomPicker(pick, modelScope, searchPauseMs, { text -> startCalls.forwardTargets(entry.account, text, pick.rooms) }, log, entry.viewFlow, entry.timedFlow)
         // Asked before the page shows it: an answer not there yet is no "No matches".
         model.start()
         pickerFlow.value = model
+        if (pick.shared != null) {
+            modelScope.launch {
+                entry.timedFlow.first { !ShareRules.signedIn(it.snapshot.phase) }
+                // Signed out under the page: what was shared does not wait for a sign-in.
+                post(ShareRules.again())
+                updateNav { if (it.pick === pick) it.copy(pick = null) else it }
+            }
+        }
+    }
+
+    // What another app shared
+
+    /** The share that waits for its room: on its page, or while the room picked there opens. One at a time. */
+    private val shareNow = AtomicReference<Shared?>()
+
+    @Volatile
+    private var shareCopies: Job? = null
+    private val leaveChannel = Channel<Unit>(Channel.CONFLATED)
+
+    /** Back on the page of a share: the app gives way to the one the person came from (not one in the app's own task: [Shared.within]). */
+    val leaves: Flow<Unit> = whileOpen(leaveChannel)
+
+    /**
+     * Another app shared [content]: its files are copied at once, and the page asks where it goes
+     * ([OpenPick.share]) as soon as the accounts are known. While the terms are pending or nobody is signed
+     * in nothing is kept, and the person is told to share again. A newer share takes an older one's place.
+     * [within]: the app that shares runs in the app's own task.
+     */
+    fun takeShare(content: SharedContent<PickedItem>, within: Boolean = false) {
+        if (!fromOutside("share")) {
+            // The closed app says so itself.
+            if (!ageModel.closed) post(ShareRules.again(terms = true))
+            return
+        }
+        ShareRules.notices(content).forEach(::post)
+        if (content.isEmpty) return
+        val shared = Shared(content.text, content.files.map { SharedFile(it, ::deleteCopy) }, within)
+        shareNow.getAndSet(shared)?.end()
+        shareCopies = shared.start(scope, ::outgoingRoom) { item, limit, active ->
+            val root = outgoingDir ?: throw java.io.IOException("no outgoing directory")
+            Staging.stage(root, item, limit, extensionOf, active, prefix = Staging.SHARE_PREFIX)
+        }
+        scope.launch {
+            lifecycle.state.first { it == StartState.Started }
+            withTimeoutOrNull(SHARE_START_MS) { accountsFlow.value.forEach { e -> e.timedFlow.first { it.snapshot.phase != AccountPhase.Restoring } } }
+            if (shareNow.get() !== shared) return@launch
+            val ids = accountsFlow.value.map { it.serverId }
+            val signedIn = ids.filter(::signedIn)
+            if (signedIn.isEmpty()) {
+                post(ShareRules.again())
+                return@launch dropShare(shared)
+            }
+            dropRoomRequest()
+            updateNav { nav ->
+                val id = ScreenRules.selected(nav, ids)?.takeIf { it in signedIn } ?: signedIn.first()
+                ScreenRules.openShare(nav, OpenPick.share(id, signedIn, shared))
+            }
+            shared.shown = true
+            checkShare()
+        }
+    }
+
+    /** What the disk has left; other apps' caches are not cleared for a share. */
+    @Suppress("UsableSpace")
+    private fun outgoingRoom(): Long = outgoingDir?.let { it.mkdirs(); it.usableSpace } ?: 0
+
+    /** Waits until the files of the latest share are copied (the other app's permission may end then). */
+    suspend fun shareCopied() {
+        shareCopies?.join()
+    }
+
+    /** Another workspace was chosen on the page [pick]: the one under it stays as it is. */
+    fun shareTo(pick: OpenPick, serverId: String) {
+        val shared = pick.shared ?: return
+        if (serverId == pick.serverId || !signedIn(serverId)) return
+        updateNav { if (it.pick === pick) ScreenRules.openShare(it, OpenPick.share(serverId, pick.accounts, shared)) else it }
+    }
+
+    /** The share whose page was left, by whatever way, ends. */
+    private fun checkShare() {
+        val shared = shareNow.get()?.takeIf { it.shown } ?: return
+        val nav = navFlow.value
+        if (nav.pick?.shared !== shared && nav.opening?.pick?.shared !== shared) dropShare(shared)
+    }
+
+    /** Ends the waiting share ([only]: if it is this one); its page closes. */
+    private fun dropShare(only: Shared? = null) {
+        val shared = shareNow.get() ?: return
+        if (only != null && only !== shared || !shareNow.compareAndSet(shared, null)) return
+        shared.end()
+        if (navFlow.value.pick?.shared === shared) updateNav { if (it.pick?.shared === shared) it.copy(pick = null) else it }
+    }
+
+    /**
+     * [shared] in [room], which opened for it: the text behind what is typed there, or the files in the
+     * "Send files" sheet with the text as their message. Nothing is sent. The room left before: it goes.
+     */
+    private fun handOver(room: OpenRoom, shared: Shared) {
+        scope.launch {
+            val taken = whileOn(room) {
+                val session = roomSession(room)
+                session.draftRead.first { it }
+                if (shared.files.isNotEmpty()) {
+                    val max = session.timeline.first { it != null }!!.header.uploadMaxBytes?.toSafeLong()
+                    if (session.sheet.add(shared.files, max) > 0) return@whileOn false
+                }
+                shared.text?.let { if (shared.files.isEmpty() || !session.sheet.addText(it)) shareText(session, it) }
+                true
+            }
+            if (taken != true) shared.end()
+        }
+    }
+
+    private fun shareText(session: RoomSession, text: String) {
+        // Out of sight behind the edit.
+        if (session.composer.share(text)) post(text("mobile.share_in.after_edit"))
+    }
+
+    /** [session] is about to close: files that wait in its "Send files" sheet go with it, which is said where another room takes its place. */
+    private fun sayFilesLeft(session: RoomSession) {
+        if (!session.sheet.holdsFiles) return
+        val nav = navFlow.value
+        val replaced = nav.opening != null || nav.room != null && nav.room != session.key || session.thread != null && nav.thread != null && nav.thread != session.thread
+        if (replaced) post(text("mobile.send_files.left"))
     }
 
     // Showing a message where it lives
@@ -1419,10 +1545,11 @@ class AppCore(
             // screen; a room of the stack comes to the front (its own session, this handle goes).
             lastOpened = opening to opened.rid
             // The message picked for it waits in its composer before the room shows.
-            opening.pick?.takeIf { navFlow.value.opening == opening }?.let { pick ->
-                if (!composer(OpenRoom(opening.serverId, opened.rid)).addQuote(pick.quote)) post(SendText.quoteLimit())
-            }
+            val pick = opening.pick?.takeIf { navFlow.value.opening == opening }
+            pick?.quote?.let { if (!composer(OpenRoom(opening.serverId, opened.rid)).addQuote(it)) post(SendText.quoteLimit()) }
+            val shared = pick?.shared?.takeIf { shareNow.compareAndSet(it, null) }
             updateNav { ScreenRules.opened(it, opening, opened.rid) }
+            shared?.let { handOver(OpenRoom(opening.serverId, opened.rid), it) }
             // Left meanwhile: the handle goes (nobody took it).
             if (targetSessionFlow.value !== session) session.close()
         }
@@ -1445,7 +1572,7 @@ class AppCore(
         val edits = nav.panels?.takeIf { it.top == PanelKind.EDIT }?.let { settingsForm(it.room)?.edits() }
         val discussion = PanelRules.top(nav)?.let { panelFlow.value[it] as? DiscussionForm }?.fields()
         // One that is still to open again after an earlier death is kept.
-        fun picture() = nav.media?.takeIf { it.kind == MediaKind.PICTURE }?.let(::savedPicture) ?: reopening?.takeIf { sameScreen(it.second, nav) }?.first
+        fun picture() = nav.media?.takeIf { it.kind == MediaKind.PICTURE }?.let(::savedPicture) ?: reopening?.takeIf { ScreenRules.sameScreen(it.second, nav) }?.first
         return SavedNav.of(nav, threadListQuery(), preview, form, previews, searchText, texts, allText, edits, picture(), discussion)
     }
 
@@ -2312,7 +2439,7 @@ class AppCore(
         val gone = synchronized(keptSessions) {
             keptSessions.keys.filter { it !in stack }.mapNotNull { keptSessions.remove(it) }
         }
-        gone.forEach { it.close() }
+        gone.forEach { sayFilesLeft(it); it.close() }
         val old = sessionFlow.value
         if (old?.key == room) return
         sessionFlow.value = null
@@ -2323,6 +2450,7 @@ class AppCore(
                 old.hidden()
                 synchronized(keptSessions) { keptSessions[old.key] = old }
             } else {
+                sayFilesLeft(old)
                 old.close()
             }
         }
@@ -2384,7 +2512,7 @@ class AppCore(
         val old = threadSessionFlow.value
         if (old?.thread == thread) return
         threadSessionFlow.value = null
-        old?.close()
+        old?.let { sayFilesLeft(it); it.close() }
         if (thread == null) return
         val room = thread.room
         val focus = threadFocus?.takeIf { it.first == thread }?.second ?: ThreadFocus.None
@@ -2865,6 +2993,8 @@ class AppCore(
 
     /** Copies a picked item into the outgoing directory, within [maxBytes] ([Staging.stage]); called on an I/O thread. */
     private suspend fun stage(item: PickedItem, maxBytes: Long?, active: () -> Boolean): StagedCopy {
+        // Copied already, while the other app's permission held.
+        if (item is SharedFile) return item.take(maxBytes)
         val root = outgoingDir ?: throw java.io.IOException("no outgoing directory")
         // On the sheet's I/O thread already, without a switch back: a copy that finished is
         // never discarded by a cancellation on the way back (the sheet deletes it then).
@@ -3021,16 +3151,13 @@ class AppCore(
                 media?.let(::openMedia)
             }
             val watch = launch {
-                navFlow.first { !sameScreen(it, nav) }
+                navFlow.first { !ScreenRules.sameScreen(it, nav) }
                 work.cancel()
             }
             work.invokeOnCompletion { watch.cancel() }
         }
         reopening = null
     }
-
-    private fun sameScreen(a: NavState, b: NavState) = ScreenRules.decide(StartState.Started, a, listOfNotNull(a.selected), AccountPhase.SignedIn, false) ==
-        ScreenRules.decide(StartState.Started, b, listOfNotNull(b.selected), AccountPhase.SignedIn, false)
 
     private suspend fun savedFile(saved: SavedPicture, nav: NavState): OpenMedia? {
         val room = nav.room ?: return null
@@ -3138,7 +3265,13 @@ class AppCore(
     fun closeAddServer() = updateNav { it.copy(addServer = null) }
 
     /** The system back button on [screen]; false when the app has nothing to close. */
-    fun back(screen: Screen) = updateNav { ScreenRules.back(it, screen) ?: it }
+    fun back(screen: Screen) {
+        val share = (screen as? Screen.Pick)?.pick?.takeIf { it.shared != null }
+        // A second tap finds the page gone.
+        if (share != null && navFlow.value.pick !== share) return
+        updateNav { ScreenRules.back(it, screen) ?: it }
+        if (share?.shared?.within == false) leaveChannel.trySend(Unit)
+    }
 
     fun showDiagnostics(show: Boolean) {
         if (show) dropRoomRequest()
@@ -3824,6 +3957,9 @@ class AppCore(
         const val SEEN_MS = 500L
 
         const val PUSH_START_WAIT_MS = 15_000L
+
+        /** How long a share waits for the accounts of a process that just started to be restored. */
+        const val SHARE_START_MS = 10_000L
 
         /** How long a tapped notification waits for its room to arrive in the account's list. */
         const val PUSH_ROOM_WAIT_MS = 15_000L

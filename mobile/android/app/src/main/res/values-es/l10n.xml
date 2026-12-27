@@ -840,6 +840,7 @@
     <string name="mobile_search_all_too_long">El texto de búsqueda es demasiado largo.</string>
     <string name="mobile_search_all_too_many">Demasiados resultados: acota la búsqueda.</string>
     <string name="mobile_search_all_waiting">Esperando al servidor…</string>
+    <string name="mobile_send_files_left">Los archivos elegidos antes no se enviaron.</string>
     <string name="mobile_send_files_only_first">Como máximo %1$s archivos a la vez: los demás no se tomaron.</string>
     <string name="mobile_send_files_preparing">Preparando…</string>
     <string name="mobile_send_files_read_failed">No se pudo leer este archivo.</string>
@@ -860,6 +861,13 @@
     <string name="mobile_settings_read_rule_scope">Para todos los espacios de trabajo de este dispositivo</string>
     <string name="mobile_settings_saving">Guardando…</string>
     <string name="mobile_settings_unsaved">La configuración de la sala tiene cambios sin guardar. ¿Descartarlos?</string>
+    <string name="mobile_share_in_after_edit">El texto compartido estará en el campo de mensaje cuando termines de editar.</string>
+    <string name="mobile_share_in_again">No se compartió nada. Primero inicia sesión en Rustket y luego vuelve a compartir.</string>
+    <string name="mobile_share_in_cut">El texto compartido era demasiado largo: se cortó el final.</string>
+    <string name="mobile_share_in_nothing">Aquí no hay nada que Rustket pueda enviar.</string>
+    <string name="mobile_share_in_terms">No se compartió nada. Primero acepta los términos de uso y luego vuelve a compartir.</string>
+    <string name="mobile_share_in_title">Compartir en</string>
+    <string name="mobile_share_in_workspace">Espacio de trabajo</string>
     <string name="mobile_show_gone">El mensaje fue eliminado.</string>
     <string name="mobile_show_not_found">No se encontró el mensaje: se eliminó o no puedes verlo.</string>
     <string name="mobile_show_quote_not_found">Este mensaje está en otra conversación o fue eliminado.</string>

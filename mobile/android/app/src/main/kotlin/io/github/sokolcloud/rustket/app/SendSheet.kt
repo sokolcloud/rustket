@@ -128,7 +128,10 @@ class SendSheet(
                     staged(key, result)
                 }
                 jobs[key] = job
-                job.invokeOnCompletion { synchronized(lock) { jobs.remove(key) } }
+                job.invokeOnCompletion { e ->
+                    synchronized(lock) { jobs.remove(key) }
+                    if (e != null) item.left()
+                }
             }
         }
         return items.size - taken.size
@@ -184,6 +187,14 @@ class SendSheet(
      */
     fun setText(text: String) = synchronized(lock) {
         if (flow.value.open && !flow.value.sending) flow.value = flow.value.copy(text = text, textProblem = null)
+    }
+
+    /** A text another app shared with the files, behind the message that is there; false when the sheet takes none now. */
+    fun addText(text: String): Boolean = synchronized(lock) {
+        val s = flow.value
+        if (closed || !s.open || s.sending) return false
+        flow.value = s.copy(text = ShareRules.behind(s.text, text), textProblem = null)
+        true
     }
 
     /** The remove button of item [key]: its copy (or its copying) goes. Not while it is being sent. */
@@ -277,6 +288,9 @@ class SendSheet(
     private fun mark(key: Long, change: (SheetItem) -> SheetItem) {
         flow.value = flow.value.copy(items = flow.value.items.map { if (it.key == key) change(it) else it })
     }
+
+    /** Files wait in it that no send has taken: they go when it closes. */
+    val holdsFiles: Boolean get() = synchronized(lock) { !closed && flow.value.items.any { !it.sending } }
 
     /** The user closes the sheet: every file in it goes. Not while a send is under way. */
     fun dismiss() {

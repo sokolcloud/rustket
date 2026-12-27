@@ -23,6 +23,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -138,6 +139,21 @@ class AgeCoreTest {
     private fun checked(core: AppCore, what: String, answer: (AgeState) -> Boolean) {
         core.checkAge()
         waitUntil(what) { core.age.value.let { answer(it) && !it.checking }.also { if (!it) core.checkAge() } }
+    }
+
+    /** A share under way ends with the app's closing; one that comes to the closed app is not kept, and its page says why. */
+    @Test
+    fun theClosedAppTakesNoShare() = runBlocking<Unit> {
+        val (core, _) = signedIn()
+        core.takeShare(SharedContent("words", false, emptyList(), 0, false))
+        core.nav.await("the page") { it.pick?.shared != null }
+        close(core)
+        core.nav.await("the page left") { it.pick == null }
+        core.takeShare(SharedContent("words", false, emptyList(), 0, false))
+        assertEquals(1, core.outsideDropped.get())
+        assertTrue(core.messages.value.none { it.text.key.startsWith("mobile.share_in") })
+        open(core)
+        assertNull(core.nav.value.pick)
     }
 
     private fun screen(core: AppCore, phase: AccountPhase?): Screen =

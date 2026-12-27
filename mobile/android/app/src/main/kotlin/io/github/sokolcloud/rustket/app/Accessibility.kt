@@ -211,7 +211,7 @@ object SpokenRules {
             is Screen.Viewer -> screen.media.name?.let(::said) ?: resolve(text("preview.image"))
             is Screen.Video -> screen.media.name?.let(::said) ?: resolve(text("preview.video"))
             is Screen.SelectText -> selectTitle(screen.text, resolve)
-            is Screen.Pick -> resolve(PickRules.title())
+            is Screen.Pick -> resolve(PickRules.title(screen.pick))
             is Screen.Failed -> resolve(failed(screen.error))
             Screen.Terms -> resolve(text("legal.terms_title"))
             is Screen.AgeClosed -> resolve(AgeTexts.title(screen.why))
@@ -379,7 +379,8 @@ class LastMedia {
                 return
             }
             is Screen.Pick -> {
-                row = Triple(screen.pick.room, screen.pick.thread, screen.pick.quote.id)
+                val room = screen.pick.room ?: return
+                row = Triple(room, screen.pick.thread, screen.pick.quote?.id ?: return)
                 return
             }
             is Screen.Viewer -> screen.media

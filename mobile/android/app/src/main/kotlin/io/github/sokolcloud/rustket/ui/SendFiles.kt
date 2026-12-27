@@ -402,13 +402,13 @@ fun SendFilesSheet(session: RoomSession, route: FileRoute?, question: Encryption
 @Composable
 private fun SheetButtons(state: SheetState, sheet: SendSheet, unencrypted: Boolean, submit: () -> Unit) {
     val sending = str(R.string.mobile_room_sending)
-    Row(
-        horizontalArrangement = Arrangement.End,
-        verticalAlignment = Alignment.CenterVertically,
+    // Under each other where a large font leaves no room for both.
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        itemVerticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
     ) {
         TextButton(onClick = sheet::dismiss, enabled = !state.sending) { Text(str(R.string.app_cancel)) }
-        Spacer(Modifier.width(8.dp))
         Button(
             onClick = { if (SubmitRules.takesTap(state.sending, state.canSend)) submit() },
             enabled = SubmitRules.enabled(state.sending, state.canSend),

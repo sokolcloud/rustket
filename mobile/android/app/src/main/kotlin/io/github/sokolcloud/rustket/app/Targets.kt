@@ -63,6 +63,8 @@ data class OpenTarget(
     val again: Boolean = false,
     /** The page this room was picked on ([OpenPick]): it opens only when a message may still go there, and its composer takes the message. */
     val pick: OpenPick? = null,
+    /** What was on screen under the page of a share that was picked for another workspace: Back from here brings it back under the page. */
+    val under: NavState? = null,
 )
 
 /** Where the open of an [OpenTarget] is. */

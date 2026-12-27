@@ -46,6 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   picture of the room, the thread or the files list: with the arrow keys and buttons at
   the sides on the desktop, with a swipe, the arrow keys or a screen reader's actions on
   Android. Older pictures are loaded as you reach them.
+- Android app: Rustket is in other apps' Share menu: share a text, a link or up to 10
+  files, pick the workspace and the room, and it waits there for you to send.
 
 ### Fixed
 

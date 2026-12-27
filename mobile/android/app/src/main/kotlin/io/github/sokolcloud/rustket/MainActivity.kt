@@ -271,6 +271,10 @@ class MainActivity : ComponentActivity() {
                 core.callOpen.filterNotNull().collect { open -> core.awaitAgeOpen(); core.takeCall(open)?.let { openCall(core, it) } }
             }
         }
+        lifecycleScope.launch {
+            // Behind it stands the app that shared something, or the home screen.
+            repeatOnLifecycle(Lifecycle.State.STARTED) { core.leaves.collect { moveTaskToBack(true) } }
+        }
         setContent {
             val settings by core.appSettings.collectAsStateWithLifecycle()
             val dark = ThemeRules.dark(settings.theme, isSystemInDarkTheme())
@@ -326,7 +330,11 @@ class MainActivity : ComponentActivity() {
             try {
                 // `persistentId`: the successor `taskId` came with Android 10.
                 @Suppress("DEPRECATION")
-                val id = task.taskInfo?.persistentId ?: continue
+                val info = task.taskInfo ?: continue
+                @Suppress("DEPRECATION")
+                val id = info.persistentId
+                // Where an app started the share in a task of its own: its end would end the permission to read the files.
+                if (info.baseIntent.component?.className == ShareActivity::class.java.name) continue
                 if (id != taskId) task.finishAndRemoveTask()
             } catch (_: IllegalArgumentException) {
                 // Gone meanwhile.

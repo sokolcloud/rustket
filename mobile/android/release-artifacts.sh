@@ -52,10 +52,12 @@ uses android.permission.WAKE_LOCK
 uses com.google.android.c2dm.permission.RECEIVE
 uses $OWN_RECEIVER_PERMISSION
 declares $OWN_RECEIVER_PERMISSION signature"
-# Every component other apps can reach, with the permission a caller needs: the app's one
-# activity (the launcher, rocketchat:// links), Firebase's receiver of pushes (only Google Play
-# services hold its permission) and androidx's profile installer (only the system's shell).
+# Every component other apps can reach, with the permission a caller needs: the app's
+# activities (the launcher and rocketchat:// links; the Share menu), Firebase's receiver of pushes
+# (only Google Play services hold its permission) and androidx's profile installer (only the
+# system's shell).
 EXPORTED="activity io.github.sokolcloud.rustket.MainActivity open to all
+activity io.github.sokolcloud.rustket.ShareActivity open to all
 receiver com.google.firebase.iid.FirebaseInstanceIdReceiver behind com.google.android.c2dm.permission.SEND
 receiver androidx.profileinstaller.ProfileInstallReceiver behind android.permission.DUMP"
 

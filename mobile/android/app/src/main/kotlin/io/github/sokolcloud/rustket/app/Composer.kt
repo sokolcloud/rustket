@@ -340,6 +340,17 @@ class Composer {
         if (now.isEmpty() || now == restored && now in text) putDraft(text, s)
     }
 
+    /**
+     * What another app shared, behind the draft, after the core's was read ([kept]). An edit without a change
+     * ends for it; a changed one stays, and the text waits aside with the draft: true then.
+     */
+    fun share(text: String): Boolean = synchronized(this) {
+        flow.value.editing?.let { if (!it.changed && !it.saving) leaveEdit() }
+        val s = flow.value
+        putDraft(ShareRules.behind(s.draftText, text), s)
+        s.editing != null
+    }
+
     /** The core has [text] as the draft. */
     fun told(text: String) = synchronized(this) { told = text }
 

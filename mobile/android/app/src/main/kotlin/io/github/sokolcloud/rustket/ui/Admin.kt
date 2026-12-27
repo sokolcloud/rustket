@@ -2,6 +2,7 @@ package io.github.sokolcloud.rustket.ui
 
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
 import android.os.PersistableBundle
@@ -61,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sokolcloud.rustket.R
+import io.github.sokolcloud.rustket.ShareActivity
 import io.github.sokolcloud.rustket.app.AccountEntry
 import io.github.sokolcloud.rustket.app.AddPeopleModel
 import io.github.sokolcloud.rustket.app.AppCore
@@ -391,7 +393,10 @@ private fun LinkBody(core: AppCore, link: ShownLink, copied: Boolean, onCopied: 
             onClick = {
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link.url)
                 try {
-                    context.startActivity(Intent.createChooser(send, shareTitle))
+                    // Not to Rustket itself.
+                    val chooser = Intent.createChooser(send, shareTitle)
+                        .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, ShareActivity::class.java)))
+                    context.startActivity(chooser)
                 } catch (_: ActivityNotFoundException) {
                     // No app takes text: nothing to share with.
                 }

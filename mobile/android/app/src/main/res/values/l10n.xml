@@ -824,6 +824,7 @@
     <string name="mobile_search_all_too_long">The search text is too long.</string>
     <string name="mobile_search_all_too_many">Too many results: narrow the search.</string>
     <string name="mobile_search_all_waiting">Waiting for the server…</string>
+    <string name="mobile_send_files_left">The files chosen before were not sent.</string>
     <string name="mobile_send_files_only_first">At most %1$s files at a time: the others were not taken.</string>
     <string name="mobile_send_files_preparing">Preparing…</string>
     <string name="mobile_send_files_read_failed">This file could not be read.</string>
@@ -844,6 +845,13 @@
     <string name="mobile_settings_read_rule_scope">For every workspace on this device</string>
     <string name="mobile_settings_saving">Saving…</string>
     <string name="mobile_settings_unsaved">The room\'s settings have unsaved changes. Discard them?</string>
+    <string name="mobile_share_in_after_edit">The shared text will be in the message field once you finish editing.</string>
+    <string name="mobile_share_in_again">Nothing was shared. Sign in to Rustket first, then share again.</string>
+    <string name="mobile_share_in_cut">The shared text was too long: its end was cut off.</string>
+    <string name="mobile_share_in_nothing">There is nothing here that Rustket can send.</string>
+    <string name="mobile_share_in_terms">Nothing was shared. Accept the terms of use first, then share again.</string>
+    <string name="mobile_share_in_title">Share to</string>
+    <string name="mobile_share_in_workspace">Workspace</string>
     <string name="mobile_show_gone">The message was deleted.</string>
     <string name="mobile_show_not_found">The message was not found: it was deleted or you cannot see it.</string>
     <string name="mobile_show_quote_not_found">This message is in another conversation or was deleted.</string>

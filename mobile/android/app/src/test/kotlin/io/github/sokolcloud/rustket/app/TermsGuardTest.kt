@@ -15,7 +15,8 @@ import org.junit.Test
  * - `MainActivity.takeLink` (a `VIEW` of a `rocketchat://` link, in `onCreate` and `onNewIntent`)
  *   → `AppCore.handleLink`;
  * - `MainActivity.takeSignIn` (the link a browser login's Auth Tab ended with) → `AppCore.handleLink`;
- * - `MainActivity.takePush` (a notification's tap, likewise) → `AppCore.openPush`.
+ * - `MainActivity.takePush` (a notification's tap, likewise) → `AppCore.openPush`;
+ * - `ShareActivity` (a `SEND` or `SEND_MULTIPLE` of another app) → `AppCore.takeShare`.
  * A push that arrives (Firebase's service, the debug receiver) is receiving, not an entry: it
  * is not gated (only its tap is).
  */
@@ -38,17 +39,55 @@ class TermsGuardTest {
                 listOf("com.google.firebase.MESSAGING_EVENT"),
                 listOf("android.intent.action.MAIN"),
                 listOf("android.intent.action.VIEW"),
+                listOf("android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE"),
             ),
             filters.findAll(manifest).map { f -> actions.findAll(f.groupValues[1]).map { it.groupValues[1] }.toList() }.toList(),
         )
         // The VIEW filter takes only rocketchat:// links.
         assertEquals(listOf("rocketchat"), Regex("""android:scheme="([^"]+)"""").findAll(manifest).map { it.groupValues[1] }.toList())
-        // One exported activity; the debug receiver only for the shell, with no filter.
-        assertEquals(1, Regex("""<activity\b""").findAll(manifest).count())
+        // Two exported activities, the second only for shares; the debug receiver only for the shell, with no filter.
+        assertEquals(2, Regex("""<activity\b""").findAll(manifest).count())
         val debug = file("src/debug/AndroidManifest.xml").readText()
         assertFalse(debug.contains("<intent-filter"))
         assertTrue(debug.contains("android:permission=\"android.permission.DUMP\""))
-        for (m in listOf(manifest, debug)) assertFalse(m.contains("android.intent.action.SEND"))
+        assertFalse(debug.contains("android.intent.action.SEND"))
+    }
+
+    /** What another app shares is read in one place, handed on in memory, and never in the intent of the app's own task. */
+    @Test
+    fun aShareIsHandedOnWithoutItsIntent() {
+        val share = source("${main}ShareActivity.kt")
+        assertEquals(1, Regex("""core\.takeShare\(""").findAll(share).count())
+        assertTrue(share.contains("val takes = ShareRules.takes(intent.action, intent.flags, restored = savedInstanceState != null)\n"))
+        assertTrue(share.contains("        if (takes) {\n            core.takeShare("))
+        // What starts the app carries nothing of it.
+        val start = share.substringAfter("private fun toFront() = startActivity(").substringBefore("\n    )\n")
+        assertEquals("the other start is its own", 2, Regex("startActivity\\(").findAll(share).count())
+        assertTrue(share.contains("Intent(intent).setClass(this, ShareActivity::class.java)"))
+        assertTrue(start.contains("Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)"))
+        for (absent in listOf("putExtra", "clipData", "GRANT", "setData", "Intent(intent")) assertFalse(absent, start.contains(absent))
+        assertFalse(share.contains("Log."))
+        assertFalse(share.contains("onSaveInstanceState"))
+        // Unseen over the other app it stays no longer than out of sight.
+        assertTrue(share.contains("override fun onRestart() {\n        super.onRestart()\n        finish()\n    }"))
+        assertTrue(share.contains("PickedRules.readable(it.scheme, it.authority, \"$" + "packageName.files\") &&"))
+        assertTrue(share.contains("!ShareRules.own(it.authority, packageName) && !ShareRules.own(it.host, packageName)"))
+        val activity = Regex("""<activity\b[^>]*\.ShareActivity"[^>]*>""").find(file("src/main/AndroidManifest.xml").readText())!!.value
+        for (needed in listOf("android:excludeFromRecents=\"true\"", "android:taskAffinity=\"\"")) assertTrue(needed, activity.contains(needed))
+        assertFalse("in the task of the app that shares", activity.contains("launchMode"))
+        val app = source("${main}RustketApp.kt")
+        assertEquals("no start of the app by itself", 2, Regex("if \\(activity is ShareActivity\\) return").findAll(app).count())
+        assertTrue(source("${main}MainActivity.kt").contains("if (info.baseIntent.component?.className == ShareActivity::class.java.name) continue"))
+        // Rustket is not among the targets of its own "Share".
+        assertTrue(source("${main}ui/Files.kt").contains("putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, ShareActivity::class.java)))"))
+        assertTrue(source("${main}ui/Admin.kt").contains("putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, ShareActivity::class.java)))"))
+        // Shared from the app's own task: to the front, which ends it there, only once the files are copied.
+        assertTrue(share.contains("if (takes && within && movedToTaskOfItsOwn()) return finish()"))
+        assertTrue(share.contains("            if (!within) toFront()\n"))
+        assertTrue(Regex("core\\.shareCopied\\(\\)\\s+if \\(takes && within\\) toFront\\(\\)\\s+finish\\(\\)").containsMatchIn(share))
+        assertTrue(share.contains("FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE"))
+        val core = source("${main}app/AppCore.kt")
+        assertTrue(core.contains("    fun takeShare(content: SharedContent<PickedItem>, within: Boolean = false) {\n        if (!fromOutside(\"share\")) {\n"))
     }
 
     /** No other app's screen can be placed in the app's task. */

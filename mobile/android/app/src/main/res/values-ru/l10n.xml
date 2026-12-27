@@ -856,6 +856,7 @@
     <string name="mobile_search_all_too_long">Слишком длинный текст поиска.</string>
     <string name="mobile_search_all_too_many">Слишком много результатов: уточните поиск.</string>
     <string name="mobile_search_all_waiting">Ожидание сервера…</string>
+    <string name="mobile_send_files_left">Выбранные раньше файлы не отправлены.</string>
     <string name="mobile_send_files_only_first">Не более %1$s файлов за раз: остальные не взяты.</string>
     <string name="mobile_send_files_preparing">Подготовка…</string>
     <string name="mobile_send_files_read_failed">Не удалось прочитать файл.</string>
@@ -876,6 +877,13 @@
     <string name="mobile_settings_read_rule_scope">Для всех рабочих пространств на этом устройстве</string>
     <string name="mobile_settings_saving">Сохранение…</string>
     <string name="mobile_settings_unsaved">В настройках комнаты есть несохранённые изменения. Отменить их?</string>
+    <string name="mobile_share_in_after_edit">Переданный текст появится в поле сообщения, когда вы закончите правку.</string>
+    <string name="mobile_share_in_again">Ничего не передано. Сначала войдите в Rustket, затем поделитесь ещё раз.</string>
+    <string name="mobile_share_in_cut">Переданный текст слишком длинный: его конец обрезан.</string>
+    <string name="mobile_share_in_nothing">Здесь нет ничего, что Rustket может отправить.</string>
+    <string name="mobile_share_in_terms">Ничего не передано. Сначала примите условия использования, затем поделитесь ещё раз.</string>
+    <string name="mobile_share_in_title">Куда отправить</string>
+    <string name="mobile_share_in_workspace">Рабочее пространство</string>
     <string name="mobile_show_gone">Сообщение было удалено.</string>
     <string name="mobile_show_not_found">Сообщение не найдено: оно удалено или недоступно вам.</string>
     <string name="mobile_show_quote_not_found">Это сообщение находится в другом разговоре или было удалено.</string>

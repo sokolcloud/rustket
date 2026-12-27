@@ -122,6 +122,27 @@ class MainActivityTest {
         }
     }
 
+    /** A share comes to the app's own task without its intent, and leaves no card in Recents; nobody is signed in here, which is said. */
+    @Test
+    fun aShareReachesTheCoreAndNotTheTasksIntent() {
+        app.acceptTermsForTest()
+        fun said() = app.core.messages.value.count { it.text.key == "mobile.share_in.again" }
+        val before = said()
+        val command = "am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT madeup -n ${app.packageName}/${ShareActivity::class.java.name}"
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
+        await("the activity") { resumedMain() != null }
+        val activity = resumedMain()!!
+        try {
+            await("the sentence") { said() == before + 1 }
+            assertTrue(activity.isTaskRoot)
+            assertEquals(Intent.ACTION_MAIN, activity.intent.action)
+            assertTrue(activity.intent.extras?.isEmpty != false)
+            await("the app's own task alone") { tasks().size == 1 }
+        } finally {
+            end(activity)
+        }
+    }
+
     @Test
     fun aRecreationIsNotAMoveToTheBackground() {
         app.acceptTermsForTest()

@@ -2,4 +2,10 @@
 <resources>
     <!-- Only the window before Compose draws; colours come from RustketTheme. -->
     <style name="Theme.Rustket" parent="android:Theme.Material.Light.NoActionBar" />
+
+    <!-- ShareActivity draws nothing over the app that shares. -->
+    <style name="Theme.Rustket.Share" parent="android:Theme.Translucent.NoTitleBar">
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
 </resources>

@@ -124,5 +124,21 @@
                 <data android:scheme="rocketchat" />
             </intent-filter>
         </activity>
+
+        <!-- Other apps' "Share": a text or files of any type. It shows nothing, hands them to
+             the app's own task and ends once the files are copied (ShareActivity). -->
+        <activity
+            android:name=".ShareActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Rustket.Share">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

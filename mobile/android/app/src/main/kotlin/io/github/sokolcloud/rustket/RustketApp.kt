@@ -200,12 +200,15 @@ class RustketApp : Application() {
         )
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
+                // Shows nothing and stands in another app's task.
+                if (activity is ShareActivity) return
                 // First: the move to the foreground may ask for it. Not a library's own activity.
                 if (activity is MainActivity) startedActivity.started(activity)
                 tracker.activityStarted()
             }
 
             override fun onActivityStopped(activity: Activity) {
+                if (activity is ShareActivity) return
                 startedActivity.stopped(activity)
                 tracker.activityStopped(activity.isChangingConfigurations)
             }

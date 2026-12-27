@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,6 +43,7 @@ import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.FindRules
 import io.github.sokolcloud.rustket.app.FoundLine
+import io.github.sokolcloud.rustket.app.OpenPick
 import io.github.sokolcloud.rustket.app.PickRules
 import io.github.sokolcloud.rustket.app.RoomPicker
 import io.github.sokolcloud.rustket.app.RowRules
@@ -113,18 +115,22 @@ fun PickScreen(core: AppCore, screen: Screen.Pick, padding: PaddingValues) {
     val m = model?.takeIf { it.pick === screen.pick } ?: return
     val find by m.search.state.collectAsStateWithLifecycle()
     val serverId = screen.pick.serverId
-    val lines = remember(find) { PickRules.lines(find, core.me(serverId)) }
+    val rooms by m.rooms.collectAsStateWithLifecycle()
+    val accounts by core.accounts.collectAsStateWithLifecycle()
+    val lines = remember(find, rooms) { PickRules.lines(find, core.me(serverId), rooms) }
     OutcomeSay(m, find.text, 0, PickRules.outcome(lines))
     Column(modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
         BoundedRows(Widths.List) { side ->
             LazyColumn(contentPadding = PaddingValues(horizontal = side), modifier = Modifier.fillMaxSize()) {
                 item(key = "title") {
                     Text(
-                        tr(PickRules.title()),
+                        tr(PickRules.title(screen.pick)),
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.fillMaxWidth().semantics { heading() }.padding(horizontal = 16.dp, vertical = 12.dp),
                     )
                 }
+                if (screen.pick.accounts.size > 1) item(key = "accounts") { PickAccount(core, screen.pick) }
+                if (PickRules.onlyWorkspace(screen.pick, accounts.size)) item(key = "account") { OnlyAccount(core, serverId) }
                 items(lines, key = { it.key }) { line ->
                     when (line) {
                         is SearchItem.Title -> FoundTitle(tr(line.text))
@@ -132,12 +138,38 @@ fun PickScreen(core: AppCore, screen: Screen.Pick, padding: PaddingValues) {
                         SearchItem.Asking -> FindAsking()
                         is SearchItem.Partial -> FindPartial(line.canRetry, m.search::retry)
                         SearchItem.Nothing -> FindNothing(tr(PickRules.NOTHING))
+                        SearchItem.Offline -> FindNothing(tr(PickRules.OFFLINE))
                         is SearchItem.Own, SearchItem.Waiting, is SearchItem.Messages -> Unit
                     }
                 }
             }
         }
     }
+}
+
+/** The workspace that what was shared goes to, where several are signed in. */
+@Composable
+private fun PickAccount(core: AppCore, pick: OpenPick) {
+    Column(Modifier.fillMaxWidth()) {
+        ChoiceHeading(str(R.string.mobile_share_in_workspace), inset = 16.dp)
+        Column(Modifier.selectableGroup()) {
+            for (id in pick.accounts) {
+                val label = core.entry(id)?.let(core::label) ?: continue
+                RadioLine(label, selected = id == pick.serverId, inset = 16.dp) { core.shareTo(pick, id) }
+            }
+        }
+    }
+}
+
+/** The one signed-in workspace of several, whose rooms the page lists. */
+@Composable
+private fun OnlyAccount(core: AppCore, serverId: String) {
+    Text(
+        core.entry(serverId)?.let(core::label) ?: return,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp),
+    )
 }
 
 /** A room (avatar, title, its kind, "Hidden") or a person (avatar, name, user name); a tap picks it. */

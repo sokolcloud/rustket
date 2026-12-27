@@ -151,7 +151,8 @@ data class NavState(
     val text: OpenText? = null,
     /**
      * The page that picks where a message goes, over the room or thread its menu was opened in (only
-     * while that is on screen: [ScreenRules.normal]). Never saved.
+     * while that is on screen: [ScreenRules.normal]); or where what another app shared goes, over
+     * whatever the workspace shows. Never saved.
      */
     val pick: OpenPick? = null,
     /**
@@ -431,7 +432,7 @@ object ScreenRules {
         if (n.panels != null && (n.panels.room != n.room || n.panels.kinds.isEmpty())) n = n.copy(panels = null)
         if (n.media != null && !mediaOver(n, n.media)) n = n.copy(media = null)
         if (n.text != null && !pageOver(n, n.text.room, n.text.thread)) n = n.copy(text = null)
-        if (n.pick != null && !pageOver(n, n.pick.room, n.pick.thread)) n = n.copy(pick = null)
+        if (n.pick != null && !pickOver(n, n.pick)) n = n.copy(pick = null)
         n = normalBelow(n)
         if (n.appSettings != null && n.appSettings != n.accountScreen) n = n.copy(appSettings = null)
         if (n.profile != null && n.profile != n.accountScreen) n = n.copy(profile = null)
@@ -484,6 +485,7 @@ object ScreenRules {
         accountScreen = null,
         addServer = null,
         diagnostics = false,
+        pick = null,
         below = if (over && nav.room?.serverId == opening.serverId) pushed(nav) else emptyList(),
     )
 
@@ -547,7 +549,8 @@ object ScreenRules {
      */
     fun dropRoom(nav: NavState, room: OpenRoom): NavState =
         if (nav.room == room) {
-            pop(nav) ?: nav.copy(room = null)
+            // The page over it that asks where a share goes stays.
+            (pop(nav) ?: nav.copy(room = null)).copy(pick = nav.pick)
         } else {
             nav.copy(below = nav.below.filter { it.room != room })
         }
@@ -628,13 +631,38 @@ object ScreenRules {
     /** [nav] with the picture [to] in the viewer in place of [from]; unchanged when that is no longer there. */
     fun turnPicture(nav: NavState, from: OpenMedia, to: OpenMedia): NavState = if (nav.media == from) nav.copy(media = to) else nav
 
+    private fun pickOver(nav: NavState, pick: OpenPick): Boolean =
+        pick.shared != null || pick.room != null && pageOver(nav, pick.room, pick.thread)
+
+    /**
+     * [nav] with the page over it that asks where a share goes ([OpenPick.share]). The page has a workspace
+     * of its own: the one under it stays selected until a room is picked.
+     */
+    fun openShare(nav: NavState, pick: OpenPick): NavState = nav.copy(pick = pick)
+
+    /** [nav] with [opening], the room picked on the page of a share, on screen; in another workspace it keeps what the page was over. */
+    fun openPicked(nav: NavState, opening: OpenTarget): NavState {
+        val elsewhere = opening.pick?.shared != null && nav.selected != opening.serverId
+        val under = if (elsewhere) nav.copy(pick = null, opening = nav.opening?.takeIf { it.pick?.shared == null }) else null
+        return opening(nav, if (under == null) opening else opening.copy(under = under), over = true)
+    }
+
+    /**
+     * [nav] as the start left it; null once anything changed it, but a share's page: the share may have
+     * started the process anew, and its page stays over the screen that comes back.
+     */
+    fun untouched(nav: NavState): NavState? {
+        val start = NavState(atStart = nav.atStart)
+        return start.takeIf { nav == start || nav.pick?.shared != null && nav.copy(pick = null) == start }
+    }
+
     /** [nav] with [text]'s page over its room or thread, while that is on screen. */
     fun openText(nav: NavState, text: OpenText): NavState =
         if (nav.text == null && nav.pick == null && pageOver(nav, text.room, text.thread)) nav.copy(text = text) else nav
 
     /** [nav] with the page [pick] over its room or thread, while that is on screen. */
     fun openPick(nav: NavState, pick: OpenPick): NavState =
-        if (nav.text == null && nav.pick == null && pageOver(nav, pick.room, pick.thread)) nav.copy(pick = pick) else nav
+        if (nav.text == null && nav.pick == null && pickOver(nav, pick)) nav.copy(pick = pick) else nav
 
     /**
      * [nav] on the room list after [room] was marked unread from its screen: the room and what was over
@@ -674,6 +702,7 @@ object ScreenRules {
         thread = tmid?.let { OpenThread(room.serverId, room.rid, it, it) },
         threadList = null,
         opening = null,
+        pick = null,
         addServer = null,
         diagnostics = false,
         below = emptyList(),
@@ -756,12 +785,12 @@ object ScreenRules {
 
     /**
      * Whether a screen of [room] is on top of [nav] ([accounts]: the server ids): its account is
-     * the one shown, no account screen or new server over it, and [room] is the room on screen
+     * the one shown, no account screen, new server or page of a share over it, and [room] is the room on screen
      * (with its threads, details and lists over it).
      */
     fun showsRoom(nav: NavState, accounts: List<String>, room: OpenRoom): Boolean {
         val id = selected(nav, accounts) ?: return false
-        return id == room.serverId && nav.addServer == null && !nav.diagnostics && nav.accountScreen != id && nav.room == room
+        return id == room.serverId && nav.addServer == null && !nav.diagnostics && nav.accountScreen != id && nav.pick?.shared == null && nav.room == room
     }
 
     /** The account on screen: the chosen one while it exists, else the start's, else the first. */
@@ -811,6 +840,8 @@ object ScreenRules {
         if (nav.diagnostics && debug) return Screen.Diagnostics
         val id = selected(nav, accounts)
             ?: return Screen.AddServer(nav.addServer ?: FIRST_SERVER, cancellable = false)
+        // What was shared waits for its room over everything, whatever the workspace under it is.
+        nav.pick?.takeIf { it.shared != null && it.serverId in accounts }?.let { return Screen.Pick(it) }
         nav.addServer?.let { return Screen.AddServer(it, cancellable = true) }
         return when (phase) {
             null, AccountPhase.Restoring -> Screen.Restoring(id)
@@ -828,7 +859,7 @@ object ScreenRules {
                     MediaKind.VIDEO -> Screen.Video(nav.media)
                 }
                 nav.room?.serverId == id && nav.text != null && pageOver(nav, nav.text.room, nav.text.thread) -> Screen.SelectText(nav.text)
-                nav.room?.serverId == id && nav.pick != null && pageOver(nav, nav.pick.room, nav.pick.thread) -> Screen.Pick(nav.pick)
+                nav.room?.serverId == id && nav.pick != null && pickOver(nav, nav.pick) -> Screen.Pick(nav.pick)
                 nav.room?.serverId == id -> nav.thread?.takeIf { it.room == nav.room }
                     ?.let { Screen.Thread(id, it.rid, it.id, it.tmid) }
                     ?: nav.threadList?.takeIf { it.room == nav.room }?.let { Screen.ThreadList(id, it.rid) }
@@ -843,6 +874,15 @@ object ScreenRules {
             }
             is AccountPhase.Failed -> Screen.Failed(id, phase.error)
         }
+    }
+
+    /** Whether [a] and [b] show the same screen; the page of a share over one of them does not count: what opens again, opens under it. */
+    fun sameScreen(a: NavState, b: NavState): Boolean {
+        fun screen(nav: NavState): Screen {
+            val under = if (nav.pick?.shared != null) nav.copy(pick = null) else nav
+            return decide(StartState.Started, under, listOfNotNull(nav.selected), AccountPhase.SignedIn, debug = false)
+        }
+        return screen(a) == screen(b)
     }
 
     /**
@@ -865,7 +905,8 @@ object ScreenRules {
         is Screen.Panel -> nav.copy(panels = nav.panels?.popped())
         // The search closes: its room as it was.
         is Screen.Search -> nav.copy(search = null)
-        is Screen.Opening -> pop(nav) ?: nav.copy(opening = null)
+        // What was shared still waits: back to the choice of its room.
+        is Screen.Opening -> (screen.opening.under ?: pop(nav) ?: nav.copy(opening = null)).let { n -> screen.opening.pick?.takeIf { it.shared != null }?.let { openShare(n, it) } ?: n }
         is Screen.Directory -> nav.copy(directory = null)
         is Screen.SearchAll -> nav.copy(searchAll = null)
         is Screen.New -> nav.copy(create = null)

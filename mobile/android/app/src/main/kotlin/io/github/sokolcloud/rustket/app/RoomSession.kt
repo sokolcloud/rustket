@@ -521,6 +521,11 @@ class RoomSession(
      */
     private var waitedLong = false
     private var waitJob: Job? = null
+    private val draftReadFlow = MutableStateFlow(false)
+
+    /** The core's draft is in the composer: a text put behind it now hides none. */
+    val draftRead: StateFlow<Boolean> = draftReadFlow.asStateFlow()
+
     /** The core's draft as last set from here (or read); null until either. */
     private var draftCore: String? = null
     private val visibleFlow = MutableStateFlow(false)
@@ -889,6 +894,7 @@ class RoomSession(
                     composer.told(kept)
                 }
             }
+            draftReadFlow.value = true
             // The draft, never a message's text being edited (it waits aside then).
             composer.state.map { it.draftText to it.sending }.distinctUntilChanged().collectLatest { (text, _) ->
                 if (text.isNotEmpty()) delay(draftPauseMs)

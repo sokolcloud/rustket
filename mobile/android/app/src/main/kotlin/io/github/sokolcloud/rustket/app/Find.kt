@@ -205,6 +205,27 @@ class FindSearch(
         ask(s.text, pause = true, keep = s.results)
     }
 
+    /**
+     * What an answer is made of changed (the account's rooms): the text is asked again behind the rows on
+     * screen, which keep their places ([kept]); said to be asked only while there are none. Not while the
+     * server lets it wait.
+     */
+    fun refresh() = synchronized(lock) {
+        val s = stateFlow.value
+        if (!askable(s.text) || s.partial && !s.canRetry) return
+        ask(s.text, pause = s.text.isNotEmpty(), keep = s.results, quiet = !s.asking && s.results?.let { it.rooms.isEmpty() && it.people.isEmpty() } == false)
+    }
+
+    /** [new] with the rows [old] had first, in their order. */
+    private fun kept(old: FindResults, new: FindResults): FindResults {
+        fun <T> order(old: List<T>, new: List<T>, key: (T) -> String): List<T> {
+            val now = new.associateBy(key)
+            val before = old.map(key).filter { it in now }.distinct()
+            return before.map(now::getValue) + new.filter { key(it) !in before.toSet() }
+        }
+        return new.copy(rooms = order(old.rooms, new.rooms) { it.rid }, people = order(old.people, new.people) { it.user.username })
+    }
+
     /** Asks again for the text on screen, now (the Retry of a partial answer). */
     fun retry() = synchronized(lock) {
         val s = stateFlow.value
@@ -221,7 +242,7 @@ class FindSearch(
     }
 
     /** Under [lock]. */
-    private fun ask(text: String, pause: Boolean, keep: FindResults? = null) {
+    private fun ask(text: String, pause: Boolean, keep: FindResults? = null, quiet: Boolean = false) {
         val mine = ++seq
         job?.cancel()
         waitJob?.cancel()
@@ -229,7 +250,7 @@ class FindSearch(
             stateFlow.value = FindState(text)
             return
         }
-        stateFlow.value = FindState(text, results = keep, asking = true)
+        stateFlow.value = if (quiet) stateFlow.value else FindState(text, results = keep, asking = true)
         job = scope.launch {
             if (pause) delay(pauseMs)
             val answer = try {
@@ -242,7 +263,8 @@ class FindSearch(
             synchronized(lock) {
                 if (mine != seq) return@launch
                 answer.fold(
-                    onSuccess = { r ->
+                    onSuccess = { answered ->
+                        val r = if (quiet && keep != null) kept(keep, answered) else answered
                         stateFlow.value = FindState(text, r, asking = false, partial = !r.complete, canRetry = r.retryAfterMs == null)
                         if (!r.complete) r.retryAfterMs?.let { waitRetry(mine, it.toSafeLong()) }
                     },
@@ -307,6 +329,11 @@ sealed interface SearchItem {
     /** Nothing at all for this text. */
     data object Nothing : SearchItem {
         override val key: String get() = "find:nothing"
+    }
+
+    /** The account's rooms are not known and it is not connected ([PickRooms.OFFLINE]). */
+    data object Offline : SearchItem {
+        override val key: String get() = "find:offline"
     }
 
     /** "Search messages" with [text]: opens the search of every room's messages with it. */
