@@ -140,20 +140,40 @@ final class WriteClosedWalk: WalkCase {
 }
 
 extension Walk {
-    /// No field and no keyboard, but why; what was typed can still be read. At the largest text the reason is the list's
-    /// last line.
+    /// No field and no keyboard, but why; what was typed can still be read. At the largest text the reason stands at the
+    /// list's end, and is in the tree only where the list has come to it.
     func needClosed(_ key: String, keeps text: String?) async throws {
         let sentence = try words(key)
+        if isLargest {
+            try await need("the field stays") { !field.exists }
+            for _ in 0..<8 where !element("room.bottom").exists {
+                try await needPageRest()
+                // It may have come on screen by itself meanwhile.
+                if !element("room.bottom").exists { scroll(older: false) }
+            }
+        }
         try await need("the room does not say why nobody can write") {
             element("room.bottom").exists && element("room.bottom").label.contains(sentence)
         }
         try await expectWithoutField("the room is closed", keeps: text)
     }
 
-    func needQuestion(keeps text: String?) async throws {
+    /// The question's words and the note behind them: that the text stays only until the app is closed, or, of a room
+    /// with `locked` messages, that they come later; at the largest text the question goes before that one.
+    func needQuestion(keeps text: String?, locked: Bool = false) async throws {
         let sentence = try words("e2e.ask_room_off")
-        try await need("no question") {
-            element("composer.question").exists && element("composer.question").label == sentence
+        var note = ""
+        if text != nil {
+            note = try words("mobile.composer.kept_until_closed")
+        } else if locked, !isLargest {
+            note = try words("mobile.room.encryption_later")
+        }
+        try await need("no question, or another note behind it") {
+            guard element("composer.question").exists else { return false }
+            let label = element("composer.question").label
+            // Between two sentences VoiceOver has a comma or a space.
+            return label.hasPrefix(sentence) && label.hasSuffix(note)
+                && label.count <= sentence.count + (note.isEmpty ? 0 : note.count + 2)
         }
         try await need(button("composer.agree"), "composer.agree")
         XCTAssertEqual(button("composer.agree").label, try words("e2e.ask_agree"))

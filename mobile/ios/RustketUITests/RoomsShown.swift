@@ -54,7 +54,7 @@ struct RoomsShown {
     var first: Line? { lines.first { $0.frame.minY >= top - 1 } }
 
     /// Of the page of a room, which is no line of the list.
-    private static let ofThePage = ["room.title", "room.opening", "room.typing", "room.bottom"]
+    private static let ofThePage = ["room.title", "room.opening", "room.typing", "room.bottom", "room.note"]
 
     static func isRoom(_ id: String) -> Bool { id.hasPrefix("room.") && !ofThePage.contains(id) }
 

@@ -73,7 +73,8 @@ final class TimelineControllerTests: XCTestCase {
         try await still()
         let frame = try XCTUnwrap(TimelineRecorder.frame(of: room.controller))
         XCTAssertEqual(
-            try XCTUnwrap(frame.lines["end"]).upperBound, frame.free.upperBound, accuracy: 1, "the list left its end")
+            try XCTUnwrap(frame.lines["end.note"]).upperBound, frame.free.upperBound, accuracy: 1,
+            "the list left its end")
     }
 
     /// The newest message is on screen to its end, and a tap opens it.

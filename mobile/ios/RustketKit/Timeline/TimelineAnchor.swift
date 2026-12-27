@@ -58,7 +58,7 @@ public enum TimelineAnchor {
     /// Offsets are rounded to the screen's pixels.
     static let tolerance: CGFloat = 0.5
     /// So far from the end the newest line still counts as whole.
-    static let nearEnd: CGFloat = 2
+    public static let nearEnd: CGFloat = 2
 
     /// What stays while `standing` changes to the lines `new`. `tapped`: the line that a tap opens, whatever
     /// else is on screen. Nil: nothing was on screen that could stay.

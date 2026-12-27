@@ -19,8 +19,8 @@ final class ComposerNoteTests: XCTestCase {
     private let composer = ComposerModel(log: { _ in })
     private let out = Out()
 
-    private func note(_ hasLocked: Bool = true, _ line: ComposerLine = .field) -> ComposerNote? {
-        ComposerNote.of(composer, line: line, hasLocked: hasLocked)
+    private func note(_ hasLocked: Bool = true, _ header: RoomHeader? = Records.header()) -> ComposerNote? {
+        ComposerNote.of(composer, header: header, hasLocked: hasLocked)
     }
 
     /// Each one goes in the place of those that come after it.
@@ -34,7 +34,7 @@ final class ComposerNoteTests: XCTestCase {
         composer.isUnconfirmed = true
         XCTAssertEqual(note(), ComposerNote(kind: .waiting, text: L10n.mobile_composer_unsent_waiting))
         composer.isInMemoryOnly = true
-        XCTAssertEqual(note(), ComposerNote(kind: .kept, text: L10n.mobile_composer_kept_memory))
+        XCTAssertEqual(note(), ComposerNote(kind: .kept, text: L10n.mobile_composer_kept_until_closed))
         composer.returns("Pecans", isCertain: true)
         XCTAssertEqual(note(), ComposerNote(kind: .error, text: L10n.mobile_composer_came_back))
         // The error goes with another text, the rest does not.
@@ -45,20 +45,28 @@ final class ComposerNoteTests: XCTestCase {
         XCTAssertEqual(note()?.kind, .waiting)
     }
 
-    /// A question says that the room is not encrypted any more, and the note beside it nothing else.
+    /// "Encrypted now" only while the header says so, whatever stands at the room's end. Before there is a header there is
+    /// no note.
     func testTheWordsOfWhatIsOnlyInMemory() async {
         composer.open(out)
         composer.typed("Walnuts", base: composer.version)
         composer.isInMemoryOnly = true
-        let table: [(ComposerLine, LocalizedText)] = [
-            (.unknown, L10n.mobile_composer_kept_memory),
-            (.field, L10n.mobile_composer_kept_memory),
-            (.closed(L10n.mobile_room_no_encrypted_writing), L10n.mobile_composer_kept_memory),
-            (.question(.roomOff), L10n.mobile_composer_kept_until_closed),
+        let table: [(RoomHeader?, LocalizedText?)] = [
+            (nil, nil),
+            (Records.header(), L10n.mobile_composer_kept_until_closed),
+            (Records.header(encrypted: true), L10n.mobile_composer_kept_memory),
+            (Records.header(send: .readOnly, encrypted: true), L10n.mobile_composer_kept_memory),
+            (Records.header(send: .readOnly), L10n.mobile_composer_kept_until_closed),
+            (
+                Records.header(send: .askUnencrypted(why: .roomOff, keyLocked: false)),
+                L10n.mobile_composer_kept_until_closed
+            ),
         ]
-        for (number, (line, text)) in table.enumerated() {
-            XCTAssertEqual(note(true, line), ComposerNote(kind: .kept, text: text), "number \(number)")
+        for (number, (header, text)) in table.enumerated() {
+            XCTAssertEqual(note(true, header), text.map { ComposerNote(kind: .kept, text: $0) }, "number \(number)")
         }
+        composer.returns("Pecans", isCertain: true)
+        XCTAssertNil(note(true, nil), "an error before anything is known")
     }
 
     // By ear

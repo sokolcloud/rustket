@@ -83,13 +83,15 @@ public struct ComposerNote: Equatable, Sendable, Unprinted {
     public let kind: Kind
     public let text: LocalizedText
 
+    /// Nil also while nothing is known of the room: the words go by it.
     @MainActor
-    static func of(_ composer: ComposerModel, line: ComposerLine, hasLocked: Bool) -> ComposerNote? {
+    static func of(_ composer: ComposerModel, header: RoomHeader?, hasLocked: Bool) -> ComposerNote? {
+        guard let header, ComposerLine.of(header) != .unknown else { return nil }
         if let error = composer.error { return ComposerNote(kind: .error, text: error) }
         if let kept = composer.keptNote {
-            // A question has just said that the room is not encrypted any more.
-            guard case .question = line else { return ComposerNote(kind: .kept, text: kept) }
-            return ComposerNote(kind: .kept, text: L10n.mobile_composer_kept_until_closed)
+            // The room may not be encrypted any more, or not yet as far as its header tells.
+            let isEncrypted = header.encryption.encrypted
+            return ComposerNote(kind: .kept, text: isEncrypted ? kept : L10n.mobile_composer_kept_until_closed)
         }
         if let waits = composer.note { return ComposerNote(kind: .waiting, text: waits) }
         return hasLocked ? ComposerNote(kind: .locked, text: L10n.mobile_room_encryption_later) : nil
@@ -98,7 +100,7 @@ public struct ComposerNote: Equatable, Sendable, Unprinted {
 
 extension RoomModel {
     public var composerNote: ComposerNote? {
-        ComposerNote.of(writing.composer, line: ComposerLine.of(header), hasLocked: hasLocked)
+        ComposerNote.of(writing.composer, header: header, hasLocked: hasLocked)
     }
 
     /// What stands behind why nobody can write. Nil also when it says the same: why a text came back may be that.

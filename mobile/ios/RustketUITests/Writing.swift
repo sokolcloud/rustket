@@ -239,7 +239,7 @@ extension Walk {
     /// Drags up until the list is at its end.
     func pullToEnd() async throws {
         for _ in 0..<4 {
-            let (page, last) = (try XCTUnwrap(frame.writing), try frame.line("end") ?? frame.messages.last)
+            let (page, last) = (try XCTUnwrap(frame.writing), try frame.lines?.last)
             if let last, abs(last.bottom - page.composer[0]) <= 1 { return }
             app.windows.firstMatch.swipeUp()
             try await needPageRest()

@@ -386,6 +386,7 @@ final class RoomScreenTests: XCTestCase {
             RoomScreen(app: stage.app, account: account, rid: secret),
             RoomFacts(account, model), note, RoomArea.locked(note), RoomArea.failed(sentence),
             RoomEnd(note: note, reason: sentence), RoomEndLine(end: RoomEnd(note: note, reason: sentence)),
+            RoomNoteLine(note: sentence),
             TypingWords(words: secret), EncryptionStrip(note: note), EncryptionPanel(note: note), stage.controller,
         ]
         for (number, one) in shown.enumerated() {

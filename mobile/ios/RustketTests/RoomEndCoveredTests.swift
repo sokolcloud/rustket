@@ -99,7 +99,7 @@ final class RoomEndCoveredTests: RoomReadingTestCase {
 
     private func expectTheEnd(_ what: String, line: UInt = #line) throws {
         let frame = try stage.now()
-        let end = try XCTUnwrap(frame.lines["end"], "\(what): the last line is not on screen", line: line)
+        let end = try XCTUnwrap(frame.lines["end.note"], "\(what): the last line is not on screen", line: line)
         XCTAssertEqual(end.upperBound, frame.free.upperBound, accuracy: 1.5, what, line: line)
         XCTAssertTrue(seen(frame).isEmpty, "\(what): back at the messages", line: line)
         XCTAssertTrue(hasButton, "\(what): no button", line: line)

@@ -54,7 +54,7 @@ struct TimelineShown {
 
     private static let lone = ["timeline.top", "divider"]
     private static let above = [
-        "timeline.state", "room.typing", "room.bottom", "bar.unread", "button.newest",
+        "timeline.state", "room.typing", "room.bottom", "room.note", "bar.unread", "button.newest",
         "composer.line", "composer.field", "composer.kept", "composer.question", "composer.agree",
     ]
 
@@ -77,8 +77,8 @@ struct TimelineShown {
 
     /// A message is one element and has words. The line above all has a button of its own.
     private mutating func addLine(_ cell: any XCUIElementSnapshot) {
-        // The page's last line, at large text: the note on encryption, the reason or both.
-        if Self.holds("room.bottom", cell) || Self.holds("timeline.state", cell) { return }
+        // The page's last lines, at large text: the note on encryption, the reason or both, and what goes with them.
+        if ["room.bottom", "timeline.state", "room.note"].contains(where: { Self.holds($0, cell) }) { return }
         guard let line = Self.first(cell) else {
             faults.append("a line without an identifier")
             return

@@ -71,28 +71,30 @@ struct EncryptionNote: Equatable, Unprinted {
     fileprivate var symbol: String { waits ? "clock" : "key" }
 }
 
-/// What stands below the messages at large text, as the list's last line: under the list it would leave it no room.
+/// What stands below the messages at large text, as the list's last lines: under the list it would leave it no room.
 struct RoomEnd: Equatable, Unprinted {
     var note: EncryptionNote?
     /// Why nothing can be written here.
     var reason: LocalizedText?
-    /// The note beside what was typed.
+    /// The note beside what was typed: a line of its own below the rest, which stands where it does without it.
     var more: LocalizedText?
 
-    var hasWords: Bool { reason != nil || more != nil }
+    /// Without the note.
+    var first: RoomEnd? { note == nil && reason == nil ? nil : RoomEnd(note: note, reason: reason) }
 
     /// Nil: there is nothing to say.
     @MainActor
     static func of(_ model: RoomModel, note: EncryptionNote?) -> RoomEnd? {
         var end = RoomEnd(note: note)
-        if case .closed(let reason) = ComposerLine.of(model.header) {
+        // The field and its line go with the session, too.
+        if !model.isEnded, case .closed(let reason) = ComposerLine.of(model.header) {
             (end.reason, end.more) = (reason, model.note(behind: reason))
         }
         return end == RoomEnd() ? nil : end
     }
 }
 
-/// The line at the lower end of a room.
+/// The line at the lower end of a room, but for the note.
 struct RoomEndLine: View, Unprinted {
     let end: RoomEnd
 
@@ -101,26 +103,36 @@ struct RoomEndLine: View, Unprinted {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let note = end.note { EncryptionStrip(note: note) }
-            if end.hasWords {
-                VStack(alignment: .leading, spacing: 4) {
-                    if let reason = end.reason {
-                        Text(verbatim: texts.resolve(reason)).comesAtOnce()
-                    }
-                    if let more = end.more {
-                        Text(verbatim: texts.resolve(more))
-                            .foregroundStyle(Color(.secondaryText))
-                            .comesAtOnce()
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("room.bottom")
+            if let reason = end.reason {
+                Text(verbatim: texts.resolve(reason))
+                    .comesAtOnce()
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .accessibilityIdentifier("room.bottom")
             }
         }
         .font(.footnote)
         .frame(maxWidth: .infinity, alignment: .leading)
         .whole()
+    }
+}
+
+/// The note below why nothing can be written.
+struct RoomNoteLine: View, Unprinted {
+    let note: LocalizedText
+
+    @Environment(\.texts) private var texts
+
+    var body: some View {
+        Text(verbatim: texts.resolve(note))
+            .foregroundStyle(Color(.secondaryText))
+            .comesAtOnce()
+            .accessibilityIdentifier("room.note")
+            .font(.footnote)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .whole()
     }
 }
 
@@ -219,7 +231,8 @@ struct WithoutMessages<Content: View>: View, Unprinted {
                         .multilineTextAlignment(.center)
                         .padding(24)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if let end { RoomEndLine(end: end) }
+                    if let first = end?.first { RoomEndLine(end: first) }
+                    if let note = end?.more { RoomNoteLine(note: note) }
                 }
                 .frame(minHeight: max(0, area.size.height - top - bottom))
             }

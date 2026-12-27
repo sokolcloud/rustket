@@ -3,7 +3,7 @@ import RustketKit
 
 /// What the composer of a room shows, by what its models say.
 extension ComposerValue {
-    /// `isLarge`: why nothing can be written is the list's last line then, with the note (`RoomEnd`).
+    /// `isLarge`: why nothing can be written stands at the list's end then, and the note below it (`RoomEnd`).
     /// `hasList`: messages are shown.
     @MainActor
     init(_ model: RoomModel, isLarge: Bool, hasList: Bool, in texts: Texts) {
@@ -70,7 +70,7 @@ extension ComposerValue.Line {
 
 extension RoomModel {
     /// Nobody is signed in any more. The page of a room that is gone slides away as it was.
-    fileprivate var isEnded: Bool {
+    var isEnded: Bool {
         guard case .closed(let sentence) = phase else { return false }
         return sentence != L10n.mobile_room_closed_gone
     }

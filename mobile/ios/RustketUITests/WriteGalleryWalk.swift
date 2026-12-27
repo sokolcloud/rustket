@@ -275,7 +275,7 @@ final class WriteGalleryWalk: WalkCase {
         try await walk.needPageRest()
         try await walk.shootWriting("lock-01-open", holds: nil, last: walk.lastLine)
         try await walk.mock.set(server, "demo-platform-team", .encrypted, false)
-        try await walk.needQuestion(keeps: nil)
+        try await walk.needQuestion(keeps: nil, locked: true)
         try await walk.agree()
         try await walk.shootWriting("lock-02-agreed", holds: "")
         XCTAssertEqual(

@@ -490,9 +490,9 @@ there are and what stays in place, the views only draw.
   phone: no row moves for it. It is not announced.
 - `room.bottom` stands in place of the field and says why nothing can be written (`ComposerLine.closed`), and behind
   it the note beside what was typed (`ComposerNote`), which can be that encrypted messages cannot be unlocked yet. At
-  accessibility sizes it is the list's last line, with the
-  note on encryption, which nobody would see above the oldest message. Beside a field the locked messages are the last choice
-  of `composer.line`, and give way before the list does.
+  accessibility sizes it stands at the list's end, with the note on encryption, which nobody would see above the oldest
+  message, and the note beside what was typed is a line of its own below it, the list's last one (`room.note`). Beside a
+  field the locked messages are the last choice of `composer.line`, and give way before the list does.
 - What this version cannot do stands at the start of the conversation and in "My account".
 - VoiceOver reads the strip, the bar, the note, the messages, the button to the newest, the composer from top to bottom and a
   short message, in this order (`accessibilitySortPriority`): on screen the others lie over the list.
@@ -511,13 +511,14 @@ there are and what stays in place, the views only draw.
 - Before iOS 26 the bars of the rooms and of a room always have their ground (`barWithGround`). Not seen: there is no
   such simulator here.
 - Known: on a turned phone at the largest text the strip has no room and is not shown.
-- The list's last line can be higher than the screen. Where it leaves the newest message no room at the list's end, a
-  room opens at the end of that message, and the button leads there (`TimelineController.newest`,
+- The list's last lines can be higher than the screen. Where they leave the newest message no room at the list's end,
+  the reason ends where the free area does, exactly as without the note, which is reached by scrolling; where the reason
+  leaves it none either, the message ends there. A room opens so, and the button leads there (`TimelineController.newest`,
   `RevealPlace.showsNewestAtEnd`). A list that shows the newest message at its end goes on doing so whatever comes or
   grows (`FollowRules.follows`), also while the keyboard, a question or a short message leaves it no room at all.
   Whoever scrolls on to the list's end stays there and has the button again.
-- Known: the last line is below the screen then, and nothing says so but the scroll indicator.
-- Known: whoever has scrolled so that this last line begins right at the list's upper end, to a point or two, is at the
+- Known: what has no room is below the screen then, and nothing says so but the scroll indicator.
+- Known: whoever has scrolled so that the line below the newest message begins right at the list's upper end, to a point or two, is at the
   newest message again once something has taken all of the list's room and given it back.
 - Known: while a phone is turned to landscape up to 198 points above the composer are empty, with the keyboard open
   415 in the first frame and then 94 (`WritingController`): UIKit moves the lines itself. At rest nothing is.
@@ -597,14 +598,15 @@ What the walks find on the pages by its identifier:
 | `readrule.seen`, `readrule.open` | the two choices of "Mark rooms as read" in "My account" |
 | `button.newest` | the way to the newest message; its label: how many are new |
 | `room.typing` | who is typing; not there while nobody is |
-| `room.bottom` | why nothing can be written, in place of the field; at accessibility sizes the list's last line |
+| `room.bottom` | why nothing can be written, in place of the field; at accessibility sizes a line at the list's end |
+| `room.note` | at accessibility sizes the note beside what was typed, below `room.bottom` |
 | `composer.field`, `composer.send`, `composer.keyboard` | the row; the last one hides the keyboard and is there with it |
 | `composer.line` | an error, a wait or a note over the field |
 | `composer.kept` | what was typed, where there is no field |
 | `composer.question`, `composer.agree` | the question in place of the field, and its button |
 | `home.missing` | in "My account": what this version cannot do |
 
-`room.title`, `room.opening`, `room.typing` and `room.bottom` begin like the row of a room: a walk that looks for
+`room.title`, `room.opening`, `room.typing`, `room.bottom` and `room.note` begin like the row of a room: a walk that looks for
 rows by `room.` does so on the page of the rooms.
 
 ### Writing in a room
@@ -726,14 +728,19 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
 - **What a person reads.** One sentence stands over the field, and `ComposerNote` says which when several apply: why the
   last message came back; else that the text stays only until the app is closed (`keptNote`); else what it waits for; else
   that the locked messages of the room come later. Where nobody can write, it stands behind the reason, over the text that
-  was typed (`composer.kept`); at accessibility sizes, where the reason is the list's last line, it is there behind
+  was typed (`composer.kept`); at accessibility sizes, where the reason stands at the list's end, it is the line below
   it (`RoomEnd.more`), and the list keeps its room. In a room that is not encrypted any more it stands behind the question
-  that asks for a yes to that, at every text size: until the answer the text is only in memory, and it says so without
-  "encrypted now" (`kept_until_closed`). If it does not fit beside the field and its buttons, it is not shown; behind a
-  question it has what the question's own words, what was typed and the answer leave, and the rest is reached by scrolling.
-  No text and no button gives way to it. VoiceOver tells it once when it comes (`NoteEar`), or, when the page is not seen
+  that asks for a yes to that, at every text size: until the answer the text is only in memory. "Encrypted now" it says
+  only while the room's header says so, else only how long the text stays (`kept_until_closed`). While nothing is known
+  of the room there is no note, and once the session has ended none either. If it does not fit beside the field and
+  its buttons, it is not shown; behind a question it has what the question's own words, what was typed and the answer
+  leave, and the rest is reached by scrolling. One line of what was typed and the buttons never give way to the note;
+  further lines do, as they do to the list. Behind a question what was typed gives way to the question's own words and
+  the answer, not to the note. VoiceOver tells the note once when it comes (`NoteEar`), or, when the page is not seen
   then, as soon as it is and the sentence still stands there. Why a message came back is told with its failure, but once
-  with why the field has gone when both are the same (`FieldEnd`).
+  with why the field has gone when both are the same (`FieldEnd`). Known: at accessibility sizes, below a newest message
+  that is too long to leave the reason room, whoever scrolled down to the reason loses it with the next message or a
+  turn while a note stands below it; the button to the newest message is there, and scrolling brings it back.
 - **A room opened again** has its text from the first frame on, with the cursor at the end and the keyboard closed. The
   text has the place and look of the field before the core has said whether one may write there, so nothing moves when it
   does. A text that the disk gives later than the page is there comes in one frame with its height.

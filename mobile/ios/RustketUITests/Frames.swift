@@ -6,7 +6,7 @@ import XCTest
 final class FrameLog {
     struct Frame: Decodable {
         struct Line: Decodable, Equatable {
-            /// "m:" and the message's id, "d:" and the day, "unread:" and an id, "top" or "end".
+            /// "m:" and the message's id, "d:" and the day, "unread:" and an id, "top", "end" or "end.note".
             let id: String
             let top: CGFloat
             let bottom: CGFloat

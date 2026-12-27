@@ -53,7 +53,7 @@ extension Walk {
     /// The page's last line where it stands in the list, which can be scrolled, and not under it.
     var lastLine: XCUIElement? {
         let list = element("timeline").descendants(matching: .any)
-        return ["room.bottom", "timeline.state"].map { list[$0].firstMatch }.first(where: \.exists)
+        return ["room.note", "room.bottom", "timeline.state"].map { list[$0].firstMatch }.first(where: \.exists)
     }
 
     private var list: XCUIElement { app.collectionViews["timeline"].firstMatch }

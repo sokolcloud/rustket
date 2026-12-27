@@ -17,6 +17,8 @@ final class KeptTextTests: XCTestCase {
 
     private static let text = "The shelves are here.\nThe lamps too.\nThe chairs come later."
     private static let kept = L10n.mobile_composer_kept_memory
+    /// While the open room itself is not encrypted, or not yet.
+    private static let keptOpen = L10n.mobile_composer_kept_until_closed
 
     override func setUp() async throws {
         try Ear.listen()
@@ -241,9 +243,9 @@ final class KeptTextTests: XCTestCase {
         try await stage.open(Records.timeline(rows()))
         field.insertText(Self.text)
         try encryptTheListsRow(true, 20)
-        try await waitUntil("the line") { self.part("composer.line")?.label == self.label(Self.kept) }
+        try await waitUntil("the line") { self.part("composer.line")?.label == self.label(Self.keptOpen) }
         XCTAssertNotNil(part("composer.field"))
-        try await waitUntil("told") { told.all == [self.label(Self.kept)] }
+        try await waitUntil("told") { told.all == [self.label(Self.keptOpen)] }
         field.insertText(" So")
         try await stage.frames(60)
         XCTAssertEqual(told.all.count, 1, "said again")
@@ -284,16 +286,17 @@ final class KeptTextTests: XCTestCase {
             let (why, kept) = (label(L10n.mobile_room_no_encrypted_writing), label(Self.kept))
             try await waitUntil("told") { !told.all.isEmpty }
             XCTAssertEqual(told.all, ["\(why) \(kept)"])
-            // At the largest text it is the list's last line, below the newest message.
+            // At the largest text these are the list's last lines, below the newest message.
             if size != .large { try await goToTheEnd() }
-            try await waitUntil("the line") { self.part("room.bottom")?.label.contains(kept) == true }
+            let last = size == .large ? "room.bottom" : "room.note"
+            try await waitUntil("the line") { self.part(last)?.label.contains(kept) == true }
             XCTAssertEqual(part("room.bottom")?.label.contains(why), true)
             XCTAssertNil(part("composer.line"))
             XCTAssertEqual(field.accessibilityIdentifier, "composer.kept")
             XCTAssertFalse(field.isHidden)
             try await stage.frames(60)
             XCTAssertEqual(told.all.count, 1, "said again")
-            let line = try XCTUnwrap(part("room.bottom")).object.accessibilityFrame
+            let line = try XCTUnwrap(part(last)).object.accessibilityFrame
             XCTAssertGreaterThanOrEqual(field.convert(field.bounds, to: nil).minY, line.maxY - 1)
             try await end()
         }
@@ -449,6 +452,130 @@ final class KeptTextTests: XCTestCase {
         }
     }
 
+    /// Why nobody can write stands where it does without the note, whatever the note is, or, where there is room for both,
+    /// right above the note.
+    func testTheReasonStandsWhereItDoesWithoutTheNote() async throws {
+        let table: [(TextLanguage, UIContentSizeCategory, Bool)] = [
+            (.en, .accessibilityExtraExtraExtraLarge, false), (.ru, .accessibilityExtraExtraLarge, true),
+            (.ru, .accessibilityExtraLarge, true),
+        ]
+        for (language, size, isTurned) in table {
+            for kind in [ComposerNote.Kind.kept, .error] {
+                let what = "\(language), \(size.rawValue), turned \(isTurned), \(kind)"
+                func place(note: Bool) async throws -> (reason: ClosedRange<CGFloat>, isAllThere: Bool) {
+                    try await openClosed(language, size, isTurned: isTurned, note: note ? kind : nil, like: kind)
+                    let frame = try stage.now()
+                    let place = try XCTUnwrap(frame.lines["end"], "\(what), note \(note): it is not there")
+                    XCTAssertGreaterThanOrEqual(place.lowerBound, frame.free.lowerBound - 1, "\(what), note \(note)")
+                    XCTAssertLessThanOrEqual(place.upperBound, frame.free.upperBound + 1, "\(what), note \(note)")
+                    let last = try XCTUnwrap(frame.lines[note ? "end.note" : "end"], "\(what), note \(note)")
+                    XCTAssertEqual(last.lowerBound, note ? place.upperBound : place.lowerBound, accuracy: 1, what)
+                    try await end()
+                    return (place, abs(last.upperBound - frame.free.upperBound) <= 1)
+                }
+                let (without, with) = (try await place(note: false), try await place(note: true))
+                XCTAssertTrue(without.isAllThere, "\(what): too much for this test")
+                guard !with.isAllThere else { continue }
+                XCTAssertEqual(with.reason.lowerBound, without.reason.lowerBound, accuracy: 1, what)
+                XCTAssertEqual(with.reason.upperBound, without.reason.upperBound, accuracy: 1, what)
+            }
+        }
+    }
+
+    /// A closed room in which a text stands, with the note of this kind or without; `like`: closed as with that one.
+    @discardableResult
+    private func openClosed(
+        _ language: TextLanguage, _ size: UIContentSizeCategory, isTurned: Bool, note: ComposerNote.Kind?,
+        like kind: ComposerNote.Kind
+    ) async throws -> (room: FakeRoom, header: RoomHeader) {
+        // Without the text of the time before.
+        dirs.remove()
+        dirs = try TempDirs()
+        files = HeldFiles(dirs.texts)
+        stage = try await RoomStage(language, size: size, texts: files)
+        // The newest one is short.
+        let room = try await stage.open(Records.timeline(rows(29)))
+        if isTurned { try await stage.turn(.landscapeRight) }
+        room.onSend { _ in throw FfiError.MessageTooLong(max: 5) }
+        field.insertText("so and so")
+        if note == .error {
+            page.sendButton.sendActions(for: .primaryActionTriggered)
+            try await waitUntil("an error") { self.stage.model?.composerNote?.kind == .error }
+        }
+        let header = kind == .kept ? Records.header(encrypted: true) : Records.header(send: .readOnly)
+        try await stage.publish(Records.timeline(rows(29), version: 20).with(header: header), in: room)
+        if kind == .kept, note == nil { stage.model?.writing.composer.isInMemoryOnly = false }
+        try await waitUntil("closed") { !self.field.isEditable && self.stage.model?.composerNote?.kind == note }
+        try await stage.frames(60)
+        return (room, header)
+    }
+
+    /// The list goes on from there: with a new message, another text size, another height below it and a turn. Whoever
+    /// reads further up keeps the place while the note comes and goes, and whoever reads the reason keeps that.
+    func testTheListGoesOnAboveTheNote() async throws {
+        let (room, header) = try await openClosed(
+            .en, .accessibilityExtraExtraExtraLarge, isTurned: false, note: .kept, like: .kept)
+        let controller = try XCTUnwrap(stage.controller)
+        let list = try XCTUnwrap(controller.view as? UICollectionView)
+        let composer = try XCTUnwrap(stage.model?.writing.composer)
+        func expectNewest(_ what: String, _ id: Int, at wanted: String? = nil) async throws {
+            try await stage.frames(60)
+            let frame = try stage.now()
+            let ends = ["end.note", "end", "m:\(id)"].filter {
+                abs((frame.lines[$0]?.upperBound ?? 0) - frame.free.upperBound) <= 1.5
+            }
+            XCTAssertFalse(ends.isEmpty, "\(what): no line ends where the free area does")
+            if let wanted { XCTAssertEqual(ends, [wanted], what) }
+            XCTAssertGreaterThan(frame.lines["m:\(id)"]?.upperBound ?? 0, frame.free.lowerBound, what)
+            XCTAssertTrue(controller.followsNewest, "\(what): not followed")
+            XCTAssertNil(part("button.newest"), what)
+        }
+        try await expectNewest("closed", 28, at: "end")
+        try await stage.publish(Records.timeline(rows(31), version: 21).with(header: header), in: room)
+        try await expectNewest("a message", 30, at: "end")
+        for isThere in [false, true] {
+            composer.isInMemoryOnly = isThere
+            try await expectNewest("note \(isThere)", 30, at: "end")
+        }
+        page.additionalSafeAreaInsets.bottom = 30
+        try await expectNewest("higher", 30)
+        page.additionalSafeAreaInsets.bottom = 0
+        try await expectNewest("as high as before", 30, at: "end")
+        for size in [UIContentSizeCategory.accessibilityMedium, .accessibilityExtraExtraExtraLarge] {
+            stage.window.traitOverrides.preferredContentSizeCategory = size
+            try await stage.frames(60)
+            try await expectNewest(size.rawValue, 30)
+        }
+        for to in [UIInterfaceOrientationMask.landscapeRight, .portrait] {
+            try await stage.turn(to)
+            try await stage.frames(60)
+            try await expectNewest("turned \(to == .landscapeRight)", 30, at: to == .portrait ? "end" : nil)
+        }
+        // Somewhere else.
+        for (what, id) in [("further up", "m:15"), ("the reason", "end")] {
+            composer.isInMemoryOnly = false
+            try await stage.frames(20)
+            if id == "end" {
+                // There it leaves the newest message no room.
+                try await stage.turn(.landscapeRight)
+                try await stage.frames(60)
+                try await goToTheEnd()
+                XCTAssertFalse(controller.followsNewest, "the reason is too low for this test")
+            } else {
+                list.contentOffset.y = list.contentSize.height / 2
+                try await stage.frames(20)
+            }
+            let id = id == "end" ? id : try XCTUnwrap(stage.now().lines.keys.first { $0.hasPrefix("m:") })
+            let before = try XCTUnwrap(stage.now().lines[id]).lowerBound
+            for isThere in [true, false] {
+                composer.isInMemoryOnly = isThere
+                try await stage.frames(30)
+                let now = try XCTUnwrap(stage.now().lines[id], "\(what), note \(isThere): it is gone").lowerBound
+                XCTAssertEqual(now, before, accuracy: 1, "\(what), note \(isThere)")
+            }
+        }
+    }
+
     // By ear
 
     /// Longer than a note waits before it is told.
@@ -487,7 +614,7 @@ final class KeptTextTests: XCTestCase {
         }
     }
 
-    /// Within the half second an error takes the note's place.
+    /// An error takes the note's place before the page is seen again.
     func testANoteThatHasGoneIsNotSaid() async throws {
         try await start()
         let told = listen()
@@ -501,19 +628,24 @@ final class KeptTextTests: XCTestCase {
         page.sendButton.sendActions(for: .primaryActionTriggered)
         try await waitUntil("at the call") { room.texts.count == 1 }
         field.insertText("more")
+        // Until then nothing is told, however long the steps take.
+        stage.shown.phase = .inactive
+        try await stage.frames(10)
         try encryptTheListsRow(true, 20)
-        try await waitUntil("the note") { self.stage.model?.composerNote?.kind == .kept }
+        try await waitUntil("the note") { self.part("composer.line")?.label == self.label(Self.keptOpen) }
         gate.open()
-        try await waitUntil("the error") { self.stage.model?.composerNote?.kind == .error }
+        let error = label(L10n.room_composer_too_long(count: 5))
+        try await waitUntil("the error") { self.part("composer.line")?.label == error }
+        stage.shown.phase = .active
         try await Task.sleep(for: Self.moment)
-        XCTAssertEqual(told.all, [label(L10n.room_composer_too_long(count: 5))])
+        XCTAssertEqual(told.all, [])
     }
 
     /// The app is not in front when the note comes, or not any more when it would be told.
     func testANoteIsSaidWhenThePageIsSeen() async throws {
         try await start()
         try await stage.open(Records.timeline(rows()))
-        let (told, kept) = (listen(), label(Self.kept))
+        let (told, kept) = (listen(), label(Self.keptOpen))
         try encryptTheListsRow(true, 20)
         /// The page has heard of it.
         func appears(_ phase: ScenePhase) async throws {

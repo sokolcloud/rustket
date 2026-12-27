@@ -13,8 +13,9 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     /// Told how the lines of an epoch stand when the list goes off the screen.
     var leaves: ((TimelineHold?, UInt64) -> Void)?
 
-    /// No line of the Kit has this id.
+    /// No line of the Kit has these ids. The note is the last line of all.
     private static let endId = "end"
+    private static let noteId = "end.note"
 
     private let layout = TimelineLayout()
     /// Tells the room's reading what stands before the person's eyes.
@@ -26,9 +27,10 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     private(set) var drawing: TimelineDrawing
     /// The one whose lines are laid out.
     private var shown: RustketKit.TimelineView?
-    /// What stands below the newest message as the list's last line.
+    /// What stands below the newest message as the list's last lines.
     private var end: RoomEnd?
     private var endRevision: UInt64 = 0
+    private var noteRevision: UInt64 = 0
     /// Where the list begins.
     private let start: TimelineHold
     /// The list has been on screen: before that nothing of it is measured.
@@ -144,7 +146,9 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if isPlaced, let shown { leaves?(TimelineAnchor.hold(old.standing, new: shown.lines), shown.epoch) }
+        if isPlaced, let shown {
+            leaves?(old.follows ? .bottom : TimelineAnchor.hold(old.standing, new: shown.lines), shown.epoch)
+        }
         // Ends of a movement can stay away for good.
         movement = .none
         stopWatching()
@@ -165,26 +169,34 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         // This layout tells of its top: that of the old lines, under their own number.
         if isLaidOut { UIView.performWithoutAnimation { list.layoutIfNeeded() } }
         shown = view
-        if isOtherEnd {
-            self.end = end
-            endRevision += 1
-        }
+        let isNewNote = self.end?.more == nil && end?.more != nil
+        if end?.first != self.end?.first { endRevision += 1 }
+        if end?.more != self.end?.more { noteRevision += 1 }
+        self.end = end
         guard isLaidOut else {
             // The same lines under another number.
             tellTop()
             return watch()
         }
         var lines = view.lines
-        if end != nil, let last = lines.last {
-            lines.append(TimelineLine(id: Self.endId, revision: endRevision, atMs: last.atMs, isMessage: false))
+        if let last = lines.last {
+            func add(_ id: String, _ revision: UInt64) {
+                lines.append(TimelineLine(id: id, revision: revision, atMs: last.atMs, isMessage: false))
+            }
+            if end?.first != nil { add(Self.endId, endRevision) }
+            if end?.more != nil { add(Self.noteId, noteRevision) }
         }
         let isNew = view.epoch != old?.epoch
         // A tap holds its line once, not whenever the same lines are drawn again.
         let tapped = view.number != old?.number ? view.tapped : nil
         UIView.performWithoutAnimation {
             let old = self.old
-            let hold = isNew ? .bottom : TimelineAnchor.hold(old.standing, new: lines, tapped: tapped) ?? .bottom
+            var hold = isNew ? .bottom : TimelineAnchor.hold(old.standing, new: lines, tapped: tapped) ?? .bottom
             let follows = tapped == nil && old.follows
+            // Whoever reads why nobody can write goes on with it.
+            if isNewNote, !isNew, !follows, old.standing.isAtBottom, layout.table.index(of: Self.endId) != nil {
+                hold = .line(id: Self.endId, edge: .bottom, at: free.upperBound)
+            }
             let pull = isNew ? 0 : pull
             var snapshot = NSDiffableDataSourceSnapshot<Int, TimelineKey>()
             snapshot.appendSections([0])
@@ -423,23 +435,37 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         return layout.table.height(index - 1)
     }
 
-    /// The list's end; where the last line leaves the newest message no room there, the message's own end.
+    /// The list's end; where the last lines leave the newest message no room there, the end of the one before, as if
+    /// the note were not there, and then the message's own end.
     private func newest() -> TimelineHold {
         let last = layout.table.lines.count - 1
-        // The last line has to come on screen once: its height decides.
-        guard let message = newestMessage, message < last, layout.table.isMeasured(last) || isDrawn(last),
-            !RevealPlace.showsNewestAtEnd(
-                area: free.upperBound - free.lowerBound, row: layout.table.height(message),
-                below: layout.table.height(last))
-        else { return .bottom }
+        guard let message = newestMessage, message < last else { return .bottom }
+        for index in (message + 1...last).reversed() {
+            // Each line has to come on screen once: its height decides.
+            guard isKnown(index) else { return lineEnd(index) }
+            let below = message + 1...index
+            if below.allSatisfy(isKnown),
+                RevealPlace.showsNewestAtEnd(
+                    area: free.upperBound - free.lowerBound, row: layout.table.height(message),
+                    below: below.reduce(0) { $0 + layout.table.height($1) })
+            {
+                return lineEnd(index)
+            }
+        }
         return newestEnd
     }
+
+    private func isKnown(_ index: Int) -> Bool { layout.table.isMeasured(index) || isDrawn(index) }
 
     private var newestMessage: Int? { layout.table.lines.lastIndex(where: \.isMessage) }
 
     /// The newest message ends where the free area ends.
-    private var newestEnd: TimelineHold {
-        newestMessage.map { .line(id: layout.table.lines[$0].id, edge: .bottom, at: free.upperBound) } ?? .bottom
+    private var newestEnd: TimelineHold { newestMessage.map(lineEnd) ?? .bottom }
+
+    /// The line ends where the free area ends.
+    private func lineEnd(_ index: Int) -> TimelineHold {
+        let lines = layout.table.lines
+        return index == lines.count - 1 ? .bottom : .line(id: lines[index].id, edge: .bottom, at: free.upperBound)
     }
 
     /// The list shows the newest message at its end, with these insets or those it has, or would if it had any room: it
@@ -450,7 +476,17 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         let (frame, offset) = (layout.frame(newestMessage), list.contentOffset.y)
         return FollowRules.follows(
             top: frame.minY - offset, bottom: frame.maxY - offset, in: list.free(insets),
-            isAtBottom: TimelineAnchor.isAtBottom(offset, in: room(insets)))
+            isAtBottom: TimelineAnchor.isAtBottom(offset, in: room(insets)) || isAboveNote(insets))
+    }
+
+    /// The line above the note ends where these insets begin: the list's end but for the note.
+    private func isAboveNote(_ insets: UIEdgeInsets) -> Bool {
+        // Of the lines that are laid out: `end` can be newer.
+        guard layout.table.index(of: Self.noteId) != nil, let index = layout.table.index(of: Self.endId) else {
+            return false
+        }
+        let below = layout.frame(index).maxY - list.contentOffset.y - list.free(insets).upperBound
+        return abs(below) <= TimelineAnchor.nearEnd
     }
 
     private func reveal(_ id: String) -> TimelineHold {
@@ -594,7 +630,8 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     private func draw(_ id: String, in cell: TimelineCell) {
         cellsDrawn += 1
         cell.light(id == lit)
-        if id == Self.endId, let end { return cell.show(end, texts: drawing.texts) }
+        if id == Self.endId, let first = end?.first { return cell.show(RoomEndLine(end: first), texts: drawing.texts) }
+        if id == Self.noteId, let note = end?.more { return cell.show(RoomNoteLine(note: note), texts: drawing.texts) }
         cell.show(layout.table.index(of: id).map { layout.table.lines[$0] }, shown?.item(id), drawing)
     }
 }

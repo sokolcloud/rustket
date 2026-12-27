@@ -453,18 +453,23 @@ final class RoomComposerTests: XCTestCase {
         }
     }
 
-    /// It is the list's last line then, and not said twice.
+    /// Reason and note are the list's last lines then, once each, and go with the session.
     func testAClosedRoomAtTheLargestText() async throws {
         stage = try await RoomStage(size: .accessibilityExtraExtraExtraLarge)
         let locked = Records.message("30", at: 30_000, body: .encrypted(reason: .locked))
         let closed = Records.timeline(rows(0..<30) + [locked]).with(header: Records.header(send: .readOnly))
         let room = try await stage.open(closed)
         func expectEnd(_ note: LocalizedText, line: UInt = #line) async throws {
-            try await waitUntil("why, and the note", line: line) {
-                guard let said = self.part("room.bottom")?.label else { return false }
-                return said.hasPrefix(self.label(self.reasonNotToWrite)) && said.hasSuffix(self.label(note))
+            let wanted = [label(reasonNotToWrite), label(note)]
+            try await waitUntil("why, and then the note", line: line) {
+                // The note can lie below what is laid out.
+                if let list = self.stage.controller?.view as? UICollectionView {
+                    let end = list.contentSize.height + list.adjustedContentInset.bottom
+                    list.contentOffset.y = end - list.bounds.height
+                }
+                return Ear.elements(self.stage.window).filter { ["room.bottom", "room.note"].contains($0.id) }
+                    .map(\.label) == wanted
             }
-            XCTAssertEqual(Ear.elements(stage.window).count { $0.id == "room.bottom" }, 1, line: line)
             XCTAssertNil(page.composer.value.line, line: line)
             XCTAssertNil(part("composer.field"), line: line)
         }
@@ -479,6 +484,9 @@ final class RoomComposerTests: XCTestCase {
         try await stage.publish(closed, in: room)
         try await expectEnd(L10n.room_composer_too_long(count: 5))
         XCTAssertTrue(isKept)
+        try room.end(.signedOut)
+        try await waitUntil("neither") { self.part("room.bottom") == nil && self.part("room.note") == nil }
+        XCTAssertNotNil(part("timeline.state"))
     }
 
     /// Before anything is known nothing is said, and the page does not jump when it is.

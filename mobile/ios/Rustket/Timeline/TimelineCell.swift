@@ -42,8 +42,9 @@ final class TimelineCell: UICollectionViewCell {
         .minSize(width: 0, height: 0)
     }
 
-    func show(_ end: RoomEnd, texts: Texts) {
-        contentConfiguration = UIHostingConfiguration { RoomEndLine(end: end).environment(\.texts, texts) }
+    /// A line of the room's end.
+    func show(_ line: some View, texts: Texts) {
+        contentConfiguration = UIHostingConfiguration { line.environment(\.texts, texts) }
             .margins(.all, 0)
             .minSize(width: 0, height: 0)
     }

@@ -128,8 +128,8 @@ public enum RevealPlace {
         max(0, min(max(area / 4, divider), area - row))
     }
 
-    /// Whether the newest message, `row` high, is seen at the list's end, above a last line that is `below` high.
-    /// Else its own end is the place to go to.
+    /// Whether the newest message, `row` high, is seen where the list shows the lines below it, `below` high, to their
+    /// end. Else fewer of them are shown, or none.
     public static func showsNewestAtEnd(area: CGFloat, row: CGFloat, below: CGFloat) -> Bool {
         // The list can stand so far from its end: in doubt the message's end.
         let bottom = area - below - TimelineAnchor.nearEnd
@@ -173,8 +173,8 @@ public enum FollowRules {
     }
 
     /// Whether a list that nobody moves goes on showing its newest message, whatever comes or grows: it ends where the
-    /// free area does, also while nothing is free and nobody sees it, or it is seen and the last line below it ends
-    /// there.
+    /// free area does, also while nothing is free and nobody sees it, or it is seen and a line below it with which the
+    /// list can end (`isAtBottom`) ends there.
     public static func follows(
         top: CGFloat, bottom: CGFloat, in free: ClosedRange<CGFloat>, isAtBottom: Bool
     ) -> Bool {

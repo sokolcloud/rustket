@@ -75,16 +75,16 @@ final class TimelineOpeningTests: XCTestCase {
         }
     }
 
-    /// At accessibility sizes the list has a line of its own at the end. On a turned phone it leaves the newest
-    /// message too little room, and the list opens at the message's end.
+    /// At accessibility sizes the list has lines of its own at the end. On a turned phone the note leaves the newest
+    /// message too little room, and the list opens at the end of the reason, lower still at the message's.
     func testTheLineAtTheEndIsSeen() async throws {
-        for (height, last) in [(CGFloat(500), true), (300, false)] {
+        for (height, last) in [(CGFloat(500), nil), (300, "end"), (200, "m:100039")] {
             room = MadeRoom(100_000..<100_040)
             let end = RoomEnd(
                 reason: L10n.room_composer_block_read_only, more: L10n.mobile_room_encryption_later)
             room.controller.show(room.view, room.drawing, end: end)
             try await open(.accessibilityLarge, frame: CGRect(x: 0, y: 0, width: 760, height: height))
-            try await expectEnd("the line at the end, \(height) high", of: last ? nil : "m:100039")
+            try await expectEnd("the line at the end, \(height) high", of: last)
             close()
         }
     }
