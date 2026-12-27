@@ -12,6 +12,8 @@ extension Walk {
         try await need(button("terms.agree"), "terms.agree")
         // With momentum: the largest text makes the terms long, and passes 1 and 3 walk through them.
         for _ in 0..<8 where !isShown(button("terms.agree")) { app.swipeUp(velocity: 6000) }
+        // A finger that comes down on a page still running only stops it.
+        try await restingFrame(of: button("terms.agree"), "terms.agree")
         try await tap("terms.agree")
         try await add(server, form: form)
         return server

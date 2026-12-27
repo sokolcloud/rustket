@@ -65,10 +65,13 @@ extension View {
 }
 
 /// Scrolls to the `part` of the form that is typed in, above the keyboard: the system brings only its line
-/// of text. For a view inside a `ScreenColumn`.
+/// of text. Where not all of it fits, the row that is typed in goes before the rest, and its line before its
+/// name. For a view inside a `ScreenColumn`.
 struct ScrollToTyped<Part: Hashable>: ViewModifier {
     /// Nil: nothing is typed in.
     let part: Part?
+    /// The `FieldRow` that is typed in: a part within `part`, or the same one.
+    let field: Part?
     let scroll: ScrollViewProxy
 
     @Environment(\.coveredBelow) private var covered
@@ -76,20 +79,23 @@ struct ScrollToTyped<Part: Hashable>: ViewModifier {
 
     private struct Room: Hashable {
         let part: Part?
+        let field: Part?
         let covered: CGFloat
         let height: CGFloat?
+        let row: CGFloat?
     }
 
     func body(content: Content) -> some View {
         content.backgroundPreferenceValue(PartHeights.self) { heights in
             let height = part.flatMap { heights[$0] }
+            let row = field.flatMap { heights[$0] }
             ColumnFinder(column: column)
                 .accessibilityHidden(true)
                 // Again with each change of the room: the system's passwords appear above the keyboard a moment
                 // later, and a keyboard can become lower as well. And when the part grows: a password field does
                 // with its first letter, which may come long after the last round.
-                .task(id: Room(part: part, covered: covered, height: height)) {
-                    guard let part, let height else { return }
+                .task(id: Room(part: part, field: field, covered: covered, height: height, row: row)) {
+                    guard let part, let field, let height, let row else { return }
                     // The scroll view counts with the new room only after this change of the screen.
                     var pause = Duration.milliseconds(50)
                     // The system scrolls too, when it likes, and breaks off what is under way: so until all has
@@ -102,10 +108,17 @@ struct ScrollToTyped<Part: Hashable>: ViewModifier {
                         pause = .milliseconds(400)
                         rests = column.top == last ? rests + 1 : 0
                         last = column.top
-                        // Of a part that is higher than the room SwiftUI brings now the one end, now the other:
-                        // there always the upper one, where the field is.
-                        let anchor: UnitPoint? = height > column.room ? .top : nil
-                        withAnimation { scroll.scrollTo(part, anchor: anchor) }
+                        let room = column.room
+                        withAnimation {
+                            if height <= room {
+                                scroll.scrollTo(part)
+                            } else {
+                                // Without an anchor SwiftUI brings now the one end, now the other of what does not
+                                // fit. So always the same: the whole row with what follows it, or the lower end of a
+                                // row that is itself too high, where the typed line is.
+                                scroll.scrollTo(field, anchor: row <= room ? .top : .bottom)
+                            }
+                        }
                     }
                 }
         }

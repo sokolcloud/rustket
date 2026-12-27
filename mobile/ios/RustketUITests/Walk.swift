@@ -186,6 +186,20 @@ final class Walk {
         try await need("no \(id)") { element.exists }
     }
 
+    /// Where the element stands, once two looks a moment apart find it at the same place.
+    @discardableResult
+    func restingFrame(of element: XCUIElement, _ id: String) async throws -> CGRect {
+        let end = Date().addingTimeInterval(40)
+        var frame = element.frame
+        while true {
+            try await Task.sleep(nanoseconds: 200_000_000)
+            let last = frame
+            frame = element.frame
+            if frame == last { return frame }
+            if Date() > end { try await need("\(id) does not come to rest", timeout: 0) { false } }
+        }
+    }
+
     /// The places of the fingers that came down in the app so far, as "x y".
     var fingers: [String] {
         ((try? String(contentsOf: touches, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
@@ -194,10 +208,15 @@ final class Walk {
     /// One tap that comes to the app. The simulator loses one now and then, before the app hears of it: only then
     /// there is another, with a line in `audit.txt`. One that came and did nothing is the app's fault.
     func touch(_ element: XCUIElement, _ id: String) async throws {
+        // Counted once for all rounds: a finger of an earlier round that comes late counts, too.
+        let before = fingers.count
         for _ in 1...3 {
-            let before = fingers.count
             element.tap()
             if try await wait(10, { fingers.count > before }) { return }
+            // The app's main thread may stand still, with the finger in its queue: a query waits for it. The answer does
+            // not matter, since the tap may have taken the element away.
+            _ = element.exists
+            if try await wait(2, { fingers.count > before }) { return }
             try note(id, "lost tap", "no finger came down in the app")
         }
         try await need("no tap on \(id) comes to the app", timeout: 0) { false }

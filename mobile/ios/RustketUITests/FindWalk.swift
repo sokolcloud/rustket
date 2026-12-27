@@ -261,12 +261,7 @@ final class FindWalk: WalkCase {
         try await walk.shoot("pictures-02-leo")
         for look in [Mock.Look.letter, .notFound, .png] {
             // The audit of the picture before changes the text size, and the list may come back to another place.
-            var frame = CGRect.null
-            try await walk.need("the list does not come to rest") {
-                let last = frame
-                frame = walk.element(leo).frame
-                return frame == last
-            }
+            let frame = try await walk.restingFrame(of: walk.element(leo), leo)
             try await walk.mock.avatar(server, of: "leo", look)
             walk.avatars?.looks["leo"] = look
             try await walk.needAvatars()

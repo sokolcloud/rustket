@@ -741,11 +741,11 @@ that it took more than 15 seconds to come, lines `confirmation` that the machine
 `keyboard`, that a tap on a field opened none and was made again. One now and then is the simulator's; the same
 field in several runs is a fault of the form.
 The app writes down where every finger came down in it (`RUSTKET_UI_TOUCHES`). A tap by `Walk.tap` that left nothing
-there never came to the app: it is made again, with a line `lost tap`, and is the simulator's. One that came is never
-made again. A walk that waits in vain has a line `stuck-<test>` with the number of fingers so far and the place of the
-last. After `Walk.tap` that one is the tap's: within the button in the tree of that name, the app lost the tap; beside
-it, the page moved between the walk's look and the finger. Alerts, menus and a few buttons are tapped directly: there the
-last finger can be an earlier one.
+there after 10 seconds, nor after the app has answered a query, never came to the app: it is made again, with a line
+`lost tap`, and is the simulator's. One that has come by then is not made again. A walk that waits in vain has a line
+`stuck-<test>` with the number of fingers so far and the place of the last. After `Walk.tap` that one is the tap's:
+within the button in the tree of that name, the app lost the tap; beside it, the page moved between the walk's look and
+the finger. Alerts, menus and a few buttons are tapped directly: there the last finger can be an earlier one.
 A walk's `tearDown` is not `async`: a tap or a typing that fails ends the test on the main thread, and an
 `async` end waits there for itself, for as long as the step has time.
 The line `return` in pass 8 says how often the walk looked before the strip was back: 0 means that the machine

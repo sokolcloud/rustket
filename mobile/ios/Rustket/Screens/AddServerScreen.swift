@@ -27,7 +27,7 @@ struct AddServerScreen: View {
     private var model: AddServerModel { app.addServer }
 
     /// What is scrolled to.
-    private enum Part { case notice, form, error, card }
+    private enum Part { case notice, form, field, error, card }
 
     var body: some View {
         ScrollViewReader { scroll in
@@ -50,7 +50,9 @@ struct AddServerScreen: View {
                             .id(Part.notice)
                     }
                     form(error: error, probing: model.phase == .probing)
-                        .modifier(ScrollToTyped(part: typing ? Part.form : nil, scroll: scroll))
+                        .modifier(
+                            ScrollToTyped(
+                                part: typing ? Part.form : nil, field: typing ? Part.field : nil, scroll: scroll))
                 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -79,6 +81,7 @@ struct AddServerScreen: View {
                 .disabled(probing)
                 .accessibilityIdentifier("addServer.address")
                 .accessibilityFocused($stop, equals: .field)
+                .part(Part.field)
                 if let error {
                     ErrorLine(sentence: error)
                         .accessibilityElement(children: .combine)

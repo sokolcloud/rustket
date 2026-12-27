@@ -59,6 +59,11 @@ final class GalleryWalk: WalkCase {
         try await walk.acceptTerms()
         try await walk.expectEmptyForm(cancellable: false)
         try await walk.shoot("11-form-landscape", to: walk.button("addServer.connect"))
+        // The form is higher than what the keyboard leaves: the field that is typed in is seen.
+        try await walk.type("ab")
+        walk.typedInto = "addServer.address"
+        try await walk.expectAboveKeyboard(["addServer.address"])
+        try await walk.shoot("12-form-landscape-keyboard")
     }
 
     override func tearDown() { Walk.end() }

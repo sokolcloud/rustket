@@ -452,15 +452,22 @@ private struct AboveKeyboard: ViewModifier {
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.verticalSizeClass) private var height
 
+    private var field: LoginPart? {
+        switch typing {
+        case .user: .user
+        case .secret: .secret
+        case nil: nil
+        }
+    }
+
     private var part: LoginPart? {
-        guard let typing else { return nil }
-        let field: LoginPart = typing == .user ? .user : .secret
+        guard let field else { return nil }
         if height == .compact { return field }
         if textSize.isAccessibilitySize { return typing == .user ? field : .lastField }
         return whole
     }
 
     func body(content: Content) -> some View {
-        content.modifier(ScrollToTyped(part: part, scroll: scroll))
+        content.modifier(ScrollToTyped(part: part, field: field, scroll: scroll))
     }
 }

@@ -76,6 +76,12 @@ final class SignInGalleryWalk: WalkCase {
         try await walk.expectSignIn(server.address)
         try await walk.need("the failure stays") { !walk.button("login.retry").exists }
         try await walk.expectEmptyForm(after: "Retry")
+
+        guard walk.pass.hasPrefix("6") else { return }
+        try await walk.turn()
+        try await walk.fill("login.user", "ab")
+        try await walk.expectAboveKeyboard(["login.user"])
+        try await walk.shoot("options-03-landscape-user")
     }
 
     @MainActor
