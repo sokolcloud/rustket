@@ -166,13 +166,13 @@ jobs:
       matrix:
         include:
           - part: tests, signing in
-            passes: ' 1 2 3 4 5 6 7 17 '
+            passes: ' 1 2 3 4 5 6 7 '
             pictures: ios-pictures-1
             minutes: 360
           - part: rooms
-            passes: ' 8 9 10 11 '
+            passes: ' 8 9 10 11 17 '
             pictures: ios-pictures-2
-            minutes: 325
+            minutes: 360
           - part: a room
             passes: ' 12 13 14 15 16 '
             pictures: ios-pictures-3
@@ -368,7 +368,7 @@ jobs:
       # after it would change the simulator's look under the next pass.
       - name: Tests of the Kit and of the app
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.pictures == 'ios-pictures-1' }}
-        timeout-minutes: 50
+        timeout-minutes: 80
         shell: bash
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1

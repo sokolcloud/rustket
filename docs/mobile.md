@@ -7227,9 +7227,9 @@ weekly and by hand; the same log and annotations):
   code or links for the device (the clippy above writes empty files for the C
   code): such a break shows on `main`, or earlier in a device build on a Mac.
 - **Four Macs** share the walks (the matrix of the job `app`): the tests and
-  the passes 1 to 7 and 17 on one, the rooms with the passes 8 to 11 on the
-  second, a room with 12 to 16 on the third, whose time is full, writing with 18
-  to 21 on the fourth. A new pass gets a step, its number in one of the four lists
+  the passes 1 to 7 on one, the rooms with the passes 8 to 11 and 17 on the
+  second, a room with 12 to 16 on the third, writing with 18 to 21 on the
+  fourth; the limits of the first three are nearly the 360 minutes of a job. A new pass gets a step, its number in one of the four lists
   and room under that part's limit. The hosted tests of writing are too long for
   the first and run on the fourth (`walks.sh tests writing`; the first runs
   `tests others`): a class that `walks.sh` does not list runs with the others.
