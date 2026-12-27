@@ -40,20 +40,6 @@ public enum LoginRules {
         }
     }
 
-    /// What went with the session that the server ended, in numbers; nil: nothing. The drafts are those that the core
-    /// knew: this app keeps none of them for the next sign-in.
-    public static func lost(_ lost: LostUnsent?) -> LocalizedText? {
-        guard let lost else { return nil }
-        let messages = L10n.mobile_login_lost_messages(count: Int64(lost.messages))
-        let drafts = L10n.mobile_login_lost_drafts(count: Int64(lost.drafts))
-        switch (lost.messages > 0, lost.drafts > 0) {
-        case (true, true): return L10n.mobile_login_lost_both(drafts: drafts, messages: messages)
-        case (true, false): return L10n.mobile_login_lost(what: messages)
-        case (false, true): return L10n.mobile_login_lost(what: drafts)
-        case (false, false): return nil
-        }
-    }
-
     /// Whether the server refused what the panel's field held, so that the field has the error too.
     public static func refusesField(_ at: LoginErrorAt, _ error: LocalizedText?) -> Bool {
         switch at {

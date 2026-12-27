@@ -6,7 +6,8 @@ import XCTest
 @testable import RustketApp
 @testable import RustketKit
 
-/// The sign-in after the server has ended the session, with what went with it.
+/// The sign-in after the server has ended the session. The core counts its own copies of what was typed, which it has
+/// deleted; the app has kept the texts for the same person, so nothing is called deleted.
 @MainActor
 final class LostSessionTests: XCTestCase {
     private var window: UIWindow!
@@ -45,20 +46,20 @@ final class LostSessionTests: XCTestCase {
         try await waitUntil("the page") { Ear.element("login.title", in: self.window) != nil }
     }
 
-    func testWhatWentWithTheSessionIsSaid() async throws {
+    func testTheReasonIsSaidAndNothingIsCalledDeleted() async throws {
         try await open(.forceLogout, LostUnsent(messages: 2, drafts: 1))
-        let words = "Deleted with the ended session: 2 unsent messages, 1 draft."
-        XCTAssertEqual(Ear.element("login.lost", in: window)?.label, words)
-        XCTAssertNotNil(Ear.element("login.notice", in: window))
-        // Heard where VoiceOver lands, behind the reason.
-        let value = try XCTUnwrap(Ear.element("login.title", in: window)).object.accessibilityValue
-        XCTAssertTrue(value?.hasSuffix("\n\(words)") ?? false)
-    }
-
-    func testNothingIsSaidWhereNothingWent() async throws {
-        try await open(.forceLogout, LostUnsent(messages: 0, drafts: 0))
+        let reason = try XCTUnwrap(Ear.element("login.notice", in: window)).label
+        XCTAssertEqual(reason, Texts.english.resolve(try XCTUnwrap(SignedOutReason.forceLogout.text())))
+        // Heard where VoiceOver lands.
+        XCTAssertEqual(try XCTUnwrap(Ear.element("login.title", in: window)).object.accessibilityValue, reason)
         XCTAssertNil(Ear.element("login.lost", in: window))
-        XCTAssertNotNil(Ear.element("login.notice", in: window))
+        for element in Ear.elements(window) {
+            for words in [element.label, element.object.accessibilityValue ?? ""] {
+                for lost in ["deleted", "draft", "unsent"] {
+                    XCTAssertFalse(words.lowercased().contains(lost), "\(element.id): \(lost)")
+                }
+            }
+        }
     }
 
     func testPictures() async throws {
@@ -75,7 +76,7 @@ final class LostSessionTests: XCTestCase {
             let picture = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
                 window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
             }
-            let file = URL(fileURLWithPath: folder).appendingPathComponent("login-lost-\(name).png")
+            let file = URL(fileURLWithPath: folder).appendingPathComponent("login-ended-\(name).png")
             try XCTUnwrap(picture.pngData()).write(to: file)
             await app.close()
             window.leave()

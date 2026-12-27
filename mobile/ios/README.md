@@ -115,9 +115,10 @@ Rules:
 - Known: the notice that the secrets of a removed workspace could not be deleted yet is lost, since its
   account is closed with the removal. The core remembers the deletion and tries again; only the
   sentence is missing, on Android too.
-- When the server has ended the session, the sign-in page says below the reason how many unsent messages and drafts went
-  with it (`LoginRules.lost`, the title's value by ear), as Android does; the drafts are those that the core knew, since
-  this app keeps none for the next sign-in. Nothing where nothing went.
+- When the server has ended the session, the sign-in page gives the reason, by ear as the title's value, and says nothing
+  of what was typed. Android names there the unsent messages and drafts that went with the session
+  (`LoginScreen.lost`). Here that would be false: the core counts its own copies, and `TextStore` keeps the texts for the
+  same person (What was typed survives, below).
 - Known: the picture that iOS keeps for the app switcher can show a user name or a code that stands in
   its field, never a password.
 - `Messages` holds what belongs to no screen, one at a time: 10 seconds each while the app is in front.
