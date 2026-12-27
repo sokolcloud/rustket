@@ -638,7 +638,7 @@ async fn owed_parts_of_a_load_are_retried() {
     data.owed = Owed {
         parts: Parts::PERMISSIONS,
         retry: Parts::PERMISSIONS,
-        retry_after: None,
+        ..Owed::default()
     };
     let t = app.update(loaded(&app, &sid, data));
     assert_eq!(t.units(), whole.units() + 1, "retry scheduled");

@@ -29,7 +29,7 @@
 
 use rocketchat::models::{
     CustomEmoji, CustomUserStatus, Message, Permission, Presence, Removed, Role, Room, ServerInfo,
-    Setting, Subscription, UpdatedSince, User, UserSummary,
+    Setting, Subscription, UpdatedSince, User, UserStatus, UserSummary,
 };
 use rocketchat::{RcDate, RestClient};
 use std::time::Duration;
@@ -83,9 +83,11 @@ pub struct InitialData {
     pub rooms: Vec<Room>,
     pub custom_emoji: Option<Vec<CustomEmoji>>,
     pub custom_statuses: Option<Vec<CustomUserStatus>>,
-    /// Presence of DM partners: every requested partner, the ones the server
-    /// left out (it only lists users who are not offline) as offline.
+    /// Everyone who is not offline, and the DM partners the server left out
+    /// as offline.
     pub presence: Vec<UserSummary>,
+    /// As [`DeltaData::presence_full`].
+    pub presence_full: bool,
     /// `since` for the next [`delta_sync`] (always set by this module).
     pub next_since: Option<RcDate>,
     /// When the requests were sent (set by this module). Realtime events after
@@ -281,12 +283,16 @@ async fn asked<T>(
 }
 
 /// DM partners' user ids (from `uids`, or derived from the rid of 1:1 DMs).
-pub fn dm_partner_ids(me: &str, subs: &[Subscription], rooms: &[Room]) -> Vec<String> {
+pub fn dm_partner_ids<'a>(
+    me: &str,
+    subs: impl IntoIterator<Item = &'a Subscription>,
+    rooms: impl IntoIterator<Item = &'a Room>,
+) -> Vec<String> {
     use std::collections::{BTreeSet, HashMap};
-    let rooms: HashMap<&str, &Room> = rooms.iter().map(|r| (r.id.as_str(), r)).collect();
+    let rooms: HashMap<&str, &Room> = rooms.into_iter().map(|r| (r.id.as_str(), r)).collect();
     let mut out = BTreeSet::new();
     for s in subs
-        .iter()
+        .into_iter()
         .filter(|s| s.t == rocketchat::models::RoomType::Direct)
     {
         if let Some(uids) = rooms.get(s.rid.as_str()).and_then(|r| r.uids.as_ref()) {
@@ -301,36 +307,32 @@ pub fn dm_partner_ids(me: &str, subs: &[Subscription], rooms: &[Room]) -> Vec<St
     out.into_iter().collect()
 }
 
-/// `users.presence?ids=` leaves out offline users (like the web client's
-/// `presence.ts`, a requested user missing from the answer is offline).
-fn with_offline_fallback(requested: &[&str], mut users: Vec<UserSummary>) -> Vec<UserSummary> {
+/// `users.presence` leaves out offline users (like the web client's
+/// `presence.ts`, a `requested` user missing from the answer is offline).
+fn with_offline_fallback(requested: Vec<String>, mut users: Vec<UserSummary>) -> Vec<UserSummary> {
     let listed: std::collections::HashSet<String> = users.iter().map(|u| u.id.clone()).collect();
-    for id in requested.iter().filter(|id| !listed.contains(**id)) {
-        users.push(UserSummary {
-            id: (*id).to_owned(),
-            status: Some(rocketchat::models::UserStatus::Offline),
-            ..Default::default()
-        });
-    }
+    users.extend(
+        requested
+            .into_iter()
+            .filter(|id| !listed.contains(id))
+            .map(|id| UserSummary {
+                id,
+                status: Some(UserStatus::Offline),
+                ..Default::default()
+            }),
+    );
     users
 }
 
 /// The presence of `partners`, asked in chunks (a short query string).
-async fn partner_presence(
-    rest: &RestClient,
-    until: &watch::Sender<Option<Instant>>,
-    partners: &[String],
-) -> (Vec<UserSummary>, rocketchat::Result<()>) {
-    let ids: Vec<&str> = partners.iter().map(String::as_str).collect();
+async fn partner_presence(rest: &RestClient, partners: &[String]) -> rocketchat::Result<Presence> {
     let mut users = Vec::new();
-    let mut result = Ok(());
-    for chunk in ids.chunks(100) {
-        match in_time(until, rest.users_presence(None, chunk)).await {
-            Ok(p) => users.extend(with_offline_fallback(chunk, p.users)),
-            Err(e) => result = Err(e),
-        }
+    for chunk in partners.chunks(100) {
+        let ids: Vec<&str> = chunk.iter().map(String::as_str).collect();
+        let there = rest.users_presence(None, &ids).await?;
+        users.extend(with_offline_fallback(chunk.to_vec(), there.users));
     }
-    (users, result)
+    Ok(Presence { users, full: false })
 }
 
 /// Everything a freshly logged-in workspace needs. `me`, `subscriptions.get` and
@@ -354,12 +356,9 @@ async fn initial_load_within(rest: &RestClient, wait: Duration) -> rocketchat::R
         );
         let ok = me.is_ok() && subs.is_ok() && rooms.is_ok();
         essential_over(until, ok, wait);
-        let (me, subs, rooms) = (me?, subs?, rooms?);
-        let partners = dm_partner_ids(&me.id, &subs.update, &rooms.update);
-        let presence = partner_presence(rest, until, &partners).await;
-        Ok::<_, rocketchat::Error>((me, subs, rooms, presence))
+        Ok::<_, rocketchat::Error>((me?, subs?, rooms?))
     };
-    let (essential, info, settings, perms, roles, emoji, statuses) = tokio::join!(
+    let (essential, info, settings, perms, roles, emoji, statuses, presence) = tokio::join!(
         essential,
         in_time(until, rest.info()),
         in_time(until, rest.settings_public_all()),
@@ -367,8 +366,9 @@ async fn initial_load_within(rest: &RestClient, wait: Duration) -> rocketchat::R
         in_time(until, rest.roles_list()),
         in_time(until, rest.emoji_custom_list(None)),
         in_time(until, rest.custom_user_status_list()),
+        in_time(until, rest.users_presence(None, &[])),
     );
-    let (me, subs, rooms, (presence, all_present)) = essential?;
+    let (me, subs, rooms) = essential?;
     // At least the E2E settings (one small request): until `E2E_Enable` is
     // known, encrypted rooms stay blocked (fail closed) and the app keeps
     // fetching them with backoff.
@@ -405,7 +405,16 @@ async fn initial_load_within(rest: &RestClient, wait: Duration) -> rocketchat::R
     let roles = opt.take(Parts::ROLES, "roles.list", roles);
     let custom_emoji = opt.take(Parts::CUSTOM_EMOJI, "emoji-custom.list", emoji);
     let custom_statuses = opt.take(Parts::CUSTOM_STATUSES, "custom-user-status.list", statuses);
-    opt.take(Parts::PRESENCE, "users.presence", all_present);
+    opt.owed.partners_only = presence.is_err();
+    let presence = opt.take(Parts::PRESENCE, "users.presence", presence);
+    let (presence, presence_full) = match presence {
+        Some(p) if p.full => {
+            let partners = dm_partner_ids(&me.id, &subs.update, &rooms.update);
+            (with_offline_fallback(partners, p.users), true)
+        }
+        Some(p) => (p.users, false),
+        None => (Vec::new(), false),
+    };
 
     let next = next_since(None, &subs, &rooms, local_start);
     Ok(InitialData {
@@ -420,6 +429,7 @@ async fn initial_load_within(rest: &RestClient, wait: Duration) -> rocketchat::R
         custom_emoji: custom_emoji.map(|e| e.update),
         custom_statuses,
         presence,
+        presence_full,
         next_since: Some(next),
         started_at,
         warnings: opt.warnings,
@@ -471,7 +481,7 @@ async fn delta_beside<T>(
         | Parts::PRESENCE
         | from.owed;
     let ((subs, rooms, beside), answers) =
-        tokio::join!(essential, optional_parts(rest, from, parts, until, None));
+        tokio::join!(essential, optional_parts(rest, &from, parts, until, None));
     let essential = subs.and_then(|subs| rooms.map(|rooms| (subs, rooms)));
     let delta = essential.map(|(subs, rooms)| {
         let next = next_since(Some(since), &subs, &rooms, local_start);
@@ -481,7 +491,7 @@ async fn delta_beside<T>(
             next_since: Some(next),
             parts_since: Some(next),
             started_at,
-            ..answers.into_data(from, opt)
+            ..answers.into_data(&from, opt)
         }
     });
     (delta, beside)
@@ -498,12 +508,12 @@ pub async fn fetch_owed(rest: &RestClient, from: SyncSince) -> DeltaData {
 async fn fetch_owed_within(rest: &RestClient, from: SyncSince, wait: Duration) -> DeltaData {
     let started_at = Some(std::time::Instant::now());
     let opt = Optional::new();
-    let answers = optional_parts(rest, from, from.owed, &opt.until, Some(wait)).await;
+    let answers = optional_parts(rest, &from, from.owed, &opt.until, Some(wait)).await;
     DeltaData {
         // A server time no later than this request: that of the last sync.
         parts_since: Some(from.since),
         started_at,
-        ..answers.into_data(from, opt)
+        ..answers.into_data(&from, opt)
     }
 }
 
@@ -522,14 +532,24 @@ struct Answers {
 /// Asks `parts`; `until` and `wait` as in [`asked`].
 async fn optional_parts(
     rest: &RestClient,
-    from: SyncSince,
+    from: &SyncSince,
     parts: Parts,
     until: &watch::Sender<Option<Instant>>,
     wait: Option<Duration>,
 ) -> Answers {
     let has = |p| parts.contains(p);
-    // A presence that was missed: everyone's, not only the changes.
-    let presence_since = (!from.owed.contains(Parts::PRESENCE)).then_some(from.since);
+    // A presence that was missed: everyone's, not only the changes, or the
+    // partners' alone ([`Owed::partners_only`]).
+    let presence = async {
+        match &from.partners {
+            Some(partners) => partner_presence(rest, partners).await,
+            None => {
+                let missed = from.owed.contains(Parts::PRESENCE);
+                rest.users_presence((!missed).then_some(from.since), &[])
+                    .await
+            }
+        }
+    };
     let (me, info, settings, permissions, roles, emoji, statuses, presence) = tokio::join!(
         asked(has(Parts::ME), until, wait, rest.me()),
         asked(has(Parts::SERVER_INFO), until, wait, rest.info()),
@@ -558,12 +578,7 @@ async fn optional_parts(
             wait,
             rest.custom_user_status_list()
         ),
-        asked(
-            has(Parts::PRESENCE),
-            until,
-            wait,
-            rest.users_presence(presence_since, &[])
-        ),
+        asked(has(Parts::PRESENCE), until, wait, presence),
     );
     Answers {
         me,
@@ -579,7 +594,7 @@ async fn optional_parts(
 
 impl Answers {
     /// What arrived, with what is owed; the rest at its default.
-    fn into_data(self, from: SyncSince, mut opt: Optional) -> DeltaData {
+    fn into_data(self, from: &SyncSince, mut opt: Optional) -> DeltaData {
         let me = self.me.and_then(|r| opt.take(Parts::ME, "me", r));
         let server_info = self
             .info
@@ -599,6 +614,9 @@ impl Answers {
         let custom_statuses = self
             .statuses
             .and_then(|r| opt.take(Parts::CUSTOM_STATUSES, "custom-user-status.list", r));
+        // What was asked was the whole list, or the partners already.
+        opt.owed.partners_only =
+            from.owed.contains(Parts::PRESENCE) && matches!(self.presence, Some(Err(_)));
         let (presence, presence_full) = self
             .presence
             .and_then(|r| opt.take(Parts::PRESENCE, "users.presence", r))
@@ -799,7 +817,7 @@ mod tests {
             status: Some(rocketchat::models::UserStatus::Away),
             ..Default::default()
         };
-        let out = with_offline_fallback(&["a", "b"], vec![listed]);
+        let out = with_offline_fallback(vec!["a".into(), "b".into()], vec![listed]);
         assert_eq!(out.len(), 2);
         assert_eq!(out[1].id, "b");
         assert_eq!(out[1].status, Some(rocketchat::models::UserStatus::Offline));

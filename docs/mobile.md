@@ -8678,7 +8678,9 @@ again comes with another `viewing`, which asks for the rows on screen
   cache), then its offline cache closes; its thread writes the queue and
   stops. Nothing waits for it.
 - **Cold start.** `start` restores each saved account from its stored token
-  and runs the full initial load: `last_sync` is not persisted. The data
+  and runs the full initial load: `last_sync` is not persisted. `/me` is
+  asked beside the connect and again with the load, and no 401 but
+  Rocket.Chat's own signs the account out (`docs/protocol.md`, Sync). The data
   saved for offline reading shows first when the load has not arrived yet,
   and the load replaces it (Offline cache, above).
 - **Downloads.** `suspend` does not stop a download (the system decides how

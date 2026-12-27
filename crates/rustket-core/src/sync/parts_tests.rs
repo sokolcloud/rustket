@@ -274,6 +274,152 @@ async fn encryption_settings_of_before_do_not_count() {
     assert_eq!(ws.settings().str("Site_Name"), Some("Mock"));
 }
 
+/// The presence list of a server where `users` are there.
+fn there(users: Value) -> Answer {
+    Answer::Json(json!({"users": users, "full": true, "success": true}))
+}
+
+/// A full load asks for everything at the same time, the user and
+/// everyone's presence too.
+#[tokio::test]
+async fn a_full_load_is_one_round_trip() {
+    let mock = Mock::start().await;
+    // Nothing essential is answered before everything was asked.
+    mock.answer(|path, _| {
+        ["me", "subscriptions.get", "rooms.get"]
+            .contains(&path)
+            .then_some(Answer::Hang)
+    });
+    let load = initial_load(&mock.rest);
+    let asked = async {
+        for path in ["me", "subscriptions.get", "rooms.get", "users.presence"] {
+            mock.asked(path).await;
+        }
+        for path in OPTIONAL {
+            mock.asked(path).await;
+        }
+    };
+    tokio::select! {
+        _ = load => panic!("the rooms were never answered"),
+        () = asked => {}
+    }
+    let log = mock.take_log();
+    assert!(log.contains(&"users.presence".to_owned()), "{log:?}");
+}
+
+/// A role given after a sync asked for the user is not taken back by it,
+/// also before the session has read the user again; the next sync counts.
+#[test]
+fn a_snapshot_of_before_a_role_takes_nothing_back() {
+    let mut ws = Workspace::new();
+    let with = |roles: &[&str]| {
+        let mut user = me("u1", "alice");
+        user.roles = Some(roles.iter().map(|r| (*r).to_owned()).collect());
+        user
+    };
+    let delta = |user: User| DeltaData {
+        me: Some(user),
+        started_at: Some(std::time::Instant::now()),
+        ..DeltaData::default()
+    };
+    ws.apply_me(with(&["user"]));
+    let before = delta(with(&["user"]));
+    ws.apply_user_role_change("u1", "maker", true, None);
+    ws.apply_delta(before);
+    let maker = |ws: &Workspace| ws.me().is_some_and(|me| me.has_role("maker"));
+    assert!(maker(&ws));
+    ws.apply_delta(delta(with(&["user"])));
+    assert!(!maker(&ws));
+}
+
+/// Where everyone's presence did not come with a load, only that of the DM
+/// partners is asked again; after a delta whose changes did not come,
+/// everyone's first.
+#[tokio::test]
+async fn after_a_full_list_that_did_not_come_the_partners_are_asked() {
+    let mock = Mock::start().await;
+    let up = Arc::new(Mutex::new(false));
+    let works = up.clone();
+    mock.answer(move |path, query| match path {
+        "subscriptions.get" => Some(delta_of(json!([
+            {"_id": "s1", "rid": "dm", "name": "bob", "t": "d", "u": {"_id": "u1"}}
+        ]))),
+        "rooms.get" => Some(delta_of(
+            json!([{"_id": "dm", "t": "d", "uids": ["u1", "u2", "u3"]}]),
+        )),
+        "users.presence" if *works.lock().unwrap() && query.contains("ids") => Some(Answer::Json(
+            json!({"users": [{"_id": "u2", "status": "away"}],
+                                     "full": false, "success": true}),
+        )),
+        "users.presence" => Some(Answer::Status(503, "")),
+        _ => None,
+    });
+    let mut ws = Workspace::new();
+    ws.apply_initial(initial_load(&mock.rest).await.unwrap());
+    let retry = async |ws: &mut Workspace| {
+        assert_eq!(ws.owed().retry, Parts::PRESENCE);
+        mock.take_log();
+        let from = SyncSince::owed_by(ws).unwrap();
+        ws.apply_owed(fetch_owed(&mock.rest, from).await);
+        mock.take_log().join(" ").replace("%5B%5D", "[]")
+    };
+    let partners = "users.presence?ids[]=u2&ids[]=u3";
+    // Also when the partners did not come either.
+    assert_eq!(retry(&mut ws).await, partners);
+    assert_eq!(retry(&mut ws).await, partners);
+    *up.lock().unwrap() = true;
+    assert_eq!(retry(&mut ws).await, partners);
+    assert_eq!(ws.owed(), Owed::default());
+    let status = |ws: &Workspace, id: &str| ws.presence().get(id).map(|p| p.status);
+    assert_eq!(status(&ws, "u2"), Some(UserStatus::Away));
+    assert_eq!(status(&ws, "u3"), Some(UserStatus::Offline));
+
+    let delta = mock.delta(&ws).await;
+    ws.apply_delta(delta);
+    assert_eq!(retry(&mut ws).await, "users.presence");
+    assert_eq!(retry(&mut ws).await, partners);
+    assert_eq!(ws.owed(), Owed::default());
+}
+
+/// Without a DM partner nothing is asked, least of all everyone.
+#[tokio::test]
+async fn without_partners_no_presence_is_asked_again() {
+    let mock = Mock::start().await;
+    mock.answer(|path, _| (path == "users.presence").then_some(Answer::Status(503, "")));
+    let mut ws = Workspace::new();
+    ws.apply_initial(initial_load(&mock.rest).await.unwrap());
+    mock.take_log();
+    let from = SyncSince::owed_by(&ws).unwrap();
+    ws.apply_owed(fetch_owed(&mock.rest, from).await);
+    assert_eq!(mock.take_log(), Vec::<String>::new());
+    assert_eq!(ws.owed(), Owed::default());
+}
+
+/// Everyone the full list leaves out is offline: DM partners nobody heard of
+/// yet, and who was there before.
+#[tokio::test]
+async fn who_is_not_in_the_full_list_is_offline() {
+    let mock = Mock::start().await;
+    mock.answer(|path, _| match path {
+        "subscriptions.get" => Some(delta_of(json!([
+            {"_id": "s1", "rid": "dm", "name": "bob", "t": "d", "u": {"_id": "u1"}}
+        ]))),
+        "rooms.get" => Some(delta_of(
+            json!([{"_id": "dm", "t": "d", "uids": ["u1", "u2"]}]),
+        )),
+        "users.presence" => Some(there(json!([{"_id": "u1", "status": "online"},
+                                              {"_id": "u4", "status": "away"}]))),
+        _ => None,
+    });
+    let mut ws = Workspace::new();
+    ws.apply_user_status("u3", Some("carol"), UserStatus::Online, None);
+    ws.apply_initial(initial_load(&mock.rest).await.unwrap());
+    let status = |id: &str| ws.presence().get(id).map(|p| p.status);
+    assert_eq!(status("u2"), Some(UserStatus::Offline));
+    assert_eq!(status("u3"), Some(UserStatus::Offline));
+    assert_eq!(status("u4"), Some(UserStatus::Away));
+}
+
 /// Permissions and emoji are asked in full until they arrived once, and
 /// then from their own last success, not from the last sync.
 #[tokio::test]
@@ -365,7 +511,7 @@ async fn owed_parts_are_asked_alone() {
     let mut driver = OwedDriver::default();
     let retry = driver.schedule(ws.owed()).unwrap();
     assert!(
-        retry.delay > Duration::from_secs(5) && retry.delay <= Duration::from_secs(40),
+        retry.delay > Duration::from_secs(5) && retry.delay <= Duration::from_secs(43),
         "{:?}",
         retry.delay
     );

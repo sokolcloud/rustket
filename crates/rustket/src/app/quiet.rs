@@ -700,7 +700,9 @@ mod tests {
     }
 
     fn me_changed(ws: &mut rustket_core::workspace::Workspace, me: rocketchat::models::User) {
-        crate::session::apply_event(ws, &rocketchat::SessionEvent::MeChanged(Box::new(me)));
+        let asked = std::time::Instant::now();
+        let read = rocketchat::SessionEvent::MeChanged(Box::new(me), asked);
+        crate::session::apply_event(ws, &read);
     }
 
     /// The server's expiry of the own status fires, in the order 8.9.1 sends

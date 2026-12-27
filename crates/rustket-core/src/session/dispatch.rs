@@ -282,8 +282,8 @@ pub fn apply_event_for(
         // diffs, UIKit, video conferences, E2E, banners.
         // Re-read from `/me` by the session (the raw `userData` is never
         // delivered: other room members can forge it).
-        E::MeChanged(me) => {
-            ws.apply_me((**me).clone());
+        E::MeChanged(me, asked) => {
+            ws.apply_me_read((**me).clone(), *asked);
             Followup::None
         }
         E::UserNameChanged {
@@ -852,7 +852,10 @@ mod tests {
         assert_eq!(ws.me().and_then(|m| m.name.clone()), name);
         let mut fetched = me();
         fetched.name = Some("Alice Renamed".into());
-        apply_event(&mut ws, &SessionEvent::MeChanged(Box::new(fetched)));
+        apply_event(
+            &mut ws,
+            &SessionEvent::MeChanged(Box::new(fetched), std::time::Instant::now()),
+        );
         assert_eq!(
             ws.me().and_then(|m| m.name.as_deref()),
             Some("Alice Renamed")

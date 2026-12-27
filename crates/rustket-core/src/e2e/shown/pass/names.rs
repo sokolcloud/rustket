@@ -157,8 +157,8 @@ impl Names {
 
     /// Looks the noted names up: users as the account's own user, in the
     /// presence list, among the partners of direct chats and, last, among
-    /// the authors of the loaded messages (the name their rows show; after a
-    /// start the other lists hold only the partners of direct chats); rooms
+    /// the authors of the loaded messages (the name their rows show; the
+    /// other lists may not hold who was offline at the start); rooms
     /// among the account's channels and groups. One walk over the rooms, and
     /// one over the messages while a user is not found.
     pub(super) fn find(&mut self, ws: &Workspace) {

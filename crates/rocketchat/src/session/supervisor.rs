@@ -623,8 +623,9 @@ pub(super) async fn monitor(
                 ConnectionState::Connected => {
                     need_resync = Some(ResyncReason::Reconnected);
                     deadline = Some(Instant::now() + resync_wait);
-                    // Changes made while offline were not streamed.
-                    tokio::spawn(Arc::clone(&core).refresh_identity());
+                    // Changes made while offline were not streamed. The user
+                    // is read again once the streams tell the later ones.
+                    tokio::spawn(Arc::clone(&core).reread_settings());
                 }
                 _ => deadline = None,
             }
@@ -659,6 +660,9 @@ pub(super) async fn monitor(
             let whole = core.registry.all_ready()
                 || (deadline.is_none() || reason == ResyncReason::Reconnected)
                     && core.registry.ready_but_limited();
+            if (whole || timed_out) && reason == ResyncReason::Reconnected {
+                core.reread_me();
+            }
             if whole {
                 core.registry.forget_left();
                 core.emit(SessionEvent::Resync {

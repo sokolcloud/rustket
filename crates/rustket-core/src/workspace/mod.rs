@@ -453,6 +453,8 @@ struct RealtimeMarks {
     seq: u64,
     /// `seq` when the last snapshot was applied.
     snapshot_seq: u64,
+    /// When the user known was told or asked for, or an own role changed since.
+    me: Option<Mark>,
     rooms: HashMap<String, Mark>,
     removed: HashMap<String, Mark>,
     presence: HashMap<String, Mark>,
@@ -755,6 +757,15 @@ impl Workspace {
     /// before it ([`crate::sync::owed`]).
     pub fn owed(&self) -> crate::sync::Owed {
         self.owed
+    }
+
+    /// The user ids of the DM partners.
+    pub(crate) fn dm_partners(&self) -> Vec<String> {
+        crate::sync::dm_partner_ids(
+            self.user_id().unwrap_or_default(),
+            self.rooms.values().filter_map(|e| e.sub.as_ref()),
+            self.rooms.values().filter_map(|e| e.room.as_ref()),
+        )
     }
 
     /// From where permissions and custom emoji are asked next.

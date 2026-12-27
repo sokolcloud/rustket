@@ -243,9 +243,11 @@ fn rooms_has_a_room_of_every_kind_and_mark() {
     }
     let status = app.account.state().me.unwrap().status;
     assert_eq!(status, PresenceStatus::Online);
-    // The app asks by the ids of the partners.
-    let asked = p.asked(id, "/api/v1/users.presence", "ids[]");
-    assert!(asked.first().is_some_and(Option::is_some));
+    // The app asks for everyone's, beside the rest of the load.
+    for part in ["ids[]", "from"] {
+        let asked = p.asked(id, "/api/v1/users.presence", part);
+        assert!(asked.first().is_some_and(Option::is_none), "{part}");
+    }
     // What hides its unread state is not counted when the section is folded.
     let list = app.account.room_list();
     let has = |rid: &str| {

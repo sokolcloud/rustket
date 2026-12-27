@@ -70,7 +70,7 @@ impl SessionEvent {
     /// The raw `userData` is never trusted (other members can forge it).
     pub fn agent_status(&self) -> Option<AgentStatus> {
         match self {
-            Self::MeChanged(me) => Some(me.status_livechat.unwrap_or(AgentStatus::NotAvailable)),
+            Self::MeChanged(me, _) => Some(me.status_livechat.unwrap_or(AgentStatus::NotAvailable)),
             _ => None,
         }
     }

@@ -1116,7 +1116,7 @@ mod tests {
         let owed = Owed {
             parts: Parts::PERMISSIONS,
             retry: Parts::PERMISSIONS,
-            retry_after: None,
+            ..Owed::default()
         };
         let generation = actor.session.generation;
         actor.session.driver.syncing = true;

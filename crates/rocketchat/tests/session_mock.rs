@@ -22,7 +22,7 @@ use rocketchat::{ConnectFailure, ConnectFailureKind, Credentials, Error, ServerU
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 /// Ends a test that waits for what does not come; no correct run reaches it.
@@ -40,6 +40,7 @@ enum SubReply {
 }
 
 type SubPolicy = Box<dyn Fn(usize, &str, &str) -> SubReply + Send>;
+/// `Value::Null`: no answer (the test may give one with [`Mock::answer_login`]).
 type LoginPolicy = Box<dyn Fn(usize) -> Value + Send>;
 /// Answer (`result`/`error` fields) to a method call other than `login`;
 /// `None`: an empty result.
@@ -59,6 +60,16 @@ struct State {
     me_calls: usize,
     /// `GET /api/v1/me` is answered 401 with this body.
     me_refused: Option<&'static str>,
+    /// The next `GET /api/v1/me` requests are answered with these statuses.
+    me_fails: Vec<&'static str>,
+    /// `GET /api/v1/me` is answered only while this is `false`.
+    me_held: watch::Sender<bool>,
+    /// Held `GET /api/v1/me` requests whose client went away.
+    me_abandoned: usize,
+    /// The `status` and the `statusDefault` of the user.
+    status: (Option<&'static str>, Option<&'static str>),
+    /// REST paths, `login` and `sub`, in the order they arrived.
+    order: Vec<String>,
     /// REST connections stay open for the next request.
     keep_rest: bool,
     /// REST connections accepted, and the one of the last request.
@@ -108,6 +119,11 @@ impl Mock {
                 name: "Alice A".into(),
                 me_calls: 0,
                 me_refused: None,
+                me_fails: Vec::new(),
+                me_held: watch::channel(false).0,
+                me_abandoned: 0,
+                status: (None, None),
+                order: Vec::new(),
                 keep_rest: false,
                 rest_conns: (0, 0),
                 refuse: false,
@@ -172,15 +188,39 @@ impl Mock {
             };
             let head = String::from_utf8_lossy(&req);
             let mut status = "200 OK";
+            let path = head.split([' ', '?']).nth(1).unwrap_or_default().to_owned();
+            self.state.lock().unwrap().order.push(path);
             let body = if head.starts_with("GET /api/v1/me") {
+                let mut held = {
+                    let mut st = self.state.lock().unwrap();
+                    st.me_calls += 1;
+                    st.me_held.subscribe()
+                };
+                self.notify.notify_waiters();
+                tokio::select! {
+                    _ = held.wait_for(|held| !held) => {}
+                    _ = stream.read(&mut buf) => {
+                        self.state.lock().unwrap().me_abandoned += 1;
+                        return;
+                    }
+                }
                 let mut st = self.state.lock().unwrap();
-                st.me_calls += 1;
-                if let Some(body) = st.me_refused {
+                if !st.me_fails.is_empty() {
+                    status = st.me_fails.remove(0);
+                    "{}".to_owned()
+                } else if let Some(body) = st.me_refused {
                     status = "401 Unauthorized";
                     body.to_owned()
                 } else {
-                    json!({"_id": UID, "username": st.username, "name": st.name, "success": true})
-                        .to_string()
+                    let mut me = json!({"_id": UID, "username": st.username, "name": st.name,
+                                        "success": true});
+                    let (status, chosen) = st.status;
+                    for (field, value) in [("status", status), ("statusDefault", chosen)] {
+                        if let Some(value) = value {
+                            me[field] = json!(value);
+                        }
+                    }
+                    me.to_string()
                 }
             } else {
                 let st = self.state.lock().unwrap();
@@ -254,10 +294,15 @@ impl Mock {
                                 Some(Out::Raw(prefix, body, "]}".into()))
                             }
                             "method" if v["method"] == "login" => {
+                                st.order.push("login".into());
                                 let mut r = (st.login)(idx);
-                                r["msg"] = json!("result");
-                                r["id"] = v["id"].clone();
-                                Some(Out::Json(r))
+                                if r.is_null() {
+                                    None
+                                } else {
+                                    r["msg"] = json!("result");
+                                    r["id"] = v["id"].clone();
+                                    Some(Out::Json(r))
+                                }
                             }
                             "method" => {
                                 let mut r = (st.method)(&v).unwrap_or_else(|| json!({"result": null}));
@@ -266,6 +311,7 @@ impl Mock {
                                 Some(Out::Json(r))
                             }
                             "sub" => {
+                                st.order.push("sub".into());
                                 let name = v["name"].as_str().unwrap_or_default();
                                 let event = v["params"][0].as_str().unwrap_or_default();
                                 match (st.sub)(idx, name, event) {
@@ -322,6 +368,29 @@ impl Mock {
         })
         .await
         .expect("timed out waiting for client frames")
+    }
+
+    /// Answers the login a policy left without an answer.
+    async fn answer_login(&self, mut answer: Value) {
+        let login = self.wait_frames(1, |_, v| v["method"] == "login").await;
+        answer["msg"] = json!("result");
+        answer["id"] = login[0].1["id"].clone();
+        self.send(answer);
+    }
+
+    /// Waits until `pred` holds for the mock's state.
+    async fn until(&self, what: &str, pred: impl Fn(&State) -> bool) {
+        let wait = async {
+            while !pred(&self.state.lock().unwrap()) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let waited = tokio::time::timeout(WAIT, wait).await;
+        assert!(waited.is_ok(), "timed out: {what}");
+    }
+
+    fn hold_me(&self, held: bool) {
+        self.state.lock().unwrap().me_held.send_replace(held);
     }
 
     fn conn_count(&self) -> usize {
@@ -1028,7 +1097,7 @@ async fn user_activity_identity() {
         &format!("{UID}/userData"),
         json!([{"id": UID, "type": "updated", "diff": {"username": "alice2"}}]),
     );
-    expect(&mut events, |e| matches!(e, SessionEvent::MeChanged(_))).await;
+    expect(&mut events, |e| matches!(e, SessionEvent::MeChanged(..))).await;
     assert_eq!(session.me().unwrap().username.as_deref(), Some("alice2"));
     session
         .set_user_activity(RID, None, &["user-typing"])
@@ -1696,20 +1765,38 @@ async fn restoration_resyncs_while_another_stream_stays_down() {
     session.close().await;
 }
 
+/// After a reconnect the user is read again, once the streams that tell the
+/// later changes are renewed, and told.
 #[tokio::test]
-async fn identity_is_refreshed_after_reconnect() {
+async fn the_user_is_read_again_after_a_reconnect() {
     let mock = Mock::start().await;
-    let (session, mut events) = start(&mock).await;
+    let opts = SessionOptions {
+        subscribe_timeout: WAIT,
+        resync_wait: WAIT,
+        ..options()
+    };
+    let (session, mut events) = start_with(&mock, opts).await.unwrap();
+    let before = me_calls(&mock);
     mock.state.lock().unwrap().username = "renamed".into();
-    mock.kill();
-    expect(&mut events, is_resync).await;
-    tokio::time::timeout(WAIT, async {
-        while session.me().unwrap().username.as_deref() != Some("renamed") {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+    mock.set_sub(|_, _, event| {
+        if event.ends_with("/userData") {
+            SubReply::Hold
+        } else {
+            SubReply::Ready
         }
-    })
-    .await
-    .expect("me not refreshed");
+    });
+    mock.kill();
+    let renewed = |i: usize, v: &Value| {
+        i == 1 && v["msg"] == "sub" && v["params"][0] == format!("{UID}/userData")
+    };
+    let sub = mock.wait_frames(1, renewed).await;
+    collect_for(&mut events, Duration::from_millis(600)).await;
+    assert_eq!(me_calls(&mock), before, "/me asked before the streams");
+    mock.ready(&sub[0].1["id"]);
+    let ev = expect(&mut events, |e| matches!(e, SessionEvent::MeChanged(..))).await;
+    assert!(
+        matches!(ev, SessionEvent::MeChanged(me, _) if me.username.as_deref() == Some("renamed"))
+    );
     session
         .set_user_activity(RID, None, &["user-typing"])
         .await
@@ -1719,6 +1806,296 @@ async fn identity_is_refreshed_after_reconnect() {
         .await;
     assert_eq!(calls[0].1["params"][1], "renamed");
     session.close().await;
+}
+
+/// Who listens may hold another user than the session does (the load reads
+/// its own; an answer older than a change is not taken): each one read again
+/// is told, also when the session knows no other, with when it was asked.
+#[tokio::test]
+async fn a_user_read_again_is_told_when_nothing_differs() {
+    let mock = Mock::start().await;
+    let (session, mut events) = start(&mock).await;
+    let hint = || {
+        let event = format!("{UID}/userData");
+        mock.event("stream-notify-user", &event, user_data(json!({})));
+    };
+    let mut last = std::time::Instant::now();
+    for _ in 0..2 {
+        hint();
+        let ev = expect(&mut events, |e| matches!(e, SessionEvent::MeChanged(..))).await;
+        let SessionEvent::MeChanged(me, asked) = ev else {
+            unreachable!()
+        };
+        assert_eq!(Some(*me), session.me());
+        assert!(last < asked && asked < std::time::Instant::now());
+        last = asked;
+    }
+    session.close().await;
+}
+
+/// A `/me` read again is given up with the session, not waited for.
+#[tokio::test]
+async fn a_closed_session_ends_the_user_read_again() {
+    let mock = Mock::start().await;
+    let (session, _events) = start(&mock).await;
+    mock.hold_me(true);
+    let (calls, given_up) = {
+        let st = mock.state.lock().unwrap();
+        (st.me_calls, st.me_abandoned)
+    };
+    let event = format!("{UID}/userData");
+    mock.event("stream-notify-user", &event, user_data(json!({})));
+    mock.until("/me", |st| st.me_calls == calls + 1).await;
+    session.close().await;
+    // Well within the request's own limit of a minute.
+    let dropped = mock.until("the request dropped", |st| st.me_abandoned == given_up + 1);
+    let dropped = tokio::time::timeout(Duration::from_secs(20), dropped).await;
+    assert!(dropped.is_ok(), "the request went on");
+}
+
+/// The server sends no `userData` for a role, and a sync under way may bring
+/// the user of before a change: after one of the own roles or name the user
+/// is read again and told. Not for a role in a room, or another's.
+#[tokio::test]
+async fn an_own_role_or_name_reads_the_user_again() {
+    let mock = Mock::start().await;
+    let (session, mut events) = start(&mock).await;
+    let role = |uid: &str, scope: Option<&str>| {
+        let mut change = json!({"type": "added", "_id": "maker", "u": {"_id": uid}});
+        if let Some(scope) = scope {
+            change["scope"] = json!(scope);
+        }
+        mock.event("stream-notify-logged", "roles-change", json!([change]));
+    };
+    let told = |e: &SessionEvent| matches!(e, SessionEvent::MeChanged(..));
+    let before = me_calls(&mock);
+    role("uid2", None);
+    role(UID, Some(RID));
+    let seen = collect_for(&mut events, Duration::from_millis(600)).await;
+    assert!(!seen.iter().any(told), "{seen:?}");
+    assert_eq!(me_calls(&mock), before);
+    role(UID, None);
+    expect(&mut events, told).await;
+    assert_eq!(me_calls(&mock), before + 1);
+
+    mock.state.lock().unwrap().username = "renamed".into();
+    let name = json!([{"_id": UID, "name": "Alice A", "username": "renamed"}]);
+    mock.event("stream-notify-logged", "Users:NameChanged", name);
+    expect(&mut events, |e| {
+        matches!(e, SessionEvent::UserNameChanged { .. })
+    })
+    .await;
+    expect(&mut events, told).await;
+    session.close().await;
+}
+
+// ===== `/me` at the start =====
+
+const REFUSED: &str = "You've been logged out by the server";
+
+fn login_refused() -> Value {
+    json!({"error": {"error": 403, "reason": REFUSED}})
+}
+
+/// `/me` is on its way while the live connection is still being made, once,
+/// and nothing is subscribed before the login.
+#[tokio::test]
+async fn the_user_is_asked_beside_the_connect() {
+    let mock = Mock::start().await;
+    mock.set_login(|_| Value::Null);
+    let answers = async {
+        mock.until("/me beside the login", |st| st.me_calls == 1)
+            .await;
+        mock.answer_login(login_ok(0)).await;
+    };
+    let ((session, _events), ()) = tokio::join!(start(&mock), answers);
+    let order = mock.state.lock().unwrap().order.clone();
+    let count = |what: &str| order.iter().filter(|o| *o == what).count();
+    assert_eq!((count("/api/v1/me"), count("login")), (1, 1), "{order:?}");
+    assert_eq!(count("/api/v1/settings.public"), 1, "{order:?}");
+    let at = |what: &str| order.iter().position(|o| o == what).unwrap();
+    assert!(at("login") < at("sub"), "{order:?}");
+    assert!(at("/api/v1/me") < at("sub"), "{order:?}");
+    session.close().await;
+}
+
+/// Who ends the session in every order of the answers: a refused login, or
+/// after a good one Rocket.Chat's own words to `/me`; never another 401.
+#[tokio::test]
+async fn a_refusal_of_me_counts_only_after_the_login() {
+    let html = "<html><h1>401 Authorization Required</h1></html>";
+    let json = r#"{"success":false,"error":"Unauthorized","message":"Unauthorized"}"#;
+    for (body, own) in [(NOT_LOGGED_IN, true), (html, false), (json, false)] {
+        for login_good in [true, false] {
+            for me_first in [true, false] {
+                let case = format!("{body}, login {login_good}, /me first {me_first}");
+                let mock = Mock::start().await;
+                mock.state.lock().unwrap().me_refused = Some(body);
+                mock.set_login(|_| Value::Null);
+                mock.hold_me(!me_first);
+                let login = if login_good {
+                    login_ok(0)
+                } else {
+                    login_refused()
+                };
+                let mut starting = Box::pin(start_with(&mock, options()));
+                let one_answer = async {
+                    mock.until("both asked", |st| {
+                        st.me_calls == 1 && st.order.iter().any(|o| o == "login")
+                    })
+                    .await;
+                    if me_first || login_good {
+                        if !me_first {
+                            mock.answer_login(login.clone()).await;
+                        }
+                        // Nothing is decided by the first of the two alone.
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    r = &mut starting => panic!("{case}: decided too early: {:?}", r.err()),
+                    () = one_answer => {}
+                }
+                if me_first || !login_good {
+                    // A refused login is enough: `/me` may still be held.
+                    mock.answer_login(login).await;
+                } else {
+                    mock.hold_me(false);
+                }
+                let result = starting.await;
+                let e = result.err().unwrap_or_else(|| panic!("{case}: started"));
+                assert_eq!(e.is_unauthorized(), !login_good || own, "{case}: {e:?}");
+                assert_eq!(e.to_string().contains(REFUSED), !login_good, "{case}: {e}");
+                assert_eq!(mock.state.lock().unwrap().me_calls, 1, "{case}");
+            }
+        }
+    }
+}
+
+/// A `/me` that hangs holds back what needs the user, and nothing else.
+#[tokio::test]
+async fn a_me_that_hangs_holds_the_streams_only() {
+    let mock = Mock::start().await;
+    mock.hold_me(true);
+    let answers = async {
+        mock.until("the login", |st| st.order.iter().any(|o| o == "login"))
+            .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!mock.state.lock().unwrap().order.iter().any(|o| o == "sub"));
+        mock.hold_me(false);
+    };
+    let ((session, _events), ()) = tokio::join!(start(&mock), answers);
+    session.close().await;
+}
+
+/// A start dropped while `/me` is under way takes the request with it, and
+/// nothing is asked afterwards.
+#[tokio::test]
+async fn a_dropped_start_leaves_no_request() {
+    for logged_in in [false, true] {
+        let mock = Mock::start().await;
+        mock.hold_me(true);
+        mock.set_login(move |i| if logged_in { login_ok(i) } else { Value::Null });
+        let asked = mock.until("both asked", |st| {
+            st.me_calls == 1 && st.order.iter().any(|o| o == "login")
+        });
+        tokio::select! {
+            _ = start_with(&mock, options()) => panic!("it ended"),
+            () = asked => {}
+        }
+        mock.until("the request dropped", |st| st.me_abandoned == 1)
+            .await;
+        mock.wait_frames(1, |_, v| v["msg"] == "closed").await;
+        mock.hold_me(false);
+        let order = mock.state.lock().unwrap().order.clone();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(mock.state.lock().unwrap().order, order);
+        assert_eq!(mock.conn_count(), 1);
+    }
+}
+
+/// A running session closed while a `/me` is under way: its answer brings
+/// nothing after the end.
+#[tokio::test]
+async fn a_session_closed_during_me_says_nothing_more() {
+    let mock = Mock::start().await;
+    let (session, mut events) = start(&mock).await;
+    mock.hold_me(true);
+    mock.state.lock().unwrap().name = "Alice B".into();
+    let before = me_calls(&mock);
+    let event = format!("{UID}/userData");
+    mock.event("stream-notify-user", &event, user_data(json!({})));
+    mock.until("/me again", |st| st.me_calls == before + 1)
+        .await;
+    session.close().await;
+    mock.hold_me(false);
+    let rest = drain_until_end(&mut events).await;
+    assert_eq!(
+        rest.last(),
+        Some(&SessionEvent::Connection(ConnectionState::Closed))
+    );
+    assert!(
+        !rest
+            .iter()
+            .any(|e| matches!(e, SessionEvent::MeChanged(..))),
+        "{rest:?}"
+    );
+}
+
+/// A `/me` that fails in passing is asked again once, whether the login had
+/// ended by then or not. One refused for asking too often is not.
+#[tokio::test]
+async fn a_me_that_did_not_get_through_is_asked_again() {
+    const DOWN: &str = "503 Unavailable";
+    for (fails, asked) in [
+        (vec![DOWN], 2),
+        (vec![DOWN, DOWN], 2),
+        (vec!["429 Too Many"], 1),
+    ] {
+        for me_first in [true, false] {
+            let case = format!("{fails:?}, /me first {me_first}");
+            let started = fails.len() < asked;
+            let mock = Mock::start().await;
+            mock.state.lock().unwrap().me_fails = fails.clone();
+            mock.set_login(|_| Value::Null);
+            mock.hold_me(!me_first);
+            let answers = async {
+                mock.until("/me asked", |st| st.me_calls == 1).await;
+                if me_first {
+                    mock.until("/me answered", |st| st.me_fails.len() < fails.len())
+                        .await;
+                }
+                mock.answer_login(login_ok(0)).await;
+                mock.hold_me(false);
+            };
+            let (start, ()) = tokio::join!(start_with(&mock, options()), answers);
+            assert_eq!(start.is_ok(), started, "{case}");
+            assert_eq!(me_calls(&mock), asked, "{case}");
+        }
+    }
+}
+
+/// "Offline" from before the login that brings the user online stands for
+/// the status they chose; any other one stays.
+#[tokio::test]
+async fn offline_from_before_the_login_is_the_chosen_status() {
+    use rocketchat::models::UserStatus as S;
+    for (status, chosen, shown) in [
+        ("offline", Some("busy"), Some(S::Busy)),
+        ("offline", Some("away"), Some(S::Away)),
+        // Invisible.
+        ("offline", Some("offline"), Some(S::Offline)),
+        ("offline", Some("online"), Some(S::Online)),
+        ("offline", None, None),
+        ("away", Some("online"), Some(S::Away)),
+    ] {
+        let mock = Mock::start().await;
+        mock.state.lock().unwrap().status = (Some(status), chosen);
+        let (session, _events) = start(&mock).await;
+        assert_eq!(session.me().unwrap().status, shown, "{status}, {chosen:?}");
+        session.close().await;
+    }
 }
 
 /// The REST connection the next request goes over.
@@ -2072,9 +2449,7 @@ async fn forged_user_data_does_not_change_the_user() {
     );
     let seen = collect_for(&mut events, Duration::from_millis(1500)).await;
     assert!(
-        !seen
-            .iter()
-            .any(|e| matches!(e, SessionEvent::UserData(_) | SessionEvent::MeChanged(_))),
+        !seen.iter().any(|e| matches!(e, SessionEvent::UserData(_))),
         "{seen:?}"
     );
     assert_eq!(me_calls(&mock), before + 1, "the hint re-read /me once");
@@ -2100,9 +2475,9 @@ async fn user_data_hints_refresh_me_rate_limited() {
             user_data(json!({"name": "ignored"})),
         );
     }
-    let ev = expect(&mut events, |e| matches!(e, SessionEvent::MeChanged(_))).await;
+    let ev = expect(&mut events, |e| matches!(e, SessionEvent::MeChanged(..))).await;
     let first = std::time::Instant::now();
-    let SessionEvent::MeChanged(me) = ev else {
+    let SessionEvent::MeChanged(me, _) = ev else {
         unreachable!()
     };
     assert_eq!(me.name.as_deref(), Some("Alice B"));
@@ -2116,13 +2491,13 @@ async fn user_data_hints_refresh_me_rate_limited() {
         &format!("{UID}/userData"),
         user_data(json!({})),
     );
-    let ev = expect(&mut events, |e| matches!(e, SessionEvent::MeChanged(_))).await;
+    let ev = expect(&mut events, |e| matches!(e, SessionEvent::MeChanged(..))).await;
     assert!(
         first.elapsed() >= rocketchat::session::ME_REFRESH_INTERVAL - Duration::from_millis(400),
         "{:?}",
         first.elapsed()
     );
-    assert!(matches!(ev, SessionEvent::MeChanged(me) if me.name.as_deref() == Some("Alice C")));
+    assert!(matches!(ev, SessionEvent::MeChanged(me, _) if me.name.as_deref() == Some("Alice C")));
     assert_eq!(me_calls(&mock), before + 2);
     session.close().await;
 }
@@ -2175,10 +2550,10 @@ async fn a_refused_me_asks_for_one_resync() {
     }
     hint(json!({"id": UID, "type": "updated", "diff": {}}));
     let ev = expect(&mut events, |e| {
-        is_resync(e) || matches!(e, SessionEvent::MeChanged(_))
+        is_resync(e) || matches!(e, SessionEvent::MeChanged(..))
     })
     .await;
-    assert!(matches!(ev, SessionEvent::MeChanged(_)), "{ev:?}");
+    assert!(matches!(ev, SessionEvent::MeChanged(..)), "{ev:?}");
     session.close().await;
 }
 

@@ -62,6 +62,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at most once a week. When it is damaged, or was written by a newer version,
   unsent and scheduled messages, drafts and the list of interrupted uploads are
   kept as far as they can still be read.
+- Desktop and Android apps: Rustket starts and comes back after a lost connection
+  with fewer round trips to the server. When a server refuses it for asking too
+  often, it waits as long as the server says, and many apps no longer come back
+  in the same moment.
+- Desktop and Android apps: the 401 page of a proxy or a guest network no longer
+  signs you out.
+- Desktop and Android apps: a slow answer of the server no longer brings back
+  your earlier status, name or roles for a moment, and after the start "Busy" and
+  "Invisible" are shown right away.
 - Desktop app: words typed into the search, the thread filter or the file name
   filter of an encrypted room are no longer sent to the server; the panel says why
   there is no field. The same holds for a room that was encrypted, until you agree to

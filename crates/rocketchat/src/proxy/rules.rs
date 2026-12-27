@@ -87,6 +87,11 @@ impl Entry {
             Self::Via(via) => via.id(),
         }
     }
+
+    /// Whether it leads through a proxy with a sign-in.
+    pub(crate) fn signs_in(&self) -> bool {
+        matches!(self, Self::Via(via) if via.has_sign_in())
+    }
 }
 
 /// A proxy's address as found.
@@ -627,6 +632,21 @@ mod tests {
         };
         assert!(of("in:x@x.test", SignIn::None).is(&with("in")));
         assert!(of("in:x@x.test", sign_in("beside")).is(&with("beside")));
+    }
+
+    #[test]
+    fn a_way_says_whether_it_signs_in() {
+        let at = |text| Url::parse(text).unwrap();
+        let sign_in = SignIn::Basic {
+            user: "ann".into(),
+            password: "x".into(),
+        };
+        let signed = Rules::manual("p.test", "a.test", sign_in);
+        assert!(signed.entry(&at("https://x.test")).signs_in());
+        assert!(!signed.entry(&at("https://a.test")).signs_in());
+        let bare = Rules::manual("p.test", "", SignIn::None);
+        assert!(!bare.entry(&at("https://x.test")).signs_in());
+        assert!(!Rules::direct().entry(&at("https://x.test")).signs_in());
     }
 
     #[test]

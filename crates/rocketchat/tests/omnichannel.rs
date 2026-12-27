@@ -415,9 +415,10 @@ fn ddp_agent_status() {
     assert!(decode("user_data_status_livechat").omnichannel().is_none());
     let me: rocketchat::models::User =
         serde_json::from_value(json!({"_id": AGENT, "statusLivechat": "available"})).unwrap();
-    let ev = rocketchat::session::SessionEvent::MeChanged(Box::new(me));
+    let ev = rocketchat::session::SessionEvent::MeChanged(Box::new(me), std::time::Instant::now());
     assert_eq!(ev.agent_status(), Some(AgentStatus::Available));
-    let ev = rocketchat::session::SessionEvent::MeChanged(Box::default());
+    let ev =
+        rocketchat::session::SessionEvent::MeChanged(Box::default(), std::time::Instant::now());
     assert_eq!(ev.agent_status(), Some(AgentStatus::NotAvailable));
 }
 

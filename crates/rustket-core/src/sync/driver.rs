@@ -4,7 +4,7 @@
 use std::fmt::Display;
 use std::time::Duration;
 
-use rocketchat::{RcDate, RestClient};
+use rocketchat::{RcDate, RestClient, spread};
 use tokio::sync::watch;
 
 use super::{DeltaData, InitialData, OPTIONAL_WAIT, RoomSync, SyncSince, delta_beside, sync_room};
@@ -117,7 +117,14 @@ impl SyncDriver {
     }
 
     /// Common tail of a finished sync: retry on failure, run a pending resync.
+    /// Only the server's own word that the token is dead signs out; any other
+    /// 401 (a proxy's, a captive portal's) is a failure like the others.
     pub fn finished(&mut self, error: Option<&rocketchat::Error>) -> After {
+        self.finished_with(error, spread::roll())
+    }
+
+    /// [`Self::finished`] with the `roll` of the retry's spread ([`spread`]).
+    fn finished_with(&mut self, error: Option<&rocketchat::Error>, roll: f64) -> After {
         self.syncing = false;
         self.run.full = false;
         self.run.given_up = 0;
@@ -130,13 +137,13 @@ impl SyncDriver {
                     After::Idle
                 }
             }
-            Some(e) if e.is_unauthorized() => After::SignOut,
-            Some(_) => {
+            Some(e) if e.is_not_logged_in() => After::SignOut,
+            Some(e) => {
                 self.pending = false;
                 self.attempt = self.attempt.saturating_add(1);
                 After::Retry {
                     attempt: self.attempt,
-                    delay: backoff(self.attempt),
+                    delay: retry_delay(self.attempt, e, roll),
                 }
             }
         }
@@ -149,7 +156,27 @@ impl SyncDriver {
     }
 }
 
-/// Delay before retrying after `attempt` consecutive failed syncs.
+/// The longest wait of a sync that a rate limiter of the server names: it is
+/// reckoned from two clocks, and one that is wrong must not leave the app
+/// empty for long.
+const LIMIT_WAIT_MAX: Duration = Duration::from_secs(120);
+
+/// Delay before the retry of a sync that failed with `error`: [`backoff`], or
+/// the longer wait a rate limiter of the server named (at most
+/// [`LIMIT_WAIT_MAX`]), and the spread of `roll`.
+fn retry_delay(attempt: u32, error: &rocketchat::Error, roll: f64) -> Duration {
+    let backoff = backoff(attempt);
+    match error {
+        rocketchat::Error::RateLimited {
+            retry_after: Some(after),
+            ..
+        } => spread::after_limit((*after).min(LIMIT_WAIT_MAX).max(backoff), roll),
+        _ => spread::widen(backoff, roll),
+    }
+}
+
+/// Delay before retrying after `attempt` consecutive failures, without the
+/// spread.
 pub fn backoff(attempt: u32) -> Duration {
     Duration::from_secs(2u64.saturating_pow(attempt.clamp(1, 6)).min(60))
 }
@@ -296,9 +323,10 @@ mod tests {
         rocketchat::Error::Timeout("test")
     }
 
+    /// Rocket.Chat's own answer to a dead token.
     fn unauthorized() -> rocketchat::Error {
         rocketchat::Error::Unauthorized {
-            message: None,
+            message: Some("You must be logged in to do this.".into()),
             code: None,
         }
     }
@@ -347,7 +375,7 @@ mod tests {
         assert_eq!(d.resync(Some(ts(1000)), true), Fetch::Delta(ts(1000)));
         assert_eq!(d, driver(true, false, 0));
         assert_eq!(
-            d.finished(Some(&timeout())),
+            d.finished_with(Some(&timeout()), 0.0),
             After::Retry {
                 attempt: 1,
                 delay: Duration::from_secs(2)
@@ -357,7 +385,7 @@ mod tests {
         // The retry (`RetrySync` → resync) fails again, then succeeds.
         assert_eq!(d.resync(Some(ts(1000)), true), Fetch::Delta(ts(1000)));
         assert_eq!(
-            d.finished(Some(&timeout())),
+            d.finished_with(Some(&timeout()), 0.0),
             After::Retry {
                 attempt: 2,
                 delay: Duration::from_secs(4)
@@ -375,7 +403,7 @@ mod tests {
         assert_eq!(d.resync(Some(ts(1000)), true), Fetch::Nothing);
         assert!(d.pending);
         assert_eq!(
-            d.finished(Some(&timeout())),
+            d.finished_with(Some(&timeout()), 0.0),
             After::Retry {
                 attempt: 1,
                 delay: Duration::from_secs(2)
@@ -399,6 +427,59 @@ mod tests {
         let mut d = driver(true, true, 3);
         assert_eq!(d.finished(Some(&unauthorized())), After::SignOut);
         assert_eq!(d, driver(false, true, 3));
+    }
+
+    /// The 401 of a proxy or a captive portal says nothing of the token.
+    #[test]
+    fn anothers_401_does_not_sign_out() {
+        for message in [None, Some("<html>Sign in to the network</html>".into())] {
+            let e = rocketchat::Error::Unauthorized {
+                message,
+                code: None,
+            };
+            let after = driver(true, false, 0).finished(Some(&e));
+            assert!(
+                matches!(after, After::Retry { attempt: 1, .. }),
+                "{after:?}"
+            );
+        }
+    }
+
+    /// A sync refused for asking too often waits for the time the server
+    /// names and up to 3 s more, never less than without one.
+    #[test]
+    fn a_rate_limited_sync_waits_as_long_as_the_server_says() {
+        let secs = Duration::from_secs;
+        let limited = |after: Option<u64>| rocketchat::Error::RateLimited {
+            retry_after: after.map(secs),
+            message: None,
+        };
+        let delay = |failed: u32, e: &rocketchat::Error, roll| match driver(true, false, failed)
+            .finished_with(Some(e), roll)
+        {
+            After::Retry { delay, .. } => delay,
+            other => panic!("{other:?}"),
+        };
+        for (roll, more) in [(0.0, 0), (1.0, 3)] {
+            assert_eq!(delay(0, &limited(Some(45)), roll), secs(45 + more));
+            // Named shorter than the usual wait, or too long to be true.
+            assert_eq!(delay(4, &limited(Some(1)), roll), secs(32 + more));
+            assert_eq!(delay(0, &limited(Some(0)), roll), secs(2 + more));
+            let days = delay(0, &limited(Some(864_000)), roll);
+            assert_eq!(days, secs(120 + more));
+            // Without a time: as any other failure.
+            assert_eq!(delay(4, &limited(None), roll), secs(32 + more));
+        }
+        assert_eq!(delay(0, &limited(None), 1.0), secs(3));
+        assert_eq!(delay(0, &timeout(), 1.0), secs(3));
+        // The real spread stays within the bounds.
+        for _ in 0..200 {
+            let mut d = driver(true, false, 0);
+            let After::Retry { delay, .. } = d.finished(Some(&limited(Some(45)))) else {
+                panic!("no retry");
+            };
+            assert!((secs(45)..=secs(48)).contains(&delay), "{delay:?}");
+        }
     }
 
     #[test]
@@ -1334,7 +1415,10 @@ mod tests {
                 Some("delta failed")
             );
             assert!(has(&ws, "r1", "gap"));
-            assert!(matches!(d.finished(Some(&timeout())), After::Retry { .. }));
+            assert!(matches!(
+                d.finished_with(Some(&timeout()), 0.0),
+                After::Retry { .. }
+            ));
             assert_eq!(d.resync(Some(ts(1)), true), Fetch::Delta(ts(1)));
             assert_eq!(
                 read_marks(&mut ws, &["r1"]),

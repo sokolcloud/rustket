@@ -647,9 +647,8 @@ fn changes(page: Page) -> Vec<(&'static str, &'static [Page], Change)> {
         move |s: &mut Seat| {
             let me = json!({"_id": "A", "username": "alice",
                 "settings": {"preferences": {"highlights": words}}});
-            s.event(SessionEvent::MeChanged(Box::new(
-                serde_json::from_value(me).unwrap(),
-            )));
+            let me = Box::new(serde_json::from_value(me).unwrap());
+            s.event(SessionEvent::MeChanged(me, std::time::Instant::now()));
         }
     };
     vec![

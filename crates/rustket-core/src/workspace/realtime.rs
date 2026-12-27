@@ -15,13 +15,14 @@ use super::{Change, ConnectionState, Dirty, NEW_MESSAGE_WINDOW_MS, Workspace, is
 impl Workspace {
     // --- realtime: user, server, settings ---------------------------------------
 
-    /// The current user's document (a fresh `/me`; the session re-reads it
-    /// after `userData` hints, `SessionEvent::MeChanged`). Its status also
+    /// The current user's document, newer than all that was told before (the
+    /// session's own re-reads: [`Self::apply_me_read`]). Its status also
     /// updates the presence cache that [`Self::my_status`] reads.
     pub fn apply_me(&mut self, me: User) {
         self.me_generation += 1;
+        let m = self.realtime.next();
+        self.realtime.me = Some(m);
         if me.status.is_some() {
-            let m = self.realtime.next();
             self.realtime.presence.insert(me.id.clone(), m);
         }
         if let Some(status) = me.status
@@ -210,6 +211,8 @@ impl Workspace {
                 }
             }
             _ => {
+                // The session reads the user again after this event.
+                self.realtime.me = Some(self.realtime.next());
                 if let Some(me) = self.me.as_mut()
                     && edit(&mut me.roles)
                 {

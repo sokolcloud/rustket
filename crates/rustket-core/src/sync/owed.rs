@@ -6,13 +6,14 @@
 
 use std::time::Duration;
 
-use rocketchat::RcDate;
+use rocketchat::{RcDate, spread};
 
 use crate::Workspace;
 
 /// First delay before the owed parts are asked again (doubles per attempt).
 pub const OWED_RETRY_MIN: Duration = Duration::from_secs(30);
-/// Upper bound of that delay, the server's own `retry_after` included.
+/// Upper bound of that delay, the server's own `retry_after` included, before
+/// its spread ([`spread`]).
 pub const OWED_RETRY_MAX: Duration = Duration::from_secs(600);
 /// Lower bound of a server's `retry_after` (computed from its clock).
 const RETRY_AFTER_MIN: Duration = Duration::from_secs(5);
@@ -61,6 +62,9 @@ pub struct Owed {
     pub retry: Parts,
     /// The longest wait a rate limiter of the server asked for.
     pub retry_after: Option<Duration>,
+    /// The presence of everyone was asked and did not come (a long list on a
+    /// slow link): asked alone, only that of the DM partners is.
+    pub partners_only: bool,
 }
 
 impl Owed {
@@ -91,7 +95,7 @@ fn is_final(error: &rocketchat::Error) -> bool {
 /// From where a sync asks: rooms, subscriptions and presence from `since`;
 /// permissions and custom emoji each from its own last success, in full
 /// (`None`) until it had one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncSince {
     pub since: RcDate,
     pub permissions: Option<RcDate>,
@@ -99,6 +103,9 @@ pub struct SyncSince {
     /// What the last sync did not bring ([`Workspace::owed`]): a presence is
     /// asked in full, the server's info at all only when it is owed.
     pub owed: Parts,
+    /// The DM partners, when only their presence is asked
+    /// ([`Owed::partners_only`]).
+    pub partners: Option<Vec<String>>,
 }
 
 /// Everything from `since`, nothing owed.
@@ -109,6 +116,7 @@ impl From<RcDate> for SyncSince {
             permissions: Some(since),
             custom_emoji: Some(since),
             owed: Parts::NONE,
+            partners: None,
         }
     }
 }
@@ -122,6 +130,7 @@ impl SyncSince {
             permissions,
             custom_emoji,
             owed: ws.owed().parts,
+            partners: None,
         }
     }
 
@@ -131,8 +140,10 @@ impl SyncSince {
     pub fn owed_by(ws: &Workspace) -> Option<Self> {
         let since = ws.last_sync()?;
         let owed = ws.owed().retry;
+        let partners = owed.contains(Parts::PRESENCE) && ws.owed().partners_only;
         (!owed.is_empty()).then(|| Self {
             owed,
+            partners: partners.then(|| ws.dm_partners()),
             ..Self::of(ws, since)
         })
     }
@@ -167,6 +178,11 @@ impl OwedDriver {
     /// After a sync or a retry was applied and no other sync runs: the next
     /// retry, if any part is worth one.
     pub fn schedule(&mut self, owed: Owed) -> Option<OwedRetry> {
+        self.schedule_with(owed, spread::roll())
+    }
+
+    /// [`Self::schedule`] with the `roll` of the delay's spread.
+    fn schedule_with(&mut self, owed: Owed, roll: f64) -> Option<OwedRetry> {
         self.seq += 1;
         if owed.retry.is_empty() {
             self.attempt = 0;
@@ -175,7 +191,10 @@ impl OwedDriver {
         self.attempt = self.attempt.saturating_add(1);
         Some(OwedRetry {
             seq: self.seq,
-            delay: delay(self.attempt, owed.retry_after),
+            delay: match owed.retry_after {
+                Some(_) => spread::after_limit(delay(self.attempt, owed.retry_after), roll),
+                None => spread::widen(delay(self.attempt, None), roll),
+            },
         })
     }
 
@@ -224,22 +243,40 @@ mod tests {
         let owed = Owed {
             parts: Parts::PERMISSIONS,
             retry: Parts::PERMISSIONS,
-            retry_after: None,
+            ..Owed::default()
         };
         let mut d = OwedDriver::default();
         assert_eq!(d.schedule(Owed::default()), None);
-        let first = d.schedule(owed).map(|r| (r.seq, r.delay));
+        let first = d.schedule_with(owed, 0.0).map(|r| (r.seq, r.delay));
         let Some((seq, delay)) = first else {
             panic!("nothing scheduled");
         };
         assert_eq!(delay, secs(30));
         assert!(d.is_current(seq));
-        assert_eq!(d.schedule(owed).map(|r| r.delay), Some(secs(60)));
+        assert_eq!(d.schedule_with(owed, 0.0).map(|r| r.delay), Some(secs(60)));
         assert!(!d.is_current(seq));
         d.cancel();
-        assert_eq!(d.schedule(owed).map(|r| r.delay), Some(secs(30)));
+        assert_eq!(d.schedule_with(owed, 0.0).map(|r| r.delay), Some(secs(30)));
         assert_eq!(d.schedule(Owed::default()), None);
-        assert_eq!(d.schedule(owed).map(|r| r.delay), Some(secs(30)));
+        assert_eq!(d.schedule_with(owed, 0.0).map(|r| r.delay), Some(secs(30)));
+    }
+
+    #[test]
+    fn a_retry_is_spread() {
+        let retry = |retry_after, roll| {
+            let owed = Owed {
+                parts: Parts::ROLES,
+                retry: Parts::ROLES,
+                retry_after,
+                ..Owed::default()
+            };
+            let retry = OwedDriver::default().schedule_with(owed, roll);
+            retry.map(|r| r.delay)
+        };
+        assert_eq!(retry(None, 0.0), Some(secs(30)));
+        assert_eq!(retry(None, 1.0), Some(secs(33)));
+        assert_eq!(retry(Some(secs(12)), 0.0), Some(secs(12)));
+        assert_eq!(retry(Some(secs(12)), 1.0), Some(secs(15)));
     }
 
     #[test]

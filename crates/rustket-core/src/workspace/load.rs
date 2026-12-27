@@ -40,6 +40,7 @@ impl Workspace {
             custom_emoji,
             custom_statuses,
             presence,
+            presence_full,
             next_since,
             started_at,
             warnings: _,
@@ -120,7 +121,7 @@ impl Workspace {
         if let Some(statuses) = custom_statuses {
             self.custom_statuses = statuses.into_iter().map(|s| (s.id.clone(), s)).collect();
         }
-        self.snapshot_presence(&presence, false, started_at);
+        self.snapshot_presence(&presence, presence_full, started_at);
         // Loaded timelines may have missed messages while no stream was
         // connected (a reload over an earlier session): load them again (what
         // they show stays until then, `Timeline::reset`). So are those whose
@@ -523,15 +524,36 @@ impl Workspace {
         self.mark_room(&rid);
     }
 
-    /// `me` from a REST snapshot: a status the stream changed after the snapshot
-    /// started is kept.
+    /// The user a `/me` of the session brought, asked at `asked`
+    /// (`SessionEvent::MeChanged`): what was told since stays, as over the
+    /// user of a sync.
+    pub fn apply_me_read(&mut self, me: User, asked: Instant) {
+        self.me_generation += 1;
+        self.snapshot_me(me, Some(asked));
+    }
+
+    /// `me` as asked from the server at `started`: a status the stream or the
+    /// user changed since is kept, and so is the whole user when one asked for
+    /// later is known, or one of their roles changed since: the session reads
+    /// `/me` after each such change, and this one may be of before.
     fn snapshot_me(&mut self, mut me: User, started: Option<Instant>) {
+        let same = self.me.as_ref().is_some_and(|m| m.id == me.id);
+        if same && self.realtime.after(self.realtime.me.as_ref(), started) {
+            return;
+        }
+        // The user asked for last stays, whichever answer comes last.
+        if let Some(at) = started {
+            let seq = self.realtime.next().seq;
+            self.realtime.me = Some(super::Mark { seq, at });
+        }
         if self
             .realtime
             .after(self.realtime.presence.get(&me.id), started)
             && let Some(cur) = self.me.as_ref().filter(|m| m.id == me.id)
         {
             me.status = cur.status;
+            me.status_default = cur.status_default;
+            me.status_expires_at = cur.status_expires_at;
             me.status_text = cur.status_text.clone();
             me.bounded.status_text_cut = cur.bounded.status_text_cut;
         } else if let Some(status) = me.status

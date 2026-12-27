@@ -1155,8 +1155,8 @@ Rustket deviations (hardening):
   content.
 - `mentions` and `channels` are the server's plaintext: who is mentioned is kept, the names shown are
   replaced by those of the account's own lists (presence, direct chats, rooms), else by the name of
-  the user's newest loaded message (after a start presence holds only the partners of direct chats).
-  Without one the mention is shown as typed. Checked in every pass: a `Users:NameChanged` reaches a
+  the user's newest loaded message (after a start presence holds who was not offline and the partners
+  of direct chats). Without one the mention is shown as typed. Checked in every pass: a `Users:NameChanged` reaches a
   mention only as the name that the person's own rows then show, never as a text for that one mention,
   and the label of a team stays the typed one. A list of more than 50 entries is cut once, right after
   decryption, to the account's own entry, `@all` and `@here`, and those whose name stands in the text

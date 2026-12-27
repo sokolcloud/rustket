@@ -38,7 +38,7 @@ use futures::Stream;
 use meteor_ddp::http::{HeaderValue, header};
 use meteor_ddp::{CallError, ConnectError, Connector, DdpClient, DdpConfig, DdpHandle, HookError};
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 pub use crate::models::md::MAX_MD_DEPTH;
 #[cfg(test)]
@@ -58,9 +58,10 @@ pub use omnichannel::{
 use self::pump::Ctl;
 use self::supervisor::{Registry, RetryPolicy, RoomNeed, StreamSpec, StreamStatus};
 use crate::error::{Error, MethodError, Result};
-use crate::models::User;
+use crate::models::{User, UserStatus};
 use crate::rest::{Credentials, RestClient};
 use crate::server_url::ServerUrl;
+use crate::spread;
 use crate::tls::TlsContext;
 
 /// Log filter directives that keep transport libraries from logging raw frames
@@ -154,22 +155,22 @@ pub const ME_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 pub const ME_REFRESH_RETRIES: u32 = 6;
 
 /// Wait before retry `failure` (1-based) of a failed `/me` re-read: the
-/// server's rate-limit reset when known, else 2 s doubling; at most 60 s.
-/// `None` once the retries are used up or for a 401 (see
-/// `Core::hint_me_changed`).
-fn me_retry_delay(e: &crate::Error, failure: u32) -> Option<Duration> {
+/// server's rate-limit reset when known, else 2 s doubling; at most 60 s,
+/// and then the spread of `roll` ([`spread`]). `None` once the retries are
+/// used up or for a 401 (see `Core::hint_me_changed`).
+fn me_retry_delay(e: &crate::Error, failure: u32, roll: f64) -> Option<Duration> {
     if failure > ME_REFRESH_RETRIES || e.is_unauthorized() {
         return None;
     }
     let backoff = ME_REFRESH_INTERVAL.saturating_mul(1 << (failure - 1).min(5));
-    let wait = match e {
+    let most = Duration::from_secs(60);
+    Some(match e {
         crate::Error::RateLimited {
             retry_after: Some(after),
             ..
-        } => (*after).max(ME_REFRESH_INTERVAL),
-        _ => backoff,
-    };
-    Some(wait.min(Duration::from_secs(60)))
+        } => spread::after_limit((*after).max(ME_REFRESH_INTERVAL).min(most), roll),
+        _ => spread::widen(backoff.min(most), roll),
+    })
 }
 /// Hints arriving within this delay share one `/me` refresh.
 const ME_REFRESH_DEBOUNCE: Duration = Duration::from_millis(250);
@@ -386,6 +387,11 @@ struct Core {
     credentials: Credentials,
     rest: RestClient,
     me: RwLock<Option<User>>,
+    /// When the `/me` was asked whose answer is the newest told so far.
+    me_asked: Mutex<Option<Instant>>,
+    /// The answer to a `/me` asked beside the connect, until the first login
+    /// takes it.
+    early_me: Mutex<Option<oneshot::Receiver<Result<User>>>>,
     /// Public setting `UI_Use_Real_Name`: user activity is published under the
     /// real name instead of the username.
     use_real_name: AtomicBool,
@@ -508,29 +514,51 @@ impl Core {
         });
     }
 
-    /// Re-reads the user and [`Self::read_settings`] (after a reconnect,
-    /// changes are not streamed), retrying a few times.
-    async fn refresh_identity(self: Arc<Self>) {
+    /// [`Self::read_settings`] until it works, a few times (after a
+    /// reconnect: changes made meanwhile were not streamed).
+    async fn reread_settings(self: Arc<Self>) {
         let mut shutdown = self.shutdown.subscribe();
         for attempt in 0..5u32 {
-            if self.is_terminated() {
+            if self.is_terminated() || self.read_settings().await {
                 return;
             }
-            let me = self.rest.me().await;
-            let setting = self.read_settings().await;
-            if let Ok(me) = &me {
-                *self.me.write().unwrap_or_else(PoisonError::into_inner) = Some(me.clone());
-            }
-            if me.is_ok() && setting {
-                return;
-            }
-            let delay = Duration::from_secs(2u64 << attempt);
+            let delay = spread::widen(Duration::from_secs(2u64 << attempt), spread::roll());
             tokio::select! {
                 _ = shutdown.wait_for(|s| *s) => return,
                 () = tokio::time::sleep(delay) => {}
             }
         }
-        tracing::warn!("could not refresh the user after reconnecting");
+        tracing::warn!("could not read the session's settings again");
+    }
+
+    /// The user at the first login. A `/me` asked beside the connect
+    /// (`early_me`) is looked at only here, after the login: before, a refusal
+    /// says nothing. One that failed in passing is asked again once.
+    async fn first_me(&self) -> Result<User> {
+        let early = self
+            .early_me
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(early) = early else {
+            return self.rest.me().await;
+        };
+        // Without an answer the start is gone, and its request with it.
+        let answer = early
+            .await
+            .map_err(|_| Error::Protocol("the start was given up".into()))?;
+        match answer {
+            Err(e) if e.is_passing() && !matches!(e, Error::RateLimited { .. }) => {
+                self.rest.me().await
+            }
+            Ok(mut me) if me.status == Some(UserStatus::Offline) => {
+                // Asked before this login, which brings the user to the
+                // status they chose.
+                me.status = me.status_default;
+                Ok(me)
+            }
+            answer => answer,
+        }
     }
 
     fn logged_out(&self) -> Option<String> {
@@ -551,9 +579,16 @@ impl Core {
         }
     }
 
+    /// Reads `/me` again and tells the user, as after a `userData` hint.
+    pub(super) fn reread_me(self: &Arc<Self>) {
+        self.hint_me_changed();
+    }
+
     /// A `userData` event arrived: re-read `/me` (debounced, at most once per
-    /// [`ME_REFRESH_INTERVAL`]) and send [`SessionEvent::MeChanged`] when the
-    /// user differs from the cached one. Rocket.Chat's own 401 asks for a
+    /// [`ME_REFRESH_INTERVAL`]) and send [`SessionEvent::MeChanged`], also when
+    /// the user is as cached: who listens may hold another, and tells by the
+    /// moment `/me` was asked which one is newer. An answer that a later
+    /// request overtook is dropped. Rocket.Chat's own 401 asks for a
     /// resync ([`ResyncReason::TokenRefused`]); within
     /// `token_refused_interval` of the last one `/me` is asked again at its
     /// end, or at the next hint. Any other 401 (a proxy's) says nothing of
@@ -623,20 +658,23 @@ impl Core {
                     r.wakeable = false;
                     r.last = Some(Instant::now());
                 }
-                match core.rest.me().await {
+                let asked = Instant::now();
+                let answer = tokio::select! {
+                    _ = shutdown.wait_for(|s| *s) => return,
+                    answer = core.rest.me() => answer,
+                };
+                match answer {
                     Ok(me) => {
-                        let changed = {
-                            let mut cached =
-                                core.me.write().unwrap_or_else(PoisonError::into_inner);
-                            let changed = cached.as_ref() != Some(&me);
-                            if changed {
-                                *cached = Some(me.clone());
+                        {
+                            let mut last =
+                                core.me_asked.lock().unwrap_or_else(PoisonError::into_inner);
+                            if last.is_some_and(|last| last > asked) {
+                                return;
                             }
-                            changed
-                        };
-                        if changed {
-                            core.emit(SessionEvent::MeChanged(Box::new(me)));
+                            *last = Some(asked);
                         }
+                        *core.me.write().unwrap_or_else(PoisonError::into_inner) = Some(me.clone());
+                        core.emit(SessionEvent::MeChanged(Box::new(me), asked));
                         return;
                     }
                     Err(e) => {
@@ -661,7 +699,7 @@ impl Core {
                             left
                         } else {
                             failures += 1;
-                            let Some(wait) = me_retry_delay(&e, failures) else {
+                            let Some(wait) = me_retry_delay(&e, failures, spread::roll()) else {
                                 return;
                             };
                             wait
@@ -706,15 +744,26 @@ impl Core {
                 name,
                 username_over,
                 name_cut,
-            } if changed == uid => self.update_me(|me| {
-                apply_rename(
-                    me,
-                    username.as_deref(),
-                    *username_over,
-                    name.as_deref(),
-                    *name_cut,
-                );
-            }),
+            } if changed == uid => {
+                self.update_me(|me| {
+                    apply_rename(
+                        me,
+                        username.as_deref(),
+                        *username_over,
+                        name.as_deref(),
+                        *name_cut,
+                    );
+                });
+                self.reread_me();
+            }
+            // The server says no more of it (no `userData`), and a sync under
+            // way may bring the roles of before.
+            SessionEvent::RolesChanged(r)
+                if r.user.as_ref().is_some_and(|u| u.id == uid)
+                    && r.scope.as_deref().is_none_or(|s| s == "Users") =>
+            {
+                self.reread_me();
+            }
             SessionEvent::SettingChanged { setting, .. } if setting.id == "UI_Use_Real_Name" => {
                 if let Some(v) = setting.as_bool() {
                     self.use_real_name.store(v, Ordering::Release);
@@ -770,8 +819,10 @@ impl Core {
             )));
         }
         if first {
-            let me = self.rest.me().await.map_err(|e| {
-                if e.is_unauthorized() {
+            // Only the server's own word ends the session: the 401 of a
+            // proxy or a captive portal says nothing of the token.
+            let me = self.first_me().await.map_err(|e| {
+                if e.is_not_logged_in() {
                     HookError::fatal(format!("me: {e}"))
                 } else {
                     HookError::retry(format!("me: {e}"))
@@ -861,10 +912,25 @@ impl Session {
         let (tx, rx) = mpsc::channel(options.event_capacity.max(16));
         let gauge = Arc::new(pump::Gauge::new(options.event_weight_capacity));
         let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
+        // Where a proxy wants a sign-in, only once the connection has passed
+        // it: two at once would send it a refused one twice.
+        let early = !tls.ways().rules.entry(rest.server().url()).signs_in();
+        let (me_tx, me_rx) = oneshot::channel();
+        let early_me = {
+            let rest = rest.clone();
+            async move {
+                if early {
+                    let _ = me_tx.send(rest.me().await);
+                }
+                std::future::pending::<std::convert::Infallible>().await
+            }
+        };
         let core = Arc::new(Core {
             credentials,
             rest,
             me: RwLock::new(None),
+            me_asked: Mutex::new(None),
+            early_me: Mutex::new(early.then_some(me_rx)),
             use_real_name: AtomicBool::new(false),
             needs: watch::channel(RoomNeeds {
                 read_receipts: true,
@@ -912,9 +978,12 @@ impl Session {
             }
         });
 
-        let ddp = DdpClient::connect(config)
-            .await
-            .map_err(map_connect_error)?;
+        // Both here, in no task: a start that is dropped asks nothing more.
+        let ddp = tokio::select! {
+            biased;
+            ddp = DdpClient::connect(config) => ddp.map_err(map_connect_error)?,
+            never = early_me => match never {},
+        };
         let initial_state = ddp.state();
         // Taken before any stream is subscribed so no event is missed.
         let feed = ddp.data_messages();
@@ -938,7 +1007,7 @@ impl Session {
             .iter()
             .map(|(spec, _)| session.spawn_supervisor(spec.clone(), None))
             .collect();
-        let (settled, real_name) =
+        let (settled, settings) =
             tokio::join!(session.wait_settled(&ids), session.core.read_settings());
         settled?;
         for ((spec, required), id) in specs.iter().zip(&ids) {
@@ -960,9 +1029,9 @@ impl Session {
                 }
             }
         }
-        if !real_name {
+        if !settings {
             // Retry in the background; set_user_activity uses the username meanwhile.
-            tokio::spawn(Arc::clone(&session.core).refresh_identity());
+            tokio::spawn(Arc::clone(&session.core).reread_settings());
         }
 
         let me = session
@@ -1047,16 +1116,14 @@ impl Session {
         &self.core.credentials.user_id
     }
 
-    /// The current user: fetched at the first login, then kept current from
-    /// `/me` refreshes (after `userData` hints and reconnects) and
-    /// `Users:NameChanged` (username and name).
-    /// `livechat/agent.status` answered `status`: the cached user takes it, so
-    /// a later `/me` with another availability is still reported as
-    /// [`SessionEvent::MeChanged`].
+    /// `livechat/agent.status` answered `status`: the cached user takes it.
     pub fn note_agent_status(&self, status: crate::models::AgentStatus) {
         self.core.update_me(|me| me.status_livechat = Some(status));
     }
 
+    /// The current user: fetched at the first login, then kept current from
+    /// `/me` re-reads (after `userData` hints, reconnects, and changes of the
+    /// user's own roles or name) and `Users:NameChanged` (username and name).
     pub fn me(&self) -> Option<User> {
         self.core
             .me
@@ -1526,18 +1593,18 @@ mod identity_tests {
 mod end_tests {
     use super::*;
 
-    /// The end of a session ends the waits of its client's downloads.
-    #[test]
-    fn the_end_of_a_session_ends_the_waits_for_an_answer() {
+    fn core(early_me: Option<oneshot::Receiver<Result<User>>>) -> Core {
         let tls = crate::tls::TlsConfig::new().build().unwrap();
         let server = ServerUrl::parse("https://chat.example.com").unwrap();
         let rest = RestClient::new(server, &tls).unwrap();
         let credentials = Credentials::new("u", "t");
         rest.set_credentials(Some(credentials.clone()));
-        let core = Core {
+        Core {
             credentials,
-            rest: rest.clone(),
+            rest,
             me: RwLock::new(None),
+            me_asked: Mutex::new(None),
+            early_me: Mutex::new(early_me),
             use_real_name: AtomicBool::new(false),
             needs: watch::channel(RoomNeeds {
                 read_receipts: true,
@@ -1553,7 +1620,23 @@ mod end_tests {
             settings_reads: settings_reads::SettingsReads::default(),
             me_wake: Arc::new(tokio::sync::Notify::new()),
             token_refused_interval: Duration::ZERO,
-        };
+        }
+    }
+
+    /// The login of a start that was given up asks nothing.
+    #[tokio::test]
+    async fn a_login_after_the_start_is_gone_asks_nothing() {
+        let (tx, rx) = oneshot::channel();
+        drop(tx);
+        let e = core(Some(rx)).first_me().await.unwrap_err();
+        assert!(matches!(e, Error::Protocol(_)), "{e}");
+    }
+
+    /// The end of a session ends the waits of its client's downloads.
+    #[test]
+    fn the_end_of_a_session_ends_the_waits_for_an_answer() {
+        let core = core(None);
+        let rest = core.rest.clone();
         assert!(rest.expects_answers());
         core.terminate(None);
         assert!(!rest.expects_answers());
@@ -1567,23 +1650,28 @@ mod me_retry_tests {
     #[test]
     fn me_re_read_retries_back_off() {
         let net = crate::Error::Timeout("me");
-        assert_eq!(me_retry_delay(&net, 1), Some(Duration::from_secs(2)));
-        assert_eq!(me_retry_delay(&net, 3), Some(Duration::from_secs(8)));
+        assert_eq!(me_retry_delay(&net, 1, 0.0), Some(Duration::from_secs(2)));
+        assert_eq!(me_retry_delay(&net, 3, 0.0), Some(Duration::from_secs(8)));
         assert_eq!(
-            me_retry_delay(&net, ME_REFRESH_RETRIES),
+            me_retry_delay(&net, ME_REFRESH_RETRIES, 0.0),
             Some(Duration::from_secs(60))
         );
-        assert_eq!(me_retry_delay(&net, ME_REFRESH_RETRIES + 1), None);
+        assert_eq!(me_retry_delay(&net, ME_REFRESH_RETRIES + 1, 0.0), None);
         let limited = crate::Error::RateLimited {
             retry_after: Some(Duration::from_secs(40)),
             message: None,
         };
-        assert_eq!(me_retry_delay(&limited, 1), Some(Duration::from_secs(40)));
+        let secs = |s| Some(Duration::from_secs(s));
+        assert_eq!(me_retry_delay(&limited, 1, 0.0), secs(40));
+        // The spread comes on top, also of the longest wait.
+        assert_eq!(me_retry_delay(&limited, 1, 1.0), secs(43));
+        assert_eq!(me_retry_delay(&net, 1, 1.0), secs(3));
+        assert_eq!(me_retry_delay(&net, ME_REFRESH_RETRIES, 1.0), secs(63));
         let gone = crate::Error::Unauthorized {
             message: None,
             code: None,
         };
-        assert_eq!(me_retry_delay(&gone, 1), None);
+        assert_eq!(me_retry_delay(&gone, 1, 0.0), None);
     }
 }
 

@@ -525,9 +525,10 @@ mod tests {
 
     /// The user re-read from `/me` after a `userData` hint.
     fn status_event(s: &str) -> SessionEvent {
-        SessionEvent::MeChanged(Box::new(
-            serde_json::from_value(json!({"_id": "me", "statusLivechat": s})).unwrap(),
-        ))
+        SessionEvent::MeChanged(
+            Box::new(serde_json::from_value(json!({"_id": "me", "statusLivechat": s})).unwrap()),
+            std::time::Instant::now(),
+        )
     }
 
     #[test]

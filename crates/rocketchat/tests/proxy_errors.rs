@@ -618,3 +618,34 @@ async fn a_closed_request_holds_the_sign_in_back() {
     assert_eq!(failure(&c.info().await.unwrap_err()), Some(F::BadAnswer));
     assert_eq!(proxy.signed().len(), sent);
 }
+
+/// A sign-in that the proxy no longer takes goes out once in a start, not from the live connection
+/// and from the request for the user at the same time.
+#[tokio::test]
+async fn a_start_sends_a_refused_sign_in_once() {
+    let (port, _) = serve(|_| Some(json_ok(r#"{"version":"8.9","success":true}"#))).await;
+    for scheme in ["http", "socks5"] {
+        for server in ["http://chat.test", "https://chat.test"] {
+            let proxy =
+                TestProxy::start(&[("chat.test", port)], Manner::SignIn("ann", "right")).await;
+            let address = format!("{scheme}://127.0.0.1:{}", proxy.port);
+            let tls = over(&address, basic("ann", "right"));
+            let c = RestClient::new(ServerUrl::parse(server).unwrap(), &tls).unwrap();
+            let _ = c.info().await;
+            let mut sent = proxy.signed().len();
+            assert!(sent > 0, "{scheme} {server}");
+            proxy.set(Manner::SignIn("ann", "changed"));
+            for n in 1..=3 {
+                let e = connected(server, &tls).await;
+                assert_eq!(failure(&e), Some(REFUSED), "{scheme} {server}, start {n}");
+                let now = proxy.signed().len();
+                assert!(
+                    now <= sent + 1,
+                    "{scheme} {server}, start {n}: {}",
+                    now - sent
+                );
+                sent = now;
+            }
+        }
+    }
+}

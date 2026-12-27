@@ -123,8 +123,25 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
 
 ## Sync
 
+- A start asks `/me` beside the WebSocket's connect and login (`Session::start_with_rest`), so that
+  it costs no round trip of its own. Its answer is looked at only after the login succeeded; then
+  only Rocket.Chat's own 401 ("You must be logged in…") ends the session, any other 401 (a proxy's,
+  a captive portal's) is a failure to retry. One that failed in passing is asked once more, but for
+  a rate limit. Through a proxy with a sign-in `/me` waits for the login: two connections at once
+  would send a refused sign-in twice. Before the login brings the user online `/me` says `offline`:
+  `statusDefault`, the status they chose, stands for it. Then come the subscriptions, with the few
+  settings the session goes by beside them, and then the full load: about 7 round trips from
+  nothing to the room list on a new TLS connection (TCP, TLS, the upgrade, `connect`, `login`, the
+  subscriptions, the load).
+- The full load asks `/me` itself, beside its other requests: a change made after the start asked
+  and before the subscriptions is told by no event. It asks `users.presence` without `ids`, beside
+  the rest: everyone who is not offline (`full: true`).
+- The session asks `/me` again after a `userData` hint, after a reconnect (once the subscriptions
+  are renewed) and after a change of the user's own roles (`roles-change`; the server sends no
+  `userData` for it) or name. What it tells since a sync asked its own `/me` is not replaced by
+  that sync's (`Workspace::snapshot_me`).
 - A sync (`rustket-core`, `sync.rs`) has essential parts: subscriptions, rooms, at the full load
-  `/me`, and the open rooms' `chat.syncMessages`. Everything else is optional: settings,
+  the user, and the open rooms' `chat.syncMessages`. Everything else is optional: settings,
   permissions, roles, custom emoji and statuses, the server's version, presence, and `/me` in a
   catch-up. All are asked at the same time; the rooms' times are read before, and the rooms'
   messages are applied after the rooms.
@@ -143,9 +160,16 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   server inserts nothing, and `chat.sendMessage` then answers an error, not the message (8.9.1:
   `sendMessage` returns nothing and `normalizeMessagesForUser` fails on that), so a resend that
   failed is looked up again.
+- A sync that failed is tried again after 2 s, doubling to 60 s; one refused for asking too often
+  not before the server's `retry_after` (at most 2 min of it: it is reckoned from two clocks, and a
+  wrong one must not leave the app empty for long). Every wait of a sync, of its owed parts and of a repeated `/me` is spread so that
+  clients refused together do not return together (`rocketchat::spread`): up to 3 s more after a
+  rate limit, else up to half of the wait and at most 3 s; never less.
 - Once the essential parts are in, the optional ones get 5 s more (`sync::OPTIONAL_WAIT`). One that
   failed or is late is owed: what was known stays, and it is asked again by itself, not the whole
-  sync, after the server's `retry_after` or 30 s, doubling to 10 min (`sync::OwedDriver`). One the
+  sync, after the server's `retry_after` or 30 s, doubling to 10 min (`sync::OwedDriver`). Where
+  everyone's presence did not come (a long list on a slow link), that of the partners of direct
+  chats alone is asked then. One the
   server refused (a 4xx other than 408 and 429, an endpoint it does not have) is owed to the
   next sync only. The one exception to "what was known stays": the E2E settings are forgotten when
   they do not arrive with a full load, or with a catch-up while E2E is known as off, so that
@@ -840,8 +864,11 @@ test cannot trigger without changing global server state).
   `streamRoomUsers.allowWrite`; verified live, docs/teams-videoconf.md §7.5), so a co-member can
   send `{"type":"updated","id":<victim>,"diff":{"name":"SPOOF"}}`. The session never delivers
   `SessionEvent::UserData` nor copies its fields: each one is a hint that schedules a
-  `GET /api/v1/me` (debounced 250 ms, at most one per 2 s, bursts coalesced); a user that differs
-  from the cached one is sent as `SessionEvent::MeChanged`. `stream-notify-logged`
+  `GET /api/v1/me` (debounced 250 ms, at most one per 2 s, bursts coalesced), sent as
+  `SessionEvent::MeChanged` with the moment it was asked, also when nothing differs: the workspace
+  keeps a status, a role or a user told since (`Workspace::apply_me_read`), so a slow answer
+  never takes a newer one back.
+  `stream-notify-logged`
   (`Users:NameChanged`) is server-only (`allowWrite('none')`). `roles-change` `u.name` is the acting user's name, not the target's.
 - `{rid}/messagesRead` was not sent by `subscriptions.read` on the dev server (read receipts off).
 - **Read receipts** (licensed module `message-read-receipt`; the dev server has no licence, so
@@ -888,7 +915,7 @@ test cannot trigger without changing global server state).
   current `name` when the public setting `UI_Use_Real_Name` is on, else the current `username`;
   otherwise it drops the publish silently. The result is `null` either way. The session reads
   `UI_Use_Real_Name` at start, tracks `public-settings-changed`, and keeps its user current from
-  `/me` re-reads after `userData` hints and from `Users:NameChanged`.
+  `/me` re-reads (Sync, above) and from `Users:NameChanged`.
   Stop: same call with `[]`. Receivers get args `[username, activities, extras]`. The web client
   debounces by 500 ms, renews every 5 s and expires remote activities after 15 s. Other
   activities: `user-recording`, `user-uploading`, `user-playing`. The legacy
@@ -933,8 +960,8 @@ test cannot trigger without changing global server state).
   ("You must be logged in…") to the `/me` re-read after a `userData` hint, also while reconnecting
   (the re-read goes over REST): the server closes a user's sockets when it removes login tokens or
   forces a logout, but not when it deletes the user (it only broadcasts `userData` `removed`), so
-  the token can be dead while the socket lives. Nothing was missed; the sync's own 401 signs the
-  account out. At most one per 60 s: a 401 before that is asked again at the end of the interval, or
+  the token can be dead while the socket lives. Nothing was missed; the same answer to the sync
+  signs the account out (no other 401 does). At most one per 60 s: a 401 before that is asked again at the end of the interval, or
   at the next hint. Any other 401 (a proxy's page) says nothing of the token: it ends the re-read
   without a `Resync`, since the same proxy would answer the sync alike.
   The terminal event (`Connection(Closed)` or `LoggedOut`) is always the last one.

@@ -469,8 +469,10 @@ pub enum SessionEvent {
     /// [`SessionEvent::MeChanged`] instead.
     UserData(Value),
     /// The user's own document as re-read from `GET /api/v1/me` after a
-    /// `userData` hint (only when it differs from the cached one).
-    MeChanged(Box<User>),
+    /// `userData` hint, a reconnect or a change of the user's own roles or
+    /// name, also when nothing differs. With when `/me` was asked: what was
+    /// told since is newer than this user.
+    MeChanged(Box<User>, std::time::Instant),
     /// The server ended this login (`{uid}/force_logout`).
     ForceLogout {
         session_id: Option<String>,

@@ -496,7 +496,7 @@ impl Via {
         &self.proxy
     }
 
-    fn has_sign_in(&self) -> bool {
+    pub(super) fn has_sign_in(&self) -> bool {
         self.signed.is_some()
     }
 

@@ -166,6 +166,32 @@ fn resume_runs_delta_not_initial_load() {
     assert!(online(&account.state()));
 }
 
+/// `/me` is asked twice for a start (beside the connect, and with the full
+/// load) and for a reconnect (by the delta and by the session), each of the
+/// other lists once.
+#[test]
+fn what_a_start_and_a_reconnect_ask() {
+    let mock = MockRc::start();
+    let (rk, _account, _rec) = signed_in(&mock, "life-asks");
+    let asked = |path: &str| mock.requests_to("GET", path).len();
+    let counts = || {
+        (
+            asked("/api/v1/me"),
+            asked("/api/v1/subscriptions.get"),
+            asked("/api/v1/users.presence"),
+        )
+    };
+    assert_eq!(counts(), (2, 1, 1), "the start");
+    rk.network_changed(true);
+    wait_until("the reconnect", || {
+        let (me, subs, presence) = counts();
+        me >= 4 && subs >= 2 && presence >= 2
+    });
+    // Whatever else would ask does so right after the reconnect.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(counts(), (4, 2, 2), "the reconnect");
+}
+
 #[test]
 fn resume_waits_for_the_old_session_to_close() {
     // A close that finishes: the old socket ends and one new one opens. The

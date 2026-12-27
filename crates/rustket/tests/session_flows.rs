@@ -285,7 +285,7 @@ async fn the_owed_parts_are_asked() {
     data.owed = Owed {
         parts: Parts::PERMISSIONS,
         retry: Parts::PERMISSIONS,
-        retry_after: None,
+        ..Owed::default()
     };
     let mut rig = Rig::start(MockRc::start(), data).await;
     let (sid, generation) = (rig.sid.clone(), rig.generation());
