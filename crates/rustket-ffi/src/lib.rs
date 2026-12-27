@@ -77,7 +77,7 @@ pub use dto::details::{
 };
 pub use dto::encryption::{
     EncryptedBody, EncryptedMark, EncryptedReason, EncryptionBlock, RoomEncryption, RoomKeyState,
-    SendEncryption, UnencryptedReason,
+    SearchBlock, SendEncryption, UnencryptedReason,
 };
 pub use dto::encryption::{PassphraseRuleCheck, PassphraseRuleKind, PassphraseRules};
 pub use dto::find::{

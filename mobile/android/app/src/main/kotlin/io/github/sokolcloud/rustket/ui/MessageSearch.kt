@@ -2,6 +2,8 @@ package io.github.sokolcloud.rustket.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -73,12 +75,14 @@ import io.github.sokolcloud.rustket.app.PagedState
 import io.github.sokolcloud.rustket.app.Pager
 import io.github.sokolcloud.rustket.app.RoomScreenState
 import io.github.sokolcloud.rustket.app.Screen
+import io.github.sokolcloud.rustket.app.SearchBlockRules
 import io.github.sokolcloud.rustket.app.SearchFooter
 import io.github.sokolcloud.rustket.app.SpokenRules
 import io.github.sokolcloud.rustket.app.TextLimits
 import io.github.sokolcloud.rustket.app.ThreadRules
 import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.LocalizedText
+import io.github.sokolcloud.rustket.ffi.SearchBlock
 import io.github.sokolcloud.rustket.ffi.SearchHit
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
@@ -109,7 +113,14 @@ fun MessageSearchBar(core: AppCore, screen: Screen.Search, state: RoomScreenStat
     Column {
         TopAppBar(
             navigationIcon = { BackButton { core.back(screen) } },
-            title = { if (m != null) MessageSearchField(m) },
+            title = {
+                val blocked = m?.state?.collectAsStateWithLifecycle()?.value?.block != null
+                when {
+                    m == null -> Unit
+                    blocked -> Text(str(R.string.room_header_search), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    else -> MessageSearchField(m)
+                }
+            },
         )
         if (name != null) {
             Text(
@@ -179,7 +190,58 @@ private fun MessageSearchField(m: MessageSearch) {
 fun MessageSearchScreen(core: AppCore, entry: AccountEntry, screen: Screen.Search, padding: PaddingValues) {
     val model by core.messageSearch.collectAsStateWithLifecycle()
     val m = model?.takeIf { it.key == screen.room } ?: return
+    val why = m.state.collectAsStateWithLifecycle().value.block
+    if (why != null) {
+        SearchOff(why, padding)
+        return
+    }
     HitsList(core, entry, m, text("room_panel.no_results"), padding) { hit -> core.openSearchHit(screen.room, hit) }
+}
+
+/** Why the room is not searched ([SearchBlockRules]), in place of the search; a large font scrolls it. */
+@Composable
+private fun SearchOff(why: SearchBlock, padding: PaddingValues) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).verticalScroll(rememberScrollState()),
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .boundedTo(Widths.List)
+                .padding(24.dp)
+                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        ) {
+            Icon(AppIcons.Locked, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(tr(SearchBlockRules.title(why)), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+            Text(
+                tr(SearchBlockRules.sentence(why)),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+/** [SearchOff] over a list that stays, in place of its field ([files]: of file names). */
+@Composable
+fun SearchOffNote(why: SearchBlock, files: Boolean, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Icon(AppIcons.Locked, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        Text(
+            tr(SearchBlockRules.sentence(why, files)),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f).padding(start = 8.dp),
+        )
+    }
 }
 
 /**

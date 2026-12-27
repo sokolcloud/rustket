@@ -138,7 +138,8 @@ impl ThreadList {
     /// failed page is returned as the error and also shown as the list's
     /// `error`; calling again retries it. Refused before any request as
     /// `Room.thread_list` is (`Refused { ThreadsOff }` once the server turned
-    /// threads off); `NotConnected` when the account has no client;
+    /// threads off; for a list with a text those of `RoomEncryption.search`);
+    /// `NotConnected` when the account has no client;
     /// `UnknownRoom` after `detach` or once the list ended.
     pub async fn load_more(&self) -> Result<bool, FfiError> {
         let handle = self.handle;

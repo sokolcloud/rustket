@@ -248,6 +248,7 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   quote's message located and revealed, a link's room opened over the room and Back to it, a
 quote of another room's message opened where `quote_target` says, a quote without a target in
 its own room, a `rocketchat://room` link's message shown once its room is open),
+  `SearchBlockTest` (a room that is not searched: each reason's sentence, the hits and the words that go with the field, the lists without them, the field back),
   `MessageSearchTest` (a room's search: no call for a blank text, which answer belongs to which
   text, the cancelled call of an older text, the keyboard's action, the field's limit, paging by
   `next_offset` once per reach, nothing found, each failure's sentence and its Retry, a rate
@@ -731,7 +732,8 @@ for an empty answer with nothing more. A hit shows the author's avatar and name,
 the date when it is not today), its one-line text on at most three lines, and its marks: the
 files' count (the only content of a file alone), "(edited)", "Replied in a thread". A failure of
 the first page is a sentence in the list's place, of a further page a row after the hits:
-`Refused { Encrypted }` the desktop's "Encrypted content cannot be searched", `Refused
+`Refused { Encrypted }` the desktop's "Encrypted content cannot be searched" (`MaybeEncrypted` and
+`EncryptionUnknown` their own sentences), `Refused
 { NotAllowed }` "You cannot search the messages of this room", `InvalidArgument` "This search
 could not be run. Check the pattern." (the text stays), these three without Retry (a changed text
 asks again); `RateLimited` its sentence with Retry, which takes a tap only after
@@ -748,6 +750,15 @@ the search was in front (`SavedNav.search`, `searchText`); its hits are asked ag
 search is in front. The text and
 the hits' texts are never logged (a failure logs its class only) and no hit reaches the saved
 state.
+
+Where the room's header says that words typed to search it stay on the phone
+(`RoomEncryption.search`; `docs/mobile.md`, Words to search for), the search page, the thread
+list's search field and the files' name field show why in their place (`SearchBlockRules`,
+`SearchOff`, `SearchOffNote`). `AppCore.searchBlocks` brings the reason to the models (`Pager.block`,
+`ThreadListSession.block`): a call that runs or waits is dropped with its rows, the thread list and
+the files are loaded without the words, and the words are forgotten; while it is not known yet
+whether the room is encrypted they wait, are left out of the saved state, and are asked once it is
+known. When the reason goes, the field is back.
 
 ## Searching all rooms
 

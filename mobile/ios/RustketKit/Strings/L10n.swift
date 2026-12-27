@@ -800,8 +800,23 @@ public enum L10n {
     /// Save your encryption password
     public static let e2e_save_password_title = LocalizedText(key: "e2e.save_password_title", args: [])
 
+    /// This room was encrypted or may have been, so the words you search for are not sent to the server. Once you agree to write unencrypted in this room, it can be searched.
+    public static let e2e_search_asks = LocalizedText(key: "e2e.search_asks", args: [])
+
+    /// The server cannot read the encrypted messages of this room, so it cannot search them. Older messages from before the encryption are not found here either.
+    public static let e2e_search_encrypted = LocalizedText(key: "e2e.search_encrypted", args: [])
+
+    /// The server does not have the names of this room's encrypted files, so it cannot search by name. Older files from before the encryption are not found by name here either.
+    public static let e2e_search_encrypted_files = LocalizedText(key: "e2e.search_encrypted_files", args: [])
+
     /// Encrypted content cannot be searched
     public static let e2e_search_hint = LocalizedText(key: "e2e.search_hint", args: [])
+
+    /// This room cannot be searched yet
+    public static let e2e_search_not_yet = LocalizedText(key: "e2e.search_not_yet", args: [])
+
+    /// It is not known yet whether this room is encrypted, so the words you search for are not sent to the server. If it is not, the room can be searched as soon as that is known.
+    public static let e2e_search_unknown = LocalizedText(key: "e2e.search_unknown", args: [])
 
     /// Sign out anyway
     public static let e2e_sign_out_anyway = LocalizedText(key: "e2e.sign_out_anyway", args: [])
@@ -2432,8 +2447,8 @@ public enum L10n {
     /// Search again
     public static let mobile_search_all_again = LocalizedText(key: "mobile.search_all.again", args: [])
 
-    /// one: %{count} encrypted room is not searched
-    /// many: %{count} encrypted rooms are not searched
+    /// one: %{count} room that is, was or may have been encrypted is not searched
+    /// many: %{count} rooms that are, were or may have been encrypted are not searched
     public static func mobile_search_all_encrypted(count: Int64) -> LocalizedText {
         LocalizedText(key: "mobile.search_all.encrypted", args: [TextArg(name: "count", value: .count(value: count))])
     }

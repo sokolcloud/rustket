@@ -778,6 +778,8 @@ fn drive(actor: &mut Actor) {
     if !connected || run.unplanned || run.run.awaiting_backend() {
         return;
     }
+    // Rooms that became encrypted, or are not known any more, since the plan.
+    run.run.leave_encrypted(&actor.ws);
     loop {
         match run.run.next(now, &mut s.pacing) {
             Next::Fetch(target) => {

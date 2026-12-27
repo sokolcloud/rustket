@@ -79,6 +79,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   filter of an encrypted room are no longer sent to the server; the panel says why
   there is no field. The same holds for a room that was encrypted, until you agree to
   unencrypted text in it, and the search over all rooms leaves such rooms out.
+- Android app: the same holds for a room's search, the filter of its threads and the
+  names of its files: a sentence stands in place of the field where the words would leave
+  the phone readable, also while the app does not know yet whether the room is encrypted.
 - Desktop app: a message that arrived without the app hearing of it, and was deleted on
   another device meanwhile, no longer comes back when the computer's clock is wrong.
 - Desktop app: "Direct message" on a person's card opens the conversation with exactly

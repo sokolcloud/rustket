@@ -6,6 +6,7 @@ import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.Participant
 import io.github.sokolcloud.rustket.ffi.RoomClosedReason
 import io.github.sokolcloud.rustket.ffi.RoomHeader
+import io.github.sokolcloud.rustket.ffi.SearchBlock
 import io.github.sokolcloud.rustket.ffi.ThreadFilter
 import io.github.sokolcloud.rustket.ffi.ThreadList
 import io.github.sokolcloud.rustket.ffi.ThreadListObserver
@@ -68,6 +69,8 @@ data class ThreadListState(
     val failed: LocalizedText? = null,
     /** A `load_more` of this list has not answered yet. */
     val paging: Boolean = false,
+    /** Why no text is asked ([ThreadListSession.block]), said in the field's place; null: it is. */
+    val block: SearchBlock? = null,
     /** Grows with every new list (a pill, a search, a retried open): the screen starts at its top. */
     val generation: Long = 0,
 )
@@ -246,7 +249,7 @@ class ThreadListSession(
             if (closed) return
             val now = stateFlow.value
             val next = now.query.copy(filter = filter)
-            if (next == now.query && next.sameList(now.listed) && typing == null) return
+            if (next == now.query && asked(next).sameList(now.listed) && typing == null) return
             typing?.cancel()
             typing = null
             openList(next)
@@ -256,7 +259,8 @@ class ThreadListSession(
 
     /** The search field holds [typed]; a new list once typing pauses (none when it asks for the list shown). */
     fun type(typed: String): Unit = synchronized(lock) {
-        if (closed) return
+        // Under a block the field is gone: a key that was on its way.
+        if (closed || stateFlow.value.block != null) return
         val textNow = typed.take(ThreadListRules.MAX_TEXT)
         stateFlow.update { it.copy(query = it.query.copy(text = textNow)) }
         typing?.cancel()
@@ -278,6 +282,27 @@ class ThreadListSession(
         }
     }
 
+    /**
+     * Whether a text may be asked ([why]: why not). Once it may not, the list of one gives way to
+     * the list without it; the words are forgotten, or wait ([SearchBlockRules.kept]).
+     */
+    fun block(why: SearchBlock?) {
+        val old = synchronized(lock) {
+            val was = stateFlow.value
+            if (closed || was.block == why) return
+            stateFlow.update { it.copy(block = why, query = it.query.copy(text = SearchBlockRules.kept(it.query.text, why))) }
+            typing?.cancel()
+            typing = null
+            val query = stateFlow.value.query
+            if (asked(query).sameList(was.listed)) return
+            openList(query)
+        }
+        old?.detach()
+    }
+
+    /** What the list of [query] asks: no text under a block. */
+    private fun asked(query: ThreadQuery): ThreadQuery = if (stateFlow.value.block == null) query else query.copy(text = "")
+
     /** "Retry" under a failed open: the same query again. */
     fun retryOpen() {
         val old = synchronized(lock) {
@@ -295,8 +320,9 @@ class ThreadListSession(
         val old = handle
         handle = null
         val generation = stateFlow.value.generation + 1
-        stateFlow.value = stateFlow.value.copy(query = query, listed = query, list = null, failed = null, paging = false, generation = generation)
-        scope.launch { openHandle(query, generation) }
+        val listed = asked(query)
+        stateFlow.value = stateFlow.value.copy(query = query, listed = listed, list = null, failed = null, paging = false, generation = generation)
+        scope.launch { openHandle(listed, generation) }
         return old
     }
 

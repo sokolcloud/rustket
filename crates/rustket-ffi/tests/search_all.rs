@@ -157,6 +157,43 @@ fn rooms_are_asked_one_by_one_two_at_a_time() {
     assert_eq!(searches(&s.mock).len(), 3);
 }
 
+/// A room that becomes encrypted while it waits for its turn is not asked,
+/// and counts with the rooms left out.
+#[test]
+fn a_waiting_room_that_becomes_encrypted_is_not_asked() {
+    let (s, routes) = setup_search("sa-turns-encrypted", 0, |_| {});
+    let (g1, g2) = (Gate::new(), Gate::new());
+    routes.search.push(B, found(docs_of(B, 1, T0)).held(&g1));
+    routes.search.push(A, found(Vec::new()).held(&g2));
+    let obs = SearchRec::new();
+    let search = open_search(&s.account, &obs).unwrap();
+    let serial = set_query(&search, "found").unwrap();
+    wait_searches(&s.mock, 2);
+    let mid = obs.wait_snapshot("two in flight", |x| x.serial == serial);
+    assert_eq!((mid.rooms_total, mid.rooms_encrypted), (3, 1));
+    let (_, all) = support::search_all::rooms(0);
+    let mut c = all.into_iter().find(|r| r["_id"] == C).unwrap();
+    c["encrypted"] = json!(true);
+    let later = json!({ "$date": T0 + 9_000_000 });
+    (c["ts"], c["lm"], c["_updatedAt"]) = (later.clone(), later.clone(), later);
+    s.mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/rooms-changed"),
+        json!(["updated", c]),
+    );
+    obs.wait_snapshot("the room left out", |x| {
+        (x.rooms_total, x.rooms_encrypted) == (2, 2)
+    });
+    g1.open();
+    g2.open();
+    let done = wait_over(&obs, serial);
+    assert_eq!(
+        (done.phase, done.rooms_done, done.rooms_encrypted),
+        (SearchPhase::Done, 2, 2)
+    );
+    assert!(searches(&s.mock).iter().all(|a| a.rid != C));
+}
+
 /// Another provider than the default one: `chat.search` room by room (25
 /// a room), 6.5 s apart; an `in:` filter limits the rooms. Seen red: with
 /// `fetch` asking the provider for every backend, `chat.search` was never

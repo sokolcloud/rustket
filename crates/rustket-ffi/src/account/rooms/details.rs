@@ -26,6 +26,7 @@ use crate::dto::details::{
     self as dto_details, FilesPage, FilesQuery, MembersPage, MembersQuery, MessageListKind,
     RoomDetails, UserCard, UserRef, bounded_roles,
 };
+use crate::dto::encryption;
 use crate::dto::search::{self, SearchPage};
 
 /// The commands of this area. No `Debug`: they carry the user's texts.
@@ -83,6 +84,8 @@ enum End {
     Files {
         rid: String,
         offset: u32,
+        /// It carried words to search the names for.
+        searched: bool,
         result: Ended<Paginated<FileItem>>,
         reply: Reply<FilesPage>,
     },
@@ -165,9 +168,9 @@ pub(super) fn handle(actor: &mut Actor, cmd: DetailsCmd) {
             handle,
             query,
             reply,
-        } => match checks(actor, handle) {
+        } => match files_checks(actor, handle, &query) {
             Ok((rid, t, rest)) => {
-                let offset = query.offset;
+                let (offset, searched) = (query.offset, has_text(&query));
                 let request = core::files(
                     rest,
                     t,
@@ -179,6 +182,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: DetailsCmd) {
                 spawn(actor, request, reply, move |result, reply| End::Files {
                     rid,
                     offset,
+                    searched,
                     result,
                     reply,
                 });
@@ -205,6 +209,24 @@ fn checks(actor: &Actor, handle: u64) -> Result<(String, RoomType, RestClient), 
         .room(&rid)
         .map_or(RoomType::Channel, |e| e.room_type());
     Ok((rid, t, rest))
+}
+
+/// Whether `query` carries words to search the files' names for.
+fn has_text(query: &FilesQuery) -> bool {
+    !query.text.trim().is_empty()
+}
+
+/// [`checks`], and a name to search for only where the room is searched.
+fn files_checks(
+    actor: &Actor,
+    handle: u64,
+    query: &FilesQuery,
+) -> Result<(String, RoomType, RestClient), FfiError> {
+    if actor.is_signed_in() && has_text(query) {
+        let (rid, _) = handle_of(actor, handle)?;
+        encryption::check_search(&actor.ws, &rid)?;
+    }
+    checks(actor, handle)
 }
 
 /// `Account.user_card`: the user's record and, with `rid`, their roles in
@@ -328,9 +350,14 @@ pub(super) fn done(actor: &mut Actor, done: DetailsDone) {
         End::Files {
             rid,
             offset,
+            searched,
             result,
             reply,
         } => answer(current, result, reply, read_error, |mut page| {
+            // The room may have become encrypted meanwhile.
+            if searched {
+                encryption::check_search(ws, &rid)?;
+            }
             // Encrypted uploads: their metadata decrypted, their keys kept
             // for their addresses as the rows give them.
             for f in page.items.iter_mut() {

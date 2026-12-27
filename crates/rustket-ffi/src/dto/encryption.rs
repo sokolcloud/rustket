@@ -22,6 +22,8 @@ use rustket_core::e2e::{AccountE2eState, RoomE2eState};
 use rustket_core::permissions;
 use rustket_core::room_list::{Preview, PreviewKind};
 
+use crate::error::{FfiError, Refusal};
+
 /// A row whose text arrived end-to-end encrypted and was decrypted on this
 /// device (`MessageRow.encrypted`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -98,6 +100,55 @@ impl UnencryptedReason {
     }
 }
 
+/// Why words typed to search a room are not sent to the server
+/// (`RoomEncryption.search`): show the sentence in place of the search field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum SearchBlock {
+    /// The room is encrypted: the server cannot read what it would search
+    /// (`e2e.search_encrypted`, for file names `e2e.search_encrypted_files`).
+    /// A call answers `Refused { Encrypted }`.
+    Encrypted,
+    /// The room was or may have been encrypted, and the person has not agreed
+    /// to readable text in it (`e2e.search_asks`; the question stands over the
+    /// composer). A call answers `Refused { MaybeEncrypted }`.
+    Asks,
+    /// Whether the room is encrypted is not known yet, also while only saved
+    /// data is shown (`e2e.search_unknown`). A call answers
+    /// `Refused { EncryptionUnknown }`.
+    Unknown,
+}
+
+impl SearchBlock {
+    fn refusal(self) -> Refusal {
+        match self {
+            Self::Encrypted => Refusal::Encrypted,
+            Self::Asks => Refusal::MaybeEncrypted,
+            Self::Unknown => Refusal::EncryptionUnknown,
+        }
+    }
+}
+
+/// Why room `rid` is not searched on the server now, if it is not (the core's
+/// `outgoing::room_search_block`): the header's word and the calls'.
+pub(crate) fn search_block(ws: &Workspace, rid: &str) -> Option<SearchBlock> {
+    outgoing::room_search_block(ws, rid).map(|b| match b {
+        outgoing::SearchBlock::Encrypted => SearchBlock::Encrypted,
+        outgoing::SearchBlock::Asks => SearchBlock::Asks,
+        outgoing::SearchBlock::Unknown => SearchBlock::Unknown,
+    })
+}
+
+/// The refusal of a request that carries words to search room `rid`; read at
+/// each request.
+pub(crate) fn check_search(ws: &Workspace, rid: &str) -> Result<(), FfiError> {
+    match search_block(ws, rid) {
+        Some(b) => Err(FfiError::Refused {
+            refusal: b.refusal(),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// A room's end-to-end encryption (`RoomHeader.encryption`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct RoomEncryption {
@@ -146,6 +197,11 @@ pub struct RoomEncryption {
     /// (`SendAvailability::AskUnencrypted`) and after a yes to it.
     #[uniffi(default = false)]
     pub marked: bool,
+    /// Why words typed to search the room, to filter its threads or the names
+    /// of its files are not sent to the server; `None`: they may be. Those
+    /// calls refuse by the same rule.
+    #[uniffi(default = None)]
+    pub search: Option<SearchBlock>,
 }
 
 impl RoomEncryption {
@@ -159,6 +215,7 @@ impl RoomEncryption {
         can_reset_key: false,
         files_encrypted: false,
         marked: false,
+        search: None,
     };
 }
 
@@ -348,6 +405,7 @@ pub(crate) fn room(ws: &Workspace, rid: &str) -> RoomEncryption {
             } else {
                 SendEncryption::Off
             },
+            search: search_block(ws, rid),
             ..RoomEncryption::OFF
         };
     }
@@ -386,6 +444,7 @@ pub(crate) fn room(ws: &Workspace, rid: &str) -> RoomEncryption {
         }),
         can_toggle,
         can_reset_key: room_menu::can_reset(ws, rid),
+        search: search_block(ws, rid),
     }
 }
 

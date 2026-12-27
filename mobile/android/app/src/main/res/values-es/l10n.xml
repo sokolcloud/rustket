@@ -256,7 +256,12 @@
     <string name="e2e_save_failed">No se pudo terminar de guardar la contraseña</string>
     <string name="e2e_save_password_body">Esta es tu contraseña de cifrado de extremo a extremo. La necesitas para leer mensajes cifrados en otros dispositivos y después de volver a iniciar sesión. No se almacena en el servidor.</string>
     <string name="e2e_save_password_title">Guarda tu contraseña de cifrado</string>
+    <string name="e2e_search_asks">Esta sala estuvo cifrada o pudo estarlo, así que las palabras que buscas no se envían al servidor. Cuando aceptes escribir sin cifrar en esta sala, se podrá buscar en ella.</string>
+    <string name="e2e_search_encrypted">El servidor no puede leer los mensajes cifrados de esta sala, así que no puede buscar en ellos. Los mensajes anteriores al cifrado tampoco se encuentran aquí.</string>
+    <string name="e2e_search_encrypted_files">El servidor no tiene los nombres de los archivos cifrados de esta sala, así que no puede buscar por nombre. Los archivos anteriores al cifrado tampoco se encuentran aquí por nombre.</string>
     <string name="e2e_search_hint">No se puede buscar en el contenido cifrado</string>
+    <string name="e2e_search_not_yet">Todavía no se puede buscar en esta sala</string>
+    <string name="e2e_search_unknown">Aún no se sabe si esta sala está cifrada, así que las palabras que buscas no se envían al servidor. Si no lo está, se podrá buscar en ella en cuanto se sepa.</string>
     <string name="e2e_sign_out_anyway">Cerrar sesión de todos modos</string>
     <string name="e2e_sign_out_warning_body">Aún no has guardado tu contraseña de cifrado de extremo a extremo. Se borra de este dispositivo al cerrar sesión y, sin ella, los mensajes cifrados no se podrán leer cuando vuelvas a iniciar sesión.</string>
     <string name="e2e_sign_out_warning_hint">Cópiala en un lugar seguro, como un gestor de contraseñas, antes de continuar.</string>
@@ -769,9 +774,9 @@
     <string name="mobile_search_not_allowed">No puedes buscar mensajes en esta sala.</string>
     <string name="mobile_search_all_again">Buscar de nuevo</string>
     <plurals name="mobile_search_all_encrypted">
-        <item quantity="one">%1$d sala cifrada no se busca</item>
-        <item quantity="many">%1$d salas cifradas no se buscan</item>
-        <item quantity="other">%1$d salas cifradas no se buscan</item>
+        <item quantity="one">No se busca en %1$d sala que está, estuvo o pudo estar cifrada</item>
+        <item quantity="many">No se busca en %1$d salas que están, estuvieron o pudieron estar cifradas</item>
+        <item quantity="other">No se busca en %1$d salas que están, estuvieron o pudieron estar cifradas</item>
     </plurals>
     <plurals name="mobile_search_all_failed">
         <item quantity="one">No se pudo buscar en %1$d sala</item>

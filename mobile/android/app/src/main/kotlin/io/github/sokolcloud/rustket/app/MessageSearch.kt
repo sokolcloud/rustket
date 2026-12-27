@@ -5,8 +5,10 @@ import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.Refusal
+import io.github.sokolcloud.rustket.ffi.SearchBlock
 import io.github.sokolcloud.rustket.ffi.SearchHit
 import io.github.sokolcloud.rustket.ffi.SearchPage
+import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +48,38 @@ enum class SearchFooter {
     NONE,
 }
 
+/**
+ * Why words typed to search a room stay on the phone (`RoomEncryption.search`), said in place of
+ * the search field.
+ */
+object SearchBlockRules {
+    /** What [timeline]'s header says; null while it is the handle's placeholder, which knows nothing of the room. */
+    fun of(timeline: TimelineSnapshot?): Known? {
+        val t = timeline ?: return null
+        if (t.epoch == 0uL && t.version == 0uL && t.header.avatarUrl.isEmpty()) return null
+        return Known(t.header.encryption.search)
+    }
+
+    /** What the room's header says: [why], null where the room is searched. */
+    data class Known(val why: SearchBlock?)
+
+    /** The search page's heading over the sentence. */
+    fun title(why: SearchBlock): LocalizedText = when (why) {
+        SearchBlock.ENCRYPTED -> text("e2e.search_hint")
+        SearchBlock.ASKS, SearchBlock.UNKNOWN -> text("e2e.search_not_yet")
+    }
+
+    /** The sentence; [files]: the names of files are searched, not messages. */
+    fun sentence(why: SearchBlock, files: Boolean = false): LocalizedText = when (why) {
+        SearchBlock.ENCRYPTED -> text(if (files) "e2e.search_encrypted_files" else "e2e.search_encrypted")
+        SearchBlock.ASKS -> text("e2e.search_asks")
+        SearchBlock.UNKNOWN -> text("e2e.search_unknown")
+    }
+
+    /** What is left of the words [typed] under [why]: they wait only while it is not known yet whether the room is encrypted. */
+    fun kept(typed: String, why: SearchBlock?): String = if (why == null || why == SearchBlock.UNKNOWN) typed else ""
+}
+
 object MessageSearchRules {
     /** The facade's longest search text (characters); the field takes no more. */
     const val MAX_TEXT = FindRules.MAX_TEXT
@@ -66,6 +100,7 @@ object MessageSearchRules {
         return when (val kind = info.kind) {
             is ErrorKind.Refused -> when (kind.refusal) {
                 Refusal.ENCRYPTED -> SearchFailure(text("e2e.search_hint"), retry = false)
+                Refusal.MAYBE_ENCRYPTED -> SearchFailure(ErrorText.room(info), retry = false)
                 Refusal.NOT_ALLOWED -> SearchFailure(text("mobile.search.not_allowed"), retry = false)
                 else -> SearchFailure(ErrorText.room(info), retry = true)
             }
@@ -140,6 +175,8 @@ data class PagedState<T>(
     val filter: Any? = null,
     /** The server's count of the rows of [asked] and [filter] (a room's members), from the latest page; null when the list has none. */
     val total: ULong? = null,
+    /** Why no text is asked (the room's search and its files, [Pager.block]); null: it is. */
+    val block: SearchBlock? = null,
 ) {
     // The search text and the rows' texts are never written out.
     override fun toString(): String =
@@ -281,7 +318,8 @@ class Pager<T>(
     fun type(input: String) = synchronized(lock) {
         val typed = TextLimits.cut(input, MessageSearchRules.MAX_TEXT)
         val s = stateFlow.value
-        if (typed == s.text) return
+        // Under a block the field is gone: a key that was on its way.
+        if (typed == s.text || s.block != null) return
         val again = typed.trim() != s.text.trim()
         stateFlow.value = s.copy(text = typed)
         if (again) restart(pause = true)
@@ -291,6 +329,22 @@ class Pager<T>(
     fun refresh() = synchronized(lock) {
         if (!held) restart(pause = false)
     }
+
+    /**
+     * Whether texts may be asked ([why]: why not, in the field's place). Once they may not, a
+     * running or waiting one is dropped with its rows, and a list asked also without a text is
+     * asked so; the words are forgotten, or wait ([SearchBlockRules.kept]) and are asked when
+     * they may be.
+     */
+    fun block(why: SearchBlock?) = synchronized(lock) {
+        val s = stateFlow.value
+        if (s.block == why) return
+        stateFlow.update { it.copy(block = why, text = SearchBlockRules.kept(it.text, why)) }
+        if (!held && s.asked != textToAsk()) restart(pause = false)
+    }
+
+    /** Under [lock]: the text the list is of now. */
+    private fun textToAsk(): String = stateFlow.value.let { if (it.block == null) it.text.trim() else "" }
 
     /** The keyboard's search action: a text waiting for the pause is asked now. */
     fun submit() = synchronized(lock) {
@@ -327,7 +381,7 @@ class Pager<T>(
         pausing = false
         job?.cancel()
         waitJob?.cancel()
-        val text = stateFlow.value.text.trim()
+        val text = textToAsk()
         stateFlow.update {
             it.copy(asked = text, hits = emptyList(), nextOffset = null, loaded = false, loading = false, error = null, canRetry = true, query = query, total = null)
         }

@@ -1003,7 +1003,8 @@ impl Room {
     /// and ends with `on_closed` as a room handle does. Refused: `UnknownRoom`
     /// after `detach`; `NotSignedIn`; `Refused { ThreadsOff }`;
     /// `Refused { NotAllowed }` in an omnichannel room; `InvalidArgument`
-    /// for a text longer than 1,000 characters. The text never reaches a log
+    /// for a text longer than 1,000 characters; with a text also the refusals
+    /// of `RoomEncryption.search`, as `search`. The text never reaches a log
     /// line or an error.
     pub async fn thread_list(
         &self,
@@ -1048,8 +1049,11 @@ impl Room {
     /// shown on a handle of that thread (see `SearchHit`). Refused, with
     /// nothing asked: `InvalidArgument` for a text longer than 256
     /// characters (before anything reads it) and on a thread's handle (the
-    /// search is the room's); `Refused { Encrypted }` in an encrypted room
-    /// (the server holds only ciphertext); `UnknownRoom` after `detach`;
+    /// search is the room's); `Refused` with `Encrypted` in an encrypted
+    /// room (the server holds only ciphertext), `MaybeEncrypted` or
+    /// `EncryptionUnknown` where a new message would not go out readable
+    /// (`RoomEncryption.search`; also for a request under way when the room
+    /// becomes encrypted); `UnknownRoom` after `detach`;
     /// `NotSignedIn`; `NotConnected` without a client;
     /// `CleartextNotAllowed`. The server's answers: `Refused { NotAllowed }`
     /// where it does not let the user read the room; `InvalidArgument` for
@@ -1284,7 +1288,8 @@ impl Room {
     /// name, …)` saves it (then the host opens or shares it), and a picture
     /// may be shown with `Account.fetch_asset(url)` (up to 8 MiB). A read as
     /// `members`, with the same refusals (`InvalidArgument` for a text
-    /// longer than 256 characters).
+    /// longer than 256 characters), and with a text also those of
+    /// `RoomEncryption.search`, as `search`.
     pub async fn files(&self, query: FilesQuery) -> Result<FilesPage, FfiError> {
         if crate::dto::find::too_long(&query.text) {
             return Err(FfiError::invalid_argument(

@@ -16,6 +16,7 @@ use rocketchat::models::{Message, Paginated};
 
 use super::*;
 use crate::account::find::Ended;
+use crate::dto::encryption;
 use crate::dto::search::{self, SEARCH_PAGE, SearchPage};
 use crate::dto::text::cut_at;
 
@@ -87,12 +88,7 @@ fn checks(actor: &Actor, handle: u64) -> Result<(String, RestClient), FfiError> 
             "a search is the room's: call it on the room's handle",
         ));
     }
-    // The server holds only the ciphertext of an encrypted room's messages.
-    if actor.ws.room(&rid).is_some_and(|e| e.is_encrypted()) {
-        return Err(FfiError::Refused {
-            refusal: Refusal::Encrypted,
-        });
-    }
+    encryption::check_search(&actor.ws, &rid)?;
     actor.check_cleartext()?;
     let rest = actor.rest.clone().ok_or(FfiError::NotConnected)?;
     Ok((rid, rest))
@@ -111,13 +107,16 @@ pub(super) fn done(actor: &mut Actor, done: SearchDone) {
     let current = epoch == actor.epoch && actor.is_signed_in();
     let answer = match result {
         Ended::Left => return,
+        // The room may have become encrypted meanwhile.
         Ended::Answer(Ok(page)) if current => {
-            let pref = real_names(actor);
-            let names = actor.ws.use_real_names(pref);
-            Ok(SearchPage {
-                // The server searched plain text only: an encrypted hit has none.
-                hits: search::hits(&actor.ws, &actor.url, &rid, &page.items, names, None),
-                next_offset: search::next_offset(offset, page.raw_len),
+            encryption::check_search(&actor.ws, &rid).map(|()| {
+                let pref = real_names(actor);
+                let names = actor.ws.use_real_names(pref);
+                SearchPage {
+                    // The server searched plain text only: an encrypted hit has none.
+                    hits: search::hits(&actor.ws, &actor.url, &rid, &page.items, names, None),
+                    next_offset: search::next_offset(offset, page.raw_len),
+                }
             })
         }
         Ended::Answer(Err(e)) if current => {

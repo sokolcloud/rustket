@@ -653,6 +653,15 @@ fn a_saved_room_opens_with_its_saved_rows() {
     let saved = obs.wait_timeline("the saved rows", |t| t.saved_rows);
     assert!(!saved.first_page_loaded);
     assert_eq!(row_ids(&saved), ids);
+    // It may be encrypted by now: nothing typed is searched for yet.
+    let unknown = Some(rustket_ffi::SearchBlock::Unknown);
+    assert_eq!(saved.header.encryption.search, unknown);
+    assert_eq!(
+        support::search::search(&room, "x", 0).err(),
+        Some(rustket_ffi::FfiError::Refused {
+            refusal: rustket_ffi::Refusal::EncryptionUnknown
+        })
+    );
     let failed = obs.wait_timeline("the failed first page", |t| {
         t.history_error.is_some() && !t.loading_before
     });
@@ -671,6 +680,7 @@ fn a_saved_room_opens_with_its_saved_rows() {
     assert!(!loaded.saved_rows, "saved rows after the first page");
     assert!(loaded.history_error.is_none());
     assert_eq!(row_ids(&loaded), ids);
+    obs.wait_timeline("searched again", |t| t.header.encryption.search.is_none());
 }
 
 /// A live account under `rule_a` (`mark_read_on_open`) with `MAIN` saved

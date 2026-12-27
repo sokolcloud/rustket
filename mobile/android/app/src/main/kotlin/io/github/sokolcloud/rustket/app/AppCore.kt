@@ -21,6 +21,7 @@ import io.github.sokolcloud.rustket.ffi.RoomKind
 import io.github.sokolcloud.rustket.ffi.RoomListPrefs
 import io.github.sokolcloud.rustket.ffi.RoomRow
 import io.github.sokolcloud.rustket.ffi.Rustket
+import io.github.sokolcloud.rustket.ffi.SearchBlock
 import io.github.sokolcloud.rustket.ffi.SearchHit
 import io.github.sokolcloud.rustket.ffi.ServerCandidate
 import io.github.sokolcloud.rustket.ffi.SyncStatus
@@ -1178,7 +1179,7 @@ class AppCore(
     /** What the open thread list shows (its filter and search text), for the activity's saved state. */
     fun threadListQuery(): ThreadQuery? {
         val list = ScreenRules.threadList(navFlow.value) ?: return null
-        return threadListSessionFlow.value?.takeIf { it.key == list }?.state?.value?.query
+        return threadListSessionFlow.value?.takeIf { it.key == list }?.state?.value?.let { if (it.block == null) it.query else it.query.copy(text = "") }
     }
 
     // Opening what was found
@@ -1406,7 +1407,8 @@ class AppCore(
         val preview = nav.room?.let { room -> sessionFlow.value?.takeIf { it.key == room }?.preview } == true
         val previews = synchronized(keptSessions) { keptSessions.filterValues { it.preview }.keys.toSet() }
         val form = (newFlow.value as? NewScreen.Room)?.takeIf { it.key == nav.create }?.form?.fields()
-        val texts = synchronized(searchModels) { searchModels.mapValues { it.value.state.value.text } }
+        // Words that wait because it is not known whether their room is encrypted are not written out.
+        val texts = synchronized(searchModels) { searchModels.mapValues { e -> e.value.state.value.let { if (it.block == null) it.text else "" } } }
         val searchText = nav.search?.room?.let(texts::get)
         val allText = searchAll.value?.takeIf { it.serverId == nav.searchAll }?.state?.value?.text
         val edits = nav.panels?.takeIf { it.top == PanelKind.EDIT }?.let { settingsForm(it.room)?.edits() }
@@ -1457,6 +1459,7 @@ class AppCore(
             // A restored search behind its room asks only once it comes to the front.
             front = front(),
         )
+        modelScope.launch { searchBlocks(room).collect(model::block) }
         synchronized(searchModels) { searchModels[room] = model }
         messageSearchFlow.value = model
         // In front meanwhile (before the collector of the front could find the model).
@@ -1512,6 +1515,12 @@ class AppCore(
         (panelFlow.value[key] as? Pager<*>)?.toFront()
     }
 
+    /** Why words typed to search [room] are not asked, as its header says it; nothing while its session is not on screen. */
+    private fun searchBlocks(room: OpenRoom): Flow<SearchBlock?> = sessionFlow
+        .flatMapLatest { s -> if (s?.key == room) s.timeline.mapNotNull(SearchBlockRules::of) else emptyFlow() }
+        .map { it.why }
+        .distinctUntilChanged()
+
     /** The room's session, once it is on screen ([room] under another waits until it is back). */
     private suspend fun roomSession(room: OpenRoom): RoomSession = sessionFlow.first { it?.key == room }!!
 
@@ -1543,7 +1552,7 @@ class AppCore(
                 { query -> roomSession(room).withHandle { it.files(query) } },
                 log,
                 front = false,
-            )
+            ).also { files -> modelScope.launch { searchBlocks(room).collect(files::block) } }
             PanelKind.MEMBERS -> Members(
                 room,
                 modelScope,
@@ -2294,6 +2303,7 @@ class AppCore(
         )
         threadListSessionFlow.value = session
         session.start()
+        sessionScope.launch { searchBlocks(room).collect(session::block) }
         sessionScope.launch {
             val why = session.closedWhy.first { it != null }!!
             // The facade ended it (the room gone, signed out): the screen leaves. A room that

@@ -314,6 +314,8 @@ fn refused(refusal: Refusal) -> &'static str {
         Refusal::MessageGone => "mobile.refusal.message_gone",
         Refusal::NotSent => "mobile.refusal.not_sent",
         Refusal::Encrypted => "mobile.refusal.encrypted",
+        Refusal::MaybeEncrypted => "e2e.search_asks",
+        Refusal::EncryptionUnknown => "e2e.search_unknown",
         Refusal::UnknownEmoji => "mobile.refusal.unknown_emoji",
         Refusal::ThreadsOff => "mobile.refusal.threads_off",
         Refusal::FileTooLarge => "mobile.refusal.file_too_large",
@@ -387,7 +389,7 @@ mod tests {
 
     fn refusals() -> impl IntoIterator<Item = Refusal> {
         all!(Refusal: NotAllowed, MessageLocked, RoomNotWritable, CommandNotSent, MessageGone,
-            NotSent, Encrypted, UnknownEmoji, FileTooLarge, UploadsOff, FileEmpty,
+            NotSent, Encrypted, MaybeEncrypted, EncryptionUnknown, UnknownEmoji, FileTooLarge, UploadsOff, FileEmpty,
             FileTypeNotAllowed, TooManyUploads, ThreadsOff, NameTaken, NameInvalid,
             WrongJoinCode, UnknownUser, LastOwner, UnknownCommand, AppCommand, NotInRoom,
             NoChange, PasswordRejected, SecondFactorRequired, EncryptionNotWaiting,

@@ -44,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -165,7 +166,13 @@ private fun ThreadList(core: AppCore, serverId: String, screen: Screen.ThreadLis
     ) {
         Column(Modifier.boundedTo(Widths.List)) {
             Pills(state.query.filter, session::setFilter)
-            SearchField(session)
+            val why = state.block
+            if (why == null) {
+                SearchField(session)
+            } else {
+                // A large font scrolls the sentence: the threads keep their place under it.
+                SearchOffNote(why, files = false, Modifier.atMostOfHeight(NOTE_SHARE).verticalScroll(rememberScrollState()))
+            }
         }
         HorizontalDivider(Modifier.boundedTo(Widths.List))
         val generation = state.generation
@@ -218,6 +225,16 @@ private fun ThreadList(core: AppCore, serverId: String, screen: Screen.ThreadLis
             }
         }
     }
+}
+
+/** How much of the height left for it and the threads the sentence in the search field's place takes at most. */
+private const val NOTE_SHARE = 0.4f
+
+/** At most [share] of the height there is. */
+private fun Modifier.atMostOfHeight(share: Float) = layout { measurable, constraints ->
+    val most = if (constraints.hasBoundedHeight) (constraints.maxHeight * share).toInt() else constraints.maxHeight
+    val placed = measurable.measure(constraints.copy(minHeight = 0, maxHeight = most))
+    layout(placed.width, placed.height) { placed.place(0, 0) }
 }
 
 /** "All", "Following", "Unread": one is selected; a tap on another is a new list. */

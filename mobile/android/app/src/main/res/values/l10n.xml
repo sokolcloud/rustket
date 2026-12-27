@@ -256,7 +256,12 @@
     <string name="e2e_save_failed">Could not finish saving the password</string>
     <string name="e2e_save_password_body">This is your end-to-end encryption password. You need it to read encrypted messages on other devices and after logging in again. It is not stored on the server.</string>
     <string name="e2e_save_password_title">Save your encryption password</string>
+    <string name="e2e_search_asks">This room was encrypted or may have been, so the words you search for are not sent to the server. Once you agree to write unencrypted in this room, it can be searched.</string>
+    <string name="e2e_search_encrypted">The server cannot read the encrypted messages of this room, so it cannot search them. Older messages from before the encryption are not found here either.</string>
+    <string name="e2e_search_encrypted_files">The server does not have the names of this room\'s encrypted files, so it cannot search by name. Older files from before the encryption are not found by name here either.</string>
     <string name="e2e_search_hint">Encrypted content cannot be searched</string>
+    <string name="e2e_search_not_yet">This room cannot be searched yet</string>
+    <string name="e2e_search_unknown">It is not known yet whether this room is encrypted, so the words you search for are not sent to the server. If it is not, the room can be searched as soon as that is known.</string>
     <string name="e2e_sign_out_anyway">Sign out anyway</string>
     <string name="e2e_sign_out_warning_body">You have not saved your end-to-end encryption password yet. It is deleted from this device when you sign out, and without it encrypted messages cannot be read after you sign in again.</string>
     <string name="e2e_sign_out_warning_hint">Copy it to a safe place, such as a password manager, before you continue.</string>
@@ -759,8 +764,8 @@
     <string name="mobile_search_not_allowed">You cannot search the messages of this room.</string>
     <string name="mobile_search_all_again">Search again</string>
     <plurals name="mobile_search_all_encrypted">
-        <item quantity="one">%1$d encrypted room is not searched</item>
-        <item quantity="other">%1$d encrypted rooms are not searched</item>
+        <item quantity="one">%1$d room that is, was or may have been encrypted is not searched</item>
+        <item quantity="other">%1$d rooms that are, were or may have been encrypted are not searched</item>
     </plurals>
     <plurals name="mobile_search_all_failed">
         <item quantity="one">%1$d room could not be searched</item>

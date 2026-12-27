@@ -362,6 +362,11 @@ room_panel.search_placeholder
 room_panel.search_hint
 room_panel.no_results
 e2e.search_hint
+e2e.search_not_yet
+e2e.search_encrypted
+e2e.search_encrypted_files
+e2e.search_asks
+e2e.search_unknown
 # Refusals of the encryption calls (Refusal.ENCRYPTION_*).
 e2e.wrong_password
 e2e.err_not_ready

@@ -157,6 +157,8 @@ object ErrorText {
         Refusal.MESSAGE_GONE -> text("mobile.refusal.message_gone")
         Refusal.NOT_SENT -> text("mobile.refusal.not_sent")
         Refusal.ENCRYPTED -> text("mobile.refusal.encrypted")
+        Refusal.MAYBE_ENCRYPTED -> text("e2e.search_asks")
+        Refusal.ENCRYPTION_UNKNOWN -> text("e2e.search_unknown")
         Refusal.UNKNOWN_EMOJI -> text("mobile.refusal.unknown_emoji")
         Refusal.THREADS_OFF -> text("mobile.refusal.threads_off")
         Refusal.FILE_TOO_LARGE -> text("mobile.refusal.file_too_large")

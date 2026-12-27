@@ -165,8 +165,15 @@ pub enum Refusal {
     NotSent,
     /// The message is end-to-end encrypted, and its link is never given
     /// (`message_link`); or the room is, and the server cannot search it
-    /// (`Room.search`).
+    /// (`Room.search`, `Room.thread_list` and `Room.files` with a text).
     Encrypted,
+    /// A text to search the room for (as `Encrypted`) was not sent: the room
+    /// was or may have been encrypted, and the person has not agreed to
+    /// readable text in it (`RoomEncryption.search`, `Room.write_unencrypted`).
+    MaybeEncrypted,
+    /// A text to search the room for was not sent: whether the room is
+    /// encrypted is not known yet.
+    EncryptionUnknown,
     /// The reaction is neither one the message carries nor an emoji this
     /// server knows. Nothing was sent.
     UnknownEmoji,

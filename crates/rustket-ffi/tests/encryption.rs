@@ -894,6 +894,7 @@ fn encrypted_rows_turn_into_text_after_the_passphrase() {
             can_reset_key: false,
             files_encrypted: false,
             marked: true,
+            search: Some(rustket_ffi::SearchBlock::Encrypted),
         }
     );
     assert_eq!(
@@ -933,6 +934,7 @@ fn encrypted_rows_turn_into_text_after_the_passphrase() {
             can_reset_key: false,
             files_encrypted: true,
             marked: true,
+            search: Some(rustket_ffi::SearchBlock::Encrypted),
         }
     );
     assert_eq!(open_rows.header.send, SendAvailability::Allowed);
@@ -2287,6 +2289,7 @@ fn a_send_into_an_encrypted_room_is_encrypted() {
             can_reset_key: false,
             files_encrypted: true,
             marked: true,
+            search: Some(rustket_ffi::SearchBlock::Encrypted),
         }
     );
     let marker = "plumtree-4411";

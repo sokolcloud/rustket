@@ -559,9 +559,14 @@ private fun FilesScreen(core: AppCore, entry: AccountEntry, screen: Screen.Panel
     FilesPlayer(core, screen.room)
 }
 
-/** The files' name field: it mirrors the model's text (a rotation and its return to the screen keep it there); it is not in the saved state. */
+/** The files' name field, or why names are not searched: it mirrors the model's text (a rotation and its return to the screen keep it there); it is not in the saved state. */
 @Composable
 private fun FilesSearch(m: RoomFilesModel) {
+    val why = m.state.collectAsStateWithLifecycle().value.block
+    if (why != null) {
+        SearchOffNote(why, files = true)
+        return
+    }
     var typed by remember(m) { mutableStateOf(m.state.value.text) }
     OutlinedTextField(
         value = typed,

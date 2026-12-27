@@ -266,6 +266,14 @@ class MessageSearchTest {
     }
 
     @Test
+    fun theOtherReasonsOfARefusalAreSaidInTheirOwnWords() = runBlocking<Unit> {
+        val asks = failed(FfiException.Refused(Refusal.MAYBE_ENCRYPTED))
+        assertEquals(SearchFailure(text("e2e.search_asks"), retry = false), asks.state.value.error)
+        val unknown = failed(FfiException.Refused(Refusal.ENCRYPTION_UNKNOWN))
+        assertEquals(SearchFailure(text("e2e.search_unknown"), retry = true), unknown.state.value.error)
+    }
+
+    @Test
     fun aRoomTheUserMayNotReadSaysWhyWithoutRetry() = runBlocking<Unit> {
         val m = failed(FfiException.Refused(Refusal.NOT_ALLOWED))
         assertEquals(SearchFailure(text("mobile.search.not_allowed"), retry = false), m.state.value.error)

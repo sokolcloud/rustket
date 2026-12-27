@@ -11,6 +11,7 @@ import io.github.sokolcloud.rustket.ffi.NewRoom
 import io.github.sokolcloud.rustket.ffi.Reveal
 import io.github.sokolcloud.rustket.ffi.RoomObserver
 import io.github.sokolcloud.rustket.ffi.Rustket
+import io.github.sokolcloud.rustket.ffi.SearchBlock
 import io.github.sokolcloud.rustket.ffi.SearchPage
 import io.github.sokolcloud.rustket.waitUntil
 import java.util.concurrent.ConcurrentHashMap
@@ -219,5 +220,49 @@ class SearchCoreTest {
         kotlinx.coroutines.withTimeout(10_000) { cancelled.await() }
         gate.complete(SearchPage(listOf(hit("late")), null))
         assertFalse(m.state.value.loaded)
+    }
+
+    /** The header's reason reaches the search, the files and the thread list on screen, and its end too. */
+    @Test
+    fun theRoomsWordOnSearchingReachesItsScreens() = runBlocking<Unit> {
+        val id = signedIn()
+        val key = OpenRoom(id, "A")
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        onScreen(id, "A")
+        val plain = timeline(message("m", 5))
+        fun says(why: SearchBlock?, version: ULong) = room("A").publish(
+            plain.copy(version = version, header = plain.header.copy(encryption = plain.header.encryption.copy(search = why))),
+        )
+        says(null, 1uL)
+        core.openMessageSearch(key)
+        val m = core.messageSearch.await("the search") { it?.key == key }!!
+        m.type("hello")
+        assertEquals("hello", core.savedNav().searchText)
+        says(SearchBlock.UNKNOWN, 2uL)
+        m.state.await("said") { it.block == SearchBlock.UNKNOWN }
+        // Words that wait are not written out.
+        assertEquals("", core.savedNav().searchText)
+        says(SearchBlock.ENCRYPTED, 3uL)
+        m.state.await("said") { it.block == SearchBlock.ENCRYPTED && it.text.isEmpty() }
+        says(null, 4uL)
+        m.state.await("the field again") { it.block == null }
+        core.back(Screen.Search(id, "A"))
+
+        core.openThreadList(key, ThreadQuery())
+        val list = core.threadListSession.await("the thread list") { it != null }!!
+        says(SearchBlock.ASKS, 5uL)
+        list.state.await("said") { it.block == SearchBlock.ASKS }
+        says(null, 6uL)
+        list.state.await("the field again") { it.block == null }
+        core.back(Screen.ThreadList(id, "A"))
+
+        core.openDetails(key)
+        core.openPanel(key, PanelKind.FILES)
+        val panel = PanelKey(key, PanelKind.FILES)
+        val files = core.panels.await("the files") { panel in it }[panel] as Pager<*>
+        says(SearchBlock.ENCRYPTED, 7uL)
+        files.state.await("said") { it.block == SearchBlock.ENCRYPTED }
+        says(null, 8uL)
+        files.state.await("the field again") { it.block == null }
     }
 }

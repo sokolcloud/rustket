@@ -189,7 +189,11 @@ fn checks(actor: &Actor, room: u64, text: &str) -> Result<(String, Option<String
             "the search text is longer than 1000 characters",
         ));
     }
-    Ok((rid, (!text.is_empty()).then(|| text.to_owned())))
+    if text.is_empty() {
+        return Ok((rid, None));
+    }
+    encryption::check_search(&actor.ws, &rid)?;
+    Ok((rid, Some(text.to_owned())))
 }
 
 /// `RoomCmd::OpenList`: the list opens (its room kept open), its first
@@ -240,7 +244,8 @@ pub(super) fn open(
     answer(actor, reply, Ok(()));
 }
 
-/// Asks for the list's next page: `Ok(false)` while one loads or at the end.
+/// Asks for the list's next page: `Ok(false)` while one loads or at the end;
+/// refused for a list with a text where the room is not searched.
 fn start(actor: &mut Actor, rid: &str, handle: u64) -> Result<bool, FfiError> {
     let rest = actor.rest.clone();
     let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
@@ -254,6 +259,13 @@ fn start(actor: &mut Actor, rid: &str, handle: u64) -> Result<bool, FfiError> {
     };
     if l.loading.is_some() || l.end {
         return Ok(false);
+    }
+    if l.text.is_some()
+        && let Err(e) = encryption::check_search(&actor.ws, rid)
+    {
+        l.error = Some(ErrorInfo::from(&e));
+        l.dirty = true;
+        return Err(e);
     }
     let Some(rest) = rest else {
         l.error = Some(ErrorInfo::from(&FfiError::NotConnected));
@@ -329,8 +341,17 @@ pub(super) fn page_done(
     l.loading = None;
     l.dirty = true;
     let waiters = std::mem::take(&mut l.waiters);
-    let outcome = match result {
-        Ok(page) => {
+    // The room may have become encrypted meanwhile.
+    let searched = match &l.text {
+        Some(_) => encryption::check_search(ws, rid),
+        None => Ok(()),
+    };
+    let outcome = match (searched, result) {
+        (Err(error), _) => {
+            l.error = Some(ErrorInfo::from(&error));
+            Err(error)
+        }
+        (Ok(()), Ok(page)) => {
             let decrypting = (&actor.e2e.shown, &actor.shared.e2e_files);
             let shown = dto::shown_filter(ws, rid);
             for m in &page.items {
@@ -351,7 +372,7 @@ pub(super) fn page_done(
             l.error = None;
             Ok(true)
         }
-        Err(e) => {
+        (Ok(()), Err(e)) => {
             let error = FfiError::of_action(&e);
             let kind = ErrorInfo::from(&error).kind;
             // Never the search text: the error's address is not logged.
