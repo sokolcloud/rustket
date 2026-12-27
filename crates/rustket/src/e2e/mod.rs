@@ -595,6 +595,20 @@ fn start(s: &mut ServerState, secrets: Option<&Arc<dyn SecretStore>>) {
     shown::keys_changed();
 }
 
+/// The secret store has the keyring again: an account that asks for its E2E
+/// password, or could not read its key, starts anew and finds the key saved
+/// there. Not under an open dialog, where the password may be half typed.
+pub fn read_keys_again(s: &mut ServerState) {
+    let asks = s
+        .e2e
+        .manager()
+        .is_some_and(|m| matches!(m.account_state(), AccountE2eState::EnterPassword { .. }));
+    if (asks || s.e2e.manual_retry_only) && s.e2e.modal.is_none() {
+        // `after_update` starts it.
+        s.e2e.reset();
+    }
+}
+
 /// A realtime event the manager needs that the workspace does not keep:
 /// `{rid}/e2e.keyRequest` (key distribution for that room now).
 pub fn on_event(s: &ServerState, ev: &SessionEvent) {
@@ -1210,6 +1224,29 @@ pub(crate) mod tests {
         let _ = update(&mut s, Message::Retry);
         assert_eq!(starts(&mut rx), 1);
         assert!(!s.e2e.manual_retry_only);
+    }
+
+    #[tokio::test]
+    async fn only_who_misses_a_key_reads_the_store_again() {
+        let mut s = server();
+        let _rx = with_manager(&mut s, shown::tests::locked_manager().await);
+        s.e2e.modal = Some(Modal::EnterPassword {
+            input: Default::default(),
+            busy: false,
+            error: None,
+        });
+        read_keys_again(&mut s);
+        assert!(s.e2e.worker.is_some(), "a password is being typed");
+        s.e2e.modal = None;
+        read_keys_again(&mut s);
+        assert!(s.e2e.worker.is_none());
+        let (ready, ..) = shown::tests::ready_manager_with_key("GENERAL").await;
+        let _rx = with_manager(&mut s, ready);
+        read_keys_again(&mut s);
+        assert!(s.e2e.worker.is_some());
+        s.e2e.manual_retry_only = true;
+        read_keys_again(&mut s);
+        assert!(s.e2e.worker.is_none());
     }
 
     #[tokio::test]

@@ -134,6 +134,30 @@ async fn quitting_waits_for_a_session_that_signs_out() {
     }
 }
 
+/// An agent's sign-out over the socket that gets no answer leaves the time to
+/// revoke the token over REST within what quitting waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_socket_does_not_use_the_time_of_quitting_up() {
+    use crate::workspace::service_sync::tests::{session_of, session_server_with};
+    let server = LoginMock::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, sid) = app(dir.path(), &server);
+    app.revocations.limit = QUIT_REVOKE;
+    let s = app.servers.get_mut(&sid).unwrap();
+    s.workspace.apply_me(User {
+        id: "U1".into(),
+        roles: Some(vec!["livechat-agent".into()]),
+        ..Default::default()
+    });
+    let logouts = std::sync::Arc::default();
+    let url = session_server_with(Some(std::sync::Arc::clone(&logouts))).await;
+    s.session = Some(session_of(&url).await);
+    let task = run(app.logout(&sid, true));
+    quit(&mut app, false);
+    assert_eq!(logouts.load(Ordering::SeqCst), 1);
+    task.await.unwrap();
+}
+
 /// A browser login that was given up while its poll was asking: the login it
 /// brings is being signed out when the program ends.
 #[tokio::test(flavor = "multi_thread")]

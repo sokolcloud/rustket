@@ -17,6 +17,7 @@ mod focus;
 pub mod icon;
 pub mod idle;
 pub mod keyboard_access;
+pub mod keyring;
 pub mod menu_bar;
 pub mod notifications;
 pub mod offline;

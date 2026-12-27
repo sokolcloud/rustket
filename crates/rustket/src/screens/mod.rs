@@ -5,6 +5,7 @@ pub mod add_server;
 pub mod admin;
 pub mod cert;
 pub mod directory;
+pub mod keyring_wait;
 pub mod login;
 pub mod page;
 pub mod policy_block;

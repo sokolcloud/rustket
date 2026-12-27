@@ -101,6 +101,7 @@ impl Saved {
     /// Reads it from the store (blocking).
     pub fn read(store: &dyn rustket_core::secrets::SecretStore) -> Self {
         match store.get(SECRET_KEY) {
+            Ok(None) if store.misses_keyring() => Self::Unreadable,
             Ok(None) => Self::Nothing,
             Ok(Some(text)) => serde_json::from_str(&text)
                 .ok()

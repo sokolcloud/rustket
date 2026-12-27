@@ -232,6 +232,7 @@ impl App {
                 s.start_wait = retry_wait(c);
                 if c.is_connected() {
                     self.images.retry_failed(&sid);
+                    self.owed.soon();
                 }
             }
         }

@@ -5,6 +5,8 @@ use std::future::Future;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use tokio::sync::watch;
+
 /// How long quitting waits. The window does not answer meanwhile.
 const QUIT_REVOKE: Duration = Duration::from_secs(3);
 
@@ -18,6 +20,8 @@ struct Count {
 #[derive(Debug, Clone)]
 pub(crate) struct Revocations {
     count: Arc<Count>,
+    /// Set once the program ends.
+    quit: Arc<watch::Sender<bool>>,
     /// [`QUIT_REVOKE`], but for tests.
     pub(crate) limit: Duration,
 }
@@ -26,6 +30,7 @@ impl Default for Revocations {
     fn default() -> Self {
         Self {
             count: Arc::default(),
+            quit: Arc::new(watch::Sender::new(false)),
             limit: QUIT_REVOKE,
         }
     }
@@ -62,8 +67,18 @@ impl Revocations {
         }
     }
 
+    /// Ends when the program does ([`Self::wait`]): what may precede a
+    /// revocation then leaves it its time.
+    pub(super) fn quitting(&self) -> impl Future<Output = ()> + Send + use<> {
+        let mut quit = self.quit.subscribe();
+        async move {
+            let _ = quit.wait_for(|quit| *quit).await;
+        }
+    }
+
     /// Blocks until none is running, for [`Self::limit`] at most.
     pub(super) fn wait(&self) {
+        self.quit.send_replace(true);
         let running = self.count.running.lock();
         let running = running.unwrap_or_else(PoisonError::into_inner);
         let (left, _) = self

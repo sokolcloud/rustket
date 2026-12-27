@@ -41,19 +41,31 @@ impl AgentSignOut {
     /// `onLogout` hook, which sets the agent not-available with
     /// `livechatStatusSystemModified`, so the next login restores the
     /// availability. Returns whether it succeeded (no REST logout needed then).
-    pub async fn revoke(self, h: &SessionHandle) -> bool {
+    /// Once `quitting` ends it gets [`QUIT_TIMEOUT`] more: the REST logout has
+    /// to fit into what quitting waits.
+    pub async fn revoke(self, h: &SessionHandle, quitting: impl Future<Output = ()>) -> bool {
         if !self.agent {
             return false;
         }
         let call = h.session().call("logout", Vec::new());
-        match tokio::time::timeout(SIGN_OUT_TIMEOUT, call).await {
-            Ok(Ok(_)) => true,
-            Ok(Err(e)) => {
-                tracing::debug!(error = %e, "DDP logout");
+        let hurried = async {
+            quitting.await;
+            tokio::time::sleep(QUIT_TIMEOUT).await;
+        };
+        tokio::select! {
+            r = call => match r {
+                Ok(_) => true,
+                Err(e) => {
+                    tracing::debug!(error = %e, "DDP logout");
+                    false
+                }
+            },
+            () = tokio::time::sleep(SIGN_OUT_TIMEOUT) => {
+                tracing::debug!("DDP logout: timeout");
                 false
             }
-            Err(_) => {
-                tracing::debug!("DDP logout: timeout");
+            () = hurried => {
+                tracing::debug!("DDP logout: no time left");
                 false
             }
         }
@@ -78,6 +90,7 @@ impl AgentSignOut {
 }
 
 const SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(5);
+const QUIT_TIMEOUT: Duration = Duration::from_secs(1);
 
 fn wrap(sid: &ServerId, epoch: u64, t: Task<OMsg>) -> Task<Message> {
     let sid = sid.clone();

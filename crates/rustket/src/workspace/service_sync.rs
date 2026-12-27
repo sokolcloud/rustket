@@ -3396,22 +3396,34 @@ pub(crate) mod tests {
     /// (as `tests/server_policy_flows.rs`): `/api/v1/me`, empty lists, and
     /// the DDP connect, login, subscriptions and method calls.
     pub(crate) async fn session_server() -> rocketchat::ServerUrl {
+        session_server_with(None).await
+    }
+
+    /// ... whose realtime `logout` is never answered, and which counts those
+    /// over REST in `logouts`.
+    pub(crate) async fn session_server_with(
+        logouts: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    ) -> rocketchat::ServerUrl {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(serve_session(stream));
+                tokio::spawn(serve_session(stream, logouts.clone()));
             }
         });
         rocketchat::ServerUrl::parse(&format!("http://127.0.0.1:{port}")).unwrap()
     }
 
-    async fn serve_session(mut stream: tokio::net::TcpStream) {
+    async fn serve_session(
+        mut stream: tokio::net::TcpStream,
+        logouts: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    ) {
         use serde_json::json;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut head = [0u8; 16];
         let n = stream.peek(&mut head).await.unwrap_or(0);
-        if head[..n].starts_with(b"GET /api/") {
+        let api = [&b"GET /api/"[..], b"POST /api/"];
+        if api.iter().any(|start| head[..n].starts_with(start)) {
             let mut req = Vec::new();
             let mut buf = [0u8; 4096];
             while !req.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -3419,6 +3431,9 @@ pub(crate) mod tests {
                     Ok(0) | Err(_) => return,
                     Ok(n) => req.extend_from_slice(&buf[..n]),
                 }
+            }
+            if let (true, Some(n)) = (req.starts_with(b"POST /api/v1/logout"), &logouts) {
+                n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             let body = if req.starts_with(b"GET /api/v1/me") {
                 json!({"_id": "U1", "username": "u1", "success": true})
@@ -3434,11 +3449,15 @@ pub(crate) mod tests {
             let _ = stream.shutdown().await;
             return;
         }
-        serve_ddp(stream).await;
+        serve_calls(stream, logouts.is_some()).await;
     }
 
     /// The realtime side of [`session_server`], on a stream not read yet.
     pub(crate) async fn serve_ddp(stream: tokio::net::TcpStream) {
+        serve_calls(stream, false).await;
+    }
+
+    async fn serve_calls(stream: tokio::net::TcpStream, slow_logout: bool) {
         use iced::futures::{SinkExt, StreamExt};
         use serde_json::json;
         use tokio_tungstenite::tungstenite::Message as Ws;
@@ -3464,6 +3483,7 @@ pub(crate) mod tests {
                 "method" if v["method"] == "login" => Some(
                     json!({"msg": "result", "id": id, "result": {"id": "U1", "token": "T-U1", "type": "resume"}}),
                 ),
+                "method" if slow_logout && v["method"] == "logout" => None,
                 "method" => Some(json!({"msg": "result", "id": id, "result": null})),
                 "sub" => Some(json!({"msg": "ready", "subs": [id]})),
                 _ => None,

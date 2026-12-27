@@ -176,6 +176,8 @@ pub struct ServerState {
     pub focus_retry: Option<std::time::Instant>,
     /// `true` until the token was looked up at startup.
     pub restoring: bool,
+    /// Its saved sign-in waits for the system's keyring (`app::keyring`).
+    pub keyring_wait: bool,
     /// UIKit widget state that holds iced types (modal editors).
     pub uikit: crate::uikit::Local,
     /// End-to-end encryption of this account.
@@ -250,6 +252,7 @@ impl ServerState {
             start_wait: None,
             focus_retry: None,
             restoring: true,
+            keyring_wait: false,
             uikit: crate::uikit::Local::default(),
             e2e: Default::default(),
             cache: Default::default(),

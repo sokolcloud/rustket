@@ -173,6 +173,8 @@ impl Desk {
                 None,
             )),
             tokens: token.into_iter().collect(),
+            unreadable: vec![],
+            refused: false,
             notices: vec![],
             proxy: Default::default(),
         }));

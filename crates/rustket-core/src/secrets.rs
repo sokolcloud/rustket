@@ -128,6 +128,11 @@ pub trait SecretStore: Send + Sync {
     fn list_entries(&self) -> Result<Option<BTreeMap<String, String>>> {
         Ok(None)
     }
+    /// The keyring that holds what earlier runs saved could not be opened: a
+    /// key this store does not have may be there.
+    fn misses_keyring(&self) -> bool {
+        false
+    }
 }
 
 impl<T: SecretStore + ?Sized> SecretStore for Arc<T> {
@@ -142,6 +147,9 @@ impl<T: SecretStore + ?Sized> SecretStore for Arc<T> {
     }
     fn list_entries(&self) -> Result<Option<BTreeMap<String, String>>> {
         (**self).list_entries()
+    }
+    fn misses_keyring(&self) -> bool {
+        (**self).misses_keyring()
     }
 }
 
@@ -389,6 +397,20 @@ impl KeyringStore {
         }
     }
 
+    /// The platform store over a new connection (blocking; asks for no
+    /// unlock). The `keyring` crate connects once per process and keeps a
+    /// failure, so a Secret Service that came up or was restarted later is
+    /// reached only this way.
+    pub fn reopened() -> Result<Self> {
+        #[cfg(not(any(windows, target_os = "macos")))]
+        return on_worker(KEYRING_PROBE_TIMEOUT, || {
+            zbus_secret_service_keyring_store::Store::new().map_err(kr_err)
+        })
+        .map(|store| Self::with_store(store, HashMap::new()));
+        #[cfg(any(windows, target_os = "macos"))]
+        Ok(Self::new())
+    }
+
     /// Whether the platform store can actually store a secret: writes, reads back
     /// and deletes a probe entry (this may show an unlock prompt).
     pub fn probe() -> Result<()> {
@@ -411,9 +433,22 @@ impl KeyringStore {
 
     /// Whether this store can actually store a secret: writes, reads back and
     /// deletes a probe entry (`rustket:probe:<random>` for a supplied store).
+    /// One nobody waits for any more does not start: behind an unanswered
+    /// unlock prompt it would only bring up the next.
     pub fn probe_store(&self) -> Result<()> {
+        self.probe_within(KEYRING_PROBE_TIMEOUT)
+    }
+
+    fn probe_within(&self, timeout: Duration) -> Result<()> {
         let source = self.source.clone();
-        on_worker(KEYRING_PROBE_TIMEOUT, move || source.probe())
+        let waiting = Arc::new(());
+        let waited_for = Arc::downgrade(&waiting);
+        on_worker(timeout, move || {
+            if waited_for.strong_count() == 0 {
+                return Err(SecretError::Timeout);
+            }
+            source.probe()
+        })
     }
 
     /// Deletes every entry of the service [`SERVICE`] from a supplied store,
@@ -1079,14 +1114,17 @@ pub struct SwitchableStore {
     dir: Option<PathBuf>,
     /// Held by the one [`Self::retry_keyring`] that may run at a time.
     retrying: Mutex<()>,
-    /// Keys deleted (and not set again) while in memory: the keyring may still
-    /// hold them, from before the memory phase or from an unfinished retry, so
-    /// [`Self::retry_keyring`] deletes them there before it switches. Changed
-    /// together with the memory store, under the read lock of `current`;
-    /// [`Self::apply_policy`] replaces the memory store without touching it.
+    /// Keys deleted (and not set again) while in memory or on the file: the
+    /// keyring may still hold them, from before that phase or from an
+    /// unfinished retry, so [`Self::retry_keyring`] and
+    /// [`Self::return_to_keyring`] delete them there before they switch.
+    /// Changed together with the store, under the read lock of `current`;
+    /// [`Self::apply_policy`] replaces the store without touching it.
     /// Stale entries are harmless: every reader ignores recorded keys that
-    /// memory holds.
+    /// the store holds.
     deleted: Mutex<BTreeSet<String>>,
+    /// Opened with [`SecretNotice::KeyringTokensUnreachable`].
+    unreachable: bool,
 }
 
 impl std::fmt::Debug for SwitchableStore {
@@ -1096,6 +1134,15 @@ impl std::fmt::Debug for SwitchableStore {
             .field("dir", &self.dir)
             .finish_non_exhaustive()
     }
+}
+
+/// What [`SwitchableStore::return_to_keyring`] moved out of the plaintext file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Returned {
+    pub moved: usize,
+    /// Entries that are in the keyring now but could not be deleted from the
+    /// file.
+    pub left: usize,
 }
 
 /// Result of [`SwitchableStore::apply_policy`].
@@ -1116,13 +1163,19 @@ impl SwitchableStore {
             dir,
             retrying: Mutex::new(()),
             deleted: Mutex::new(BTreeSet::new()),
+            unreachable: false,
         }
     }
 
     /// The result of [`open_default_report`] or [`open_report_with`], with the
     /// file directory the selection was given.
     pub fn opened(o: OpenedSecrets) -> (Self, Vec<SecretNotice>) {
-        (Self::new(o.store, o.backend, o.dir), o.notices)
+        let unreachable = o.notices.contains(&SecretNotice::KeyringTokensUnreachable);
+        let store = Self {
+            unreachable,
+            ..Self::new(o.store, o.backend, o.dir)
+        };
+        (store, o.notices)
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Current> {
@@ -1149,7 +1202,8 @@ impl SwitchableStore {
     /// - `Allowed` while in memory by policy: the entries are written to the
     ///   file store (probed first), which then takes over. A keyring that became
     ///   usable meanwhile is only picked up at the next start
-    ///   ([`Self::retry_keyring`] acts only while the store is still in memory).
+    ///   ([`Self::retry_keyring`] acts only while the store is still in memory)
+    ///   or by [`Self::return_to_keyring`].
     ///
     /// A failure before the swap leaves everything as it was.
     pub fn apply_policy(&self, policy: FilePolicy) -> PolicySwitch {
@@ -1267,8 +1321,33 @@ impl SwitchableStore {
     /// hold are deleted from `store` at once (best effort, see
     /// [`Self::forget_copied`]).
     pub fn retry_keyring(&self, store: KeyringStore) -> Result<bool> {
-        if !self.backend().is_memory() {
-            return Ok(false);
+        self.move_from(store, SecretBackend::is_memory)
+            .map(|moved| moved.is_some())
+    }
+
+    /// The desktop's way back to a keyring that could not be used at the
+    /// start: as [`Self::retry_keyring`], also from the plaintext file, whose
+    /// entries are read back from the keyring before they leave the file. A
+    /// store on the keyring already goes on over `store`, a new connection.
+    pub fn return_to_keyring(&self, store: KeyringStore) -> Result<Returned> {
+        if self.backend() == SecretBackend::Keyring {
+            store.probe_store()?;
+            self.switch_to_keyring(&mut self.write(), store);
+            return Ok(Returned::default());
+        }
+        // `None`: another call switched meanwhile.
+        self.move_from(store, |backend| backend != SecretBackend::Keyring)
+            .map(Option::unwrap_or_default)
+    }
+
+    /// [`Self::retry_keyring`] while the backend is one that `leaves` takes.
+    fn move_from(
+        &self,
+        store: KeyringStore,
+        leaves: fn(SecretBackend) -> bool,
+    ) -> Result<Option<Returned>> {
+        if !leaves(self.backend()) {
+            return Ok(None);
         }
         // Serialises retries: an older round of a second call could otherwise
         // overwrite a newer value in the keyring after the first call switched.
@@ -1284,19 +1363,32 @@ impl SwitchableStore {
         store.probe_store()?;
         let mut copy = KeyringCopy::default();
         for _ in 0..RETRY_ROUNDS {
-            let Some((entries, deleted)) = self.memory_entries()? else {
-                return Ok(false);
+            let Some((entries, deleted)) = self.kept_entries(leaves)? else {
+                return Ok(None);
             };
             if let Err(e) = copy.apply(&store, &entries, &deleted) {
                 // A hung keyring would make every delete wait the full timeout.
                 if !matches!(e, SecretError::Timeout) {
-                    self.forget_copied(&store, &copy.written);
+                    self.forget_copied(&store, &copy.written, leaves);
                 }
                 return Err(e);
             }
+            let from_file = self.backend() == SecretBackend::File;
+            if from_file {
+                // The plaintext copy goes only for one that can be read.
+                for (k, v) in &entries {
+                    if store.get(k)?.as_deref() != Some(v.as_str()) {
+                        return Err(SecretError::Keyring("an entry did not round-trip".into()));
+                    }
+                }
+            }
             let mut cur = self.write();
-            if !cur.backend.is_memory() {
-                return Ok(false);
+            if !leaves(cur.backend) {
+                return Ok(None);
+            }
+            // The policy moved it to the file meanwhile: read back first.
+            if cur.backend == SecretBackend::File && !from_file {
+                continue;
             }
             if !copy.matches(
                 &cur.store.list_entries()?.unwrap_or_default(),
@@ -1304,13 +1396,19 @@ impl SwitchableStore {
             ) {
                 continue;
             }
+            let mut returned = Returned::default();
+            if from_file && cur.backend == SecretBackend::File {
+                returned.moved = entries.len();
+                returned.left = self.empty_file(entries.keys());
+            }
             self.switch_to_keyring(&mut cur, store);
             self.deleted_keys().clear();
-            return Ok(true);
+            tracing::info!("the keyring became usable; the secrets kept meanwhile moved into it");
+            return Ok(Some(returned));
         }
-        self.forget_copied(&store, &copy.written);
+        self.forget_copied(&store, &copy.written, leaves);
         Err(SecretError::Keyring(
-            "the memory entries kept changing while they were copied into the keyring".into(),
+            "the entries kept changing while they were copied into the keyring".into(),
         ))
     }
 
@@ -1318,11 +1416,25 @@ impl SwitchableStore {
         self.deleted.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// The entries of the memory store and the keys deleted while in memory,
-    /// `None` when the store is not in memory.
-    fn memory_entries(&self) -> Result<Option<MemorySnapshot>> {
+    /// Deletes `keys` from the plaintext file, and the file once it is empty;
+    /// returns how many stay.
+    fn empty_file<'a>(&self, keys: impl Iterator<Item = &'a String>) -> usize {
+        let Some(dir) = &self.dir else {
+            return 0;
+        };
+        let file = FileStore::new(dir);
+        let left = keys.filter(|k| file.delete(k).is_err()).count();
+        if let Err(e) = file.remove_if_empty() {
+            tracing::warn!(error = %e, "cannot delete the emptied secret file");
+        }
+        left
+    }
+
+    /// The entries of the store and the keys deleted since the keyring was
+    /// lost, `None` when `leaves` does not take the backend.
+    fn kept_entries(&self, leaves: fn(SecretBackend) -> bool) -> Result<Option<KeptEntries>> {
         let cur = self.read();
-        if !cur.backend.is_memory() {
+        if !leaves(cur.backend) {
             return Ok(None);
         }
         let deleted = self.deleted_keys();
@@ -1337,8 +1449,13 @@ impl SwitchableStore {
     /// stuck keyring costs one timeout, not one per key; the error is only
     /// logged. Correctness does not depend on it: every key it targets is in
     /// the `deleted` record or is rewritten by the next successful retry.
-    fn forget_copied(&self, store: &KeyringStore, written: &BTreeMap<String, String>) {
-        let Ok(Some((entries, deleted))) = self.memory_entries() else {
+    fn forget_copied(
+        &self,
+        store: &KeyringStore,
+        written: &BTreeMap<String, String>,
+        leaves: fn(SecretBackend) -> bool,
+    ) {
+        let Ok(Some((entries, deleted))) = self.kept_entries(leaves) else {
             return;
         };
         let gone: BTreeSet<&String> = written
@@ -1366,12 +1483,11 @@ impl SwitchableStore {
             None => Box::new(store),
         };
         cur.backend = SecretBackend::Keyring;
-        tracing::info!("the keyring became usable; secrets moved from memory into it");
     }
 }
 
-/// The memory entries and the keys deleted while in memory.
-type MemorySnapshot = (BTreeMap<String, String>, BTreeSet<String>);
+/// The entries kept without the keyring and the keys deleted meanwhile.
+type KeptEntries = (BTreeMap<String, String>, BTreeSet<String>);
 
 /// Rounds of [`SwitchableStore::retry_keyring`] before it gives up on memory
 /// entries that keep changing.
@@ -1464,10 +1580,10 @@ impl SecretStore for SwitchableStore {
     }
     fn set(&self, key: &str, value: &str) -> Result<()> {
         let cur = self.read();
-        if !cur.backend.is_memory() {
+        if cur.backend == SecretBackend::Keyring {
             return cur.store.set(key, value);
         }
-        // Held across the memory write (no host call) so that the two change
+        // Held across the write to memory or the file (no host call) so that the two change
         // together for [`Self::retry_keyring`].
         let mut deleted = self.deleted_keys();
         cur.store.set(key, value)?;
@@ -1476,7 +1592,7 @@ impl SecretStore for SwitchableStore {
     }
     fn delete(&self, key: &str) -> Result<()> {
         let cur = self.read();
-        if !cur.backend.is_memory() {
+        if cur.backend == SecretBackend::Keyring {
             return cur.store.delete(key);
         }
         let mut deleted = self.deleted_keys();
@@ -1486,6 +1602,9 @@ impl SecretStore for SwitchableStore {
     }
     fn list_entries(&self) -> Result<Option<BTreeMap<String, String>>> {
         self.read().store.list_entries()
+    }
+    fn misses_keyring(&self) -> bool {
+        self.unreachable && self.backend() != SecretBackend::Keyring
     }
 }
 
@@ -2683,6 +2802,119 @@ mod tests {
             host.stored(),
             entries(&[("rustket:a:u", "A3"), ("rustket:b:u", "B")])
         );
+    }
+
+    /// A start whose keyring, used by the last one, cannot be opened.
+    fn on_the_file(dir: &Path) -> Arc<SwitchableStore> {
+        write_backend_record(dir, SecretBackend::Keyring);
+        let o = select(
+            Some(dir.to_owned()),
+            Err(SecretError::Timeout),
+            FilePolicy::Allowed,
+        );
+        let (sw, _) = SwitchableStore::opened(o);
+        assert_eq!(sw.backend(), SecretBackend::File);
+        assert!(sw.misses_keyring());
+        Arc::new(sw)
+    }
+
+    /// What was written and deleted on the file wins over what the keyring
+    /// holds; the file goes.
+    #[test]
+    fn the_file_goes_back_into_the_keyring() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Hooked::new(|| false);
+        for key in ["anew", "gone", "kept"] {
+            host.keyring().set(key, "old").unwrap();
+        }
+        let sw = on_the_file(dir.path());
+        sw.set("anew", "new").unwrap();
+        sw.set("gone", "short").unwrap();
+        sw.delete("gone").unwrap();
+        assert!(!sw.retry_keyring(host.keyring()).unwrap(), "memory only");
+        let returned = sw.return_to_keyring(host.keyring()).unwrap();
+        assert_eq!(returned, Returned { moved: 1, left: 0 });
+        assert_eq!(host.stored(), entries(&[("anew", "new"), ("kept", "old")]));
+        assert_eq!(sw.get("kept").unwrap().as_deref(), Some("old"));
+        assert!(!dir.path().join(SECRETS_FILE).exists());
+        assert!(!sw.misses_keyring());
+        // On the keyring: another connection to it, nothing is moved.
+        let other = Hooked::new(|| false);
+        other.keyring().set("anew", "there").unwrap();
+        let returned = sw.return_to_keyring(other.keyring()).unwrap();
+        assert_eq!(returned, Returned::default());
+        assert_eq!(sw.get("anew").unwrap().as_deref(), Some("there"));
+    }
+
+    /// An entry written while the others are copied comes along.
+    #[test]
+    fn a_write_during_the_way_back_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let sw = on_the_file(dir.path());
+        sw.set("a", "1").unwrap();
+        let writer = Arc::clone(&sw);
+        let host = Hooked::new(move || {
+            writer.set("a", "2").unwrap();
+            writer.set("b", "3").unwrap();
+            false
+        });
+        assert_eq!(sw.return_to_keyring(host.keyring()).unwrap().moved, 2);
+        assert_eq!(host.stored(), entries(&[("a", "2"), ("b", "3")]));
+    }
+
+    /// The file keeps what the keyring does not give back.
+    #[test]
+    fn the_file_stays_until_its_entries_can_be_read() {
+        /// Takes every value and gives a shorter one out.
+        struct Cutting(MemorySecrets);
+        impl HostSecrets for Cutting {
+            fn get(&self, s: &str, user: &str) -> Result<Option<Vec<u8>>, HostSecretError> {
+                let mut value = self.0.get(s, user)?;
+                if let Some(v) = value.as_mut().filter(|_| !user.contains("probe")) {
+                    v.pop();
+                }
+                Ok(value)
+            }
+            fn set(&self, s: &str, user: &str, value: &[u8]) -> Result<(), HostSecretError> {
+                self.0.set(s, user, value)
+            }
+            fn delete(&self, s: &str, user: &str) -> Result<bool, HostSecretError> {
+                self.0.delete(s, user)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let sw = on_the_file(dir.path());
+        sw.set("a", "12").unwrap();
+        let host: Arc<dyn HostSecrets> = Arc::new(Cutting(MemorySecrets::default()));
+        let store = KeyringStore::with_store(HostStore::credential_store(host), HashMap::new());
+        assert!(sw.return_to_keyring(store).is_err());
+        assert_eq!(sw.backend(), SecretBackend::File);
+        assert_eq!(sw.get("a").unwrap().as_deref(), Some("12"));
+    }
+
+    /// Behind a prompt nobody answers, a probe that was given up asks nothing.
+    #[test]
+    fn a_probe_given_up_does_not_start() {
+        let host = Arc::new(Interfering {
+            inner: Arc::new(MemorySecrets::default()),
+            probe_keys: Mutex::new(Vec::new()),
+        });
+        let store = KeyringStore::with_store(
+            HostStore::credential_store(host.clone() as Arc<dyn HostSecrets>),
+            HashMap::new(),
+        );
+        let (answer, prompt) = mpsc::channel::<()>();
+        let r = on_worker(Duration::from_millis(1), move || {
+            let _ = prompt.recv();
+            Ok(())
+        });
+        assert!(matches!(r, Err(SecretError::Timeout)));
+        let r = store.probe_within(Duration::from_millis(1));
+        assert!(matches!(r, Err(SecretError::Timeout)));
+        answer.send(()).unwrap();
+        // Behind it on the same thread.
+        store.probe_store().unwrap();
+        assert_eq!(host.probe_keys.lock().unwrap().len(), 1);
     }
 
     #[test]

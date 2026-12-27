@@ -654,6 +654,8 @@ impl Env {
                 None,
             )),
             tokens: vec![(sid.clone(), Some("tok".into()))],
+            unreadable: vec![],
+            refused: false,
             notices: vec![],
             proxy: Default::default(),
         }));

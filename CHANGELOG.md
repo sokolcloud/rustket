@@ -162,6 +162,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Desktop app: All unreads, Activity and Later stay quick with many messages: a new
   message draws only its own row, and a room hidden behind such a page is no longer
   built.
+- Desktop app: when the system keyring is locked or not ready at the start, Rustket no
+  longer asks you to sign in again: your accounts wait and sign in once it is unlocked.
+  If nothing happens, press "Try again" (always needed on macOS).
+- Desktop app: a sign-out that could not reach the server, or was cut short by quitting,
+  is finished later, for up to 30 days; if that never succeeds, Rustket tells you. This
+  is not possible with secrets kept in memory only.
 
 ## [0.6.0] - 2026-12-25
 

@@ -179,6 +179,42 @@ app.keyring_unreachable:
   es: "Ahora no se pueden leer los tokens de inicio de sesión, las claves E2E ni la contraseña del proxy guardados en el llavero del sistema; vuelve a iniciar sesión o desbloquea el llavero."
   th: "ขณะนี้อ่านโทเค็นการเข้าสู่ระบบ คีย์ E2E และรหัสผ่านพร็อกซี ที่บันทึกไว้ในที่เก็บรหัสผ่านของระบบไม่ได้ โปรดลงชื่อเข้าใช้อีกครั้งหรือปลดล็อกที่เก็บรหัสผ่าน"
   zh: "目前无法读取保存在系统密钥环中的登录令牌、E2EE 密钥和代理密码，请重新登录或解锁密钥环。"
+app.keyring_wait:
+  en: "Your sign-in to this workspace is saved, but the system keyring is locked or not available yet."
+  ru: "Вход в это рабочее пространство сохранён, но системное хранилище паролей заблокировано или ещё недоступно."
+  es: "Tu inicio de sesión en este espacio de trabajo está guardado, pero el llavero del sistema está bloqueado o aún no está disponible."
+  th: "การเข้าสู่ระบบเวิร์กสเปซนี้ถูกบันทึกไว้แล้ว แต่ที่เก็บรหัสผ่านของระบบถูกล็อกหรือยังไม่พร้อมใช้งาน"
+  zh: "此工作区的登录信息已保存，但系统密钥环已锁定或尚不可用。"
+app.keyring_wait_looks:
+  en: "Rustket signs in by itself once the keyring is unlocked. If it does not, press “Try again”."
+  ru: "Rustket войдёт сам, когда хранилище будет разблокировано. Если этого не произошло, нажмите «Повторить»."
+  es: "Rustket iniciará sesión automáticamente cuando se desbloquee el llavero. Si no lo hace, pulsa «Reintentar»."
+  th: "Rustket จะเข้าสู่ระบบเองเมื่อที่เก็บรหัสผ่านถูกปลดล็อก หากไม่เป็นเช่นนั้น ให้กด “ลองอีกครั้ง”"
+  zh: "密钥环解锁后，Rustket 会自动登录。如果没有自动登录，请点击“重试”。"
+app.keyring_wait_trying:
+  en: "Asking the keyring…"
+  ru: "Запрос к хранилищу паролей…"
+  es: "Consultando el llavero…"
+  th: "กำลังสอบถามที่เก็บรหัสผ่าน…"
+  zh: "正在访问密钥环…"
+app.keyring_wait_refused:
+  en: "The keyring still cannot be read. Unlock it and try again."
+  ru: "Хранилище паролей по-прежнему недоступно. Разблокируйте его и попробуйте снова."
+  es: "Todavía no se puede leer el llavero. Desbloquéalo y vuelve a intentarlo."
+  th: "ยังอ่านที่เก็บรหัสผ่านไม่ได้ โปรดปลดล็อกแล้วลองอีกครั้ง"
+  zh: "仍然无法读取密钥环。请解锁后重试。"
+app.keyring_wait_again:
+  en: "Try again"
+  ru: "Повторить"
+  es: "Reintentar"
+  th: "ลองอีกครั้ง"
+  zh: "重试"
+app.keyring_wait_anew:
+  en: "Sign in anew"
+  ru: "Войти заново"
+  es: "Iniciar sesión de nuevo"
+  th: "เข้าสู่ระบบใหม่"
+  zh: "重新登录"
 app.keyring_migrated:
   en: "%{count} saved secret(s) (login tokens, E2E keys, the proxy password) were moved into the system keyring."
   ru: "Сохранённые секреты (токены входа, ключи E2E, пароль прокси) перенесены в системное хранилище паролей: %{count}."
@@ -215,6 +251,12 @@ app.revoke_failed:
   es: "No se pudo revocar el token en el servidor"
   th: "เพิกถอนโทเค็นบนเซิร์ฟเวอร์ไม่ได้"
   zh: "无法在服务器上吊销令牌"
+app.revoke_given_up:
+  en: "%{server} could not be told of your sign-out for 30 days, so Rustket stops trying. If that sign-in is still listed among the devices of your account there, end it there."
+  ru: "За 30 дней не удалось сообщить серверу %{server} о вашем выходе, и Rustket прекращает попытки. Если этот вход всё ещё есть в списке устройств вашей учётной записи там, завершите его там."
+  es: "Durante 30 días no se pudo comunicar a %{server} que cerraste la sesión, así que Rustket deja de intentarlo. Si esa sesión sigue en la lista de dispositivos de tu cuenta allí, ciérrala allí."
+  th: "แจ้ง %{server} เรื่องการออกจากระบบของคุณไม่ได้เป็นเวลา 30 วัน Rustket จึงหยุดพยายาม หากการเข้าสู่ระบบนั้นยังอยู่ในรายการอุปกรณ์ของบัญชีของคุณที่นั่น โปรดสิ้นสุดที่นั่น"
+  zh: "30 天内一直无法将你的退出通知 %{server}，Rustket 不再尝试。如果该登录仍在你账户的设备列表中，请在那里将其结束。"
 app.token_left_title:
   en: "An access token was left on the server"
   ru: "На сервере остался токен доступа"

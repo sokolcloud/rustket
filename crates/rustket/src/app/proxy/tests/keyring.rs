@@ -166,6 +166,7 @@ impl Run<'_> {
             "proxy_store_file",
             "proxy_store_memory",
             "proxy_no_password",
+            "proxy_password_unreadable",
             "secret_store_loading",
         ] {
             assert_eq!(
@@ -252,7 +253,7 @@ async fn with_a_keyring_that_is_away() {
             home.away(true);
             let mut run = home.start(allowed).await;
             assert_eq!(run.in_force(), None, "{what}");
-            run.says_only("proxy_no_password");
+            run.says_only("proxy_password_unreadable");
             match change {
                 "replace" => {
                     run.save("me", "new").await;

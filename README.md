@@ -425,6 +425,17 @@ the tokens. Turning "Never store secrets in a file" on deletes an existing
 signed in for the current session. When the keyring works again, secrets left
 in the file are moved into it and the file is deleted.
 
+If the keyring is locked or not there yet when Rustket starts, the accounts whose
+sign-in is saved in it wait instead of asking for the password. Rustket looks by
+itself whether it was unlocked (on Linux and the BSDs this shows no unlock prompt;
+on macOS it cannot look without one) and then signs in. If nothing happens after
+you unlocked it, press **Try again**: macOS always needs that, and KWallet may.
+
+When you sign out and the server cannot be told at once (it is away, or you quit
+meanwhile), the token stays in the same secret store under a key of its own until
+the server confirms the sign-out, for at most 30 days; if it never does, Rustket
+tells you. With secrets in memory only nothing is kept after you quit.
+
 Do not delete `cache.sqlite` by hand while it may hold drafts, or messages
 written offline that were not sent yet (those are sent from there once the
 connection is back).

@@ -5336,6 +5336,7 @@ dependencies = [
  "tracing",
  "unicode-properties",
  "url",
+ "zbus-secret-service-keyring-store",
 ]
 
 [[package]]

@@ -51,6 +51,24 @@ impl App {
         store
     }
 
+    /// The keyring gave the password out after the start (`app::keyring`). One entered or
+    /// deleted meanwhile wins; what is signed in connects anew with it.
+    pub(super) fn proxy_password_late(&mut self, read: Saved) {
+        if self.proxy.saved != Saved::Unreadable {
+            return;
+        }
+        self.proxy.saved = if self.config.is_secret_deletion_pending(SECRET_KEY) {
+            Saved::Nothing
+        } else {
+            read
+        };
+        let before = self.proxy.last.clone();
+        self.apply_proxy();
+        if self.proxy.last != before {
+            self.reconnect_signed_in();
+        }
+    }
+
     /// "Retry now": a sign-in the proxy refused is tried again too.
     pub(super) fn retry_connection(&mut self, sid: &ServerId) {
         if let Some(process) = &self.proxy.process {
@@ -149,6 +167,11 @@ impl App {
     fn proxy_changed(&mut self) -> Task<Message> {
         let save = self.save_config();
         self.set_proxy(proxy::choice(&self.config.proxy, &self.proxy.saved));
+        self.reconnect_signed_in();
+        save
+    }
+
+    fn reconnect_signed_in(&mut self) {
         let signed_in: Vec<ServerId> = self
             .servers
             .iter()
@@ -158,7 +181,6 @@ impl App {
         for sid in signed_in {
             self.reconnect(&sid);
         }
-        save
     }
 
     pub(super) fn on_proxy_password_stored(&mut self, r: Result<(), String>) -> Task<Message> {
@@ -342,6 +364,8 @@ mod tests {
                 None,
             )),
             tokens,
+            unreadable: vec![],
+            refused: false,
             notices: vec![],
             proxy,
         }))

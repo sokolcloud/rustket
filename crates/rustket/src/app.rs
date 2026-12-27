@@ -10,10 +10,12 @@ pub(crate) mod drafts;
 mod encrypted_search_tests;
 mod hosted_user;
 mod inbox;
+pub mod keyring;
 mod keys;
 mod later;
 mod links;
 mod mention_groups;
+pub mod owed;
 mod policy_state;
 mod proxy;
 mod quiet;
@@ -255,6 +257,8 @@ pub struct App {
     /// The same instance, for switching its backend at runtime.
     pub secret_switch: Option<Arc<SwitchableStore>>,
     pub secret_backend: Option<SecretBackend>,
+    /// The wait for a keyring that could not be read (`app::keyring`).
+    pub(crate) keyring: keyring::Wait,
     /// Token writes and purges, one at a time (`app::secret_writes`).
     secret_writes: secret_writes::SecretWrites,
     /// The proxy setting (`crate::proxy`).
@@ -300,6 +304,8 @@ pub struct App {
     /// The tokens read from the secret store while the terms wait for
     /// acceptance (`App::start_workspaces`).
     boot_tokens: Option<BTreeMap<ServerId, Option<String>>>,
+    /// Those of them whose saved token could not be read.
+    boot_unreadable: Vec<ServerId>,
     /// The saved accounts were started (`App::start_workspaces`).
     booted: bool,
     open_urls: bool,
@@ -312,6 +318,8 @@ pub struct App {
     unconfirmed: Vec<session::Unconfirmed>,
     /// What quitting waits for ([`Self::before_exit`]).
     pub(crate) revocations: revocations::Revocations,
+    /// Sign-outs the server has not confirmed (`app::owed`).
+    owed: owed::Owed,
     /// Servers removed in this run.
     former: Vec<answers::Former>,
     save_stamp: u64,
@@ -479,6 +487,7 @@ impl App {
             secrets: None,
             secret_switch: None,
             secret_backend: None,
+            keyring: keyring::Wait::new(flags.secrets),
             secret_writes: secret_writes::SecretWrites::default(),
             proxy: crate::proxy::Proxy {
                 process: flags.desktop.then(crate::proxy::process),
@@ -507,6 +516,7 @@ impl App {
             listener: flags.listener.clone(),
             queued_links: flags.urls.clone(),
             boot_tokens: None,
+            boot_unreadable: Vec::new(),
             booted: false,
             open_urls: flags.open_urls,
             secrets_mode: flags.secrets,
@@ -514,6 +524,7 @@ impl App {
             confirm_queue: VecDeque::new(),
             unconfirmed: Vec::new(),
             revocations: Default::default(),
+            owed: Default::default(),
             former: Vec::new(),
             save_stamp: 0,
             window_stamp: 0,
@@ -1042,7 +1053,12 @@ impl App {
         let confirm = self.show_next_confirmation();
         let unused = self.sign_out_unconfirmed();
         let unread = self.unread_hook();
-        let unread = Task::batch([unread, self.omni_after_update()]);
+        let unread = Task::batch([
+            unread,
+            self.omni_after_update(),
+            self.keyring_after_update(),
+            self.owed_after_update(),
+        ]);
         self.drop_orphaned_read_all();
         // The frame to come may show less: looked at once after it.
         if !flushes && self.images.is_crowded() {
@@ -1097,6 +1113,7 @@ impl App {
                     crate::cache::store_drafts(self);
                 } else if self.desktop.focused {
                     self.on_focus_gained();
+                    return Task::batch([desktop, self.look_at_keyring_on_focus()]);
                 }
                 desktop
             }
@@ -1164,6 +1181,8 @@ impl App {
             Message::LaunchAtLoginApplied(on, r) => self.on_launch_at_login(on, r),
             Message::AutostartShared(paths) => self.on_autostart_shared(&paths),
             Message::ServerTokenRead(sid, uid, creds) => self.on_server_token(sid, uid, creds),
+            Message::Keyring(m) => self.on_keyring(m),
+            Message::Owed(m) => self.on_owed(m),
             Message::Login(sid, m) => self.on_login(sid, m),
             Message::Rail(m) if !self.may_leave(Message::Rail(m.clone())) => Task::none(),
             Message::Rail(m) => match m {

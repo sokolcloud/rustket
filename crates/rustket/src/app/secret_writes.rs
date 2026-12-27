@@ -156,11 +156,19 @@ impl App {
         Task::none()
     }
 
-    /// The purge of the keys pending now; `None` when there is nothing to
+    /// The purge of the keys pending now, but for a token whose server is
+    /// still to be told of it; `None` when there is nothing to
     /// delete or no store yet.
-    fn purge_task(&self) -> Option<Task<Message>> {
+    fn purge_task(&mut self) -> Option<Task<Message>> {
         let mut keys = self.config.pending_secret_deletions.clone();
         let store = self.secrets.clone()?;
+        let durable = self.secret_backend == Some(SecretBackend::Keyring);
+        if durable {
+            // Their tokens are still to be read, and their servers told. The
+            // file has none of these: what it holds is of a newer sign-in.
+            let unread: Vec<_> = self.keyring.left_keys().collect();
+            keys.retain(|key| !unread.contains(key));
+        }
         // In memory is the new password; the old one is where only the keyring can delete it.
         if self.secret_backend.is_some_and(SecretBackend::is_memory)
             && self.proxy.saved.secret().is_some()
@@ -170,9 +178,12 @@ impl App {
         if keys.is_empty() {
             return None;
         }
-        let durable = self.secret_backend == Some(SecretBackend::Keyring);
+        // A token to revoke is written down before the account's own copy goes.
+        let own_copies = self.owed_copies();
         Some(Task::perform(
             async move {
+                let own_copies = own_copies.await;
+                keys.retain(|key| !own_copies.contains(key));
                 tokio::task::spawn_blocking(move || purge_secrets(store.as_ref(), &keys, durable))
                     .await
                     .unwrap_or_else(|e| SecretPurge {

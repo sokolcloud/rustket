@@ -129,6 +129,8 @@ impl Rig {
         let _ = app.update(Message::SecretsReady(SecretsReady {
             store: Arc::new(store),
             tokens: vec![(sid.clone(), Some(TOKEN.into()))],
+            unreadable: vec![],
+            refused: false,
             notices: vec![],
             proxy: Default::default(),
         }));

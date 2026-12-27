@@ -50,6 +50,8 @@ fn signed_out(dir: &std::path::Path, p: Arc<Policy>) -> (App, ServerId) {
             None,
         )),
         tokens: vec![],
+        unreadable: vec![],
+        refused: false,
         notices: vec![],
         proxy: Default::default(),
     }));

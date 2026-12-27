@@ -24,6 +24,10 @@ pub struct SecretsReady {
     pub store: Arc<SwitchableStore>,
     /// `(server, token)` for every server with a stored user id.
     pub tokens: Vec<(ServerId, Option<String>)>,
+    /// Those of `tokens` whose saved token the store could not give out.
+    pub unreadable: Vec<ServerId>,
+    /// The keyring was asked and refused one of the reads, not by its time limit.
+    pub refused: bool,
     /// Localised notices from opening the store (fallbacks, migrations).
     pub notices: Vec<String>,
     /// The proxy's password.
@@ -35,6 +39,7 @@ impl std::fmt::Debug for SecretsReady {
         f.debug_struct("SecretsReady")
             .field("backend", &self.store.backend())
             .field("tokens", &self.tokens.len())
+            .field("unreadable", &self.unreadable.len())
             .finish()
     }
 }
@@ -116,9 +121,13 @@ pub enum Message {
     /// change: the paths.
     AutostartShared(Vec<String>),
     /// The stored token of a server the policy allowed again was read
-    /// (`None`: none stored or unreadable): server, the user id it was read
+    /// (`None`: none stored): server, the user id it was read
     /// for, the credentials.
     ServerTokenRead(ServerId, String, Option<rocketchat::Credentials>),
+    /// Sign-outs the server has not confirmed (`app::owed`).
+    Owed(crate::app::owed::Msg),
+    /// The wait for the system's keyring (`app::keyring`).
+    Keyring(crate::app::keyring::Msg),
     Login(ServerId, login::Message),
     Rail(rail::Message),
     TitleBar(titlebar::Message),
@@ -395,6 +404,7 @@ impl Message {
             | Self::SidebarThreadDone(..)
             | Self::SidebarFavoriteDone(..) => Tie::Answer,
             Self::ServerTokenRead(..)
+            | Self::Keyring(..)
             | Self::UiKit(..)
             | Self::Omni(..)
             | Self::Threads(..)
@@ -428,6 +438,7 @@ impl Message {
             | Self::Cache(..)
             | Self::E2e(..) => Tie::Own,
             Self::LoggedOut(..)
+            | Self::Owed(..)
             | Self::TokenStored(..)
             | Self::SecretsPurged(..)
             | Self::TokenRevoked(..) => Tie::Ended,

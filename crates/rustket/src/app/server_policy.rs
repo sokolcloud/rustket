@@ -9,8 +9,7 @@ use crate::i18n::t;
 use iced::Task;
 use rocketchat::{Credentials, ServerUrl};
 use rustket_core::ServerId;
-use rustket_core::accounts::late_token;
-use rustket_core::secrets::secret_key;
+use rustket_core::accounts::{SavedToken, is_signed_out, late_token, read_token};
 use rustket_core::workspace::ConnectionState;
 use rustket_ui::widget::BannerKind;
 
@@ -166,7 +165,8 @@ impl App {
             // Never touches a session that exists or is starting
             // (`ServerState::set_pins_allowed`).
             let kept_pins = s.set_pins_allowed(servers::pins_allowed(&policy, &s.url));
-            let running = s.credentials.is_some() || s.login.is_some() || s.restoring;
+            let running =
+                s.credentials.is_some() || s.login.is_some() || s.restoring || s.keyring_wait;
             if suspended && running {
                 tracing::info!(server = %sid, "server suspended by the policy");
                 tasks.push(self.suspend_server(&sid));
@@ -265,6 +265,7 @@ impl App {
         }
         s.login = None;
         s.restoring = false;
+        s.keyring_wait = false;
         s.pending_room = None;
         let close = match handle {
             Some(h) => Task::perform(async move { h.session().close().await }, |()| Message::Noop),
@@ -306,22 +307,31 @@ impl App {
         if let Some(s) = self.servers.get_mut(&sid) {
             s.restoring = true;
         }
-        let key = secret_key(&sid, &uid);
-        let user = uid.clone();
+        let (server, user) = (sid.clone(), uid.clone());
+        // A locked keyring is waited for (`app::keyring`), not asked.
+        let may_ask = self.may_ask_store(true);
         Task::perform(
             async move {
-                tokio::task::spawn_blocking(move || {
-                    store.get(&key).unwrap_or_else(|e| {
-                        tracing::warn!(error = %e, "cannot read token");
-                        None
-                    })
-                })
-                .await
-                .ok()
-                .flatten()
-                .map(|token| Credentials::new(user, token))
+                if !may_ask.await {
+                    return SavedToken::Unreadable { timed_out: false };
+                }
+                tokio::task::spawn_blocking(move || read_token(store.as_ref(), &server, &user))
+                    .await
+                    .unwrap_or(SavedToken::Missing)
             },
-            move |creds| Message::ServerTokenRead(sid.clone(), uid.clone(), creds),
+            move |token| {
+                let creds = match token {
+                    SavedToken::Found(token) => Some(Credentials::new(uid.clone(), token)),
+                    SavedToken::Missing => None,
+                    SavedToken::Unreadable { .. } => {
+                        return Message::Keyring(super::keyring::Msg::Unread(
+                            sid.clone(),
+                            uid.clone(),
+                        ));
+                    }
+                };
+                Message::ServerTokenRead(sid.clone(), uid.clone(), creds)
+            },
         )
     }
 
@@ -337,21 +347,30 @@ impl App {
         let same_user =
             self.config.server(&sid).and_then(|e| e.user_id.as_deref()) == Some(uid.as_str());
         let suspended = self.is_suspended(&sid);
+        let mut ended = Task::none();
+        if let Some(c) = &creds
+            && same_user
+            && is_signed_out(&self.config, &sid, &uid)
+        {
+            ended = self.end_signed_out(&sid, &uid, &c.auth_token);
+            ended = Task::batch([ended, self.purge_pending_secrets()]);
+        }
         let creds = late_token(&self.config, &sid, &uid, creds);
         let Some(s) = self.servers.get_mut(&sid) else {
-            return Task::none();
+            return ended;
         };
         if suspended || !same_user || !s.restoring || s.credentials.is_some() || s.login.is_some() {
-            return Task::none();
+            return ended;
         }
         match creds {
             Some(c) => {
+                self.keyring.signed_in(&sid);
                 s.restoring = false;
                 s.credentials = Some(c);
                 s.workspace.apply_connection(ConnectionState::Connecting);
                 Task::none()
             }
-            None => self.show_login(&sid, None),
+            None => Task::batch([ended, self.show_login(&sid, None)]),
         }
     }
 
@@ -466,6 +485,8 @@ mod tests {
                 None,
             )),
             tokens: vec![(sid.clone(), Some("T-U1".into()))],
+            unreadable: vec![],
+            refused: false,
             notices: vec![],
             proxy: Default::default(),
         }));
@@ -528,6 +549,8 @@ mod tests {
                 None,
             )),
             tokens,
+            unreadable: vec![],
+            refused: false,
             notices: vec![],
             proxy: Default::default(),
         }));

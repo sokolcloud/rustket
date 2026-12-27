@@ -777,7 +777,7 @@ entered for. Without a usable keyring it goes, like the sign-in tokens, into a f
 not encrypted; where `AllowSecretsFile` is `false`, or the user chose "Never store secrets in
 a file", it stays in memory and is entered again after each start. When a password is
 replaced or deleted while the keyring is locked or away, the old one is not used again and is
-deleted from the keyring at a later start. With As in the system or No proxy the password
+deleted from the keyring once it can be used, at the latest at a later start. With As in the system or No proxy the password
 stays saved; the card says so and has a button that deletes it.
 
 Rustket never writes the password into `config.toml`. If somebody writes one there by hand, as

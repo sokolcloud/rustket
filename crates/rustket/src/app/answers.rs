@@ -16,9 +16,10 @@ use crate::screens::{login, settings};
 
 /// Where a removed server was: a token it still sends is revoked there.
 pub(super) struct Former {
-    id: ServerId,
-    url: ServerUrl,
+    pub(super) id: ServerId,
+    pub(super) url: ServerUrl,
     tls: TlsContext,
+    pub(super) pins: Vec<(String, rocketchat::tls::Fingerprint)>,
     name: String,
 }
 
@@ -132,6 +133,7 @@ impl App {
                 id: sid.clone(),
                 url: s.url.clone(),
                 tls: s.tls.clone(),
+                pins: s.pins.clone(),
                 name: s.name.clone(),
             });
         }

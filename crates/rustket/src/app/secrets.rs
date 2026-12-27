@@ -7,7 +7,10 @@ use std::sync::Arc;
 use crate::i18n::t;
 use iced::Task;
 use rustket_core::ServerId;
-use rustket_core::accounts::{Restore, drop_signed_out, read_tokens, restore};
+use rustket_core::accounts::{
+    Restore, account_secret_keys, drop_signed_out, is_signed_out, read_tokens, restore,
+};
+use rustket_core::config::TokenKind;
 use rustket_core::e2e::E2E_SECRET_PREFIX;
 use rustket_core::policy::LockedPref;
 use rustket_core::secrets::{
@@ -71,19 +74,56 @@ impl App {
         }
         // A token of a signed-out account (its delete did not reach this
         // store) is not a login. Decided now: the purge below may clear the
-        // pending deletion before the accounts start.
+        // pending deletion before the accounts start. It is written down as
+        // owed before that purge deletes it, which the start does not wait for.
+        for (sid, token) in &s.tokens {
+            let uid = self.config.server(sid).and_then(|e| e.user_id.clone());
+            if let (Some(uid), Some(token)) = (uid, token)
+                && is_signed_out(&self.config, sid, &uid)
+            {
+                tasks.push(self.end_signed_out(sid, &uid, token));
+            }
+        }
+        for sid in &s.unreadable {
+            if let Some(uid) = self.config.server(sid).and_then(|e| e.user_id.clone()) {
+                self.leave_signed_out(sid, uid);
+            }
+        }
+        self.keyring.refused_at_start(s.refused);
         let tokens = drop_signed_out(&self.config, s.tokens);
         self.boot_tokens = Some(tokens);
+        self.boot_unreadable = self.with_saved_sign_in(s.unreadable);
         if moving {
             tasks.push(self.apply_secrets_file_policy(self.config.ui.secrets_memory_only, false));
         }
         tasks.push(self.purge_pending_secrets());
         // Before anything connects.
         tasks.push(self.on_proxy_password(s.proxy));
+        self.keyring.proxy_waits = self.proxy.saved == crate::proxy::Saved::Unreadable;
         #[cfg(feature = "self-update")]
         tasks.push(crate::updater::app::boot(self));
         tasks.push(self.start_workspaces());
         Task::batch(tasks)
+    }
+
+    /// The saved `token` of `uid`, who signed out, was still found: it is to
+    /// be deleted, and ended on its server unless signing out leaves it valid
+    /// there (`App::logout`).
+    pub(super) fn end_signed_out(
+        &mut self,
+        sid: &ServerId,
+        uid: &str,
+        token: &str,
+    ) -> Task<Message> {
+        for key in account_secret_keys(sid, uid) {
+            self.config.mark_secret_deletion(&key);
+        }
+        let kind = self.config.server(sid).and_then(|e| e.token_kind);
+        let owed = match kind {
+            Some(TokenKind::Login) => self.owe_saved(sid, uid, token),
+            _ => Task::none(),
+        };
+        Task::batch([owed, self.save_config_unasked()])
     }
 
     /// The warning that secrets are stored in an unencrypted file.
@@ -129,6 +169,7 @@ impl App {
 
     fn start_accounts(&mut self, tokens: BTreeMap<ServerId, Option<String>>) -> Task<Message> {
         let mut tasks = Vec::new();
+        let unreadable = std::mem::take(&mut self.boot_unreadable);
         let sids: Vec<ServerId> = self.servers.keys().cloned().collect();
         for sid in sids {
             // Suspended by the policy: no session, no login, no token read.
@@ -139,7 +180,7 @@ impl App {
                 continue;
             }
             let uid = self.config.server(&sid).and_then(|e| e.user_id.clone());
-            match restore(uid, &tokens, &sid) {
+            match restore(uid, &tokens, &unreadable, &sid) {
                 Restore::SignIn(credentials) => {
                     if let Some(st) = self.servers.get_mut(&sid) {
                         st.restoring = false;
@@ -151,6 +192,7 @@ impl App {
                 Restore::ReadToken(uid) => {
                     tasks.push(self.read_server_token(sid, uid));
                 }
+                Restore::Wait => self.wait_for_keyring(&sid),
                 Restore::ShowLogin => tasks.push(self.show_login(&sid, None)),
             }
         }
@@ -273,11 +315,20 @@ impl App {
         error: Option<String>,
     ) -> Task<Message> {
         self.secrets_switching = false;
+        // The keyring came back while the store switched.
+        let backend = match &self.secret_switch {
+            Some(store) if store.backend() == SecretBackend::Keyring => SecretBackend::Keyring,
+            _ => backend,
+        };
         let by_user = std::mem::take(&mut self.secrets_switch_by_user);
         let moved = self.secret_backend.replace(backend) != Some(backend);
         let locked = self.policy.locks(LockedPref::SecretsMemoryOnly);
         let mut tasks = Vec::new();
         if moved {
+            if backend.is_memory() {
+                // The program's end is the end of what waits in memory.
+                self.owed.at_once();
+            }
             tasks.push(self.proxy_password_moved());
         }
         let mut rolled_back = false;
@@ -412,6 +463,8 @@ pub(super) fn not_opened() -> SecretsReady {
             None,
         )),
         tokens: Vec::new(),
+        unreadable: Vec::new(),
+        refused: false,
         notices: Vec::new(),
         proxy: crate::proxy::Saved::Unreadable,
     }
@@ -424,15 +477,18 @@ pub(super) fn read_secrets(
     wanted: Vec<(ServerId, String)>,
     proxy: bool,
 ) -> SecretsReady {
-    let tokens = read_tokens(&store, wanted);
+    let saved = read_tokens(&store, wanted);
     let proxy = if proxy {
         crate::proxy::Saved::read(&store)
     } else {
         crate::proxy::Saved::Nothing
     };
+    let unread = !saved.unreadable.is_empty() || proxy == crate::proxy::Saved::Unreadable;
     SecretsReady {
+        refused: unread && !saved.timed_out && !store.misses_keyring(),
         store: Arc::new(store),
-        tokens,
+        tokens: saved.tokens,
+        unreadable: saved.unreadable,
         notices,
         proxy,
     }
@@ -468,6 +524,8 @@ mod policy_tests {
             let _ = app.on_secrets_ready(SecretsReady {
                 store: Arc::new(store),
                 tokens: Vec::new(),
+                unreadable: vec![],
+                refused: false,
                 notices: notice_text(&notice, backend).into_iter().collect(),
                 proxy: Default::default(),
             });

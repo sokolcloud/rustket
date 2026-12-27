@@ -104,6 +104,8 @@ fn app_with(names: &[&str]) -> (App, Vec<ServerId>) {
             None,
         )),
         tokens: vec![],
+        unreadable: vec![],
+        refused: false,
         notices: vec![],
         proxy: Default::default(),
     }));

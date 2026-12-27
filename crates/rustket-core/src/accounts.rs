@@ -78,26 +78,82 @@ pub fn purge_secrets(store: &dyn SecretStore, keys: &[String], durable: bool) ->
     out
 }
 
-/// Reads the token of every `(server, user id)` in `wanted` (blocking). A
-/// token that cannot be read counts as missing.
-pub fn read_tokens(
-    store: &dyn SecretStore,
-    wanted: Vec<(ServerId, String)>,
-) -> Vec<(ServerId, Option<String>)> {
-    wanted
-        .into_iter()
-        .map(|(sid, uid)| {
-            let token = store.get(&secret_key(&sid, &uid)).unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "cannot read token");
+/// What the store says about a saved token. No `Debug`: it carries the token.
+pub enum SavedToken {
+    Found(String),
+    Missing,
+    /// The store did not answer, or the keyring that may hold it could not be
+    /// opened.
+    Unreadable {
+        timed_out: bool,
+    },
+}
+
+/// Reads the token of `uid` on `sid` (blocking).
+pub fn read_token(store: &dyn SecretStore, sid: &ServerId, uid: &str) -> SavedToken {
+    match store.get(&secret_key(sid, uid)) {
+        Ok(Some(token)) => SavedToken::Found(token),
+        Ok(None) if store.misses_keyring() => SavedToken::Unreadable { timed_out: false },
+        Ok(None) => SavedToken::Missing,
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot read token");
+            SavedToken::Unreadable {
+                timed_out: matches!(e, SecretError::Timeout),
+            }
+        }
+    }
+}
+
+/// The tokens read by [`read_tokens`].
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SavedTokens {
+    /// Every server asked for, in the order asked.
+    pub tokens: Vec<(ServerId, Option<String>)>,
+    /// Those of [`SavedToken::Unreadable`].
+    pub unreadable: Vec<ServerId>,
+    /// One of them took too long: it may wait for the person's answer.
+    pub timed_out: bool,
+}
+
+/// Reads the token of every `(server, user id)` in `wanted` (blocking).
+pub fn read_tokens(store: &dyn SecretStore, wanted: Vec<(ServerId, String)>) -> SavedTokens {
+    let mut out = SavedTokens::default();
+    for (sid, uid) in wanted {
+        let token = match read_token(store, &sid, &uid) {
+            SavedToken::Found(token) => Some(token),
+            SavedToken::Missing => None,
+            SavedToken::Unreadable { timed_out } => {
+                out.timed_out |= timed_out;
+                out.unreadable.push(sid.clone());
                 None
-            });
-            (sid, token)
-        })
-        .collect()
+            }
+        };
+        out.tokens.push((sid, token));
+    }
+    out
+}
+
+/// Whether the account `uid` of `sid` has a saved sign-in, as far as the
+/// config knows: it did not sign out.
+pub fn has_saved_sign_in(config: &AppConfig, sid: &ServerId, uid: &str) -> bool {
+    config
+        .server(sid)
+        .is_some_and(|e| e.user_id.as_deref() == Some(uid))
+        && !is_signed_out(config, sid, uid)
+}
+
+/// Whether the account `uid` of `sid` signed out: a token of it that is still
+/// found is no login. An older Rustket leaves `signed_out` standing when it
+/// signs in, so whoever used one in between signs in once more.
+pub fn is_signed_out(config: &AppConfig, sid: &ServerId, uid: &str) -> bool {
+    config
+        .server(sid)
+        .is_some_and(|e| e.user_id.as_deref() == Some(uid) && e.signed_out)
+        || config.is_secret_deletion_pending(&secret_key(sid, uid))
 }
 
 /// A token of a signed-out account (its delete did not reach this store) is
-/// not a login: drops the tokens whose secret deletion is pending in `config`.
+/// not a login: drops those of [`is_signed_out`].
 pub fn drop_signed_out(
     config: &AppConfig,
     tokens: Vec<(ServerId, Option<String>)>,
@@ -108,7 +164,7 @@ pub fn drop_signed_out(
             let signed_out = config
                 .server(&sid)
                 .and_then(|e| e.user_id.as_deref())
-                .is_some_and(|uid| config.is_secret_deletion_pending(&secret_key(&sid, uid)));
+                .is_some_and(|uid| is_signed_out(config, &sid, uid));
             (sid, token.filter(|_| !signed_out))
         })
         .collect()
@@ -122,32 +178,36 @@ pub enum Restore {
     /// Not read at start (suspended then): read the token of this user id now
     /// and pass it through [`late_token`].
     ReadToken(String),
+    /// Its token is saved where nothing can be read now: wait for the store.
+    Wait,
     ShowLogin,
 }
 
 /// The token read for [`Restore::ReadToken`]: `creds` is a login only when
-/// it belongs to `uid` and the account did not sign out meanwhile (a pending
-/// deletion of its token, as [`drop_signed_out`] checks at start).
+/// it belongs to `uid` and the account did not sign out
+/// ([`is_signed_out`], as [`drop_signed_out`] checks at start).
 pub fn late_token(
     config: &AppConfig,
     sid: &ServerId,
     uid: &str,
     creds: Option<Credentials>,
 ) -> Option<Credentials> {
-    let signed_out = config.is_secret_deletion_pending(&secret_key(sid, uid));
+    let signed_out = is_signed_out(config, sid, uid);
     creds.filter(|c| !signed_out && c.user_id == uid)
 }
 
 /// Decides how server `sid` with the saved user id `uid` starts, given the
-/// `tokens` read at start.
+/// `tokens` read at start and the accounts whose saved one was `unreadable`.
 pub fn restore(
     uid: Option<String>,
     tokens: &BTreeMap<ServerId, Option<String>>,
+    unreadable: &[ServerId],
     sid: &ServerId,
 ) -> Restore {
     let token = tokens.get(sid).cloned().flatten();
     match (uid, token) {
         (Some(uid), Some(token)) => Restore::SignIn(Credentials::new(uid, token)),
+        (Some(_), None) if unreadable.contains(sid) => Restore::Wait,
         (Some(uid), None) if !tokens.contains_key(sid) => Restore::ReadToken(uid),
         _ => Restore::ShowLogin,
     }
@@ -259,10 +319,10 @@ mod tests {
         }
     }
 
-    /// A failed read is a missing token; the other servers keep theirs, in
+    /// A failed read is no missing token; the other servers keep theirs, in
     /// the order asked.
     #[test]
-    fn read_tokens_treats_a_failed_read_as_missing() {
+    fn read_tokens_tells_a_failed_read_from_a_missing_token() {
         let (a, b, c) = (
             ServerId("a".into()),
             ServerId("b".into()),
@@ -282,7 +342,56 @@ mod tests {
                 (c.clone(), "U3".into()),
             ],
         );
-        assert_eq!(got, [(a, Some("T1".into())), (b, None), (c, None)]);
+        assert_eq!(
+            got.tokens,
+            [(a, Some("T1".into())), (b.clone(), None), (c, None)]
+        );
+        assert_eq!(got.unreadable, [b]);
+    }
+
+    /// Behind a keyring that could not be opened every absent token may be
+    /// there.
+    #[test]
+    fn an_absent_token_may_be_in_the_keyring_that_is_missed() {
+        struct Fallback(MemoryStore);
+        impl SecretStore for Fallback {
+            fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+                self.0.get(key)
+            }
+            fn set(&self, key: &str, value: &str) -> Result<(), SecretError> {
+                self.0.set(key, value)
+            }
+            fn delete(&self, key: &str) -> Result<(), SecretError> {
+                self.0.delete(key)
+            }
+            fn misses_keyring(&self) -> bool {
+                true
+            }
+        }
+        let (a, b) = (ServerId("a".into()), ServerId("b".into()));
+        let store = Fallback(MemoryStore::new());
+        store.set(&secret_key(&a, "U1"), "T1").unwrap();
+        let wanted = vec![(a.clone(), "U1".into()), (b.clone(), "U2".into())];
+        let got = read_tokens(&std::sync::Arc::new(store), wanted.clone());
+        assert_eq!(got.tokens, [(a, Some("T1".into())), (b.clone(), None)]);
+        assert_eq!(got.unreadable, [b]);
+        assert!(
+            read_tokens(&MemoryStore::new(), wanted)
+                .unreadable
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_signed_out_account_has_no_saved_sign_in() {
+        let (mut config, sid) = config_with(Some("U1"));
+        assert!(has_saved_sign_in(&config, &sid, "U1"));
+        assert!(!has_saved_sign_in(&config, &sid, "U2"));
+        config.mark_secret_deletion(&secret_key(&sid, "U1"));
+        assert!(!has_saved_sign_in(&config, &sid, "U1"));
+        config.clear_secret_deletions(&[secret_key(&sid, "U1")]);
+        config.server_mut(&sid).unwrap().signed_out = true;
+        assert!(!has_saved_sign_in(&config, &sid, "U1"));
     }
 
     fn config_with(user: Option<&str>) -> (AppConfig, ServerId) {
@@ -347,21 +456,28 @@ mod tests {
         let unread = BTreeMap::new();
 
         assert_eq!(
-            restore(Some("U1".into()), &read, &sid),
+            restore(Some("U1".into()), &read, &[], &sid),
             Restore::SignIn(Credentials::new("U1", "T1"))
         );
         // Read at start, no token: the login screen.
         assert_eq!(
-            restore(Some("U1".into()), &missing, &sid),
+            restore(Some("U1".into()), &missing, &[], &sid),
             Restore::ShowLogin
         );
+        // The token may be there, the store did not say.
+        let locked = [sid.clone()];
+        assert_eq!(
+            restore(Some("U1".into()), &missing, &locked, &sid),
+            Restore::Wait
+        );
+        assert_eq!(restore(None, &missing, &locked, &sid), Restore::ShowLogin);
         // Not read at start: read it now.
         assert_eq!(
-            restore(Some("U1".into()), &unread, &sid),
+            restore(Some("U1".into()), &unread, &[], &sid),
             Restore::ReadToken("U1".into())
         );
         // No saved account: the login screen, whatever was read.
-        assert_eq!(restore(None, &read, &sid), Restore::ShowLogin);
-        assert_eq!(restore(None, &unread, &sid), Restore::ShowLogin);
+        assert_eq!(restore(None, &read, &[], &sid), Restore::ShowLogin);
+        assert_eq!(restore(None, &unread, &[], &sid), Restore::ShowLogin);
     }
 }

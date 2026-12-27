@@ -30,6 +30,10 @@ libc = "0.2.191"
 directories = "6.0.0"
 keyring = "4.2.0"
 
+# The store `keyring` uses there, for a connection after the first one (`KeyringStore::reopened`).
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+zbus-secret-service-keyring-store = "1.0.1"
+
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1", features = ["time"] }
 

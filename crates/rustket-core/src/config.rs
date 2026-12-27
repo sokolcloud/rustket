@@ -33,6 +33,8 @@ pub const CONFIG_FILE: &str = "config.toml";
 pub const CONFIG_VERSION: u32 = 1;
 /// Maximum length of [`AppConfig::recent_emoji`].
 pub const MAX_RECENT_EMOJI: usize = 36;
+/// Maximum length of [`AppConfig::owed_revocations`].
+pub const MAX_OWED_REVOCATIONS: usize = 32;
 /// Maximum length of [`AppConfig::pending_secret_deletions`].
 const MAX_PENDING_SECRET_DELETIONS: usize = 256;
 /// Maximum length of [`AppConfig::recent_status_texts`].
@@ -152,6 +154,10 @@ pub struct ServerEntry {
         deserialize_with = "lenient_token_kind"
     )]
     pub token_kind: Option<TokenKind>,
+    /// `user_id` signed out, or the server ended its sign-in: nothing of it is
+    /// saved. Kept by the desktop, which leaves `user_id` in place.
+    #[serde(skip_serializing_if = "is_false")]
+    pub signed_out: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_room: Option<String>,
     pub pinned_certificates: Vec<PinnedCertificate>,
@@ -962,6 +968,11 @@ pub struct AppConfig {
     /// read back as a login ([`Self::mark_secret_deletion`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pending_secret_deletions: Vec<String>,
+    /// Secret-store keys (names, not values) of tokens whose sign-out the
+    /// server has not confirmed ([`Self::owe_revocation`]). Of the desktop
+    /// alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owed_revocations: Vec<String>,
     /// The platform secret store still holds what an earlier installation left
     /// there: delete it, except the secrets of the servers in this config
     /// (`KeyringStore::delete_leftovers`). Set by the mobile facade alone.
@@ -991,6 +1002,7 @@ impl Default for AppConfig {
             window: None,
             device_id: None,
             pending_secret_deletions: Vec::new(),
+            owed_revocations: Vec::new(),
             secret_leftovers_pending: false,
             pause: crate::quiet::PauseState::default(),
             accepted_terms: 0,
@@ -1023,6 +1035,7 @@ const APP_KEYS: &[&str] = &[
     "window",
     "device_id",
     "pending_secret_deletions",
+    "owed_revocations",
     "secret_leftovers_pending",
     "pause",
     "accepted_terms",
@@ -1084,6 +1097,7 @@ const SERVER_KEYS: &[&str] = &[
     "user_id",
     "username",
     "token_kind",
+    "signed_out",
     "last_room",
     "pinned_certificates",
     "kept_threads",
@@ -1322,6 +1336,11 @@ impl AppConfig {
                 cfg.mark_secret_deletion(key);
             }
         }
+        if let Some(list) = doc.get("owed_revocations").and_then(toml::Value::as_array) {
+            for key in list.iter().filter_map(toml::Value::as_str) {
+                cfg.owe_revocation(key);
+            }
+        }
         cfg.secret_leftovers_pending = doc
             .get("secret_leftovers_pending")
             .and_then(toml::Value::as_bool)
@@ -1502,6 +1521,18 @@ impl AppConfig {
             self.active_server = Some(id.clone());
         }
         id
+    }
+
+    /// Records that the secret store holds a token under `key` that is still to
+    /// be revoked on its server. Returns the oldest key when it had to give
+    /// way: its token is to be deleted.
+    pub fn owe_revocation(&mut self, key: &str) -> Option<String> {
+        if key.is_empty() || self.owed_revocations.iter().any(|k| k == key) {
+            return None;
+        }
+        self.owed_revocations.push(key.to_owned());
+        (self.owed_revocations.len() > MAX_OWED_REVOCATIONS)
+            .then(|| self.owed_revocations.remove(0))
     }
 
     /// Records that secret `key` must be deleted from the secret store and
@@ -2288,6 +2319,7 @@ mod tests {
         s.username = Some("n".into());
         s.last_room = Some("r".into());
         s.token_kind = Some(TokenKind::Login);
+        s.signed_out = true;
         s.status_hold = Some(crate::quiet::StatusHold {
             user_id: "u".into(),
             status: rocketchat::models::UserStatus::Online,
@@ -2327,6 +2359,7 @@ mod tests {
         c.add_server(s);
         c.ensure_device_id();
         c.mark_secret_deletion("rustket:s:u");
+        c.owe_revocation("rustket-revoke:s:u:1-a");
         c.ui.use_real_names = Some(true);
         c.ui.theme_name = Some("forest".into());
         c.ui.clock_follows_device = false;
@@ -3137,6 +3170,22 @@ mod tests {
             std::os::unix::fs::symlink(dir.path().join("gone"), link).unwrap();
             assert!(!AppConfig::never_saved(dir.path()));
         }
+    }
+
+    #[test]
+    fn owed_revocations_round_trip_and_are_bounded() {
+        let mut c = AppConfig::default();
+        for i in 0..MAX_OWED_REVOCATIONS {
+            assert_eq!(c.owe_revocation(&format!("k{i}")), None);
+        }
+        assert_eq!(c.owe_revocation("k3"), None, "no duplicates");
+        assert_eq!(c.owe_revocation("new").as_deref(), Some("k0"));
+        assert_eq!(c.owed_revocations.len(), MAX_OWED_REVOCATIONS);
+        let text = toml::to_string(&c).unwrap();
+        let back = AppConfig::parse(&text).unwrap();
+        assert_eq!(back.owed_revocations, c.owed_revocations);
+        let odd = AppConfig::parse("owed_revocations = [1, \"a\", \"\", \"a\"]");
+        assert_eq!(odd.unwrap().owed_revocations, ["a"]);
     }
 
     #[test]

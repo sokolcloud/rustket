@@ -320,6 +320,9 @@ impl App {
         } else if let Some(l) = &s.login {
             let sid = s.id.clone();
             l.view().map(move |m| Message::Login(sid.clone(), m))
+        } else if s.keyring_wait {
+            crate::screens::keyring_wait::view(&s.name, &s.id, self.keyring.shown())
+                .map(Message::Keyring)
         } else if s.restoring {
             loading_placeholder(None)
         } else {

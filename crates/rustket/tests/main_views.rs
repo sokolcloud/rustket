@@ -184,6 +184,8 @@ impl Seat {
                 None,
             )),
             tokens: vec![(sid.clone(), Some("tokA".into()))],
+            unreadable: vec![],
+            refused: false,
             notices: vec![],
             proxy: Default::default(),
         }));

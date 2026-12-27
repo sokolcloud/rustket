@@ -275,6 +275,8 @@ async fn secrets_file_forbidden() {
             None,
         )),
         tokens: vec![],
+        unreadable: vec![],
+        refused: false,
         notices: vec![],
         proxy: Default::default(),
     }));
@@ -319,6 +321,8 @@ fn file_store_ready(backend: SecretBackend) -> Message {
             None,
         )),
         tokens: vec![],
+        unreadable: vec![],
+        refused: false,
         notices: vec![],
         proxy: Default::default(),
     })

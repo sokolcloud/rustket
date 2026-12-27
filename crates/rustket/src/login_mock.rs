@@ -1,8 +1,8 @@
 //! Tests: a server that answers `POST login` and `POST logout` and tells
 //! which came with whose token.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iced::Task;
@@ -21,7 +21,11 @@ struct Gates {
     logins: Arc<Semaphore>,
     logouts: Arc<Semaphore>,
     ended: Arc<AtomicUsize>,
+    refusal: Refusal,
 }
+
+/// Status and body of the answer to every logout from now on.
+type Refusal = Arc<Mutex<Option<(u16, &'static str)>>>;
 
 pub struct LoginMock {
     pub url: ServerUrl,
@@ -33,6 +37,8 @@ pub struct LoginMock {
     pub logouts: Arc<Semaphore>,
     /// How many logouts were answered.
     pub ended: Arc<AtomicUsize>,
+    /// `None`: a logout succeeds.
+    pub refusal: Refusal,
 }
 
 impl LoginMock {
@@ -47,7 +53,9 @@ impl LoginMock {
             logins: answers.clone(),
             logouts: logouts.clone(),
             ended: ended.clone(),
+            refusal: Arc::default(),
         };
+        let refusal = gates.refusal.clone();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 tokio::spawn(serve(stream, tx.clone(), gates.clone()));
@@ -59,6 +67,7 @@ impl LoginMock {
             answers,
             logouts,
             ended,
+            refusal,
         }
     }
 
@@ -119,6 +128,7 @@ async fn serve(mut stream: tokio::net::TcpStream, tx: mpsc::UnboundedSender<Seen
             header("x-auth-token"),
         ));
     }
+    let (mut status, mut refused) = (200, "");
     let body = if endpoint == "login" {
         gates.logins.acquire().await.unwrap().forget();
         r#"{"status":"success","data":{"userId":"U1","authToken":"T1","me":{"_id":"U1","username":"u1"}}}"#
@@ -127,11 +137,15 @@ async fn serve(mut stream: tokio::net::TcpStream, tx: mpsc::UnboundedSender<Seen
         if endpoint == "logout" {
             gates.logouts.acquire().await.unwrap().forget();
             gates.ended.fetch_add(1, Ordering::SeqCst);
+            if let Some((code, body)) = *gates.refusal.lock().unwrap() {
+                status = code;
+                refused = body;
+            }
         }
-        ""
+        refused
     };
     let resp = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(resp.as_bytes()).await;

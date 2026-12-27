@@ -83,6 +83,8 @@ fn boot(app: &mut App, tokens: Vec<(ServerId, Option<String>)>, store: Arc<Memor
             None,
         )),
         tokens,
+        unreadable: vec![],
+        refused: false,
         notices: vec![],
         proxy: Default::default(),
     }));
@@ -3536,6 +3538,8 @@ fn app_on_file(dir: &std::path::Path) -> (App, ServerId) {
             Some(data),
         )),
         tokens: vec![(sid.clone(), Some("tokA".into()))],
+        unreadable: vec![],
+        refused: false,
         notices: vec![],
         proxy: Default::default(),
     }));

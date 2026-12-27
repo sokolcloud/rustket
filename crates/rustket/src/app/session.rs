@@ -7,7 +7,7 @@ use crate::i18n::t;
 use iced::Task;
 use rocketchat::models::User;
 use rocketchat::rest::{LoginRequest, LoginResult};
-use rocketchat::{Credentials, RestClient, ServerUrl, TlsContext};
+use rocketchat::{Credentials, ServerUrl, TlsContext};
 use rustket_core::ServerId;
 use rustket_core::accounts::account_secret_keys;
 use rustket_core::config::{PinnedCertificate, ServerEntry, TokenKind};
@@ -17,7 +17,7 @@ use rustket_ui::widget::BannerKind;
 
 use super::drafts::Lost;
 use super::subscription::query_handler_task;
-use super::{App, CONFIRM_ARM_DELAY, LOGOUT_TIMEOUT, Modal, Screen};
+use super::{App, CONFIRM_ARM_DELAY, LOGOUT_TIMEOUT, Modal, Screen, owed};
 use crate::deeplink::Decision;
 use crate::message::Message;
 use crate::screens::add_server;
@@ -47,6 +47,7 @@ impl App {
             return Task::none();
         };
         s.restoring = false;
+        s.keyring_wait = false;
         match Login::new(sid.clone(), s.url.clone(), s.tls.clone(), None, reason) {
             Ok((mut login, task)) => {
                 login.handler_registered = handler_registered;
@@ -89,10 +90,12 @@ impl App {
                     .is_some_and(|l| l.token_claim_matches(&u.credentials, now))
             });
         self.unconfirmed = waiting;
-        Task::batch(unused.into_iter().map(|u| {
+        let signed_out = unused.into_iter().map(|u| {
             let tls = self.present_tls(&u);
             self.sign_out_unused(&u.server_id, u.url, tls, u.credentials)
-        }))
+        });
+        let signed_out: Vec<_> = signed_out.collect();
+        Task::batch(signed_out)
     }
 
     /// The TLS context the login's server has now: the policy may have
@@ -102,11 +105,11 @@ impl App {
         server.map_or_else(|| u.tls.clone(), |s| s.tls.clone())
     }
 
-    /// Signs a login the app obtained and does not use out on the server, once
-    /// and without a word to the user. A suspended server is left alone, as
+    /// Signs a login the app obtained and does not use out on the server,
+    /// without a word to the user. A suspended server is left alone, as
     /// nothing connects to it.
     fn sign_out_unused(
-        &self,
+        &mut self,
         sid: &ServerId,
         url: ServerUrl,
         tls: TlsContext,
@@ -120,13 +123,13 @@ impl App {
         if used || self.is_suspended(sid) {
             return Task::none();
         }
-        let sign_out = login::sign_out_unused(url, tls, credentials);
-        Task::perform(self.revocations.track(sign_out), |()| Message::Noop)
+        let record = self.owe(sid, &credentials);
+        self.end_token(sid, record, false, owed::tell(url, tls, credentials))
     }
 
     /// [`Self::sign_out_unused`] for a login of server `sid` that finished too
     /// late to be of use.
-    pub(super) fn sign_out_late(&self, sid: &ServerId, r: &LoginResult) -> Task<Message> {
+    pub(super) fn sign_out_late(&mut self, sid: &ServerId, r: &LoginResult) -> Task<Message> {
         match self.place_of(sid).0 {
             Some((url, tls)) => self.sign_out_unused(sid, url, tls, r.credentials()),
             None => Task::none(),
@@ -472,15 +475,18 @@ impl App {
             entry.user_id = Some(r.user_id.clone());
             entry.username = username;
             entry.token_kind = Some(kind);
+            entry.signed_out = false;
         }
         // The secrets of this account are in use again; the token of the
         // account it replaces is not.
         self.config
             .clear_secret_deletions(&account_secret_keys(sid, &r.user_id));
+        self.owed.signed_in(sid, &r.user_id);
         if let Some(old) = old_uid.as_deref().filter(|u| *u != r.user_id) {
             self.config.mark_secret_deletion(&secret_key(sid, old));
         }
-        let mut purge = self.purge_pending_secrets();
+        let ended = self.leave_saved_token(sid);
+        let mut purge = Task::batch([ended, self.purge_pending_secrets()]);
         // The pictures of whoever was signed in before are not this user's.
         // With nobody before there are none, and the purge takes the opened
         // media of every workspace.
@@ -494,6 +500,7 @@ impl App {
         s.reset();
         s.login = None;
         s.restoring = false;
+        s.keyring_wait = false;
         s.credentials = Some(r.credentials());
         s.workspace.apply_connection(ConnectionState::Connecting);
         if let Some(me) = r.me.clone() {
@@ -541,7 +548,11 @@ impl App {
         for key in account_secret_keys(sid, &uid) {
             self.config.mark_secret_deletion(&key);
         }
-        Task::batch([self.save_config(), self.purge_pending_secrets()])
+        if let Some(entry) = self.config.server_mut(sid) {
+            entry.signed_out = true;
+        }
+        let ended = self.leave_saved_token(sid);
+        Task::batch([ended, self.save_config(), self.purge_pending_secrets()])
     }
 
     /// [`Self::purge_pending_secrets`] finished.
@@ -650,7 +661,8 @@ impl App {
     }
 
     /// User logout. A login token is revoked on the server (through the
-    /// session, or a plain REST call when the session is not up); a personal
+    /// session, or a plain REST call when the session is not up), later when
+    /// it cannot be now (`app::owed`); a personal
     /// access token or a token of unknown kind is only forgotten locally,
     /// unless `everywhere` (the user chose "sign out everywhere").
     pub(super) fn logout(&mut self, sid: &ServerId, everywhere: bool) -> Task<Message> {
@@ -663,6 +675,11 @@ impl App {
         let kind = self.config.server(sid).and_then(|e| e.token_kind);
         let revoke = everywhere || kind == Some(TokenKind::Login);
         let agent = crate::omnichannel::AgentSignOut::of(&s.workspace);
+        // Before the reset below, with the certificates the account has now.
+        let record = credentials
+            .as_ref()
+            .filter(|_| revoke)
+            .and_then(|c| self.owe(sid, c));
         // Stop-typing calls of the open rooms; not chained before the
         // logout, which must not wait for a DDP call while the socket is down
         // (the server drops the activity with the connection anyway).
@@ -678,34 +695,21 @@ impl App {
         };
         let call = match (revoke, handle, credentials) {
             (true, Some(h), _) => {
-                let sid = sid.clone();
-                Task::perform(
-                    self.revocations.track(async move {
-                        if agent.revoke(&h).await {
-                            h.session().close().await;
-                            return Ok(());
-                        }
-                        tokio::time::timeout(LOGOUT_TIMEOUT, h.session().logout())
-                            .await
-                            .map_err(|_| "timeout".to_owned())?
-                            .map_err(|e| e.to_string())
-                    }),
-                    move |r| Message::LoggedOut(sid.clone(), r),
-                )
+                let quitting = self.revocations.quitting();
+                let request = async move {
+                    if agent.revoke(&h, quitting).await {
+                        h.session().close().await;
+                        return Ok(());
+                    }
+                    match tokio::time::timeout(LOGOUT_TIMEOUT, h.session().logout()).await {
+                        Ok(r) => owed::ended(r),
+                        Err(_) => Err("timeout".to_owned()),
+                    }
+                };
+                self.end_token(sid, record, true, request)
             }
             (true, None, Some(creds)) => {
-                let sid = sid.clone();
-                Task::perform(
-                    self.revocations.track(async move {
-                        let rest = RestClient::new(url, &tls).map_err(|e| e.to_string())?;
-                        rest.set_credentials(Some(creds));
-                        tokio::time::timeout(LOGOUT_TIMEOUT, rest.logout())
-                            .await
-                            .map_err(|_| "timeout".to_owned())?
-                            .map_err(|e| e.to_string())
-                    }),
-                    move |r| Message::LoggedOut(sid.clone(), r),
-                )
+                self.end_token(sid, record, true, owed::tell(url, tls, creds))
             }
             (false, Some(h), _) => Task::perform(
                 async move {
@@ -753,7 +757,9 @@ impl App {
         if self.servers.is_empty() {
             self.screen = self.fallback_screen();
         }
-        Task::batch([t, self.save_config()])
+        // No later start can end its token: nothing of it is kept for one.
+        let purge = self.purge_pending_secrets();
+        Task::batch([t, self.save_config(), purge])
     }
 
     /// Shows server `sid` for a login that finishes from outside (browser
@@ -994,6 +1000,8 @@ pub(in crate::app) mod tests {
         let _ = app.update(Message::SecretsReady(SecretsReady {
             store: Arc::new(SwitchableStore::new(Box::new(store.clone()), backend, None)),
             tokens,
+            unreadable: vec![],
+            refused: false,
             notices: vec![],
             proxy: Default::default(),
         }));
@@ -1045,6 +1053,8 @@ pub(in crate::app) mod tests {
                 None,
             )),
             tokens,
+            unreadable: vec![],
+            refused: false,
             notices: vec![],
             proxy: Default::default(),
         }));
@@ -1945,6 +1955,8 @@ pub(in crate::app) mod tests {
                 None,
             )),
             tokens: vec![(sid.clone(), Some("T1".into()))],
+            unreadable: vec![],
+            refused: false,
             notices: vec![],
             proxy: Default::default(),
         }));
@@ -2135,6 +2147,8 @@ pub(in crate::app) mod tests {
                 None,
             )),
             tokens: vec![(sid.clone(), Some("stale".to_owned()))],
+            unreadable: vec![],
+            refused: false,
             notices: vec![],
             proxy: Default::default(),
         }));
@@ -2391,6 +2405,8 @@ pub(in crate::app) mod tests {
                 (sa.clone(), Some("stale".to_owned())),
                 (sb.clone(), Some("stale".to_owned())),
             ],
+            unreadable: vec![],
+            refused: false,
             notices: vec![],
             proxy: Default::default(),
         }));

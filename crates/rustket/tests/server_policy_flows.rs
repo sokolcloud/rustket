@@ -112,6 +112,8 @@ fn boot(app: &mut App, store: &Arc<MemoryStore>) -> usize {
             None,
         )),
         tokens,
+        unreadable: vec![],
+        refused: false,
         notices: vec![],
         proxy: Default::default(),
     }))
@@ -423,6 +425,8 @@ async fn not_allowed_entry_is_not_started() {
             None,
         )),
         tokens: vec![(evil.clone(), Some("T-U2".into()))],
+        unreadable: vec![],
+        refused: false,
         notices: vec![],
         proxy: Default::default(),
     }));
@@ -1790,6 +1794,8 @@ fn boot_on(app: &mut App, store: &Arc<MemoryStore>, backend: SecretBackend) {
     let _ = app.update(Message::SecretsReady(SecretsReady {
         store: Arc::new(SwitchableStore::new(Box::new(store.clone()), backend, None)),
         tokens,
+        unreadable: vec![],
+        refused: false,
         notices: vec![],
         proxy: Default::default(),
     }));

@@ -527,6 +527,8 @@ mod tests {
                 None,
             )),
             tokens,
+            unreadable: vec![],
+            refused: false,
             notices: vec![],
             proxy: Default::default(),
         }));
