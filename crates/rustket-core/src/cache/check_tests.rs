@@ -425,6 +425,29 @@ async fn damage_met_by_a_search_gives_a_fresh_file() {
     .await;
 }
 
+/// The question whether a message is on the disk is answered from the file:
+/// yes only for one that was written.
+#[tokio::test]
+async fn an_unsent_message_is_there_once_it_was_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (p, _entered) = probe(false);
+    let h = worker(tmp.path(), NEVER, &p).await.handle;
+    assert!(!h.holds_unsent("o3".into()).await);
+    h.write(Batch {
+        outbox: Some(vec![unsent("o3")]),
+        ..Default::default()
+    });
+    assert!(h.holds_unsent("o3".into()).await);
+    assert!(!h.holds_unsent("o4".into()).await);
+    // A file that takes no write.
+    raw(tmp.path()).execute("DROP TABLE outbox", []).unwrap();
+    h.write(Batch {
+        outbox: Some(vec![unsent("o4")]),
+        ..Default::default()
+    });
+    assert!(!h.holds_unsent("o4".into()).await);
+}
+
 #[tokio::test]
 async fn damage_met_by_a_write_gives_a_fresh_file() {
     met_by(|h| async move {

@@ -749,9 +749,11 @@ legal.delete_not_allowed
 legal.delete_failed
 legal.delete_done
 
-# Push notifications (mobile.push.* for the rest): the section heading, a hidden or encrypted text.
+# Push notifications (mobile.push.* for the rest): the section heading, a hidden or encrypted text,
+# the button of a notification.
 settings.notifications
 desktop.hidden_body
+inbox.reply
 desktop.encrypted_body
 
 # Reports and blocks: the message menu's entries, the report sheet, the card's Block and Unblock,

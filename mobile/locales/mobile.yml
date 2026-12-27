@@ -3030,6 +3030,64 @@ mobile.push.thread_title:
   es: "Hilo · %{title}"
   th: "เธรด · %{title}"
   zh: "讨论串 · %{title}"
+# The button of a message's notification beside "Reply": short, the two share a line, also with large
+# text. Android only, with the lines below, which
+# stand in the notification once its button was used.
+mobile.push.mark_read:
+  en: "Mark as read"
+  ru: "Прочитано"
+  es: "Marcar leído"
+  th: "อ่านแล้ว"
+  zh: "标为已读"
+# Who wrote the person's own reply in a notification.
+mobile.push.you:
+  en: "You"
+  ru: "Вы"
+  es: "Tú"
+  th: "คุณ"
+  zh: "你"
+mobile.push.reply_kept:
+  en: "Your reply is not sent yet. It is kept in the room and goes out when you open the app."
+  ru: "Ваш ответ ещё не отправлен. Он сохранён в комнате и уйдёт, когда вы откроете приложение."
+  es: "Tu respuesta aún no se ha enviado. Se guarda en la sala y saldrá cuando abras la aplicación."
+  th: "ยังไม่ได้ส่งคำตอบของคุณ คำตอบถูกเก็บไว้ในห้องและจะถูกส่งเมื่อคุณเปิดแอป"
+  zh: "你的回复尚未发送。它已保存在房间中，打开应用后会发出。"
+mobile.push.reply_maybe:
+  en: "Your reply may not have been sent. Open the room to see."
+  ru: "Возможно, ваш ответ не отправлен. Откройте комнату, чтобы проверить."
+  es: "Es posible que tu respuesta no se haya enviado. Abre la sala para comprobarlo."
+  th: "คำตอบของคุณอาจยังไม่ถูกส่ง เปิดห้องเพื่อตรวจสอบ"
+  zh: "你的回复可能没有发送。请打开房间查看。"
+mobile.push.reply_refused:
+  en: "The server did not accept your reply. Open the room to see it."
+  ru: "Сервер не принял ваш ответ. Откройте комнату, чтобы увидеть его."
+  es: "El servidor no aceptó tu respuesta. Abre la sala para verla."
+  th: "เซิร์ฟเวอร์ไม่ยอมรับคำตอบของคุณ เปิดห้องเพื่อดู"
+  zh: "服务器未接受你的回复。请打开房间查看。"
+mobile.push.reply_in_field:
+  en: "Your reply was not sent. Its text is in the message field of the room."
+  ru: "Ваш ответ не отправлен. Его текст — в поле сообщения комнаты."
+  es: "Tu respuesta no se envió. Su texto está en el campo de mensaje de la sala."
+  th: "ไม่ได้ส่งคำตอบของคุณ ข้อความอยู่ในช่องข้อความของห้อง"
+  zh: "你的回复未发送。文字已放入房间的消息输入框。"
+mobile.push.reply_not_sent:
+  en: "Your reply was not sent. Open the app and write it again."
+  ru: "Ваш ответ не отправлен. Откройте приложение и напишите его снова."
+  es: "Tu respuesta no se envió. Abre la aplicación y escríbela de nuevo."
+  th: "ไม่ได้ส่งคำตอบของคุณ เปิดแอปแล้วเขียนอีกครั้ง"
+  zh: "你的回复未发送。请打开应用重新输入。"
+mobile.push.reply_locked:
+  en: "Your reply was not sent. Unlock the phone and write it again."
+  ru: "Ваш ответ не отправлен. Разблокируйте телефон и напишите его снова."
+  es: "Tu respuesta no se envió. Desbloquea el teléfono y escríbela de nuevo."
+  th: "ไม่ได้ส่งคำตอบของคุณ ปลดล็อกโทรศัพท์แล้วเขียนอีกครั้ง"
+  zh: "你的回复未发送。请解锁手机后重新输入。"
+mobile.push.read_failed:
+  en: "Could not mark as read."
+  ru: "Не удалось отметить как прочитанное."
+  es: "No se pudo marcar como leído."
+  th: "ทำเครื่องหมายว่าอ่านแล้วไม่สำเร็จ"
+  zh: "无法标为已读。"
 mobile.push.channel_messages:
   en: "Messages"
   ru: "Сообщения"

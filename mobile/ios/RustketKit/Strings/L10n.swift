@@ -900,6 +900,9 @@ public enum L10n {
     /// Wrong username or password.
     public static let errors_unauthorized = LocalizedText(key: "errors.unauthorized", args: [])
 
+    /// Reply
+    public static let inbox_reply = LocalizedText(key: "inbox.reply", args: [])
+
     /// Pick a time in the future
     public static let later_custom_past = LocalizedText(key: "later.custom_past", args: [])
 
@@ -2150,6 +2153,9 @@ public enum L10n {
     /// Encrypted message
     public static let mobile_push_encrypted_message = LocalizedText(key: "mobile.push.encrypted_message", args: [])
 
+    /// Mark as read
+    public static let mobile_push_mark_read = LocalizedText(key: "mobile.push.mark_read", args: [])
+
     /// The server did not confirm the sign-out. Its notifications may still appear on this phone. Sign in there again and sign out, or sign out everywhere on another device.
     public static let mobile_push_may_still_come = LocalizedText(key: "mobile.push.may_still_come", args: [])
 
@@ -2170,6 +2176,27 @@ public enum L10n {
 
     /// Open system settings
     public static let mobile_push_open_system = LocalizedText(key: "mobile.push.open_system", args: [])
+
+    /// Could not mark as read.
+    public static let mobile_push_read_failed = LocalizedText(key: "mobile.push.read_failed", args: [])
+
+    /// Your reply was not sent. Its text is in the message field of the room.
+    public static let mobile_push_reply_in_field = LocalizedText(key: "mobile.push.reply_in_field", args: [])
+
+    /// Your reply is not sent yet. It is kept in the room and goes out when you open the app.
+    public static let mobile_push_reply_kept = LocalizedText(key: "mobile.push.reply_kept", args: [])
+
+    /// Your reply was not sent. Unlock the phone and write it again.
+    public static let mobile_push_reply_locked = LocalizedText(key: "mobile.push.reply_locked", args: [])
+
+    /// Your reply may not have been sent. Open the room to see.
+    public static let mobile_push_reply_maybe = LocalizedText(key: "mobile.push.reply_maybe", args: [])
+
+    /// Your reply was not sent. Open the app and write it again.
+    public static let mobile_push_reply_not_sent = LocalizedText(key: "mobile.push.reply_not_sent", args: [])
+
+    /// The server did not accept your reply. Open the room to see it.
+    public static let mobile_push_reply_refused = LocalizedText(key: "mobile.push.reply_refused", args: [])
 
     /// Registration failed; the app tries again later
     public static let mobile_push_state_failed = LocalizedText(key: "mobile.push.state_failed", args: [])
@@ -2193,6 +2220,9 @@ public enum L10n {
     public static func mobile_push_thread_title(title: some TextArgument) -> LocalizedText {
         LocalizedText(key: "mobile.push.thread_title", args: [TextArg(name: "title", value: title.textValue)])
     }
+
+    /// You
+    public static let mobile_push_you = LocalizedText(key: "mobile.push.you", args: [])
 
     /// This command cannot be run in this app yet.
     public static let mobile_refusal_app_command = LocalizedText(key: "mobile.refusal.app_command", args: [])

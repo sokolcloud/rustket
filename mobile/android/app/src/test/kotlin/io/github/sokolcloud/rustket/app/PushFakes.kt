@@ -192,6 +192,22 @@ class MemoryPrefs : PushPrefs {
         onSetPending(pending)
         this.pending = pending
     }
+
+    @Volatile var renew = false
+
+    override fun renewPending() = renew
+
+    override fun setRenewPending(pending: Boolean) {
+        renew = pending
+    }
+
+    @Volatile var noted: Set<String> = emptySet()
+
+    override fun replying() = noted
+
+    override fun setReplying(tags: Set<String>) {
+        noted = tags
+    }
 }
 
 /** The facade's push calls: what was given and cleared, and [notes] answered by `note`. */
@@ -295,6 +311,14 @@ class FakePush(override val configured: Boolean = true) : PushPlatform {
         this.shown += shown
         shelf.post(shown)
     }
+
+    /** What was posted at the end of actions: the tag and the line's key ("sent" for the person's own words). */
+    val answered: MutableList<Pair<String, String>> = CopyOnWriteArrayList()
+
+    override fun answer(tag: String, act: PushAct?, line: ActionResult.Line) {
+        answered += tag to (line.key ?: "sent").substringAfterLast('.')
+        shelf.tags += tag
+    }
 }
 
 /** A push note as the facade makes one. */
@@ -311,15 +335,18 @@ fun note(
     accountName: String? = "Work chat",
     call: Boolean = false,
     inThread: Boolean = thread != null,
+    message: String? = "m1",
+    user: String? = "u1",
+    roomKind: io.github.sokolcloud.rustket.ffi.RoomKind? = null,
 ) = PushNote(
     accountId = account,
     accountName = accountName.takeIf { account != null },
     kind = kind,
     roomId = room,
-    roomKind = null,
+    roomKind = roomKind,
     roomName = roomName,
     threadId = thread,
-    messageId = "m1",
+    messageId = message,
     senderName = sender,
     senderUsername = null,
     encrypted = encrypted,
@@ -328,6 +355,7 @@ fun note(
     group = 0,
     call = call,
     inThread = inThread,
+    userId = user,
 )
 
 /**
@@ -335,7 +363,7 @@ fun note(
  * class; nothing taken from a push or a token (not a part of it, not its length or hash).
  */
 private val PUSH_LOG = Regex(
-    "push (token (given|cleared)|token: [A-Za-z]+|notice (UNREAD|MISSED) (not )?shown|\\d+( (not )?shown \\((MESSAGE|ID_ONLY|PLAIN|null)\\)|: [A-Za-z]+))",
+    "push (token (given|cleared)|(reply|mark) ended: [a-z_]+|(reply|mark): [A-Za-z]+|token: [A-Za-z]+|notice (UNREAD|MISSED) (not )?shown|\\d+( (not )?shown \\((MESSAGE|ID_ONLY|PLAIN|null)\\)|: [A-Za-z]+))",
 )
 
 fun assertPushLogsPlain(logs: List<String>) {

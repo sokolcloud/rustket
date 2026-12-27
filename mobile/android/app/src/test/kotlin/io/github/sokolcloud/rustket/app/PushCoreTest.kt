@@ -295,7 +295,6 @@ class PushCoreTest {
         withTimeout(30_000) { core.pushArrived(message("m1"), sentMs = WALL - 60_000) }
         val shown = platform.shown.single()
         assertEquals("s1|r1", shown.tag)
-        assertEquals("Work", shown.accountName)
         assertEquals(PushTarget("s1", "r1", null), shown.target)
         assertEquals(WALL - 60_000, shown.at)
         assertEquals("m1", shown.lineId)
@@ -644,6 +643,47 @@ class PushCoreTest {
         waitUntil("cleared") { logs.contains("push token cleared") }
         assertEquals(listOf("delete", "installation"), order.drop(asked))
         assertEquals(1, calls.clears.get())
+    }
+
+    /** A server that did not confirm a sign-out may go on sending to the token: it is replaced, and the account that stays registers the new one. */
+    @Test
+    fun aSignOutTheServerDidNotConfirmReplacesTheToken() = runBlocking<Unit> {
+        platform.prefs.held = false
+        val core = core()
+        signedIn(core)
+        val stub = signInStub().also { stubs += it }
+        val second = signInOn(core, stub)
+        waitUntil("the token given") { calls.given.isNotEmpty() }
+        val (deletes, given) = platform.fakeMessaging.deletes.get() to calls.given.size
+        stub.route("POST", "/api/v1/logout", RestStub.Reply.json(500, """{"success":false}"""))
+        core.logout(second)
+        waitUntil("a new one given") { platform.fakeMessaging.deletes.get() == deletes + 1 && calls.given.size > given }
+        waitUntil("the mark gone") { !platform.prefs.renew }
+        // A removal does not wait for the server.
+        val third = signInOn(core, signInStub().also { stubs += it })
+        core.removeServer(third)
+        waitUntil("replaced again") { platform.fakeMessaging.deletes.get() == deletes + 2 }
+        waitUntil("the mark gone again") { !platform.prefs.renew }
+        assertEquals("nothing cleared: one is signed in", 0, calls.clears.get())
+    }
+
+    /** "Reply" is there only where the account would send it. */
+    @Test
+    fun aPushAsksTheAccountForItsReply() = runBlocking<Unit> {
+        val core = core()
+        val (sid, _) = signedIn(core)
+        core.toBackground()
+        calls.answer = { note(account = sid) }
+        core.pushArrived(mapOf("x" to "y"))
+        assertTrue(platform.shown.last().act!!.reply)
+        platform.prefs.renew = true
+        core.pushArrived(mapOf("x" to "y"))
+        assertFalse(platform.shown.last().act!!.reply)
+        platform.prefs.renew = false
+        core.logout(sid)
+        core.accounts.value.single().timed.await("signed out") { it.snapshot.phase is AccountPhase.SignedOut }
+        core.pushArrived(mapOf("x" to "y"))
+        assertFalse(platform.shown.last().act!!.reply)
     }
 
     @Test

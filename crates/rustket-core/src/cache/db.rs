@@ -1115,6 +1115,12 @@ impl CacheDb {
         Ok(out)
     }
 
+    /// Whether the outbox has message `id`.
+    pub(super) fn holds_unsent(&self, id: &str) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM outbox WHERE id = ?1)";
+        Ok(self.conn.query_row(sql, [id], |r| r.get(0))?)
+    }
+
     /// The stored composer drafts; a row over the bounds of `cache::drafts`
     /// is skipped.
     pub fn load_drafts(&self) -> Result<Vec<CachedDraft>> {

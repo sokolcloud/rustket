@@ -30,6 +30,8 @@ enum Cmd {
     Flush(mpsc::Sender<()>),
     /// The same, for a waiter that must not block.
     Flushed(oneshot::Sender<()>),
+    /// Whether the outbox holds the message with this id.
+    HoldsUnsent(String, oneshot::Sender<bool>),
     Destroy(oneshot::Sender<std::io::Result<()>>),
     /// The check of this number ended by itself.
     Checked(u64, Found),
@@ -207,6 +209,15 @@ impl CacheHandle {
         async move {
             let _ = rx.await;
         }
+    }
+
+    /// Whether message `id` stands in the file's outbox, after everything
+    /// queued before the call; the call itself queues the question. Read back
+    /// from the file: a write that failed says nothing here.
+    pub fn holds_unsent(&self, id: String) -> impl Future<Output = bool> + Send + use<> {
+        let (reply, rx) = oneshot::channel();
+        let _ = self.tx.send(Cmd::HoldsUnsent(id, reply));
+        async move { rx.await.unwrap_or(false) }
     }
 
     /// Stops the worker after the queued writes and deletes the cache
@@ -545,6 +556,10 @@ fn run(
             }
             Cmd::Flushed(reply) => {
                 let _ = reply.send(());
+            }
+            Cmd::HoldsUnsent(id, reply) => {
+                let there = w.on_db("outbox", |d| d.holds_unsent(&id));
+                let _ = reply.send(there == Some(true));
             }
             Cmd::Destroy(reply) => {
                 w.stop_check();

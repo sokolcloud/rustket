@@ -382,6 +382,7 @@ impl Actor {
     pub(super) fn after_batch(&mut self) {
         e2e::after_batch(self);
         kept::after_batch(self);
+        rooms::quick::pass(self);
         rooms::sends::pass(self);
         cache::pass(self);
         let changes = self.ws.take_changes();

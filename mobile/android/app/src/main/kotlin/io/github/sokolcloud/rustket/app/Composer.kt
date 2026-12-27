@@ -351,6 +351,16 @@ class Composer {
         s.editing != null
     }
 
+    /**
+     * [text], which the core put behind its draft (a reply typed in a notification), behind the draft here exactly as the core
+     * did, a command too: the person typed it and sees it in the field. A send under way keeps its own.
+     */
+    fun append(text: String) = synchronized(this) {
+        val s = flow.value
+        val now = s.draftText
+        putDraft(if (now.isBlank()) text else "$now\n$text", s)
+    }
+
     /** The core has [text] as the draft. */
     fun told(text: String) = synchronized(this) { told = text }
 

@@ -73,6 +73,12 @@ class RustketApp : Application() {
     /** The app's own activity while it is started, for the age check. */
     private val startedActivity = LastStarted<Activity>()
 
+    /** When [onCreate] ended (elapsed realtime), and whether an activity, a push or a button ran in this process since. */
+    @Volatile var madeAt = 0L
+        private set
+
+    @Volatile var ranBefore = false
+
     /** The app's settings as shown, for an activity being made; null before [onCreate]. */
     fun appSettingsOrNull(): AppSettings? = if (::core.isInitialized) core.appSettings.value else null
 
@@ -153,6 +159,7 @@ class RustketApp : Application() {
         core.launch()
         trackForeground()
         watchNetwork()
+        madeAt = SystemClock.elapsedRealtime()
     }
 
     /** Not the isolated picture process ([io.github.sokolcloud.rustket.decoder.PictureService]), nor any other of the app's. */
@@ -213,7 +220,9 @@ class RustketApp : Application() {
                 tracker.activityStopped(activity.isChangingConfigurations)
             }
 
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                ranBefore = true
+            }
 
             override fun onActivityResumed(activity: Activity) = Unit
 

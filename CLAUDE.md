@@ -199,6 +199,9 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
   marked address everywhere else). A downloaded or previewed file is kept only after its hash
   matched when its sender gave one; one without a hash is kept unverified, as on the desktop and
   the web.
+- Whether a reply typed in a notification goes out is decided only by the core's
+  `e2e::outgoing::reply_next`: readable or not at all, never into a room that this device or
+  the server calls encrypted; the server's word is looked at again right before the request.
 - Which `rocketchat://` link may sign a user in is decided only by the core's
   `deeplink::decide`, under the `LinkState` lock that also takes the claim (`links.rs`): a
   second decision path would reopen login CSRF and duplicate-link races.

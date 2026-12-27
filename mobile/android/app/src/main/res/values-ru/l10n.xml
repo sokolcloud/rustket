@@ -288,6 +288,7 @@
     <string name="errors_timeout">Сервер не ответил вовремя.</string>
     <string name="errors_two_factor_invalid">Неверный код.</string>
     <string name="errors_unauthorized">Неверное имя пользователя или пароль.</string>
+    <string name="inbox_reply">Ответить</string>
     <string name="later_custom_past">Выберите время в будущем</string>
     <string name="later_custom_set">Готово</string>
     <string name="later_preset_custom">Другое время…</string>
@@ -690,6 +691,7 @@
     <string name="mobile_push_channel_messages">Сообщения</string>
     <string name="mobile_push_channel_other">Другое</string>
     <string name="mobile_push_encrypted_message">Зашифрованное сообщение</string>
+    <string name="mobile_push_mark_read">Прочитано</string>
     <string name="mobile_push_may_still_come">Сервер не подтвердил выход. Его уведомления ещё могут появляться на этом телефоне. Войдите там снова и выйдите или выйдите на всех устройствах с другого устройства.</string>
     <string name="mobile_push_missed">Возможно, вы пропустили сообщения</string>
     <string name="mobile_push_new_message">Новое сообщение</string>
@@ -697,6 +699,13 @@
     <string name="mobile_push_not_in_build">Эта сборка приложения не может получать уведомления.</string>
     <string name="mobile_push_official_gateway">Этот сервер отправляет уведомления только в официальные приложения Rocket.Chat.</string>
     <string name="mobile_push_open_system">Открыть настройки системы</string>
+    <string name="mobile_push_read_failed">Не удалось отметить как прочитанное.</string>
+    <string name="mobile_push_reply_in_field">Ваш ответ не отправлен. Его текст — в поле сообщения комнаты.</string>
+    <string name="mobile_push_reply_kept">Ваш ответ ещё не отправлен. Он сохранён в комнате и уйдёт, когда вы откроете приложение.</string>
+    <string name="mobile_push_reply_locked">Ваш ответ не отправлен. Разблокируйте телефон и напишите его снова.</string>
+    <string name="mobile_push_reply_maybe">Возможно, ваш ответ не отправлен. Откройте комнату, чтобы проверить.</string>
+    <string name="mobile_push_reply_not_sent">Ваш ответ не отправлен. Откройте приложение и напишите его снова.</string>
+    <string name="mobile_push_reply_refused">Сервер не принял ваш ответ. Откройте комнату, чтобы увидеть его.</string>
     <string name="mobile_push_state_failed">Зарегистрироваться не удалось; приложение попробует снова позже</string>
     <string name="mobile_push_state_no_token">Не получает уведомления</string>
     <string name="mobile_push_state_registered">Зарегистрировано на сервере</string>
@@ -704,6 +713,7 @@
     <string name="mobile_push_state_waiting">Регистрация ещё не завершена</string>
     <string name="mobile_push_switch">Показывать уведомления о новых сообщениях</string>
     <string name="mobile_push_thread_title">Тред · %1$s</string>
+    <string name="mobile_push_you">Вы</string>
     <string name="mobile_refusal_app_command">Эту команду пока нельзя выполнить в этом приложении.</string>
     <string name="mobile_refusal_call_over">Этот звонок завершён или больше недоступен.</string>
     <string name="mobile_refusal_command_not_sent">Команды нельзя отправлять как сообщение.</string>

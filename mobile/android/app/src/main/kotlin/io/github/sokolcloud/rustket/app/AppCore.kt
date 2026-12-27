@@ -366,6 +366,8 @@ class AppCore(
     private val push: PushPlatform = PushPlatform.NONE,
     /** The facade's push calls (tests answer them). */
     private val pushCalls: PushCalls = PushCalls.of(rustket, ""),
+    /** The facade's calls behind a notification's buttons (tests answer them). */
+    private val quickCalls: QuickCalls = QuickCalls.FFI,
     /** The facade's lifecycle calls (tests record them). */
     private val lifeCalls: LifeCalls = LifeCalls.of(rustket),
     /** The facade's terms calls (tests answer them). */
@@ -660,6 +662,19 @@ class AppCore(
     private val pushCancels = PushCancels(push.shelf)
     private val pushCount = AtomicLong()
 
+    /** The buttons of the notifications ([NotificationActions]). */
+    val notificationActions = NotificationActions(
+        quickCalls,
+        pushCancels,
+        push,
+        open = ::fromOutside,
+        closed = { ageModel.closed },
+        account = ::accountForAction,
+        inField = ::replyInField,
+        later = { scope.launch { it() } },
+        log = log,
+    )
+
     /** Until when (on [clock]) pushes that cannot be read yet wait for the core's start: one bound for them all. */
     private val pushWaitEndsAt = clock() + pushStartWaitMs
 
@@ -773,6 +788,7 @@ class AppCore(
     }
 
     fun launch() {
+        notificationActions.recover()
         lifecycle.launch()
         scope.launch {
             lifecycle.state.first { it == StartState.Started }
@@ -987,7 +1003,8 @@ class AppCore(
             return
         }
         val several = note?.accountId != null && severalAccounts(data)
-        val shown = PushRules.decide(note, foregroundFlow.value, appSettings.value.notifications, several, at, now, sentMs.takeIf { it > 0 })
+        val decided = PushRules.decide(note, foregroundFlow.value, appSettings.value.notifications, several, at, now, sentMs.takeIf { it > 0 })
+        val shown = decided?.act?.takeIf { termsModel.pending || !notificationActions.offered(it) }?.let { decided.withoutReply() } ?: decided
         if (shown == null || ageModel.closed) {
             log("push $n not shown (${note?.kind})")
             return
@@ -996,6 +1013,24 @@ class AppCore(
         pushCancels.show(shown, push::show)
         // Closed while it was posted: it may have come after the others were cancelled.
         if (ageModel.closed) pushCancels.all()
+    }
+
+    /** The account of a notification's button, once the core has started; the caller bounds the wait. */
+    private suspend fun accountForAction(serverId: String): Account? {
+        if (lifecycle.state.first { it != StartState.Starting } != StartState.Started) return null
+        val entry = entry(serverId) ?: return null
+        // Before the phone's first unlock its secrets could not be read: asked again now.
+        if (entry.flows.state.value.phase == AccountPhase.WaitingForSecrets) lifeCalls.secretsStatus()
+        return entry.account
+    }
+
+    /** The core put [text] into the draft of [act]'s room or thread: a field that is alive here follows ([Composer.append]). */
+    private fun replyInField(act: PushAct, text: String) {
+        val room = OpenRoom(act.accountId, act.roomId)
+        val composer = synchronized(composers) {
+            if (act.threadId == null) composers[room] else threadComposers[OpenThread(act.accountId, act.roomId, act.threadId)]
+        }
+        composer?.append(text)
     }
 
     /**
@@ -3435,11 +3470,16 @@ class AppCore(
     }
 
     fun removeServer(serverId: String) {
+        val signedOut = entry(serverId)?.flows?.state?.value?.phase is AccountPhase.SignedOut
+        val left = if (signedOut) null else pushTokens.leaving()
         scope.launch {
             try {
                 rustket.removeServer(serverId)
             } catch (e: FfiException) {
                 post(ErrorText.of(e))
+            } finally {
+                // It does not wait for the server's answer.
+                left?.invoke(false)
             }
             refreshAccounts()
         }
@@ -3920,13 +3960,19 @@ class AppCore(
         val entry = entry(serverId) ?: return
         if (!entry.signingOutFlow.compareAndSet(expect = false, update = true)) return
         dropDrafts(serverId)
+        val left = pushTokens.leaving()
+        // Without a token in hand (it could not be read yet) the server is told nothing.
+        val reached = KeyRules.signedIn(entry.flows.state.value.phase)
+        var confirmed = false
         scope.launch {
             try {
                 entry.account.logout(false)
+                confirmed = reached
             } catch (e: FfiException) {
                 log("logout: ${e.javaClass.simpleName}")
                 ErrorText.afterLogout(ErrorText.info(e))?.let(::post)
             } finally {
+                left(confirmed)
                 entry.signingOutFlow.value = false
                 // Also of an account that never came to its session ([signedOut] is not called then).
                 sweepEarlier()

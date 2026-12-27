@@ -288,6 +288,7 @@
     <string name="errors_timeout">เซิร์ฟเวอร์ไม่ตอบสนองภายในเวลาที่กำหนด</string>
     <string name="errors_two_factor_invalid">รหัสไม่ถูกต้อง</string>
     <string name="errors_unauthorized">ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง</string>
+    <string name="inbox_reply">ตอบกลับ</string>
     <string name="later_custom_past">เลือกเวลาในอนาคต</string>
     <string name="later_custom_set">ตั้งค่า</string>
     <string name="later_preset_custom">กำหนดเอง…</string>
@@ -663,6 +664,7 @@
     <string name="mobile_push_channel_messages">ข้อความ</string>
     <string name="mobile_push_channel_other">อื่นๆ</string>
     <string name="mobile_push_encrypted_message">ข้อความที่เข้ารหัส</string>
+    <string name="mobile_push_mark_read">อ่านแล้ว</string>
     <string name="mobile_push_may_still_come">เซิร์ฟเวอร์ไม่ได้ยืนยันการออกจากระบบ การแจ้งเตือนจากเซิร์ฟเวอร์นี้อาจยังแสดงบนโทรศัพท์เครื่องนี้ ให้เข้าสู่ระบบที่นั่นอีกครั้งแล้วออกจากระบบ หรือออกจากระบบทุกที่จากอุปกรณ์อื่น</string>
     <string name="mobile_push_missed">คุณอาจพลาดข้อความบางรายการ</string>
     <string name="mobile_push_new_message">ข้อความใหม่</string>
@@ -670,6 +672,13 @@
     <string name="mobile_push_not_in_build">แอปรุ่นบิลด์นี้ไม่สามารถรับการแจ้งเตือนได้</string>
     <string name="mobile_push_official_gateway">เซิร์ฟเวอร์นี้ส่งการแจ้งเตือนไปยังแอปทางการของ Rocket.Chat เท่านั้น</string>
     <string name="mobile_push_open_system">เปิดการตั้งค่าระบบ</string>
+    <string name="mobile_push_read_failed">ทำเครื่องหมายว่าอ่านแล้วไม่สำเร็จ</string>
+    <string name="mobile_push_reply_in_field">ไม่ได้ส่งคำตอบของคุณ ข้อความอยู่ในช่องข้อความของห้อง</string>
+    <string name="mobile_push_reply_kept">ยังไม่ได้ส่งคำตอบของคุณ คำตอบถูกเก็บไว้ในห้องและจะถูกส่งเมื่อคุณเปิดแอป</string>
+    <string name="mobile_push_reply_locked">ไม่ได้ส่งคำตอบของคุณ ปลดล็อกโทรศัพท์แล้วเขียนอีกครั้ง</string>
+    <string name="mobile_push_reply_maybe">คำตอบของคุณอาจยังไม่ถูกส่ง เปิดห้องเพื่อตรวจสอบ</string>
+    <string name="mobile_push_reply_not_sent">ไม่ได้ส่งคำตอบของคุณ เปิดแอปแล้วเขียนอีกครั้ง</string>
+    <string name="mobile_push_reply_refused">เซิร์ฟเวอร์ไม่ยอมรับคำตอบของคุณ เปิดห้องเพื่อดู</string>
     <string name="mobile_push_state_failed">ลงทะเบียนไม่สำเร็จ แอปจะลองอีกครั้งในภายหลัง</string>
     <string name="mobile_push_state_no_token">ไม่ได้รับการแจ้งเตือน</string>
     <string name="mobile_push_state_registered">ลงทะเบียนกับเซิร์ฟเวอร์แล้ว</string>
@@ -677,6 +686,7 @@
     <string name="mobile_push_state_waiting">การลงทะเบียนยังไม่เสร็จ</string>
     <string name="mobile_push_switch">แสดงการแจ้งเตือนข้อความใหม่</string>
     <string name="mobile_push_thread_title">เธรด · %1$s</string>
+    <string name="mobile_push_you">คุณ</string>
     <string name="mobile_refusal_app_command">ยังเรียกใช้คำสั่งนี้ในแอปนี้ไม่ได้</string>
     <string name="mobile_refusal_call_over">การโทรนี้สิ้นสุดแล้วหรือไม่พร้อมใช้งานอีกต่อไป</string>
     <string name="mobile_refusal_command_not_sent">ไม่สามารถส่งคำสั่งเป็นข้อความได้</string>

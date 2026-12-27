@@ -99,7 +99,9 @@ pub use dto::people::{
     BlockAction, BlockIgnore, BlockOutcome, Blocking, IgnoreAction, InviteFailure, InviteLink,
     InviteOutcome, InviteStop, MAX_INVITES, MemberAction, MemberActions, MuteAction, RoleAction,
 };
-pub use dto::push::{PushNote, PushNoteKind, PushState, PushStatus, PushTokenKind};
+pub use dto::push::{
+    PushNote, PushNoteKind, PushState, PushStatus, PushTokenKind, QuickNote, QuickRead, QuickReply,
+};
 pub use dto::rich::{BlockKind, EmojiRef, MentionKind, MentionRef, RichText, TextBlock, TextSpan};
 pub use dto::room_list::{
     BadgeVariant, FoldedMark, Indicator, PreviewKind, RoomKind, RoomListPrefs, RoomListSnapshot,

@@ -1780,7 +1780,7 @@ would go out unencrypted too.
   "Retry", an edit, a command and a file say "First decide in the room whether to write there
   unencrypted"; a file that only waits for the yes says so on its row; a message or file accepted
   encrypted says that it is never sent unencrypted, also after the yes. The header's key mark
-  follows `RoomEncryption.marked`. A direct reply in a notification does not exist.
+  follows `RoomEncryption.marked`. A notification offers no reply in an encrypted room.
 - A row with `MessageRow.openLock` carries an open lock where a decrypted one has its closed one, in
   the time's grey, described "Not encrypted" (`EncryptionRules.lock`).
 - The composer of `EncryptionRequired` says the desktop's line for its block (with "Enter
@@ -1869,6 +1869,7 @@ to delete what an earlier version of the app got (but see the emoji font below).
 | The same, on a device without Google Play services (or with them disabled) | No token: no push could arrive. Nothing is deleted for it either |
 | Another account signs in or out while one stays signed in | Nothing, unless the last request failed: then it is made again |
 | Not known yet: the switch is on and notifications are allowed, no account is signed in and one is still being restored (`Restoring`, `WaitingForSecrets`) | Nothing, neither a token nor a delete, until one is signed in or every account has left these phases |
+| An account signed out without its server's confirmation, or was removed, while another stays signed in | The token is deleted, then the installation ID, and a new token asked for |
 | No token wanted (the last account signed out or was removed, the switch off, notifications blocked) and one may be held there | The token is deleted, then the installation ID; tried again at each check until both succeeded |
 | No token wanted and none held | Nothing: Firebase is not even set up |
 
@@ -1876,7 +1877,7 @@ The messages' titles and texts pass through Firebase on their way from the gatew
 server is set to send ids only (`message-id-only`; the notification then says "New message").
 A token that is no longer wanted is cleared in the core (`clearPushToken`), then deleted at Firebase
 (`deleteToken`), then the installation is (`FirebaseInstallations.delete`), whatever this process
-gave: an earlier process may have registered the same token. Two marks in the shared preferences
+gave: an earlier process may have registered the same token. Three marks in the shared preferences
 `push`, each stored before the step it covers, make that survive the end of the process:
 
 - `may_hold_token`: this installation may hold a token at Firebase. Set before the first request
@@ -1889,6 +1890,11 @@ gave: an earlier process may have registered the same token. Two marks in the sh
   foreground clear again (one try each), also in a later process; while it is set and a token is
   wanted, both deletes are made again before the token is asked (not for one asked because
   Firebase reported a new one). A token given unsets it.
+- `renew_pending`: an account was signed out of without its server's confirmation, or removed (which
+  does not wait for one), so that server may still send to the token. Set before the sign-out begins,
+  unset when the server confirmed it or both deletes succeeded; until then the start, each return to
+  the foreground and the sign-out's end delete the token and ask for a new one, which the accounts
+  that are left register, and no notification offers a reply.
 
 A switch turned off clears at once and a block at the next check, also while an account is not
 restored yet; one signed-in account is enough for a token, whatever the others wait for. An account the core
@@ -1939,6 +1945,18 @@ described here.
   `setPushToken(FCM, token, <package name>)`. It is never logged, stored or kept in a state; every
   push log line has one of a few fixed forms (a counter, the note's kind, an exception's class, a
   notice's name), which the tests check.
+- "Reply" and "Mark as read" (`app/NotificationActions.kt` with `NotificationActionsTest`; Android in
+  `push/ActionIntents.kt` and `push/ActionReceiver.kt`, not exported): what the buttons act on
+  (`PushAct`) stands in the notification's extras and belongs to all its lines. The receiver holds
+  its broadcast (`goAsync`) for at most 9 s (`ActionRules.hold`; the process's start counts when it
+  was for this press) and asks at the press, in
+  one place, whether the phone is locked: a reply is refused then. Every press ends with one post
+  (`PushPlatform.answer`) or with the notification's end; `PushCancels.acting` keeps a cancel back
+  until then. `show` and `answer` take turns under one lock, and what was posted within the last
+  second counts as listed (`JustPosted`). The notifications whose reply runs are noted as hashes (`replying` in the preferences
+  `push`): the next start of the process ends their spinner. A text that went to the message field
+  is put into a field that is open too (`Composer.append`, as the core puts it behind its draft). The rules: `docs/mobile.md`, Push
+  notifications.
 - The permission (Android 13 and later) is asked when the person turns the switch on, and once
   after a sign-in while the switch is on and it was never asked (`permission_asked` in the shared
   preferences `push`, set when an activity shows the system's dialog, so an ask made in a process

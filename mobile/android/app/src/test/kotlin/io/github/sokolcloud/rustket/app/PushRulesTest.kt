@@ -25,7 +25,6 @@ class PushRulesTest {
         assertEquals("Bob", plain(s.title))
         assertEquals(MARKER_TEXT, plain(s.line))
         assertEquals(PushTarget("acc", "r1", null), s.target)
-        assertEquals("Work chat", s.accountName)
         assertEquals(7L, s.at)
         assertEquals(9L, s.now)
         assertEquals("m1", s.lineId)

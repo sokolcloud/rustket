@@ -363,6 +363,7 @@ pub(crate) fn read_note(
             group,
             call: false,
             in_thread: false,
+            user_id: None,
         });
     };
     let Ok(Value::Object(e)) = serde_json::from_str::<Value>(&mend_surrogates(ejson)) else {
@@ -437,6 +438,7 @@ pub(crate) fn read_note(
         in_thread: e
             .get("tmid")
             .is_some_and(|t| !t.is_null() && t.as_str() != Some("")),
+        user_id: account.user,
     })
 }
 
@@ -1174,6 +1176,7 @@ mod tests {
                 group: -7,
                 call: false,
                 in_thread: true,
+                user_id: Some("u1".into()),
             }
         );
         let mut d = full();

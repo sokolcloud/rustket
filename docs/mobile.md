@@ -36,7 +36,7 @@ generated at build time and never committed (`crates/rustket-ffi/uniffi.toml`).
 | M2 | Facade: server, login, rooms, messages | Done: adding and removing servers, password and two-factor login, browser login and `rocketchat://` links, restoring saved accounts, the room list, open rooms (history, live messages, sending, reading, assets), sign-out, suspend, resume and network changes (below), tested against mock servers and live against the dev server. Android uses the server, login, lifecycle and link parts, the room list and open rooms (M3); the iOS app uses the start and the server part. Android has the Flow adapters for the screens (`AccountFlows`, `RoomFlows`). |
 | M3 | Minimal UI | Android: the app's shell, adding a server, signing in (password, two-factor, browser login through an Auth Tab or a Custom Tab, account confirmation), the room list (sections, folding, search, avatars, how the list is shown, the connection strip), an account screen with sign-out and removing a server, and the room: its messages (rich text, system messages, attachments: pictures, files, quotes, cards, link previews; reactions with custom emoji, thread reply counts, delivery), replies with a quote, paging, reading under rule B with the unread bar, and the composer; message actions (the long-press menu: reply in thread, quote, reactions with the quick row and the picker, who reacted, copy text, select text on a page of its own, copy link, edit, follow and unfollow the thread, delete, report the message or its author; on a user's card "Report user" and blocking the partner of a direct message; the rows of ignored and blocked authors collapsed to one line); threads (a thread opened from its summary, from "Replied in a thread" at that reply, from the menu and from the thread list; its replies, paging and composer with "Also send to channel"; the bell; read by the facade's rule; the room's Threads button with its unread indicator and the thread list with its pills, search, follow bells and paging); pictures and files (`Account.download`: a picture full screen with zoom, a file opened, saved or shared through the app's provider, a sound played in its card, a video on its own screen; photos, the camera's pictures and files sent from the composer's attach button through a "Send files" sheet, with the uploads strip above the composer); a text or files that another app shares, put into a room picked for them; end-to-end encryption: reading and writing text (the banner above the room list, the passphrase sheet, the save screen of a generated passphrase, the room's key mark and body, the rows' lock and placeholders, the composer's line and its mark per `RoomEncryption.sending`, no attach button in encrypted rooms, the warning before a sign-out or a removal) ([README](../mobile/android/README.md), App structure, Threads, Pictures and files, Shared from other apps, End-to-end encryption, Reports and blocks). iOS: the terms of use and adding a server. |
 | M4 | Offline cache | Done for Android. The facade saves each signed-in account's state, room list and recent messages on the device, shows the state and the room list at a cold start before the server answers (`AccountSnapshot.saved_data`), shows a room's or a thread's saved messages until its first page arrives (`TimelineSnapshot.saved_rows`), writes what is shown at a suspension, and deletes the saved data at every sign-out, at another user's sign-in and at the removal of the server (Offline cache, below). The Android app shows the saved room list and the saved messages with a strip that says so, and nothing is marked read from them (`mobile/android/README.md`, Saved data). Not built: sending later what was written offline, saved pictures, the thread list's data, search in saved messages, encryption of the saved data, a connection line on a room that shows live rows (Open items). iOS: nothing yet. Suspend, resume and network changes are part of M2. |
-| M5 | Push notifications | Client side in Rust built: the device's token registered by every signed-in account (`set_push_token`, `AccountSnapshot.push`) and an incoming push read for display (`push_note`, `push_note_apple`); Android gets the token from Firebase and shows and opens the notifications (Push notifications, below). Not built: the iOS app's code, id-only text, decryption, actions. |
+| M5 | Push notifications | Client side in Rust built: the device's token registered by every signed-in account (`set_push_token`, `AccountSnapshot.push`) and an incoming push read for display (`push_note`, `push_note_apple`); Android gets the token from Firebase, shows and opens the notifications and has "Reply" and "Mark as read" in them (Push notifications, below). Not built: the iOS app's code, id-only text, decryption. |
 
 ### The facade today
 
@@ -8156,6 +8156,71 @@ pieces and the emulator's debug hook):
     next reading.
   - A message that a program sends in the person's name with their token marks
     the room read on the server, and the notification goes as with a reading.
+- **"Reply" and "Mark as read"** (`Account.quick_reply`, `quick_read`,
+  `reply_offered`, `account/rooms/quick.rs`; `app/NotificationActions.kt`):
+  - No session is started: both use the account's REST client, also in a
+    process that a push or the button itself started. Each call has a bound
+    (Android gives 8 s, of the 10 s a broadcast has; the process's age counts against them only
+    when it was started for this very press) and answers once; what it
+    answers as not sent never leaves later, and no request of a mark leaves once its call was
+    answered.
+  - A reply's text is not lost for want of time. The facade begins none under 2 s, and Android
+    makes no call under 3 s (the core's start and the account's are waited for in it too): the text
+    then goes into the room's message field, at once or when the account was read, and the
+    notification says so.
+  - A reply goes out readable or not at all. The server is asked first, for at
+    most 4 s, for the room and for the message that the reply answers: that
+    message must be in the room and thread the push named, from its sender, and
+    the room must have the kind and name the push said, since whoever holds the
+    device's token can write a push. Only an app whose rooms are followed and
+    that holds the message skips the question. Whether the text may leave is the core's
+    `e2e::outgoing::reply_next`: never into a room that this device or the server calls
+    encrypted, whatever was agreed to in the app. The server's word on the room is
+    looked at once more right before the request and lets nothing leave after 6 s.
+  - A reply keeps its place: behind an older message of its room that still waits it waits
+    too (`Kept`), also when the server can be reached.
+  - The reply's message is one of its room: on the disk before it leaves,
+    and once it waits under the core's `send_queue` like any other. When the
+    server could not be asked it is kept (`Kept`; `Unsure` when a request left without
+    an answer, its row was discarded or its room went meanwhile, or the phone did not confirm that it is on the disk) and goes out after the app was opened;
+    what it answers is still looked for first (saved beside it), and when it is
+    not there the message is left to the person as failed.
+  - A slash command, a text that is too long, an encrypted room and a message that is not
+    where the push said put the text into the room's message field, behind
+    what is there (`InField`); of an encrypted room it is never written to the
+    disk. The text stands there as it was typed, a command too, and an open field shows the same
+    as the core's draft. When nobody is signed in, or the server says that the sign-in is over,
+    the answer is `NotSent`: the message fields go with the sign-in.
+  - "Mark as read" marks only what the notification showed. A mark of the server
+    covers the whole room, so the newest messages are read first: when somebody
+    else's is newer than the notification's last one, when it cannot be told, or when the
+    person marked the room unread (the server leaves the last reading 1 ms before
+    a message then), nothing is marked and only the notification goes. A message that comes
+    between that look and the mark is covered by it. A room's mark leaves its threads; a
+    thread's marks the thread alone, and not when its last reply, whoever wrote it, is newer.
+  - Not on a locked phone: a reply is refused there on every Android version (the text is dropped;
+    the notification asks to unlock and write again), also from a watch. "Mark as read" works there.
+  - No "Reply" in an encrypted or omnichannel room, a room the person cannot write to, for an
+    id-only push, before the terms of use are accepted, and while the device's token is to be
+    replaced (next point). The buttons belong to the whole notification: a line that hides its content takes
+    "Reply" away, a call's line changes nothing. Only the facade's "no" takes it away: when the
+    answer is late (`reply_offered`), the reply is offered.
+  - **A server that was signed out of**: when a sign-out was not confirmed, or a server
+    was removed (which does not wait for one), the token may still be registered there. It is then
+    deleted at Firebase and a new one asked for, which every remaining account registers: at once,
+    or at the next start or return to the app with a connection; until then no reply is
+    offered or sent. Open: a server removed by an earlier version of the app; a push that was on
+    its way under the old token (its account is gone, so it is not shown); the iPhone.
+  - Each press ends with one silent post: the reply as an own line ("You"), or the app's sentence, which the next
+    line replaces; it stands under the notification's title, so that a folded one names its room. A cancel that comes meanwhile (the own reply marks the room read on the
+    server) waits for that post, which ends the system's spinner. When the process ends during a
+    reply the spinner stays until the app's next start, which says that the reply may not have
+    been sent; no job is scheduled for it.
+  - Limits: a request already handed to the HTTP client can be frozen with the process and leave
+    when it runs again. A room that is encrypted after a reply was kept there without a connection
+    has its text on the disk until the next sync. A kept reply's sentence stays until the room is
+    read or opened. Reading a room on Rocket.Chat also drops the person's own pushes that wait on
+    the server. Another app that may read notifications can also press their buttons.
 - **Settings**: a "Notifications" section with the switch, the build's and
   the system's state and each signed-in account's `push` state in words.
 
@@ -8164,7 +8229,7 @@ pieces and the emulator's debug hook):
 - Fetching an id-only push's text (`push.get?id=`).
 - Decrypting an encrypted room's push (the room key from
   `subscriptions.getOne`, the user's private key from the secret store).
-- Reply and mark-read actions from a notification.
+- Reply and mark-read actions on the iPhone (the facade's calls are there).
 - Per-account switches; avatars in notifications.
 - An app switch that hides the text in notifications (only the system's
   lock-screen setting hides it).

@@ -288,6 +288,7 @@
     <string name="errors_timeout">El servidor no respondió a tiempo.</string>
     <string name="errors_two_factor_invalid">Código no válido.</string>
     <string name="errors_unauthorized">Nombre de usuario o contraseña incorrectos.</string>
+    <string name="inbox_reply">Responder</string>
     <string name="later_custom_past">Elige una hora futura</string>
     <string name="later_custom_set">Aplicar</string>
     <string name="later_preset_custom">Personalizado…</string>
@@ -681,6 +682,7 @@
     <string name="mobile_push_channel_messages">Mensajes</string>
     <string name="mobile_push_channel_other">Otros</string>
     <string name="mobile_push_encrypted_message">Mensaje cifrado</string>
+    <string name="mobile_push_mark_read">Marcar leído</string>
     <string name="mobile_push_may_still_come">El servidor no confirmó el cierre de sesión. Sus notificaciones pueden seguir apareciendo en este teléfono. Inicia sesión allí de nuevo y ciérrala, o cierra la sesión en todas partes desde otro dispositivo.</string>
     <string name="mobile_push_missed">Es posible que te hayas perdido mensajes</string>
     <string name="mobile_push_new_message">Mensaje nuevo</string>
@@ -688,6 +690,13 @@
     <string name="mobile_push_not_in_build">Esta compilación de la aplicación no puede recibir notificaciones.</string>
     <string name="mobile_push_official_gateway">Este servidor solo envía notificaciones a las aplicaciones oficiales de Rocket.Chat.</string>
     <string name="mobile_push_open_system">Abrir los ajustes del sistema</string>
+    <string name="mobile_push_read_failed">No se pudo marcar como leído.</string>
+    <string name="mobile_push_reply_in_field">Tu respuesta no se envió. Su texto está en el campo de mensaje de la sala.</string>
+    <string name="mobile_push_reply_kept">Tu respuesta aún no se ha enviado. Se guarda en la sala y saldrá cuando abras la aplicación.</string>
+    <string name="mobile_push_reply_locked">Tu respuesta no se envió. Desbloquea el teléfono y escríbela de nuevo.</string>
+    <string name="mobile_push_reply_maybe">Es posible que tu respuesta no se haya enviado. Abre la sala para comprobarlo.</string>
+    <string name="mobile_push_reply_not_sent">Tu respuesta no se envió. Abre la aplicación y escríbela de nuevo.</string>
+    <string name="mobile_push_reply_refused">El servidor no aceptó tu respuesta. Abre la sala para verla.</string>
     <string name="mobile_push_state_failed">El registro falló; la aplicación lo intentará más tarde</string>
     <string name="mobile_push_state_no_token">No recibe notificaciones</string>
     <string name="mobile_push_state_registered">Registrado en el servidor</string>
@@ -695,6 +704,7 @@
     <string name="mobile_push_state_waiting">Registro pendiente</string>
     <string name="mobile_push_switch">Mostrar notificaciones de mensajes nuevos</string>
     <string name="mobile_push_thread_title">Hilo · %1$s</string>
+    <string name="mobile_push_you">Tú</string>
     <string name="mobile_refusal_app_command">Este comando todavía no se puede ejecutar en esta aplicación.</string>
     <string name="mobile_refusal_call_over">Esta llamada ha finalizado o ya no está disponible.</string>
     <string name="mobile_refusal_command_not_sent">Los comandos no se pueden enviar como mensaje.</string>

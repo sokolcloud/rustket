@@ -288,6 +288,7 @@
     <string name="errors_timeout">The server did not answer in time.</string>
     <string name="errors_two_factor_invalid">Invalid code.</string>
     <string name="errors_unauthorized">Wrong username or password.</string>
+    <string name="inbox_reply">Reply</string>
     <string name="later_custom_past">Pick a time in the future</string>
     <string name="later_custom_set">Set</string>
     <string name="later_preset_custom">Custom…</string>
@@ -672,6 +673,7 @@
     <string name="mobile_push_channel_messages">Messages</string>
     <string name="mobile_push_channel_other">Other</string>
     <string name="mobile_push_encrypted_message">Encrypted message</string>
+    <string name="mobile_push_mark_read">Mark as read</string>
     <string name="mobile_push_may_still_come">The server did not confirm the sign-out. Its notifications may still appear on this phone. Sign in there again and sign out, or sign out everywhere on another device.</string>
     <string name="mobile_push_missed">You may have missed messages</string>
     <string name="mobile_push_new_message">New message</string>
@@ -679,6 +681,13 @@
     <string name="mobile_push_not_in_build">This build of the app cannot receive notifications.</string>
     <string name="mobile_push_official_gateway">This server sends notifications only to Rocket.Chat\'s official apps.</string>
     <string name="mobile_push_open_system">Open system settings</string>
+    <string name="mobile_push_read_failed">Could not mark as read.</string>
+    <string name="mobile_push_reply_in_field">Your reply was not sent. Its text is in the message field of the room.</string>
+    <string name="mobile_push_reply_kept">Your reply is not sent yet. It is kept in the room and goes out when you open the app.</string>
+    <string name="mobile_push_reply_locked">Your reply was not sent. Unlock the phone and write it again.</string>
+    <string name="mobile_push_reply_maybe">Your reply may not have been sent. Open the room to see.</string>
+    <string name="mobile_push_reply_not_sent">Your reply was not sent. Open the app and write it again.</string>
+    <string name="mobile_push_reply_refused">The server did not accept your reply. Open the room to see it.</string>
     <string name="mobile_push_state_failed">Registration failed; the app tries again later</string>
     <string name="mobile_push_state_no_token">Not receiving notifications</string>
     <string name="mobile_push_state_registered">Registered with the server</string>
@@ -686,6 +695,7 @@
     <string name="mobile_push_state_waiting">Registration pending</string>
     <string name="mobile_push_switch">Show notifications of new messages</string>
     <string name="mobile_push_thread_title">Thread · %1$s</string>
+    <string name="mobile_push_you">You</string>
     <string name="mobile_refusal_app_command">This command cannot be run in this app yet.</string>
     <string name="mobile_refusal_call_over">This call has ended or is no longer available.</string>
     <string name="mobile_refusal_command_not_sent">Commands cannot be sent as a message.</string>

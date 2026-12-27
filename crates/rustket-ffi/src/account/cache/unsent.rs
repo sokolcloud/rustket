@@ -28,6 +28,7 @@ use rustket_core::timeline::{DeliveryState, WaitFor};
 use tokio::sync::oneshot;
 
 use super::super::actor::{Actor, Cmd, Done, Reply};
+use super::super::rooms::quick::Answers;
 use super::super::rooms::{self, RoomCmd, RoomDone};
 use super::super::{Account, lifecycle, signout};
 use super::HOLD_FIRST;
@@ -48,6 +49,11 @@ const MAX_CUT: usize = 100;
 /// itself. An earlier version wrote `queued` for one that may have arrived,
 /// without this word: such a one is failed.
 const WAITS: &str = "waits";
+
+/// Beside one that waits and whose room and thread were not looked at yet (a
+/// reply from a notification): this, then what it answers as JSON (message id,
+/// sender). To an earlier version it is a failed one.
+const LOOKS: &str = "looks ";
 
 /// How long a send waits for the disk, and a draft for the saved data.
 const GATE_WAIT: Duration = Duration::from_secs(2);
@@ -83,6 +89,8 @@ struct Written {
     maybe: bool,
     /// It waits to be sent by itself, or was on its way.
     waits: bool,
+    /// What it answers, still to be looked for.
+    look: Option<Answers>,
 }
 
 /// A field of the account's cache state. No `Debug`: it names files.
@@ -102,6 +110,8 @@ pub(in crate::account) struct UnsentState {
     cut: Vec<Cut>,
     /// Sends that wait for the disk; dropped when it is done.
     gates: Vec<oneshot::Sender<()>>,
+    /// Who asked whether a message is on the disk, by its id.
+    asked: Vec<(String, oneshot::Sender<bool>)>,
     /// Callers that wait for the saved data to be read.
     openers: Vec<oneshot::Sender<()>>,
     /// What the server's end of the last session dropped.
@@ -126,15 +136,20 @@ pub(in crate::account) fn wanted(actor: &Actor) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether the saved data of the signed-in user is still to be read.
+/// Whether the saved data of the signed-in user is still to be read, and may
+/// hold what the host keeps.
 fn opening(actor: &Actor) -> bool {
+    to_open(actor) && wanted(actor)
+}
+
+/// Whether the saved data of the signed-in user is still to be read.
+pub(in crate::account) fn to_open(actor: &Actor) -> bool {
     let c = &actor.cache;
     !c.unsent.settled
         && !c.closed
         && !c.waiting
         && actor.is_signed_in()
         && !lifecycle::at_rest(actor)
-        && wanted(actor)
 }
 
 /// Ends once what this batch changed is on the disk; `None` when nothing is
@@ -147,6 +162,14 @@ pub(in crate::account) fn gate(actor: &mut Actor) -> Option<oneshot::Receiver<()
     let (tx, rx) = oneshot::channel();
     actor.cache.unsent.gates.push(tx);
     Some(rx)
+}
+
+/// Whether message `id`, made in this batch, is on the disk, read back after
+/// the write; a dropped sender says no.
+pub(in crate::account) fn stored(actor: &mut Actor, id: &str) -> oneshot::Receiver<bool> {
+    let (tx, rx) = oneshot::channel();
+    actor.cache.unsent.asked.push((id.to_owned(), tx));
+    rx
 }
 
 /// Ends once the saved data was read; `None` when nobody has to wait.
@@ -198,6 +221,7 @@ pub(super) fn restore(
             id: e.message.id.clone(),
             maybe: e.queued && e.maybe_sent,
             waits: waits(e),
+            look: look(e),
         })
         .collect();
     let found = outbox.len();
@@ -210,7 +234,7 @@ pub(super) fn restore(
     kept.reverse();
     tracing::debug!(server = %actor.sid, found, kept = kept.len(), "unsent messages found");
     for e in kept {
-        let (maybe, waits) = (e.queued && e.maybe_sent, waits(&e));
+        let (maybe, waits, look) = (e.queued && e.maybe_sent, waits(&e), look(&e));
         let m = e.message;
         let (id, rid, tmid) = (m.id.clone(), m.rid.clone(), m.tmid.clone());
         let ws = &mut actor.ws;
@@ -225,7 +249,7 @@ pub(super) fn restore(
         } else {
             ws.mark_pending_failed(&rid, tmid.as_deref(), &id, "not sent");
         }
-        rooms::came_back(actor, &rid, &id, maybe, waits);
+        rooms::came_back(actor, &rid, &id, maybe, waits, look);
     }
     let c = &mut actor.cache;
     c.cache.restore_drafts(&mut actor.ws, drafts);
@@ -240,7 +264,20 @@ pub(super) fn restore(
 }
 
 fn waits(e: &OutboxEntry) -> bool {
-    e.queued && e.error.as_deref() == Some(WAITS)
+    e.queued && (e.error.as_deref() == Some(WAITS) || look(e).is_some())
+}
+
+fn look(e: &OutboxEntry) -> Option<Answers> {
+    let json = e.error.as_deref()?.strip_prefix(LOOKS)?;
+    let (id, sender) = serde_json::from_str(json).ok()?;
+    Some(Answers { id, sender })
+}
+
+fn word(w: &Written) -> Option<String> {
+    let look = w.look.as_ref().filter(|_| w.waits);
+    let json = look.and_then(|a| serde_json::to_string(&(&a.id, &a.sender)).ok());
+    json.map(|j| format!("{LOOKS}{j}"))
+        .or_else(|| w.waits.then(|| WAITS.to_owned()))
 }
 
 /// What is left of the messages' bounds.
@@ -311,6 +348,7 @@ fn messages(actor: &mut Actor, dirty: bool, batch: &mut Batch) {
             let written = Written {
                 maybe: sending || rooms::may_have_arrived(&actor.rooms, &id),
                 waits: sending || i.is_waiting() && !i.needs_user(),
+                look: rooms::quick::answers_of(&actor.rooms, &id).cloned(),
                 id,
             };
             (*i, written)
@@ -333,7 +371,7 @@ fn messages(actor: &mut Actor, dirty: bool, batch: &mut Batch) {
                 message: i.message.clone(),
                 queued: w.maybe || w.waits,
                 maybe_sent: w.maybe,
-                error: w.waits.then(|| WAITS.to_owned()),
+                error: word(&w),
                 send_at: None,
                 scheduled: false,
                 reactions: Vec::new(),
@@ -377,6 +415,18 @@ pub(super) fn after_pass(actor: &mut Actor) {
     }
     let u = &mut actor.cache.unsent;
     u.openers.clear();
+    let asked = std::mem::take(&mut u.asked);
+    if u.on
+        && let Some(handle) = actor.cache.cache.handle()
+    {
+        for (id, reply) in asked {
+            let there = handle.holds_unsent(id);
+            super::spawn(async move {
+                let _ = reply.send(there.await);
+            });
+        }
+    }
+    let u = &mut actor.cache.unsent;
     let gates = std::mem::take(&mut u.gates);
     if gates.is_empty() || !u.on {
         return;

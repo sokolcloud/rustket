@@ -18,6 +18,7 @@ class PushService : FirebaseMessagingService() {
         // set-up reads it.
         FirebasePush.ensureApp(this)
         super.onCreate()
+        (application as RustketApp).ranBefore = true
     }
 
     override fun onMessageReceived(message: RemoteMessage) {

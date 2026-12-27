@@ -16,7 +16,8 @@ import org.junit.Test
  *   → `AppCore.handleLink`;
  * - `MainActivity.takeSignIn` (the link a browser login's Auth Tab ended with) → `AppCore.handleLink`;
  * - `MainActivity.takePush` (a notification's tap, likewise) → `AppCore.openPush`;
- * - `ShareActivity` (a `SEND` or `SEND_MULTIPLE` of another app) → `AppCore.takeShare`.
+ * - `ShareActivity` (a `SEND` or `SEND_MULTIPLE` of another app) → `AppCore.takeShare`;
+ * - `ActionReceiver` (a notification's button) → `NotificationActions`, which asks the same check.
  * A push that arrives (Firebase's service, the debug receiver) is receiving, not an entry: it
  * is not gated (only its tap is).
  */

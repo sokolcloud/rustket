@@ -77,6 +77,13 @@ pub(super) fn read_place(actor: &mut Actor, rid: &str) -> Place {
     }
 }
 
+/// Whether a "mark unread" of `rid` has no answer yet.
+pub(super) fn on_its_way(turns: &mut Turns, rid: &str) -> bool {
+    turns
+        .get_mut(rid)
+        .is_some_and(|t| t.live() && t.unread.is_some())
+}
+
 /// The place of a "mark unread" of `rid`: after everything before it.
 fn unread_place(actor: &mut Actor, rid: &str) -> Place {
     let turns = &mut actor.rooms.turns;

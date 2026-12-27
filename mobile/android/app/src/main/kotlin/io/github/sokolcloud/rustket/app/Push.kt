@@ -115,6 +115,21 @@ interface PushPrefs {
 
     fun setClearPending(pending: Boolean)
 
+    /**
+     * An account was signed out of or removed and its server did not confirm it: the token may
+     * still be registered there and is to be replaced by a new one ([PushTokens.leaving]).
+     */
+    fun renewPending(): Boolean
+
+    /** Stored before it returns. */
+    fun setRenewPending(pending: Boolean)
+
+    /** The notifications ([PushTap.dataFor]) whose reply is running. */
+    fun replying(): Set<String>
+
+    /** Stored before it returns. */
+    fun setReplying(tags: Set<String>)
+
     /** Notifications are being switched off: marks the clear before it begins; with nothing held there is none. */
     fun markClear() {
         if (mayHoldToken()) setClearPending(true)
@@ -153,6 +168,12 @@ interface PushPlatform {
     /** Shows [shown] (the line added to its room's notification, unless that shows its message already). */
     fun show(shown: PushShown)
 
+    /**
+     * Posts notification [tag] again, silently, with [line] at its end; of one that is not shown any more a
+     * new one with that line alone, unless it was sent. [act]: null for the buttons it has.
+     */
+    fun answer(tag: String, act: PushAct?, line: ActionResult.Line)
+
     companion object {
         /** No Firebase and no notifications (tests, or a platform without them). */
         val NONE: PushPlatform = object : PushPlatform {
@@ -184,9 +205,19 @@ interface PushPlatform {
                 override fun clearPending() = false
 
                 override fun setClearPending(pending: Boolean) = Unit
+
+                override fun renewPending() = false
+
+                override fun setRenewPending(pending: Boolean) = Unit
+
+                override fun replying() = emptySet<String>()
+
+                override fun setReplying(tags: Set<String>) = Unit
             }
 
             override fun show(shown: PushShown) = Unit
+
+            override fun answer(tag: String, act: PushAct?, line: ActionResult.Line) = Unit
         }
     }
 }
@@ -216,6 +247,11 @@ interface PushPlatform {
  * is merely wanted): while marked and no token is wanted, the start and each check clear again
  * (one try each), in this process or the next; while marked and a token is wanted, the deletes are
  * made again before the token is asked, except when only [newToken] asks for it.
+ *
+ * A sign-out or removal that its server did not confirm leaves the token registered there: it is
+ * replaced ([leaving], [PushPrefs.renewPending]) by the same deletes before a token is asked, at
+ * once and, until both succeeded, at each start and check; then every account that is left
+ * registers the new one.
  *
  * Each Firebase call is waited for at most [firebaseTimeoutMs] (run out: a failure). Firebase does
  * not order its calls and none can be stopped, so one given up goes on there, and the next call
@@ -251,6 +287,9 @@ class PushTokens(
         data object Accounts : Event
 
         data object NewToken : Event
+
+        /** A server did not confirm a sign-out. */
+        data object Renew : Event
     }
 
     private val events = Channel<Event>(Channel.UNLIMITED)
@@ -262,6 +301,10 @@ class PushTokens(
 
     /** The last [switch] call's value, known before its event is handled. */
     @Volatile private var lastSwitchCall: Boolean? = null
+
+    /** Sign-outs under way, and whether the token is to be replaced whatever they end with; under this object's lock. */
+    private var leaving = 0
+    private var renewOwed = false
 
     /** The last Firebase call, which may have been given up and still run there; not its result. */
     private var last: Job? = null
@@ -311,13 +354,37 @@ class PushTokens(
         events.trySend(Event.NewToken)
     }
 
+    /**
+     * An account is being signed out of or removed: marked before it begins, so that a process that
+     * ends meanwhile replaces the token at its next start. The result ends it: whether the server
+     * confirmed that the token is not registered there any more.
+     */
+    fun leaving(): (confirmed: Boolean) -> Unit {
+        if (!configured || !prefs.mayHoldToken()) return {}
+        synchronized(this) {
+            if (leaving++ == 0) renewOwed = prefs.renewPending()
+            prefs.setRenewPending(true)
+        }
+        return { confirmed ->
+            synchronized(this) {
+                leaving--
+                if (!confirmed) renewOwed = true
+                if (leaving == 0 && !renewOwed) prefs.setRenewPending(false)
+            }
+            if (!confirmed) events.trySend(Event.Renew)
+        }
+    }
+
+    /** Whether the token is to be replaced now; not while its server may still confirm. */
+    private fun renewDue(): Boolean = synchronized(this) { if (leaving > 0) renewOwed else prefs.renewPending() }
+
     private suspend fun handle(e: Event) {
         when (e) {
             Event.Started -> started = true
             is Event.Switch -> switchOn = e.on
             // Firebase holds one now, whoever asked.
             Event.NewToken -> markHeld()
-            Event.Check, Event.Accounts -> Unit
+            Event.Check, Event.Accounts, Event.Renew -> Unit
         }
         if (!started || !configured) return
         if (switchOn == null) return
@@ -329,7 +396,7 @@ class PushTokens(
                 // repeat themselves for as long as the facade refuses it.
                 e == Event.NewToken -> ask(clearFirst = false)
                 // Another account signed in or out while one stays signed in: nothing changes.
-                e == Event.Accounts && given -> Unit
+                (e == Event.Accounts || e == Event.Renew) && given && !renewDue() -> Unit
                 else -> ask()
             }
             false -> if (prefs.mayHoldToken() || prefs.clearPending()) clear()
@@ -340,7 +407,7 @@ class PushTokens(
     private fun wanted(): Boolean? =
         PushAccounts.wanted(on = switchOn == true && lastSwitchCall != false, allowed, signedIn)
 
-    private suspend fun ask(clearFirst: Boolean = prefs.clearPending()) {
+    private suspend fun ask(clearFirst: Boolean = prefs.clearPending() || renewDue()) {
         given = false
         if (clearFirst || last?.isCompleted == false) {
             lastEnded()
@@ -361,8 +428,16 @@ class PushTokens(
 
     /** The token first: deleting it needs the installation, and would make a new one. */
     private suspend fun deleteAtFirebase() {
-        firebase { messaging().deleteToken() }
-        firebase { messaging().deleteInstallation() }
+        // One that is owed only from here on may have registered the token anew: its event follows.
+        synchronized(this) { renewOwed = false }
+        try {
+            firebase { messaging().deleteToken() }
+            firebase { messaging().deleteInstallation() }
+        } catch (e: Exception) {
+            synchronized(this) { if (prefs.renewPending()) renewOwed = true }
+            throw e
+        }
+        synchronized(this) { if (leaving == 0 && !renewOwed) prefs.setRenewPending(false) }
     }
 
     /**
@@ -528,8 +603,47 @@ class PushLine(
     val at: Long,
     /** Its message, when known: it has one line only. */
     val id: String?,
+    val by: LineBy = LineBy.OTHERS,
 ) {
     override fun toString(): String = "PushLine"
+}
+
+/**
+ * What was posted a moment ago, by tag: the system lists it only a little later, and until then it counts as
+ * listed ([of]). Any thread.
+ */
+class JustPosted<T : Any>(private val clock: () -> Long) {
+    private val posted = HashMap<String, Pair<T, Long>>()
+
+    @Synchronized
+    fun put(tag: String, what: T) {
+        posted.values.removeAll { clock() - it.second > LAG_MS }
+        posted[tag] = what to clock()
+    }
+
+    @Synchronized
+    fun drop(tag: String) {
+        posted -= tag
+    }
+
+    /** What stands under [tag], where the system lists [listed]. */
+    @Synchronized
+    fun of(tag: String, listed: T?): T? = posted[tag]?.takeIf { clock() - it.second <= LAG_MS }?.first ?: listed
+
+    private companion object {
+        const val LAG_MS = 1_000L
+    }
+}
+
+/** Whose words a line has. */
+enum class LineBy {
+    OTHERS,
+
+    /** The person's own reply. */
+    ME,
+
+    /** The app's: how an action ended. It goes with the next line. */
+    APP,
 }
 
 /** A notice of the app's own about pushes, not one push's note: at most one of each kind is shown. */
@@ -551,8 +665,6 @@ class PushShown(
     val line: PushText,
     /** What a tap opens; null: the app as it is. */
     val target: PushTarget?,
-    /** The account's name, for the conversation's "user" (null for a plain note). */
-    val accountName: String?,
     /** When its message was sent ([PushRules.sentAt]). */
     val at: Long,
     /** Now (wall clock, ms), for [PushRules.shownTime]. */
@@ -567,7 +679,12 @@ class PushShown(
      * which may be such a reply. Never this phone's time.
      */
     val sent: Long? = null,
+    /** The buttons its push can have. */
+    val act: PushAct? = null,
 ) {
+    /** The same without "Reply". */
+    fun withoutReply() = PushShown(kind, channel, tag, title, line, target, at, now, lineId, sent, act?.with(reply = false))
+
     override fun toString(): String = "PushShown(${kind ?: "notice"})"
 }
 
@@ -611,7 +728,7 @@ object PushRules {
             val title = plain(note.title)
             val body = plain(note.text)
             val line = body ?: title ?: return null
-            return PushShown(note.kind, PushChannel.OTHER, PLAIN_TAG, if (body == null) null else title, line, null, null, at, now, note.messageId)
+            return PushShown(note.kind, PushChannel.OTHER, PLAIN_TAG, if (body == null) null else title, line, null, at, now, note.messageId)
         }
         if (foreground) return null
         val account = note.accountId ?: return null
@@ -623,14 +740,14 @@ object PushRules {
         return when (note.kind) {
             PushNoteKind.ID_ONLY -> {
                 val n = name ?: return null
-                PushShown(note.kind, PushChannel.MESSAGES, tag, titled(n), PushText.Localized(text("desktop.hidden_body")), target, n, at, now, note.messageId, sentAt)
+                PushShown(note.kind, PushChannel.MESSAGES, tag, titled(n), PushText.Localized(text("desktop.hidden_body")), target, at, now, note.messageId, sentAt, PushAct.of(note, at))
             }
             else -> {
                 val title = plain(note.title) ?: plain(note.roomName) ?: plain(note.senderName) ?: name?.let { PushText.Plain(it) }
                 val line = plain(note.text)
                     ?: PushText.Localized(text(if (note.encrypted) "desktop.encrypted_body" else "desktop.hidden_body"))
                 val shown = if (several && title != null && name != null) named(name, title.text) else title?.text
-                PushShown(note.kind, PushChannel.MESSAGES, tag, shown?.let(titled), line, target, name, at, now, note.messageId, sentAt)
+                PushShown(note.kind, PushChannel.MESSAGES, tag, shown?.let(titled), line, target, at, now, note.messageId, sentAt, PushAct.of(note, at))
             }
         }
     }
@@ -665,7 +782,7 @@ object PushRules {
      */
     fun notice(notice: PushNotice, foreground: Boolean, on: Boolean, held: Boolean, at: Long, now: Long): PushShown? {
         if (!on || held || foreground) return null
-        return PushShown(null, PushChannel.MESSAGES, notice.tag, null, PushText.Localized(text(notice.key)), null, null, at, now, notice.tag)
+        return PushShown(null, PushChannel.MESSAGES, notice.tag, null, PushText.Localized(text(notice.key)), null, at, now, notice.tag)
     }
 
     /** When a push was sent, by Firebase's [sentMs]; [nowMs] when that is not known (0) or in the future. */
@@ -676,7 +793,20 @@ object PushRules {
      * after a later one), the last [MAX_LINES]. Null when [new]'s message has its line already (the same push delivered twice): nothing to show.
      */
     fun lines(previous: List<PushLine>, new: PushLine): List<PushLine>? =
-        if (new.id != null && previous.any { it.id == new.id }) null else (previous + new).sortedBy { it.at }.takeLast(MAX_LINES)
+        if (new.id != null && previous.any { it.id == new.id }) null else (previous.filter { it.by != LineBy.APP } + new).sortedBy { it.at }.takeLast(MAX_LINES)
+
+    /** The title of a notification that is not shown any more, as far as its buttons name it. */
+    fun titleOf(act: PushAct): PushText? {
+        val name = act.roomName ?: act.sender ?: return null
+        return if (act.threadId == null) PushText.Plain(name) else PushText.Localized(text("mobile.push.thread_title", "title" to name))
+    }
+
+    /** The lines once an action ended with [line], which comes last, whatever the clocks say. */
+    fun answered(previous: List<PushLine>, line: PushLine): List<PushLine> {
+        val stay = previous.filter { it.by != LineBy.APP }
+        val at = maxOf(line.at, stay.maxOfOrNull { it.at } ?: line.at)
+        return (stay + PushLine(line.text, at, line.id, line.by)).takeLast(MAX_LINES)
+    }
 
     /**
      * When the newest push of a notification was sent, once one sent at [sent] joins it: [before]
@@ -713,6 +843,42 @@ class PushCancels(
      */
     private val posted = HashMap<String, Posted>()
 
+    /** What happens to a notification while one of its actions runs: its cancel waits for the action's last post. */
+    private class Acting {
+        var actions = 0
+        var gone = false
+        var shown = false
+    }
+
+    private val acting = HashMap<String, Acting>()
+
+    /** An action of [tag] begins; [acted] ends it. */
+    @Synchronized
+    fun acting(tag: String) {
+        acting.getOrPut(tag, ::Acting).actions++
+    }
+
+    /** The notification [tag] goes once its action ended. */
+    @Synchronized
+    fun gone(tag: String) {
+        acting[tag]?.gone = true
+    }
+
+    /**
+     * An action of [tag] ended with [result], a line shown by [post]. The notification goes when the
+     * action says so and nothing was added to it meanwhile, or when it was to go before; after the line all the same: only a
+     * post ends the system's wait for a reply.
+     */
+    @Synchronized
+    fun acted(tag: String, result: ActionResult, post: (ActionResult.Line) -> Unit) {
+        val a = acting[tag] ?: return
+        a.actions--
+        if (result is ActionResult.Line) post(result) else if (!a.shown) a.gone = true
+        if (a.actions > 0) return
+        acting -= tag
+        if (a.gone) cancel(tag)
+    }
+
     /**
      * Shows [shown] by [post]; one at a time with [readElsewhere] and the cancelling of a room:
      * what is shown while one of them runs is shown after it.
@@ -724,11 +890,19 @@ class PushCancels(
         if (gone) posted -= shown.tag
         val before = posted[shown.tag]
         posted[shown.tag] = Posted(PushRules.newest(before != null, before?.newest, shown.sent), clock())
+        acting[shown.tag]?.let {
+            it.shown = true
+            it.gone = false
+        }
         post(shown)
     }
 
     @Synchronized
     private fun cancel(tag: String) {
+        acting[tag]?.let {
+            it.gone = true
+            return
+        }
         posted -= tag
         shelf.cancel(tag)
     }

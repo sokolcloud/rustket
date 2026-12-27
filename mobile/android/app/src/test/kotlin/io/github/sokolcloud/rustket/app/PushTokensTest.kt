@@ -97,6 +97,69 @@ class PushTokensTest {
         assertFalse(prefs.pending)
     }
 
+    /** A sign-out its server confirmed changes nothing; one it did not replaces the token, once, and the rest register the new one. */
+    @Test
+    fun aSignOutThatWasNotConfirmedReplacesTheToken() {
+        val t = tokens()
+        t.switch(true)
+        t.started()
+        waitUntil("given") { calls.given.size == 1 }
+        val confirmed = t.leaving()
+        assertTrue("marked before it begins", prefs.renew)
+        confirmed(true)
+        assertFalse(prefs.renew)
+        t.accountsChanged()
+        val left = t.leaving()
+        t.leaving()(true)
+        assertTrue("the other one still runs", prefs.renew)
+        messaging.token = "$MARKER_TOKEN-2"
+        left(false)
+        waitUntil("the new one given") { calls.given.size == 2 }
+        assertEquals(listOf("token", "delete", "installation", "token"), messaging.order.toList())
+        assertEquals("$MARKER_TOKEN-2", calls.given.last())
+        assertFalse(prefs.renew)
+        // Asked for no more: a check gives the same again.
+        t.check()
+        waitUntil("given again") { calls.given.size == 3 }
+        assertEquals(1, messaging.deletes.get())
+    }
+
+    /** Without Firebase the mark stays, over the process too, until both deletes succeeded. */
+    @Test
+    fun aTokenThatCouldNotBeReplacedIsReplacedAtTheNextStart() {
+        val t = tokens()
+        t.switch(true)
+        t.started()
+        waitUntil("given") { calls.given.size == 1 }
+        messaging.failNextInstallationDelete = true
+        t.leaving()(false)
+        waitUntil("the failure") { logs.any { "IOException" in it } }
+        assertTrue(prefs.renew)
+        assertEquals("the old one is not given again", 1, calls.given.size)
+        val next = tokens()
+        next.switch(true)
+        next.started()
+        waitUntil("given by the next process") { calls.given.size == 2 }
+        assertEquals(2, messaging.deletes.get())
+        assertFalse(prefs.renew)
+    }
+
+    /** The last account left: the token is deleted, and with it what was owed. */
+    @Test
+    fun theLastSignOutDeletesTheToken() {
+        val t = tokens()
+        t.switch(true)
+        t.started()
+        waitUntil("given") { calls.given.size == 1 }
+        someone = false
+        t.leaving()(false)
+        waitUntil("cleared") { prefs.held == false }
+        assertFalse(prefs.renew)
+        assertNothingHeld()
+        t.leaving()(false)
+        assertFalse("nothing is held", prefs.renew)
+    }
+
     @Test
     fun aTokenIsGivenOnceEverythingHolds() {
         val t = tokens()

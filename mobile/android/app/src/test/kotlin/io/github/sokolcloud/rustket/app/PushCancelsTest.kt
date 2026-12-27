@@ -48,6 +48,48 @@ class PushCancelsTest {
         assertEquals(all.sorted(), after { all() })
     }
 
+    /** While an action runs its notification waits: it goes after the action's line, or without one when nothing was added. */
+    @Test
+    fun aCancelWaitsForTheActionsLine() {
+        val tag = "acc|r1"
+        val line = ActionResult.Line("k")
+        fun after(act: PushCancels.() -> Unit): Pair<Int, List<String>> {
+            shelf.cancelled.clear()
+            shelf.tags += tag
+            var posts = 0
+            val cancels = PushCancels(shelf)
+            cancels.acting(tag)
+            cancels.act()
+            assertEquals("not before the line", emptyList<String>(), shelf.cancelled.toList())
+            cancels.acted(tag, line) { posts++ }
+            return posts to shelf.cancelled.toList()
+        }
+        assertEquals(1 to emptyList<String>(), after {})
+        assertEquals(1 to listOf(tag), after { room("acc", "r1") })
+        assertEquals(1 to listOf(tag), after { gone(tag) })
+        // Something new came after the cancel: it stays.
+        assertEquals(1 to emptyList<String>(), after { room("acc", "r1"); show(shown(), shelf::post) })
+
+        fun marked(meanwhile: PushCancels.() -> Unit): List<String> {
+            shelf.cancelled.clear()
+            val cancels = PushCancels(shelf)
+            cancels.acting(tag)
+            cancels.meanwhile()
+            cancels.acted(tag, ActionResult.Goes) { error("no line") }
+            return shelf.cancelled.toList()
+        }
+        assertEquals(listOf(tag), marked {})
+        assertEquals("a message nobody saw", emptyList<String>(), marked { show(shown(), shelf::post) })
+        // Two at once: the last one ends it.
+        shelf.cancelled.clear()
+        val cancels = PushCancels(shelf)
+        repeat(2) { cancels.acting(tag) }
+        cancels.acted(tag, ActionResult.Goes) {}
+        assertEquals(emptyList<String>(), shelf.cancelled.toList())
+        cancels.acted(tag, line) {}
+        assertEquals(listOf(tag), shelf.cancelled.toList())
+    }
+
     /** One of an earlier version, a thread's line among the room's: it stays when its room was read, and goes with its room. */
     @Test
     fun aNotificationOfAnEarlierVersionIsTreatedAsBefore() {

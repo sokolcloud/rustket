@@ -3,6 +3,7 @@
 //! push read for the host (`Rustket.push_note`).
 
 use super::room_list::RoomKind;
+use crate::error::ErrorInfo;
 
 /// The push service of the device's token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -125,4 +126,98 @@ pub struct PushNote {
     /// anybody reading it: that its room was read does not say it was seen.
     #[uniffi(default = false)]
     pub in_thread: bool,
+    /// The user of `account_id` the push is for: whoever acts on its
+    /// notification later says it (`QuickNote`).
+    #[uniffi(default = None)]
+    pub user_id: Option<String>,
+}
+
+/// What a notification's button acts on (`Account.quick_reply`,
+/// `Account.quick_read`), as the pushes it shows said it. No `Debug`: it names
+/// people and rooms.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct QuickNote {
+    /// `PushNote.user_id`: another user who signed in here meanwhile answers
+    /// `NotSignedIn`.
+    pub user_id: String,
+    pub room_id: String,
+    pub thread_id: Option<String>,
+    /// For a reply the last message of a push the notification shows; for a
+    /// mark its last message, one of the person's own included.
+    pub message_id: String,
+    /// `sender_username`, `room_kind` and `room_name` of that push: a reply is
+    /// refused where the server says otherwise.
+    #[uniffi(default = None)]
+    pub sender_username: Option<String>,
+    #[uniffi(default = None)]
+    pub room_kind: Option<RoomKind>,
+    #[uniffi(default = None)]
+    pub room_name: Option<String>,
+}
+
+/// How `Account.quick_reply` ended.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum QuickReply {
+    /// The server has it.
+    Sent { id: String },
+    /// The server has not confirmed it. It stands in its room, on the disk too,
+    /// and goes out by the rules of a message that waits: when the app is
+    /// opened and the rooms are up to date.
+    Kept { id: String },
+    /// As `Kept`, but its request left and nobody answered, so it may have
+    /// arrived (it is looked for before it goes again), or the phone did not
+    /// confirm that it is on the disk: with the end of the process it may be
+    /// gone.
+    Unsure { id: String },
+    /// The server refused it (no right, muted, the room is gone). It stands in
+    /// its room as not sent.
+    Refused { id: String, error: ErrorInfo },
+    /// Not sent. The text is in the message field of the room or thread,
+    /// behind what was there: a slash command, too long, a room that is
+    /// encrypted, no time left, or the notification's message is not where it
+    /// said. While the account is still being read the text comes into the
+    /// field with it (in this process). A host
+    /// whose own field of that room is alive puts the text there too. In an
+    /// encrypted room the field is kept in memory only.
+    InField,
+    /// Not sent, and the text is to be written again: nobody is signed in, or
+    /// the sign-in is over, the room takes no message, or the phone's secrets
+    /// could not be read (the text then comes into the message field with
+    /// them, while the process lives).
+    NotSent { error: ErrorInfo },
+}
+
+impl QuickReply {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Sent { .. } => "sent",
+            Self::Kept { .. } => "kept",
+            Self::Unsure { .. } => "unsure",
+            Self::Refused { .. } => "refused",
+            Self::InField => "in the field",
+            Self::NotSent { .. } => "not sent",
+        }
+    }
+}
+
+/// How `Account.quick_read` ended.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum QuickRead {
+    /// The room or thread is read on the server.
+    Read,
+    /// Nothing was marked: something came after what the notification showed,
+    /// or that cannot be told, or the person marked the room unread.
+    LeftUnread,
+    /// Not marked.
+    Failed { error: ErrorInfo },
+}
+
+impl QuickRead {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::LeftUnread => "left unread",
+            Self::Failed { .. } => "failed",
+        }
+    }
 }

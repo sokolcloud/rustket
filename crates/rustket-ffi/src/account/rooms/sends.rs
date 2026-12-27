@@ -47,6 +47,9 @@ pub(in crate::account) struct Sends {
     /// By message id: discarded, settled by the stream or signed out, an entry
     /// goes.
     pub(super) going: std::collections::HashMap<String, Going>,
+    /// Replies from notifications made while the server could not be asked, by
+    /// message id: what each answers is looked for before it goes.
+    pub(super) looks: std::collections::HashMap<String, super::quick::Answers>,
     next: u64,
     /// When the next message that failed in passing is tried again.
     wake: Option<Instant>,
@@ -67,6 +70,7 @@ impl Sends {
     /// Message `id` is settled.
     pub(super) fn forget(&mut self, id: &str) {
         self.going.remove(id);
+        self.looks.remove(id);
         self.queue.sending.remove(id);
         self.queue.unconfirmed.remove(id);
         self.queue.forget(id);
@@ -80,12 +84,17 @@ impl Sends {
     /// Keeps what belongs to a pending message.
     pub(super) fn prune(&mut self, ws: &rustket_core::Workspace) {
         let q = &mut self.queue;
-        if self.going.is_empty() && q.sending.is_empty() && q.unconfirmed.is_empty() {
+        if self.going.is_empty()
+            && q.sending.is_empty()
+            && q.unconfirmed.is_empty()
+            && self.looks.is_empty()
+        {
             return;
         }
         let pending: std::collections::HashSet<&str> =
             ws.outbox_items().map(|i| i.message.id.as_str()).collect();
         self.going.retain(|id, _| pending.contains(id.as_str()));
+        self.looks.retain(|id, _| pending.contains(id.as_str()));
         q.sending.retain(|id, ()| pending.contains(id.as_str()));
         q.unconfirmed.retain(|id| pending.contains(id.as_str()));
     }
@@ -206,7 +215,7 @@ pub(in crate::account) fn pass(actor: &mut Actor) {
         actor.rooms.sends.queue.sending.insert(m.id.clone(), ());
         set_failed(actor, &m.rid, &m.id, None);
         let gate = unsent::gate(actor);
-        spawn_send(actor, rest.clone(), &m, how, by_user, gate);
+        spawn_send(actor, rest.clone(), &m, how, by_user, gate, None);
     }
 }
 
@@ -262,6 +271,11 @@ pub(super) fn failed(
                 .unwrap_or_default();
             !outgoing::too_large(ws, rid, &text) && q.again(ws, rid, tmid, id, now)
         }
-        SendError::NotEncrypted | SendError::Deleted => false,
+        SendError::NotYet if queued => q.again(ws, rid, tmid, id, now),
+        SendError::NotYet => {
+            ws.mark_pending_waiting(rid, tmid, id, WaitFor::Connection);
+            true
+        }
+        SendError::NotEncrypted | SendError::Deleted | SendError::NotThere => false,
     }
 }

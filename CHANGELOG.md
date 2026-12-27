@@ -50,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   files, pick the workspace and the room, and it waits there for you to send.
 - Desktop app: a room or thread opens at once with its saved messages while the newer
   ones are loaded.
+- Android app: a message can be answered and marked as read from its notification. A
+  reply needs the unlocked phone; encrypted, read-only and omnichannel rooms offer none.
 
 ### Fixed
 
@@ -180,6 +182,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Desktop app: a sign-out that could not reach the server, or was cut short by quitting,
   is finished later, for up to 30 days; if that never succeeds, Rustket tells you. This
   is not possible with secrets kept in memory only.
+- Android app: when a server did not confirm a sign-out, or was removed, the device's
+  push token is replaced.
 
 ## [0.6.0] - 2026-12-25
 

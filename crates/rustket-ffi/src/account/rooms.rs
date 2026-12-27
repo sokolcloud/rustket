@@ -47,6 +47,7 @@ mod links;
 mod lists;
 mod people;
 mod person_block;
+pub(super) mod quick;
 pub(crate) mod reports;
 mod reveal;
 mod room_actions;
@@ -100,6 +101,8 @@ const UNEXPLAINED_GRACE: Duration = Duration::from_secs(3);
 
 /// Room commands, sent by `Account.open_room` and the `Room` handles.
 pub(crate) enum RoomCmd {
+    /// What a person does in a notification (`quick`).
+    Quick(quick::QuickCmd),
     Open {
         rid: String,
         handle: u64,
@@ -358,8 +361,12 @@ pub(crate) enum RoomCmd {
 /// Results of spawned room work. Watches are checked against the session
 /// generation, everything else against the workspace epoch only.
 pub(crate) enum RoomDone {
+    Quick(quick::QuickDone),
     /// `Room.draft` after the saved data was read.
-    Draft { handle: u64, reply: Reply<String> },
+    Draft {
+        handle: u64,
+        reply: Reply<String>,
+    },
     /// `Account.unsent` after the saved data was read.
     Unsent {
         reply: Reply<crate::dto::account::Unsent>,
@@ -528,6 +535,8 @@ pub(super) struct RoomsState {
     /// message is pending, also through a retry, until the server says that it
     /// has no such message).
     pub(super) sends: sends::Sends,
+    /// The replies and marks of notifications (`quick`).
+    quick: quick::Quick,
     /// Orders handles by opening (`kept_unread`).
     next_seq: u64,
     /// Numbers read requests (`ReadState::in_flight`).
@@ -894,6 +903,7 @@ pub(super) fn later(actor: &mut Actor, f: impl FnOnce() + Send + 'static) {
 
 pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
     match cmd {
+        RoomCmd::Quick(cmd) => quick::handle(actor, cmd),
         RoomCmd::Open {
             rid,
             handle,
@@ -1107,6 +1117,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
 
 pub(super) fn done(actor: &mut Actor, done: RoomDone) {
     match done {
+        RoomDone::Quick(done) => quick::done(actor, done),
         RoomDone::Draft { handle, reply } => draft(actor, handle, reply),
         RoomDone::Unsent { reply } => unsent::tell(actor, reply),
         RoomDone::Watched {
@@ -1558,6 +1569,7 @@ pub(super) fn workspace_replaced(actor: &mut Actor) {
     actor.rooms.forwards = super::actions::Forwards::default();
     actor.rooms.turns.clear();
     actor.rooms.sends = sends::Sends::default();
+    quick::workspace_replaced(actor);
     uploads::clear(actor);
     targets::workspace_replaced(actor);
     person_block::workspace_replaced(actor);
@@ -2306,7 +2318,7 @@ fn send(
         // `sends::pass` sends it.
         actor.ws.mark_pending_waiting(&rid, tmid, &id, waiting);
     } else {
-        spawn_send(actor, rest, &m, how, false, gate);
+        spawn_send(actor, rest, &m, how, false, gate, None);
     }
     // Written with the message in one step: the text is never both.
     if unsent::wanted(actor)
@@ -2496,6 +2508,12 @@ pub(crate) enum SendError {
     /// away: a suspension, a sign-out, a new session; the room's key
     /// changed): nothing was sent.
     NotEncrypted,
+    /// The server's word on the room was too old when its turn came, or the
+    /// call that sent it had ended (`quick::Leave`): nothing was sent.
+    NotYet,
+    /// What it answers is not where it goes (`quick::Answers`): nothing was
+    /// sent.
+    NotThere,
 }
 
 /// What a send's task sends.
@@ -2519,7 +2537,10 @@ enum Job {
 /// fails. A message that may have arrived before is asked for first
 /// ([`arrived`]; `by_user`: sent on the person's word), and a refusal of it is
 /// looked into ([`look_up`]). Nothing leaves before `gate`
-/// ([`unsent::passed`]), nor once the row went meanwhile ([`sends::Going`]).
+/// ([`unsent::passed`]), nor once the row went meanwhile ([`sends::Going`]), nor
+/// against `leave` (a reply from a notification). One whose room and thread
+/// were not looked at yet (`sends::Sends::looks`) looks first.
+#[allow(clippy::too_many_arguments)]
 fn spawn_send(
     actor: &mut Actor,
     rest: RestClient,
@@ -2527,7 +2548,10 @@ fn spawn_send(
     how: SendHow,
     by_user: bool,
     gate: Option<oneshot::Receiver<()>>,
+    leave: Option<Arc<quick::Leave>>,
 ) {
+    let look = actor.rooms.sends.looks.get(&m.id).cloned();
+    let answered = m.tmid.clone();
     let job = match how {
         SendHow::Plain => Job::Plain(OutgoingMessage {
             id: Some(m.id.clone()),
@@ -2566,7 +2590,30 @@ fn spawn_send(
             }));
             return;
         }
+        let mut held = None;
+        if let Some(look) = look {
+            let found = look.found(&rest, &rid, answered.as_deref());
+            held = match tokio::time::timeout(LOOK_UP_WAIT, found).await {
+                Ok(Ok(true)) => None,
+                Ok(Ok(false)) => Some(SendError::NotThere),
+                Ok(Err(e)) => Some(SendError::Server(e)),
+                Err(_) => Some(SendError::NotYet),
+            };
+        }
         if wanted.strong_count() == 0 {
+            return;
+        }
+        if held.is_none() && leave.is_some_and(|l| !l.leaves()) {
+            held = Some(SendError::NotYet);
+        }
+        if let Some(e) = held {
+            let _ = tx.send(Done::Room(RoomDone::Sent {
+                epoch,
+                number,
+                rid,
+                id,
+                result: Box::new(Err(e)),
+            }));
             return;
         }
         let mut result = match job {
@@ -2713,7 +2760,18 @@ fn pending(actor: &Actor, rid: &str, id: &str) -> Option<Pending> {
 /// Message `id` of `rid` was unsent when an earlier process ended, and is
 /// back; `maybe`: it may have arrived; `waits`: it waits to be sent by itself,
 /// else it is back as failed.
-pub(super) fn came_back(actor: &mut Actor, rid: &str, id: &str, maybe: bool, waits: bool) {
+/// `look`: what it answers is still to be looked for.
+pub(super) fn came_back(
+    actor: &mut Actor,
+    rid: &str,
+    id: &str,
+    maybe: bool,
+    waits: bool,
+    look: Option<quick::Answers>,
+) {
+    if let Some(look) = look {
+        actor.rooms.sends.looks.insert(id.to_owned(), look);
+    }
     if maybe {
         actor.rooms.sends.queue.unconfirmed.insert(id.to_owned());
     }
@@ -2793,8 +2851,14 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: Result<Message, SendErro
     actor.rooms.sends.going.remove(id);
     match result {
         // It arrived and was deleted since.
-        Ok(echo) if echo.hidden == Some(true) => discard(actor, rid, id),
-        Err(SendError::Deleted) => discard(actor, rid, id),
+        Ok(echo) if echo.hidden == Some(true) => {
+            quick::ended(actor, id, quick::Ended::Sent);
+            discard(actor, rid, id);
+        }
+        Err(SendError::Deleted) => {
+            quick::ended(actor, id, quick::Ended::Sent);
+            discard(actor, rid, id);
+        }
         Ok(echo) => {
             let now = sends::now_ms(actor);
             let queue = &mut actor.rooms.sends.queue;
@@ -2805,6 +2869,7 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: Result<Message, SendErro
             // An encrypted echo replaces the pending row and is decrypted
             // by the batch's pass before anything is published.
             actor.ws.apply_message(echo);
+            quick::ended(actor, id, quick::Ended::Sent);
         }
         Err(e) => {
             // Neither the server's text nor the message's: the server's
@@ -2812,6 +2877,10 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: Result<Message, SendErro
             let info = ErrorInfo::from(&match &e {
                 SendError::Server(e) | SendError::NotStored(e) => FfiError::of_action(e),
                 SendError::NotEncrypted | SendError::Deleted => FfiError::EncryptionRequired,
+                SendError::NotYet => FfiError::NotConnected,
+                SendError::NotThere => FfiError::Refused {
+                    refusal: Refusal::MessageGone,
+                },
             });
             tracing::warn!(server = %actor.sid, rid, kind = ?info.kind, "sending a message failed");
             // Discarded meanwhile: nothing to mark.
@@ -2819,11 +2888,18 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: Result<Message, SendErro
                 return;
             };
             let tmid = p.tmid.as_deref();
-            if !sends::failed(actor, rid, tmid, id, &e) {
+            let waits = sends::failed(actor, rid, tmid, id, &e);
+            if !waits {
                 actor
                     .ws
                     .mark_pending_failed(rid, tmid, id, "sending failed");
             }
+            let how = if waits {
+                quick::Ended::Waits
+            } else {
+                quick::Ended::Refused(info.clone())
+            };
+            quick::ended(actor, id, how);
             let record = FailedSend {
                 error: info,
                 // An earlier attempt may have arrived all the same.
@@ -2883,6 +2959,8 @@ fn retry(actor: &mut Actor, handle: u64, id: &str) -> Result<(), FfiError> {
     // `sends::pass` sends it with this batch, or behind an earlier one of the
     // room that it is sending.
     let plain = matches!(how, SendHow::Plain);
+    // The person sees the room it goes into.
+    actor.rooms.sends.looks.remove(id);
     actor.ws.note_send_now(id, plain);
     let waiting = p.waiting.unwrap_or(WaitFor::Connection);
     actor
@@ -2910,6 +2988,7 @@ pub(in crate::account) fn discard(actor: &mut Actor, rid: &str, id: &str) {
         return;
     };
     actor.ws.discard_pending(rid, p.tmid.as_deref(), id);
+    quick::ended(actor, id, quick::Ended::Discarded);
     forget_send(actor, rid, id);
     // Written also while a failed write holds the writes: one left on the disk
     // would go out by itself in the next process.
@@ -4335,7 +4414,15 @@ mod tests {
         let m = actor
             .ws
             .new_local_message("r1", "never in plain", None, false);
-        spawn_send(&mut actor, rest, &m, SendHow::Encrypt(mgr), false, None);
+        spawn_send(
+            &mut actor,
+            rest,
+            &m,
+            SendHow::Encrypt(mgr),
+            false,
+            None,
+            None,
+        );
         let Done::Room(RoomDone::Sent { id, result, .. }) = next_done(&mut actor) else {
             panic!("not a send's result");
         };

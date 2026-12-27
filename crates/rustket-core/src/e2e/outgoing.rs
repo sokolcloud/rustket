@@ -345,6 +345,10 @@ const SAID_FOR: Duration = Duration::from_secs(10);
 /// was read for: no request takes that long while the device is awake.
 const ANSWER_FOR: Duration = Duration::from_secs(60);
 
+/// How long after its request a word on a room lets a reply from a
+/// notification leave: the process may be frozen between the two.
+const REPLY_FOR: Duration = Duration::from_secs(6);
+
 /// The wait before a room is read again when the server limits the reads and
 /// names no time.
 const LIMITED_WAIT: Duration = Duration::from_secs(10);
@@ -375,6 +379,20 @@ impl RoomSaid {
         let asked = Moment::now();
         let encrypted = read.await?.encrypted == Some(true);
         Ok(Self { encrypted, asked })
+    }
+
+    /// `room` as `rooms.info` answered a request that started at `asked`.
+    pub fn of(room: &Room, asked: Moment) -> Self {
+        Self {
+            encrypted: room.encrypted == Some(true),
+            asked,
+        }
+    }
+
+    /// Whether readable text may still leave on this word, asked right before
+    /// its request: "not encrypted", for [`REPLY_FOR`] by both clocks.
+    pub fn lets_text_leave(self) -> bool {
+        !self.encrypted && self.asked.within(REPLY_FOR, Moment::now())
     }
 }
 
@@ -514,6 +532,37 @@ pub fn plain_next(
     } else {
         PlainNext::ReadRoom
     })
+}
+
+/// Whether a reply typed into a notification may never go into `rid`, as the
+/// workspace knows the room: it goes out readable or not at all, and only into
+/// a room that is not encrypted now, whatever the person agreed to, and that
+/// is [`Mode::Plain`]. A room whose object is not here refuses nothing yet
+/// ([`reply_next`]).
+pub fn reply_refused(ws: &Workspace, rid: &str) -> bool {
+    let known = ws.room(rid).is_some() && room_known(ws, rid);
+    known && (room_encrypted(ws, rid) || !matches!(mode(ws, rid), Mode::Plain))
+}
+
+/// [`plain_next`] for a reply typed into a notification: nobody sees the room,
+/// so the workspace's word alone is enough only while it is `live`, and a room
+/// it does not know is never written to. `said`: read for this very reply.
+pub fn reply_next(
+    ws: &mut Workspace,
+    rid: &str,
+    said: Option<RoomSaid>,
+    live: bool,
+) -> Option<PlainNext> {
+    let encrypted = said.map(|s| ws.rooms_said.keep(rid, s));
+    if encrypted == Some(true) || reply_refused(ws, rid) {
+        return None;
+    }
+    let known = ws.room(rid).is_some() && room_known(ws, rid);
+    match encrypted {
+        Some(_) => known.then_some(PlainNext::Go),
+        None if live && known => Some(PlainNext::Go),
+        None => Some(PlainNext::ReadRoom),
+    }
 }
 
 /// Whether a file that goes as it is may be sent to the server and, once it is
@@ -737,6 +786,77 @@ mod tests {
 
     use super::*;
     use crate::workspace::Change;
+
+    /// Mode, the server's word and whether the workspace is live, of a reply
+    /// from a notification: readable text only into a room that both say is
+    /// not encrypted, whatever was agreed.
+    #[test]
+    fn a_reply_from_a_notification_goes_only_into_a_plain_room() {
+        use PlainNext::{Go, ReadRoom};
+        let word = |encrypted| RoomSaid {
+            encrypted,
+            asked: Moment::now(),
+        };
+        let mut agreed = ws(Some((false, false)), RoomIs::Encrypted);
+        assert!(agreed.agree_to_readable("r", Why::ServerOff));
+        assert!(matches!(mode(&agreed, "r"), Mode::Plain));
+        let on = Some((true, true));
+        // (workspace, live, not live, server: plain, server: encrypted)
+        let rows = [
+            (ws(on, RoomIs::Plain), Some(Go), Some(ReadRoom), Some(Go)),
+            (ws(None, RoomIs::Plain), Some(Go), Some(ReadRoom), Some(Go)),
+            (ws(on, RoomIs::Encrypted), None, None, None),
+            (ws(on, RoomIs::SubWithKey), None, None, None),
+            (
+                ws(on, RoomIs::SubOnly),
+                Some(ReadRoom),
+                Some(ReadRoom),
+                None,
+            ),
+            // Without encryption on the server such a room counts as plain
+            // elsewhere; here it is not known.
+            (
+                ws(Some((false, false)), RoomIs::SubOnly),
+                Some(ReadRoom),
+                Some(ReadRoom),
+                None,
+            ),
+            (ws(on, RoomIs::Absent), Some(ReadRoom), Some(ReadRoom), None),
+            (agreed, None, None, None),
+        ];
+        for (n, (w, live, saved, plain)) in rows.into_iter().enumerate() {
+            let next = |said, live| reply_next(&mut w.clone(), "r", said, live);
+            assert_eq!(next(None, true), live, "row {n}, live");
+            assert_eq!(next(None, false), saved, "row {n}, saved");
+            for live in [true, false] {
+                assert_eq!(next(Some(word(false)), live), plain, "row {n}, plain");
+                assert_eq!(next(Some(word(true)), live), None, "row {n}, encrypted");
+            }
+        }
+    }
+
+    /// A word on a room lets a text leave for a few seconds by both clocks.
+    #[test]
+    fn a_word_on_a_room_ages() {
+        let room = |encrypted| Room {
+            encrypted: Some(encrypted),
+            ..Default::default()
+        };
+        let now = Moment::now();
+        assert!(RoomSaid::of(&room(false), now).lets_text_leave());
+        assert!(!RoomSaid::of(&room(true), now).lets_text_leave());
+        // The device slept: only the wall clock went on.
+        let frozen = Moment {
+            wall: now.wall - REPLY_FOR,
+            ..now
+        };
+        assert!(!RoomSaid::of(&room(false), frozen).lets_text_leave());
+        let long_ago = Moment {
+            awake: now.awake - REPLY_FOR,
+            ..now
+        };
+        assert!(!RoomSaid::of(&room(false), long_ago).lets_text_leave());
+    }
 
     #[derive(Clone, Copy, Debug)]
     enum RoomIs {
