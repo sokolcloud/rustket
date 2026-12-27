@@ -37,11 +37,13 @@ pub(crate) fn item_key(item: &TimelineItem) -> (i64, &str) {
 
 /// Key of the top sensor in a keyed column (rows use [`id_key`]).
 pub(crate) const TOP_KEY: u64 = 0;
+/// Key of the end of the list ([`list_end`]).
+pub(crate) const END_KEY: u64 = 1;
 
 pub(crate) fn id_key(id: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     id.hash(&mut h);
-    h.finish().max(1)
+    h.finish().max(2)
 }
 
 /// Whether system message `m` is shown in room `rid` (hidden types).
@@ -180,6 +182,22 @@ pub(crate) fn plan<'a, Tz: chrono::TimeZone>(
         rows,
         new_below,
         more_above,
+    }
+}
+
+impl Plan<'_> {
+    /// The same rows without the unread divider: it waits for the server's
+    /// page.
+    pub fn hide_divider(&mut self, grouping_secs: i64) {
+        for i in 0..self.rows.len() {
+            if !std::mem::take(&mut self.rows[i].unread_before) {
+                continue;
+            }
+            let prev = i.checked_sub(1).map(|p| &self.rows[p].item.message);
+            let m = &self.rows[i].item.message;
+            self.rows[i].sequential =
+                prev.is_some_and(|p| is_sequential(p, m, grouping_secs, &Local, None));
+        }
     }
 }
 
@@ -752,6 +770,327 @@ impl Operation<bool> for OnScreen {
         let seen = (top + row.height).min(view.height) - top.max(0.0);
         Outcome::Some(seen >= row.height.min(view.height) / 2.0)
     }
+}
+
+/// A row and its place (px) below the top of the view.
+pub(crate) type Place = (String, f32);
+
+/// The place of what is read while a list scrolled up shows saved rows: the
+/// first page may take rows away, change them or put the unread divider
+/// between them, and the view is put back to it.
+#[derive(Debug, Default)]
+pub(crate) struct Reading {
+    /// Saved rows were shown: every row has its id, for good, so that no row
+    /// is built anew when the page is there.
+    named: bool,
+    /// The first page has not replaced them yet.
+    waits: bool,
+    came: bool,
+    places: Vec<Place>,
+}
+
+impl Reading {
+    pub fn named(&self) -> bool {
+        self.named
+    }
+
+    /// The height under the last row: once saved rows were shown, for good, room
+    /// for the sign ([`list_end`]), so that no row moves when it comes or goes.
+    pub fn room_at_end(&self) -> f32 {
+        if self.named {
+            SIGN_ROOM
+        } else {
+            rustket_ui::theme::SPACE_2
+        }
+    }
+
+    /// Whether saved rows came since the last call.
+    pub fn came(&mut self) -> bool {
+        std::mem::take(&mut self.came)
+    }
+
+    /// After a scroll: where the rows on the screen are, unless nothing will
+    /// move them.
+    pub fn look(
+        &mut self,
+        scroll: &iced::widget::Id,
+        follow: &Follow,
+        tl: Option<&CoreTimeline>,
+    ) -> Task<Vec<Place>> {
+        let Some(tl) = tl.filter(|_| self.waits && !follow.at_bottom) else {
+            self.places.clear();
+            return Task::none();
+        };
+        iced::advanced::widget::operate(on_screen(scroll.clone(), rows_of(tl)))
+    }
+
+    pub fn looked(&mut self, places: Vec<Place>) {
+        if self.waits {
+            self.places = places;
+        }
+    }
+
+    /// After the list changed: puts the view back once the page is there.
+    pub fn follow<M: Send + 'static>(
+        &mut self,
+        scroll: &iced::widget::Id,
+        follow: &Follow,
+        tl: &CoreTimeline,
+    ) -> Task<M> {
+        let waited = std::mem::replace(&mut self.waits, tl.shows_cached());
+        self.named |= self.waits;
+        self.came |= self.waits && !waited;
+        if self.waits || !waited {
+            return Task::none();
+        }
+        let places = std::mem::take(&mut self.places);
+        if follow.at_bottom || places.is_empty() {
+            return Task::none();
+        }
+        put_back(scroll.clone(), places)
+    }
+}
+
+fn rows_of(tl: &CoreTimeline) -> Vec<String> {
+    let parent = tl.tmid().map(str::to_owned);
+    let rows = tl.iter().map(|i| i.message.id.clone());
+    parent.into_iter().chain(rows).collect()
+}
+
+/// Finds the rows `ids` (containers with their [`super::row_id`]) that are on
+/// the screen of a scrollable, top first.
+pub(crate) fn on_screen(scroll: iced::widget::Id, ids: Vec<String>) -> Places {
+    let ids = ids.into_iter().map(|m| (super::row_id(&m), m)).collect();
+    Places {
+        scroll,
+        ids,
+        view: None,
+        rows: Vec::new(),
+    }
+}
+
+pub(crate) struct Places {
+    scroll: iced::widget::Id,
+    ids: HashMap<iced::widget::Id, String>,
+    /// The height of the view and the top of its content, scrolled.
+    view: Option<(f32, f32)>,
+    rows: Vec<(String, Rectangle)>,
+}
+
+impl Operation<Vec<Place>> for Places {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Vec<Place>>)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&iced::widget::Id>, bounds: Rectangle) {
+        if let Some(mid) = id.and_then(|id| self.ids.get(id)) {
+            self.rows.push((mid.clone(), bounds));
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+        translation: Vector,
+        _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if id == Some(&self.scroll) {
+            self.view = Some((bounds.height, content_bounds.y + translation.y));
+        }
+    }
+
+    fn finish(&self) -> Outcome<Vec<Place>> {
+        let Some((height, top)) = self.view else {
+            return Outcome::None;
+        };
+        let place = |(mid, r): &(String, Rectangle)| {
+            let y = r.y - top;
+            (y + r.height > 0.0 && y < height).then(|| (mid.clone(), y))
+        };
+        Outcome::Some(self.rows.iter().filter_map(place).collect())
+    }
+}
+
+/// Scrolls the bottom-anchored `scroll` so that the first row of `places` that
+/// is still there is where it was; nothing when none is.
+pub(crate) fn put_back<M: Send + 'static>(scroll: iced::widget::Id, places: Vec<Place>) -> Task<M> {
+    iced::advanced::widget::operate::<()>(PutBack {
+        ids: places.iter().map(|(m, _)| super::row_id(m)).collect(),
+        scroll,
+        places,
+        view: None,
+        rows: Vec::new(),
+    })
+    .discard()
+}
+
+pub(crate) struct PutBack {
+    scroll: iced::widget::Id,
+    ids: Vec<iced::widget::Id>,
+    places: Vec<Place>,
+    /// The view, its content and the offset from the top.
+    view: Option<(Rectangle, Rectangle, f32)>,
+    /// The rows found: which of `places`, and where they are.
+    rows: Vec<(usize, Rectangle)>,
+}
+
+impl PutBack {
+    /// The offset from the bottom that puts the row back, if it is off.
+    fn offset(&self) -> Option<f32> {
+        let (view, content, from_top) = self.view?;
+        let (i, row) = self.rows.iter().min_by_key(|(i, _)| *i)?;
+        let (_, was) = self.places.get(*i)?;
+        let max = (content.height - view.height).max(0.0);
+        let to = (row.y - content.y - was).clamp(0.0, max);
+        ((to - from_top).abs() > 0.1).then_some(max - to)
+    }
+}
+
+impl<T: 'static> Operation<T> for PutBack {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&iced::widget::Id>, bounds: Rectangle) {
+        if let Some(i) = id.and_then(|id| self.ids.iter().position(|r| r == id)) {
+            self.rows.push((i, bounds));
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+        translation: Vector,
+        _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if id == Some(&self.scroll) {
+            self.view = Some((bounds, content_bounds, translation.y));
+        }
+    }
+
+    fn finish(&self) -> Outcome<T> {
+        let Some(y) = self.offset() else {
+            return Outcome::None;
+        };
+        let to = iced::widget::operation::AbsoluteOffset {
+            x: None,
+            y: Some(y),
+        };
+        Outcome::Chain(Box::new(
+            iced::advanced::widget::operation::scrollable::scroll_to(self.scroll.clone(), to),
+        ))
+    }
+}
+
+/// What the list says of the first page under rows that are saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PageSign {
+    /// Newer messages are on their way.
+    Loading,
+    Failed,
+}
+
+/// The sign under saved rows while the server is connected: none when they are
+/// as new as the room or the thread is known to be
+/// ([`CoreTimeline::saved_rows_behind`]), and none without a connection (the strip says
+/// so).
+pub(crate) fn page_sign(ws: &Workspace, tl: &CoreTimeline) -> Option<PageSign> {
+    if !over_saved_rows(ws, tl) {
+        return None;
+    }
+    let p = &tl.pagination;
+    if p.error.is_some() && !p.loading_before {
+        return Some(PageSign::Failed);
+    }
+    tl.saved_rows_behind().then_some(PageSign::Loading)
+}
+
+/// Saved rows stand in place of the first page, and the server is connected.
+pub(crate) fn over_saved_rows(ws: &Workspace, tl: &CoreTimeline) -> bool {
+    tl.shows_cached()
+        && !tl.pagination.loaded
+        && !ws.from_cache()
+        && *ws.connection() == rustket_core::workspace::ConnectionState::Connected
+}
+
+/// What the sign takes at the end of a list ([`list_end`]).
+const SIGN_ROOM: f32 = 24.0;
+
+/// The end of a list, `height` high ([`Reading::room_at_end`]), with `sign` at
+/// the left under the last row: it scrolls along with the rows.
+pub(crate) fn list_end<'a, M: Clone + 'a>(
+    height: f32,
+    sign: Option<PageSign>,
+    failed: String,
+    retry: M,
+) -> Element<'a, M> {
+    use iced::widget::{container, space};
+    use rustket_ui::theme::{SPACE_1, SPACE_4};
+    let Some(sign) = sign else {
+        return space().height(height).into();
+    };
+    container(sign_body(sign, failed, retry))
+        .width(Length::Fill)
+        .height(SIGN_ROOM)
+        .align_y(iced::Alignment::End)
+        .padding(iced::Padding::from([0.0, SPACE_4]).bottom(SPACE_1))
+        .into()
+}
+
+/// `list`, scrolled up, with `sign` at the left above the "Jump to latest"
+/// button. Always a stack, so the list keeps its place in the tree.
+pub(crate) fn with_page_sign<'a, M: Clone + 'a>(
+    list: Element<'a, M>,
+    sign: Option<PageSign>,
+    failed: String,
+    retry: M,
+) -> Element<'a, M> {
+    use iced::widget::{container, space, stack};
+    use rustket_ui::theme::{SPACE_1, SPACE_4};
+    let Some(sign) = sign else {
+        return stack![list, space()].into();
+    };
+    /// The button and the space under it.
+    const JUMP: f32 = 48.0;
+    let over_rows = container(sign_body(sign, failed, retry))
+        .padding([4, 12])
+        .style(rustket_ui::style::container_popover);
+    let layer = container(over_rows)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(iced::Alignment::Start)
+        .align_y(iced::Alignment::End)
+        .padding(iced::Padding::from([0.0, SPACE_4]).bottom(JUMP + SPACE_1));
+    stack![list, layer].into()
+}
+
+fn sign_body<'a, M: Clone + 'a>(sign: PageSign, failed: String, retry: M) -> Element<'a, M> {
+    use iced::widget::{button, row as hrow};
+    use rustket_ui::style;
+    use rustket_ui::theme::{SPACE_1, TEXT_CAPTION};
+    use rustket_ui::widget::{spinner, text};
+    let body = match sign {
+        PageSign::Loading => hrow![
+            spinner(12.0),
+            text(t!("room_timeline.loading_newer").into_owned())
+                .size(TEXT_CAPTION)
+                .style(style::text_secondary)
+        ],
+        PageSign::Failed => hrow![
+            text(failed).size(TEXT_CAPTION).style(style::text_danger),
+            button(text(t!("room_timeline.retry").into_owned()).size(TEXT_CAPTION))
+                .padding([0, 4])
+                .style(style::button_link)
+                .on_press(retry)
+        ],
+    };
+    body.spacing(SPACE_1)
+        .align_y(iced::Alignment::Center)
+        .into()
 }
 
 /// Rows built initially and added per step when scrolling up.

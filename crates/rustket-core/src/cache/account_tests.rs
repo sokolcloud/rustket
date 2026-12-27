@@ -728,6 +728,41 @@ fn seeds_are_wanted_once_per_instance_while_offline() {
     assert_eq!(c.seeds_wanted(&ws).len(), 1, "disconnected");
 }
 
+/// A host that asks for it wants them while connected too, of rooms the user
+/// is a member of; what was asked for a timeline is forgotten with it.
+#[test]
+fn seeds_are_wanted_while_connected_when_asked_for() {
+    let mut ws = Workspace::new();
+    ws.apply_connection(ConnectionState::Connected);
+    load_initial(&mut ws, &["a", "b"]);
+    ws.take_changes();
+    let mut c = AccountCache::default();
+    ws.open_room("a");
+    assert!(c.seeds_wanted(&ws).is_empty(), "off by default");
+    c.seed_while_connected(true);
+    ws.open_thread("a", "t1");
+    ws.open_room("left");
+    let mut keys: Vec<_> = c.seeds_wanted(&ws).into_iter().map(|a| a.key).collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [TimelineKey::room("a"), TimelineKey::thread("a", "t1")]
+    );
+    assert!(c.seeds_wanted(&ws).is_empty(), "once per instance");
+    for _ in 0..50 {
+        ws.close_room("a");
+        ws.open_room("a");
+        assert_eq!(c.seeds_wanted(&ws).len(), 1);
+    }
+    assert_eq!(c.seed_asked.len(), 2, "closed timelines are forgotten");
+    // The option outlives a change of account.
+    let base = tempfile::tempdir().unwrap();
+    let (sid, purged) = (ServerId("s".into()), PurgedDirs::default());
+    let pass = c.pass(base.path(), &sid, Some("other"), None, &purged);
+    assert!(matches!(pass, Pass::Open(_)));
+    assert!(c.seed_connected && c.seed_asked.is_empty());
+}
+
 /// An open is installed only while the state is opening for its account
 /// and that account is signed in; installed, it shows the cached workspace
 /// and is written in full at the next live pass.

@@ -7,9 +7,9 @@ use rocketchat::models::{Message, Room, Subscription, User, UserStatus};
 use crate::e2e::memory::Why;
 use crate::settings::Settings;
 use crate::sync::{DeltaData, InitialData, Parts, RoomSync};
-use crate::timeline::TimelineItem;
+use crate::timeline::{Newest, Timeline, TimelineItem};
 
-use super::{Change, Dirty, ParentSource, RealtimeMarks, Workspace, is_newer};
+use super::{Change, ConnectionState, Dirty, ParentSource, RealtimeMarks, Workspace, is_newer};
 
 impl Workspace {
     // --- bulk loads -----------------------------------------------------------
@@ -276,12 +276,15 @@ impl Workspace {
         parent: Option<Message>,
         messages: Vec<Message>,
     ) -> bool {
+        let connected = !self.from_cache() && *self.connection() == ConnectionState::Connected;
+        let newest = self.newest_known(rid, tmid);
         match tmid {
             None => {
-                let changed = self
-                    .timelines
-                    .get_mut(rid)
-                    .is_some_and(|t| t.seed_cached(None, messages));
+                let changed = self.timelines.get_mut(rid).is_some_and(|t| {
+                    let changed = t.seed_cached(None, messages);
+                    t.note_seeded(connected, newest);
+                    changed
+                });
                 if changed {
                     self.mark_timeline(rid);
                 }
@@ -295,11 +298,72 @@ impl Workspace {
                     .threads
                     .get_mut(tmid)
                     .filter(|t| t.rid() == rid)
-                    .is_some_and(|t| t.seed_cached(parent, messages));
+                    .is_some_and(|t| {
+                        let tlm = parent.as_ref().and_then(|p| p.tlm);
+                        let changed = t.seed_cached(parent, messages);
+                        let at = newest.at.max(tlm);
+                        t.note_seeded(connected, Newest { at, last: None });
+                        changed
+                    });
                 if changed {
                     self.mark_thread(tmid);
                 }
                 changed
+            }
+        }
+    }
+
+    /// The newest message room `rid`, or its thread `tmid`, is known to have.
+    fn newest_known(&self, rid: &str, tmid: Option<&str>) -> Newest {
+        if let Some(tmid) = tmid {
+            let parent = self.thread(tmid).and_then(Timeline::parent);
+            return Newest {
+                at: parent.and_then(|p| p.tlm),
+                last: None,
+            };
+        }
+        let room = self.room(rid).and_then(|e| e.room.as_ref());
+        let last = room.and_then(|r| r.last_message.as_deref());
+        Newest {
+            at: room.and_then(|r| r.lm),
+            last: last.map(|m| (m.id.clone(), m.updated_at)),
+        }
+    }
+
+    /// After changes: whether room `rid` or one of its open threads got newer
+    /// than its saved rows ([`Timeline::saved_rows_behind`]).
+    pub fn note_newer(&mut self, rid: &str) {
+        if self.timeline(rid).is_some_and(Timeline::has_saved) {
+            let newest = self.newest_known(rid, None);
+            if let Some(t) = self.timelines.get_mut(rid) {
+                t.note_newer(newest);
+            }
+        }
+        for t in self.threads.values_mut() {
+            if t.rid() == rid && t.has_saved() {
+                let at = t.parent().and_then(|p| p.tlm);
+                t.note_newer(Newest { at, last: None });
+            }
+        }
+    }
+
+    /// The first page of the room, or of its thread `tmid`, failed with
+    /// [`page_refused`](crate::timeline::page_refused): the saved rows are not
+    /// shown any longer. `with_parent`: nor the thread's first message, which
+    /// the server did not confirm either.
+    pub fn refuse_page(&mut self, rid: &str, tmid: Option<&str>, with_parent: bool) {
+        match tmid {
+            None => {
+                if let Some(t) = self.timelines.get_mut(rid) {
+                    t.refuse(false);
+                    self.mark_timeline(rid);
+                }
+            }
+            Some(tmid) => {
+                if let Some(t) = self.threads.get_mut(tmid) {
+                    t.refuse(with_parent);
+                    self.mark_thread(tmid);
+                }
             }
         }
     }

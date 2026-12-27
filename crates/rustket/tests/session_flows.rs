@@ -25,9 +25,13 @@ mod mock_rc;
 
 use mock_rc::{Gate, MockRc, TOKEN, UID, WAIT};
 
+#[path = "session_flows/saved_first.rs"]
+mod saved_first;
+
 const HISTORY: &str = "/api/v1/rooms.history";
 
 type Answers = tokio::sync::mpsc::UnboundedSender<Message>;
+type WidgetOp = Box<dyn iced::advanced::widget::Operation>;
 
 struct Rig {
     mock: MockRc,
@@ -37,6 +41,11 @@ struct Rig {
     events: Option<tokio::sync::mpsc::Receiver<RunnerEvent>>,
     /// What the tasks of [`Rig::update`] answer.
     answers: (Answers, tokio::sync::mpsc::UnboundedReceiver<Message>),
+    /// The widget operations they ask for.
+    operations: (
+        tokio::sync::mpsc::UnboundedSender<WidgetOp>,
+        tokio::sync::mpsc::UnboundedReceiver<WidgetOp>,
+    ),
     _runner: RunnerHandle,
     _dir: tempfile::TempDir,
 }
@@ -108,6 +117,16 @@ impl Rig {
     /// [`Self::start`] up to the session: the message that tells the app of
     /// it is returned.
     async fn open(mock: MockRc, data: InitialData) -> (Self, Message) {
+        Self::open_with(mock, data, |_, _| None).await
+    }
+
+    /// [`Self::open`] with the offline cache folder that `cache` names (from
+    /// the rig's folder and the server's id), if it does.
+    async fn open_with(
+        mock: MockRc,
+        data: InitialData,
+        cache: impl FnOnce(&std::path::Path, &ServerId) -> Option<std::path::PathBuf>,
+    ) -> (Self, Message) {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = AppConfig::default();
         rustket::legal::accept_terms(&mut cfg);
@@ -115,9 +134,11 @@ impl Rig {
         entry.user_id = Some(UID.into());
         let sid = cfg.add_server(entry);
         cfg.save(dir.path()).unwrap();
+        let offline_cache = cache(dir.path(), &sid);
         let (mut app, _) = App::new(Flags {
             config_dir: Some(dir.path().to_owned()),
             cache_dir: Some(dir.path().join("cache")),
+            offline_cache,
             secrets: SecretsMode::Memory,
             ..Flags::default()
         });
@@ -168,6 +189,7 @@ impl Rig {
             sid,
             events: Some(events),
             answers: tokio::sync::mpsc::unbounded_channel(),
+            operations: tokio::sync::mpsc::unbounded_channel(),
             _runner: runner,
             _dir: dir,
         };
@@ -200,13 +222,20 @@ impl Rig {
     fn update(&mut self, m: Message) {
         let task = self.app.update(m);
         let tx = self.answers.0.clone();
+        let operations = self.operations.0.clone();
         let Some(mut actions) = iced_runtime::task::into_stream(task) else {
             return;
         };
         tokio::spawn(async move {
             while let Some(action) = actions.next().await {
-                if let iced_runtime::Action::Output(m) = action {
-                    let _ = tx.send(m);
+                match action {
+                    iced_runtime::Action::Output(m) => {
+                        let _ = tx.send(m);
+                    }
+                    iced_runtime::Action::Widget(op) => {
+                        let _ = operations.send(op);
+                    }
+                    _ => {}
                 }
             }
         });

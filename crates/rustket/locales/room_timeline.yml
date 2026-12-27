@@ -11,6 +11,12 @@ room_timeline.loading_older:
   es: "Cargando mensajes anteriores…"
   th: "กำลังโหลดข้อความก่อนหน้า…"
   zh: "正在加载更早的消息…"
+room_timeline.loading_newer:
+  en: "Loading newer messages…"
+  ru: "Загрузка новых сообщений…"
+  es: "Cargando mensajes más recientes…"
+  th: "กำลังโหลดข้อความที่ใหม่กว่า…"
+  zh: "正在加载较新的消息…"
 room_timeline.history_failed:
   en: "Couldn't load older messages."
   ru: "Не удалось загрузить ранние сообщения."

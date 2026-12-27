@@ -92,6 +92,8 @@ pub enum Message {
     UnreadShown(String, u64),
     /// It went out of view.
     UnreadHidden(String, u64),
+    /// The rows on the screen of a view scrolled up over saved rows.
+    Looking(Vec<list::Place>),
 }
 
 /// A message being looked for in older history: `mid`, or the first unread
@@ -115,6 +117,8 @@ pub struct Timeline {
     /// The message of the picture last seen in the viewer that was closed: its
     /// row is looked for.
     returning: Option<String>,
+    /// Keeps the place in saved rows when the first page replaces them.
+    reading: list::Reading,
     seek: Option<Seek>,
     /// Selected messages (`None`: not selecting).
     picked: Option<BTreeSet<String>>,
@@ -173,6 +177,7 @@ impl Timeline {
             selected: None,
             stamp: 0,
             returning: None,
+            reading: list::Reading::default(),
             seek: None,
             picked: None,
             unread_in_view: None,
@@ -456,8 +461,16 @@ impl Timeline {
                 }
                 Action::none()
             }
+            Message::Looking(places) => {
+                self.reading.looked(places);
+                Action::none()
+            }
             Message::UnreadShown(mid, generation) => {
-                self.unread_in_view = Some((mid, generation));
+                // Nothing is seen among rows the first page replaces.
+                let tl = ctx.workspace.timeline(ctx.rid);
+                if !tl.is_some_and(|t| t.has_seeded()) {
+                    self.unread_in_view = Some((mid, generation));
+                }
                 Action::none()
             }
             Message::UnreadHidden(mid, generation) => {
@@ -632,7 +645,9 @@ impl Timeline {
 
     fn scrolled(&mut self, vp: Viewport, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
         let s = self.follow.scrolled(&vp, ctx.workspace.timeline(ctx.rid));
-        let mut action = Action::none();
+        let tl = ctx.workspace.timeline(ctx.rid);
+        let look = self.reading.look(&self.scroll_id, &self.follow, tl);
+        let mut action = Action::task(look.map(Message::Looking));
         // Back at the bottom; scrolling happens in the visible room of a
         // focused window.
         if s.back_at_bottom && Self::unread(ctx) {
@@ -640,7 +655,7 @@ impl Timeline {
         }
         if s.near_top {
             let more = self.reach_top(ctx);
-            action.task = more.task;
+            action.task = Task::batch([action.task, more.task]);
             action.effects.extend(more.effects);
         }
         action
@@ -670,6 +685,11 @@ impl Timeline {
         self.after_viewer(a)
     }
 
+    /// Whether saved rows came since the last call.
+    pub(super) fn saved_rows_came(&mut self) -> bool {
+        self.reading.came()
+    }
+
     fn on_messages(&mut self, changes: &Changes, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
         if !changes.timelines.contains(ctx.rid) {
             return Action::none();
@@ -684,11 +704,21 @@ impl Timeline {
         }
         // The read receipts dialog's message turned read by everyone.
         let receipts = self.items.follow_receipts(ctx).task.map(Message::Item);
+        // What was in view among rows the page replaces says nothing after it.
+        if tl.has_seeded() {
+            self.unread_in_view = None;
+        }
         // An own message written while scrolled up: jump down to it.
-        if self.follow.on_changes(tl) {
+        let jump = self.follow.on_changes(tl);
+        let place = self.reading.follow(&self.scroll_id, &self.follow, tl);
+        // The rows may have moved by it.
+        let look = self.reading.look(&self.scroll_id, &self.follow, Some(tl));
+        let place = Task::batch([place, look.map(Message::Looking)]);
+        if jump {
             self.seek = None;
             return Action::task(Task::batch([receipts, self.snap_to_bottom()]));
         }
+        let receipts = Task::batch([receipts, place]);
         if self.seek.is_some() {
             let mut a = self.continue_seek(ctx);
             a.task = Task::batch([receipts, a.task]);
@@ -734,15 +764,22 @@ impl Timeline {
             collapse: &self.items.viewer.collapse,
         };
         let me = ws.user_id().unwrap_or_default();
-        let plan = list::plan(
+        let grouping = ws.settings().grouping_period_secs();
+        let over_saved = list::over_saved_rows(ws, tl);
+        let mut plan = list::plan(
             tl,
             list::visible_in(ws, &self.rid),
             self.follow.frozen(),
             self.follow.window,
             me,
-            ws.settings().grouping_period_secs(),
+            grouping,
             &Local,
         );
+        // Like the unread bar and the jumps, it waits for the server's page;
+        // one drawn before the connection came stays.
+        if tl.seeded_connected() {
+            plan.hide_divider(grouping);
+        }
         let shown: std::collections::HashSet<&str> = plan
             .rows
             .iter()
@@ -750,6 +787,14 @@ impl Timeline {
             .collect();
         self.items.viewer.collapse.retain(|mid| shown.contains(mid));
         if plan.rows.is_empty() && plan.new_below == 0 {
+            // Saved rows that are all hidden say nothing about the room.
+            if over_saved {
+                return if tl.pagination.error.is_some() && !tl.pagination.loading_before {
+                    first_page_failed()
+                } else {
+                    loading_placeholder(Some(t!("room_timeline.loading").into_owned()))
+                };
+            }
             return empty_state(
                 Icon::MessagesSquare,
                 t!("room_timeline.empty_title"),
@@ -761,13 +806,15 @@ impl Timeline {
         let common = list::Common::new(ctx, &self.rid);
         let mut col = keyed_list::<u64, Message, _, _>()
             .width(Length::Fill)
-            .padding(Padding::from([SPACE_2, 0.0]));
+            .padding(Padding::ZERO.top(SPACE_2));
         // Near the top (also when nothing scrolls yet): build more rows or
         // load the next page; the key re-arms it after every change.
         let top: Element<'a, Message> = if plan.more_above {
             space().height(1).into()
+        } else if tl.shows_cached() {
+            top_of_saved(tl, over_saved)
         } else {
-            // Cached messages shown while the server is unreachable: the
+            // Rows from before a reload while the server is unreachable: the
             // offline strip explains the failed first page.
             let offline = tl.has_seeded()
                 && *ws.connection() != rustket_core::workspace::ConnectionState::Connected;
@@ -781,7 +828,10 @@ impl Timeline {
                 .on_show(|_| Message::ReachedTop),
         );
         let selected = self.selected();
-        let first_unread = self.first_unread(ws).map(|m| m.id.as_str());
+        let first_unread = (!tl.has_seeded())
+            .then(|| self.first_unread(ws))
+            .flatten()
+            .map(|m| m.id.as_str());
         let generation = self.follow.generation();
         for r in &plan.rows {
             let m = &r.item.message;
@@ -798,11 +848,13 @@ impl Timeline {
                 receipt: None,
             };
             let el = list::row(env, &common, r, flags);
-            let el = if flags.selected || self.returning.as_ref() == Some(&m.id) {
-                list::anchored(el, &m.id)
-            } else {
-                el
-            };
+            let el =
+                if flags.selected || self.reading.named() || self.returning.as_ref() == Some(&m.id)
+                {
+                    list::anchored(el, &m.id)
+                } else {
+                    el
+                };
             let el = el.map(Message::Item);
             // The room's read state waits until this row was seen
             // (`RoomView::readable`).
@@ -819,14 +871,23 @@ impl Timeline {
             col = col.push(list::id_key(&m.id), el);
         }
         let new_below = plan.new_below;
-        let list = scrollable(col)
+        let scrolled_up = !self.follow.at_bottom || new_below > 0;
+        let sign = list::page_sign(ws, tl);
+        let failed = t!("room_timeline.history_first_failed").into_owned();
+        let end = list::list_end(
+            self.reading.room_at_end(),
+            sign.filter(|_| !scrolled_up),
+            failed.clone(),
+            Message::LoadOlder,
+        );
+        let list = scrollable(col.push(list::END_KEY, end))
             .id(self.scroll_id.clone())
             .anchor_bottom()
             .on_scroll(Message::Scrolled)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(style::scrollable);
-        let jump = (!self.follow.at_bottom || new_below > 0).then(|| {
+        let jump = scrolled_up.then(|| {
             let label = if new_below > 0 {
                 t!("room_timeline.new_messages", count = new_below).into_owned()
             } else {
@@ -840,7 +901,13 @@ impl Timeline {
             Some(set) => selection_bar(set.len()),
             None => space().height(0).into(),
         };
-        column![list::with_jump_button(list.into(), jump), bar].into()
+        let list = list::with_page_sign(
+            list.into(),
+            sign.filter(|_| scrolled_up),
+            failed,
+            Message::LoadOlder,
+        );
+        column![list::with_jump_button(list, jump), bar].into()
     }
 }
 
@@ -904,6 +971,44 @@ fn first_page_failed<'a>() -> Element<'a, Message> {
     .into()
 }
 
+/// Above saved rows until the first page is there: with a connection the room of
+/// what will most likely stand there then, so that the rows of a short room stay
+/// where they are. Only the page can say that nothing is before them.
+fn top_of_saved<'a>(
+    tl: &rustket_core::timeline::Timeline,
+    over_saved: bool,
+) -> Element<'a, Message> {
+    let short = tl.len() < rustket_core::timeline::PAGE_SIZE as usize;
+    let content = if short && (over_saved || tl.seeded_connected()) {
+        head_of_conversation(space().height(28).into(), " ".to_owned())
+    } else {
+        space().height(24).into()
+    };
+    container(content)
+        .center_x(Length::Fill)
+        .padding([SPACE_4, 0.0])
+        .into()
+}
+
+fn start_of_conversation<'a>() -> Element<'a, Message> {
+    head_of_conversation(
+        icon::sized(Icon::MessagesSquare, 28.0)
+            .style(style::text_hint)
+            .into(),
+        t!("room_timeline.start_of_conversation").into_owned(),
+    )
+}
+
+fn head_of_conversation<'a>(icon: Element<'a, Message>, words: String) -> Element<'a, Message> {
+    column![
+        icon,
+        text(words).size(TEXT_SMALL).style(style::text_secondary),
+    ]
+    .spacing(SPACE_2)
+    .align_x(Alignment::Center)
+    .into()
+}
+
 fn top_indicator<'a>(tl: &rustket_core::timeline::Timeline, offline: bool) -> Element<'a, Message> {
     let p = &tl.pagination;
     let content: Element<'a, Message> = if p.loading_before {
@@ -930,15 +1035,7 @@ fn top_indicator<'a>(tl: &rustket_core::timeline::Timeline, offline: bool) -> El
         .align_y(Alignment::Center)
         .into()
     } else if !p.has_more_before && p.loaded {
-        column![
-            icon::sized(Icon::MessagesSquare, 28.0).style(style::text_hint),
-            text(t!("room_timeline.start_of_conversation").into_owned())
-                .size(TEXT_SMALL)
-                .style(style::text_secondary),
-        ]
-        .spacing(SPACE_2)
-        .align_x(Alignment::Center)
-        .into()
+        start_of_conversation()
     } else {
         space().height(24).into()
     };

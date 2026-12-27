@@ -167,8 +167,13 @@ pub struct Pagination {
     thread_offset: u64,
     /// The outstanding page request.
     in_flight: Option<u64>,
-    /// Messages deleted while the request was outstanding: dropped from its page.
+    /// Messages the server deleted while the request was outstanding, or before
+    /// the first page: dropped from the page, and never seeded
+    /// ([`Timeline::seed_cached`]).
     deleted_in_flight: HashSet<String>,
+    /// The server said that the first page is not for this user
+    /// ([`Timeline::refuse`]): nothing is seeded until it is asked again.
+    refused: bool,
     /// First page: messages the server sent while the request was
     /// outstanding, which the page may lack or bring as they were before.
     changed_in_flight: HashSet<String>,
@@ -206,6 +211,63 @@ pub struct FailedFirstPage {
     epoch: (u64, u64),
     /// How often in a row, for the wait before it is asked again.
     pub times: u32,
+}
+
+/// The newest message a room or thread is known to have: its time, and its id
+/// with its last change where the server names it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Newest {
+    pub at: Option<RcDate>,
+    pub last: Option<(String, Option<RcDate>)>,
+}
+
+impl Newest {
+    /// A later message, or the same one changed since.
+    fn is_after(&self, old: &Self) -> bool {
+        let updated = |n: &Self| n.last.as_ref().and_then(|(_, u)| *u);
+        self.at > old.at || (self.at == old.at && updated(self) > updated(old))
+    }
+}
+
+/// How the rows from the offline cache stand to the room or thread.
+#[derive(Debug, Clone)]
+struct Saved {
+    /// The server was connected when they were seeded.
+    connected: bool,
+    /// They lack messages only the first page brings.
+    behind: bool,
+    /// What was known when that was last looked at.
+    newest: Newest,
+    /// Made the room newer since, and is not here (yet).
+    missing: Option<Newest>,
+}
+
+/// Whether a failed first page says that the room or thread is not (any more)
+/// for this user to read: what is saved of it is not shown then. A failure in
+/// passing, a limit, a session that ended or an answer too large say nothing of
+/// the kind. The kinds: `error-not-allowed` (also of `loadHistory`), 403 and
+/// 404 of `rooms.history` as the API answers them, with an `error` (what stands
+/// before the server answers with a page or without one), and the codes for a
+/// room or a thread's first message that is gone.
+pub fn page_refused(e: &rocketchat::Error) -> bool {
+    use crate::inbox::load::{Class, classify};
+    match classify(e) {
+        Class::NotAllowed => true,
+        Class::Other => {
+            matches!(
+                e,
+                rocketchat::Error::Api {
+                    status: 403 | 404,
+                    error: Some(_),
+                    ..
+                }
+            ) || matches!(
+                e.api_error_code(),
+                Some("error-invalid-message" | "error-invalid-room" | "error-room-not-found")
+            )
+        }
+        Class::RateLimited(_) | Class::Transient | Class::NotFound => false,
+    }
 }
 
 type Key = (i64, String);
@@ -257,6 +319,8 @@ pub struct Timeline {
     seeded: HashSet<String>,
     /// Some of them came from the offline cache.
     from_cache: bool,
+    /// What is known of those until the first page replaces them.
+    saved: Option<Saved>,
     /// Read floor (ms): every message this timeline accepts with `ts` before it
     /// has been marked read by the server (`messagesRead`). Raised by
     /// [`Self::mark_read_before`], applied in [`Self::put`], kept by
@@ -295,6 +359,7 @@ impl Timeline {
             resets: 0,
             seeded: HashSet::new(),
             from_cache: false,
+            saved: None,
             read_until: None,
         }
     }
@@ -498,10 +563,16 @@ impl Timeline {
         true
     }
 
+    /// The server deleted message `id`, or it is not of this timeline any more:
+    /// a page on its way does not bring it back.
     pub fn remove(&mut self, id: &str) -> bool {
-        if self.pagination.in_flight.is_some() {
+        if self.pagination.in_flight.is_some() || !self.pagination.loaded {
             self.pagination.deleted_in_flight.insert(id.to_owned());
         }
+        self.take_out(id)
+    }
+
+    fn take_out(&mut self, id: &str) -> bool {
         if let TimelineKind::Thread { tmid } = &self.kind
             && tmid == id
             && self.parent.take().is_some()
@@ -599,10 +670,11 @@ impl Timeline {
         }
     }
 
-    /// Removes a pending (not yet sent) message.
+    /// Removes a pending (not yet sent) message. It may have arrived: the
+    /// server's copy comes with a page like any other.
     pub fn discard_pending(&mut self, id: &str) -> bool {
         if self.get(id).is_some_and(TimelineItem::is_pending) {
-            self.remove(id)
+            self.take_out(id)
         } else {
             false
         }
@@ -768,7 +840,7 @@ impl Timeline {
     /// meanwhile never stays. The `chat.syncMessages` watermark is left
     /// alone. Returns whether anything was added.
     pub fn seed_cached(&mut self, parent: Option<Message>, messages: Vec<Message>) -> bool {
-        if self.pagination.loaded {
+        if self.pagination.loaded || self.pagination.refused {
             return false;
         }
         let watermark = self.last_updated_at;
@@ -781,7 +853,11 @@ impl Timeline {
             changed = true;
         }
         for m in messages {
-            if self.contains(&m.id) || !self.accepts(&m) || m.hidden == Some(true) {
+            if self.contains(&m.id)
+                || self.pagination.deleted_in_flight.contains(&m.id)
+                || !self.accepts(&m)
+                || m.hidden == Some(true)
+            {
                 continue;
             }
             let id = m.id.clone();
@@ -821,12 +897,131 @@ impl Timeline {
         self.from_cache && self.has_seeded()
     }
 
+    /// Whether they are, and were seeded while the server was connected: the
+    /// first page was on its way then already.
+    pub fn seeded_connected(&self) -> bool {
+        self.shows_cached() && self.saved.as_ref().is_some_and(|s| s.connected)
+    }
+
+    /// Whether the room (or thread) has newer messages than the saved rows, as
+    /// far as is known: decided when they were seeded, and again when it got
+    /// newer ([`Self::note_newer`]).
+    pub fn saved_rows_behind(&self) -> bool {
+        let saved = self.saved.as_ref().filter(|_| self.shows_cached());
+        saved.is_some_and(|s| s.behind || s.missing.is_some())
+    }
+
+    /// Saved rows were seeded, with the server connected or not, while `newest`
+    /// was known.
+    pub(crate) fn note_seeded(&mut self, connected: bool, newest: Newest) {
+        if !self.shows_cached() || self.saved.is_some() {
+            return;
+        }
+        self.saved = Some(Saved {
+            connected,
+            behind: !self.saved_reach(&newest),
+            newest,
+            missing: None,
+        });
+    }
+
+    /// `newest` is known now. A message that made the room newer and is not
+    /// here may still come by the stream; when the room got newer again
+    /// without it, or comes with a later change of it, only the page tells
+    /// what else is missing. So too where the server names no message (a
+    /// thread).
+    pub(crate) fn note_newer(&mut self, newest: Newest) {
+        let Some(mut saved) = self.saved.take() else {
+            return;
+        };
+        if saved.missing.as_ref().is_some_and(|m| self.has_just(m)) {
+            saved.missing = None;
+        }
+        if newest.is_after(&saved.newest) && !self.has(&newest) {
+            saved.behind |= saved.missing.is_some();
+            saved.missing = Some(newest.clone());
+        }
+        saved.newest = newest;
+        self.saved = Some(saved);
+    }
+
+    pub(crate) fn has_saved(&self) -> bool {
+        self.saved.is_some()
+    }
+
+    /// The very message `newest` names is here, unchanged since: it came as the
+    /// room got newer by it.
+    fn has_just(&self, newest: &Newest) -> bool {
+        newest.last.as_ref().is_some_and(|(id, updated)| {
+            self.get(id)
+                .is_some_and(|i| i.message.updated_at == *updated)
+        })
+    }
+
+    /// The very message `newest` names is here, as it is now.
+    fn has(&self, newest: &Newest) -> bool {
+        match (&newest.last, newest.at) {
+            (Some((id, updated)), _) => self
+                .get(id)
+                .is_some_and(|i| i.message.updated_at >= *updated),
+            (None, Some(at)) => {
+                let at = at.timestamp_millis();
+                let mut same = self.items.range((at, String::new())..);
+                same.next().is_some_and(|((ts, _), _)| *ts == at)
+            }
+            (None, None) => true,
+        }
+    }
+
+    /// Whether the saved rows alone are as new as `newest`.
+    fn saved_reach(&self, newest: &Newest) -> bool {
+        let saved = |i: &&TimelineItem| self.seeded.contains(&i.message.id);
+        let last = self.items.values().rev().find(saved);
+        let held = newest
+            .last
+            .as_ref()
+            .is_none_or(|(id, _)| self.seeded.contains(id) && self.has(newest));
+        let reach = last.and_then(|i| i.message.ts) >= newest.at;
+        newest.at.is_some() && reach && held
+    }
+
+    /// The server said that this room or thread is not for the user to read:
+    /// the saved rows go, and none are seeded until the page is asked again.
+    pub(crate) fn refuse(&mut self, with_parent: bool) {
+        self.pagination.refused = true;
+        if with_parent && self.parent.take().is_some() {
+            self.bump();
+        }
+        if self.shows_cached() {
+            self.pagination.changed_in_flight.clear();
+            self.drop_seeded();
+        }
+    }
+
+    /// Rows of the offline cache stand where the first page will: it is on its
+    /// way or still to be asked, and has not failed.
+    pub fn cached_awaits_page(&self) -> bool {
+        self.shows_cached() && !self.pagination.loaded && self.pagination.error.is_none()
+    }
+
+    /// Whether `ticket` is the request on its way.
+    pub fn is_outstanding(&self, ticket: PageTicket) -> bool {
+        ticket.timeline == self.id && self.pagination.in_flight == Some(ticket.request)
+    }
+
+    /// The time (ms) of the oldest row the first page replaces.
+    pub fn oldest_seeded(&self) -> Option<i64> {
+        let seeded = |i: &&TimelineItem| self.seeded.contains(&i.message.id);
+        self.items.values().find(seeded).map(|i| ts_ms(&i.message))
+    }
+
     /// Drops the messages that are not trusted (the first page from the
     /// server arrived). Messages delivered in realtime meanwhile stay, and so
     /// does the new state of one that changed while the page was asked.
     fn drop_seeded(&mut self) {
         let changed = std::mem::take(&mut self.pagination.changed_in_flight);
         self.from_cache = false;
+        self.saved = None;
         if self.seeded.is_empty() {
             return;
         }
@@ -942,10 +1137,13 @@ impl Timeline {
     fn start_request(&mut self) -> PageTicket {
         self.next_request += 1;
         self.pagination.in_flight = Some(self.next_request);
-        self.pagination.deleted_in_flight.clear();
+        if self.pagination.loaded {
+            self.pagination.deleted_in_flight.clear();
+        }
         self.pagination.changed_in_flight.clear();
         self.pagination.shift_in_flight = 0;
         self.pagination.last_page_dropped = false;
+        self.pagination.refused = false;
         self.pagination.loading_before = true;
         self.bump();
         PageTicket {
@@ -1007,9 +1205,9 @@ impl Timeline {
         if !self.end_request(ticket) {
             return false;
         }
-        let deleted = std::mem::take(&mut self.pagination.deleted_in_flight);
         match result {
             Ok(mut messages) => {
+                let deleted = std::mem::take(&mut self.pagination.deleted_in_flight);
                 self.pagination.error = None;
                 let first = !self.pagination.loaded;
                 if first {
@@ -2024,5 +2222,199 @@ mod tests {
             assert!(!is_sequential(&normal, &a, 300, &tz, None));
             assert!(!is_sequential(&a, &normal, 300, &tz, None));
         }
+    }
+
+    /// A message deleted before the saved rows came, whether the page was
+    /// asked by then or not, is not among them, nor in the page.
+    #[test]
+    fn a_deleted_message_is_not_seeded() {
+        for asked_before in [true, false] {
+            let mut t = Timeline::new_room("r");
+            let early = asked_before.then(|| t.begin_load_older_ticket().unwrap());
+            t.remove("a");
+            let (c, ticket) = early.unwrap_or_else(|| t.begin_load_older_ticket().unwrap());
+            assert!(t.is_outstanding(ticket));
+            let rows = || vec![msg("a", "r", 1000, "u"), msg("b", "r", 2000, "u")];
+            assert!(t.seed_cached(None, rows()));
+            assert!(!t.contains("a") && t.contains("b"));
+            assert!(t.cached_awaits_page());
+            assert_eq!(t.oldest_seeded(), Some(2000));
+            assert!(t.finish_load_older_ticket(ticket, c, Ok(rows())));
+            assert!(!t.contains("a") && t.contains("b") && !t.is_outstanding(ticket));
+            assert!(!t.cached_awaits_page() && t.oldest_seeded().is_none());
+        }
+    }
+
+    fn newest(ms: i64, last: Option<(&str, i64)>) -> Newest {
+        Newest {
+            at: Some(ts(ms)),
+            last: last.map(|(id, at)| (id.to_owned(), Some(ts(at)))),
+        }
+    }
+
+    /// Whether saved rows lack messages is decided from them alone; what comes
+    /// by the stream afterwards does not fill the gap. As new as the room, they
+    /// lack nothing when a message comes, whether the room says so before or
+    /// after, unless another one that made the room newer did not come.
+    #[test]
+    fn saved_rows_behind_their_room() {
+        let seeded = |known: Newest| {
+            let mut t = Timeline::new_room("r");
+            t.seed_cached(None, vec![msg("a", "r", 1000, "u")]);
+            t.note_seeded(true, known);
+            t
+        };
+        for (known, behind) in [
+            (newest(1000, None), false),
+            (newest(1000, Some(("a", 1000))), false),
+            (newest(1000, Some(("a", 2000))), true),
+            (newest(3000, None), true),
+            (Newest::default(), true),
+        ] {
+            assert_eq!(
+                seeded(known.clone()).saved_rows_behind(),
+                behind,
+                "{known:?}"
+            );
+        }
+
+        let mut t = seeded(newest(3000, Some(("c", 3000))));
+        t.upsert(msg("d", "r", 4000, "u"));
+        t.note_newer(newest(4000, Some(("d", 4000))));
+        assert!(t.saved_rows_behind(), "a stream message over a gap");
+
+        for last in [true, false] {
+            let known = |id, ms| newest(ms, last.then_some((id, ms)));
+            for room_first in [true, false] {
+                let mut t = seeded(known("a", 1000));
+                if room_first {
+                    t.note_newer(known("b", 2000));
+                    assert!(t.saved_rows_behind());
+                }
+                t.upsert(msg("b", "r", 2000, "u"));
+                t.note_newer(known("b", 2000));
+                // A thread names no message: which one it lacked is not known.
+                let unsure = room_first && !last;
+                assert_eq!(t.saved_rows_behind(), unsure, "{last} {room_first}");
+            }
+            let mut t = seeded(known("a", 1000));
+            t.note_newer(known("b", 2000));
+            t.upsert(msg("c", "r", 3000, "u"));
+            t.note_newer(known("c", 3000));
+            assert!(t.saved_rows_behind(), "b never came");
+            t.note_newer(known("d", 4000));
+            t.upsert(msg("d", "r", 4000, "u"));
+            t.note_newer(known("d", 4000));
+            assert!(t.saved_rows_behind(), "b still did not");
+        }
+
+        // Missed without a connection, then changed: what was missed before it
+        // is not here.
+        let mut t = seeded(newest(1000, Some(("a", 1000))));
+        t.note_newer(newest(4000, Some(("d", 4000))));
+        let mut reacted = msg("d", "r", 4000, "u");
+        reacted.updated_at = RcDate::from_millis(9000);
+        t.upsert(reacted);
+        t.note_newer(newest(4000, Some(("d", 4000))));
+        assert!(t.saved_rows_behind(), "a changed copy over a gap");
+        t.note_newer(newest(4000, Some(("d", 9000))));
+        assert!(t.saved_rows_behind(), "the room says so too");
+
+        let (c, ticket) = t.begin_load_older_ticket().unwrap();
+        t.finish_load_older_ticket(ticket, c, Ok(vec![msg("a", "r", 1000, "u")]));
+        assert!(!t.saved_rows_behind() && !t.has_saved());
+    }
+
+    /// The person's own discard says nothing of the server: a message that had
+    /// arrived is in the page.
+    #[test]
+    fn a_discarded_message_that_had_arrived_is_in_the_page() {
+        for on_its_way in [false, true] {
+            let mut t = Timeline::new_room("r");
+            t.insert_pending(msg("own", "r", 5000, "me"));
+            let early = on_its_way.then(|| t.begin_load_older_ticket().unwrap());
+            assert!(t.discard_pending("own"));
+            let (c, ticket) = early.unwrap_or_else(|| t.begin_load_older_ticket().unwrap());
+            let page = vec![msg("own", "r", 5000, "me"), msg("a", "r", 1000, "u")];
+            assert!(t.finish_load_older_ticket(ticket, c, Ok(page)));
+            assert_eq!(ids(&t), ["a", "own"]);
+        }
+    }
+
+    /// The kinds of [`page_refused`].
+    #[test]
+    fn refusals_of_a_first_page() {
+        use rocketchat::Error;
+        let api = |status, code: Option<&str>| Error::Api {
+            status,
+            error: code.map(str::to_owned),
+            error_type: code.filter(|c| c.starts_with("error-")).map(str::to_owned),
+            message: None,
+            details: None,
+        };
+        let status = |status| Error::Status {
+            status,
+            body: String::new(),
+        };
+        for (e, refused) in [
+            (api(403, Some("unauthorized")), true),
+            (api(404, Some("Resource not found")), true),
+            (api(403, None), false),
+            (api(404, None), false),
+            (api(400, Some("error-not-allowed")), true),
+            (api(200, Some("error-not-allowed")), true),
+            (api(400, Some("error-invalid-message")), true),
+            (api(400, Some("error-invalid-room")), true),
+            (api(400, Some("error-room-not-found")), true),
+            (api(400, Some("error-invalid-params")), false),
+            (api(400, None), false),
+            (api(408, None), false),
+            (api(500, Some("error-not-allowed")), false),
+            (api(503, None), false),
+            (status(403), false),
+            (status(404), false),
+            (status(408), false),
+            (status(502), false),
+            (
+                Error::Unauthorized {
+                    message: None,
+                    code: None,
+                },
+                false,
+            ),
+            (
+                Error::RateLimited {
+                    retry_after: None,
+                    message: None,
+                },
+                false,
+            ),
+            (Error::Timeout("history"), false),
+            (Error::Io(std::io::Error::other("gone")), false),
+            (Error::Refused, false),
+            (Error::BodyTooLarge, false),
+        ] {
+            assert_eq!(page_refused(&e), refused, "{e:?}");
+        }
+    }
+
+    /// A refused page takes the saved rows with it, those the stream changed
+    /// too; none are seeded until it is asked again.
+    #[test]
+    fn a_refused_page_drops_saved_rows() {
+        let rows = || vec![msg("a", "r", 1000, "u"), msg("b", "r", 2000, "u")];
+        let mut t = Timeline::new_room("r");
+        t.seed_cached(None, rows());
+        t.insert_pending(msg("own", "r", 5000, "me"));
+        let (c, ticket) = t.begin_load_older_ticket().unwrap();
+        let mut edited = msg("b", "r", 2000, "u");
+        edited.updated_at = Some(ts(3000));
+        t.upsert(edited);
+        t.finish_load_older_ticket(ticket, c, Err("no".into()));
+        t.refuse(false);
+        assert_eq!(ids(&t), ["own"]);
+        assert!(!t.seed_cached(None, rows()) && t.failed_first_page().is_none());
+        let _ = t.begin_load_older_ticket().unwrap();
+        assert!(t.seed_cached(None, rows()));
     }
 }

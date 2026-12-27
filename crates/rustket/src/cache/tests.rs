@@ -1202,7 +1202,7 @@ fn later_is_written_when_changed_at_most_every_minute_and_as_a_delta() {
 /// asks for its cached rows, once per timeline instance; rows for an older
 /// instance seed nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn opened_timelines_ask_for_their_cached_rows_once_per_instance_while_offline() {
+async fn opened_timelines_ask_for_their_cached_rows_once_per_instance() {
     let mut e = Env::new();
     earlier_run(
         &e.dir,
@@ -1275,18 +1275,74 @@ async fn opened_timelines_ask_for_their_cached_rows_once_per_instance_while_offl
     }
     assert!(seeded(&e, "a"));
 
-    // Live and connected: nothing is asked; disconnected again: asked.
+    // Live and connected they are asked too, not for a room without a
+    // subscription; so they are when disconnected again.
     load_initial(e.ws(), &["a", "b", "c"]);
     e.ws().apply_connection(ConnectionState::Connected);
     assert!(!e.s().workspace.from_cache());
     e.ws().take_changes();
     e.ws().close_room("b");
     e.ws().open_room("b");
-    assert!(e.seeds().await.is_empty(), "connected");
+    assert_eq!(e.seeds().await.len(), 1, "connected");
+    e.ws().open_room("not-mine");
+    assert!(e.seeds().await.is_empty(), "not a member");
     e.ws().apply_connection(ConnectionState::Disconnected);
     e.ws().close_room("b");
     e.ws().open_room("b");
     assert_eq!(e.seeds().await.len(), 1, "disconnected");
+}
+
+/// Connected, no more saved rows are shown than a page brings.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_room_gets_a_page_of_saved_rows() {
+    let mut l = Live::new(&[]).await;
+    for (live, count) in [(true, 50), (false, 80)] {
+        l.e.ws().close_room("a");
+        if !live {
+            l.connection(ConnectionState::Disconnected);
+        }
+        assert_eq!(online(l.e.s()), live);
+        l.e.ws().open_room("a");
+        let messages = (0..80).map(|i| msg(&format!("m{i}"), "a", 5_000 + i));
+        l.seed(messages.collect());
+        let t = l.e.s().workspace.timeline("a").unwrap();
+        assert_eq!(t.len(), count);
+        assert_eq!(t.newest().unwrap().id, "m79");
+    }
+}
+
+/// An encrypted room's saved rows are read in the very update that brings
+/// them, as offline: with the key as their text, without it locked.
+#[tokio::test(flavor = "multi_thread")]
+async fn saved_rows_of_an_encrypted_room_are_shown_as_offline() {
+    for connected in [false, true] {
+        let mut l = Live::new(&[]).await;
+        let mgr = start_encrypting(&mut l, false).await;
+        let good = {
+            let content = mgr.encrypt_outgoing("a", "the text").unwrap().content;
+            let mut m = msg("good", "a", 5_000);
+            m.t = Some("e2e".into());
+            m.msg = String::new();
+            m.content = Some(content);
+            m
+        };
+        // Not what its key opens.
+        let mut foreign = good.clone();
+        foreign.id = "foreign".into();
+        foreign.content.as_mut().unwrap()["ciphertext"] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into();
+        l.e.ws().close_room("a");
+        if !connected {
+            l.connection(ConnectionState::Disconnected);
+        }
+        l.e.ws().open_room("a");
+        l.seed(vec![good, foreign]);
+        let t = l.e.s().workspace.timeline("a").unwrap();
+        assert!(t.shows_cached(), "{connected}");
+        let shown = |id: &str| &t.get(id).unwrap().message;
+        assert_eq!(shown("good").msg, "the text", "{connected}");
+        assert!(crate::e2e::shown::is_decrypted(shown("good")));
+        assert!(crate::e2e::shown::undecrypted(shown("foreign")));
+    }
 }
 
 /// An open that arrives for another account, or after the account signed
@@ -2038,6 +2094,19 @@ impl Live {
         rustket_core::e2e::memory::Why::ALL
             .into_iter()
             .any(|why| ws.agree_to_readable("a", why))
+    }
+
+    /// The saved rows of room "a", read for the timeline open now.
+    fn seed(&mut self, messages: Vec<RcMessage>) {
+        let rows = CachedTimeline {
+            key: TimelineKey::room("a"),
+            parent: None,
+            messages,
+        };
+        let epoch = self.e.s().workspace.timeline("a").unwrap().epoch();
+        let (sid, key) = (self.e.sid.clone(), rows.key.clone());
+        let seed = Msg::Timeline(sid, key, epoch, Some(Box::new(rows)));
+        let _ = self.e.app.update(Message::Cache(seed));
     }
 
     fn setting(&mut self, id: &str, value: bool) {

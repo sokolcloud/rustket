@@ -434,7 +434,7 @@ pub enum Message {
     HistoryPage(
         HistoryCursor,
         PageTicket,
-        Result<Vec<rocketchat::models::Message>, String>,
+        Result<Vec<rocketchat::models::Message>, PageFailure>,
     ),
     /// The wait after a failed first page is over: it is asked again.
     FirstPageAgain(FailedFirstPage),
@@ -514,8 +514,41 @@ pub struct RoomView {
     /// Tags this opening's `Watched` and `WatchWaited`: answers to an
     /// earlier opening of the same room do not start this one's page.
     open_tag: u64,
+    /// An explicit "Mark as read" over saved rows (with the threads or not):
+    /// sent once the server's page is there, forgotten when it fails.
+    read_with_page: Option<bool>,
+    /// The first page that was asked to reach down to the saved rows
+    /// ([`Self::reach_saved`]), once.
+    reached: Option<PageTicket>,
     /// Set after the first history page arrived.
     pub loaded: bool,
+}
+
+/// Why a history or thread page did not come.
+#[derive(Debug, Clone)]
+pub struct PageFailure {
+    text: String,
+    /// The server said that the room or thread is not for the user to read
+    /// ([`rustket_core::timeline::page_refused`]).
+    refused: bool,
+}
+
+impl PageFailure {
+    fn new(e: &rocketchat::Error, text: String) -> Self {
+        Self {
+            text,
+            refused: rustket_core::timeline::page_refused(e),
+        }
+    }
+}
+
+impl<T: Into<String>> From<T> for PageFailure {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            refused: false,
+        }
+    }
 }
 
 /// Longest wait of the first history page for the room watch.
@@ -524,6 +557,10 @@ pub const WATCH_WAIT: Duration = Duration::from_secs(3);
 /// How long a message the server counted may take to come before the room asks
 /// for it ([`RoomView::await_announced`]).
 const ANNOUNCED_WAIT: Duration = Duration::from_secs(3);
+
+/// How many older pages the first one brings along at most, for a view
+/// scrolled up in saved rows.
+const REACH_PAGES: usize = 3;
 
 /// A first page that failed over rows that are not trusted is asked again
 /// after the backoff of the syncs (`again`): messages may be missing among
@@ -619,6 +656,8 @@ impl RoomView {
                 static TAGS: AtomicU64 = AtomicU64::new(0);
                 TAGS.fetch_add(1, Ordering::Relaxed)
             },
+            read_with_page: None,
+            reached: None,
             loaded: false,
         };
         let watch = if ctx.session.is_some() {
@@ -789,11 +828,76 @@ impl RoomView {
     }
 
     /// The first history page is not loaded (on its way, or it failed), so
-    /// nothing of the room was on screen: no automatic mark, unless
-    /// `UiPrefs::mark_read_on_open`. [`Self::awaiting_first_unread`] says so
+    /// nothing of the room was on screen, or only rows that are not trusted:
+    /// no automatic mark. With `UiPrefs::mark_read_on_open` only such rows
+    /// make it wait. [`Self::awaiting_first_unread`] says so
     /// only of a room with a last seen time.
     fn awaiting_first_page(&self, ws: &Workspace) -> bool {
-        !self.mark_on_open && ws.timeline(&self.rid).is_some_and(|t| !t.pagination.loaded)
+        ws.timeline(&self.rid)
+            .is_some_and(|t| !t.pagination.loaded && (!self.mark_on_open || t.has_seeded()))
+    }
+
+    /// An explicit "Mark as read" waits for the server's page while saved rows
+    /// stand in its place: nobody saw what the mark would cover. Without a
+    /// connection there is nothing to wait for, and nothing is sent.
+    fn read_waits(&mut self, ws: &Workspace, threads: bool) -> bool {
+        let Some(t) = ws.timeline(&self.rid) else {
+            return false;
+        };
+        if !t.shows_cached() || t.pagination.loaded {
+            return false;
+        }
+        if timeline::list::over_saved_rows(ws, t) {
+            self.read_with_page = Some(threads || self.read_with_page == Some(true));
+        }
+        true
+    }
+
+    /// The first page has come while the user reads up in the saved rows, and
+    /// it does not reach down to them all: older pages first (at most
+    /// [`REACH_PAGES`]), so that what is read does not go with it.
+    fn reach_saved(
+        &mut self,
+        cursor: &HistoryCursor,
+        ticket: PageTicket,
+        page: &[rocketchat::models::Message],
+        ctx: &UpdateCtx<'_>,
+    ) -> Option<Task<Message>> {
+        let t = ctx.workspace.timeline(&self.rid)?;
+        let to = t.oldest_seeded().filter(|_| t.shows_cached())?;
+        let below = move |page: &[rocketchat::models::Message]| {
+            let times = page.iter().filter_map(|m| m.ts);
+            times.map(|ts| ts.timestamp_millis()).min() <= Some(to)
+        };
+        if self.timeline.at_bottom()
+            || t.pagination.loaded
+            || !t.is_outstanding(ticket)
+            || self.reached == Some(ticket)
+            || cursor.is_done()
+            || (!page.is_empty() && below(page))
+        {
+            return None;
+        }
+        let rest = ctx.rest()?;
+        self.reached = Some(ticket);
+        let (mut cursor, mut all) = (cursor.clone(), page.to_vec());
+        Some(Task::perform(
+            async move {
+                for _ in 0..REACH_PAGES {
+                    let mut next = cursor.clone();
+                    let Ok(older) = next.next_page(&rest).await else {
+                        break;
+                    };
+                    cursor = next;
+                    all.extend(older);
+                    if cursor.is_done() || (!all.is_empty() && below(&all)) {
+                        break;
+                    }
+                }
+                (cursor, all)
+            },
+            move |(c, all)| Message::HistoryPage(c, ticket, Ok(all)),
+        ))
     }
 
     /// The room's timeline is on screen and not covered (see
@@ -1101,7 +1205,8 @@ impl RoomView {
         Action::task(Task::perform(
             async move {
                 let mut c = cursor;
-                let r = c.next_page(&rest).await.map_err(|e| e.to_string());
+                let r = c.next_page(&rest).await;
+                let r = r.map_err(|e| PageFailure::new(&e, e.to_string()));
                 (c, r)
             },
             move |(c, r)| Message::HistoryPage(c, ticket, r),
@@ -1128,6 +1233,9 @@ impl RoomView {
         if self.is_preview(ctx.workspace) {
             return Task::none();
         }
+        if self.read_waits(ctx.workspace, true) {
+            return Task::none();
+        }
         self.dismiss_unread(ctx.workspace);
         if self.marking_read {
             self.read_all_again = true;
@@ -1140,6 +1248,9 @@ impl RoomView {
     /// Rocket.Chat's indicator), also while the room is not readable.
     pub fn mark_room_read(&mut self, ctx: &UpdateCtx<'_>) -> Task<Message> {
         if self.is_preview(ctx.workspace) {
+            return Task::none();
+        }
+        if self.read_waits(ctx.workspace, false) {
             return Task::none();
         }
         self.dismiss_unread(ctx.workspace);
@@ -1205,13 +1316,27 @@ impl RoomView {
             Message::WatchWaited(_) => Action::none(),
             Message::HistoryPage(cursor, ticket, result) => {
                 if let Err(e) = &result {
-                    tracing::warn!(rid = %self.rid, error = %e, "history page failed");
+                    tracing::warn!(rid = %self.rid, error = %e.text, "history page failed");
+                }
+                if let Ok(page) = &result
+                    && let Some(task) = self.reach_saved(&cursor, ticket, page, ctx)
+                {
+                    return Action::task(task);
                 }
                 let ok = result.is_ok();
+                let refused = result.as_ref().is_err_and(|e| e.refused);
                 self.loaded = true;
                 // A page for an earlier timeline (reset, reopened) is dropped.
-                ctx.workspace
-                    .finish_load_older_ticket(&self.rid, ticket, cursor, result);
+                let applied = ctx.workspace.finish_load_older_ticket(
+                    &self.rid,
+                    ticket,
+                    cursor,
+                    result.map_err(|e| e.text),
+                );
+                let t = ctx.workspace.timeline(&self.rid);
+                if applied && refused && t.is_some_and(|t| !t.pagination.loaded) {
+                    ctx.workspace.refuse_page(&self.rid, None, false);
+                }
                 // The history of `open` counts as seen once the open's read
                 // mark was sent (or nothing was unread). A reload after a
                 // timeline reset may bring messages nobody has read yet: the
@@ -1241,14 +1366,25 @@ impl RoomView {
                 let empty_page = ctx.workspace.timeline(&self.rid).is_some_and(|t| {
                     t.pagination.last_page_added == 0 && t.pagination.has_more_before
                 });
-                if ok && empty_page {
+                let read = self.read_with_page.take_if(|_| {
+                    let t = ctx.workspace.timeline(&self.rid);
+                    !ok || t.is_none_or(|t| t.pagination.loaded)
+                });
+                let read = match read.filter(|_| ok) {
+                    Some(true) => self.mark_all_read(ctx),
+                    Some(false) => self.mark_room_read(ctx),
+                    None => Task::none(),
+                };
+                let mut next = if ok && empty_page {
                     self.load_older(ctx)
                 } else {
                     Action::task(first_page_later(
                         ctx.workspace.timeline(&self.rid),
                         Message::FirstPageAgain,
                     ))
-                }
+                };
+                next.task = Task::batch([read, next.task]);
+                next
             }
             // Without a connection the next one asks (`on_reconnect`).
             Message::FirstPageAgain(failed) => {
@@ -1410,6 +1546,7 @@ impl RoomView {
 
     /// Called after workspace changes were applied (realtime events, syncs).
     pub fn on_changes(&mut self, changes: &Changes, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
+        ctx.workspace.note_newer(&self.rid);
         self.timeline.follow_last_seen(ctx.workspace);
         // The server says the room is read: everything up to `ls` was seen.
         // With read receipts on an alert held by unread threads stays after
@@ -1461,6 +1598,13 @@ impl RoomView {
         ];
         let mut merged = Action::none();
         let mut tasks = vec![history, self.await_announced(ctx.workspace)];
+        // The first page failed before the saved rows came.
+        if self.timeline.saved_rows_came() {
+            tasks.push(first_page_later(
+                ctx.workspace.timeline(&self.rid),
+                Message::FirstPageAgain,
+            ));
+        }
         for a in actions {
             tasks.push(a.task);
             merged.effects.extend(a.effects);
@@ -1493,7 +1637,16 @@ impl RoomView {
         }
         let sub = ws.subscription(&self.rid)?;
         let tl = ws.timeline(&self.rid)?;
-        if (tl.pagination.loading_before || self.page_after_watch) && !tl.pagination.loaded {
+        // The bar over saved rows from before the connection stays.
+        let from_before = tl.shows_cached() && !tl.seeded_connected();
+        if (tl.pagination.loading_before || self.page_after_watch)
+            && !tl.pagination.loaded
+            && !from_before
+        {
+            return None;
+        }
+        // Nor between two tries of a page that saved rows stand in for.
+        if tl.seeded_connected() {
             return None;
         }
         let not_loaded = timeline::unread_not_loaded(ws, &self.rid);
@@ -2196,7 +2349,7 @@ mod tests {
         let (c, t) = ctx.workspace.begin_load_older_ticket("R1").unwrap();
         let _ = rv.set_visible(true, &mut ctx);
         assert!(!rv.marking_read, "marked while the first page loads");
-        let failed = Err("no answer".to_owned());
+        let failed = Err("no answer".into());
         let _ = rv.update(Message::HistoryPage(c, t, failed), &mut ctx);
         let _ = rv.set_visible(true, &mut ctx);
         assert!(!rv.marking_read, "marked after the first page failed");

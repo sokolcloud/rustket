@@ -83,7 +83,11 @@ pub struct AccountCache {
     needs_full: bool,
     /// Timeline epoch and version last written.
     captured: HashMap<TimelineKey, (Epoch, u64)>,
-    /// Cached messages asked for, per timeline epoch.
+    /// Cached messages are wanted while connected too
+    /// ([`Self::seed_while_connected`]).
+    seed_connected: bool,
+    /// Cached messages asked for, per timeline epoch; an entry goes with its
+    /// timeline.
     seed_asked: HashSet<(TimelineKey, Epoch)>,
     /// The `THREAD_INDEX` revision last written.
     threads_rev: Option<u64>,
@@ -307,6 +311,7 @@ impl AccountCache {
             }
             *self = AccountCache {
                 opening: Some(user.to_owned()),
+                seed_connected: self.seed_connected,
                 ..Default::default()
             };
             return Pass::Open(OpenRequest {
@@ -357,17 +362,33 @@ impl AccountCache {
         }
     }
 
-    /// While the server is not reachable (or the cache is shown), timelines
+    /// Whether opened timelines want their cached messages while the server is
+    /// connected too, to show them until the first page is there (off by
+    /// default). A host that turns it on reads nothing, and says nothing is
+    /// read, from rows its server has not confirmed (`Timeline::has_seeded`).
+    pub fn seed_while_connected(&mut self, on: bool) {
+        self.seed_connected = on;
+    }
+
+    /// While the server is not reachable (or the cache is shown), and with
+    /// [`Self::seed_while_connected`] also while it is, timelines
     /// opened without their first page (in the pending changes, not seeded)
-    /// want their cached messages, each instance once. Call it before the
-    /// changes are taken.
+    /// want their cached messages, each instance once. While connected only
+    /// those of rooms the user is a member of. Call it before the changes are
+    /// taken.
     pub fn seeds_wanted(&mut self, ws: &Workspace) -> Vec<SeedAsk> {
-        if !(ws.from_cache() || *ws.connection() != ConnectionState::Connected) {
+        self.seed_asked
+            .retain(|(key, epoch)| epoch_of(ws, key) == Some(*epoch));
+        let offline = ws.from_cache() || *ws.connection() != ConnectionState::Connected;
+        if !offline && !self.seed_connected {
             return Vec::new();
         }
         let ch = ws.pending_changes();
         let mut wanted: Vec<(TimelineKey, Epoch)> = Vec::new();
-        let unloaded = |t: &Timeline| !t.pagination.loaded && !t.has_seeded();
+        let unloaded = |t: &Timeline| {
+            let member = offline || ws.subscription(t.rid()).is_some();
+            member && !t.pagination.loaded && !t.has_seeded()
+        };
         for rid in &ch.timelines {
             if let Some(t) = ws.timeline(rid).filter(|t| unloaded(t)) {
                 wanted.push((TimelineKey::room(rid.as_str()), t.epoch()));
@@ -542,15 +563,19 @@ impl AccountCache {
     }
 }
 
+/// The epoch of the open timeline `key`.
+fn epoch_of(ws: &Workspace, key: &TimelineKey) -> Option<Epoch> {
+    match &key.tmid {
+        None => ws.timeline(&key.rid).map(Timeline::epoch),
+        Some(tmid) => ws.thread(tmid).map(Timeline::epoch),
+    }
+}
+
 /// Seeds the timeline of `ask` with its cached rows if it is still the
 /// instance they were asked for. Returns whether it was.
 pub fn apply_seed(ws: &mut Workspace, ask: &SeedAsk, rows: CachedTimeline) -> bool {
     let key = &ask.key;
-    let current = match &key.tmid {
-        None => ws.timeline(&key.rid).map(Timeline::epoch),
-        Some(tmid) => ws.thread(tmid).map(Timeline::epoch),
-    };
-    if current == Some(ask.epoch) {
+    if epoch_of(ws, key) == Some(ask.epoch) {
         let CachedTimeline {
             parent, messages, ..
         } = rows;

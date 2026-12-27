@@ -701,6 +701,10 @@ impl Composer {
                     return Action::none();
                 }
                 match last_editable(ctx.workspace, &self.rid, self.tmid.as_deref()) {
+                    Some(m) if from_saved(ctx.workspace, &self.rid, self.tmid.as_deref()) => {
+                        let mid = m.id.clone();
+                        Action::task(fetch(ctx, mid, FetchFor::Edit))
+                    }
                     Some(m) => {
                         let m = m.clone();
                         self.start_edit(&m, ctx.workspace)
@@ -1279,6 +1283,13 @@ impl Composer {
                 self.apply_edit(text::insert_word(&text, sel, &format!("@{u}")));
                 Action::task(Task::batch([self.after_edit(ctx), self.focus()]))
             }
+            // The text of a saved row may have changed since: the edit opens on
+            // the server's.
+            ComposeIntent::Edit(mid)
+                if from_saved(ctx.workspace, &self.rid, self.tmid.as_deref()) =>
+            {
+                Action::task(fetch(ctx, mid, FetchFor::Edit))
+            }
             ComposeIntent::Edit(mid) => {
                 match find_message(ctx.workspace, &self.rid, self.tmid.as_deref(), &mid) {
                     Some(m) => {
@@ -1490,6 +1501,14 @@ fn find_message<'a>(
         .or_else(|| ws.timeline(rid).and_then(|t| t.get(mid)))
         .map(|i| &i.message)
         .or_else(|| thread.and_then(|t| t.parent()).filter(|p| p.id == mid))
+}
+
+/// The rows an edit would start from are saved ones that the server's page has
+/// not replaced yet.
+fn from_saved(ws: &Workspace, rid: &str, tmid: Option<&str>) -> bool {
+    let thread = tmid.and_then(|t| ws.thread(t));
+    let mut held = thread.into_iter().chain(ws.timeline(rid));
+    held.any(|t| t.shows_cached())
 }
 
 /// The newest message to react to (Ctrl/Cmd+Shift+\): of the thread, or of

@@ -48,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Android. Older pictures are loaded as you reach them.
 - Android app: Rustket is in other apps' Share menu: share a text, a link or up to 10
   files, pick the workspace and the room, and it waits there for you to send.
+- Desktop app: a room or thread opens at once with its saved messages while the newer
+  ones are loaded.
 
 ### Fixed
 

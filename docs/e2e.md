@@ -1756,7 +1756,8 @@ layer, so no caller can bypass it):
   server's copies, delivered by the initial load before it starts).
 
 Cached messages are seeded into timelines and decrypted on display as usual (`e2e::shown`); while
-the manager is not running (offline start) they show the locked placeholder.
+the manager is not running (offline start) they show the locked placeholder. The desktop seeds them
+while connected too, until the server's first page replaces them, in the same way.
 
 **Outbox decision:** pending messages of encrypted rooms are **not persisted**. Only a pending
 message of a room whose room object is known and unencrypted, whose subscription holds no room key

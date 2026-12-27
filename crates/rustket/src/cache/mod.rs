@@ -15,10 +15,11 @@
 //!   (followed sets, parents rows refer to) is written at most every
 //!   minute and when quitting; after a restart only rooms with replies
 //!   since are loaded again (`workspace::threads`).
-//! - Offline reading: while the server is unreachable (or the cache is
-//!   shown), an opened room or thread without its first page gets its
-//!   cached messages (`Workspace::seed_cached_messages`); the first page from
-//!   the server replaces them.
+//! - Saved messages first: an opened room or thread without its first page
+//!   gets its cached messages (`Workspace::seed_cached_messages`), whether the
+//!   server is reached or not; the first page from the server replaces them.
+//!   Nothing is marked read from them, and the unread bar, the divider and
+//!   jumps wait for the page. While connected they are at most a page.
 //! - Outbox (the rule is `rustket_core::send_queue`, its tasks are here):
 //!   pending text messages are persisted with their client ids (only those of
 //!   rooms known to be unencrypted, see `docs/e2e.md`).
@@ -83,7 +84,7 @@ use rustket_core::send_queue::{Earlier, LookUp, Moment, SendQueue, found, look_u
 use rustket_core::send_queue::{
     MAX_SEND_TRIES, MAX_SENDING, RETRY_RECONNECTED_MS, retries, retry_delay_ms,
 };
-use rustket_core::timeline::{DeliveryState, WaitFor};
+use rustket_core::timeline::{DeliveryState, PAGE_SIZE, WaitFor};
 use rustket_core::workspace::{ConnectionState, DraftKey};
 use rustket_core::{ServerId, Workspace};
 use rustket_ui::widget::BannerKind;
@@ -476,12 +477,13 @@ fn collect_outbox(s: &mut ServerState, batch: &mut Batch) {
     }
 }
 
-/// While the server is not reachable (or the cache is shown), timelines
-/// opened without their first page get their cached messages.
+/// Timelines opened without their first page get their cached messages, read
+/// on the cache's own thread.
 fn ask_seeds(s: &mut ServerState) -> Task<Message> {
     let Some(handle) = s.cache.core.handle().cloned() else {
         return Task::none();
     };
+    s.cache.core.seed_while_connected(true);
     let mut tasks = Vec::new();
     for SeedAsk { key, epoch } in s.cache.core.seeds_wanted(&s.workspace) {
         let (h, sid) = (handle.clone(), s.id.clone());
@@ -670,12 +672,18 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Opened(sid, user, r) => on_opened(app, sid, user, *r),
         Msg::Timeline(sid, key, epoch, t) => {
-            let Some(t) = t else {
+            let Some(mut t) = t else {
                 return Task::none();
             };
             let Some(s) = app.servers.get_mut(&sid) else {
                 return Task::none();
             };
+            if online(s) {
+                // The page is on its way: no more rows than it brings. A room
+                // left meanwhile has no timeline for them.
+                let older = t.messages.len().saturating_sub(PAGE_SIZE as usize);
+                t.messages.drain(..older);
+            }
             apply_seed(&mut s.workspace, &SeedAsk { key, epoch }, *t);
             Task::none()
         }

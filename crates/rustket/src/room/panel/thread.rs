@@ -30,7 +30,9 @@ use crate::room::composer::{self, Composer};
 use crate::room::render;
 use crate::room::timeline::interact::{self, Interactions, Msg as ItemMsg, Source};
 use crate::room::timeline::{Act, keep_offer, list, row as trow, row_id, star_thread_offer};
-use crate::room::{Action, ComposeIntent, Effect, UpdateCtx, ViewCtx, first_page_later};
+use crate::room::{
+    Action, ComposeIntent, Effect, PageFailure, UpdateCtx, ViewCtx, first_page_later,
+};
 use crate::session::SessionHandle;
 
 /// Width of the thread panel, and the maximum width when expanded (drawn
@@ -43,7 +45,7 @@ pub enum Msg {
     Item(ItemMsg),
     Composer(composer::Message),
     Parent(Res<Box<RcMessage>>),
-    Page(PageTicket, Result<Paginated<RcMessage>, String>),
+    Page(PageTicket, Result<Paginated<RcMessage>, PageFailure>),
     /// The wait after a failed first page is over: it is asked again.
     FirstPageAgain(FailedFirstPage),
     /// Retry the parent or the failed page.
@@ -72,6 +74,8 @@ pub enum Msg {
     /// Whether the row of the message is on the screen, after the viewer closed.
     LookFor(String),
     Looked(String, bool),
+    /// The rows on the screen of a view scrolled up over saved replies.
+    Looking(Vec<list::Place>),
     JumpToLatest,
 }
 
@@ -112,6 +116,14 @@ pub struct Thread {
     /// The message of the picture last seen in the viewer that was closed: its
     /// row is looked for.
     returning: Option<String>,
+    /// Keeps the place in saved replies when the first page replaces them.
+    place: list::Reading,
+    /// The first page that was asked again for more replies, once
+    /// ([`Self::reach_saved`]).
+    reached: Option<PageTicket>,
+    /// The server gave the first message ([`Self::fetch_parent`], or the
+    /// room's page): not only a saved copy or the index's.
+    parent_known: bool,
     /// `open_thread` ran: `close_thread` is due when the view goes away.
     opened: bool,
     /// The last page request.
@@ -121,6 +133,10 @@ pub struct Thread {
     /// The follow request last sent from this panel, for a parent whose
     /// followers list was cut without the user in its tail (`OwnState::Unknown`).
     follow_sent: Option<bool>,
+}
+
+fn page_failure(e: &crate::error::Failure) -> PageFailure {
+    PageFailure::new(e.error(), e.user_text())
 }
 
 impl Thread {
@@ -145,6 +161,9 @@ impl Thread {
             visible: false,
             focus: None,
             returning: None,
+            place: list::Reading::default(),
+            reached: None,
+            parent_known: false,
             selected: None,
             stamp: 0,
             opened: false,
@@ -215,10 +234,12 @@ impl Thread {
     /// index may be out of date and is only shown until the fetch returns)
     /// and the newest replies.
     pub fn activate(&mut self, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
+        // A saved row of the room may be out of date as well.
         let in_room = ctx
             .workspace
             .timeline(ctx.rid)
-            .is_some_and(|t| t.get(&self.tmid).is_some());
+            .is_some_and(|t| !t.shows_cached() && t.get(&self.tmid).is_some());
+        self.parent_known |= in_room;
         ctx.workspace.open_thread(ctx.rid, &self.tmid);
         self.opened = true;
         self.refresh_parent(ctx.workspace);
@@ -324,8 +345,55 @@ impl Thread {
                 let count = page_count(offset, u64::from(PAGE_SIZE));
                 rest.thread_messages_latest(&tmid, offset, count).await
             },
-            move |r| Msg::Page(ticket, r.map_err(|e| e.user_text())),
+            move |r| Msg::Page(ticket, r.map_err(|e| page_failure(&e))),
         )
+    }
+
+    /// The first page has come while the user reads up in the saved replies,
+    /// and it does not reach down to them all: a larger one first, so that
+    /// what is read does not go with it (as `RoomView::reach_saved`).
+    fn reach_saved(
+        &mut self,
+        ticket: PageTicket,
+        page: &Paginated<RcMessage>,
+        ctx: &UpdateCtx<'_>,
+    ) -> Option<Task<Msg>> {
+        let t = ctx.workspace.thread(&self.tmid)?;
+        let to = t.oldest_seeded().filter(|_| t.shows_cached())?;
+        let oldest = page.items.iter().filter_map(|m| m.ts).min()?;
+        if self.follow.at_bottom
+            || t.pagination.loaded
+            || !t.is_outstanding(ticket)
+            || self.reached == Some(ticket)
+            || !page.has_more()
+            || oldest.timestamp_millis() <= to
+        {
+            return None;
+        }
+        self.reached = Some(ticket);
+        let (tmid, page) = (self.tmid.clone(), page.clone());
+        Some(ctx.rest_task(
+            move |rest| async move {
+                let more = 2 * u64::from(PAGE_SIZE);
+                Ok(rest
+                    .thread_messages_latest(&tmid, 0, more)
+                    .await
+                    .unwrap_or(page))
+            },
+            move |r| Msg::Page(ticket, r.map_err(|e| page_failure(&e))),
+        ))
+    }
+
+    /// The server does not let the user read this thread (any more): nothing
+    /// saved of it stays.
+    fn refused(&mut self, text: String, ws: &mut Workspace) {
+        let rid = ws.thread(&self.tmid).map(|t| t.rid().to_owned());
+        let Some(rid) = rid else { return };
+        ws.refuse_page(&rid, Some(&self.tmid), !self.parent_known);
+        if !self.parent_known {
+            self.parent = None;
+            self.parent_error = Some(text);
+        }
     }
 
     fn refresh_parent(&mut self, ws: &Workspace) {
@@ -353,9 +421,12 @@ impl Thread {
     /// and the view is at the bottom.
     pub fn mark_read(&mut self, ctx: &UpdateCtx<'_>) -> Task<Msg> {
         // Not while the offline cache is shown (the server's state is unknown).
-        // Nor while replies are shown that the first page replaces: it reads.
+        // Nor before the first page, which reads: nothing was shown yet, or
+        // only replies that it replaces.
         let ws = &*ctx.workspace;
-        let replaced = ws.thread(&self.tmid).is_some_and(|t| t.has_seeded());
+        let replaced = ws
+            .thread(&self.tmid)
+            .is_some_and(|t| t.has_seeded() || !t.pagination.loaded);
         if !self.visible || ws.from_cache() || replaced || !self.follow.at_bottom {
             return Task::none();
         }
@@ -481,6 +552,7 @@ impl Thread {
                             let tmid = m.tmid.clone().unwrap_or_default();
                             return Action::effect(Effect::OpenPanel(super::Kind::Thread(tmid)));
                         }
+                        self.parent_known = true;
                         ctx.workspace.apply_message(*m);
                         self.refresh_parent(ctx.workspace);
                     }
@@ -490,15 +562,29 @@ impl Thread {
             }
             Msg::Page(ticket, r) => {
                 if let Err(e) = &r {
-                    tracing::debug!(tmid = %self.tmid, error = %e, "thread page failed");
+                    tracing::debug!(tmid = %self.tmid, error = %e.text, "thread page failed");
+                }
+                if let Ok(page) = &r
+                    && let Some(task) = self.reach_saved(ticket, page, ctx)
+                {
+                    return Action::task(task);
                 }
                 let first = ctx
                     .workspace
                     .thread(&self.tmid)
                     .is_some_and(|t| !t.pagination.loaded);
-                let applied =
-                    ctx.workspace
-                        .finish_load_thread_ticket(&self.tmid, ticket, r.clone());
+                let applied = ctx.workspace.finish_load_thread_ticket(
+                    &self.tmid,
+                    ticket,
+                    r.clone().map_err(|e| e.text),
+                );
+                if applied
+                    && first
+                    && let Err(e) = r.as_ref()
+                    && e.refused
+                {
+                    self.refused(e.text.clone(), ctx.workspace);
+                }
                 let mut tasks = Vec::new();
                 let loaded = ctx
                     .workspace
@@ -552,8 +638,10 @@ impl Thread {
             }
             Msg::ReachedTop => Action::task(self.reach_top(ctx)),
             Msg::Scrolled(vp) => {
-                let s = self.follow.scrolled(&vp, ctx.workspace.thread(&self.tmid));
-                let mut tasks = Vec::new();
+                let tl = ctx.workspace.thread(&self.tmid);
+                let s = self.follow.scrolled(&vp, tl);
+                let look = self.place.look(&self.scroll_id, &self.follow, tl);
+                let mut tasks = vec![look.map(Msg::Looking)];
                 if s.back_at_bottom {
                     tasks.push(self.mark_read(ctx));
                 }
@@ -561,6 +649,10 @@ impl Thread {
                     tasks.push(self.reach_top(ctx));
                 }
                 Action::task(Task::batch(tasks))
+            }
+            Msg::Looking(places) => {
+                self.place.looked(places);
+                Action::none()
             }
             Msg::JumpToLatest => {
                 self.follow.follow_bottom();
@@ -696,7 +788,7 @@ impl Thread {
                     ));
                 }
                 self.focus = Some(mid);
-                let reveal = self.reveal_focus(ctx);
+                let reveal = self.reveal(ctx);
                 // Not one to look for when it has gone meanwhile.
                 self.focus = None;
                 Action::task(reveal)
@@ -772,9 +864,19 @@ impl Thread {
         }
     }
 
+    /// [`Self::reveal`], but not among saved replies the first page is to
+    /// replace: it reveals once it is there.
+    fn reveal_focus(&mut self, ctx: &UpdateCtx<'_>) -> Task<Msg> {
+        let t = ctx.workspace.thread(&self.tmid);
+        if t.is_some_and(|t| t.cached_awaits_page()) {
+            return Task::none();
+        }
+        self.reveal(ctx)
+    }
+
     /// Scrolls to the focused reply once it is loaded and highlights it for
     /// a moment (like the room timeline).
-    fn reveal_focus(&mut self, ctx: &UpdateCtx<'_>) -> Task<Msg> {
+    fn reveal(&mut self, ctx: &UpdateCtx<'_>) -> Task<Msg> {
         let Some(mid) = self.focus.clone() else {
             return Task::none();
         };
@@ -843,6 +945,14 @@ impl Thread {
                 tasks.push(self.items.follow_receipts(ctx).task.map(Msg::Item));
                 // An own reply written while scrolled up: jump down.
                 snap = self.follow.on_changes(t);
+                tasks.push(self.place.follow(&self.scroll_id, &self.follow, t));
+                // The rows may have moved by it.
+                let look = self.place.look(&self.scroll_id, &self.follow, Some(t));
+                tasks.push(look.map(Msg::Looking));
+                // The first page failed before the saved replies came.
+                if self.place.came() {
+                    tasks.push(first_page_later(Some(t), Msg::FirstPageAgain));
+                }
             }
             // The parent was deleted: the web closes the thread.
             if had_parent && self.parent.is_none() && ctx.workspace.thread(&self.tmid).is_some() {
@@ -1030,7 +1140,7 @@ impl Thread {
         };
         let mut col = keyed_list::<u64, Msg, _, _>()
             .width(Length::Fill)
-            .padding(Padding::from([SPACE_2, 0.0]));
+            .padding(Padding::ZERO.top(SPACE_2));
         let parent_row = list::PlannedRow {
             item: parent,
             new_day: parent.message.ts.is_some(),
@@ -1039,7 +1149,7 @@ impl Thread {
         };
         let parent_el =
             list::row(env, &common_, &parent_row, flags(&parent.message, false)).map(Msg::Item);
-        let parent_el = if self.returning.as_ref() == Some(&self.tmid) {
+        let parent_el = if self.place.named() || self.returning.as_ref() == Some(&self.tmid) {
             list::anchored(parent_el, &self.tmid)
         } else {
             parent_el
@@ -1054,7 +1164,7 @@ impl Thread {
         );
         col = col.push(
             list::TOP_KEY,
-            sensor(self.replies_head(tl, count))
+            sensor(self.replies_head(tl, count, tl.shows_cached()))
                 .key((tl.len(), self.follow.window, tl.pagination.loading_before))
                 .anticipate(list::TOP_THRESHOLD)
                 .on_show(|_| Msg::ReachedTop),
@@ -1089,22 +1199,31 @@ impl Thread {
             let m = &r.item.message;
             let f = flags(m, r.sequential);
             let el = list::row(env, &common_, r, f).map(Msg::Item);
-            let el = if f.selected || self.returning.as_ref() == Some(&m.id) {
+            let el = if f.selected || self.place.named() || self.returning.as_ref() == Some(&m.id) {
                 list::anchored(el, &m.id)
             } else {
                 el
             };
             col = col.push(list::id_key(&m.id), el);
         }
-        let list = scrollable(col)
+        let new_below = plan.new_below;
+        let scrolled_up = !self.follow.at_bottom || new_below > 0;
+        let sign = list::page_sign(ws, tl);
+        let failed = t!("room_panel.thread_failed").into_owned();
+        let end = list::list_end(
+            self.place.room_at_end(),
+            sign.filter(|_| !scrolled_up),
+            failed.clone(),
+            Msg::Retry,
+        );
+        let list = scrollable(col.push(list::END_KEY, end))
             .id(self.scroll_id.clone())
             .anchor_bottom()
             .on_scroll(Msg::Scrolled)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(style::scrollable);
-        let new_below = plan.new_below;
-        let jump = (!self.follow.at_bottom || new_below > 0).then(|| {
+        let jump = scrolled_up.then(|| {
             let label = if new_below > 0 {
                 t!("room_panel.thread_new_replies", count = new_below).into_owned()
             } else {
@@ -1112,7 +1231,13 @@ impl Thread {
             };
             (label, Msg::JumpToLatest)
         });
-        let list = list::with_jump_button(list.into(), jump);
+        let list = list::with_page_sign(
+            list.into(),
+            sign.filter(|_| scrolled_up),
+            failed,
+            Msg::Retry,
+        );
+        let list = list::with_jump_button(list, jump);
         let mut bottom = column![].spacing(0);
         if rustket_core::permissions::post_block(ws, ctx.rid).is_none() {
             bottom = bottom.push(
@@ -1136,11 +1261,14 @@ impl Thread {
         .into()
     }
 
-    /// "N replies" with the older-replies state below the parent.
+    /// "N replies" with the older-replies state below the parent; `over_saved`:
+    /// the sign under the replies, or the offline strip, says how it stands with
+    /// the first page.
     fn replies_head<'a>(
         &self,
         tl: &rustket_core::timeline::Timeline,
         count: u64,
+        over_saved: bool,
     ) -> Element<'a, Msg> {
         let p = &tl.pagination;
         let label = t!(
@@ -1148,7 +1276,9 @@ impl Thread {
             count = count
         )
         .into_owned();
-        let state: Element<'a, Msg> = if p.loading_before {
+        let state: Element<'a, Msg> = if over_saved {
+            space().height(0).into()
+        } else if p.loading_before {
             row![
                 spinner(14.0),
                 text(t!("room_panel.thread_loading").into_owned())

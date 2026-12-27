@@ -571,6 +571,10 @@ fn reply_arriving_during_read_is_read_again() {
     env.ws
         .apply_subscription(rustket_core::workspace::Change::Updated, sub);
     let _ = t.mark_read(&env.ctx());
+    assert!(!t.reading, "nothing of it was shown yet");
+    let first = t.ticket.unwrap();
+    let replies = vec![message("r1", "bob", T0 + 1, Some("P"))];
+    let _ = t.update(Msg::Page(first, Ok(page(replies, 0, 1))), &mut env.ctx());
     assert!(t.reading);
     // Unread again while the request is in flight: skipped, then retried.
     let _ = t.mark_read(&env.ctx());
