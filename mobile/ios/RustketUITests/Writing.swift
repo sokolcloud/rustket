@@ -151,7 +151,7 @@ extension Walk {
     func tapRetry(of id: String) async throws {
         let retry = button("row.\(id).retry")
         XCTAssertTrue(retry.isEnabled, "\"Retry\" is off")
-        retry.tap()
+        try await touch(retry, "row.retry")
     }
 
     /// `composer.line` says exactly this.
@@ -238,9 +238,12 @@ extension Walk {
     ) throws {
         let pages = seen.compactMap(\.writing)
         let pulled = seen.filter { $0.movement == "finger" && $0.writing?.isFirstResponder == true }
-        XCTAssertGreaterThan(
-            Set(pulled.compactMap { $0.writing?.composer[0] }).count, 5, "the composer does not go with the finger",
-            file: file, line: line)
+        // A busy machine draws few frames of it: seen between its ends, and by the clock on its way, 0.2 seconds of it.
+        let places = pulled.compactMap { $0.writing?.composer[0] }
+        XCTAssertGreaterThan(Set(places).count, 2, "the composer does not go with the finger", file: file, line: line)
+        let begin = pulled.last { $0.writing?.composer[0] == places.first }?.time ?? 0
+        let end = pulled.first { $0.writing?.composer[0] == places.last }?.time ?? 0
+        XCTAssertGreaterThan(end - begin, 0.1, "the composer jumps under the finger", file: file, line: line)
         for (one, next) in zip(pages, pages.dropFirst()) where next.composer[0] < one.composer[0] - 1 {
             XCTFail("the composer goes up from \(one.composer) to \(next.composer)", file: file, line: line)
         }

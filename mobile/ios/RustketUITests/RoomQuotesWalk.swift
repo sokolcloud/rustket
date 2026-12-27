@@ -73,15 +73,20 @@ final class RoomQuotesWalk: XCTestCase {
     ) {
         let walk = try Walk(self)
         let server = try await walk.enterReading()
-        let login = try JSONDecoder().decode(
-            Login.self, from: await post(server, "login", ["user": "maya", "password": Mock.password]))
-        let outer = quote(.outer, of: server, "Sam", [line("one"), last(server)], within(server))
-        let message: [String: Any] = ["_id": Self.row, "rid": "demo-blocks", "msg": "yes", "attachments": [outer]]
-        _ = try await post(server, "chat.sendMessage", ["message": message], login)
+        try await send(
+            quote(.outer, of: server, "Sam", [line("one"), last(server)], within(server)), as: Self.row, server)
         try await walk.openRoom("demo-blocks", "formatting")
         try await walk.need("the quotes are not there") { self.place(walk, "Sam") != nil }
         try await walk.needRest()
         return (walk, server)
+    }
+
+    /// The last message of the room is one with this quote.
+    private func send(_ quote: [String: Any], as id: String, _ server: Mock.Server) async throws {
+        let login = try JSONDecoder().decode(
+            Login.self, from: await post(server, "login", ["user": "maya", "password": Mock.password]))
+        let message: [String: Any] = ["_id": id, "rid": "demo-blocks", "msg": "yes", "attachments": [quote]]
+        _ = try await post(server, "chat.sendMessage", ["message": message], login)
     }
 
     private func quote(
@@ -95,8 +100,8 @@ final class RoomQuotesWalk: XCTestCase {
 
     /// Of the lowest thing in the row that has these words.
     @MainActor
-    private func place(_ walk: Walk, _ words: String) -> CGRect? {
-        walk.element("row.\(Self.row)").descendants(matching: .any)
+    private func place(_ walk: Walk, _ words: String, in row: String = RoomQuotesWalk.row) -> CGRect? {
+        walk.element("row.\(row)").descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS %@", words)).allElementsBoundByIndex.map(\.frame)
             .min { $0.height < $1.height }
     }
@@ -227,24 +232,39 @@ final class RoomQuotesWalk: XCTestCase {
     /// (A link that moves away under the finger opens nothing: so does the system.)
     @MainActor
     func testANewMessageWhileTheFingerIsDown() async throws {
-        let (walk, server) = try await atQuotes(
-            last: { _ in self.line("the last line") },
-            within: { [self.quote(.inner, of: $0, "Leo", [self.line("inner")])] })
+        let last: (Mock.Server) -> [String: Any] = { _ in self.line("the last line") }
+        let within: (Mock.Server) -> [[String: Any]] = { [self.quote(.inner, of: $0, "Leo", [self.line("inner")])] }
+        let (walk, server) = try await atQuotes(last: last, within: within)
         var long = 0
-        for delay in [300, 450, 600, 200, 750] {
+        for round in 1...5 {
+            let what = "a message under the finger, \(round)"
+            let row = round == 1 ? Self.row : "\(Self.row)-\(round)"
+            if round > 1 {
+                // At the largest text the list has room for little else: only quotes that are its last row can move.
+                try await send(quote(.outer, of: server, "Sam", [last(server)], within(server)), as: row, server)
+                let newest = walk.button("button.newest")
+                try await walk.need("\(what): not there") { newest.exists || self.place(walk, "inner", in: row) != nil }
+                if newest.exists { newest.tap() }
+                try await walk.need("\(what): not at the end") { self.place(walk, "inner", in: row) != nil }
+            }
+            func inner() throws -> CGPoint {
+                let words = try XCTUnwrap(place(walk, "inner", in: row), "not there")
+                return CGPoint(x: words.minX + 12, y: words.midY)
+            }
+            // The way there takes a finger too.
+            _ = try await reach(what, walk, inner)
             let (mark, mock) = (try await walk.needRest(), walk.mock)
+            // Sent when the app has the finger: on a slow machine seconds go by before that.
+            let watch = try XCTUnwrap(walk.frames).watch
             let new = Task.detached {
-                try await Task.sleep(for: .milliseconds(delay))
+                try await watch.needFinger(timeout: 30)
                 try await mock.message(server, in: "demo-blocks", from: "leo", "one more")
             }
             // Before iOS 27 it is a long press at times.
-            let leads = try await expect(.inner, "a message after \(delay) ms", walk, server, mayBeLong: true) {
-                let words = try XCTUnwrap(place(walk, "inner"), "not there")
-                return CGPoint(x: words.minX + 12, y: words.midY)
-            } by: {
+            let leads = try await expect(.inner, what, walk, server, mayBeLong: true, at: inner) {
                 $0.press(forDuration: 0.7)
             }
-            try await new.value
+            _ = try await new.value
             guard leads else {
                 long += 1
                 continue
@@ -252,7 +272,7 @@ final class RoomQuotesWalk: XCTestCase {
             // Within one press: another finger may have scrolled to the quote.
             let presses = try walk.seen(since: mark).split { $0.finger == nil || $0.movement != "none" }
             for press in presses {
-                let tops = press.compactMap { $0.line("m:\(Self.row)")?.top }
+                let tops = press.compactMap { $0.line("m:\(row)")?.top }
                 if let low = tops.min(), let high = tops.max(), high - low > 12 { return }
             }
         }

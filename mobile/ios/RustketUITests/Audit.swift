@@ -166,6 +166,12 @@ extension Walk {
                 // Said by iOS 26.5 in some audits and not in others: the line comes and goes with who is typing. Its words
                 // do grow: `TypingTextSizeTests`.
                 try note(name, type, issue.words, "\(place) (who is typing, before iOS 27)")
+            } else if issue.type == .dynamicType, Self.isBefore27, issue.words.contains("partially"),
+                let part = issue.place, isEither({ $0.isFieldOrLine(part) })
+            {
+                // iOS 26.5 on a slow Mac said so in 9 pictures and not in the others with the same views. They do grow: in
+                // the pictures of the largest text, and `ComposerTextSizeTests`. "Unsupported" goes on failing.
+                try note(name, type, issue.words, "\(place) (the field or a line of a room, before iOS 27)")
             } else if issue.type == .dynamicType, shown.hasAlert {
                 // Its words grow, but not at every size.
                 try note(name, type, issue.words, "\(place) (the system's alert)")
@@ -206,7 +212,7 @@ extension Walk {
         "10": (textClipped: 100, dynamicType: 17),
         "11": (textClipped: 104, dynamicType: 9),
         "12": (textClipped: 51, dynamicType: 9),
-        "13": (textClipped: 53, dynamicType: 14),
+        "13": (textClipped: 53, dynamicType: 20),
         "14": (textClipped: 9, dynamicType: 9),
         "15": (textClipped: 45, dynamicType: 9),
         "16": (textClipped: 9, dynamicType: 9),

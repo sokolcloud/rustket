@@ -216,21 +216,35 @@ final class Walk {
         ["up ", "cancelled ", "lost "].contains(where: line.hasPrefix)
     }
 
-    /// One tap that comes to the app. The simulator loses one now and then, before the app hears of it: only then
-    /// there is another, with a line in `audit.txt`. One that came and did nothing is the app's fault.
+    /// One tap that comes to the app. The simulator loses one now and then, before the app hears of it, or takes the
+    /// finger away before it is lifted: only then there is another, with a line in `audit.txt`. One that was lifted and
+    /// did nothing is the app's fault.
     func touch(_ element: XCUIElement, _ id: String) async throws {
         // Counted once for all rounds: a finger of an earlier round that comes late counts, too.
         let before = fingers.count
         for _ in 1...3 {
             element.tap()
-            if try await wait(10, { fingers.count > before }) { return }
+            if try await wait(10, { fingers.count > before }) { return try await touchAgain(element, id) }
             // The app's main thread may stand still, with the finger in its queue: a query waits for it. The answer does
             // not matter, since the tap may have taken the element away.
             _ = element.exists
-            if try await wait(2, { fingers.count > before }) { return }
+            if try await wait(2, { fingers.count > before }) { return try await touchAgain(element, id) }
             try note(id, "lost tap", "no finger came down in the app")
         }
         try await need("no tap on \(id) comes to the app", timeout: 0) { false }
+    }
+
+    /// Once, and only when the app's record says that the last finger was taken away, over an element that is still
+    /// there under it.
+    private func touchAgain(_ element: XCUIElement, _ id: String) async throws {
+        _ = try await wait(2) { touchLines.last.map(Self.isEnd) ?? false }
+        guard let end = touchLines.last, end.hasPrefix("cancelled "), let place = fingers.last else { return }
+        let numbers = place.split(separator: " ").compactMap { Double($0) }
+        guard numbers.count == 2, element.exists, element.isHittable, element.isEnabled,
+            element.frame.contains(CGPoint(x: numbers[0], y: numbers[1]))
+        else { return }
+        try note(id, "lost tap", "the finger was taken away: \(end)")
+        element.tap()
     }
 
     // The keyboard and what it leaves free

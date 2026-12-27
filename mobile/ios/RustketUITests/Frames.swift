@@ -118,10 +118,19 @@ final class FrameLog {
 
         /// Returns once the last frame says that something of the system holds the app.
         func needInactive(timeout: TimeInterval) async throws {
+            try await need("the app stays active", timeout) { $0?.isActive == false }
+        }
+
+        /// Returns once the last frame says that a finger is on the list.
+        func needFinger(timeout: TimeInterval) async throws {
+            try await need("no finger comes on the list", timeout) { $0?.finger != nil }
+        }
+
+        private func need(_ what: String, _ timeout: TimeInterval, _ isSo: (Frame?) -> Bool) async throws {
             let end = Date().addingTimeInterval(timeout)
-            while try last()?.isActive != false {
-                guard Date() < end else { throw Walk.Stuck(what: "the app stays active") }
-                try await Task.sleep(nanoseconds: 50_000_000)
+            while try !isSo(last()) {
+                guard Date() < end else { throw Walk.Stuck(what: what) }
+                try await Task.sleep(nanoseconds: 20_000_000)
             }
         }
 

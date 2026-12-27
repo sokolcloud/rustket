@@ -41,6 +41,8 @@ struct Shown {
     private(set) var search: [Part] = []
     /// The lines of the strip over the rooms or a room.
     private var strip: [CGRect] = []
+    /// The line over the field of a room and the one over its unread messages.
+    private var lines: [CGRect] = []
     /// Of the display's sheet: "Close" in its bar, and the system's handle above it.
     private(set) var sheet: [Part] = []
     /// Links in the text of a message, as high as its lines. The message is one element, and each of them an action
@@ -101,6 +103,14 @@ struct Shown {
             && controls.contains { $0.id == "button.newest" && $0.frame.insetBy(dx: -1, dy: -1).contains(part.frame) }
     }
 
+    /// The field for a message, also where its text is only kept, the line over it, the one over unread messages, or the
+    /// text in one of the `lines`, by its place.
+    func isFieldOrLine(_ part: Part) -> Bool {
+        ["composer.field", "composer.kept", "composer.line", "bar.jump", "bar.words"].contains(part.id)
+            || part.id.isEmpty && part.type == .staticText
+                && lines.contains { $0.insetBy(dx: -1, dy: -1).contains(part.frame) }
+    }
+
     private mutating func add(
         _ element: any XCUIElementSnapshot, inKeyboard: Bool, inMenu: Bool, inSearch: Bool, inRow: Bool
     ) {
@@ -120,6 +130,7 @@ struct Shown {
         let inRow = inRow || hasTimeline && part.id.hasPrefix("row.")
         if part.type == .alert { hasAlert = true }
         if part.id.hasPrefix("strip.") { strip.append(part.frame) }
+        if ["composer.line", "bar.jump", "bar.words"].contains(part.id) { lines.append(part.frame) }
         if part.id == Self.idOfSuggestions { suggestions.append(part.frame) }
         if inKeyboard {
             keyboard.append(part)

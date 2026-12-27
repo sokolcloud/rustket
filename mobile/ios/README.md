@@ -973,7 +973,7 @@ what does not grow with the text: the title and the buttons of the rooms' bar, "
 its bar and the letter of an avatar. The bar draws that title once more without an identifier: known by its
 place and its words, so that a text cut off in the list still fails. Before iOS 27 the audit also says that a
 field with the keyboard and a text in it ignores the text size, which it does not: the walks measure the field
-instead. Six more have a likely cause, not a proven one:
+instead. Seven more have a likely cause, not a proven one:
 
 - The texts of the strip "Connection lost" that ignore the text size, before iOS 27 only: iOS 26.5 says so of all
   three at once in some audits and not in others. The strip's countdown draws them anew each second while the
@@ -987,6 +987,10 @@ instead. Six more have a likely cause, not a proven one:
 - The line that says who is typing and ignores the text size, before iOS 27 only: iOS 26.5 says so in some audits and
   not in others. The line comes and goes while the audit changes the size. A hosted test stands in for it: its words
   grow with each of the twelve sizes and are whole in their line.
+- The field for a message, also with the kept text of a closed room, the line over it and the one over unread
+  messages whose size is "partially unsupported", before iOS 27 only: iOS 26.5 on a slow Mac said so in some pictures
+  and not in others with the same views. Likely the audit looks before they are drawn in the size that it has set. A
+  hosted test stands in for it: each of them grows with each of the twelve sizes. "Unsupported" goes on failing.
 - Clipped text and text that ignores the text size, both without an element, in a picture with lines of the
   list: the audit changes the text size, the list gives its cells to other lines meanwhile, and the element
   is gone. A hosted test stands in for it: at each text size every line looks as one made anew at that size,
@@ -1001,7 +1005,7 @@ instead. Six more have a likely cause, not a proven one:
   | 10 | 100 | 17 |
   | 11 | 104 | 9 |
   | 12 | 51 | 9 |
-  | 13 | 53 | 14 |
+  | 13 | 53 | 20 |
   | 14 | 9 | 9 |
   | 15 | 45 | 9 |
   | 16 | 9 | 9 |
@@ -1062,7 +1066,9 @@ that it took more than 15 seconds to come, lines `confirmation` that the machine
 field in several runs is a fault of the form.
 The app writes down where every finger came down in it (`RUSTKET_UI_TOUCHES`). A tap by `Walk.tap` that left nothing
 there after 10 seconds, nor after the app has answered a query, never came to the app: it is made again, with a line
-`lost tap`, and is the simulator's. One that has come by then is not made again. A walk that waits in vain has a line
+`lost tap`, and is the simulator's. One that has come by then is not made again, unless the record says that the
+finger was taken away (`cancelled`) and not lifted, and the button still stands under it: then once, with a line
+`lost tap | the finger was taken away`. A walk that waits in vain has a line
 `stuck-<test>` with the number of fingers so far and the place of the last. After `Walk.tap` that one is the tap's:
 within the button in the tree of that name, the app lost the tap; beside it, the page moved between the walk's look and
 the finger. Alerts, menus and a few buttons are tapped directly: there the last finger can be an earlier one. A tap on
