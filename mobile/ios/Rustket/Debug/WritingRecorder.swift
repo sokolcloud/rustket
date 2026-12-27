@@ -19,6 +19,8 @@
             let first: ClosedRange<CGFloat>?
             /// The composer or the list is not where it was put.
             let isUnderWay: Bool
+            /// When it was looked at. The time of the frame itself is older on a busy machine.
+            let seen = CACurrentMediaTime()
 
             /// The highest place between the bars and the composer where no line is and one belongs.
             var hole: CGFloat {
@@ -33,6 +35,8 @@
         }
 
         private(set) var frames: [Frame] = []
+        /// What was there when the frames were cleared: on a busy machine the first of them comes late.
+        private(set) var before: Frame?
         private(set) var ticks = 0
         /// Before the frame is noted.
         var beforeFrame: (() -> Void)?
@@ -57,7 +61,10 @@
             link = nil
         }
 
-        func clear() { frames = [] }
+        func clear() {
+            frames = []
+            before = controller.flatMap { Self.frame(of: $0) }
+        }
 
         /// Forgets the first ones.
         func drop(_ count: Int) { frames.removeFirst(min(count, frames.count)) }

@@ -119,7 +119,7 @@
             return Entry.Writing(
                 composer: [short(frame.composer.lowerBound), short(frame.composer.upperBound)], hole: short(frame.hole),
                 isUnderWay: frame.isUnderWay,
-                keyboard: short(page.view.convert(page.view.keyboardLayoutGuide.layoutFrame, to: nil).minY),
+                keyboard: short(page.view.convert(CGPoint(x: 0, y: page.keyboardTop), to: nil).y),
                 isFirstResponder: field.isFirstResponder, length: field.textStorage.length,
                 selected: [field.selectedRange.location, field.selectedRange.length],
                 marked: field.markedTextRange.map {

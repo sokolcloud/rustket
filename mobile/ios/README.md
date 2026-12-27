@@ -529,6 +529,10 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
 
 - `WritingController` owns the keyboard, the composer and, while there is one, the list: `show(_:)` takes a
   `TimelineController` or nil, also while the keyboard moves. Field, text, cursor and keyboard know nothing of it.
+- iOS 26.5 leaves the keyboard's guide wrong after a turn with the keyboard open, until that closes: 4 points of the
+  composer's edge would lie under the turned keyboard. In the window of a hosted test, which is not the app's own, the
+  composer would be off the screen and the list hidden. There the page goes by the keyboard's own word
+  (`heedKeyboard`).
 - `ComposerView` stands on the keyboard: hairline, who is typing, `composer.line`, the row. What stands in it is one
   `ComposerValue` of words that are resolved already; for a room `RoomComposer.swift` makes it. Where the height is low the
   parts give way in this order: who is typing, a line that says so of itself (`givesWay`), the list, what lies over the
@@ -891,7 +895,7 @@ last is `stuck-<test>`.
 | `15-room-taps-light-en` | light, English: a room without its server, "Retry" of a page and of the first one, a start without a server, a room that goes, "Show message", spoilers, links, a link beside a spoiler, a tap on each part of a quote and of the quote within it |
 | `16-blocks-largest-th` | light, Thai, the largest text: every kind of message, the bar over unread ones, the button to the newest, the taps on quotes of pass 15 |
 | `17-reading-light-en` | light, English: what marks a room as read and what does not: opening it, the way to the first unread message, flings, flicks and a finger, messages that come at the end, further up, after leaving, under Notification Center, Control Center, an alert, and from iOS 27 on the menu of a text and the sheet that shares it, over a lost connection; rooms with nothing to see; a server that refuses |
-| `18-write-light-en` | light, English: writing in a room: the keyboard comes and goes by a finger and by its button, five lines, an answer meanwhile; in the middle of the messages; two messages one after the other; lost answers, refusals, messages that wait for a network and go out by themselves, "Send now" and "Discard"; the home screen and the way back right after "Send"; the first message of a room; a room that is closed for writing or loses its encryption while a text stands in the field |
+| `18-write-light-en` | light, English: writing in a room: the keyboard comes and goes by a finger and by its button, five lines, an answer meanwhile; the phone turned with the keyboard open, and back; in the middle of the messages; two messages one after the other; lost answers, refusals, messages that wait for a network and go out by themselves, "Send now" and "Discard"; the home screen and the way back right after "Send"; the first message of a room; a room that is closed for writing or loses its encryption while a text stands in the field |
 | `19-write-dark-ru` | dark, Russian: every state of the lower end of a room: the field empty, with one line, five and three scripts, "Send" waiting, messages that wait and that failed, a text that came back after a new start and its mark in the list, the questions before one leaves, the error, each sentence in place of the field, the question, who is typing, the button to the newest, the open lock |
 | `20-write-largest-th` | light, Thai, the largest text: the same, and landscape |
 | `21-drafts-light-en` | light, English: what was typed and is not sent: a draft and its mark over a new start; the app ended while a message is on its way, and after a lost one, whose text comes back; "Send" and at once back; the questions before a sign-out and a removal, with and without an encryption password nobody has seen; signed in again, with nothing left |

@@ -30,17 +30,113 @@ final class WritingWayTests: WritingTestCase {
             if isOpen { try await openKeyboard() }
             for to in [UIInterfaceOrientationMask.landscapeRight, .portrait] {
                 recorder.clear()
+                keyboardTold = []
                 try await turn(to)
+                let what = "upright \(to == .portrait), keyboard \(isOpen)"
+                let atOnce = places()
+                // On a busy machine the keyboard of the phone as it stands now can come after the turn, and for so long
+                // the higher one of the upright phone leaves the list no room.
+                try await waitUntil("\(what): the list has room. After the turn: \(atOnce). Now: \(places())") {
+                    !self.room.controller.isCovered
+                }
+                if isOpen {
+                    try await waitUntil("\(what): it is on the keyboard. After the turn: \(atOnce). Now: \(places())") {
+                        self.toldTop.map { abs($0 - self.page.composer.frame.maxY) <= self.most } ?? false
+                    }
+                }
+                try await rest()
                 let hole = recorder.frames.map(\.hole).max() ?? 0
                 let frame = try now()
                 print(
                     String(
                         format: "writing: 1 a turn, upright %d, keyboard %d: empty %.0f pt on the way, %.2f at the end",
                         to == .portrait ? 1 : 0, isOpen ? 1 : 0, hole, frame.hole))
-                XCTAssertEqual(try XCTUnwrap(newest(frame)).upperBound, frame.composer.lowerBound, accuracy: most)
+                XCTAssertEqual(
+                    try XCTUnwrap(newest(frame), "\(what): \(places())").upperBound, frame.composer.lowerBound,
+                    accuracy: most)
                 XCTAssertLessThanOrEqual(frame.hole, most)
             }
         }
+    }
+
+    /// The keyboard's guide as iOS 26.5 leaves it after a turn, see `heedKeyboard`: the composer goes by the keyboard's
+    /// own word, and by the guide again once that changes.
+    func testAGuideThatIsWrong() async throws {
+        let guide = UILayoutGuide()
+        var parts: [NSLayoutConstraint] = []
+        func put(_ place: CGRect) {
+            for (part, value) in zip(parts, [place.minX, place.minY, place.width, place.height]) {
+                part.constant = value
+            }
+        }
+        makeGuide = { view in
+            view.addLayoutGuide(guide)
+            parts = [
+                guide.leftAnchor.constraint(equalTo: view.leftAnchor),
+                guide.topAnchor.constraint(equalTo: view.topAnchor),
+                guide.widthAnchor.constraint(equalToConstant: 0), guide.heightAnchor.constraint(equalToConstant: 0),
+            ]
+            put(CGRect(x: 0, y: view.bounds.height - 34, width: view.bounds.width, height: 34))
+            NSLayoutConstraint.activate(parts)
+            return guide
+        }
+        func stands(on top: CGFloat, _ what: String, line: UInt = #line) async throws {
+            try await waitUntil("\(what): \(top). \(places())", line: line) {
+                abs(self.page.composer.frame.maxY - top) <= self.most && !self.page.isUnderWay
+            }
+            let frame = try now()
+            XCTAssertFalse(room.controller.isCovered, what, line: line)
+            XCTAssertEqual(
+                try XCTUnwrap(newest(frame), what, line: line).upperBound, frame.composer.lowerBound, accuracy: most,
+                what, line: line)
+            XCTAssertLessThanOrEqual(frame.hole, most, what, line: line)
+        }
+        func putRight(on top: CGFloat) {
+            let size = page.view.bounds.size
+            put(CGRect(x: 0, y: top, width: size.width, height: size.height - top))
+        }
+        try await open()
+        XCTAssertTrue(field.becomeFirstResponder())
+        try await waitUntil("the keyboard") { self.isKeyboardUp && self.toldTop != nil }
+        // The last one as after a turn of the phone itself.
+        var low = CGRect.zero
+        for (to, wrong) in [
+            (UIInterfaceOrientationMask.landscapeRight, CGRect(x: 0, y: -472, width: 204, height: 874)),
+            (.portrait, CGRect(x: 539, y: 472, width: 335, height: 402)), (.landscapeLeft, nil),
+        ] {
+            putRight(on: try XCTUnwrap(toldTop))
+            try await stands(on: XCTUnwrap(toldTop), "before the turn")
+            put(wrong ?? low)
+            try await turn(to)
+            try await waitUntil("the keyboard tells") { self.toldTop != nil }
+            let top = try XCTUnwrap(toldTop)
+            XCTAssertGreaterThan(abs(guide.layoutFrame.minY - top), 3, "nothing is wrong with the guide")
+            if to == .landscapeRight {
+                low = CGRect(x: 0, y: top + 4, width: page.view.bounds.width, height: page.view.bounds.height - top - 4)
+            }
+            try await stands(on: top, "after the turn")
+            putRight(on: top)
+            try await stands(on: top, "the guide is right again")
+            // As under a finger, of which the keyboard tells nothing.
+            putRight(on: top + 20)
+            try await stands(on: top + 20, "the guide goes on")
+        }
+        put(CGRect(x: 539, y: 472, width: 335, height: 402))
+        try await turn(.portrait)
+        try await waitUntil("the keyboard tells") { self.toldTop != nil }
+        try await stands(on: XCTUnwrap(toldTop), "wrong once more")
+        // Another keyboard, as high as the bar of one with keys of its own.
+        let size = page.view.bounds.size
+        NotificationCenter.default.post(
+            name: UIResponder.keyboardWillChangeFrameNotification, object: nil,
+            userInfo: [
+                UIResponder.keyboardFrameEndUserInfoKey: CGRect(
+                    x: 0, y: size.height - 100, width: size.width, height: 100)
+            ])
+        try await stands(on: size.height - 100, "another keyboard")
+        // Closed over a guide that still does not know.
+        field.resignFirstResponder()
+        try await stands(on: size.height - page.view.safeAreaInsets.bottom, "without a keyboard")
     }
 
     func testAnotherTextSizeOnTheWay() async throws {
@@ -78,7 +174,7 @@ final class WritingWayTests: WritingTestCase {
                     String(
                         format: "writing: 1 by the frame, at the end %d: away %.1f pt, empty %.1f, a frame's step %.1f",
                         atEnd ? 1 : 0, away.max() ?? -1, holes.max() ?? -1, steps.max() ?? -1))
-                XCTAssertGreaterThan(steps.filter { $0 > 1 }.count, 5)
+                checkWay("1 by the frame")
                 for (hole, step) in zip(holes.dropFirst(), steps) {
                     XCTAssertLessThanOrEqual(hole, step + most, "more than a frame behind")
                 }
@@ -120,8 +216,10 @@ final class WritingWayTests: WritingTestCase {
                 from = self.recorder.frames.count
             }
             if closes { try await closeKeyboard() } else { try await openKeyboard() }
+            let what = "1 it goes to the end while the keyboard \(closes ? "closes" : "opens")"
+            checkWay(what)
             recorder.drop(try XCTUnwrap(from))
-            try checkEnd("1 it goes to the end while the keyboard \(closes ? "closes" : "opens")", isSentThere: true)
+            try checkEnd(what, moves: false, isSentThere: true)
         }
     }
 
@@ -136,9 +234,11 @@ final class WritingWayTests: WritingTestCase {
             from = self.recorder.frames.count
         }
         try await openKeyboard()
+        let what = "1 it goes to a line while the keyboard opens"
+        checkWay(what)
         recorder.drop(try XCTUnwrap(from))
         let place = try place(id)
-        try checkAnchor("1 it goes to a line while the keyboard opens", id, at: place)
+        try checkAnchor(what, id, at: place, moves: false)
         XCTAssertGreaterThanOrEqual(place, try now().top - most)
         XCTAssertLessThan(place, try now().composer.lowerBound)
     }

@@ -82,6 +82,23 @@ final class WriteWalk: WalkCase {
             server, Self.quiet, [("The key is under the mat.", true), (Self.five, true)])
     }
 
+    /// The phone is turned with the keyboard open, and back: field and buttons stand on the keyboard, the text stays, and
+    /// upright the newest message is over them. Pass 20 has the audit of a turned phone.
+    @MainActor
+    func testTurnedWhileWriting() async throws {
+        let (walk, _) = try await enter()
+        try await walk.openField()
+        try await walk.write("I can bring")
+        try await walk.turn()
+        try await walk.shootWriting("turned-01-keyboard", holds: "I can bring", audited: true)
+        try walk.expectFieldOnScreen("turned-01-keyboard")
+        try await walk.write(" the ladder.")
+        try await walk.turn(to: .portrait)
+        try await walk.shootWriting("turned-02-back", holds: "I can bring the ladder.", audited: true)
+        try walk.expectFieldOnScreen("turned-02-back")
+        try walk.expectAtBottom("m:demo-quiet-h005")
+    }
+
     /// In the middle of the messages no line moves for the keyboard. "Send" leads to the newest one.
     @MainActor
     func testInTheMiddle() async throws {
@@ -172,7 +189,7 @@ final class WriteWalk: WalkCase {
         let refused = try await walk.send("Who has the list?")
         try await walk.needFailed(refused, maybeSent: false)
         try await walk.shoot("refused-01-row")
-        walk.button("row.\(refused).discard").tap()
+        try await walk.touch(walk.button("row.\(refused).discard"), "row.discard")
         try await walk.need("the discarded message stays") { !walk.element("row.\(refused)").exists }
         XCTAssertTrue(walk.typed.isEmpty, "the discarded text is in the field")
         try await walk.mock.answer(server, on: .send, how: .ok)

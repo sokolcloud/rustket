@@ -50,6 +50,16 @@ final class WritingController: UIViewController {
     /// Gets one line for the app's log, once, when the list follows the composer by the frame.
     var log: ((String) -> Void)?
 
+    /// What the composer stands on. A test gives another one before there is a view.
+    var makeGuide: (UIView) -> UILayoutGuide = { $0.keyboardLayoutGuide }
+    private lazy var guide = makeGuide(view)
+    /// So far from the guide the composer stands: only while that is wrong it is not 0, see `heedKeyboard`.
+    private lazy var stand = composer.bottomAnchor.constraint(equalTo: guide.topAnchor)
+    /// As it stood at the end of a turn, until it changes.
+    private var guideAfterTurn: CGRect?
+    /// Where the keyboard itself says that it is or goes to, on the screen.
+    private var toldKeyboard: CGRect?
+
     /// Goes on behind the round corners of the keyboard and to the end of the screen.
     private let ground = UIView()
     /// Holds the list. Its layer moves all of the list on screen along with the composer; neither safe area nor scroll
@@ -133,7 +143,7 @@ final class WritingController: UIViewController {
             edge.heightAnchor.constraint(equalToConstant: 0),
             edge.widthAnchor.constraint(equalToConstant: 0),
             edge.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            composer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            stand,
             composer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             composer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             composer.hairline.topAnchor.constraint(equalTo: composer.topAnchor),
@@ -144,6 +154,9 @@ final class WritingController: UIViewController {
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self]) {
             (self: Self, _) in
             self.view.setNeedsLayout()
+        }
+        for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(keyboardTells), name: name, object: nil)
         }
     }
 
@@ -261,10 +274,11 @@ final class WritingController: UIViewController {
     /// Below the bars and what lies over the list.
     var upperEnd: CGFloat { view.safeAreaInsets.top + (isTopShown ? top : 0) }
 
-    private var keyboardTop: CGFloat { view.keyboardLayoutGuide.layoutFrame.minY }
+    var keyboardTop: CGFloat { guide.layoutFrame.minY + stand.constant }
 
     /// While the phone is turned the guide can still have the other height of the home indicator.
-    private var isKeyboardUp: Bool { keyboardTop < view.bounds.height - view.safeAreaInsets.bottom - 40 }
+    private var isKeyboardUp: Bool { isUp(keyboardTop) }
+    private func isUp(_ top: CGFloat) -> Bool { top < view.bounds.height - view.safeAreaInsets.bottom - 40 }
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
@@ -288,8 +302,10 @@ final class WritingController: UIViewController {
         super.viewWillTransition(to: size, with: coordinator)
         isTurning = true
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-            self?.isTurning = false
-            self?.view.setNeedsLayout()
+            guard let self else { return }
+            isTurning = false
+            guideAfterTurn = guide.layoutFrame
+            view.setNeedsLayout()
         }
     }
 
@@ -299,14 +315,43 @@ final class WritingController: UIViewController {
         view.setNeedsLayout()
     }
 
+    @objc private func keyboardTells(_ note: Notification) {
+        toldKeyboard = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+        if guideAfterTurn != nil { view.setNeedsLayout() }
+    }
+
+    /// iOS 26.5 (23F77), not 27.3, leaves the guide wrong when the phone is turned with the keyboard open, under a bare text
+    /// view too, until the keyboard closes: in landscape 4 points too low; in a window beside the app's own, as a test
+    /// has it, with its sides exchanged: (0 -472 204x874) on a page of 874x402. For so long what the keyboard has told
+    /// of itself counts. True: the composer has to move.
+    private func heedKeyboard() -> Bool {
+        var off: CGFloat = 0
+        if !isTurning, let place = guideAfterTurn {
+            if guide.layoutFrame != place {
+                guideAfterTurn = nil
+            } else if isUp(place.minY), let toldKeyboard, let screen = view.window?.screen {
+                let (told, page) = (view.convert(toldKeyboard, from: screen.coordinateSpace), view.bounds)
+                // Else it is of the phone before the turn.
+                if abs(told.minX) < 1, abs(told.width - page.width) < 1 {
+                    off = max(0, min(told.minY, page.height - view.safeAreaInsets.bottom)) - place.minY
+                }
+            }
+        }
+        if abs(off) < 1 { off = 0 }
+        guard stand.constant != off else { return false }
+        stand.constant = off
+        return true
+    }
+
     /// The parts of the composer, and the button over it, get the heights that are right. True: one had another.
     private func fit() -> Bool {
+        let moves = heedKeyboard()
         composer.isKeyboardUp = isKeyboardUp
         let isOther = composer.fit(
             ComposerView.Room(
                 height: keyboardTop - view.safeAreaInsets.top, top: top,
                 list: leastList + (isTopOptional ? bottom : 0), isTopOptional: isTopOptional))
-        return fitNewest() || isOther
+        return fitNewest() || isOther || moves
     }
 
     private func fitNewest() -> Bool {

@@ -73,7 +73,7 @@ struct TimedOut: Error, CustomStringConvertible {
 /// system makes its first sheet for sharing: of such a stop only a moment counts as waited.
 @MainActor
 func waitUntil(
-    _ what: String,
+    _ what: @autoclosure () -> String,
     timeout: TimeInterval = 10,
     file: StaticString = #filePath,
     line: UInt = #line,
@@ -82,6 +82,7 @@ func waitUntil(
     var (waited, last) = (TimeInterval(0), Date())
     while !condition() {
         if waited > timeout {
+            let what = what()
             XCTFail("timed out waiting for \(what)", file: file, line: line)
             throw TimedOut(what: what)
         }
