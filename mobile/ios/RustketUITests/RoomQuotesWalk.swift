@@ -128,15 +128,28 @@ final class RoomQuotesWalk: XCTestCase {
     }
 
     /// Taps there, finds the message, and goes back.
+    /// False: the system took a touch that `mayBeLong` for its long press and shows the menu of the text. It leads nowhere
+    /// then, and the menu is closed again.
     @MainActor
+    @discardableResult
     private func expect(
-        _ end: End, _ what: String, _ walk: Walk, _ server: Mock.Server, line: UInt = #line,
+        _ end: End, _ what: String, _ walk: Walk, _ server: Mock.Server, mayBeLong: Bool = false, line: UInt = #line,
         at point: @MainActor () throws -> CGPoint, by touch: @MainActor (XCUICoordinate) -> Void = { $0.tap() }
-    ) async throws {
+    ) async throws -> Bool {
         let asked = try await lookedFor(walk, server)
         touch(try await reach(what, walk, point))
+        let (title, menu) = (walk.element("room.title"), walk.app.menuItems["Copy"])
+        var isLong = false
         try await walk.need("\(what): no other room") {
-            walk.element("room.title").exists && walk.element("room.title").label != "formatting"
+            isLong = mayBeLong && menu.exists
+            return isLong || title.exists && title.label != "formatting"
+        }
+        if isLong {
+            XCTAssertEqual(title.label, "formatting", what, line: line)
+            title.tap()
+            try await walk.need("\(what): the menu stays") { !menu.exists }
+            try await walk.needRest()
+            return false
         }
         XCTAssertEqual(walk.element("room.title").label, end.room, what, line: line)
         try await walk.need("\(what): its message is not there") { (try? walk.frame.line(end.rawValue)) != nil }
@@ -147,6 +160,7 @@ final class RoomQuotesWalk: XCTestCase {
         // One page has come, not two.
         try await walk.need("\(what): not back by one step") { walk.element("room.title").label == "formatting" }
         try await walk.needRest()
+        return true
     }
 
     @MainActor
@@ -216,19 +230,25 @@ final class RoomQuotesWalk: XCTestCase {
         let (walk, server) = try await atQuotes(
             last: { _ in self.line("the last line") },
             within: { [self.quote(.inner, of: $0, "Leo", [self.line("inner")])] })
+        var long = 0
         for delay in [300, 450, 600, 200, 750] {
             let (mark, mock) = (try await walk.needRest(), walk.mock)
             let new = Task.detached {
                 try await Task.sleep(for: .milliseconds(delay))
                 try await mock.message(server, in: "demo-blocks", from: "leo", "one more")
             }
-            try await expect(.inner, "a message after \(delay) ms", walk, server) {
+            // Before iOS 27 it is a long press at times.
+            let leads = try await expect(.inner, "a message after \(delay) ms", walk, server, mayBeLong: true) {
                 let words = try XCTUnwrap(place(walk, "inner"), "not there")
                 return CGPoint(x: words.minX + 12, y: words.midY)
             } by: {
                 $0.press(forDuration: 0.7)
             }
             try await new.value
+            guard leads else {
+                long += 1
+                continue
+            }
             // Within one press: another finger may have scrolled to the quote.
             let presses = try walk.seen(since: mark).split { $0.finger == nil || $0.movement != "none" }
             for press in presses {
@@ -236,7 +256,7 @@ final class RoomQuotesWalk: XCTestCase {
                 if let low = tops.min(), let high = tops.max(), high - low > 12 { return }
             }
         }
-        XCTFail("the row never moved under the finger")
+        XCTFail("the row never moved under the finger, \(long) long presses")
     }
 
     /// The first tap shows it and leads nowhere.
