@@ -189,9 +189,9 @@ extension Walk {
         XCTAssertEqual(
             sent.map { "\(number($0.text)), stored \($0.stored), \($0.rid == rid)" },
             texts.map { "\(number($0.text)), stored \($0.stored), true" }, "what was sent", file: file, line: line)
-        // Those that were there from the start have a number.
+        // Those that were there from the start have ids of the scene.
         let mine = try await mock.messages(server, in: rid).filter {
-            $0.author.username == Mock.userName && TimelineShown.number($0.id) == nil
+            $0.author.username == Mock.userName && !$0.id.hasPrefix("demo-")
         }
         let kept = sent.filter(\.stored)
         XCTAssertEqual(

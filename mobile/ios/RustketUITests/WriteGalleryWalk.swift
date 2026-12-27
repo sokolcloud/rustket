@@ -267,6 +267,73 @@ final class WriteGalleryWalk: WalkCase {
         try await walk.expectServer(server, "demo-long", [(said.one, true)])
     }
 
+    /// The menu of a message, one quote over the field, and three with one whose message is gone; pass 20 also on a turned
+    /// phone.
+    @MainActor
+    func testQuotes() async throws {
+        let (walk, server, said) = try await enter()
+        func menu(_ name: String, _ line: String) async throws {
+            try await walk.openMenu(line)
+            XCTAssertEqual(try walk.choices(), Walk.Choice.allCases, "\(name): the choices")
+            try await walk.shoot(name)
+            // The audit changes the text size, and the menu may go with that.
+            if try !walk.choices().isEmpty { try await walk.closeMenu() }
+            try await walk.needPageRest()
+        }
+        func id(_ number: Int) -> String { "demo-quiet-h00\(number)" }
+        /// At the largest text the bars leave the list little more than a line, too few points to aim at a place.
+        func quote(_ number: Int) async throws {
+            let line = "m:\(id(number))"
+            func part() throws -> CGFloat {
+                let frame = try walk.frame
+                guard let free = frame.free, let shown = frame.line(line) else { return 0 }
+                return min(free.upperBound, shown.bottom) - max(free.lowerBound, shown.top)
+            }
+            for _ in 0..<40 where try part() < 44 {
+                walk.scroll(older: true)
+                try await walk.needRest()
+            }
+            try await walk.quote(line)
+        }
+        try await menu("quotes-01-menu", "m:\(id(5))")
+        if walk.isLargest {
+            try await walk.turn()
+            try await walk.needPageRest()
+            let line = try XCTUnwrap(walk.frame.messages.last { (try? walk.frame.shows($0.id)) == true }).id
+            try await menu("quotes-01-turned", line)
+            try await walk.turn(to: .portrait)
+            try await walk.needPageRest()
+        }
+        try await quote(5)
+        try await walk.shootWriting("quotes-02-one", holds: "")
+        try await walk.openField()
+        try await walk.write(said.one)
+        try await walk.shootWriting("quotes-03-one-open", holds: said.one)
+        try walk.expectFieldOnScreen("quotes-03-one-open")
+        try await walk.closeKeyboardByButton()
+        for number in [4, 3] { try await quote(number) }
+        try await walk.mock.delete(server, id(4), in: Self.quiet)
+        try await walk.need("the deleted message stays") { !walk.element("row.\(id(4))").exists }
+        try await walk.needPageRest()
+        try await walk.touch(walk.button("composer.send"), "composer.send")
+        try await walk.needLine(try walk.words("mobile.composer.quote_unavailable"))
+        try await walk.needBars(3)
+        try await walk.shootWriting("quotes-04-three", holds: said.one)
+        // The bars take the whole list then: no message is there to open a menu on.
+        if walk.isLargest {
+            try await walk.turn()
+            try await walk.shootWriting("quotes-05-turned", holds: said.one)
+            try await walk.turn(to: .portrait)
+            try await walk.needPageRest()
+        }
+        try await walk.removeQuote(2)
+        try await walk.need("the error stays") { !walk.element("composer.line").exists }
+        try await walk.needSent(try await walk.send(said.one))
+        try await walk.shootWriting("quotes-06-sent", holds: "")
+        let whole = Walk.quoting([id(5), id(3)], in: "quiet-corner", of: server, said.one)
+        try await walk.expectServer(server, Self.quiet, [(whole, true)])
+    }
+
     /// Encryption is on and nobody has the key: a message that came readable has an open lock. Once it is off and the
     /// person has agreed, the field says what goes out, and that the locked messages come later.
     @MainActor

@@ -43,7 +43,7 @@ struct Shown {
     private var strip: [CGRect] = []
     /// The line over the field of a room and the one over its unread messages.
     private var lines: [CGRect] = []
-    /// Of the display's sheet: "Close" in its bar, and the system's handle above it.
+    /// Of the display's sheet and the page of a text: "Close" in its bar, and the system's handle above it.
     private(set) var sheet: [Part] = []
     /// Links in the text of a message, as high as its lines. The message is one element, and each of them an action
     /// of it.
@@ -60,11 +60,13 @@ struct Shown {
     /// The bar of suggestions over the keyboard's keys, whatever window it is in.
     private(set) var suggestions: [CGRect] = []
     static let idOfSuggestions = "SystemInputAssistantView"
+    /// What was copied last, in that bar.
+    private static let idOfPaste = "RecentPaste"
 
     init(_ snapshot: any XCUIElementSnapshot) {
         add(snapshot, inKeyboard: false, inMenu: false, inSearch: false, inRow: false)
         takeCloseOfSearch()
-        guard let close = controls.first(where: { $0.id == "display.close" }) else { return }
+        guard let close = controls.first(where: { ["display.close", "text.close"].contains($0.id) }) else { return }
         func isOfBar(_ part: Part) -> Bool {
             // iOS 27.3 names the handle, 27.2 does not.
             part == close
@@ -88,7 +90,7 @@ struct Shown {
     }
 
     func isKeyboard(_ part: Part) -> Bool {
-        part.type == .keyboard || part.type == .key || keyboard.contains(part)
+        part.type == .keyboard || part.type == .key || part.id == Self.idOfPaste || keyboard.contains(part)
             || suggestions.contains(where: part.isEmptySuggestion)
     }
 

@@ -193,7 +193,8 @@ final class ReadingWalk: WalkCase {
         try await walk.needNewest(1)
         try await walk.expectNoRead(server, after: 1, "a message below what is seen")
         XCTAssertFalse(walk.element("bar.unread").exists, "a bar for a message below")
-        try await walk.shoot("arrivals-01-button")
+        // Without the audit: it changes the text size, and that can bring the message below on screen.
+        try await walk.shoot("arrivals-01-button", audited: true)
         mark = try await walk.needRest()
         walk.button("button.newest").tap()
         read = try await walk.needRead(server, Self.blocks, after: 1)
@@ -385,71 +386,56 @@ final class ReadingWalk: WalkCase {
         }
     }
 
-    /// The opened menu of a selected text.
+    /// The menu of a message. The room counts as shown all the while: the line over the unread messages stays.
     @MainActor
     func testUnderMenu() async throws {
-        let (walk, server) = try await atEnd(of: "demo-quiet", "quiet-corner")
-        guard try await openMenuOfText(walk) else { return }
-        try await covered(walk, server, "the menu of a text") {
-            // Beside it.
-            walk.app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()
-            try await walk.need("the menu stays") { !walk.button("Look Up").exists }
+        let walk = try Walk(self)
+        let server = try await walk.enterReading()
+        let room = "demo-short"
+        try await walk.openRoom(room, "standup")
+        try await walk.needRead(server, room)
+        let mark = try await walk.needRest()
+        let (divider, first) = ("unread:demo-short-h009", "m:demo-short-h009")
+        func expectDivider(_ what: String) throws {
+            let frame = try walk.frame
+            let (above, below) = (frame.line(divider), frame.line(first))
+            XCTAssertNotNil(above, "no line over the unread messages \(what)")
+            XCTAssertEqual(above?.bottom ?? 0, below?.top ?? 0, accuracy: 1, "the line stands elsewhere \(what)")
         }
+        try expectDivider("before the menu")
+        try await walk.openMenu("m:demo-short-h011")
+        try await covered(walk, server, "the menu of a message", in: room, after: 1) {
+            try expectDivider("under the menu")
+            try await walk.closeMenu()
+        }
+        try expectDivider("after the menu")
+        try walk.expectNeverHidden(try walk.seen(since: mark), "a menu was opened and closed")
     }
 
-    /// The sheet that shares it.
+    /// The page of "Select text…".
     @MainActor
     func testUnderSheet() async throws {
         let (walk, server) = try await atEnd(of: "demo-quiet", "quiet-corner")
-        guard try await openMenuOfText(walk) else { return }
-        walk.element(Self.share).tap()
-        let sheet = walk.app.cells["shareCell"].firstMatch
-        try await walk.need("no sheet to share the text") { sheet.exists }
-        try await covered(walk, server, "the sheet that shares a text") {
-            // Above it.
-            walk.app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
-            try await walk.need("the sheet stays") { !sheet.exists }
-        }
-    }
-
-    private static let share = "Share…"
-
-    /// By the system's words, which are English in this pass. False before iOS 27, where nobody selects a part of a
-    /// text: the menu is a small bar with "Copy" for the whole of it, and leads neither to more nor to the sheet.
-    @MainActor
-    private func openMenuOfText(_ walk: Walk) async throws -> Bool {
-        let row = walk.element("row.demo-quiet-h004").frame
-        walk.app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: 110, dy: row.maxY - 14)).press(forDuration: 1.2)
-        try await walk.need("no menu of the text") { walk.element("Copy").exists }
-        let more = walk.button("Next Page")
-        guard try await walk.wait(5, { more.exists && more.isHittable }) else {
-            guard #unavailable(iOS 27) else { throw Walk.Stuck(what: "the menu has nothing more than its bar") }
-            // Were it there, this walk would have to go on from here.
-            XCTAssertFalse(walk.element(Self.share).exists, "a way to the sheet that is not walked")
-            try await walk.shootSystem("\(walk.method)-copy")
-            return false
-        }
-        more.tap()
-        try await walk.need("the menu does not open") { walk.element(Self.share).exists }
-        return true
+        try await walk.openTextPage("m:demo-quiet-h004")
+        try await covered(walk, server, "the page of a text") { try await walk.closeTextPage() }
     }
 
     /// A message comes meanwhile: the list shows it, and it is read only once `uncover` has done its work.
     @MainActor
     private func covered(
-        _ walk: Walk, _ server: Mock.Server, _ what: String, uncover: () async throws -> Void
+        _ walk: Walk, _ server: Mock.Server, _ what: String, in rid: String = "demo-quiet", after reads: Int = 0,
+        uncover: () async throws -> Void
     ) async throws {
         let mark = walk.frames?.mark ?? 0
-        let new = "m:\(try await walk.mock.message(server, in: "demo-quiet", from: "leo", "Under it"))"
+        let new = "m:\(try await walk.mock.message(server, in: rid, from: "leo", "Under it"))"
         try await walk.need("the message is not shown under \(what)") { (try? walk.frame.shows(new)) == true }
-        try await walk.expectNoRead(server, after: 0, "under \(what)")
+        try await walk.expectNoRead(server, after: reads, "under \(what)")
         try await walk.shootSystem("\(walk.method)")
-        try await walk.expectNoRead(server, after: 0, "under \(what)", for: 0)
+        try await walk.expectNoRead(server, after: reads, "under \(what)", for: 0)
         try await uncover()
-        let read = try await walk.needRead(server, "demo-quiet")
+        let read = try await walk.needRead(server, rid, after: reads)
         try walk.expectSeen(new, before: read, since: mark)
-        try await walk.expectOnlyRead(server, ["demo-quiet"])
+        try await walk.expectOnlyRead(server, Array(repeating: rid, count: reads + 1))
     }
 
     // Nothing that one could see

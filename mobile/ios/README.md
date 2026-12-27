@@ -850,7 +850,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..21> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..22> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
@@ -897,11 +897,12 @@ last is `stuck-<test>`.
 | `14-room-largest-th` | light, Thai, the largest text: the same without the kinds of messages, and landscape |
 | `15-room-taps-light-en` | light, English: a room without its server, "Retry" of a page and of the first one, a start without a server, a room that goes, "Show message", spoilers, links, a link beside a spoiler, a tap on each part of a quote and of the quote within it |
 | `16-blocks-largest-th` | light, Thai, the largest text: every kind of message, the bar over unread ones, the button to the newest, the taps on quotes of pass 15 |
-| `17-reading-light-en` | light, English: what marks a room as read and what does not: opening it, the way to the first unread message, flings, flicks and a finger, messages that come at the end, further up, after leaving, under Notification Center, Control Center, an alert, and from iOS 27 on the menu of a text and the sheet that shares it, over a lost connection; rooms with nothing to see; a server that refuses |
+| `17-reading-light-en` | light, English: what marks a room as read and what does not: opening it, the way to the first unread message, flings, flicks and a finger, messages that come at the end, further up, after leaving, under Notification Center, Control Center, an alert, the menu of a message (the line over the unread ones stays) and the page of its text, over a lost connection; rooms with nothing to see; a server that refuses |
 | `18-write-light-en` | light, English: writing in a room: the keyboard comes and goes by a finger and by its button, five lines, an answer meanwhile; the phone turned with the keyboard open, and back; in the middle of the messages; two messages one after the other; lost answers, refusals, messages that wait for a network and go out by themselves, "Send now" and "Discard"; the home screen and the way back right after "Send"; the first message of a room; a room that is closed for writing or loses its encryption while a text stands in the field |
-| `19-write-dark-ru` | dark, Russian: every state of the lower end of a room: the field empty, with one line, five and three scripts, "Send" waiting, messages that wait and that failed, a text that came back after a new start and its mark in the list, the questions before one leaves, the error, each sentence in place of the field, the question, who is typing, the button to the newest, the open lock |
+| `19-write-dark-ru` | dark, Russian: every state of the lower end of a room: the field empty, with one line, five and three scripts, "Send" waiting, messages that wait and that failed, a text that came back after a new start and its mark in the list, the questions before one leaves, the error, each sentence in place of the field, the question, who is typing, the button to the newest, the open lock, one quote over the field, three with one whose message is gone, the menu of a message |
 | `20-write-largest-th` | light, Thai, the largest text: the same, and landscape |
 | `21-drafts-light-en` | light, English: what was typed and is not sent: a draft and its mark over a new start; the app ended while a message is on its way, and after a lost one, whose text comes back; "Send" and at once back; the questions before a sign-out and a removal, with and without an encryption password nobody has seen; signed in again, with nothing left |
+| `22-quote-light-en` | light, English: the menu of a message and quotes: one with the keyboard open in the middle of the messages, no line moves; several, removed by one tap and by two quick ones, one whose message is deleted; a quote over a new start whose message has to be loaded, with "Cancel"; a long press on a link, a quote's card, a spoiler and "Discard", which opens the menu and does nothing else; "Copy text", the page of "Select text…" and a word chosen there; the menu goes with its room; a talk of two with a quote in it |
 
 The tree is checked, and of the pixels only the numbers of rooms and folded sections and the letter of one's
 own avatar, which has 4.5:1 on its ground as drawn: "I agree" can be reached by scrolling, a field and its
@@ -947,7 +948,7 @@ A picture with avatars waits until the server was asked for each one that is see
 the server's (`needAvatars`, which knows the names of the mock's scene `rooms`). Pass 11 finds lines by their
 identifiers and reads the whole list after each choice of the display.
 
-The walks that write (`Writing.swift`, `MockWriting.swift`) compare at the end of each test of passes 18 and 21, and wherever
+The walks that write (`Writing.swift`, `MockWriting.swift`) compare at the end of each test of passes 18, 21 and 22, and wherever
 something was sent in 19 and 20, what the server was sent (`expectServer`): each request with its text and whether it was
 stored, in their order, and the person's messages in the room as `rooms.history` gives them, by id, each once. `needSent`
 goes by the row's words. With the keyboard they look at every frame (`expectNewestWhole`): the newest message ends above the
@@ -968,8 +969,8 @@ Noted there with the reason beside them, and no failure either: lines of a menu 
 points), the system's alerts, the keyboard (an empty place for a suggestion by the bar it lies in), a workspace
 that is called by its address, names and previews of rooms that end after their lines, the search field with its
 two buttons, which the tree has with 28 or 38, 20 and 38 points (the system's sizes; only the field, what is in
-it and the button right beside it, and only without an identifier of ours), "Close" of the display's sheet and
-the system's handle above it, 35 and 23 points high in the tree (pass 11 taps "Close" at both edges of those 35
+it and the button right beside it, and only without an identifier of ours), "Close" of the page of a text and of
+the display's sheet, and the system's handle above it, 35 and 23 points high in the tree (pass 11 taps "Close" at both edges of those 35
 points; since iOS 27 it takes a tap 20 points from its middle too, and before that a tap there is only noted),
 links in the text of a message, which are as high as its lines (each is an action of the message as well), and
 what does not grow with the text: the title and the buttons of the rooms' bar, "Close", the title of a room in
@@ -1006,7 +1007,7 @@ instead. Seven more have a likely cause, not a proven one:
   |---|---|---|
   | 8 | 108 | 15 |
   | 9 | 92 | 31 |
-  | 10 | 100 | 17 |
+  | 10 | 107 | 17 |
   | 11 | 104 | 9 |
   | 12 | 51 | 15 |
   | 13 | 56 | 20 |
@@ -1015,9 +1016,10 @@ instead. Seven more have a likely cause, not a proven one:
   | 16 | 9 | 9 |
   | 17 | 17 | 9 |
   | 18 | 123 | 21 |
-  | 19 | 186 | 53 |
+  | 19 | 201 | 58 |
   | 20 | 12 | 9 |
   | 21 | 74 | 9 |
+  | 22 | 28 | 9 |
 
 - Clipped text of exactly two lines, in Thai only: "Loading rooms" and the keychain's sentence. They are whole
   in the pictures; the audit seems to break Thai lines elsewhere than the system does.

@@ -133,7 +133,7 @@ final class RoomQuotesWalk: XCTestCase {
     }
 
     /// Taps there, finds the message, and goes back.
-    /// False: the system took a touch that `mayBeLong` for its long press and shows the menu of the text. It leads nowhere
+    /// False: a touch that `mayBeLong` was a long press on a slow Mac and shows the menu of the message. It leads nowhere
     /// then, and the menu is closed again.
     @MainActor
     @discardableResult
@@ -143,17 +143,15 @@ final class RoomQuotesWalk: XCTestCase {
     ) async throws -> Bool {
         let asked = try await lookedFor(walk, server)
         touch(try await reach(what, walk, point))
-        let (title, menu) = (walk.element("room.title"), walk.app.menuItems["Copy"])
+        let title = walk.element("room.title")
         var isLong = false
         try await walk.need("\(what): no other room") {
-            isLong = mayBeLong && menu.exists
+            isLong = mayBeLong && (try? walk.choices().isEmpty) == false
             return isLong || title.exists && title.label != "formatting"
         }
         if isLong {
             XCTAssertEqual(title.label, "formatting", what, line: line)
-            title.tap()
-            try await walk.need("\(what): the menu stays") { !menu.exists }
-            try await walk.needRest()
+            try await walk.closeMenu()
             return false
         }
         XCTAssertEqual(walk.element("room.title").label, end.room, what, line: line)
@@ -236,7 +234,7 @@ final class RoomQuotesWalk: XCTestCase {
         let within: (Mock.Server) -> [[String: Any]] = { [self.quote(.inner, of: $0, "Leo", [self.line("inner")])] }
         let (walk, server) = try await atQuotes(last: last, within: within)
         var long = 0
-        for round in 1...5 {
+        for round in 1...8 {
             let what = "a message under the finger, \(round)"
             let row = round == 1 ? Self.row : "\(Self.row)-\(round)"
             if round > 1 {
@@ -260,9 +258,9 @@ final class RoomQuotesWalk: XCTestCase {
                 try await watch.needFinger(timeout: 30)
                 try await mock.message(server, in: "demo-blocks", from: "leo", "one more")
             }
-            // Before iOS 27 it is a long press at times.
+            // After half a second the menu opens.
             let leads = try await expect(.inner, what, walk, server, mayBeLong: true, at: inner) {
-                $0.press(forDuration: 0.7)
+                $0.press(forDuration: 0.35)
             }
             _ = try await new.value
             guard leads else {
