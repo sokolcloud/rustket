@@ -396,8 +396,7 @@ final class FindWalk: WalkCase {
         if let picture { try await walk.shoot(picture) }
         let whole = try await walk.wholeList().map(\.id)
         XCTAssertEqual(whole, ids, what)
-        walk.tapStatusBar()
-        try await walk.need("the clock does not lead to the top") { (try? walk.rooms)?.first?.id == ids[0] }
+        try await walk.goToTop(ids[0])
     }
 
     /// The tree gives "Close" less than 44 points: all of that takes a tap. What is drawn around it, 20 points from

@@ -35,8 +35,10 @@ struct ListMotion {
         /// The list could meet its upper end: the judge does not hold its two parts against each other.
         var isTurned: Bool { !ends.isEmpty }
 
-        /// Few frames prove nothing.
-        fileprivate var isLong: Bool { steps.count > 20 }
+        /// Few frames prove nothing, nor do those of a machine that was late with most of them.
+        fileprivate var isLong: Bool {
+            steps.count > 20 && (judged != nil || steps.filter(Self.isInTime).count > 20)
+        }
 
         /// A machine under load draws one frame late and then two in one, or moves the list by a part of a frame.
         /// Only the stretches of frames that came in time are held against the curve, and then these against each

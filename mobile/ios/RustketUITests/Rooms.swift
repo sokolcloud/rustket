@@ -242,6 +242,22 @@ extension Walk {
             .withOffset(CGVector(dx: window.width * 0.17, dy: 30)).tap()
     }
 
+    /// By a tap on the clock, until `first` is the first line. The system takes that tap, and the app's record of
+    /// fingers has nothing of it: where the list has not moved at all there is another, once, with a line in
+    /// `audit.txt`.
+    func goToTop(_ first: String) async throws {
+        let before = try rooms.lines
+        tapStatusBar()
+        // It scrolls a little too far first.
+        func isThere() -> Bool { (try? rooms)?.first?.id == first }
+        if try await wait(10, isThere) { return }
+        if try rooms.lines == before {
+            try note("the clock", "lost tap", "the list has not moved")
+            tapStatusBar()
+        }
+        try await need("the clock does not lead to the top", isThere)
+    }
+
     /// From the top to the end, with a picture of each step; gives every line once, in the list's order. The
     /// audit goes the way again by itself: it changes the text size, and near the end the list moves with it.
     func shootWholeList(_ name: String) async throws -> [RoomsShown.Line] {
@@ -264,16 +280,14 @@ extension Walk {
 
     private func auditWholeList(_ name: String, from first: String, steps: Int) async throws {
         for number in 1...max(steps, 1) {
-            tapStatusBar()
-            try await need("the clock does not lead to the top") { (try? rooms)?.first?.id == first }
+            try await goToTop(first)
             for _ in 1..<number {
                 let free = free
                 drag(by: free.height * -0.7, in: free)
             }
             try auditAlone(String(format: "\(name)-%02d", number))
         }
-        tapStatusBar()
-        try await need("the clock does not lead to the top") { (try? rooms)?.first?.id == first }
+        try await goToTop(first)
     }
 
     /// All rows of the scene `rooms`, in their order, each read as its table says.

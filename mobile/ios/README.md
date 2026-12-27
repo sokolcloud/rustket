@@ -889,20 +889,20 @@ that are alike. A line that goes with a finger counts in the frame that is being
 up to a sixtieth of a second before the screen shows it. Notification Center opened wholly sends the app to the
 background; while a finger holds it halfway, and under Control Center, the app is on and its connection lives.
 
-In the passes of a room also: the messages stand in their order without a gap, each is one element with words, no
-line is wider than the window or over another, and nothing that lies over the list lies over something else or out
-of the window. The tree does not have VoiceOver's order, so no walk checks that. "Nothing moved" is said of every
-frame that the app drew: a Debug build writes where its lines stood (`RUSTKET_UI_FRAMES`), and in each frame every
-line is where it was by 1 point (`expectStill`). First the walk sees that something came. While the list moves its
-lines go together, as far as the finger, and after it as UIKit lets a list run out (`ListMotion`): from any point of a
-fling the place where it will come to rest is the same, by 1 point, whatever hangs on the way, and each frame in time
-goes as far as the one before it lets it. A list that could meet its upper end before a page was there was perhaps
-turned round there by UIKit: what it goes after that is judged by itself, and `audit.txt` counts these flings. A fling
-may be 2 frames ahead of the clock in the end, or 4 behind it. It cannot tell a shift forward by a frame's way or less
-in the last frames, which looks like a frame that was skipped, nor a shift back where a list met its end. The frames
-of each start are `frames/<test>-<n>.jsonl` beside the pictures: ids and numbers, no words. Lines `frames` in
-`audit.txt` have what was measured. The audit changes the text size and may move the list by that: a walk measures
-after it, not over it.
+In the passes of a room also: the messages stand in their order without a gap, each is one element with words, no line
+is wider than the window or over another, and nothing that lies over the list lies over something else or out of the
+window. The tree does not have VoiceOver's order, so no walk checks that. "Nothing moved" is said of every frame that
+the app drew: a Debug build writes where its lines stood (`RUSTKET_UI_FRAMES`), and in each frame every line is where
+it was by 1 point (`expectStill`). First the walk sees that something came. While the list moves its lines go
+together, as far as the finger, and after it as UIKit lets a list run out (`ListMotion`): from any point of a fling
+the place where it will come to rest is the same, by 1 point, whatever hangs on the way, and each frame in time goes
+as far as the one before it lets it. A fling in which no part is calm and at most 20 frames came in time proves
+nothing. A list that could meet its upper end before a page was there was perhaps turned round there by UIKit: what it
+goes after that is judged by itself, and `audit.txt` counts these flings. A fling may be 2 frames ahead of the clock
+in the end, or 4 behind it. It cannot tell a shift forward by a frame's way or less in the last frames, which looks
+like a frame that was skipped, nor a shift back where a list met its end. The frames of each start are
+`frames/<test>-<n>.jsonl` beside the pictures: ids and numbers, no words. Lines `frames` in `audit.txt` have what was
+measured. The audit changes the text size and may move the list by that: a walk measures after it, not over it.
 
 A picture with avatars waits until the server was asked for each one that is seen and its colour and letter are
 the server's (`needAvatars`, which knows the names of the mock's scene `rooms`). Pass 11 finds lines by their
@@ -945,8 +945,9 @@ instead. Five more have a likely cause, not a proven one:
   test stands in for it: each text grows with each of the twelve sizes, and a strip that goes through them with its
   countdown running looks as one made anew.
 - The number in the button to the newest message that ignores the text size, before iOS 27 only: iOS 26.5 said so
-  once. The button comes and goes with the text size, which the audit changes. A hosted test stands in for it: the
-  number grows with each of the twelve sizes, and so does the button's place on the page, up to where it has no room.
+  three times. The button comes and goes with the text size, which the audit changes. A hosted test stands in for
+  it: the number grows with each of the twelve sizes, and so does the button's place on the page, up to where it
+  has no room.
 - Clipped text and text that ignores the text size, both without an element, in a picture with lines of the
   list: the audit changes the text size, the list gives its cells to other lines meanwhile, and the element
   is gone. A hosted test stands in for it: at each text size every line looks as one made anew at that size,
@@ -1022,7 +1023,9 @@ there after 10 seconds, nor after the app has answered a query, never came to th
 `lost tap`, and is the simulator's. One that has come by then is not made again. A walk that waits in vain has a line
 `stuck-<test>` with the number of fingers so far and the place of the last. After `Walk.tap` that one is the tap's:
 within the button in the tree of that name, the app lost the tap; beside it, the page moved between the walk's look and
-the finger. Alerts, menus and a few buttons are tapped directly: there the last finger can be an earlier one.
+the finger. Alerts, menus and a few buttons are tapped directly: there the last finger can be an earlier one. A tap on
+the clock is the system's and not among the fingers: where the rooms have not moved at all after it there is another,
+once, with a line `lost tap`.
 A walk's `tearDown` is not `async`: a tap or a typing that fails ends the test on the main thread, and an
 `async` end waits there for itself, for as long as the step has time.
 The line `return` in pass 8 says how often the walk looked before the strip was back: 0 means that the machine

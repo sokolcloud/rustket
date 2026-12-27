@@ -159,8 +159,8 @@ extension Walk {
             } else if issue.type == .dynamicType, Self.isBefore27, let part = issue.place,
                 isEither({ $0.isNumberToNewest(part) })
             {
-                // Said once, by iOS 26.5. The button comes and goes with the text size, which the audit changes. The
-                // number does grow: `NewestTextSizeTests`.
+                // Said three times, by iOS 26.5. The button comes and goes with the text size, which the audit changes.
+                // The number does grow: `NewestTextSizeTests`.
                 try note(name, type, issue.words, "\(place) (the button to the newest message, before iOS 27)")
             } else if issue.type == .dynamicType, shown.hasAlert {
                 // Its words grow, but not at every size.

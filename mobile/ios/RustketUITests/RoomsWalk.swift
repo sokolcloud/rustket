@@ -81,11 +81,7 @@ final class RoomsWalk: WalkCase {
             walk.element(first.id).frame.minY, first.frame.minY, accuracy: 1, "a room from above moved the list")
         try await walk.shoot("still-01-middle")
 
-        walk.tapStatusBar()
-        // It scrolls a little too far first.
-        try await walk.need("the clock does not lead to the top") {
-            (try? walk.rooms)?.first?.id == "section.channels"
-        }
+        try await walk.goToTop("section.channels")
         try walk.expectTop("section.channels")
         XCTAssertEqual(
             try walk.rooms.lines.prefix(4).map(\.id),
