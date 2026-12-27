@@ -42,6 +42,7 @@ struct Key {
     signed_in: bool,
     loaded: bool,
     kept_unread: Option<String>,
+    unsent: std::collections::BTreeMap<String, dto::UnsentMark>,
 }
 
 pub(super) struct ViewState {
@@ -122,6 +123,7 @@ pub(super) fn publish(actor: &mut Actor) {
         signed_in: actor.is_signed_in(),
         loaded: actor.is_signed_in() && actor.view.loaded == Some(actor.epoch),
         kept_unread: rooms::kept_unread(actor),
+        unsent: dto::unsent_marks(ws),
     };
     let caught_up = session::is_caught_up(actor);
     if actor.view.key.as_ref() == Some(&key) {

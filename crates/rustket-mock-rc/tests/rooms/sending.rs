@@ -885,6 +885,15 @@ impl Open {
         (error.kind, row.maybe_sent)
     }
 
+    /// Waits until the message waits for another try, not failed for good:
+    /// whether it may be there.
+    fn wait_waiting(&self, id: &str) -> bool {
+        wait("the message to wait", || {
+            matches!(self.row(id).delivery, Delivery::Waiting { .. })
+        });
+        self.row(id).maybe_sent
+    }
+
     fn wait_send(&self, what: &str, send: &SendAvailability) {
         wait(what, || self.room.snapshot().header.send == *send);
     }
@@ -922,7 +931,7 @@ fn a_held_send_stays_on_its_way_in_the_app() {
 }
 
 #[test]
-fn a_held_send_that_breaks_off_is_a_doubt_in_the_app() {
+fn a_held_send_that_breaks_off_is_found_by_the_app() {
     let p = Program::start();
     let (id, url) = p.server("reading");
     let o = Open::new(&url, "demo-quiet");
@@ -932,16 +941,14 @@ fn a_held_send_that_breaks_off_is_a_doubt_in_the_app() {
     wait("the request", || p.count(id, SEND) == 1);
     assert_eq!(o.row(&mid).delivery, Delivery::Sending);
     p.answer(id, "send", "cut");
-    assert_eq!(o.wait_failed(&mid), (ErrorKind::Network, true));
-    p.answer(id, "send", "ok");
-    o.retry(&mid);
     o.wait_sent(&mid);
-    // The retry asked for it first: nothing went out twice.
+    // The next try asked for it first: nothing went out twice.
+    assert_eq!(p.count(id, "/api/v1/chat.getMessage"), 1);
     assert_eq!(p.sent_ids(id), [(mid, true)]);
 }
 
 #[test]
-fn a_closed_port_is_a_certain_failure_in_the_app() {
+fn what_is_written_at_a_closed_port_goes_out_later() {
     let p = Program::start();
     let (id, url) = p.server("reading");
     let o = Open::new(&url, "demo-quiet");
@@ -950,18 +957,15 @@ fn a_closed_port_is_a_certain_failure_in_the_app() {
         o.app.account.state().connection != Connection::Online
     });
     let mid = o.send("one").unwrap();
-    let (kind, maybe) = o.wait_failed(&mid);
-    assert!(matches!(kind, ErrorKind::Network | ErrorKind::NotConnected));
-    assert!(!maybe);
+    assert!(!o.wait_waiting(&mid));
     assert_eq!(p.sent(id), [Value::Null; 0]);
     p.port(id, 1);
-    o.retry(&mid);
     o.wait_sent(&mid);
     assert_eq!(p.sent_ids(id), [(mid, true)]);
 }
 
-/// The answer is lost and nobody tells: the reconnect brings the message, and
-/// so does the look before a retry.
+/// The answer is lost and nobody tells: the look before the next try finds the
+/// message.
 #[test]
 fn a_lost_answer_is_found_out_by_the_app() {
     let p = Program::start();
@@ -971,15 +975,10 @@ fn a_lost_answer_is_found_out_by_the_app() {
     p.echo(id, "never");
     p.answer(id, "send", "lost");
     let first = o.send("one").unwrap();
-    assert_eq!(o.wait_failed(&first), (ErrorKind::Network, true));
-    let second = o.send("two").unwrap();
-    assert_eq!(o.wait_failed(&second), (ErrorKind::Network, true));
-    p.answer(id, "send", "ok");
-    o.retry(&second);
-    o.wait_sent(&second);
-    assert_eq!(p.count(id, "/api/v1/chat.getMessage"), 1);
-    p.ok("POST", &format!("/__mock/kill?id={id}"));
     o.wait_sent(&first);
+    let second = o.send("two").unwrap();
+    o.wait_sent(&second);
+    assert_eq!(p.count(id, "/api/v1/chat.getMessage"), 2);
     let kept = ids(&raw.messages("demo-quiet")).split_off(5);
     assert_eq!(kept, [first.as_str(), second.as_str()]);
     assert_eq!(p.sent_ids(id), [(first, true), (second, true)]);
@@ -998,12 +997,14 @@ fn the_app_tells_a_refusal_from_a_doubt() {
     assert_eq!(o.wait_failed(&mid), (refused, false));
     p.answer(id, "send", "limit");
     let mid = o.send("two").unwrap();
-    let (kind, maybe) = o.wait_failed(&mid);
-    assert!(matches!(kind, ErrorKind::RateLimited { .. }) && !maybe);
+    assert!(!o.wait_waiting(&mid));
+    p.answer(id, "send", "ok");
+    o.retry(&mid);
+    o.wait_sent(&mid);
     for how in ["cut", "error"] {
         p.answer(id, "send", how);
         let mid = o.send(how).unwrap();
-        assert!(o.wait_failed(&mid).1, "{how}");
+        assert!(o.wait_waiting(&mid), "{how}");
         p.answer(id, "send", "ok");
         o.retry(&mid);
         o.wait_sent(&mid);

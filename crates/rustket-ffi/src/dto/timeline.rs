@@ -12,6 +12,7 @@ use rocketchat::ServerUrl;
 use rocketchat::models::Message;
 use rocketchat::models::RoomType;
 use rustket_core::Workspace;
+use rustket_core::e2e::outgoing::Blocked;
 use rustket_core::e2e::outgoing::{Mode, UploadMode, UploadRefusal, room_encrypted};
 use rustket_core::e2e::shown::{self, Shown};
 use rustket_core::emoji::ResolvedEmoji;
@@ -21,7 +22,7 @@ use rustket_core::own_state::{self, OwnState};
 use rustket_core::permissions::{self, PostBlock};
 use rustket_core::room_list::{self as core_list, Avatar};
 use rustket_core::system_text::{self, Arg};
-use rustket_core::timeline::{DeliveryState, Timeline, TimelineItem, continues_author};
+use rustket_core::timeline::{DeliveryState, Timeline, TimelineItem, WaitFor, continues_author};
 use rustket_core::typing::TypingLabel;
 use rustket_core::workspace::RoomEntry;
 
@@ -494,7 +495,7 @@ pub enum MessageBody {
 }
 
 /// Whether a message reached the server. Only messages sent from this device
-/// are ever `Sending` or `Failed`.
+/// are ever `Sending`, `Waiting` or `Failed`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum Delivery {
     Sent,
@@ -505,6 +506,54 @@ pub enum Delivery {
     Failed {
         error: ErrorInfo,
     },
+    /// Not sent yet: it goes out by itself while the app runs in the
+    /// foreground, once `reason` is over. Say that it waits, not an error, and
+    /// offer `Room.retry_send` ("send now", but not beside
+    /// `WaitReason::Encryption`, which refuses it) and `Room.discard`. One that
+    /// may have arrived (`MessageRow.maybe_sent`) is looked for first.
+    Waiting {
+        reason: WaitReason,
+    },
+}
+
+/// What a message that is sent by itself waits for (`Delivery::Waiting`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum WaitReason {
+    /// The connection, and the rooms' state after it.
+    Connection,
+    /// An earlier message of its room that waits itself.
+    Earlier,
+    /// It could not be sent, and is tried again in a while.
+    NextTry,
+    /// Its encrypted room can be written to again (the keys are loading, the
+    /// room's key is missing).
+    Encryption,
+    /// The room's key, on a server that allows unencrypted messages:
+    /// `Room.retry_send` sends it unencrypted, so say so.
+    RoomKey,
+}
+
+/// `Delivery` of a pending message that waits for `waiting`.
+fn waiting_delivery(waiting: WaitFor) -> Delivery {
+    let reason = match waiting {
+        // As good as on its way.
+        WaitFor::InFlight => return Delivery::Sending,
+        WaitFor::Connection => WaitReason::Connection,
+        WaitFor::Earlier => WaitReason::Earlier,
+        WaitFor::NextTry => WaitReason::NextTry,
+        WaitFor::RoomKey => WaitReason::RoomKey,
+        // Left to the person (`TimelineItem::needs_user`): the question of
+        // the room stands in its header.
+        WaitFor::Room(Blocked::Ask(_)) | WaitFor::Encryption | WaitFor::Consent => {
+            return Delivery::Failed {
+                error: ErrorInfo::from(&crate::FfiError::EncryptionRequired),
+            };
+        }
+        WaitFor::Room(Blocked::NoKey | Blocked::SettingsUnknown | Blocked::RoomUnknown) => {
+            WaitReason::Encryption
+        }
+    };
+    Delivery::Waiting { reason }
 }
 
 /// One reaction under a message.
@@ -1445,6 +1494,10 @@ fn row_of(
         delivery: match state {
             DeliveryState::Sent => Delivery::Sent,
             DeliveryState::Sending => Delivery::Sending,
+            DeliveryState::Failed {
+                waiting: Some(waiting),
+                ..
+            } => waiting_delivery(*waiting),
             DeliveryState::Failed { error, .. } => Delivery::Failed {
                 error: failed.map_or_else(|| generic_error(error), |f| f.error.clone()),
             },
@@ -2599,6 +2652,34 @@ mod tests {
         assert!(!row(&s, &restored.id).maybe_sent);
         assert_eq!(row(&s, &sending.id).delivery, Delivery::Sending);
         assert_eq!(row(&s, &failed.id).delivery, Delivery::Failed { error });
+        // One that is sent by itself says what it waits for; one behind a
+        // message on its way is as good as on its way; what the person has to
+        // decide is a failure.
+        let required = Delivery::Failed {
+            error: ErrorInfo::from(&crate::FfiError::EncryptionRequired),
+        };
+        let waiting = |reason| Delivery::Waiting { reason };
+        let cases = [
+            (WaitFor::InFlight, Delivery::Sending),
+            (WaitFor::Connection, waiting(WaitReason::Connection)),
+            (WaitFor::Earlier, waiting(WaitReason::Earlier)),
+            (WaitFor::NextTry, waiting(WaitReason::NextTry)),
+            (WaitFor::RoomKey, waiting(WaitReason::RoomKey)),
+            (
+                WaitFor::Room(Blocked::NoKey),
+                waiting(WaitReason::Encryption),
+            ),
+            (WaitFor::Encryption, required.clone()),
+            (WaitFor::Consent, required),
+        ];
+        for (why, shown) in cases {
+            let mut ws = open();
+            let m = ws.new_local_message("r", "waits", None, false);
+            ws.add_pending(m.clone());
+            ws.mark_pending_waiting("r", None, &m.id, why);
+            let input = Snap::new(&ws);
+            assert_eq!(row(&input.take().unwrap(), &m.id).delivery, shown);
+        }
         assert_eq!(
             row(&s, &restored.id).delivery,
             Delivery::Failed {

@@ -148,6 +148,23 @@ fn a_suspension_writes_past_the_hold() {
     assert_eq!(drafts(&dir(&app, &actor)), ["typed last"]);
 }
 
+/// What the person deleted is off the disk also while a failed write holds the
+/// others: the next process would send it by itself.
+#[test]
+fn a_discard_is_written_past_the_hold() {
+    let (_rk, app, _listener) = app();
+    let mut actor = kept_actor(&app, "unsent-discard");
+    let id = sending(&mut actor, "thought better of it");
+    end_batch(&mut actor);
+    flush(&actor);
+    assert_eq!(outbox(&dir(&app, &actor)), [(id.clone(), true)]);
+    actor.cache.hold.failed(Instant::now());
+    crate::account::rooms::discard(&mut actor, "r1", &id);
+    end_batch(&mut actor);
+    flush(&actor);
+    assert!(outbox(&dir(&app, &actor)).is_empty());
+}
+
 /// A database that lost the rows gets them again with the pass that hears of
 /// the failure.
 #[test]
@@ -210,11 +227,11 @@ fn many_rows_are_bounded_to_the_newest() {
     assert_eq!(outbox(&dir).len(), MAX_MESSAGES);
 }
 
-/// A scheduled message, a queued one and one that may have arrived (another
-/// client's rows) are all back as failed; one this workspace has already is
-/// left as it is there.
+/// Only what says that it waits comes back waiting: a scheduled message, and
+/// the rows of an earlier version (a queued one, one that may have arrived),
+/// are back as failed; one this workspace has already is left as it is there.
 #[test]
-fn whatever_it_was_it_comes_back_failed() {
+fn only_what_waited_comes_back_waiting() {
     let (_rk, app, _listener) = app();
     let mut actor = kept_actor(&app, "unsent-kinds");
     let known = sending(&mut actor, "sent again meanwhile");
@@ -227,23 +244,40 @@ fn whatever_it_was_it_comes_back_failed() {
         scheduled: false,
         reactions: Vec::new(),
     };
+    let waiting = |id: &str, maybe_sent| OutboxEntry {
+        error: Some(WAITS.to_owned()),
+        ..row(id, true, maybe_sent, None)
+    };
     let rows = vec![
         row("m-queued", true, false, None),
         row("m-maybe", true, true, None),
         row("m-scheduled", false, false, Some(5)),
         row(&known, false, false, None),
+        waiting("m-waited", false),
+        waiting("m-on-its-way", true),
     ];
     restore(&mut actor, rows, Vec::new(), &[]);
     for i in actor.ws.outbox_items() {
         let id = i.message.id.as_str();
-        assert_eq!(i.is_unsent(), id != known, "{id}");
+        let waited = ["m-waited", "m-on-its-way"].contains(&id);
+        assert_eq!(i.is_unsent(), id != known && !waited, "{id}");
         assert_eq!(
-            rooms::may_have_arrived(&actor.rooms, "r1", id),
-            id == "m-maybe",
+            rooms::may_have_arrived(&actor.rooms, id),
+            ["m-maybe", "m-on-its-way"].contains(&id),
             "{id}"
         );
+        assert_eq!(i.is_waiting(), waited, "{id}");
     }
-    assert_eq!(actor.ws.outbox_items().count(), 4);
+    assert_eq!(actor.ws.outbox_items().count(), 6);
+    // Written again as they are.
+    end_batch(&mut actor);
+    flush(&actor);
+    let (db, _) = CacheDb::open(&dir(&app, &actor), "u1").unwrap();
+    for e in db.load_outbox().unwrap() {
+        let id = e.message.id.as_str();
+        let waited = ["m-waited", "m-on-its-way", &known].contains(&id);
+        assert_eq!(waits(&e), waited, "{id}");
+    }
 }
 
 /// A draft asked for before the saved data was read waits for it, and one

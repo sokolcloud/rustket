@@ -440,6 +440,11 @@ room_composer.placeholder_room_readable
 room_composer.placeholder_thread_readable
 room_composer.upload.send_readable
 cache.waiting_ask
+cache.waiting_earlier
+cache.waiting_key
+cache.waiting_key_plain
+cache.waiting_retry
+scheduled.send_now
 e2e.err_secret
 e2e.err_crypto
 e2e.err_internal

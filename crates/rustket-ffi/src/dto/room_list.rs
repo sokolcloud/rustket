@@ -1,6 +1,8 @@
 //! The room list: sections of rooms, each row with its indicator and preview,
 //! computed by `rustket_core::room_list::compute` and converted here.
 
+use std::collections::BTreeMap;
+
 use rocketchat::ServerUrl;
 use rustket_core::Workspace;
 use rustket_core::config::{SidebarSort, UiPrefs};
@@ -9,6 +11,7 @@ use rustket_core::room_list::{
     self as core, Avatar, Badge, BadgeVariant as CoreVariant, Preview, PreviewKind as CorePreview,
     RoomKind as CoreKind, RoomListItem, Section, SectionKind as CoreSection,
 };
+use rustket_core::timeline::WaitFor;
 
 use super::account::PresenceStatus;
 use super::text::{
@@ -292,6 +295,39 @@ pub struct RoomRow {
     /// `last_seen_ms`.
     #[uniffi(default = false)]
     pub last_message_own: bool,
+    /// The room, or a thread of it, holds a message that was not sent; `None`:
+    /// none. Set in every phase, also over saved data. When several marks could
+    /// stand in one place, `Failed` goes before `Waiting` and both before
+    /// `has_draft`.
+    #[uniffi(default)]
+    pub unsent: Option<UnsentMark>,
+}
+
+/// What of a room was not sent (`RoomRow.unsent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, uniffi::Enum)]
+pub enum UnsentMark {
+    /// Only messages that are sent by themselves (`Delivery::Waiting`).
+    Waiting,
+    /// One that needs the person: it failed for good, or its room asks first.
+    Failed,
+}
+
+/// The marks of the rooms that hold an unsent message. One on its way, or
+/// behind such a one, marks nothing.
+pub(crate) fn unsent_marks(ws: &Workspace) -> BTreeMap<String, UnsentMark> {
+    let mut marks = BTreeMap::new();
+    for i in ws.outbox_items() {
+        let mark = if i.needs_user() {
+            UnsentMark::Failed
+        } else if i.waiting().is_some_and(|w| w != WaitFor::InFlight) {
+            UnsentMark::Waiting
+        } else {
+            continue;
+        };
+        let of = marks.entry(i.message.rid.clone()).or_insert(mark);
+        *of = mark.max(*of);
+    }
+    marks
 }
 
 /// What kind of room a row is (the host draws its icon).
@@ -533,6 +569,7 @@ impl RoomRow {
         ws: &Workspace,
         server: &ServerUrl,
         scheme: IndicatorScheme,
+        unsent: Option<UnsentMark>,
     ) -> Self {
         let entry = ws.room(&item.rid);
         let ms = |t: rocketchat::RcDate| t.timestamp_millis();
@@ -559,12 +596,19 @@ impl RoomRow {
                 .map(ms),
             last_message_ms: entry.and_then(core::main_lm).map(ms),
             last_message_own: entry.is_some_and(|e| core::main_lm_is_own(ws, e)),
+            unsent,
         }
     }
 }
 
 impl RoomSection {
-    fn of(s: &Section, ws: &Workspace, server: &ServerUrl, scheme: IndicatorScheme) -> Self {
+    fn of(
+        s: &Section,
+        ws: &Workspace,
+        server: &ServerUrl,
+        scheme: IndicatorScheme,
+        unsent: &BTreeMap<String, UnsentMark>,
+    ) -> Self {
         let title = match (&s.title, s.id.i18n_key()) {
             (Some(t), _) => TextLabel::verbatim(t),
             (None, Some(key)) => TextLabel::key(key),
@@ -577,7 +621,7 @@ impl RoomSection {
             rooms: s
                 .items
                 .iter()
-                .map(|i| RoomRow::of(i, ws, server, scheme))
+                .map(|i| RoomRow::of(i, ws, server, scheme, unsent.get(&i.rid).copied()))
                 .collect(),
             folded: FoldedMark::of(&s.items, scheme),
         }
@@ -592,10 +636,11 @@ pub(crate) fn sections(
     server: &ServerUrl,
     scheme: IndicatorScheme,
 ) -> Vec<RoomSection> {
+    let unsent = unsent_marks(ws);
     computed
         .iter()
         .filter(|s| !s.items.is_empty())
-        .map(|s| RoomSection::of(s, ws, server, scheme))
+        .map(|s| RoomSection::of(s, ws, server, scheme, &unsent))
         .collect()
 }
 
@@ -835,6 +880,7 @@ mod tests {
                 &Workspace::new(),
                 &server,
                 IndicatorScheme::default(),
+                &BTreeMap::new(),
             )
             .title
             {
@@ -970,7 +1016,7 @@ mod tests {
         let opts = core::RoomListOptions::default();
         let row = |rid: &str| {
             let item = core::item(&ws, ws.room(rid).unwrap(), &opts);
-            RoomRow::of(&item, &ws, &server, IndicatorScheme::RocketChat)
+            RoomRow::of(&item, &ws, &server, IndicatorScheme::RocketChat, None)
         };
         let cut = format!("{}…", "b".repeat(MAX_LABEL - 1));
         let dm = row("d");

@@ -158,6 +158,8 @@ extension RowMark {
         switch self {
         case .favorite: return "star"
         case .muted: return "bell.slash"
+        case .notSent: return "exclamationmark.circle"
+        case .waiting: return "clock"
         case .draft: return "pencil"
         case .encrypted: return "key"
         case .invited: return "envelope"

@@ -59,6 +59,16 @@ pub enum DeliveryState {
     },
 }
 
+impl DeliveryState {
+    /// What it waits for until it is sent by itself.
+    pub fn waiting(&self) -> Option<WaitFor> {
+        match self {
+            DeliveryState::Failed { waiting, .. } => *waiting,
+            _ => None,
+        }
+    }
+}
+
 /// What a message that is sent by itself waits for; the apps word it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WaitFor {
@@ -96,10 +106,7 @@ impl TimelineItem {
 
     /// What it waits for until it is sent by itself.
     pub fn waiting(&self) -> Option<WaitFor> {
-        match self.state {
-            DeliveryState::Failed { waiting, .. } => waiting,
-            _ => None,
-        }
+        self.state.waiting()
     }
 
     /// Waits to be sent by itself.

@@ -19,8 +19,9 @@
 //!   shown), an opened room or thread without its first page gets its
 //!   cached messages (`Workspace::seed_cached_messages`); the first page from
 //!   the server replaces them.
-//! - Outbox: pending text messages are persisted with their client ids
-//!   (only those of rooms known to be unencrypted, see `docs/e2e.md`).
+//! - Outbox (the rule is `rustket_core::send_queue`, its tasks are here):
+//!   pending text messages are persisted with their client ids (only those of
+//!   rooms known to be unencrypted, see `docs/e2e.md`).
 //!   Messages written offline, those whose send failed in passing (a broken
 //!   connection, no answer, a server error) and those still sending when the
 //!   app quit are sent once the server is back and the rooms are up to date:
@@ -54,14 +55,17 @@
 
 pub mod view;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::i18n::t;
 use iced::Task;
+#[cfg(test)]
+use rocketchat::RcDate;
+use rocketchat::RestClient;
 use rocketchat::models::{Message as RcMessage, OutgoingMessage};
-use rocketchat::{RcDate, RestClient};
 pub use rustket_core::cache::account::cached_later;
 use rustket_core::cache::account::{
     AccountCache, Epoch, OpenOutcome, Pass, PurgeJob, PurgedDirs, Restored, SeedAsk, apply_seed,
@@ -73,13 +77,20 @@ use rustket_core::cache::{
     Batch, CacheHandle, CachedTimeline, Opened, OutboxEntry, TimelineKey, server_dir,
 };
 use rustket_core::e2e::OutgoingEncrypted;
-use rustket_core::timeline::{DeliveryState, TimelineItem, WaitFor};
+pub(crate) use rustket_core::send_queue::MAX_RETRY_AFTER;
+use rustket_core::send_queue::{Earlier, LookUp, Moment, SendQueue, found, look_up, stored};
+#[cfg(test)]
+use rustket_core::send_queue::{
+    MAX_SEND_TRIES, MAX_SENDING, RETRY_RECONNECTED_MS, retries, retry_delay_ms,
+};
+use rustket_core::timeline::{DeliveryState, WaitFor};
 use rustket_core::workspace::{ConnectionState, DraftKey};
 use rustket_core::{ServerId, Workspace};
 use rustket_ui::widget::BannerKind;
 
 use crate::app::App;
 use crate::app::drafts::Lost;
+#[cfg(test)]
 use crate::e2e::outgoing::Mode;
 use crate::error::Failure;
 use crate::message::Message;
@@ -88,45 +99,6 @@ use crate::workspace::ServerState;
 /// Longest wait for queued writes when the app quits; the tests look at what
 /// was written, however busy the disk is.
 const QUIT_FLUSH: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 2 });
-/// How far before a message's local time deletions are looked up (clock
-/// differences between the client and the server).
-const DELETED_LOOKBACK_MS: i64 = 15 * 60 * 1000;
-/// Tries of a queued message failing in passing (network, 5xx, rate limit)
-/// while connected before it is left failed: these go out with nobody
-/// watching.
-const MAX_SEND_TRIES: u32 = 5;
-
-/// Longest wait an answer's `Retry-After` is given: a proxy may ask for hours.
-pub(crate) const MAX_RETRY_AFTER: Duration = Duration::from_secs(600);
-
-/// First wait of a queued message that failed in passing.
-const RETRY_FIRST_MS: i64 = 15_000;
-/// Longest wait for the next try once the connection was made anew.
-const RETRY_RECONNECTED_MS: i64 = 3_000;
-/// Rooms whose queued messages are sent at the same time by themselves (the
-/// server takes five messages a second of a user).
-const MAX_SENDING: usize = 4;
-
-/// Wait before the next try of a queued message after `tries` transient
-/// failures: 15 s doubling, at most 5 min (at least what a rate limit asks,
-/// up to [`MAX_RETRY_AFTER`]).
-pub(crate) fn retry_delay_ms(tries: u32, e: &rocketchat::Error) -> i64 {
-    let backoff = (RETRY_FIRST_MS << tries.saturating_sub(1).min(5)).min(300_000);
-    match e {
-        rocketchat::Error::RateLimited {
-            retry_after: Some(d),
-            ..
-        } => backoff.max(i64::try_from((*d).min(MAX_RETRY_AFTER).as_millis()).unwrap_or(i64::MAX)),
-        _ => backoff,
-    }
-}
-
-/// Whether a queued message whose send failed with `e` while connected
-/// waits for another try, after `tries` failed tries before.
-fn retries(e: &rocketchat::Error, tries: u32) -> bool {
-    e.is_passing() && tries < MAX_SEND_TRIES
-}
-
 /// An outbox entry as last written: id, queued, maybe sent, error, send
 /// time, a hash of the text (scheduled texts can be edited) and the
 /// reactions to add once sent.
@@ -192,36 +164,25 @@ pub struct ServerCache {
     /// Outbox ids read from disk, or written before a write failed (kept on
     /// disk while their room is not known yet).
     restored: HashSet<String>,
-    /// Ids sent without an answer, also by an earlier run (possibly
-    /// delivered, possibly deleted since).
-    unconfirmed: HashSet<String>,
     /// Outbox ids seen so far.
     known: HashSet<String>,
-    /// Outbox ids to send once the server is reachable.
-    queued: HashSet<String>,
-    /// Queued ids written while the message before them (its id) was being
-    /// sent: once that one is sent they go out as from the composer. If it
-    /// was not, they are ordinary queued ones.
-    after: HashMap<String, String>,
-    /// Queued ids the user wants sent now: they wait neither for `retry`
-    /// nor for the realtime connection. `true`: the row said that it goes out
-    /// unencrypted.
-    now: HashMap<String, bool>,
-    /// Outbox ids being sent by this module, with their tasks
-    /// ([`abort_sends`]).
-    sending: HashMap<String, iced::task::Handle>,
-    /// Queued ids that came from the scheduled queue (a final failure is
-    /// announced: nobody watches them go out).
-    scheduled: HashSet<String>,
-    /// Failures in passing per queued id.
-    tries: HashMap<String, u32>,
-    /// When a queued id that failed in passing is tried again (UTC ms).
-    retry: HashMap<String, i64>,
-    /// No queued message is sent before this (UTC ms): the rate limit.
-    paused: Option<i64>,
-    /// The connection (`Workspace::connection_number`) whose resync was last
-    /// seen to have arrived.
-    caught_up: u64,
+    /// The messages to send by themselves; its running sends are stopped by
+    /// [`Self::abort_sends`].
+    queue: SendQueue<iced::task::Handle>,
+}
+
+impl Deref for ServerCache {
+    type Target = SendQueue<iced::task::Handle>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.queue
+    }
+}
+
+impl DerefMut for ServerCache {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.queue
+    }
 }
 
 impl ServerCache {
@@ -229,25 +190,10 @@ impl ServerCache {
     /// queued message is posted with the session's credentials ([`close`],
     /// [`purge`]). No result comes for them.
     fn abort_sends(&mut self, server: &ServerId) {
-        for (id, h) in self.sending.drain() {
+        for (id, h) in self.queue.sending.drain() {
             h.abort();
             crate::room::composer::outbox_forget(server, &id);
         }
-    }
-
-    /// When queued message `id` may go out by itself (UTC ms).
-    fn due(&self, id: &str) -> Option<i64> {
-        self.retry.get(id).copied().max(self.paused)
-    }
-
-    /// A queued message was sent, dropped or given up.
-    fn forget_queued(&mut self, id: &str) {
-        self.queued.remove(id);
-        self.after.remove(id);
-        self.now.remove(id);
-        self.scheduled.remove(id);
-        self.tries.remove(id);
-        self.retry.remove(id);
     }
 
     /// The next pass writes everything shown, as if nothing was written.
@@ -296,16 +242,6 @@ impl ServerCache {
     /// Whether a message waits to be sent automatically.
     pub fn is_queued(&self, id: &str) -> bool {
         self.queued.contains(id)
-    }
-
-    /// When the next queued message is tried again after a transient failure
-    /// (UTC ms, after `now`), for the app's timer.
-    pub fn retry_at(&self, now: i64) -> Option<i64> {
-        self.queued
-            .iter()
-            .filter_map(|id| self.due(id))
-            .filter(|at| *at > now)
-            .min()
     }
 }
 
@@ -425,37 +361,9 @@ pub fn after_update(
     Task::batch([seeds, sends])
 }
 
-/// Brings the queue in step with the outbox: a waiting message is in it, one
-/// left for the user is not. Takes the composers' notes.
+/// Brings the queue in step with the outbox ([`SendQueue::follow`]).
 fn follow_outbox(s: &mut ServerState) {
-    let notes = s.workspace.take_send_notes();
-    let c = &mut s.cache;
-    c.unconfirmed.extend(notes.unanswered);
-    c.paused = c.paused.max(notes.not_before);
-    c.after.extend(notes.after);
-    for (id, plain) in notes.now {
-        // The user's word starts the count again.
-        c.tries.remove(&id);
-        c.now.insert(id, plain);
-    }
-    let mut ids = HashSet::new();
-    for i in s.workspace.outbox_items() {
-        let id = i.message.id.as_str();
-        ids.insert(id);
-        if i.is_waiting() {
-            if !c.queued.contains(id) {
-                c.queued.insert(id.to_owned());
-            }
-        } else if i.is_unsent() {
-            c.forget_queued(id);
-        }
-    }
-    c.queued.retain(|id| ids.contains(id.as_str()));
-    c.after.retain(|id, _| ids.contains(id.as_str()));
-    c.now.retain(|id, _| ids.contains(id.as_str()));
-    c.retry.retain(|id, _| ids.contains(id.as_str()));
-    c.tries.retain(|id, _| ids.contains(id.as_str()));
-    c.unconfirmed.retain(|id| ids.contains(id.as_str()));
+    s.cache.queue.follow(&mut s.workspace);
 }
 
 /// What a pass writes, all of it in one transaction: a text that turns from
@@ -595,34 +503,17 @@ fn ask_seeds(s: &mut ServerState) -> Task<Message> {
 
 /// The connection was made anew and the rooms are up to date (`send_queued`
 /// calls it then): the sends that began on an earlier connection, the
-/// composers' and the queue's, are given up where no answer came. It may
-/// never come: the REST client got new connections, and a request under way
-/// stays on its old one until it times out. They may have arrived, so each is
-/// looked up like any unanswered one when its turn comes, in most cases in
-/// this very pass: its row goes on saying that it is being sent. Not at the
-/// loss itself: nothing goes out by itself before the resync, and until then
-/// a REST connection that is well still brings its answer.
+/// composers' and the queue's, are given up where no answer came
+/// ([`SendQueue::give_up`]). Each is looked up like any unanswered one when its
+/// turn comes, in most cases in this very pass: its row goes on saying that it
+/// is being sent.
 fn give_up_sends(s: &mut ServerState) {
     let connection = s.workspace.connection_number();
-    for id in crate::room::composer::outbox_give_up(&s.id, connection) {
-        s.cache.sending.remove(&id);
-        let pending = s
-            .workspace
-            .outbox_items()
-            .find(|i| i.message.id == id)
-            .map(|i| (i.message.rid.clone(), i.message.tmid.clone()));
-        let Some((rid, tmid)) = pending else {
-            // The stream or the resync brought the message itself.
-            s.cache.forget_queued(&id);
-            continue;
-        };
-        tracing::debug!(server = %s.id, "a send of an earlier connection is given up");
-        s.workspace
-            .mark_pending_waiting(&rid, tmid.as_deref(), &id, WaitFor::Connection);
-        s.cache.retry.remove(&id);
-        s.cache.unconfirmed.insert(id.clone());
-        s.cache.queued.insert(id);
+    let ids = crate::room::composer::outbox_give_up(&s.id, connection);
+    if !ids.is_empty() {
+        tracing::debug!(server = %s.id, sends = ids.len(), "sends of an earlier connection are given up");
     }
+    s.cache.queue.give_up(&mut s.workspace, ids);
 }
 
 /// Polls that arrived without their send saying so (the stream, the resync or
@@ -654,157 +545,42 @@ fn add_poll_reactions(s: &ServerState, id: String) -> Option<Task<Message>> {
     Some(task.discard())
 }
 
-/// The first pass after the resync of a new connection: what kept the server
-/// from taking the queued messages may be over, so their count starts again
-/// and none waits long. The rate limit's pause stays.
-fn after_reconnect(s: &mut ServerState) {
-    let connection = s.workspace.connection_number();
-    let c = &mut s.cache;
-    if std::mem::replace(&mut c.caught_up, connection) == connection {
-        return;
-    }
-    c.tries.clear();
-    let soon = chrono::Utc::now().timestamp_millis() + RETRY_RECONNECTED_MS;
-    for at in c.retry.values_mut() {
-        *at = soon.min(*at);
-    }
-}
-
-/// Sends the queued messages that may go now, the oldest of each room, and
-/// says on the others what they wait for ([`WaitFor`]). One message of a room
-/// is on its way at a time, a new one of the composer included, so that the
-/// server keeps their order, and each is encrypted (or not) as its room asks
-/// when its turn comes. By themselves they go out while connected, with the
-/// rooms' state brought up to date since; those the user wants now wait for
-/// neither, nor for a retry, only for an earlier one of their room that this
-/// queue is sending; those written behind one that was being sent, once it is
-/// sent, for neither as well. One that goes out only encrypted
-/// (`Workspace::is_sealed`) waits until its room encrypts. Nothing goes out on
-/// cached data, which may not know that the room was encrypted since, and the
-/// user's word is not kept for later.
+/// Sends the queued messages whose turn it is ([`SendQueue::take_turns`]):
+/// each is encrypted (or not) as its room asks now.
 fn send_queued(s: &mut ServerState) -> Task<Message> {
     let connected = online(s) && s.workspace.is_up_to_date();
     let mut tasks = Vec::new();
     if connected {
-        after_reconnect(s);
+        let connection = s.workspace.connection_number();
+        s.cache.queue.after_reconnect(connection, now_ms());
         give_up_sends(s);
         tasks.push(add_owed_reactions(s));
     }
-    if s.cache.queued.is_empty() {
+    let rest = s.session.as_ref().map(|h| h.rest().clone());
+    let at = Moment {
+        now: now_ms(),
+        connected,
+        client: rest.is_some(),
+    };
+    let sid = s.id.clone();
+    let turns = s.cache.queue.take_turns(&mut s.workspace, at, |id| {
+        crate::room::composer::outbox_sending(&sid, id)
+    });
+    let Some(rest) = rest else {
         return Task::batch(tasks);
-    }
-    let live = s.workspace.last_sync().is_some() && !s.workspace.from_cache();
-    let rest = s
-        .session
-        .as_ref()
-        .filter(|_| live)
-        .map(|h| h.rest().clone());
-    if rest.is_none() {
-        s.cache.now.clear();
-    }
-    let time = chrono::Utc::now().timestamp_millis();
-    let mut items: Vec<TimelineItem> = s.workspace.outbox_items().cloned().collect();
-    items.sort_by(|a, b| (a.message.ts, &a.message.id).cmp(&(b.message.ts, &b.message.id)));
-    // Messages not on their way: one written behind such a one is an ordinary
-    // queued one from now on.
-    let mut stays: HashSet<String> = items
-        .iter()
-        .filter(|i| i.is_unsent())
-        .map(|i| i.message.id.clone())
-        .collect();
-    // What the later messages of a room wait for.
-    let mut ahead: HashMap<String, WaitFor> = HashMap::new();
-    // Rooms with an earlier message this queue is sending.
-    let mut resending: HashSet<String> = HashSet::new();
-    for item in items {
-        let m = item.message;
-        let id = m.id.as_str();
-        if item.state == DeliveryState::Sending {
-            if s.cache.sending.contains_key(id) {
-                resending.insert(m.rid.clone());
-                ahead.insert(m.rid, WaitFor::InFlight);
-            } else if crate::room::composer::outbox_sending(&s.id, id) {
-                ahead.insert(m.rid, WaitFor::InFlight);
-            }
-            continue;
-        }
-        let DeliveryState::Failed {
-            waiting: Some(shown),
-            ..
-        } = item.state
-        else {
-            continue;
-        };
-        if !s.cache.queued.contains(id) {
-            continue;
-        }
-        if s.cache.after.get(id).is_some_and(|a| stays.contains(a)) {
-            s.cache.after.remove(id);
-        }
-        let word = s.cache.now.get(id).copied();
-        let mode = live.then(|| crate::e2e::outgoing::message_mode(&s.workspace, &m));
-        let why = match mode {
-            None => Some(WaitFor::Connection),
-            // Not ready to encrypt (keys loading, room key missing, room
-            // state unknown, encryption off for one that needs it): never
-            // downgraded.
-            Some(Mode::Blocked) => {
-                s.cache.now.remove(id);
-                Some(crate::e2e::outgoing::held_for(&s.workspace, &m))
-            }
-            // The server allows plaintext: as the composer, but only on the
-            // word of a user whom the row told so.
-            Some(Mode::Unencrypted) if word != Some(true) => {
-                s.cache.now.remove(id);
-                Some(if crate::e2e::outgoing::held_by_seal(&s.workspace, &m) {
-                    WaitFor::Consent
-                } else {
-                    WaitFor::RoomKey
-                })
-            }
-            Some(_) if word.is_some() => resending.contains(&m.rid).then_some(WaitFor::InFlight),
-            Some(_) if s.cache.after.contains_key(id) => ahead.get(&m.rid).copied(),
-            Some(_) if !connected => Some(WaitFor::Connection),
-            Some(_) => ahead
-                .get(&m.rid)
-                .copied()
-                .or_else(|| (s.cache.due(id) > Some(time)).then_some(WaitFor::NextTry))
-                .or_else(|| (s.cache.sending.len() >= MAX_SENDING).then_some(WaitFor::InFlight)),
-        };
-        let rest = match (why, &rest) {
-            (None, Some(rest)) => rest.clone(),
-            (why, _) => {
-                let why = why.unwrap_or(WaitFor::Connection);
-                if why != WaitFor::InFlight {
-                    s.cache.after.remove(id);
-                    stays.insert(id.to_owned());
-                }
-                if why != shown {
-                    s.workspace
-                        .mark_pending_waiting(&m.rid, m.tmid.as_deref(), id, why);
-                }
-                if !crate::e2e::outgoing::held_by_seal(&s.workspace, &m) {
-                    ahead.entry(m.rid).or_insert(WaitFor::Earlier);
-                }
-                continue;
-            }
-        };
-        s.cache.now.remove(id);
-        s.cache.after.remove(id);
-        s.workspace
-            .mark_pending_sending(&m.rid, m.tmid.as_deref(), id);
+    };
+    for turn in turns {
+        let m = turn.message;
+        let id = m.id.clone();
         // The composer must not take it for a lost send.
         let connection = s.workspace.connection_number();
-        let number = crate::room::composer::outbox_start(&s.id, &m.rid, id, connection);
-        resending.insert(m.rid.clone());
-        ahead.insert(m.rid.clone(), WaitFor::InFlight);
-        let id = m.id.clone();
+        let number = crate::room::composer::outbox_start(&s.id, &m.rid, &id, connection);
         let send = send_one(
-            rest,
+            rest.clone(),
             QueuedSend {
                 enc: crate::e2e::outgoing::prepare_send(&s.workspace, &m),
-                check_deleted: s.cache.unconfirmed.contains(&id),
-                by_user: word.is_some(),
+                check_deleted: turn.check_first,
+                by_user: turn.by_user,
                 message: m,
             },
         );
@@ -819,6 +595,10 @@ fn send_queued(s: &mut ServerState) -> Task<Message> {
         tasks.push(task.then(|m| m.map_or_else(Task::none, Task::done)));
     }
     Task::batch(tasks)
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
 }
 
 /// Sends one queued message, after looking up whether it is there already.
@@ -836,13 +616,13 @@ pub async fn send_one(rest: RestClient, q: QueuedSend) -> Sent {
     }
 }
 
-/// The message as the server has it; a hidden one was deleted (a server that
-/// keeps deleted messages).
-fn found(m: RcMessage) -> Outcome {
-    if m.hidden == Some(true) {
-        Outcome::Deleted
-    } else {
-        Outcome::Sent(Box::new(m))
+impl From<Earlier> for Outcome {
+    fn from(e: Earlier) -> Self {
+        match e {
+            Earlier::Stored(m) => Outcome::Sent(m),
+            Earlier::Deleted => Outcome::Deleted,
+            Earlier::Unknown(e) => Outcome::Failed(e.into()),
+        }
     }
 }
 
@@ -858,27 +638,12 @@ async fn outcome_of(rest: &RestClient, q: QueuedSend) -> Outcome {
         other => other,
     };
     if check_deleted {
-        // Possibly delivered before: sending the id again after a deletion
-        // would bring the message back.
-        match rest.get_message(&m.id).await {
-            Ok(there) if there.rid == m.rid => return found(there),
-            // Not known yet: looked up again at the next try.
-            Err(e) if e.is_passing() => return Outcome::Failed(e.into()),
-            _ => {}
-        }
-        let since =
-            m.ts.map(|t| t.timestamp_millis() - DELETED_LOOKBACK_MS)
-                .and_then(RcDate::from_millis)
-                .or_else(|| RcDate::from_millis(0));
-        if let Some(since) = since {
-            match rest.chat_sync_messages(&m.rid, since).await {
-                Ok(sync) if sync.deleted.iter().any(|d| d.id == m.id) => return Outcome::Deleted,
-                Ok(_) => {}
-                // In a busy room this can fail each time: the user's word
-                // is enough, the server refuses an id it has.
-                Err(_) if by_user => {}
-                Err(e) => return Outcome::Failed(e.into()),
-            }
+        let how = LookUp {
+            by_user,
+            ..LookUp::default()
+        };
+        if let Some(earlier) = look_up(rest, &m.rid, &m.id, m.ts, how).await {
+            return earlier.into();
         }
     }
     let (id, rid) = (m.id.clone(), m.rid.clone());
@@ -894,8 +659,8 @@ async fn outcome_of(rest: &RestClient, q: QueuedSend) -> Outcome {
         Ok(m) => Outcome::Sent(Box::new(m)),
         // Sent before (nobody heard back): the server keeps the first
         // message with this id.
-        Err(e) => match rest.get_message(&id).await {
-            Ok(there) if there.rid == rid => found(there),
+        Err(e) => match stored(rest, &rid, &id, LookUp::default()).await {
+            Ok(Some(there)) => found(there).into(),
             _ => Outcome::Failed(e.into()),
         },
     }
@@ -942,15 +707,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let tmid = tmid.as_deref();
             match outcome {
                 Outcome::Sent(m) => {
-                    s.cache.forget_queued(&id);
-                    // The server answers: the others need not wait long (one
-                    // of them may be what it fails on).
-                    s.cache.paused = None;
-                    let soon = chrono::Utc::now().timestamp_millis() + RETRY_FIRST_MS;
-                    for at in s.cache.retry.values_mut() {
-                        *at = soon.min(*at);
-                    }
-                    s.cache.unconfirmed.remove(&id);
+                    s.cache.queue.sent(&id, now_ms());
                     s.workspace.apply_message(*m);
                     // A poll queued offline: its option reactions now.
                     if let Some(task) = add_poll_reactions(s, id) {
@@ -958,37 +715,18 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     }
                 }
                 Outcome::Deleted => {
-                    s.cache.forget_queued(&id);
+                    s.cache.forget(&id);
                     s.workspace.discard_pending(&rid, tmid, &id);
                     crate::room::composer::poll_reactions_forget(&sid, &id);
                 }
                 Outcome::Failed(e) => {
                     tracing::warn!(error = %e, "queued message not sent");
-                    if e.error().may_have_arrived() {
-                        s.cache.unconfirmed.insert(id.clone());
-                    }
-                    let tries = s.cache.tries.get(&id).copied().unwrap_or(0);
-                    if e.error().is_passing()
-                        && *s.workspace.connection() != ConnectionState::Connected
-                    {
-                        // The connection went away meanwhile: it waits.
-                        s.workspace
-                            .mark_pending_waiting(&rid, tmid, &id, WaitFor::Connection);
-                    } else if retries(e.error(), tries) {
-                        // A blip (network, server overloaded): tried again
-                        // later, as it goes out with nobody watching.
-                        s.cache.tries.insert(id.clone(), tries + 1);
-                        let at = chrono::Utc::now().timestamp_millis()
-                            + retry_delay_ms(tries + 1, e.error());
-                        if matches!(e.error(), rocketchat::Error::RateLimited { .. }) {
-                            s.cache.paused = s.cache.paused.max(Some(at));
-                        }
-                        s.cache.retry.insert(id.clone(), at);
-                        s.workspace
-                            .mark_pending_waiting(&rid, tmid, &id, WaitFor::Connection);
-                    } else {
+                    let connected = *s.workspace.connection() == ConnectionState::Connected;
+                    let ServerCache { queue, .. } = &mut s.cache;
+                    let ws = &mut s.workspace;
+                    if !queue.failed(ws, &rid, tmid, &id, e.error(), connected, now_ms()) {
                         let scheduled = s.cache.scheduled.contains(&id);
-                        s.cache.forget_queued(&id);
+                        s.cache.forget(&id);
                         let error = e.send_text();
                         let pending = scheduled
                             .then(|| {
@@ -1257,7 +995,7 @@ pub fn tick_scheduled(s: &mut ServerState, now_ms: i64) -> Vec<String> {
 /// while encryption is off: it stays with the scheduled ones as missed, with
 /// the reason (`false`).
 pub fn send_scheduled(s: &mut ServerState, m: RcMessage) -> bool {
-    use crate::e2e::outgoing::{held_for, message_mode};
+    use crate::e2e::outgoing::{Mode, held_for, message_mode};
     let held = live(&s.workspace)
         && matches!(message_mode(&s.workspace, &m), Mode::Blocked)
         && held_for(&s.workspace, &m) == WaitFor::Encryption;

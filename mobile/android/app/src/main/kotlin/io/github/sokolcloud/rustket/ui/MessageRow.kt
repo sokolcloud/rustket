@@ -1228,7 +1228,8 @@ private fun InThreadLine(excerpt: String, onOpen: () -> Unit) {
 }
 
 /**
- * "Message not sent", why, and "Retry" / "Discard" (the desktop's failed row). Both take their own
+ * "Message not sent", why, and "Retry" / "Discard" (the desktop's failed row); of a message that is
+ * sent by itself what it waits for, and "Send now" / "Discard". Both take their own
  * button away: what they did is said, and the keyboard goes on to the row ([toRow]), after a
  * discard to the composer ([toField]), or to the next stop where there is none.
  */
@@ -1245,16 +1246,19 @@ private fun Failed(session: RoomSession, row: MessageRow, toRow: () -> Unit, toF
     val send by remember(timeline) { derivedStateOf { timeline.value?.header?.send } }
     val encrypts by remember(timeline) { derivedStateOf { timeline.value?.header?.encryption?.sending == SendEncryption.ENCRYPTED } }
     val lines = RowTexts.failed(row.delivery, send, encrypts, row.maybeSent)
-    val error = MaterialTheme.colorScheme.error
+    val waits = row.delivery is Delivery.Waiting
+    val color = if (waits) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(AppIcons.Error, contentDescription = null, tint = error, modifier = Modifier.size(14.dp))
+            Icon(if (waits) AppIcons.Clock else AppIcons.Error, contentDescription = null, tint = color, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(4.dp))
-            Text(tr(lines[0]), style = MaterialTheme.typography.labelMedium, color = error)
+            Text(tr(lines[0]), style = MaterialTheme.typography.labelMedium, color = color)
         }
         lines.getOrNull(1)?.let { Text(tr(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        Row {
-            TextButton(
+        // Under each other where the words are wide.
+        FlowRow {
+            val again = RowTexts.sendButton(row.delivery)
+            if (again != null) TextButton(
                 onClick = {
                     session.retrySend(row.id)
                     say(sending)
@@ -1262,7 +1266,7 @@ private fun Failed(session: RoomSession, row: MessageRow, toRow: () -> Unit, toF
                 },
                 enabled = row.id !in retrying,
             ) {
-                Text(str(R.string.room_timeline_retry))
+                Text(tr(again))
             }
             TextButton(
                 onClick = {

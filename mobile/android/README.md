@@ -2564,13 +2564,18 @@ helpers are in `ui/Common.kt`:
   kept as the text is,
   the text kept per room and user while the process lives and for the room on screen in the
   activity's saved state; the core's draft follows the field (`Room.set_draft`, the room list's
-  draft mark) when typing pauses (half a second), when the room is hidden or left and at once when
+  draft mark, in whose place "Not sent" or "Waiting for the connection" stands while
+  `RoomRow.unsent` says so: `RowRules.typedMark`) when typing pauses (half a second), when the room is hidden or left and at once when
   the field empties, and fills an empty field when the room opens. What is unsent outlives the
   process (`Rustket.setKeepUnsent(true)` in `RustketApp`, before the start; `docs/mobile.md`, What
-  is unsent): a message comes back as a failed row with its retry and "Delete" ("may have been sent"
+  is unsent): a message that waited comes back waiting and goes out by itself, one that had failed as a
+  failed row with its retry and "Delete" ("may have been sent"
   where `MessageRow.maybe_sent` says so), a draft from the core. Between the core's draft and the
   saved state's (`Composer.kept`): what was typed since wins, then the core's when it had been told
   of the saved text and holds it whole, else the saved text (being told is not being on the disk).
+  A message that is sent by itself (`Delivery.Waiting`; `docs/mobile.md`, Sent by itself) says what it
+  waits for in grey with a clock, with "Send now" and "Discard" (`RowTexts.failed`, `sendButton`); a screen
+  reader hears of it once (`FailedSaid`), and again when it failed for good.
   A command is told to the core before it is sent; its draft ends when the command starts, not with
   its answer, and one that fails is the draft again (the facade, also once the room is left). The saved state names the user, and comes back only to
   that one. A draft's quotes and a text over 32,000 characters are in the saved state only (the

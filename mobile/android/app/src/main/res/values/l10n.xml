@@ -96,6 +96,10 @@
     <string name="cache_updating">Showing saved data while connecting…</string>
     <string name="cache_updating_from">Showing data saved at %1$s while connecting…</string>
     <string name="cache_waiting_ask">Sent once you agree below to write unencrypted; lost when you quit the app</string>
+    <string name="cache_waiting_earlier">Sent automatically after the message before it</string>
+    <string name="cache_waiting_key">Waiting for the room\'s encryption key; sent automatically</string>
+    <string name="cache_waiting_key_plain">Waiting for the room\'s encryption key; “Send now” sends it unencrypted</string>
+    <string name="cache_waiting_retry">Could not be sent yet; tried again automatically</string>
     <string name="connection_connecting">Connecting…</string>
     <string name="connection_failed">Cannot connect: %1$s</string>
     <string name="connection_offline">Offline</string>
@@ -729,6 +733,9 @@
     <string name="mobile_room_spoiler">Spoiler — tap to reveal</string>
     <string name="mobile_room_task_done">Done</string>
     <string name="mobile_room_task_open">Not done</string>
+    <string name="mobile_room_waiting">Waiting for the connection</string>
+    <string name="mobile_room_waiting_count">Messages waiting to be sent: %1$s</string>
+    <string name="mobile_room_waiting_why">Sent automatically while the app is open</string>
     <string name="mobile_room_kind_group_direct">Group direct message</string>
     <string name="mobile_room_kind_private_team">Private team</string>
     <string name="mobile_room_mark_draft">Draft</string>
@@ -737,6 +744,7 @@
     <string name="mobile_room_mark_invited">Invitation</string>
     <string name="mobile_room_mark_mention">Mentions you</string>
     <string name="mobile_room_mark_muted">Notifications off</string>
+    <string name="mobile_room_mark_not_sent">Not sent</string>
     <string name="mobile_room_mark_thread">Unread messages in threads</string>
     <string name="mobile_room_mark_unread">Unread messages</string>
     <string name="mobile_rooms_collapsed">Collapsed</string>
@@ -1290,6 +1298,7 @@
     </plurals>
     <string name="room_timeline_unsupported_media">This file type can\'t be played here; save it instead</string>
     <string name="room_timeline_yesterday">Yesterday</string>
+    <string name="scheduled_send_now">Send now</string>
     <string name="search_clear">Clear</string>
     <string name="search_hint_title">Search messages</string>
     <string name="search_no_results">Nothing found</string>

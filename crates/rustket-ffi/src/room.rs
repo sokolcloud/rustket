@@ -488,14 +488,14 @@ impl Room {
             .await
     }
 
-    /// Sends a `Failed` message of this room again (nothing for one that is
-    /// still `Sending`); `InvalidArgument` for any other id. The room checks
+    /// Sends a `Failed` message of this room again, or a `Waiting` one now
+    /// (nothing for one that is still `Sending`); `InvalidArgument` for any other id. The room checks
     /// of `send` apply first: `Refused { RoomNotWritable }` when the room no
     /// longer accepts messages from the user, `EncryptionRequired` when nothing
     /// can be encrypted now, the person has to agree first
     /// (`SendAvailability::AskUnencrypted`), or the message was accepted for
     /// encryption and would go out readable, `Refused { CommandNotSent }` for a command text;
-    /// the message then stays `Failed`. The same whole text goes out again
+    /// the message then stays as it was. The same whole text goes out again
     /// (a quote reply with its links).
     ///
     /// The server is first asked for a message that may have arrived before

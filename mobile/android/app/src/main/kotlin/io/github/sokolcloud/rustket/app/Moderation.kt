@@ -372,7 +372,7 @@ object CollapseRules {
             if (row.reactions.isNotEmpty() || row.moreReactions > 0u) out += RowPart.REACTIONS
             if (inRoom && row.thread != null) out += RowPart.THREAD
         }
-        if (row.delivery is Delivery.Failed) out += RowPart.FAILED
+        if (row.delivery is Delivery.Failed || row.delivery is Delivery.Waiting) out += RowPart.FAILED
         return out
     }
 }

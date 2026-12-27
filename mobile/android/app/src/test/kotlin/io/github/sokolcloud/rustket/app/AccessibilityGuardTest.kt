@@ -268,6 +268,8 @@ class AccessibilityGuardTest {
     @Test
     fun whatTakesItsOwnButtonAwayIsSaid() {
         val failed = function(ui("MessageRow.kt"), "private fun Failed(")
+        // "Send now" in Russian at a large font leaves no room for the second button in a line.
+        assertTrue(failed.contains(Regex("""FlowRow \{\s+val again = RowTexts\.sendButton\(row\.delivery\)""")))
         assertTrue(failed.contains("session.retrySend(row.id)\n                    say(sending)\n                    toRow()"))
         assertTrue(failed.contains("val inField = toField()\n                    if (input.inputMode == InputMode.Keyboard && !inField) focus.moveFocus(FocusDirection.Next)\n                    session.discard(row.id)\n                    say(discarded)"))
         val line = function(ui("MessageRow.kt"), "fun MessageLine(")

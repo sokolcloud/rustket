@@ -70,6 +70,7 @@ pub mod room_list;
 pub mod scheduled;
 pub mod search;
 pub mod secrets;
+pub mod send_queue;
 pub mod service_sync;
 pub mod session;
 pub mod settings;

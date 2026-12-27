@@ -595,12 +595,12 @@ fn loaded_from_follows_the_pages_of_a_thread() {
     let th = open_thread(&s.account, THREADS, "p1", &obs).unwrap();
     let t = obs.wait_timeline("the first page", loaded);
     assert_eq!(t.loaded_from_ms, Some(p + 71_000));
-    // Stored, and the answer lost.
+    // Stored, and a proxy's page for an answer.
     let rooms = s.rooms.clone();
     s.mock
         .route_fn("POST", "/api/v1/chat.sendMessage", move |r| {
             rooms.send_reply(r);
-            Reply::cut()
+            Reply::raw(403, "text/html", "<p>")
         });
     let id = reply(&th, "sent long ago", false).unwrap();
     obs.wait_timeline("unsure", |t| row(t, &id).is_some_and(|r| r.maybe_sent));

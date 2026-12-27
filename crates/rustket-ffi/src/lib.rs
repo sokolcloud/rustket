@@ -99,7 +99,7 @@ pub use dto::push::{PushNote, PushNoteKind, PushState, PushStatus, PushTokenKind
 pub use dto::rich::{BlockKind, EmojiRef, MentionKind, MentionRef, RichText, TextBlock, TextSpan};
 pub use dto::room_list::{
     BadgeVariant, FoldedMark, Indicator, PreviewKind, RoomKind, RoomListPrefs, RoomListSnapshot,
-    RoomPreview, RoomRow, RoomSection, RoomSort, SectionKind,
+    RoomPreview, RoomRow, RoomSection, RoomSort, SectionKind, UnsentMark,
 };
 pub use dto::search::{
     LinkTarget, MessagePlace, MessageSearchSnapshot, Reveal, SearchClosedReason, SearchGroup,
@@ -115,7 +115,7 @@ pub use dto::timeline::{
     Asset, Author, Collapsed, Delivery, FollowState, ForwardedMessage, JoinOffer,
     MAX_UNREAD_THREADS, MessageBody, MessageRow, Participant, ReactionStub, RoomClosedReason,
     RoomHeader, RoomReading, SendAvailability, SendOptions, ThreadInfo, ThreadMark, ThreadSummary,
-    TimelineSnapshot, UploadAvailability,
+    TimelineSnapshot, UploadAvailability, WaitReason,
 };
 pub use dto::upload::{
     CutUpload, FailedUpload, FileOptions, FileToSend, UploadRow, UploadState, UploadsSummary,

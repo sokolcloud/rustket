@@ -2398,7 +2398,7 @@ fn a_retry_of_an_encrypted_message_finds_it() {
     w.mock
         .route_fn("POST", "/api/v1/chat.sendMessage", move |r| {
             rooms.send_reply(r);
-            Reply::cut()
+            Reply::raw(403, "text/html", "<p>")
         });
     let marker = "tarnwillow-6184";
     let id = send(&w.room, marker).unwrap();

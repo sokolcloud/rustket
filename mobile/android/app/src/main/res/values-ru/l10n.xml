@@ -96,6 +96,10 @@
     <string name="cache_updating">Показаны сохранённые данные, идёт подключение…</string>
     <string name="cache_updating_from">Показаны данные от %1$s, идёт подключение…</string>
     <string name="cache_waiting_ask">Отправится, когда вы ниже согласитесь писать без шифрования; пропадёт при выходе из приложения</string>
+    <string name="cache_waiting_earlier">Отправится автоматически после предыдущего сообщения</string>
+    <string name="cache_waiting_key">Ожидает ключа шифрования комнаты, отправится автоматически</string>
+    <string name="cache_waiting_key_plain">Ожидает ключа шифрования комнаты; «Отправить сейчас» отправит без шифрования</string>
+    <string name="cache_waiting_retry">Пока не удалось отправить, попытка повторится автоматически</string>
     <string name="connection_connecting">Подключение…</string>
     <string name="connection_failed">Не удаётся подключиться: %1$s</string>
     <string name="connection_offline">Нет соединения</string>
@@ -747,6 +751,9 @@
     <string name="mobile_room_spoiler">Спойлер — нажмите, чтобы показать</string>
     <string name="mobile_room_task_done">Выполнено</string>
     <string name="mobile_room_task_open">Не выполнено</string>
+    <string name="mobile_room_waiting">Ожидает подключения</string>
+    <string name="mobile_room_waiting_count">Сообщений ожидает отправки: %1$s</string>
+    <string name="mobile_room_waiting_why">Отправится автоматически, пока приложение открыто</string>
     <string name="mobile_room_kind_group_direct">Групповая переписка</string>
     <string name="mobile_room_kind_private_team">Приватная команда</string>
     <string name="mobile_room_mark_draft">Черновик</string>
@@ -755,6 +762,7 @@
     <string name="mobile_room_mark_invited">Приглашение</string>
     <string name="mobile_room_mark_mention">Вас упомянули</string>
     <string name="mobile_room_mark_muted">Уведомления выключены</string>
+    <string name="mobile_room_mark_not_sent">Не отправлено</string>
     <string name="mobile_room_mark_thread">Есть непрочитанные сообщения в тредах</string>
     <string name="mobile_room_mark_unread">Есть непрочитанные сообщения</string>
     <string name="mobile_rooms_collapsed">Свёрнуто</string>
@@ -1348,6 +1356,7 @@
     </plurals>
     <string name="room_timeline_unsupported_media">Этот тип файла нельзя воспроизвести; сохраните его</string>
     <string name="room_timeline_yesterday">Вчера</string>
+    <string name="scheduled_send_now">Отправить сейчас</string>
     <string name="search_clear">Очистить</string>
     <string name="search_hint_title">Поиск сообщений</string>
     <string name="search_no_results">Ничего не найдено</string>

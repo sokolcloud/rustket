@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its own, where any part can be selected, copied or shared.
 - Android app: a message's menu can pin and star it, mark the room unread from it, and
   forward it to another room or person.
+- Android app: a message written without a connection waits in its room and goes out by
+  itself, once and in order, when the connection is back and the app is open, also after
+  the app was closed and opened again. While it waits it can be sent now or deleted, and
+  the room list shows where a message waits or was not sent.
 - Desktop app: "Reply in direct message" in a message's menu opens the direct message
   with its author and quotes the message there. A draft in it stays.
 
@@ -75,6 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   filter of an encrypted room are no longer sent to the server; the panel says why
   there is no field. The same holds for a room that was encrypted, until you agree to
   unencrypted text in it, and the search over all rooms leaves such rooms out.
+- Desktop app: a message that arrived without the app hearing of it, and was deleted on
+  another device meanwhile, no longer comes back when the computer's clock is wrong.
 - Desktop app: "Direct message" on a person's card opens the conversation with exactly
   that person, also after a change of the user name, and says so when the account no
   longer exists.

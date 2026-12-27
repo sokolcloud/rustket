@@ -91,6 +91,14 @@ final class RoomListRulesTests: XCTestCase {
         }
     }
 
+    func testWhichMarkOfWhatWasTypedShows() throws {
+        let cases = try RoomListTable.read().typed
+        XCTAssertFalse(cases.isEmpty)
+        for test in cases {
+            XCTAssertEqual(RowRules.typedMark(test.unsent, hasDraft: test.draft), test.shows, test.name)
+        }
+    }
+
     /// A table that says more than is read here is not passed over.
     func testAnUnknownMemberOrWordFails() throws {
         let good = """
@@ -121,6 +129,13 @@ final class RoomListRulesTests: XCTestCase {
             _ = try JSONDecoder().decode(LinkCase.self, from: Data(json.utf8))
         }
         let row = "{\"rid\": \"R\", \"kind\": \"team\", \"roomName\": \"r\", \"name\": \"r\"}"
+        func typed(_ unsent: String, _ shows: String) throws {
+            let json = "{\"name\": \"n\", \"unsent\": \(unsent), \"draft\": false, \"shows\": \(shows)}"
+            _ = try JSONDecoder().decode(TypedCase.self, from: Data(json.utf8))
+        }
+        XCTAssertNoThrow(try typed("\"failed\"", "null"))
+        XCTAssertThrowsError(try typed("\"sent\"", "null"))
+        XCTAssertThrowsError(try typed("null", "\"muted\""))
         XCTAssertNoThrow(try link("{\"open\": \"R\"}", row))
         for wrong in ["\"open\"", "{\"close\": \"R\"}", "{\"open\": \"R\", \"x\": 1}", "{\"open\": null}"] {
             XCTAssertThrowsError(try link(wrong))

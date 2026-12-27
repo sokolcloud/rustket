@@ -62,7 +62,9 @@ final class RowRulesTests: XCTestCase {
         }
         XCTAssertEqual(marks([]), [])
         for mark in RowMark.allCases { XCTAssertEqual(marks([mark]), [mark]) }
-        XCTAssertEqual(marks(Set(RowMark.allCases)), RowMark.allCases)
+        // One mark of what was typed: failed, then waiting, then a draft.
+        XCTAssertEqual(marks(Set(RowMark.allCases)), [.favorite, .muted, .notSent, .encrypted, .invited])
+        XCTAssertEqual(marks([.waiting, .draft]), [.waiting])
     }
 
     func testEveryKindHasItsSymbol() {

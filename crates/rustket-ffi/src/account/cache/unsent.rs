@@ -9,9 +9,10 @@
 //!   failed write's hold is not waited for by a send or a suspension.
 //! - A message is on the disk before its request leaves and before the call
 //!   that sent it returns ([`gate`], at most [`GATE_WAIT`] on a slow disk).
-//! - What comes back is failed, whatever it was: nothing goes out by itself.
-//!   A message that may have arrived is marked so (`MessageRow.maybe_sent`)
-//!   and looked for before it is sent again.
+//! - A message that waited or was on its way comes back waiting, under the
+//!   rule of `rooms::sends`; one that failed for good or was left to the person
+//!   comes back failed. One that may have arrived is marked so
+//!   (`MessageRow.maybe_sent`) and looked for before it is sent again.
 //! - Of an encrypted room nothing is written: `outbox::persistable` and
 //!   `drafts::room_plaintext_on_disk` decide, asked at every write. An upload
 //!   leaves only its room there, without the file's name.
@@ -23,7 +24,7 @@ use std::time::Duration;
 use rustket_core::cache::drafts::room_plaintext_on_disk;
 use rustket_core::cache::outbox::persistable;
 use rustket_core::cache::{Batch, CachedDraft, Opened, OutboxEntry};
-use rustket_core::timeline::DeliveryState;
+use rustket_core::timeline::{DeliveryState, WaitFor};
 use tokio::sync::oneshot;
 
 use super::super::actor::{Actor, Cmd, Done, Reply};
@@ -42,6 +43,11 @@ pub(in crate::account) const MAX_MESSAGES: usize = 500;
 const MAX_MESSAGE_BYTES: usize = 4 << 20;
 /// Cut uploads kept until they are told (the newest).
 const MAX_CUT: usize = 100;
+
+/// Beside a message on the disk (`OutboxEntry::error`) that waits to be sent by
+/// itself. An earlier version wrote `queued` for one that may have arrived,
+/// without this word: such a one is failed.
+const WAITS: &str = "waits";
 
 /// How long a send waits for the disk, and a draft for the saved data.
 const GATE_WAIT: Duration = Duration::from_secs(2);
@@ -69,6 +75,16 @@ impl Cut {
     }
 }
 
+/// What is told of a message on the disk beside itself.
+#[derive(Clone, PartialEq, Eq)]
+struct Written {
+    id: String,
+    /// It may have arrived.
+    maybe: bool,
+    /// It waits to be sent by itself, or was on its way.
+    waits: bool,
+}
+
 /// A field of the account's cache state. No `Debug`: it names files.
 #[derive(Default)]
 pub(in crate::account) struct UnsentState {
@@ -76,8 +92,8 @@ pub(in crate::account) struct UnsentState {
     settled: bool,
     /// The host asked for it when the saved data was opened.
     on: bool,
-    /// The messages on the disk: id, and whether it may have arrived.
-    written: Vec<(String, bool)>,
+    /// The messages on the disk.
+    written: Vec<Written>,
     /// The uploads on the disk.
     written_cuts: Vec<Cut>,
     /// Written at the next look also without a change.
@@ -178,7 +194,11 @@ pub(super) fn restore(
     // Rows past the bounds, and those skipped here, go with the next write.
     actor.cache.unsent.written = outbox
         .iter()
-        .map(|e| (e.message.id.clone(), e.queued && e.maybe_sent))
+        .map(|e| Written {
+            id: e.message.id.clone(),
+            maybe: e.queued && e.maybe_sent,
+            waits: waits(e),
+        })
         .collect();
     let found = outbox.len();
     let mut left = Bounds::default();
@@ -190,6 +210,7 @@ pub(super) fn restore(
     kept.reverse();
     tracing::debug!(server = %actor.sid, found, kept = kept.len(), "unsent messages found");
     for e in kept {
+        let (maybe, waits) = (e.queued && e.maybe_sent, waits(&e));
         let m = e.message;
         let (id, rid, tmid) = (m.id.clone(), m.rid.clone(), m.tmid.clone());
         let ws = &mut actor.ws;
@@ -199,8 +220,12 @@ pub(super) fn restore(
             continue;
         }
         ws.add_pending(m);
-        ws.mark_pending_failed(&rid, tmid.as_deref(), &id, "not sent");
-        rooms::came_back(actor, &rid, &id, e.queued && e.maybe_sent);
+        if waits {
+            ws.mark_pending_waiting(&rid, tmid.as_deref(), &id, WaitFor::Connection);
+        } else {
+            ws.mark_pending_failed(&rid, tmid.as_deref(), &id, "not sent");
+        }
+        rooms::came_back(actor, &rid, &id, maybe, waits);
     }
     let c = &mut actor.cache;
     c.cache.restore_drafts(&mut actor.ws, drafts);
@@ -212,6 +237,10 @@ pub(super) fn restore(
     if !c.unsent.cut.is_empty() {
         actor.shared.notice(AccountNotice::UploadsCut);
     }
+}
+
+fn waits(e: &OutboxEntry) -> bool {
+    e.queued && e.error.as_deref() == Some(WAITS)
 }
 
 /// What is left of the messages' bounds.
@@ -268,47 +297,43 @@ pub(super) fn write(actor: &mut Actor) {
 fn messages(actor: &mut Actor, dirty: bool, batch: &mut Batch) {
     let ws = &actor.ws;
     let u = &mut actor.cache.unsent;
-    let on_disk: HashSet<&str> = u.written.iter().map(|(id, _)| id.as_str()).collect();
+    let on_disk: HashSet<&str> = u.written.iter().map(|w| w.id.as_str()).collect();
     let mut items: Vec<_> = ws.outbox_items().collect();
     items.sort_by(|a, b| (b.message.ts, &b.message.id).cmp(&(a.message.ts, &a.message.id)));
     let mut left = Bounds::default();
-    let mut kept: Vec<(&rustket_core::timeline::TimelineItem, bool)> = items
+    let mut kept: Vec<(&rustket_core::timeline::TimelineItem, Written)> = items
         .iter()
         .filter(|i| persistable(ws, &i.message, on_disk.contains(i.message.id.as_str())))
         .filter(|i| left.takes(&i.message.msg))
         .map(|i| {
-            let m = &i.message;
-            let maybe = i.state == DeliveryState::Sending
-                || rooms::may_have_arrived(&actor.rooms, &m.rid, &m.id);
-            (*i, maybe)
+            let id = i.message.id.clone();
+            let sending = i.state == DeliveryState::Sending;
+            let written = Written {
+                maybe: sending || rooms::may_have_arrived(&actor.rooms, &id),
+                waits: sending || i.is_waiting() && !i.needs_user(),
+                id,
+            };
+            (*i, written)
         })
         .collect();
     kept.reverse();
-    let same = kept.len() == u.written.len()
-        && kept
-            .iter()
-            .zip(&u.written)
-            .all(|((i, maybe), (id, was))| i.message.id == *id && maybe == was);
-    if same && !dirty {
+    let written: Vec<Written> = kept.iter().map(|(_, w)| w.clone()).collect();
+    if written == u.written && !dirty {
         return;
     }
-    let written: Vec<(String, bool)> = kept
-        .iter()
-        .map(|(i, maybe)| (i.message.id.clone(), *maybe))
-        .collect();
     // Still waiting, but no longer to be on the disk.
-    let kept_ids: HashSet<&str> = written.iter().map(|(id, _)| id.as_str()).collect();
+    let kept_ids: HashSet<&str> = written.iter().map(|w| w.id.as_str()).collect();
     batch.scrub |= items.iter().any(|i| {
         let id = i.message.id.as_str();
         on_disk.contains(id) && !kept_ids.contains(id)
     });
     batch.outbox = Some(
         kept.into_iter()
-            .map(|(i, maybe)| OutboxEntry {
+            .map(|(i, w)| OutboxEntry {
                 message: i.message.clone(),
-                queued: maybe,
-                maybe_sent: maybe,
-                error: None,
+                queued: w.maybe || w.waits,
+                maybe_sent: w.maybe,
+                error: w.waits.then(|| WAITS.to_owned()),
                 send_at: None,
                 scheduled: false,
                 reactions: Vec::new(),
@@ -506,9 +531,11 @@ impl Rustket {
     /// On, the messages on their way or failed, the drafts (`Room.draft`)
     /// and the names of unfinished uploads stand in the account's saved data,
     /// never those of an encrypted room (of an upload there only its room).
-    /// At the next start the messages are back in their rooms as `Failed`
-    /// (`MessageRow.maybe_sent` when one may have arrived), for `retry_send`
-    /// or `discard`: nothing is sent by itself. At most the newest 500
+    /// At the next start the messages are back in their rooms: one that waited
+    /// or was on its way as `Waiting`, sent by itself once the rooms are up to
+    /// date (looked for first when it may have arrived); one that had failed as
+    /// `Failed` (`MessageRow.maybe_sent` when it may have arrived), for
+    /// `retry_send` or `discard`. At most the newest 500
     /// messages and 4 MiB of text of an account are kept, and drafts of at
     /// most 32,000 characters and 1 MiB in all. `send` and `retry_send`
     /// answer once the message is on the disk (after at most 2 seconds).

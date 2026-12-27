@@ -285,11 +285,16 @@ private struct RowBuilding {
             time: context.formats.time(row.tsMs) ?? "", marks: Self.marks(row, context.texts))
     }
 
+    private static func isWaiting(_ row: MessageRow) -> Bool {
+        if case .waiting = row.delivery { true } else { false }
+    }
+
     private static func marks(_ row: MessageRow, _ texts: Texts) -> [MessageMark] {
         let marks: [(MessageMark.Kind, Bool, LocalizedText)] = [
             (.encrypted, row.encrypted != nil, L10n.e2e_encrypted_message),
             (.edited, row.edited, L10n.room_render_edited),
             (.sending, row.delivery == .sending, L10n.mobile_room_sending),
+            (.sending, isWaiting(row), L10n.mobile_room_waiting),
         ]
         return marks.filter(\.1).map { MessageMark(kind: $0.0, words: texts.resolve($0.2)) }
     }

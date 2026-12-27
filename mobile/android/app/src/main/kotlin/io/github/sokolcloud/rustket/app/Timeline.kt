@@ -10,6 +10,7 @@ import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.RoomRow
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
+import io.github.sokolcloud.rustket.ffi.WaitReason
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -264,7 +265,7 @@ object RowTexts {
         if (more == 0u) null else text("mobile.room.more_reactions", "count" to more.toString())
 
     /**
-     * A failed row's lines: "not sent" and why, or that alone when no reason is known, as after a
+     * An unsent row's lines. Of a failed one: "not sent" and why, or that alone when no reason is known, as after a
      * restart ([send]: the room's header now; [encrypts]: what is sent there now goes out encrypted).
      * A message accepted encrypted never goes out otherwise.
      * [maybe] (`MessageRow.maybe_sent`): the server may have it, so it is never said to be not sent.
@@ -283,6 +284,20 @@ object RowTexts {
                 },
             )
         }
+        // Not an error: it goes out by itself.
+        is Delivery.Waiting -> when (delivery.reason) {
+            WaitReason.CONNECTION -> listOf(text("mobile.room.waiting"), text("mobile.room.waiting_why"))
+            WaitReason.EARLIER -> listOf(text("cache.waiting_earlier"))
+            WaitReason.NEXT_TRY -> listOf(text("cache.waiting_retry"))
+            WaitReason.ENCRYPTION -> listOf(text("cache.waiting_key"))
+            WaitReason.ROOM_KEY -> listOf(text("cache.waiting_key_plain"))
+        }
         Delivery.Sending, Delivery.Sent -> emptyList()
+    }
+
+    /** The button that sends an unsent row now; null: its room takes nothing until its keys are there. */
+    fun sendButton(delivery: Delivery): LocalizedText? = when (delivery) {
+        is Delivery.Waiting -> text("scheduled.send_now").takeIf { delivery.reason != WaitReason.ENCRYPTION }
+        else -> text("room_timeline.retry")
     }
 }

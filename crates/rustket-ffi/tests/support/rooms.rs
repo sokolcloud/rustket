@@ -247,7 +247,7 @@ pub struct RoomsMock {
     pub history_fail: AtomicUsize,
     /// Holds the next history reply until the gate opens.
     pub history_gate: Mutex<Option<Gate>>,
-    /// Fails the next n `chat.sendMessage` requests (500).
+    /// Refuses the next n `chat.sendMessage` requests (400).
     pub send_fail: AtomicUsize,
     pub send_gate: Mutex<Option<Gate>>,
     /// Fails the next n `subscriptions.read` requests (500).
@@ -392,7 +392,7 @@ impl RoomsMock {
     pub fn send_reply(&self, r: &super::mock_rc::Request) -> Reply {
         let gate = self.send_gate.lock().unwrap().take();
         let reply = if take_one(&self.send_fail) {
-            server_error("sending is broken")
+            Reply::json(400, json!({"success": false, "error": "error-not-allowed"}))
         } else {
             let m = &r.json()["message"];
             let now = RcDate::now().timestamp_millis();
@@ -835,6 +835,11 @@ pub fn row<'a>(t: &'a TimelineSnapshot, id: &str) -> Option<&'a MessageRow> {
 /// The first page is in: 50 rows, nothing loading.
 pub fn first_page(t: &TimelineSnapshot) -> bool {
     !t.loading_before && !t.rows.is_empty()
+}
+
+/// Message `id` waits to be sent by itself.
+pub fn waits(t: &TimelineSnapshot, id: &str) -> bool {
+    row(t, id).is_some_and(|r| matches!(r.delivery, Delivery::Waiting { .. }))
 }
 
 pub fn is_sent(t: &TimelineSnapshot, id: &str) -> bool {

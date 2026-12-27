@@ -1718,8 +1718,8 @@ interface CommandMark {
     }
 }
 
-/** Whether a failed row still is. */
+/** Whether a row that failed or waits still does. */
 object RetryRules {
     fun stillFailed(snapshot: TimelineSnapshot?, id: String): Boolean =
-        snapshot?.rows?.firstOrNull { it.id == id }?.delivery is Delivery.Failed
+        snapshot?.rows?.firstOrNull { it.id == id }?.delivery.let { it is Delivery.Failed || it is Delivery.Waiting }
 }

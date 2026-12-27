@@ -106,7 +106,8 @@ enum Records {
             encrypted: marks.contains(.encrypted), invited: marks.contains(.invited), hasDraft: marks.contains(.draft),
             dmStatus: status, lastActivityMs: 1000,
             preview: preview.map { RoomPreview(kind: .text, text: L10n.mobile_text(text: $0), tsMs: 1000) },
-            read: !indicator.marked)
+            read: !indicator.marked,
+            unsent: marks.contains(.notSent) ? .failed : marks.contains(.waiting) ? .waiting : nil)
     }
 
     static func asset(_ text: String = "", type: String? = "image/png", letter: LetterAvatar? = nil) -> Asset {

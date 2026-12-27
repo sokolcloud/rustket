@@ -114,8 +114,9 @@ object SpokenRules {
         if (rows.size == 1) {
             RowTexts.failed(rows.first().delivery, send, maybe = rows.first().maybeSent).joinToString(": ", transform = resolve)
         } else {
-            val (maybe, not) = rows.partition { it.maybeSent }
-            listOf("mobile.room.not_sent_count" to not.size, "mobile.room.maybe_sent_count" to maybe.size)
+            val (waiting, failed) = rows.partition { it.delivery is Delivery.Waiting }
+            val (maybe, not) = failed.partition { it.maybeSent }
+            listOf("mobile.room.not_sent_count" to not.size, "mobile.room.maybe_sent_count" to maybe.size, "mobile.room.waiting_count" to waiting.size)
                 .filter { it.second > 0 }
                 .joinToString(", ") { (key, n) -> resolve(text(key, "count" to n.toString())) }
         }
@@ -534,7 +535,8 @@ class ArrivalsSaid {
  * The messages whose sending failed and was not said yet, kept with the room's session (a
  * rotation keeps it). A failure counts also when the row was never seen on its way (offline a
  * send fails in milliseconds, and the timelines in between are skipped): what is failed and not
- * known as failed. The first timeline only fills what is known. [next] on the main thread.
+ * known as failed. One that waits to be sent by itself is said once, however often it is tried.
+ * The first timeline only fills what is known. [next] on the main thread.
  */
 class FailedSaid {
     /** The place of a timeline in its room's changes. */
@@ -545,6 +547,8 @@ class FailedSaid {
 
     /** The failures known, and the timeline each was first seen in. */
     private var known: Map<String, At>? = null
+    /** The rows that waited: said, and never again. */
+    private var waited: Set<String> = emptySet()
     private val retryFlow = MutableStateFlow<Map<String, Retry>>(emptyMap())
 
     /** The retries not judged yet: [next] is asked again when one comes (its failure may be on screen already). */
@@ -574,8 +578,11 @@ class FailedSaid {
         val on = t.rows.mapTo(HashSet()) { it.id }
         val said = if (old == null) failed else new
         known = old.orEmpty().filterKeys { id -> id !in on || failed.any { it.id == id } } + said.associate { it.id to now }
+        val waiting = t.rows.filter { it.delivery is Delivery.Waiting }
+        val newlyWaiting = if (old == null) emptyList() else waiting.filter { it.id !in waited }
+        waited = waited + waiting.map { it.id }
         if (judged.isNotEmpty()) retryFlow.update { all -> all.filterNot { (id, r) -> judged[id] == r } }
-        return new
+        return new + newlyWaiting
     }
 
     private fun at(t: TimelineSnapshot) = At(t.epoch, t.version)

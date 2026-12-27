@@ -4,7 +4,8 @@ use crate::i18n::t;
 use iced::Task;
 use rocketchat::models::{OutgoingMessage, RoomType};
 pub(super) use rustket_core::permissions::{can_join, needs_join_code};
-use rustket_core::timeline::{DeliveryState, TimelineItem, WaitFor};
+use rustket_core::send_queue;
+use rustket_core::timeline::{DeliveryState, WaitFor};
 use rustket_core::{ServerId, Workspace};
 use rustket_ui::widget::BannerKind;
 
@@ -479,11 +480,8 @@ pub(super) fn apply_send_result(
                 ws.note_unanswered(id);
             }
             if e.error().is_passing() {
-                if matches!(e.error(), rocketchat::Error::RateLimited { .. }) {
-                    let wait = crate::cache::retry_delay_ms(1, e.error());
-                    ws.note_send_pause(chrono::Utc::now().timestamp_millis() + wait);
-                }
-                ws.mark_pending_waiting(rid, tmid, id, WaitFor::Connection);
+                let now = chrono::Utc::now().timestamp_millis();
+                send_queue::failed_in_passing(ws, rid, tmid, id, e.error(), now);
             } else {
                 ws.mark_pending_failed(rid, tmid, id, &e.send_text());
             }
@@ -520,28 +518,10 @@ pub fn orphan_result(m: Message, server: &ServerId, rid: &str, ws: &mut Workspac
 /// unsent messages (`crate::cache`) while there is no session to send it with,
 /// and behind an earlier message of its room that is there or on its way, so
 /// that one whose connection breaks does not arrive after it; behind one on its
-/// way it goes out as soon as that one is sent ([`Workspace::note_behind`]). (In
-/// a room whose key is missing while the server allows plaintext nothing is held
-/// back: what waits there waits for the user. Nor is it by a message that waits only
-/// because it was written for an encrypted room.)
+/// way it goes out as soon as that one is sent ([`Workspace::note_behind`]).
 fn send_new(ctx: &mut UpdateCtx<'_>, m: rocketchat::models::Message) -> Task<Message> {
-    let ws = &*ctx.workspace;
-    let ahead = |i: &&TimelineItem| {
-        i.message.rid == m.rid
-            && (i.is_waiting() && !crate::e2e::outgoing::held_by_seal(ws, &i.message)
-                || i.state == DeliveryState::Sending
-                    && outbox_sending(ctx.server_id, &i.message.id))
-    };
-    let open = matches!(
-        crate::e2e::outgoing::mode(ws, &m.rid),
-        crate::e2e::outgoing::Mode::Unencrypted
-    );
-    let last = ws
-        .outbox_items()
-        .filter(|_| !open)
-        .filter(ahead)
-        .max_by_key(|i| (i.message.ts, &i.message.id))
-        .map(|i| i.message.id.clone());
+    let sid = ctx.server_id;
+    let last = send_queue::ahead_of(ctx.workspace, &m, |id| outbox_sending(sid, id));
     ctx.workspace.add_pending(m.clone());
     if last.is_some() || ctx.session.is_none() {
         let waiting = if let Some(last) = last {

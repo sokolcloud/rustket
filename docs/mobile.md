@@ -1321,7 +1321,8 @@ the notice.
 - `send(text, options)` sends as the desktop's composer does
   (`rustket_core::compose`, which the desktop's composer uses too) and
   returns the message id at once; the row is `Sending` in the timeline
-  published before it returns, then `Sent` or `Failed { error }` under the
+  published before it returns, then `Sent`, `Waiting { reason }` (sent by
+  itself later, next item) or `Failed { error }` under the
   same id. The text is trimmed and an unclosed code block closed. A text
   the desktop takes for a slash command (`/name …` after trimming) is never
   posted: `Refused { CommandNotSent }`, keep the text in the field and,
@@ -1344,11 +1345,50 @@ the notice.
   no slash command (`Room.run_command` does, Running a slash command
   below). Not done here, unlike the desktop: mention groups, the
   confirmation before `@all`/`@here`. Sends use the account's REST client,
-  not the session: they go out while the session reconnects or the app is
-  suspended, and settle after the room is closed. `retry_send(id)` sends a
+  not the session: one that is on its way goes on while the session
+  reconnects or the app is suspended, and settles after the room is closed. `retry_send(id)` sends a
   `Failed` message again under the same id with the same whole text (the
   room checks apply first); `discard(id)` removes a `Failed` or `Sending`
   row (one on its way may still arrive).
+- **Sent by itself.** A message that cannot go out now waits and is sent
+  without the person, by the desktop's rule (`rustket_core::send_queue`, which
+  the desktop's queue uses too; the facade's part is
+  `crates/rustket-ffi/src/account/rooms/sends.rs`, run at the end of every
+  batch of the account's actor).
+  - It waits (`Delivery::Waiting { reason }`) when it is written over saved
+    data (`Connection`), behind an earlier message of its room that waits
+    (`Earlier`), or when its send failed in passing: no connection, a time-out,
+    a lost answer, a 5xx, a rate limit (`Error::is_passing`). One written while
+    an earlier one of its room is on its way shows `Sending` and follows it.
+    Anything else the server says is `Failed` at once and is not repeated.
+  - It goes out once the session is connected and the rooms are up to date since
+    (`Workspace::is_up_to_date`): the oldest of a room first, one of a room at a
+    time, replies of its threads among them, at most four rooms at once. One that
+    may have arrived is looked for first (below), also one whose send began on
+    an earlier connection and has no answer when the rooms are up to date.
+  - One that failed in passing while connected goes out again at once, then
+    after 15 s and twice as long each time up to 5 minutes (`NextTry`), and is
+    `Failed` when the try after the fifth pause failed; a rate limit holds
+    what goes out by itself in every room for the server's time. A reconnect starts the count again. There is
+    no limit of age: a message written long ago goes out like any other.
+  - Whether it goes encrypted is decided when its turn comes: into a room
+    that was encrypted meanwhile never readable. It waits for the keys
+    (`Encryption`; `RoomKey` where the server allows unencrypted messages: then
+    `retry_send` sends it readable, on the person's word only). While the room
+    asks (`SendAvailability::AskUnencrypted`), and for one accepted encrypted in
+    a room whose encryption is off, the row is `Failed` with
+    `EncryptionRequired`; it goes out by itself once the person agreed, one
+    accepted encrypted only when the room encrypts again.
+  - `retry_send` sends a waiting one now, `discard` deletes it. While the app
+    is suspended none starts; only one that was written behind a message on
+    its way follows that one. The next `resume` sends the rest. There is no
+    background work for it: promise no more than "while the app is open".
+  - Uploads, commands, edits, reactions and deletions do not wait like this.
+- `RoomRow.unsent` marks the room in the list, for the room and its threads,
+  in every phase and over saved data too: `Failed` when a message needs the
+  person, else `Waiting` when one is sent by itself, else `None` (nothing, or
+  only messages on their way). It stands in the place of the draft mark
+  (`typed` in Rule tables); unread filters and the account switcher do not use it.
 - Whether a failed message may have arrived is `MessageRow.maybe_sent`, and
   only that: the kind of the error does not tell (a connection never made
   and a lost answer are both `Network`). `true` beside `Failed` when an
@@ -1366,7 +1406,7 @@ the notice.
   could not be read.
   - A certain failure after an uncertain one leaves the flag `true`: the
     earlier attempt may have arrived. The ids are kept beside the errors
-    (`RoomsState::unsure`), also while a retry runs, as long as the message
+    (`SendQueue::unconfirmed`), also while a retry runs, as long as the message
     is pending. The server's copy, from the stream, a page or a sync, turns
     the row `Sent` at any time; `discard`, the end of the room and of the
     session forget it.
@@ -1383,9 +1423,9 @@ the notice.
     when that time is ahead of the phone's clock), each for at most 10 s.
     There: the row is `Sent`, with the text it has there now. Deleted since:
     the row goes, where a second send would bring the message back. The
-    server cannot be asked: the retry fails with that error and nothing went
+    server cannot be asked: the message waits for its next try and nothing went
     out. Else it is sent. Discarded meanwhile, it does not go out any more
-    (`RoomsState::going`). A deletion that could not be looked up does not
+    (`sends::Going`). A deletion that could not be looked up does not
     stop the retry. While `saved_data` is set a retry is refused with
     `Network`: saved rooms do not know yet whether one was encrypted since.
   - A retry sends the same id, and the server keeps one message per id: it
@@ -2406,8 +2446,8 @@ so that a cold start without a network shows the room list at once
   is shown as it is. Rooms open from the saved list like any other room.
   While `saved_rows` is set, show the rows (not a spinner for the first
   page), say they are saved, and show no unread bar. Calls that need the
-  server fail with their usual errors while it cannot be reached: a send
-  shows a failed row with retry; nothing is sent by itself later.
+  server fail with their usual errors while it cannot be reached; a message
+  waits and goes out by itself (Sent by itself, above).
 - Reading: nothing is marked read from saved data. While the account shows
   saved data (`saved_data`) no automatic mark goes out. While a room or
   thread timeline shows saved rows (`saved_rows`), `message_shown` on it is
@@ -2486,9 +2526,12 @@ is.
   leaves and before `send` or `retry_send` returns; a disk that takes longer
   than 2 s is not waited for. The row itself may be published as `Sending` a
   moment earlier. The draft the text came from goes in the same transaction.
-- At the next start they are back in their rooms at their time, all `Failed`
-  with `Refused { NotSent }`, one whose attempt had not ended or ended without
-  the server's word with `maybe_sent`. Nothing goes out by itself.
+- At the next start they are back in their rooms at their time. One that
+  waited, or was on its way, is `Waiting` and goes out by the same rule, looked
+  for first when it may have arrived. One that had failed, or that the room's
+  question held, is `Failed` with `Refused { NotSent }` (`maybe_sent` as it
+  was) and stays with the person; so is every row an earlier version of the
+  app left (it wrote no word on waiting, `unsent::WAITS`).
   `retry_send` and `discard` do what they always do. They come with the saved
   data, before or after the first load, whichever is first.
   Such a row may be older than the loaded pages and stay on top of them: a
@@ -2524,7 +2567,7 @@ is.
   read brings the numbers of the disk a moment later.
 - `Account.unsent() -> Unsent { messages, drafts, files }`: what `logout` or
   `Rustket.remove_server` would delete now, for the question before it, counted
-  where `lost` is: messages on their way or failed, rooms and threads with a
+  where `lost` is: messages on their way, waiting or failed, rooms and threads with a
   draft, uploads waiting, running or failed, those of encrypted rooms too. It
   changes nothing and answers in every phase, zeros when nobody is signed in.
   While the saved data is still being read it answers after that read, as
@@ -4469,8 +4512,8 @@ read when the call is made:
 - The yes sends nothing that was accepted encrypted: such a row's
   `retry_send` stays `EncryptionRequired`, such a file stays `Failed`. A file
   accepted as it is that failed on the question (`UploadRow.asks`) starts
-  again by itself. The facade keeps no other text waiting: a row fails or is
-  sent, and the person retries it.
+  again by itself. A message that waits and was not accepted
+  encrypted goes out by itself then.
 - The person's own `Room.set_encrypted(false)` is the answer for that
   switch-off once the server took it (its confirmation says what follows);
   `set_encrypted(true)` and a room created encrypted count as encrypted from
@@ -6832,6 +6875,7 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `browser_login.rs` | OAuth, SAML, CAS and the web-app login, every `LinkOutcome`, confirmations (also as `LoginScreen.confirmation`), polls (also across a suspension), no link or token in snapshots or logs |
 | `rooms.rs` | Opening, live messages, paging, sending, retry and discard, `maybe_sent` (which ends of a send leave it open; a lost answer and then the stream's copy, a refused retry that finds the message, finds it deleted, finds none, gets an unclear answer or none within 10 s, a retry refused by a filter's page, a deletion heard by an event, a list of ids or a sync, a certain failure, other rows published during the retry, a discard in each state, a sign-out; in a thread), reading (rule A), groups (`follows_previous` after a page above and after a changed `Message_GroupingPeriod`, a new `revision` on the changed rows only), room ends, two handles on a room, assets, what a resync's room sync asks from (messages written while the session was down or the app suspended, with a live message or an own send before the resync; a quiet reconnect asks from the last live message); pages that show nothing asked by themselves at most 200 in a row (a history of thread replies only, after a `load_older` and after the first page), each call answered, and runs of 60 such pages passed as before the bound (a room whose newest 60 pages are hidden opens with rows; one `load_older` passes 60 hidden pages under ten rows) |
 | `reading.rs` | Rule B of reading: the wait for the first unread message (forty unread in a list that opens at the bottom, rows on both sides of it, unread older than the page until `load_older` brought it, a hidden or deleted first unread), reports (pending rows, hidden handles, older rows), when the range starts over (hiding, a changed first unread, a suspension, a reconnect, a resync that filled in messages or replaced the timeline, also on both sides of the newest report, after it, and with an older first unread that stays, reports handled before and after it, a reconnect while a resume is caught up; not for a second handle, at the end of a resync that brought nothing, nor at the ready event after a resume; a first unread seen before a gap was filled stays seen; a "mark unread" made elsewhere over rows reported or on screen), the snapshot's `viewing` (a layout from before a resync reported after it, also with the user's own message and in a read room, an unknown number, a reconnect that missed nothing or one message, the first reports of a viewing handled after its resync or after a live burst, a message sent late above a row on screen, an older page that keeps the number, a jump beside a second handle, two messages of one millisecond), a failed explicit mark (tried again by itself, not over messages that came later), a mark in flight across a restart that fails, a failed mark tried again after an unrelated subscription change or before the earlier mark's last seen time came, a "mark unread" made elsewhere (also from a first unread seen before), new messages (also during a mark, and a subscription change that comes before its message, as Rocket.Chat sends it, also after a mark that failed), the wait while the room catches up after a reconnect or a resume (also for a room opened meanwhile, a first page in flight across it, a catch-up started during a sync, a `load_older` page meanwhile, an import during the reload after a failed message sync), a failed message sync (the timeline loaded again), the question to the server about an unread state no loaded row explains (a message deleted before the room was opened, an unread count with nothing behind it, the user's own rename, the message the answer brings, a failed question asked again at the next sync and not before, a second unread state while a question runs, the room hidden meanwhile, none for a mark sent from here, the user's own messages explaining nothing, an unread count answered with nothing and marked later (its message deleted after the answer, answered while hidden, during a catch-up or with a replaced timeline), a failed question asked again when shown and for a later state, none while hidden, an answer filling in below the newest report, an old answer after a reopen, a favourite toggled meanwhile; the three-second wait before it, with the tests' clock: a message within it, its end, a second state, hiding the room, a favourite, a busy room the user reads along), a resume, an explicit mark, rooms without a last seen time (also with a first page that is slow or failed) or a shown unread message, an empty open room in the resync's room syncs, the rule switched while a room is open, rule A not waiting for a catch-up |
+| `waiting.rs` | Sent by itself: written offline in two rooms and a thread, one of a room at a time, an answer lost, refused, suspended before the reconnect, a room encrypted meanwhile, a rate limit, discarded while waiting and while looked for, a sign-out (`unsent.rs`: over the end of the process) |
 | `messages.rs` | What a row carries and how a message is sent: every attachment kind the dev server produced (`tests/fixtures/f1/`, over REST and over the room stream: images with and without a caption (its markdown parsed), a file, audio, video, quotes, a quote of a quote and of a picture, a link preview, a removed file; addresses absolute, of this server and without credentials, no inline preview), reaction keys and a custom emoji's picture, `can_react`, the ephemeral mark, `first_page_loaded` under an own send, slash commands never posted (also with quotes, before the room's rules), escaped slashes and closed code blocks, the limit on the final text, quote replies as the server gets them (one and two quotes, a channel and a direct message, with and without `Site_Url`, a `Site_Url` without a scheme ignored), quotes refused (an unknown id, another open room's message, a pending one, this room's system, removed, undecrypted and ephemeral rows), a failed quote reply retried with the same text, server refusals without text (send and history page, also in their log lines; the account stays signed in) |
 | `host_fields.rs` | What the first Android screens had to guess: the list's `loaded` (a held load, a server without rooms, a reconnect, a sign-out), folded marks under both schemes (a room that hides its unread state), `room_name` (a channel and a direct message shown by their full names), `AccountInfo.server_version` (probe, the first load, session, sign-out), the reading state and `first_unread_id` (each row, a mark, a new message, a state changed after a mark, a room unread by its threads, rule A also hidden), drafts, `AvatarChanged.discussions` (also by a subscription's `prid`), the debug lines of automatic marks, no address in a network or history error |
 | `threads.rs` | Threads (F4 part 1): opening by a parent, by a reply (the parent fetched after the answer) and by an unknown id (fetched before it), the refusals in their order (a 300-byte id or `tmid`, Rocket.Chat's bare 400, another room, `error-not-allowed`, a proxy's 403, a rate limit, a failed own message, an unknown room, threads off), the checks again after the fetch (threads turned off, the room removed, a sign-out), a cancelled open, the room kept open under a thread and after its last room handle, pages and their retry, parent fetch errors that keep the thread and the answers that end it, `load_older` retrying the parent, a live reply in the thread and the room row's summary, replies with and without `also_to_room` (and a quote of the parent), a failed reply retried from either handle and discarded, a deleted reply and a removed parent, L13b (an own parent kept when the delete's read-back fails), room ends and sign-outs ending threads, two handles on one thread, `mark_read` (one `chat.readThread` at a time), the read rule (each of rows (a) to (e), the state armed on a listing and re-armed on an `lr` move, accounted for only by a read sent after it: an ordinary reply costs one question and one mark, an unread thread opened costs only its first page (also with the parent's `tlm` ahead), a first page asked before the listing does not count, a reply with or before its listing and after a resume, a reply held back by the preview parser and overtaken by a later one, the own reply or live, the replies a question fills in below the report waiting for their report (each of two; not the user's own, one above the report, any with nothing reported; not settled by a hidden handle; dropped when deleted, when the thread is unlisted, at a suspension and at a new viewing), a first page below a live report not waited for, a `load_older` page no read, an answer before a re-arm, a pending reply's report, a parent's `tlm` ahead asked about once (also after the guard), the question: its spacing (a whole grace period, also after a failed one and after one its timer sent), at once when explained, one at a time, none while a mark is in flight, its grace period kept across re-arms, ended by its own timer, none while hidden or catching up, its answer kept to its thread, a failed one retried only at an occasion, the guard until the subscription changes, the retries of a failed mark, viewings that start over when shown again, at a reconnect and a suspension, the snapshot's `viewing` across a reconnect with and without a missed reply, reports of hidden handles, no room mark from a thread), the dev server's payloads (`tests/fixtures/f4/`), no reply text or name in logs (the rule's lines included) or errors; a page that added no reply (a server that repeats a page) asking nothing by itself, a page the core dropped (a loaded reply deleted while it was out, also the first page) asked again, and hidden replies asked at most 200 in a row, each call answered |
@@ -8232,6 +8276,11 @@ into both readers with the table.
   line or null; `retry` whether the line has the button. The texts' arguments
   are not in the table.
 
+`typed`, the mark of what the person typed in a room
+(`RowRules.typedMark`): `unsent` (`RoomRow.unsent`: null, `"waiting"` or
+`"failed"`) and `draft` (`has_draft`); `shows`: null, `"draft"`, `"waiting"` or
+`"notSent"`.
+
 `time`, in which form a room's time is shown (`RoomTime.format`):
 
 - `at`, `now`: always `yyyy-MM-ddTHH:mm:ss+HH:MM` (or `-HH:MM`), never `Z` or
@@ -8743,9 +8792,10 @@ again comes with another `viewing`, which asks for the rows on screen
   room timelines only, so a thread timeline that the failed write carried
   is saved again only at that thread's next change (a kill before it shows
   the thread's older saved rows, or none).
-- Offline cache, not built: a message written while the server cannot be
-  reached is not sent later by itself (the failed row offers retry, also at
-  the next start for a host that keeps what is unsent); pictures and avatars are not saved (a saved room shows letter
+- Messages that wait are not sent while the app is in the background: no
+  service and no wake-up (Sent by itself). Files
+  are not sent by themselves either.
+- Offline cache, not built: pictures and avatars are not saved (a saved room shows letter
   avatars and a picture's "did not load" tile); the thread list and the room
   list's thread data are not saved; search does not read saved messages; the
   saved data is not encrypted (Offline cache); there is no control to delete

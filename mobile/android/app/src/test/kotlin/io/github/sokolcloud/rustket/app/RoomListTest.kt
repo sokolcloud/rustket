@@ -26,6 +26,7 @@ import io.github.sokolcloud.rustket.ffi.SectionKind
 import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.ffi.TextLabel
 import io.github.sokolcloud.rustket.ffi.TextValue
+import io.github.sokolcloud.rustket.ffi.UnsentMark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -133,7 +134,14 @@ class RoomListTest {
         assertEquals(listOf(RowMark.ENCRYPTED), RowRules.look(row("r", encrypted = true)).marks)
         assertEquals(listOf(RowMark.INVITED), RowRules.look(row("r", invited = true)).marks)
         val all = row("r", favorite = true, muted = true, draft = true, encrypted = true, invited = true)
-        assertEquals(RowMark.entries.toList(), RowRules.look(all).marks)
+        assertEquals(RowMark.entries - setOf(RowMark.NOT_SENT, RowMark.WAITING), RowRules.look(all).marks)
+        // What was not sent stands where the draft does, and in its stead.
+        for ((unsent, mark) in listOf(UnsentMark.FAILED to RowMark.NOT_SENT, UnsentMark.WAITING to RowMark.WAITING)) {
+            assertEquals(
+                listOf(RowMark.FAVORITE, RowMark.MUTED, mark, RowMark.ENCRYPTED, RowMark.INVITED),
+                RowRules.look(all.copy(unsent = unsent)).marks,
+            )
+        }
     }
 
     @Test

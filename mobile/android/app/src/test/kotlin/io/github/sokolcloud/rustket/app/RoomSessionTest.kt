@@ -33,6 +33,7 @@ import io.github.sokolcloud.rustket.ffi.Suggestions
 import io.github.sokolcloud.rustket.ffi.ThreadFilter
 import io.github.sokolcloud.rustket.ffi.ThreadListObserver
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
+import io.github.sokolcloud.rustket.ffi.WaitReason
 import io.github.sokolcloud.rustket.ffi.UnencryptedReason
 import io.github.sokolcloud.rustket.ffi.UploadRow
 import io.github.sokolcloud.rustket.ffi.UploadState
@@ -1232,7 +1233,7 @@ class RoomSessionTest {
 
     @Test
     fun aFailedRowHasItsLinesAndASentOrPendingRowNone() {
-        // The failed row's lines (and its buttons) belong to Delivery.Failed only.
+        // The lines (and the buttons) belong to a row that failed or waits only.
         val failed = RowTexts.failed(Delivery.Failed(ErrorInfo(ErrorKind.Network, null)))
         assertEquals(listOf(text("room_timeline.not_sent"), text("errors.send_network")), failed)
         assertTrue(RowTexts.failed(Delivery.Sent).isEmpty())
@@ -1240,6 +1241,34 @@ class RoomSessionTest {
         assertTrue(RetryRules.stillFailed(timeline(message("f", 1, delivery = Delivery.Failed(ErrorInfo(ErrorKind.Network, null)))), "f"))
         assertFalse(RetryRules.stillFailed(timeline(message("f", 1)), "f"))
         assertFalse(RetryRules.stillFailed(null, "f"))
+    }
+
+    /** A row that is sent by itself says what it waits for, not that it failed, and offers to send now. */
+    @Test
+    fun aWaitingRowSaysWhatItWaitsForAndOffersToSendNow() {
+        val lines = mapOf(
+            WaitReason.CONNECTION to listOf("mobile.room.waiting", "mobile.room.waiting_why"),
+            WaitReason.EARLIER to listOf("cache.waiting_earlier"),
+            WaitReason.NEXT_TRY to listOf("cache.waiting_retry"),
+            WaitReason.ENCRYPTION to listOf("cache.waiting_key"),
+            WaitReason.ROOM_KEY to listOf("cache.waiting_key_plain"),
+        )
+        assertEquals(WaitReason.entries.toSet(), lines.keys)
+        for ((reason, keys) in lines) {
+            val delivery = Delivery.Waiting(reason)
+            // Also when an attempt may have arrived: it is looked for before it is sent again.
+            for (maybe in listOf(false, true)) assertEquals(keys.map { text(it) }, RowTexts.failed(delivery, maybe = maybe))
+            RowTexts.failed(delivery).forEach(::assertResolvable)
+            val row = message("w", 1, delivery = delivery)
+            assertTrue(RowPart.FAILED in CollapseRules.parts(row, shown = false, grouped = false, inRoom = true))
+            assertTrue(RetryRules.stillFailed(timeline(row), "w"))
+            // Nothing sends it into an encrypted room before the keys are there.
+            val button = text("scheduled.send_now").takeIf { reason != WaitReason.ENCRYPTION }
+            assertEquals(button, RowTexts.sendButton(delivery))
+        }
+        assertResolvable(text("scheduled.send_now"))
+        assertEquals(text("room_timeline.retry"), RowTexts.sendButton(Delivery.Failed(ErrorInfo(ErrorKind.Network, null))))
+        assertTrue(source("ui/MessageRow.kt").contains("if (again != null) TextButton("))
     }
 
     /** As after a restart: refused, and the server may have it. */

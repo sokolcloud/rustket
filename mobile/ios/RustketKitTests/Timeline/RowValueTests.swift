@@ -112,6 +112,14 @@ final class RowValueTests: XCTestCase {
     func testARowKnowsItsOwnAndOnItsWay() {
         let value = RowValue(R.row(author: R.author(isMe: true), delivery: .sending), in: R.context())
         XCTAssertTrue(value.isMine && value.isPending)
+        // One that waits says so beside its name.
+        let row = R.row(author: R.author(isMe: true), delivery: .waiting(reason: .connection))
+        let waiting = RowValue(row, in: R.context())
+        XCTAssertFalse(waiting.isPending)
+        guard case .header(let header)? = waiting.face(startsGroup: true).parts.first else {
+            return XCTFail("no header")
+        }
+        XCTAssertEqual(header.marks.map(\.words), ["Waiting for the connection"])
         let other = RowValue(R.row(), in: R.context())
         XCTAssertFalse(other.isMine || other.isPending)
         XCTAssertEqual([other.id, String(other.revision), String(other.atMs)], ["m", "7", String(R.at)])

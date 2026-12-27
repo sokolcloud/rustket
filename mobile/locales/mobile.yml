@@ -569,6 +569,12 @@ mobile.room_mark.draft:
   es: "Borrador"
   th: "ฉบับร่าง"
   zh: "草稿"
+mobile.room_mark.not_sent:
+  en: "Not sent"
+  ru: "Не отправлено"
+  es: "No enviado"
+  th: "ส่งไม่สำเร็จ"
+  zh: "未发送"
 mobile.room_mark.unread:
   en: "Unread messages"
   ru: "Есть непрочитанные сообщения"
@@ -698,6 +704,25 @@ mobile.room.maybe_sent_why:
   es: "El servidor no lo confirmó. Reintentar no lo envía dos veces."
   th: "เซิร์ฟเวอร์ไม่ได้ยืนยัน การลองอีกครั้งจะไม่ส่งข้อความซ้ำ"
   zh: "服务器未确认。重试不会重复发送。"
+# A message that is sent by itself: its row's line, the room list's mark, and under the line when.
+mobile.room.waiting:
+  en: "Waiting for the connection"
+  ru: "Ожидает подключения"
+  es: "Esperando la conexión"
+  th: "รอการเชื่อมต่อ"
+  zh: "等待连接"
+mobile.room.waiting_why:
+  en: "Sent automatically while the app is open"
+  ru: "Отправится автоматически, пока приложение открыто"
+  es: "Se envía automáticamente mientras la aplicación está abierta"
+  th: "จะส่งโดยอัตโนมัติขณะที่แอปเปิดอยู่"
+  zh: "应用打开时会自动发送"
+mobile.room.waiting_count:
+  en: "Messages waiting to be sent: %{count}"
+  ru: "Сообщений ожидает отправки: %{count}"
+  es: "Mensajes pendientes de envío: %{count}"
+  th: "ข้อความที่รอส่ง: %{count}"
+  zh: "等待发送的消息：%{count}"
 # Told when the room was left while its message was on its way.
 mobile.room.left_not_sent:
   en: "%{room}: your message was not sent. Open the room to try again."

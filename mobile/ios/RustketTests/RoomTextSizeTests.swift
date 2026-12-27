@@ -47,7 +47,8 @@ final class RoomTextSizeTests: XCTestCase {
             encrypted: marks.contains(.encrypted), invited: marks.contains(.invited),
             hasDraft: marks.contains(.draft), dmStatus: .online, lastActivityMs: at,
             preview: preview.map { RoomPreview(kind: .text, text: L10n.mobile_text(text: $0), tsMs: 1000) },
-            read: count == 0 && !dot)
+            read: count == 0 && !dot,
+            unsent: marks.contains(.notSent) ? .failed : marks.contains(.waiting) ? .waiting : nil)
     }
 
     private func picture(_ view: UIView, _ size: CGSize) -> UIImage {

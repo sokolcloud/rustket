@@ -96,6 +96,10 @@
     <string name="cache_updating">正在连接，显示已保存的数据…</string>
     <string name="cache_updating_from">正在连接，显示 %1$s 保存的数据…</string>
     <string name="cache_waiting_ask">在你于下方同意以未加密方式书写后发出；退出应用时会丢失</string>
+    <string name="cache_waiting_earlier">将在前一条消息之后自动发送</string>
+    <string name="cache_waiting_key">等待聊天室的加密密钥；将自动发送</string>
+    <string name="cache_waiting_key_plain">等待聊天室的加密密钥；“立即发送”会以未加密方式发送</string>
+    <string name="cache_waiting_retry">暂时无法发送；将自动重试</string>
     <string name="connection_connecting">正在连接…</string>
     <string name="connection_failed">无法连接：%1$s</string>
     <string name="connection_offline">离线</string>
@@ -720,6 +724,9 @@
     <string name="mobile_room_spoiler">剧透 — 轻触以显示</string>
     <string name="mobile_room_task_done">已完成</string>
     <string name="mobile_room_task_open">未完成</string>
+    <string name="mobile_room_waiting">等待连接</string>
+    <string name="mobile_room_waiting_count">等待发送的消息：%1$s</string>
+    <string name="mobile_room_waiting_why">应用打开时会自动发送</string>
     <string name="mobile_room_kind_group_direct">群组私信</string>
     <string name="mobile_room_kind_private_team">私人团队</string>
     <string name="mobile_room_mark_draft">草稿</string>
@@ -728,6 +735,7 @@
     <string name="mobile_room_mark_invited">邀请</string>
     <string name="mobile_room_mark_mention">有人提及你</string>
     <string name="mobile_room_mark_muted">通知已关闭</string>
+    <string name="mobile_room_mark_not_sent">未发送</string>
     <string name="mobile_room_mark_thread">讨论串中有未读消息</string>
     <string name="mobile_room_mark_unread">有未读消息</string>
     <string name="mobile_rooms_collapsed">已收起</string>
@@ -1261,6 +1269,7 @@
     </plurals>
     <string name="room_timeline_unsupported_media">此处无法播放该类型的文件，请保存后查看</string>
     <string name="room_timeline_yesterday">昨天</string>
+    <string name="scheduled_send_now">立即发送</string>
     <string name="search_clear">清除</string>
     <string name="search_hint_title">搜索消息</string>
     <string name="search_no_results">未找到结果</string>

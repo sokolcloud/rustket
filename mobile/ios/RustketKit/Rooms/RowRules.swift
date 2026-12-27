@@ -32,7 +32,9 @@ public enum KindIcon: Hashable, CaseIterable, Sendable {
 }
 
 /// The quiet marks after a room's name, in the order they are drawn.
-public enum RowMark: Hashable, CaseIterable, Sendable { case favorite, muted, draft, encrypted, invited }
+public enum RowMark: Hashable, CaseIterable, Sendable {
+    case favorite, muted, notSent, waiting, draft, encrypted, invited
+}
 
 /// A number on a pill.
 public struct Badge: Equatable, Sendable {
@@ -64,8 +66,10 @@ public enum RowRules {
     public static func look(_ row: RoomRow, presence: Bool) -> RowLook {
         let indicator = row.indicator
         let badge = indicator.count > 0 ? Badge(count: indicator.count, tone: tone(indicator.variant)) : nil
+        let typed = typedMark(row.unsent, hasDraft: row.hasDraft)
         let marks: [(RowMark, Bool)] = [
-            (.favorite, row.favorite), (.muted, row.muted), (.draft, row.hasDraft), (.encrypted, row.encrypted),
+            (.favorite, row.favorite), (.muted, row.muted), (.notSent, typed == .notSent),
+            (.waiting, typed == .waiting), (.draft, typed == .draft), (.encrypted, row.encrypted),
             (.invited, row.invited),
         ]
         return RowLook(
@@ -73,6 +77,16 @@ public enum RowRules {
             dot: badge == nil && indicator.dot ? tone(indicator.variant) : nil,
             presence: presence && row.kind == .direct ? row.dmStatus : nil,
             marks: marks.filter(\.1).map(\.0))
+    }
+
+    /// The one mark of what the person typed in the room: a message that needs them, before one that is
+    /// sent by itself, before a draft.
+    static func typedMark(_ unsent: UnsentMark?, hasDraft: Bool) -> RowMark? {
+        switch unsent {
+        case .failed?: return .notSent
+        case .waiting?: return .waiting
+        case nil: return hasDraft ? .draft : nil
+        }
     }
 
     /// `time`: when the room was last active, as it is shown.
@@ -130,6 +144,8 @@ public enum RowRules {
         switch mark {
         case .favorite: return L10n.mobile_room_mark_favorite
         case .muted: return L10n.mobile_room_mark_muted
+        case .notSent: return L10n.mobile_room_mark_not_sent
+        case .waiting: return L10n.mobile_room_waiting
         case .draft: return L10n.mobile_room_mark_draft
         case .encrypted: return L10n.room_panel_encrypted
         case .invited: return L10n.mobile_room_mark_invited

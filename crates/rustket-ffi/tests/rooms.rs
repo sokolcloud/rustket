@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::mpsc::channel;
 
 use rustket_ffi::{
-    AccountPhase, Connection, Delivery, ErrorInfo, ErrorKind, FfiError, MessageBody, Refusal, Room,
+    AccountPhase, Connection, Delivery, ErrorKind, FfiError, MessageBody, Refusal, Room,
     RoomClosedReason, SendAvailability, SignedOutReason,
 };
 use serde_json::json;
@@ -399,7 +399,7 @@ fn send_failure_then_retry() {
     let Delivery::Failed { error } = &row(&t, &id).unwrap().delivery else {
         unreachable!()
     };
-    assert_eq!(error.kind, ErrorKind::Server);
+    assert_eq!(error.kind, NOT_ALLOWED);
     assert_eq!(retry(&room, &id), Ok(()));
     obs.wait_timeline("sent", |t| is_sent(t, &id));
     let sends = s.mock.requests_to("POST", "/api/v1/chat.sendMessage");
@@ -612,7 +612,7 @@ fn send_settles_after_the_room_is_closed() {
     let Delivery::Failed { error } = &row(&t, &failed_id).unwrap().delivery else {
         unreachable!()
     };
-    assert_eq!(error.kind, ErrorKind::Server);
+    assert_eq!(error.kind, NOT_ALLOWED);
     assert!(is_sent(&t, &sent_id));
 }
 
@@ -672,7 +672,7 @@ fn sends_in(name: &str, rid: &str) -> Sends {
             rooms.send_reply(r)
         };
         match end {
-            Some(End::Lost) => Reply::cut(),
+            Some(End::Lost) => unclear(),
             _ => reply,
         }
     });
@@ -704,31 +704,31 @@ fn already_stored() -> Reply {
     )
 }
 
+/// Leaves open whether the message arrived, and nothing goes out by itself
+/// after it: the page of a proxy.
+fn unclear() -> Reply {
+    Reply::raw(403, "text/html", "<p>")
+}
+
 fn no_such_message() -> Reply {
     Reply::json(400, json!({"success": false}))
 }
 
-const LIMITED: ErrorKind = ErrorKind::RateLimited {
-    retry_after_ms: None,
+const NOT_ALLOWED: ErrorKind = ErrorKind::Refused {
+    refusal: Refusal::NotAllowed,
 };
 /// The server's answer to an id that is stored already.
 const REFUSED: ErrorKind = ErrorKind::Refused {
     refusal: Refusal::Other,
 };
 
-/// The error's kind, a rate limit without its time.
-fn kind(error: &ErrorInfo) -> ErrorKind {
-    match &error.kind {
-        ErrorKind::RateLimited { .. } => LIMITED,
-        kind => kind.clone(),
-    }
-}
-
-/// `(kind, maybe_sent)` of a failed row.
-fn failure(t: &rustket_ffi::TimelineSnapshot, id: &str) -> Option<(ErrorKind, bool)> {
+/// `(kind, maybe_sent)` of a failed row; without a kind: it waits for another
+/// try.
+fn failure(t: &rustket_ffi::TimelineSnapshot, id: &str) -> Option<(Option<ErrorKind>, bool)> {
     let r = row(t, id)?;
     match &r.delivery {
-        Delivery::Failed { error } => Some((kind(error), r.maybe_sent)),
+        Delivery::Failed { error } => Some((Some(error.kind.clone()), r.maybe_sent)),
+        Delivery::Waiting { .. } => Some((None, r.maybe_sent)),
         _ => {
             assert!(!r.maybe_sent, "maybe_sent beside {:?}", r.delivery);
             None
@@ -742,7 +742,7 @@ impl Sends {
     }
 
     /// The row has failed since the last call of `send` or `retry`.
-    fn failed(&self, what: &str, id: &str) -> (ErrorKind, bool) {
+    fn failed(&self, what: &str, id: &str) -> (Option<ErrorKind>, bool) {
         let deadline = std::time::Instant::now() + WAIT;
         loop {
             if let Some(f) = failure(&self.room.snapshot(), id) {
@@ -753,11 +753,11 @@ impl Sends {
         }
     }
 
-    /// A message the server stored and whose answer was lost.
+    /// A message the server stored and whose answer did not come through.
     fn lost(&self, text: &str) -> String {
         self.then(End::Lost);
         let id = send(&self.room, text).unwrap();
-        assert_eq!(self.failed(text, &id), (ErrorKind::Network, true));
+        assert_eq!(self.failed(text, &id), (Some(REFUSED), true));
         id
     }
 
@@ -806,7 +806,8 @@ impl Sends {
 }
 
 /// Which ends of a first attempt leave open whether the message arrived.
-/// Nothing is asked of the server then. Seen red with `Error::may_have_arrived`
+/// One that failed in passing has a second try at once, after a look for it
+/// where it may have arrived, then it waits; nothing else is asked for. Seen red with `Error::may_have_arrived`
 /// always false, and always true.
 #[test]
 fn a_failed_send_says_whether_it_may_have_arrived() {
@@ -830,15 +831,24 @@ fn a_failed_send_says_whether_it_may_have_arrived() {
         ("a 401", api(401, json!({"error": "unauthorized"})), false),
         ("a rate limit", Reply::rate_limited(1_000), false),
     ];
+    let mut looks = 0;
     for (what, reply, maybe) in cases {
+        s.then(End::Not(reply.clone()));
         s.then(End::Not(reply));
         let id = send(&s.room, what).unwrap();
-        assert_eq!(s.failed(what, &id).1, maybe, "{what}");
+        let (kind, unsure) = s.failed(what, &id);
+        assert_eq!(unsure, maybe, "{what}");
+        looks += usize::from(maybe && kind.is_none());
+        assert_eq!(s.count("GET", LOOK), looks, "{what}");
+        s.script.lock().unwrap().clear();
+        // The next one does not wait behind it.
+        s.room.discard(id.clone());
+        s.obs.wait_timeline("discarded", |t| row(t, &id).is_none());
     }
     s.s.mock.close();
     let id = send(&s.room, "no connection").unwrap();
-    assert_eq!(s.failed("no connection", &id), (ErrorKind::Network, false));
-    assert_eq!(s.count("GET", LOOK), 0);
+    assert_eq!(s.failed("no connection", &id), (None, false));
+    assert_eq!(s.count("GET", LOOK), looks);
 }
 
 /// The stream brings the message whose answer was lost: sent, one row.
@@ -920,23 +930,20 @@ fn a_refused_retry_of_a_missing_message_is_certain() {
             json!({"success": false, "error": "error-not-allowed"}),
         ))
     };
-    s.then(End::Not(Reply::cut()));
+    s.then(End::Not(unclear()));
     let id = send(&s.room, "never stored").unwrap();
-    assert_eq!(s.failed("cut", &id), (ErrorKind::Network, true));
+    assert_eq!(s.failed("cut", &id), (Some(REFUSED), true));
     for _ in 0..2 {
         s.then(refused());
         assert_eq!(retry(&s.room, &id), Ok(()));
-        let not_allowed = ErrorKind::Refused {
-            refusal: Refusal::NotAllowed,
-        };
-        assert_eq!(s.failed("refused", &id), (not_allowed, false));
+        assert_eq!(s.failed("refused", &id), (Some(NOT_ALLOWED), false));
         // Before the first retry and after its refusal.
         assert_eq!(s.count("GET", LOOK), 2);
     }
     // Unsure again once an attempt is.
-    s.then(End::Not(Reply::cut()));
+    s.then(End::Not(unclear()));
     assert_eq!(retry(&s.room, &id), Ok(()));
-    assert_eq!(s.failed("cut again", &id), (ErrorKind::Network, true));
+    assert_eq!(s.failed("cut again", &id), (Some(REFUSED), true));
     assert_eq!(retry(&s.room, &id), Ok(()));
     s.sent_once(&id);
 }
@@ -983,9 +990,9 @@ fn a_deletion_heard_settles_an_unsure_message() {
     let s = sends("maybe-bulk");
     // Only its files went, or a range that names no message: nothing is
     // settled.
-    s.then(End::Not(Reply::cut()));
+    s.then(End::Not(unclear()));
     let id = send(&s.room, "pruned").unwrap();
-    assert_eq!(s.failed("cut", &id), (ErrorKind::Network, true));
+    assert_eq!(s.failed("cut", &id), (Some(REFUSED), true));
     event(&s, "deleteMessageBulk", bulk(json!([id]), true));
     event(&s, "deleteMessageBulk", bulk(json!(null), false));
     push_message(
@@ -995,7 +1002,7 @@ fn a_deletion_heard_settles_an_unsure_message() {
     let t = s
         .obs
         .wait_timeline("a later message", |t| row(t, "m-one").is_some());
-    assert_eq!(failure(&t, &id), Some((ErrorKind::Network, true)));
+    assert_eq!(failure(&t, &id), Some((Some(REFUSED), true)));
     event(&s, "deleteMessageBulk", bulk(json!([id]), false));
     s.gone("the list", &id);
 
@@ -1047,22 +1054,26 @@ fn an_unclear_answer_about_a_refused_retry_leaves_it_open() {
     };
     let not_allowed = json!({"success": false, "error": "error-not-allowed"});
     let answers = [
-        ("another room", with("rid", json!(MAIN)), REFUSED),
-        ("another user", with("u", json!({"_id": "bob-id"})), REFUSED),
-        ("another id", with("_id", json!("other")), REFUSED),
-        ("not allowed", Reply::json(400, not_allowed), REFUSED),
+        ("another room", with("rid", json!(MAIN)), Some(REFUSED)),
+        (
+            "another user",
+            with("u", json!({"_id": "bob-id"})),
+            Some(REFUSED),
+        ),
+        ("another id", with("_id", json!("other")), Some(REFUSED)),
+        ("not allowed", Reply::json(400, not_allowed), Some(REFUSED)),
         (
             "a gateway",
             Reply::json(400, json!({"message": "Bad"})),
-            REFUSED,
+            Some(REFUSED),
         ),
-        ("a rate limit", Reply::rate_limited(1_000), LIMITED),
+        ("a rate limit", Reply::rate_limited(1_000), None),
         (
             "HTTP 500",
             Reply::json(500, json!({"success": false})),
-            ErrorKind::Server,
+            None,
         ),
-        ("no answer", Reply::cut(), ErrorKind::Network),
+        ("no answer", Reply::cut(), None),
     ];
     let mut looks = 0;
     for (what, answer, end) in answers {
@@ -1070,7 +1081,7 @@ fn an_unclear_answer_about_a_refused_retry_leaves_it_open() {
         let sends = s.attempts(&id);
         assert_eq!(retry(&s.room, &id), Ok(()));
         assert_eq!(s.failed(what, &id), (end.clone(), true), "{what}");
-        let again = usize::from(end == REFUSED);
+        let again = usize::from(end.is_some());
         looks += 1 + again;
         assert_eq!(s.count("GET", LOOK), looks, "{what}");
         assert_eq!(s.attempts(&id), sends + again, "{what}");
@@ -1092,8 +1103,8 @@ fn an_unanswered_question_of_a_retry_ends() {
     loop {
         let row = row(&s.room.snapshot(), &id).unwrap().clone();
         let waited = start.elapsed();
-        if let Delivery::Failed { error } = row.delivery {
-            assert_eq!((kind(&error), row.maybe_sent), (ErrorKind::Timeout, true));
+        if let Delivery::Waiting { .. } = row.delivery {
+            assert!(row.maybe_sent);
             assert!(waited >= std::time::Duration::from_secs(10), "{waited:?}");
             break;
         }
@@ -1108,12 +1119,12 @@ fn an_unanswered_question_of_a_retry_ends() {
 #[test]
 fn a_certain_failure_after_a_lost_answer_stays_open() {
     let s = sends("maybe-certain");
-    s.then(End::Not(Reply::cut()));
+    s.then(End::Not(unclear()));
     let id = send(&s.room, "twice").unwrap();
-    assert_eq!(s.failed("cut", &id), (ErrorKind::Network, true));
+    assert_eq!(s.failed("cut", &id), (Some(REFUSED), true));
     for (reply, kind) in [
-        (Reply::rate_limited(1_000), LIMITED),
-        (Reply::json(500, json!({})), ErrorKind::Server),
+        (Reply::rate_limited(1_000), None),
+        (Reply::json(500, json!({})), None),
     ] {
         s.then(End::Not(reply));
         assert_eq!(retry(&s.room, &id), Ok(()));
@@ -1121,7 +1132,7 @@ fn a_certain_failure_after_a_lost_answer_stays_open() {
     }
     s.s.mock.close();
     assert_eq!(retry(&s.room, &id), Ok(()));
-    assert_eq!(s.failed("no connection", &id), (ErrorKind::Network, true));
+    assert_eq!(s.failed("no connection", &id), (None, true));
     assert_eq!(s.count("GET", LOOK), 2);
 }
 
@@ -1131,9 +1142,9 @@ fn a_certain_failure_after_a_lost_answer_stays_open() {
 #[test]
 fn rows_published_during_a_retry_forget_nothing() {
     let s = sends("maybe-prune");
-    s.then(End::Not(Reply::cut()));
+    s.then(End::Not(unclear()));
     let id = send(&s.room, "on its way again").unwrap();
-    assert_eq!(s.failed("cut", &id), (ErrorKind::Network, true));
+    assert_eq!(s.failed("cut", &id), (Some(REFUSED), true));
     let gate = Gate::new();
     s.then(End::Not(Reply::rate_limited(1_000).held(&gate)));
     assert_eq!(retry(&s.room, &id), Ok(()));
@@ -1143,7 +1154,7 @@ fn rows_published_during_a_retry_forget_nothing() {
     }
     assert_eq!(failure(&s.room.snapshot(), &id), None, "still on its way");
     gate.open();
-    assert_eq!(s.failed("limited", &id), (LIMITED, true));
+    assert_eq!(s.failed("limited", &id), (None, true));
 }
 
 /// Discarded while it may have been sent, on its way, and while the server
@@ -1253,8 +1264,7 @@ fn an_unsure_reply_says_so_in_its_thread_and_in_the_room() {
     let thread = open_thread(&s.account, MAIN, parent, &tobs).unwrap();
     s.mock.route("POST", SEND, Reply::cut());
     let id = reply(&thread, "both places", true).unwrap();
-    let unsure =
-        |t: &rustket_ffi::TimelineSnapshot| failure(t, &id) == Some((ErrorKind::Network, true));
+    let unsure = |t: &rustket_ffi::TimelineSnapshot| failure(t, &id) == Some((None, true));
     tobs.wait_timeline("in the thread", unsure);
     obs.wait_timeline("in the room", unsure);
 }

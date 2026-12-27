@@ -23,6 +23,8 @@ import io.github.sokolcloud.rustket.ffi.PushState
 import io.github.sokolcloud.rustket.ffi.PushStatus
 import io.github.sokolcloud.rustket.ffi.ReactionStub
 import io.github.sokolcloud.rustket.ffi.Refusal
+import io.github.sokolcloud.rustket.ffi.UnsentMark
+import io.github.sokolcloud.rustket.ffi.WaitReason
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.ffi.TextValue
@@ -662,6 +664,8 @@ class AccessibilityTest {
 
     private fun sending(id: String) = message(id, 1, me = true, delivery = Delivery.Sending)
 
+    private fun waiting(id: String, why: WaitReason = WaitReason.CONNECTION) = message(id, 1, me = true, delivery = Delivery.Waiting(why))
+
     private fun FailedSaid.at(version: Int, vararg rows: MessageRow) = next(timeline(*rows).copy(version = version.toULong())).map { it.id }
 
     @Test
@@ -679,6 +683,28 @@ class AccessibilityTest {
         // A timeline that loads anew drops its rows for a moment: an old failure is no new one.
         f.next(timeline(epoch = 2u))
         assertEquals(emptyList<String>(), f.next(timeline(failed("old"), failed("a"), epoch = 2u)).map { it.id })
+    }
+
+    /** However often it is tried, that a message waits is said once; that it failed for good is said then. */
+    @Test
+    fun aWaitingSendIsSaidOnceAndItsFailureAfterIt() {
+        val f = FailedSaid()
+        assertEquals(emptyList<String>(), f.at(1, waiting("old")))
+        assertEquals(listOf("a"), f.at(2, waiting("old"), waiting("a")))
+        assertEquals(emptyList<String>(), f.at(3, waiting("old"), sending("a")))
+        assertEquals(emptyList<String>(), f.at(4, waiting("old"), waiting("a", WaitReason.NEXT_TRY)))
+        assertEquals(listOf("a"), f.at(5, waiting("old"), failed("a")))
+        assertEquals(emptyList<String>(), f.at(6, waiting("old"), failed("a")))
+    }
+
+    /** The row's words in the order they are read: name, mark, time. */
+    @Test
+    fun theListReadsWhatWasNotSentWhereTheDraftStands() {
+        for ((unsent, word) in listOf(UnsentMark.FAILED to "mobile.room_mark.not_sent", UnsentMark.WAITING to "mobile.room.waiting")) {
+            val look = RowRules.look(row("r", muted = true, draft = true, encrypted = true).copy(unsent = unsent))
+            val keys = look.marks.map { RowRules.markText(it).also(::assertResolvable).key }
+            assertEquals(listOf("mobile.room_mark.muted", word, "room_panel.encrypted"), keys)
+        }
     }
 
     @Test
@@ -725,6 +751,14 @@ class AccessibilityTest {
         assertEquals(
             "mobile.room.not_sent_count/2, mobile.room.maybe_sent_count/1",
             SpokenRules.notSent(listOf(failed("a"), maybe, failed("b")), null, resolve),
+        )
+        assertEquals(
+            "mobile.room.waiting: mobile.room.waiting_why",
+            SpokenRules.notSent(listOf(waiting("w")), SendAvailability.Allowed, resolve),
+        )
+        assertEquals(
+            "mobile.room.not_sent_count/1, mobile.room.waiting_count/2",
+            SpokenRules.notSent(listOf(waiting("w"), failed("a"), waiting("x")), null, resolve),
         )
         assertEquals("mobile.room.maybe_sent_count/2", SpokenRules.notSent(listOf(maybe, maybe), null, resolve))
     }

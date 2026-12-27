@@ -309,6 +309,11 @@ impl Workspace {
         self.outbox.values()
     }
 
+    /// The pending message `id`.
+    pub fn outbox_item(&self, id: &str) -> Option<&TimelineItem> {
+        self.outbox.get(id)
+    }
+
     /// Encryption counts as unknown until the server says these again.
     fn forget_e2e_settings(&mut self) {
         for id in crate::e2e::E2E_SETTING_IDS {

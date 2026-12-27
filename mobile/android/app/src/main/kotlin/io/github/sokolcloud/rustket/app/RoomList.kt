@@ -17,6 +17,7 @@ import io.github.sokolcloud.rustket.ffi.SectionKind
 import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.ffi.TextLabel
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
+import io.github.sokolcloud.rustket.ffi.UnsentMark
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -54,7 +55,7 @@ object BadgePalette {
 enum class KindIcon { CHANNEL, PRIVATE, DIRECT, GROUP_DIRECT, DISCUSSION, TEAM, PRIVATE_TEAM, OMNICHANNEL }
 
 /** The quiet marks after a room's name, in the order they are drawn. */
-enum class RowMark { FAVORITE, MUTED, DRAFT, ENCRYPTED, INVITED }
+enum class RowMark { FAVORITE, MUTED, NOT_SENT, WAITING, DRAFT, ENCRYPTED, INVITED }
 
 /** A number on a pill. */
 data class Badge(val count: ULong, val tone: BadgeTone)
@@ -86,11 +87,21 @@ object RowRules {
             marks = buildList {
                 if (row.favorite) add(RowMark.FAVORITE)
                 if (row.muted) add(RowMark.MUTED)
-                if (row.hasDraft) add(RowMark.DRAFT)
+                typedMark(row.unsent, row.hasDraft)?.let(::add)
                 if (row.encrypted) add(RowMark.ENCRYPTED)
                 if (row.invited) add(RowMark.INVITED)
             },
         )
+    }
+
+    /**
+     * The one mark of what the user typed in the room: a message that needs them, before one that is
+     * sent by itself, before a draft (`mobile/rules/room-list.json`, `typed`).
+     */
+    fun typedMark(unsent: UnsentMark?, draft: Boolean): RowMark? = when (unsent) {
+        UnsentMark.FAILED -> RowMark.NOT_SENT
+        UnsentMark.WAITING -> RowMark.WAITING
+        null -> RowMark.DRAFT.takeIf { draft }
     }
 
     /** A badge or dot without a variant is a plain unread. */
@@ -130,6 +141,8 @@ object RowRules {
         when (mark) {
             RowMark.FAVORITE -> "mobile.room_mark.favorite"
             RowMark.MUTED -> "mobile.room_mark.muted"
+            RowMark.NOT_SENT -> "mobile.room_mark.not_sent"
+            RowMark.WAITING -> "mobile.room.waiting"
             RowMark.DRAFT -> "mobile.room_mark.draft"
             RowMark.ENCRYPTED -> "room_panel.encrypted"
             RowMark.INVITED -> "mobile.room_mark.invited"

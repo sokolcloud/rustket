@@ -14,7 +14,7 @@ use std::time::Duration;
 use rustket_ffi::{
     Account, AccountNotice, AccountPhase, CutUpload, Delivery, ErrorKind, FfiError, FileOptions,
     FileToSend, HostDirs, LostUnsent, Refusal, Reveal, Room, Rustket, SignedOutReason, Unsent,
-    UploadState,
+    UnsentMark, UploadState,
 };
 use serde_json::{Value, json};
 use support::account::*;
@@ -161,6 +161,21 @@ impl World {
         wait_until("the message on the disk", || self.on_disk(id));
     }
 
+    /// Message `id` stands on the disk as one that failed for good.
+    fn wait_failed(&self, id: &str) {
+        wait_look(&self.dirs, &self.sid, |dir| {
+            let row = complete_cache(dir, UID)?.query_row(
+                "SELECT error FROM outbox WHERE id = ?1",
+                [id],
+                |r| r.get::<_, Option<String>>(0),
+            );
+            match row.map_err(|e| e.to_string())? {
+                None => Ok(()),
+                Some(waits) => Err(waits),
+            }
+        });
+    }
+
     /// Whether any file of the saved data holds `text`.
     fn on_disk(&self, text: &str) -> bool {
         let files = std::fs::read_dir(saved_dir(&self.dirs, &self.sid)).unwrap();
@@ -228,6 +243,16 @@ fn back(room: &Arc<Room>, id: &str, maybe: bool) {
     assert_eq!(failure(room, id), Some((NOT_SENT, maybe)));
 }
 
+fn refused() -> Reply {
+    Reply::json(400, json!({"success": false, "error": "error-not-allowed"}))
+}
+
+/// A failure that is not in passing and leaves open whether the message
+/// arrived: the page of a proxy.
+fn unclear() -> Reply {
+    Reply::raw(403, "text/html", "<p>")
+}
+
 /// The server's commands (`/shrug` alone) and what `commands.run` answers.
 fn commands(w: &World) -> Arc<Scripted> {
     let list = json!({
@@ -277,9 +302,9 @@ const NOT_SENT: ErrorKind = ErrorKind::Refused {
 };
 
 /// The process ends while the server has the message and its answer is still
-/// on the way: the message is back as failed, nothing goes out by itself, and
-/// the retry finds it. Red without the write before the answer of `send`, and
-/// without the question before the retry (two sends).
+/// on the way: the message is back, is looked for by itself and is there once.
+/// Red without the write before the answer of `send`, and without the
+/// question (two sends).
 #[test]
 fn a_message_on_its_way_comes_back_and_is_there_once() {
     let mut w = world("unsent-way");
@@ -294,33 +319,123 @@ fn a_message_on_its_way_comes_back_and_is_there_once() {
     drop((room, r));
     gate.open();
 
-    // The server's page does not show it yet.
+    // The server's page does not show it yet: only the question finds it.
     let copy = stored(&w.rooms, &id).unwrap();
-    let hide = |on: bool| {
-        let mut h = w.rooms.history.lock().unwrap();
-        let quiet = h.get_mut(QUIET).unwrap();
-        quiet.retain(|(_, m)| m["_id"] != id.as_str());
-        if !on {
-            quiet.push((rocketchat::RcDate::now().timestamp_millis(), copy.clone()));
-        }
-    };
-    hide(true);
+    let mut history = w.rooms.history.lock().unwrap();
+    let quiet = history.get_mut(QUIET).unwrap();
+    quiet.retain(|(_, m)| m["_id"] != id.as_str());
+    drop(history);
+    let answer = Gate::new();
+    let found = Reply::json(200, json!({"message": copy, "success": true}));
+    w.mock.route("GET", LOOK, found.held(&answer));
     let r = w.run();
     let (room, obs) = look_at(&r, QUIET);
-    back(&room, &id, true);
-    std::thread::sleep(WINDOW);
-    assert_eq!(w.sends(&id), 1, "sent by itself");
-    hide(false);
-    assert_eq!(retry(&room, &id), Ok(()));
+    w.mock.wait_request(|q| q.is("GET", LOOK));
+    let t = obs.wait_timeline("on its way", |t| {
+        row(t, &id).is_some_and(|r| r.delivery == Delivery::Sending)
+    });
+    assert!(!row(&t, &id).unwrap().maybe_sent);
+    answer.open();
     let t = obs.wait_timeline("sent", |t| is_sent(t, &id));
     assert_eq!(t.rows.iter().filter(|r| r.id == id).count(), 1);
     assert_eq!(w.sends(&id), 1, "sent twice");
+    let now = rocketchat::RcDate::now().timestamp_millis();
+    let mut history = w.rooms.history.lock().unwrap();
+    history.get_mut(QUIET).unwrap().push((now, copy));
+    drop(history);
     drop((room, r));
 
     // Nothing is left of it.
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
     assert!(is_sent(&room.snapshot(), &id));
+}
+
+/// What waited when the process ended goes out by itself in the next one, in
+/// order and once; what the server had refused stays with the person, and so
+/// does a row an earlier version of the app left. Before the server can be
+/// reached the rows and the list's mark say so. Red without the mark on the
+/// disk (`WAITS`), and with one for every row.
+#[test]
+fn what_waited_goes_out_in_the_next_process() {
+    let mut w = world("unsent-waited");
+    let r = w.run();
+    let (quiet, _o1) = look_at(&r, QUIET);
+    let (other, _o2) = look_at(&r, OTHER);
+    w.mock.route("POST", SEND, refused());
+    let failed = send(&other, "refused for good").unwrap();
+    wait_until("refused", || failure(&other, &failed).is_some());
+    w.mock.shut();
+    r.rec.wait("offline", |s| {
+        s.states.last().filter(|s| !online(s)).map(|_| ())
+    });
+    let first = send(&quiet, "first").unwrap();
+    let second = send(&quiet, "second").unwrap();
+    for id in [&failed, &first, &second] {
+        w.wait_kept(id);
+    }
+    let dir = saved_dir(&w.dirs, &w.sid);
+    wait_until("both wait on the disk", || {
+        rustket_core::cache::CacheDb::open(&dir, UID).is_ok_and(|(db, _)| {
+            db.load_outbox()
+                .is_ok_and(|o| o.iter().filter(|e| e.queued).count() == 2)
+        })
+    });
+    w.killed();
+    drop((quiet, other, r));
+    // As an earlier version wrote one that may have arrived.
+    let old = {
+        let dir = saved_dir(&w.dirs, &w.sid);
+        let (mut db, _) = rustket_core::cache::CacheDb::open(&dir, UID).unwrap();
+        let mut rows = db.load_outbox().unwrap();
+        let mut old = rows[0].clone();
+        old.message.id = "of-an-earlier-version".to_owned();
+        old.message.rid = OTHER.to_owned();
+        (old.queued, old.maybe_sent, old.error) = (true, true, None);
+        let id = old.message.id.clone();
+        rows.push(old);
+        db.write(rustket_core::cache::Batch {
+            outbox: Some(rows),
+            ..Default::default()
+        })
+        .unwrap();
+        id
+    };
+
+    let r = run_with(&w.dirs, &w.store, true);
+    let marks = |l: &rustket_ffi::RoomListSnapshot| {
+        let rows = l.sections.iter().flat_map(|s| &s.rooms);
+        let of = |rid: &str| rows.clone().find(|r| r.rid == rid).and_then(|r| r.unsent);
+        (of(QUIET), of(OTHER))
+    };
+    let both = (Some(UnsentMark::Waiting), Some(UnsentMark::Failed));
+    r.rec.wait_list("the marks", |l| marks(l) == both);
+    let quiet = open(&r.account, QUIET, &RoomRec::new()).unwrap();
+    for id in [&first, &second] {
+        let t = quiet.snapshot();
+        assert!(waits(&t, id), "{:?}", row(&t, id).unwrap().delivery);
+    }
+    let rooms = w.rooms.clone();
+    w.mock.route_fn("POST", SEND, move |q| rooms.send_reply(q));
+    w.mock.reopen();
+    r.account.reconnect();
+    wait_until("both sent", || {
+        [&first, &second]
+            .iter()
+            .all(|id| is_sent(&quiet.snapshot(), id))
+    });
+    r.rec.wait_list("one mark left", |l| {
+        marks(l) == (None, Some(UnsentMark::Failed))
+    });
+    let other = open(&r.account, OTHER, &RoomRec::new()).unwrap();
+    back(&other, &failed, false);
+    back(&other, &old, true);
+    std::thread::sleep(WINDOW);
+    assert_eq!((w.sends(&failed), w.sends(&old)), (1, 0), "sent by itself");
+    let sent: Vec<String> = (w.mock.requests_to("POST", SEND).iter())
+        .map(|q| q.json()["message"]["_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(sent, [failed, first, second]);
 }
 
 /// The request leaves and `send` returns once the message is on the disk: not
@@ -450,9 +565,9 @@ fn a_kept_row_above_the_page_hides_no_message() {
     let mut w = world("unsent-above");
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
-    w.mock.route("POST", SEND, Reply::cut());
+    w.mock.route("POST", SEND, unclear());
     let id = send(&room, "left alone").unwrap();
-    w.wait_kept(&id);
+    w.wait_failed(&id);
     w.killed();
     drop((room, r));
     // More than a page is written there meanwhile.
@@ -507,12 +622,12 @@ fn a_retry_meets_what_happened_meanwhile() {
     let mut w = world("unsent-meanwhile");
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
-    w.mock.route("POST", SEND, Reply::cut());
+    w.mock.route("POST", SEND, unclear());
     let edited = send(&room, "before the edit").unwrap();
     let deleted = send(&room, "deleted meanwhile").unwrap();
     let missing = send(&room, "never arrived").unwrap();
     for id in [&edited, &deleted, &missing] {
-        w.wait_kept(id);
+        w.wait_failed(id);
     }
     w.killed();
     drop((room, r));
@@ -530,8 +645,8 @@ fn a_retry_meets_what_happened_meanwhile() {
     let mut history = w.rooms.history.lock().unwrap();
     history.get_mut(QUIET).unwrap().push((T0 + 900_000, m));
     drop(history);
-    // By a server whose clock is ten minutes behind this one.
-    let at = rocketchat::RcDate::now().timestamp_millis() - 600_000;
+    // By a server whose clock is an hour behind this one.
+    let at = rocketchat::RcDate::now().timestamp_millis() - 3_600_000;
     w.trash.lock().unwrap().push((deleted.clone(), at));
     let before = w.mock.requests_to("POST", SEND).len();
     assert_eq!(retry(&room, &edited), Ok(()));
@@ -547,16 +662,44 @@ fn a_retry_meets_what_happened_meanwhile() {
     assert_eq!(w.mock.requests_to("POST", SEND).len(), before + 1);
 }
 
-/// While the server cannot say whether it has the message, the retry fails
-/// and nothing is sent.
+/// The message arrived, its answer did not, the process ended, and it was
+/// deleted on another device: it does not come back by itself, also where this
+/// device's clock is an hour ahead of the server's.
+#[test]
+fn what_was_deleted_meanwhile_does_not_come_back_by_itself() {
+    let mut w = world("unsent-deleted");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    w.mock.route_fn("POST", SEND, |_| Reply::hang());
+    let id = send(&room, "deleted meanwhile").unwrap();
+    wait_until("the send", || w.sends(&id) == 1);
+    w.wait_kept(&id);
+    w.killed();
+    drop((room, r));
+
+    let at = rocketchat::RcDate::now().timestamp_millis() - 3_600_000;
+    w.trash.lock().unwrap().push((id.clone(), at));
+    let rooms = w.rooms.clone();
+    w.mock.route_fn("POST", SEND, move |q| rooms.send_reply(q));
+    let r = w.run();
+    let (room, obs) = look_at(&r, QUIET);
+    obs.wait_timeline("it goes", |t| row(t, &id).is_none());
+    assert_eq!(w.sends(&id), 1);
+    // The next one of the room goes out.
+    let next = send(&room, "still here").unwrap();
+    obs.wait_timeline("the next one", |t| is_sent(t, &next));
+}
+
+/// While the server cannot say whether it has the message, it waits for the
+/// next try and nothing is sent.
 #[test]
 fn a_retry_without_an_answer_sends_nothing() {
     let mut w = world("unsent-no-answer");
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
-    w.mock.route("POST", SEND, Reply::cut());
+    w.mock.route("POST", SEND, unclear());
     let id = send(&room, "unsure").unwrap();
-    w.wait_kept(&id);
+    w.wait_failed(&id);
     w.killed();
     drop((room, r));
     let r = w.run();
@@ -565,11 +708,8 @@ fn a_retry_without_an_answer_sends_nothing() {
     w.mock.route("GET", LOOK, Reply::cut());
     let before = w.mock.requests_to("POST", SEND).len();
     assert_eq!(retry(&room, &id), Ok(()));
-    obs.wait_timeline("failed again", |t| {
-        row(t, &id).is_some_and(|r| {
-            r.maybe_sent
-                && matches!(&r.delivery, Delivery::Failed { error } if error.kind == ErrorKind::Network)
-        })
+    obs.wait_timeline("it waits", |t| {
+        waits(t, &id) && row(t, &id).is_some_and(|r| r.maybe_sent)
     });
     assert_eq!(w.mock.requests_to("POST", SEND).len(), before);
 }
@@ -835,7 +975,7 @@ fn a_host_that_does_not_ask_keeps_nothing() {
     let mut w = world("unsent-off");
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
-    w.mock.route("POST", SEND, Reply::cut());
+    w.mock.route("POST", SEND, unclear());
     let id = send(&room, "kept-marker").unwrap();
     w.wait_kept(&id);
     w.killed();
@@ -912,8 +1052,8 @@ fn unsent(r: &Run) -> Unsent {
     call("unsent", async move { a.unsent().await }).unwrap()
 }
 
-/// What a sign-out would delete, asked before it: a failed message and one on
-/// its way, the drafts of a room, of a thread and of an encrypted room, a
+/// What a sign-out would delete, asked before it: a message that waits and
+/// one behind it, the drafts of a room, of a thread and of an encrypted room, a
 /// failed upload. Asking changes nothing. The session's end tells the same
 /// numbers of messages and drafts, and then there is nothing more.
 #[test]
@@ -934,10 +1074,8 @@ fn what_a_sign_out_would_delete_is_counted() {
 
     let (other, obs) = look_at(&r, OTHER);
     w.mock.route("POST", SEND, Reply::cut());
-    let failed = send(&other, "failed").unwrap();
-    obs.wait_timeline("failed", |t| {
-        row(t, &failed).is_some_and(|r| matches!(r.delivery, Delivery::Failed { .. }))
-    });
+    let waiting = send(&other, "waits").unwrap();
+    obs.wait_timeline("it waits", |t| waits(t, &waiting));
     w.mock.route("POST", SEND, Reply::hang());
     send(&other, "on its way").unwrap();
     assert_eq!(unsent(&r).messages, 2);
@@ -1101,7 +1239,8 @@ fn nothing_is_sent_again_on_saved_data() {
     let room = open(&r.account, QUIET, &obs).unwrap();
     obs.wait_timeline("the row", |t| row(t, &id).is_some());
     assert!(matches!(retry(&room, &id), Err(FfiError::Network { .. })));
-    assert_eq!(failure(&room, &id), Some((NOT_SENT, true)));
+    let t = room.snapshot();
+    assert!(waits(&t, &id) && row(&t, &id).unwrap().maybe_sent);
 }
 
 /// A room that loads again while the account is connected keeps the row that
@@ -1114,9 +1253,9 @@ fn a_reload_keeps_the_row_and_its_retry() {
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
     let rooms = w.rooms.clone();
-    w.mock.route("POST", SEND, Reply::rate_limited(1_000));
+    w.mock.route("POST", SEND, refused());
     let id = send(&room, "through a reload").unwrap();
-    w.wait_kept(&id);
+    w.wait_failed(&id);
     wait_until("failed", || failure(&room, &id).is_some());
     w.killed();
     drop((room, r));
@@ -1186,7 +1325,7 @@ fn a_yes_to_readable_text_is_none_to_the_disk() {
         a.write_unencrypted(why).await
     })
     .unwrap();
-    w.mock.route("POST", SEND, Reply::cut());
+    w.mock.route("POST", SEND, unclear());
     let id = send(&room, "agreed-message").unwrap();
     wait_until("failed", || failure(&room, &id).is_some());
     room.set_draft("agreed-draft".to_owned());

@@ -100,6 +100,8 @@ enum Input {
     TypingTick,
     /// A question about a call is due (`CallsState::wake`).
     CallsTick,
+    /// A message that failed in passing is due again (`rooms::sends`).
+    SendsTick,
     /// The command channel closed. Not expected: the account's shared state
     /// holds the sender for as long as the actor runs, and replaces it only
     /// after the actor is gone. Actors end on `Shutdown`, on removing their
@@ -291,6 +293,7 @@ impl Actor {
 
     async fn next(&mut self) -> Input {
         let typing = self.ws.typing().next_expiry();
+        let sends = rooms::sends::wake(self);
         tokio::select! {
             biased;
             cmd = self.cmd_rx.recv() => cmd.map_or(Input::Closed, Input::Cmd),
@@ -298,6 +301,7 @@ impl Actor {
             ev = recv_runner(&mut self.session.runner), if !kept::is_reading(self) => Input::Runner(ev),
             () = sleep_until(typing) => Input::TypingTick,
             () = sleep_until(self.calls.wake) => Input::CallsTick,
+            () = sleep_until(sends) => Input::SendsTick,
         }
     }
 
@@ -362,6 +366,7 @@ impl Actor {
             Input::TypingTick => self.ws.expire_typing(Instant::now()),
             // The batch's end asks (`calls::after_batch`).
             Input::CallsTick => self.calls.wake = None,
+            Input::SendsTick => rooms::sends::woken(self),
             Input::Closed => return ControlFlow::Break(()),
         }
         ControlFlow::Continue(())
@@ -369,13 +374,15 @@ impl Actor {
 
     /// The desktop's `after_update`: the encryption keys' step (it feeds
     /// the manager with the pending changes, `e2e::after_batch`), the memory
-    /// of encrypted rooms (`kept::after_batch`), the offline
+    /// of encrypted rooms (`kept::after_batch`), the messages that are sent by
+    /// themselves (`rooms::sends::pass`), the offline
     /// cache's pass (it reads the pending changes), then takes the changes,
     /// lets the areas react, publishes the state and the room list; last, a
     /// suspension held for the batch is answered.
     pub(super) fn after_batch(&mut self) {
         e2e::after_batch(self);
         kept::after_batch(self);
+        rooms::sends::pass(self);
         cache::pass(self);
         let changes = self.ws.take_changes();
         rooms::after_changes(self, &changes);

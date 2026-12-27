@@ -96,6 +96,10 @@
     <string name="cache_updating">Mostrando datos guardados mientras se conecta…</string>
     <string name="cache_updating_from">Mostrando datos guardados (%1$s) mientras se conecta…</string>
     <string name="cache_waiting_ask">Se enviará cuando aceptes abajo escribir sin cifrar; se perderá al salir de la aplicación</string>
+    <string name="cache_waiting_earlier">Se enviará automáticamente después del mensaje anterior</string>
+    <string name="cache_waiting_key">Esperando la clave de cifrado de la sala; se enviará automáticamente</string>
+    <string name="cache_waiting_key_plain">Esperando la clave de cifrado de la sala; «Enviar ahora» lo envía sin cifrar</string>
+    <string name="cache_waiting_retry">Aún no se pudo enviar; se reintentará automáticamente</string>
     <string name="connection_connecting">Conectando…</string>
     <string name="connection_failed">No se puede conectar: %1$s</string>
     <string name="connection_offline">Sin conexión</string>
@@ -738,6 +742,9 @@
     <string name="mobile_room_spoiler">Spoiler: toca para mostrarlo</string>
     <string name="mobile_room_task_done">Hecha</string>
     <string name="mobile_room_task_open">Sin hacer</string>
+    <string name="mobile_room_waiting">Esperando la conexión</string>
+    <string name="mobile_room_waiting_count">Mensajes pendientes de envío: %1$s</string>
+    <string name="mobile_room_waiting_why">Se envía automáticamente mientras la aplicación está abierta</string>
     <string name="mobile_room_kind_group_direct">Mensaje directo de grupo</string>
     <string name="mobile_room_kind_private_team">Equipo privado</string>
     <string name="mobile_room_mark_draft">Borrador</string>
@@ -746,6 +753,7 @@
     <string name="mobile_room_mark_invited">Invitación</string>
     <string name="mobile_room_mark_mention">Te mencionan</string>
     <string name="mobile_room_mark_muted">Notificaciones desactivadas</string>
+    <string name="mobile_room_mark_not_sent">No enviado</string>
     <string name="mobile_room_mark_thread">Mensajes no leídos en hilos</string>
     <string name="mobile_room_mark_unread">Mensajes no leídos</string>
     <string name="mobile_rooms_collapsed">Contraído</string>
@@ -1319,6 +1327,7 @@
     </plurals>
     <string name="room_timeline_unsupported_media">Este tipo de archivo no se puede reproducir aquí; guárdalo</string>
     <string name="room_timeline_yesterday">Ayer</string>
+    <string name="scheduled_send_now">Enviar ahora</string>
     <string name="search_clear">Borrar</string>
     <string name="search_hint_title">Buscar mensajes</string>
     <string name="search_no_results">No se encontró nada</string>

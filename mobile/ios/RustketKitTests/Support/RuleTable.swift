@@ -11,6 +11,7 @@ struct RoomListTable: Decodable {
     let strip: [StripCase]
     let time: [TimeCase]
     let link: [LinkCase]
+    let typed: [TypedCase]
 
     static func read() throws -> RoomListTable {
         // <repo>/mobile/ios/RustketKitTests/Support/RuleTable.swift
@@ -21,7 +22,7 @@ struct RoomListTable: Decodable {
         return try JSONDecoder().decode(RoomListTable.self, from: data)
     }
 
-    private enum Member: String, CodingKey, CaseIterable { case content, strip, time, link }
+    private enum Member: String, CodingKey, CaseIterable { case content, strip, time, link, typed }
 
     init(from decoder: Decoder) throws {
         let members = try decoder.members(Member.self)
@@ -29,6 +30,7 @@ struct RoomListTable: Decodable {
         strip = try members.decode([StripCase].self, forKey: .strip)
         time = try members.decode([TimeCase].self, forKey: .time)
         link = try members.decode([LinkCase].self, forKey: .link)
+        typed = try members.decode([TypedCase].self, forKey: .typed)
     }
 }
 
@@ -261,6 +263,34 @@ struct LinkCase: Decodable {
         case .wait?: self.then = .wait
         case .notFound?: self.then = .notFound
         case nil: self.then = .open(try then.members(Open.self).decode(String.self, forKey: .open))
+        }
+    }
+}
+
+struct TypedCase: Decodable {
+    let name: String
+    let unsent: UnsentMark?
+    let draft: Bool
+    let shows: RowMark?
+
+    private enum Member: String, CodingKey, CaseIterable { case name, unsent, draft, shows }
+    private enum Unsent: String, Decodable { case waiting, failed }
+    private enum Mark: String, Decodable { case notSent, waiting, draft }
+
+    init(from decoder: Decoder) throws {
+        let members = try decoder.members(Member.self)
+        name = try members.decode(String.self, forKey: .name)
+        switch try members.decode(Unsent?.self, forKey: .unsent) {
+        case .waiting?: unsent = .waiting
+        case .failed?: unsent = .failed
+        case nil: unsent = nil
+        }
+        draft = try members.decode(Bool.self, forKey: .draft)
+        switch try members.decode(Mark?.self, forKey: .shows) {
+        case .notSent?: shows = .notSent
+        case .waiting?: shows = .waiting
+        case .draft?: shows = .draft
+        case nil: shows = nil
         }
     }
 }

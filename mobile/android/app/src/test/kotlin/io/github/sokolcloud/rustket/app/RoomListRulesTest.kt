@@ -13,6 +13,7 @@ import io.github.sokolcloud.rustket.ffi.PushStatus
 import io.github.sokolcloud.rustket.ffi.RoomKind
 import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.ffi.TextValue
+import io.github.sokolcloud.rustket.ffi.UnsentMark
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -22,7 +23,7 @@ import org.junit.Test
  * rules are tested with too (docs/mobile.md, "Rule tables").
  */
 class RoomListRulesTest {
-    private val table by lazy { RuleTable("room-list.json", "content", "strip", "time", "link") }
+    private val table by lazy { RuleTable("room-list.json", "content", "strip", "time", "link", "typed") }
 
     private fun <T> run(list: String, check: (JsonMembers) -> Pair<T, T>) = table.run(list, check)
 
@@ -42,6 +43,24 @@ class RoomListRulesTest {
                 is ListContent.NoRooms -> "noRooms"
             }
         }
+    }
+
+    @Test
+    fun whichMarkOfWhatWasTypedShows() = run("typed") { case ->
+        val unsent = when (val word = case.textOrNull("unsent")) {
+            null -> null
+            "waiting" -> UnsentMark.WAITING
+            "failed" -> UnsentMark.FAILED
+            else -> RuleTable.unknown("unsent", word)
+        }
+        val shows = when (val word = case.textOrNull("shows")) {
+            null -> null
+            "notSent" -> RowMark.NOT_SENT
+            "waiting" -> RowMark.WAITING
+            "draft" -> RowMark.DRAFT
+            else -> RuleTable.unknown("mark", word)
+        }
+        listOfNotNull(shows) to RowRules.look(row("r", draft = case.bool("draft")).copy(unsent = unsent)).marks
     }
 
     private fun reason(word: String): ErrorInfo = ErrorInfo(

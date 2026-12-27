@@ -1120,5 +1120,13 @@
        {"rid": "D1", "kind": "direct", "roomName": "bob", "name": "Bob Builder"},
        {"rid": "T1", "kind": "team", "roomName": "big-team", "name": "Big Team"}],
      "then": {"open": "R1"}}
+  ],
+  "typed": [
+    {"name": "nothing typed", "unsent": null, "draft": false, "shows": null},
+    {"name": "a draft", "unsent": null, "draft": true, "shows": "draft"},
+    {"name": "a message that is sent by itself", "unsent": "waiting", "draft": false, "shows": "waiting"},
+    {"name": "a message that is sent by itself, before a draft", "unsent": "waiting", "draft": true, "shows": "waiting"},
+    {"name": "a message that needs the person", "unsent": "failed", "draft": false, "shows": "notSent"},
+    {"name": "a message that needs the person, before a draft", "unsent": "failed", "draft": true, "shows": "notSent"}
   ]
 }

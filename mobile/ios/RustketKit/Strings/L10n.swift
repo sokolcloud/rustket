@@ -302,6 +302,18 @@ public enum L10n {
     /// Sent once you agree below to write unencrypted; lost when you quit the app
     public static let cache_waiting_ask = LocalizedText(key: "cache.waiting_ask", args: [])
 
+    /// Sent automatically after the message before it
+    public static let cache_waiting_earlier = LocalizedText(key: "cache.waiting_earlier", args: [])
+
+    /// Waiting for the room's encryption key; sent automatically
+    public static let cache_waiting_key = LocalizedText(key: "cache.waiting_key", args: [])
+
+    /// Waiting for the room's encryption key; “Send now” sends it unencrypted
+    public static let cache_waiting_key_plain = LocalizedText(key: "cache.waiting_key_plain", args: [])
+
+    /// Could not be sent yet; tried again automatically
+    public static let cache_waiting_retry = LocalizedText(key: "cache.waiting_retry", args: [])
+
     /// Connecting…
     public static let connection_connecting = LocalizedText(key: "connection.connecting", args: [])
 
@@ -2349,6 +2361,17 @@ public enum L10n {
     /// Not done
     public static let mobile_room_task_open = LocalizedText(key: "mobile.room.task_open", args: [])
 
+    /// Waiting for the connection
+    public static let mobile_room_waiting = LocalizedText(key: "mobile.room.waiting", args: [])
+
+    /// Messages waiting to be sent: %{count}
+    public static func mobile_room_waiting_count(count: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.room.waiting_count", args: [TextArg(name: "count", value: count.textValue)])
+    }
+
+    /// Sent automatically while the app is open
+    public static let mobile_room_waiting_why = LocalizedText(key: "mobile.room.waiting_why", args: [])
+
     /// Group direct message
     public static let mobile_room_kind_group_direct = LocalizedText(key: "mobile.room_kind.group_direct", args: [])
 
@@ -2372,6 +2395,9 @@ public enum L10n {
 
     /// Notifications off
     public static let mobile_room_mark_muted = LocalizedText(key: "mobile.room_mark.muted", args: [])
+
+    /// Not sent
+    public static let mobile_room_mark_not_sent = LocalizedText(key: "mobile.room_mark.not_sent", args: [])
 
     /// Unread messages in threads
     public static let mobile_room_mark_thread = LocalizedText(key: "mobile.room_mark.thread", args: [])
@@ -4123,6 +4149,9 @@ public enum L10n {
 
     /// Yesterday
     public static let room_timeline_yesterday = LocalizedText(key: "room_timeline.yesterday", args: [])
+
+    /// Send now
+    public static let scheduled_send_now = LocalizedText(key: "scheduled.send_now", args: [])
 
     /// Clear
     public static let search_clear = LocalizedText(key: "search.clear", args: [])
