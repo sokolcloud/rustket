@@ -126,6 +126,7 @@ impl App {
 
     pub fn view(&self) -> Element<'_, Message> {
         self.images.begin_pass();
+        crate::room::render::set_mode(self.mode());
         if crate::legal::terms_pending(&self.config) {
             return self.terms_view();
         }
@@ -367,43 +368,14 @@ impl App {
                 .view(&sidebar_ctx, status)
                 .map(move |m| Message::Sidebar(sid.clone(), m))
         };
-        let room_area: Element<'a, Message> =
-            match s.active_room.as_ref().and_then(|r| s.rooms.get(r)) {
-                Some(rv) => {
-                    crate::room::render::set_mode(self.mode());
-                    let ctx = ViewCtx {
-                        server_id: &s.id,
-                        server: &s.url,
-                        rid: &rv.rid,
-                        workspace: &s.workspace,
-                        images: &self.images,
-                        prefs: &self.config.ui,
-                        connected: s.workspace.connection().clone() == ConnectionState::Connected,
-                        panel: rv.panel.kind(),
-                        uncovered: self.uncovered,
-                        now,
-                    };
-                    let (sid, rid, epoch) = (sid.clone(), rv.rid.clone(), s.generation);
-                    rv.view(&ctx)
-                        .map(move |m| Message::Room(sid.clone(), epoch, rid.clone(), m))
-                }
-                None => container(empty_state(
-                    Icon::MessagesSquare,
-                    t!("app.no_room_title"),
-                    t!("app.no_room_subtitle"),
-                ))
-                .style(style::container_room)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into(),
-            };
+        // A page over the rooms hides the open one, which is not built then.
         let room_area = self
             .inbox_screen(s)
             .or_else(|| self.later_screen(s))
             .or_else(|| self.drafts_screen(s))
             .or_else(|| self.search_screen(s))
             .or_else(|| self.omni_screen(s))
-            .unwrap_or(room_area);
+            .unwrap_or_else(|| self.room_area(s, now));
         // Strips above the room (connection, E2E banner, app banners) come
         // and go in one slot; the room keeps its widget state (composer
         // focus, timeline scroll) meanwhile. The UIKit busy pill floats.
@@ -429,6 +401,36 @@ impl App {
             SIDEBAR_MAX_WIDTH,
             Message::SidebarResized,
         )
+    }
+
+    /// The open room, or that none is open.
+    fn room_area<'a>(&'a self, s: &'a ServerState, now: Instant) -> Element<'a, Message> {
+        let Some(rv) = s.active_room.as_ref().and_then(|r| s.rooms.get(r)) else {
+            return container(empty_state(
+                Icon::MessagesSquare,
+                t!("app.no_room_title"),
+                t!("app.no_room_subtitle"),
+            ))
+            .style(style::container_room)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+        };
+        let ctx = ViewCtx {
+            server_id: &s.id,
+            server: &s.url,
+            rid: &rv.rid,
+            workspace: &s.workspace,
+            images: &self.images,
+            prefs: &self.config.ui,
+            connected: s.workspace.connection().clone() == ConnectionState::Connected,
+            panel: rv.panel.kind(),
+            uncovered: self.uncovered,
+            now,
+        };
+        let (sid, rid, epoch) = (s.id.clone(), rv.rid.clone(), s.generation);
+        rv.view(&ctx)
+            .map(move |m| Message::Room(sid.clone(), epoch, rid.clone(), m))
     }
 
     fn connection_strip<'a>(&'a self, s: &'a ServerState) -> Option<Element<'a, Message>> {

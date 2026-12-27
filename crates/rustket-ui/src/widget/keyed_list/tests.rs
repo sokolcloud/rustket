@@ -213,3 +213,197 @@ fn empty_lists() {
     let (tree, builds) = step(&[1, 2], &[]);
     assert_eq!((tree.children.len(), builds), (0, 0));
 }
+
+mod focus {
+    use super::super::keyed_list;
+    use crate::icon::Icon;
+    use crate::widget::focus_ring::{focus_button, focused_button};
+    use crate::widget::{icon_button_with, text};
+    use iced::advanced::widget::Tree;
+    use iced::widget::row;
+    use iced::{Element, Theme};
+
+    /// Keys from here on are no rows.
+    const HEADING: u64 = 100;
+
+    /// The buttons of a list's child, and whether they can be pressed.
+    type Child = (u64, &'static [(Icon, bool)]);
+
+    const TWO: &[(Icon, bool)] = &[(Icon::Check, true), (Icon::X, true)];
+
+    fn list(children: &[Child], keep: bool) -> Element<'static, (), Theme, iced::Renderer> {
+        let mut list = keyed_list();
+        if keep {
+            list = list.keep_focus(|key| *key < HEADING, &[Icon::Star, Icon::Bell]);
+        }
+        for (key, buttons) in children {
+            let buttons = buttons
+                .iter()
+                .map(|(icon, on)| icon_button_with(*icon, on.then_some(()), "", false, 28.0));
+            list = list.push(*key, row![text("words")].extend(buttons));
+        }
+        list.into()
+    }
+
+    fn glyph((key, icon): (u64, Icon)) -> (u64, char) {
+        (key, icon.into())
+    }
+
+    /// The child with the focus and its button, once `from` became `to` with the
+    /// focus on `at` before.
+    fn after(
+        from: &[Child],
+        at: Option<(u64, Icon)>,
+        to: &[Child],
+        keep: bool,
+    ) -> Option<(u64, char)> {
+        let mut tree = Tree::new(list(from, keep).as_widget());
+        if let Some((key, icon)) = at {
+            let i = from.iter().take_while(|c| c.0 != key).count();
+            assert!(focus_button(&mut tree.children[i], &[icon.into()]));
+        }
+        tree.diff(list(to, keep).as_widget());
+        let mut focused = to
+            .iter()
+            .zip(&tree.children)
+            .filter_map(|(c, tree)| Some((c.0, focused_button(tree)??)));
+        let first = focused.next();
+        assert_eq!(focused.next(), None, "one focus");
+        first
+    }
+
+    #[test]
+    fn a_row_that_leaves_hands_its_focus_on() {
+        use Icon::{Bell, Check, X};
+        const OFF: &[(Icon, bool)] = &[(Icon::Check, true), (Icon::X, false)];
+        const TURNED: &[(Icon, bool)] = &[(Icon::Bell, true), (Icon::X, true)];
+        const BELL: &[(Icon, bool)] = &[(Icon::Bell, true)];
+        let three: &[Child] = &[(1, TWO), (2, TWO), (3, TWO)];
+        type Case = (
+            &'static str,
+            &'static [Child],
+            (u64, Icon),
+            &'static [Child],
+            Option<(u64, Icon)>,
+        );
+        let cases: &[Case] = &[
+            (
+                "the next",
+                three,
+                (2, X),
+                &[(1, TWO), (3, TWO)],
+                Some((3, X)),
+            ),
+            (
+                "after the last",
+                three,
+                (3, X),
+                &[(1, TWO), (2, TWO)],
+                Some((2, X)),
+            ),
+            (
+                "two at once",
+                three,
+                (1, Check),
+                &[(3, TWO)],
+                Some((3, Check)),
+            ),
+            (
+                "one more on top",
+                three,
+                (2, X),
+                &[(4, TWO), (1, TWO), (3, TWO)],
+                Some((3, X)),
+            ),
+            (
+                "the next moved",
+                three,
+                (2, X),
+                &[(3, TWO), (1, TWO)],
+                Some((3, X)),
+            ),
+            (
+                "after the last shown",
+                three,
+                (3, X),
+                &[(1, TWO), (2, TWO), (4, TWO)],
+                Some((4, X)),
+            ),
+            (
+                "at another place in the row",
+                &[(1, TWO), (2, BELL)],
+                (2, Bell),
+                &[(1, TURNED)],
+                Some((1, Bell)),
+            ),
+            (
+                "no such button",
+                &[(1, TWO), (2, BELL)],
+                (1, X),
+                &[(2, BELL)],
+                Some((2, Bell)),
+            ),
+            (
+                "it cannot be pressed, nor may another",
+                &[(1, TWO), (2, OFF)],
+                (1, X),
+                &[(2, OFF)],
+                None,
+            ),
+            (
+                "it cannot be pressed: the next that can",
+                &[(1, TWO), (2, OFF), (3, TWO)],
+                (1, X),
+                &[(2, OFF), (3, TWO)],
+                Some((3, X)),
+            ),
+            (
+                "a row without buttons",
+                &[(1, TWO), (2, &[]), (3, TWO)],
+                (1, X),
+                &[(2, &[]), (3, TWO)],
+                Some((3, X)),
+            ),
+            (
+                "past a heading",
+                &[(1, TWO), (HEADING, TWO), (2, TWO), (HEADING + 1, TWO)],
+                (1, X),
+                &[(HEADING, TWO), (2, TWO), (HEADING + 1, TWO)],
+                Some((2, X)),
+            ),
+            (
+                "not what follows the rows",
+                &[(1, TWO), (2, TWO), (HEADING, TWO)],
+                (2, X),
+                &[(1, TWO), (HEADING, TWO)],
+                Some((1, X)),
+            ),
+            ("another list", three, (2, X), &[(7, TWO), (8, TWO)], None),
+            ("nothing left", three, (2, X), &[], None),
+            (
+                "a heading that leaves",
+                &[(HEADING, TWO), (1, TWO)],
+                (HEADING, X),
+                &[(1, TWO)],
+                None,
+            ),
+        ];
+        for (name, from, at, to, want) in cases {
+            assert_eq!(after(from, Some(*at), to, true), want.map(glyph), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_focus_that_did_not_leave_stays() {
+        use Icon::X;
+        let three: &[Child] = &[(1, TWO), (2, TWO), (3, TWO)];
+        let to: &[Child] = &[(3, TWO), (4, TWO), (1, TWO)];
+        assert_eq!(
+            after(three, Some((1, X)), to, true),
+            Some(glyph((1, X))),
+            "moved"
+        );
+        assert_eq!(after(three, None, to, true), None, "it is elsewhere");
+        assert_eq!(after(three, Some((2, X)), to, false), None, "not asked for");
+    }
+}

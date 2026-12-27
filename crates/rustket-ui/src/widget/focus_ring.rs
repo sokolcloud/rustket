@@ -29,6 +29,7 @@ pub fn focus_ring<'a, Message: Clone + 'a>(
         on_activate,
         radius: radius_sm(),
         id: None,
+        glyph: None,
         within: false,
     }
 }
@@ -50,6 +51,8 @@ pub struct FocusRing<'a, Message> {
     on_activate: Option<Message>,
     radius: f32,
     id: Option<Id>,
+    /// The icon of an icon button, as its character.
+    glyph: Option<char>,
     /// [`focus_within`].
     within: bool,
 }
@@ -66,11 +69,21 @@ impl<Message> FocusRing<'_, Message> {
         self.id = Some(id.into());
         self
     }
+
+    /// The icon of the button, which tells it from the others of a list row
+    /// ([`focus_button`]).
+    pub(crate) fn glyph(mut self, glyph: char) -> Self {
+        self.glyph = Some(glyph);
+        self
+    }
 }
 
 #[derive(Debug, Default)]
 struct State {
     focused: bool,
+    /// It can take the focus.
+    enabled: bool,
+    glyph: Option<char>,
     /// [`focus_within`]: something inside has the focus.
     inner: bool,
 }
@@ -86,6 +99,55 @@ impl operation::Focusable for State {
 
     fn unfocus(&mut self) {
         self.focused = false;
+    }
+}
+
+/// The focus ring that has the keyboard focus in `tree`: its icon, if it has one.
+pub(crate) fn focused_button(tree: &Tree) -> Option<Option<char>> {
+    if tree.tag == tree::Tag::of::<State>() {
+        let state = tree.state.downcast_ref::<State>();
+        if state.focused && state.enabled {
+            return Some(state.glyph);
+        }
+    }
+    tree.children.iter().find_map(focused_button)
+}
+
+/// Gives the keyboard focus to the button of `tree` with the first of the icons
+/// `wanted` that has one. `false`: none has.
+pub(crate) fn focus_button(tree: &mut Tree, wanted: &[char]) -> bool {
+    wanted.iter().any(|glyph| focus_glyph(tree, *glyph))
+}
+
+fn focus_glyph(tree: &mut Tree, glyph: char) -> bool {
+    if tree.tag == tree::Tag::of::<State>() {
+        let state = tree.state.downcast_mut::<State>();
+        if state.enabled && state.glyph == Some(glyph) {
+            state.focused = true;
+            return true;
+        }
+    }
+    tree.children.iter_mut().any(|t| focus_glyph(t, glyph))
+}
+
+/// Takes the keyboard focus off a widget whose middle is not in this part of
+/// the content.
+pub(crate) struct FocusInSight(pub Rectangle);
+
+impl Operation for FocusInSight {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn focusable(
+        &mut self,
+        _: Option<&Id>,
+        bounds: Rectangle,
+        state: &mut dyn operation::Focusable,
+    ) {
+        if state.is_focused() && !self.0.contains(bounds.center()) {
+            state.unfocus();
+        }
     }
 }
 
@@ -144,7 +206,11 @@ impl<Message: Clone> Widget<Message, Theme, iced::Renderer> for FocusRing<'_, Me
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(State::default())
+        tree::State::new(State {
+            enabled: self.on_activate.is_some(),
+            glyph: self.glyph,
+            ..State::default()
+        })
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -152,6 +218,9 @@ impl<Message: Clone> Widget<Message, Theme, iced::Renderer> for FocusRing<'_, Me
     }
 
     fn diff(&self, tree: &mut Tree) {
+        let state = tree.state.downcast_mut::<State>();
+        state.enabled = self.on_activate.is_some();
+        state.glyph = self.glyph;
         tree.diff_children(std::slice::from_ref(&self.content));
     }
 

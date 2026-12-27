@@ -21,15 +21,17 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     AvatarShape, MessageRowProps, TooltipPosition, avatar, danger_button, dialog, empty_state,
-    header_bar, icon_button, icon_button_with, message_row, message_toolbar, modal_keyed, prose,
-    secondary_button, text, tooltip,
+    header_bar, icon_button, icon_button_with, keyed_list, message_row, message_toolbar,
+    modal_keyed, prose, secondary_button, text, tooltip,
 };
 
 use super::{Dialog, LaterView, Msg};
-use crate::images::Images;
+use crate::images::{self, Images};
 use crate::room::ViewCtx;
 use crate::room::panel::common;
-use crate::room::render::plural;
+use crate::room::render::{self, RenderCtx, plural};
+use crate::room::timeline::ViewerMsg;
+use crate::room::timeline::list::{Common, id_key, kept_row};
 use crate::workspace::service_sync::Status;
 
 /// Id of the list's scrollable.
@@ -114,6 +116,58 @@ impl<'a> Ctx<'a> {
     }
 }
 
+/// The place of a child in the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Key {
+    Row(u64),
+    More,
+    Clear,
+}
+
+/// A row, whole: its `lazy` key, and what it is built from beside the body,
+/// for which `body` stands, and the face.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Row {
+    /// [`Common::body_key`]; [`Common::view_key`] without a message.
+    body: u64,
+    rid: String,
+    mid: String,
+    selected: bool,
+    /// `None`: a reminder set on another device whose message this one has not
+    /// seen.
+    message: Option<Shown>,
+    /// The room's name.
+    room: String,
+    in_thread: bool,
+    /// Index of the thread's or the room's flag.
+    flag: Option<usize>,
+    /// When it is due and when it reminds, and whether that is past.
+    due: Option<(String, bool)>,
+    reminder: Option<(String, bool)>,
+    tools: Tools,
+}
+
+/// The line over a message, and the message.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Shown {
+    name: String,
+    username: String,
+    face: images::State,
+    time: String,
+    edited: bool,
+    encrypted: bool,
+}
+
+/// What the buttons under the pointer depend on, with the row's reminder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Tools {
+    starred: bool,
+    status: LaterStatus,
+    /// In the tab of the reminders.
+    reminders: bool,
+    online: bool,
+}
+
 fn tab_label(t: LaterTab) -> String {
     match t {
         LaterTab::InProgress => t!("later.tab_in_progress"),
@@ -141,6 +195,162 @@ fn chip(icon_: Icon, label: String, danger: bool) -> Element<'static, Msg> {
 
 fn tool(icon_: Icon, label: String, on: Option<Msg>) -> Element<'static, Msg> {
     icon_button_with(icon_, on, label, false, 28.0)
+}
+
+impl Row {
+    /// The chips under a row's author line: room, due date, reminder.
+    fn chips(&self) -> Element<'static, Msg> {
+        let place = if self.in_thread {
+            t!("later.thread_in", room = self.room.as_str()).into_owned()
+        } else {
+            self.room.clone()
+        };
+        let what = if self.tools.starred {
+            Icon::Star
+        } else {
+            Icon::Bell
+        };
+        let mut chips = row![chip(what, place, false)]
+            .spacing(SPACE_3)
+            .align_y(Alignment::Center);
+        if let Some(flag) = self.flag {
+            chips = chips.push(rustket_ui::widget::flag_glyph(flag, 10.0));
+        }
+        if let Some((time, past)) = &self.due {
+            let label = if *past {
+                t!("later.overdue", time = time.as_str())
+            } else {
+                t!("later.due_on", time = time.as_str())
+            };
+            chips = chips.push(chip(Icon::CalendarClock, label.into_owned(), *past));
+        }
+        if let Some((time, past)) = &self.reminder {
+            chips = chips.push(chip(Icon::AlarmClock, time.clone(), *past));
+        }
+        chips.into()
+    }
+
+    fn toolbar(&self) -> Vec<Element<'static, Msg>> {
+        let mid = &self.mid;
+        let tools = self.tools;
+        let mut t = vec![tool(
+            Icon::ArrowUpRight,
+            t!("later.act_open").into_owned(),
+            Some(Msg::Open(mid.clone())),
+        )];
+        if tools.starred && !tools.reminders {
+            match tools.status {
+                LaterStatus::InProgress => {
+                    t.push(tool(
+                        Icon::CircleCheck,
+                        t!("later.act_done").into_owned(),
+                        Some(Msg::SetStatus(mid.clone(), LaterStatus::Done)),
+                    ));
+                    t.push(tool(
+                        Icon::Archive,
+                        t!("later.act_archive").into_owned(),
+                        Some(Msg::SetStatus(mid.clone(), LaterStatus::Archived)),
+                    ));
+                }
+                LaterStatus::Done | LaterStatus::Archived => t.push(tool(
+                    Icon::RotateCcw,
+                    t!("later.act_reopen").into_owned(),
+                    Some(Msg::SetStatus(mid.clone(), LaterStatus::InProgress)),
+                )),
+            }
+            t.push(tool(
+                Icon::CalendarClock,
+                t!("later.act_due").into_owned(),
+                Some(Msg::Due(mid.clone())),
+            ));
+        }
+        if self.reminder.is_some() {
+            if tools.reminders {
+                t.push(tool(
+                    Icon::AlarmClockPlus,
+                    t!("later.act_snooze_60").into_owned(),
+                    Some(Msg::Snooze(mid.clone(), 60)),
+                ));
+            }
+            t.push(tool(
+                Icon::AlarmClock,
+                t!("later.act_edit_reminder").into_owned(),
+                Some(Msg::Remind(mid.clone())),
+            ));
+            t.push(tool(
+                Icon::AlarmClockOff,
+                t!("later.act_remove_reminder").into_owned(),
+                Some(Msg::RemoveReminder(mid.clone())),
+            ));
+        } else {
+            t.push(tool(
+                Icon::Clock,
+                t!("later.act_remind").into_owned(),
+                Some(Msg::Remind(mid.clone())),
+            ));
+        }
+        if tools.starred {
+            let label = if tools.online {
+                t!("later.act_remove").into_owned()
+            } else {
+                format!("{} ({})", t!("later.act_remove"), t!("later.not_connected"))
+            };
+            t.push(tool(
+                Icon::StarOff,
+                label,
+                tools.online.then(|| Msg::Unstar(mid.clone())),
+            ));
+        }
+        t
+    }
+
+    /// The row with the shared body of its message.
+    fn view(&self, m: Option<(&RcMessage, &RenderCtx<'_>)>) -> Element<'static, Msg> {
+        let (chips, toolbar) = (self.chips(), message_toolbar(self.toolbar()));
+        let mut p = match (&self.message, m) {
+            (Some(shown), Some((m, rc))) => {
+                let rid = self.rid.clone();
+                let body: Element<'static, Msg> = if shown.encrypted {
+                    text(t!("later.encrypted").into_owned())
+                        .size(TEXT_BODY)
+                        .style(style::text_hint)
+                        .into()
+                } else {
+                    render::message_body_with(m, rc).map(move |v| Msg::View {
+                        rid: rid.clone(),
+                        m: ViewerMsg::Render(v),
+                    })
+                };
+                let user = Avatar::User {
+                    username: shown.username.clone(),
+                };
+                let name = shown.name.as_str();
+                let src = rc.images.avatar(rc.server_id, rc.server, &user, name);
+                let mut p = MessageRowProps::new(
+                    avatar(src, 36.0, AvatarShape::Rounded),
+                    name,
+                    shown.time.clone(),
+                    column![body, chips].spacing(SPACE_1),
+                );
+                p.edited = shown.edited;
+                p.edited_label = t!("room_timeline.edited").into_owned();
+                p
+            }
+            // Only where it is.
+            _ => MessageRowProps::new(
+                container(icon::sized(Icon::Bell, 20.0).style(style::text_hint)).center_x(36.0),
+                t!("later.message_in", room = self.room.as_str()).into_owned(),
+                String::new(),
+                chips,
+            ),
+        };
+        p.actions_toolbar = Some(toolbar);
+        p.is_selected = self.selected;
+        let press = Msg::Select(self.mid.clone());
+        container(iced::widget::mouse_area(message_row(p)).on_press(press))
+            .id(row_id(&self.mid))
+            .into()
+    }
 }
 
 impl LaterView {
@@ -227,7 +437,7 @@ impl LaterView {
             .into()
     }
 
-    fn list<'a>(&'a self, c: &Ctx<'_>) -> Element<'a, Msg> {
+    fn list<'a>(&'a self, c: &Ctx<'a>) -> Element<'a, Msg> {
         let ws = c.workspace;
         if self.tab != LaterTab::Reminders && !ws.settings().allow_starring() {
             return container(empty_state(
@@ -259,13 +469,17 @@ impl LaterView {
                 .center(Length::Fill)
                 .into();
         }
-        let mut col = column![].spacing(0);
+        let mut col = keyed_list()
+            .keep_focus(|key| matches!(key, Key::Row(_)), &[Icon::ArrowUpRight])
+            .width(Length::Fill);
+        let common = Common::new(&c.room_ctx(""), "");
         for r in rows.iter().take(self.shown) {
-            col = col.push(self.row(c, r));
+            col = col.push(Key::Row(id_key(&r.mid)), self.row(c, &common, r));
         }
         let left = rows.len().saturating_sub(self.shown);
         if left > 0 {
             col = col.push(
+                Key::More,
                 container(secondary_button(
                     t!("later.show_more", count = left.min(super::PAGE)),
                     Some(Msg::ShowMore),
@@ -283,7 +497,7 @@ impl LaterView {
             } else {
                 tooltip(clear, t!("later.not_connected"), TooltipPosition::Top)
             };
-            col = col.push(container(clear).padding([SPACE_3, SPACE_4]));
+            col = col.push(Key::Clear, container(clear).padding([SPACE_3, SPACE_4]));
         }
         scrollable(col)
             .id(iced::widget::Id::new(LIST_ID))
@@ -291,196 +505,75 @@ impl LaterView {
             .into()
     }
 
-    /// The chips under a row's author line: room, due date, reminder.
-    fn chips(&self, c: &Ctx<'_>, r: &LaterRow) -> Element<'static, Msg> {
+    fn row<'a>(&'a self, c: &Ctx<'a>, common: &Common, r: &LaterRow) -> Element<'a, Msg> {
+        let m = c.workspace.later_message(&r.mid);
+        let row = self.row_of(c, common, r, m);
+        let body = m.map(|m| (m, self.viewer.rc(&c.view_ctx(&m.rid))));
+        kept_row(row, c.prefs.zoom, move |row: &Row| {
+            row.view(body.as_ref().map(|(m, rc)| (*m, rc)))
+        })
+    }
+
+    /// What the row of `r` with its message `m` shows. All it reads of the app
+    /// is read here.
+    fn row_of(&self, c: &Ctx<'_>, common: &Common, r: &LaterRow, m: Option<&RcMessage>) -> Row {
+        let ws = c.workspace;
         let now = c.now_ms();
-        let room = c.room_name(&r.rid);
-        let place = match &r.tmid {
-            Some(_) => t!("later.thread_in", room = room.as_str()).into_owned(),
-            None => room,
-        };
-        let mut chips = row![chip(
-            if r.starred { Icon::Star } else { Icon::Bell },
-            place,
-            false
-        )]
-        .spacing(SPACE_3)
-        .align_y(Alignment::Center);
-        if let Some(flag) = r
+        let flag = r
             .tmid
             .as_deref()
-            .and_then(|t| c.workspace.thread_flag(t))
-            .or_else(|| c.workspace.room_flag(&r.rid))
-        {
-            chips = chips.push(rustket_ui::widget::flag_glyph(flag.index(), 10.0));
-        }
-        if let Some(due) = r.due_ms.filter(|_| r.starred) {
-            let label = if due <= now {
-                t!("later.overdue", time = c.moment(due).as_str())
-            } else {
-                t!("later.due_on", time = c.moment(due).as_str())
-            };
-            chips = chips.push(chip(Icon::CalendarClock, label.into_owned(), due <= now));
-        }
-        if let Some(at) = r.reminder_ms {
-            chips = chips.push(chip(Icon::AlarmClock, c.moment(at), at <= now));
-        }
-        chips.into()
-    }
-
-    fn toolbar(&self, c: &Ctx<'_>, r: &LaterRow) -> Vec<Element<'static, Msg>> {
-        let mid = r.mid.clone();
-        let mut t = vec![tool(
-            Icon::ArrowUpRight,
-            t!("later.act_open").into_owned(),
-            Some(Msg::Open(mid.clone())),
-        )];
-        if r.starred && self.tab != LaterTab::Reminders {
-            match r.status {
-                LaterStatus::InProgress => {
-                    t.push(tool(
-                        Icon::CircleCheck,
-                        t!("later.act_done").into_owned(),
-                        Some(Msg::SetStatus(mid.clone(), LaterStatus::Done)),
-                    ));
-                    t.push(tool(
-                        Icon::Archive,
-                        t!("later.act_archive").into_owned(),
-                        Some(Msg::SetStatus(mid.clone(), LaterStatus::Archived)),
-                    ));
-                }
-                LaterStatus::Done | LaterStatus::Archived => t.push(tool(
-                    Icon::RotateCcw,
-                    t!("later.act_reopen").into_owned(),
-                    Some(Msg::SetStatus(mid.clone(), LaterStatus::InProgress)),
-                )),
-            }
-            t.push(tool(
-                Icon::CalendarClock,
-                t!("later.act_due").into_owned(),
-                Some(Msg::Due(mid.clone())),
-            ));
-        }
-        if r.reminder_ms.is_some() {
-            if self.tab == LaterTab::Reminders {
-                t.push(tool(
-                    Icon::AlarmClockPlus,
-                    t!("later.act_snooze_60").into_owned(),
-                    Some(Msg::Snooze(mid.clone(), 60)),
-                ));
-            }
-            t.push(tool(
-                Icon::AlarmClock,
-                t!("later.act_edit_reminder").into_owned(),
-                Some(Msg::Remind(mid.clone())),
-            ));
-            t.push(tool(
-                Icon::AlarmClockOff,
-                t!("later.act_remove_reminder").into_owned(),
-                Some(Msg::RemoveReminder(mid.clone())),
-            ));
-        } else {
-            t.push(tool(
-                Icon::Clock,
-                t!("later.act_remind").into_owned(),
-                Some(Msg::Remind(mid.clone())),
-            ));
-        }
-        if r.starred {
-            let label = if c.online {
-                t!("later.act_remove").into_owned()
-            } else {
-                format!("{} ({})", t!("later.act_remove"), t!("later.not_connected"))
-            };
-            t.push(tool(
-                Icon::StarOff,
-                label,
-                c.online.then(|| Msg::Unstar(mid.clone())),
-            ));
-        }
-        t
-    }
-
-    fn row(&self, c: &Ctx<'_>, r: &LaterRow) -> Element<'static, Msg> {
-        let ws = c.workspace;
-        let toolbar = self.toolbar(c, r);
-        let chips = self.chips(c, r);
-        let selected = self.selected.as_deref() == Some(r.mid.as_str());
-        let body: Element<'static, Msg> = match ws.later_message(&r.mid) {
-            Some(m) => self.message(c, m, toolbar, chips, selected),
-            None => {
-                // A reminder set on another device whose message this one
-                // has not seen: only where it is.
-                let room = c.room_name(&r.rid);
-                let p = MessageRowProps {
-                    actions_toolbar: Some(message_toolbar(toolbar)),
-                    is_selected: selected,
-                    ..MessageRowProps::new(
-                        container(icon::sized(Icon::Bell, 20.0).style(style::text_hint))
-                            .center_x(36.0),
-                        t!("later.message_in", room = room.as_str()).into_owned(),
-                        String::new(),
-                        chips,
-                    )
-                };
-                message_row(p)
-            }
-        };
-        let mid = r.mid.clone();
-        container(iced::widget::mouse_area(body).on_press(Msg::Select(mid)))
-            .id(row_id(&r.mid))
-            .into()
-    }
-
-    fn message(
-        &self,
-        c: &Ctx<'_>,
-        m: &RcMessage,
-        toolbar: Vec<Element<'static, Msg>>,
-        chips: Element<'static, Msg>,
-        selected: bool,
-    ) -> Element<'static, Msg> {
-        let ws = c.workspace;
-        let vc = c.room_ctx(&m.rid);
-        let use_real = c.use_real();
-        let username = m.u.username.clone().unwrap_or_default();
-        let time = common::time_label(m.ts, &vc);
-        let name = m
-            .alias
-            .clone()
-            .filter(|a| !a.is_empty())
-            .unwrap_or_else(|| common::user_display(ws, use_real, &username, m.u.name.as_deref()));
-        let rid = m.rid.clone();
-        let body: Element<'static, Msg> = if crate::e2e::shown::undecrypted(m) {
-            text(t!("later.encrypted").into_owned())
-                .size(TEXT_BODY)
-                .style(style::text_hint)
-                .into()
-        } else {
-            self.viewer.body(m, &vc).map(move |v| Msg::View {
-                rid: rid.clone(),
-                m: v,
-            })
-        };
-        let src = c.images.avatar(
-            c.server_id,
-            c.server,
-            &Avatar::User {
+            .and_then(|t| ws.thread_flag(t))
+            .or_else(|| ws.room_flag(&r.rid));
+        let moment = |at: i64| (c.moment(at), at <= now);
+        let shown = |m: &RcMessage| {
+            let vc = c.room_ctx(&m.rid);
+            let username = m.u.username.clone().unwrap_or_default();
+            let name = m
+                .alias
+                .clone()
+                .filter(|a| !a.is_empty())
+                .unwrap_or_else(|| {
+                    common::user_display(ws, c.use_real(), &username, m.u.name.as_deref())
+                });
+            let user = Avatar::User {
                 username: username.clone(),
+            };
+            Shown {
+                name,
+                username,
+                face: c.images.state(&Images::avatar_url(c.server, &user)),
+                time: common::time_label(m.ts, &vc),
+                edited: m.edited_at.is_some(),
+                encrypted: crate::e2e::shown::undecrypted(m),
+            }
+        };
+        Row {
+            body: match m {
+                Some(m) => common.in_room(ws, &m.rid).body_key(
+                    &c.room_ctx(&m.rid),
+                    m,
+                    self.viewer.render.key(&m.id),
+                ),
+                None => common.view_key(),
             },
-            &name,
-        );
-        let mut p = MessageRowProps::new(
-            avatar(src, 36.0, AvatarShape::Rounded),
-            name,
-            time,
-            column![body, chips].spacing(SPACE_1),
-        );
-        p.edited = m.edited_at.is_some();
-        p.edited_label = t!("room_timeline.edited").into_owned();
-        p.actions_toolbar = Some(message_toolbar(toolbar));
-        p.is_selected = selected;
-        message_row(p)
+            // Of the message, where there is one: its room is the one its
+            // links and pictures belong to.
+            rid: m.map_or(&r.rid, |m| &m.rid).clone(),
+            mid: r.mid.clone(),
+            selected: self.selected.as_deref() == Some(r.mid.as_str()),
+            message: m.map(shown),
+            room: c.room_name(&r.rid),
+            in_thread: r.tmid.is_some(),
+            flag: flag.map(|f| f.index()),
+            due: r.due_ms.filter(|_| r.starred).map(moment),
+            reminder: r.reminder_ms.map(moment),
+            tools: Tools {
+                starred: r.starred,
+                status: r.status,
+                reminders: self.tab == LaterTab::Reminders,
+                online: c.online,
+            },
+        }
     }
 
     /// The image lightbox of a row's body, with the message closing it.
@@ -584,4 +677,71 @@ fn excerpt(c: &Ctx<'_>, mid: &str) -> Element<'static, Msg> {
         .size(TEXT_SMALL)
         .style(style::text_secondary)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// What a row's buttons are there for is part of what it is.
+    #[test]
+    fn a_row_is_of_its_buttons() {
+        let (sid, url) = (
+            ServerId("s".into()),
+            ServerUrl::parse("http://localhost:3999").unwrap(),
+        );
+        let (images, prefs, ws) = (Images::new(None), UiPrefs::default(), Workspace::new());
+        let first = LaterRow {
+            mid: "m".into(),
+            rid: "r".into(),
+            tmid: None,
+            starred: true,
+            status: LaterStatus::InProgress,
+            due_ms: None,
+            reminder_ms: None,
+            ts_ms: None,
+        };
+        let row = |online: bool, tab: LaterTab, r: &LaterRow| {
+            let c = Ctx {
+                server_id: &sid,
+                server: &url,
+                workspace: &ws,
+                images: &images,
+                prefs: &prefs,
+                online,
+                sync: Status::Synced,
+                scanning: None,
+                now: Instant::now(),
+                local_now: Local::now(),
+            };
+            let common = Common::new(&c.room_ctx(""), "");
+            let mut row = LaterView::new(tab).row_of(&c, &common, r, None);
+            // The minute may change between two rows.
+            row.body = 0;
+            row
+        };
+        let of = |r: &LaterRow| row(true, LaterTab::InProgress, r);
+        assert_eq!(of(&first), of(&first));
+        assert_ne!(
+            of(&first),
+            row(false, LaterTab::InProgress, &first),
+            "the connection"
+        );
+        assert_ne!(
+            of(&first),
+            row(true, LaterTab::Reminders, &first),
+            "the tab"
+        );
+        let other = |change: fn(&mut LaterRow)| {
+            let mut r = first.clone();
+            change(&mut r);
+            r
+        };
+        assert_ne!(of(&first), of(&other(|r| r.starred = false)), "the star");
+        let done = other(|r| r.status = LaterStatus::Done);
+        assert_ne!(of(&first), of(&done), "the status");
+        let thread = other(|r| r.tmid = Some("t".into()));
+        assert_ne!(of(&first), of(&thread), "a thread");
+    }
 }

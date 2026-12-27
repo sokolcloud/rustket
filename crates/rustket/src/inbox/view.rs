@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use crate::i18n::t;
-use iced::widget::{Column, column, container, row, scrollable, space};
+use iced::widget::{column, container, row, scrollable, space};
 use iced::{Alignment, Element, Length};
 use rocketchat::ServerUrl;
 use rocketchat::models::Message as RcMessage;
@@ -23,15 +23,17 @@ use rustket_ui::theme::{
 use rustket_ui::widget::{
     AvatarShape, BadgeCap, BadgeKind, BadgePlace, ButtonSize, MessageRowProps, TooltipPosition,
     avatar, badge, badge_in, divider, dot, dot_in, ellipsis, empty_state, header_bar, icon_button,
-    icon_button_with, message_row, message_toolbar, modal_keyed, primary_button, prose, prose_line,
-    secondary_button, shown_name, spinner, text, tooltip,
+    icon_button_with, keyed_list, message_row, message_toolbar, modal_keyed, primary_button, prose,
+    prose_line, secondary_button, shown_name, spinner, text, tooltip,
 };
 
 use super::{InboxKind, InboxScreen, InboxState, Msg, ROOMS_PAGE};
-use crate::images::Images;
+use crate::images::{self, Images};
 use crate::room::ViewCtx;
 use crate::room::panel::common;
-use crate::room::render::plural;
+use crate::room::render::{self, RenderCtx, plural};
+use crate::room::timeline::ViewerMsg;
+use crate::room::timeline::list::{Common, id_key, kept_row};
 
 /// What the views read besides the screen.
 pub struct Ctx<'a> {
@@ -111,22 +113,211 @@ impl<'a> Ctx<'a> {
             .avatar(self.server_id, self.server, &av, &self.room_name(rid));
         avatar(src, size, AvatarShape::Rounded).into()
     }
+}
 
-    fn user_avatar<M: 'static>(
-        &self,
-        username: &str,
-        name: &str,
-        size: f32,
-    ) -> Element<'static, M> {
-        let src = self.images.avatar(
-            self.server_id,
-            self.server,
-            &Avatar::User {
-                username: username.to_owned(),
+/// A message row, whole: its `lazy` key, and what it is built from beside the
+/// body, for which `body` stands, and the face.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Row {
+    /// [`Common::body_key`]
+    body: u64,
+    rid: String,
+    mid: String,
+    time: String,
+    line: Line,
+    tools: Tools,
+    /// Of a mention: where it is.
+    place: Option<Place>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Line {
+    /// A system message.
+    System(String),
+    Message {
+        name: String,
+        username: String,
+        face: images::State,
+        mention: bool,
+        edited: bool,
+    },
+}
+
+/// The buttons of the row under the pointer.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Tools {
+    Unread {
+        /// The thread an answer goes to.
+        tmid: String,
+        /// Quoting needs the message shown decrypted, as in the timeline.
+        quotable: bool,
+    },
+    Mention {
+        tmid: String,
+        /// The mention is in that thread.
+        in_thread: bool,
+        online: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Place {
+    text: String,
+    group: bool,
+}
+
+/// The place of a child in the lists of the views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Key {
+    /// A heading or a button, by its place among them.
+    Fixed(u8),
+    Room(u64),
+    Divider(u64),
+    /// A message, a room's mentions or a thread.
+    Item(u8, u64),
+}
+
+impl Key {
+    fn is_item(&self) -> bool {
+        matches!(self, Self::Item(..))
+    }
+
+    fn of(item: &ActivityItem) -> Self {
+        let (kind, id) = match item {
+            ActivityItem::RoomMentions { rid, .. } => (1, id_key(rid)),
+            ActivityItem::MentionedThread(t) | ActivityItem::Thread(t) => (2, id_key(&t.tmid)),
+            ActivityItem::Mention { rid, mid, .. } => (3, id_key(&format!("{rid}/{mid}"))),
+            ActivityItem::ThreadMention { rid, tmid, .. } => (4, id_key(&format!("{rid}/{tmid}"))),
+        };
+        Self::Item(kind, id)
+    }
+}
+
+impl Tools {
+    fn view(&self, rid: &str, mid: &str) -> Element<'static, Msg> {
+        let tool = |icon_, on, label| icon_button_with(icon_, on, label, false, 28.0);
+        let in_thread = |tmid: &String| {
+            tool(
+                Icon::MessageCircle,
+                Some(Msg::ReplyInThread {
+                    rid: rid.to_owned(),
+                    tmid: tmid.clone(),
+                }),
+                t!("inbox.reply_in_thread").into_owned(),
+            )
+        };
+        message_toolbar(match self {
+            Self::Unread { tmid, quotable } => vec![
+                tool(
+                    Icon::Reply,
+                    quotable.then(|| Msg::Reply {
+                        rid: rid.to_owned(),
+                        mid: mid.to_owned(),
+                    }),
+                    t!("inbox.reply").into_owned(),
+                ),
+                in_thread(tmid),
+                tool(
+                    Icon::Eye,
+                    Some(Msg::Reveal {
+                        rid: rid.to_owned(),
+                        mid: mid.to_owned(),
+                    }),
+                    t!("inbox.show_in_room").into_owned(),
+                ),
+            ],
+            Self::Mention {
+                tmid,
+                in_thread: thread,
+                online,
+            } => {
+                let (mark, tip) = if *thread {
+                    let (rid, tmid) = (rid.to_owned(), tmid.clone());
+                    (Msg::MarkThreadRead { rid, tmid }, t!("inbox.mark_read"))
+                } else {
+                    let tip = t!("inbox.mark_read_room_tip");
+                    (Msg::MarkRead(rid.to_owned()), tip)
+                };
+                vec![
+                    tool(Icon::Check, online.then_some(mark), tip.into_owned()),
+                    in_thread(tmid),
+                ]
+            }
+        })
+    }
+}
+
+impl Row {
+    /// The timeline's row layout with the shared body of `m`; a mention stands
+    /// under its place, and a click shows it in its room (its thread for a
+    /// thread mention).
+    fn view(&self, m: &RcMessage, rc: &RenderCtx<'_>) -> Element<'static, Msg> {
+        let line = match &self.line {
+            Line::System(what) => container(
+                row![
+                    icon::sized(Icon::Info, 13.0).style(style::text_hint),
+                    text(what.clone())
+                        .size(TEXT_SMALL)
+                        .style(style::text_secondary)
+                        .width(Length::Fill),
+                    text(self.time.clone())
+                        .size(TEXT_CAPTION)
+                        .style(style::text_hint),
+                ]
+                .spacing(SPACE_2)
+                .align_y(Alignment::Center),
+            )
+            .padding([SPACE_1, SPACE_4])
+            .into(),
+            Line::Message {
+                name,
+                username,
+                mention,
+                edited,
+                ..
+            } => {
+                let rid = m.rid.clone();
+                let body = render::message_body_with(m, rc).map(move |v| Msg::View {
+                    rid: rid.clone(),
+                    m: ViewerMsg::Render(v),
+                });
+                let username = username.clone();
+                let user = Avatar::User { username };
+                let src = rc.images.avatar(rc.server_id, rc.server, &user, name);
+                let face = avatar(src, 36.0, AvatarShape::Rounded);
+                let mut p = MessageRowProps::new(face, name.clone(), self.time.clone(), body);
+                p.is_mention_highlight = *mention;
+                p.edited = *edited;
+                p.edited_label = t!("room_timeline.edited").into_owned();
+                p.actions_toolbar = Some(self.tools.view(&self.rid, &self.mid));
+                message_row(p)
+            }
+        };
+        let Some(at) = &self.place else {
+            return line;
+        };
+        let kind = if at.group {
+            BadgeKind::GroupMention
+        } else {
+            BadgeKind::Mention
+        };
+        let place = at.text.clone();
+        let place = container(
+            row![
+                kind_dot(kind),
+                prose(place).size(TEXT_CAPTION).style(style::text_secondary)
+            ]
+            .spacing(SPACE_2)
+            .align_y(Alignment::Center),
+        )
+        .padding([SPACE_1, SPACE_4]);
+        rustket_ui::widget::selectable::click_area(
+            column![place, line],
+            Msg::Reveal {
+                rid: self.rid.clone(),
+                mid: self.mid.clone(),
             },
-            name,
-        );
-        avatar(src, size, AvatarShape::Rounded).into()
+        )
     }
 }
 
@@ -224,7 +415,7 @@ impl InboxScreen {
 
     // --- All unreads -----------------------------------------------------------------
 
-    fn unreads<'a>(&'a self, c: &Ctx<'_>) -> Element<'a, Msg> {
+    fn unreads<'a>(&'a self, c: &Ctx<'a>) -> Element<'a, Msg> {
         let rooms = self.rooms(c.workspace, c.state, Self::include_muted(c));
         let total = rooms.len();
         let mut summary = t!(
@@ -288,15 +479,26 @@ impl InboxScreen {
             ]
             .into();
         }
-        let mut list: Column<'a, Msg> = column![].spacing(SPACE_2).padding([SPACE_3, 0.0]);
+        // By room and message: what arrives on top builds itself, not the rows
+        // below it.
+        let mut list = keyed_list()
+            .keep_focus(|key| matches!(key, Key::Room(_)), &[Icon::ArrowRight])
+            .spacing(SPACE_2)
+            .padding([SPACE_3, 0.0])
+            .width(Length::Fill);
         for r in rooms.iter().take(self.rooms_wanted()) {
-            list = list.push(self.group(c, r, false));
-            list = list.push(container(divider()).padding([0.0, SPACE_4]));
+            let id = id_key(&r.rid);
+            list = list.push(Key::Room(id), self.group(c, r, false));
+            list = list.push(
+                Key::Divider(id),
+                container(divider()).padding([0.0, SPACE_4]),
+            );
         }
         let left = total.saturating_sub(self.rooms_wanted());
         if left > 0 {
             let n = left.min(ROOMS_PAGE);
             list = list.push(
+                Key::Fixed(0),
                 container(secondary_button(
                     t!(
                         format!("inbox.load_more_rooms_{}", plural(n as u64)),
@@ -319,7 +521,7 @@ impl InboxScreen {
 
     /// A room with its unread messages (`catch_up`: the room fills the view
     /// and its own actions are in the bottom bar).
-    fn group<'a>(&'a self, c: &Ctx<'_>, r: &UnreadRoom, catch_up: bool) -> Element<'a, Msg> {
+    fn group<'a>(&'a self, c: &Ctx<'a>, r: &UnreadRoom, catch_up: bool) -> Element<'a, Msg> {
         let rid = r.rid.clone();
         let mut head = row![
             c.room_avatar(&rid, 24.0),
@@ -357,21 +559,25 @@ impl InboxScreen {
             Some(Msg::OpenRoom(rid.clone())),
             t!("inbox.open_room"),
         ));
-        let mut col: Column<'a, Msg> =
-            column![container(head).padding([0.0, SPACE_4])].spacing(SPACE_1);
-        for e in self.feed_rows(c, &rid) {
-            col = col.push(e);
+        let mut col = keyed_list()
+            .keep_focus(Key::is_item, &[Icon::Eye])
+            .spacing(SPACE_1)
+            .width(Length::Fill)
+            .push(Key::Fixed(0), container(head).padding([0.0, SPACE_4]));
+        for (key, e) in self.feed_rows(c, &rid) {
+            col = col.push(key, e);
         }
         col.into()
     }
 
     /// The loaded unread messages of a room, oldest first, with the
     /// "earlier" row above them.
-    fn feed_rows(&self, c: &Ctx<'_>, rid: &str) -> Vec<Element<'static, Msg>> {
-        let mut out = Vec::new();
+    fn feed_rows<'a>(&'a self, c: &Ctx<'a>, rid: &str) -> Vec<(Key, Element<'a, Msg>)> {
+        let mut out: Vec<(Key, Element<'a, Msg>)> = Vec::new();
         let feed = c.workspace.feeds().feed(rid);
-        let pad = |e: Element<'static, Msg>| -> Element<'static, Msg> {
-            container(e).padding([SPACE_1, SPACE_4 + 32.0]).into()
+        let pad = |e: Element<'static, Msg>| -> (Key, Element<'a, Msg>) {
+            let e = container(e).padding([SPACE_1, SPACE_4 + 32.0]);
+            (Key::Fixed(1), e.into())
         };
         let Some(f) = feed.filter(|f| !f.messages().is_empty() || f.is_loaded()) else {
             match feed.map(|f| f.state()) {
@@ -423,101 +629,79 @@ impl InboxScreen {
                 .into()));
         }
         if f.messages().is_empty() {
-            out.push(pad(link(
+            let (_, nothing) = pad(link(
                 t!("inbox.nothing_loaded").into_owned(),
                 Msg::OpenRoom(rid.to_owned()),
-            )));
+            ));
+            out.push((Key::Fixed(2), nothing));
         }
-        let vc = c.room_ctx(rid);
+        let common = Common::new(&c.room_ctx(rid), rid);
         for m in &f.messages()[hidden..] {
-            // Quoting needs the message shown decrypted, as in the timeline.
-            let quotable = !crate::e2e::shown::undecrypted(m);
-            let toolbar = vec![
-                icon_button_with(
-                    Icon::Reply,
-                    quotable.then(|| Msg::Reply {
-                        rid: rid.to_owned(),
-                        mid: m.id.clone(),
-                    }),
-                    t!("inbox.reply").into_owned(),
-                    false,
-                    28.0,
-                ),
-                icon_button_with(
-                    Icon::MessageCircle,
-                    Some(Msg::ReplyInThread {
-                        rid: rid.to_owned(),
-                        tmid: m.tmid.clone().unwrap_or_else(|| m.id.clone()),
-                    }),
-                    t!("inbox.reply_in_thread").into_owned(),
-                    false,
-                    28.0,
-                ),
-                icon_button_with(
-                    Icon::Eye,
-                    Some(Msg::Reveal {
-                        rid: rid.to_owned(),
-                        mid: m.id.clone(),
-                    }),
-                    t!("inbox.show_in_room").into_owned(),
-                    false,
-                    28.0,
-                ),
-            ];
-            out.push(self.message(c, &vc, m, toolbar));
+            let tools = Tools::Unread {
+                tmid: m.tmid.clone().unwrap_or_else(|| m.id.clone()),
+                quotable: !crate::e2e::shown::undecrypted(m),
+            };
+            let row = self.row(c, &common, rid, m, tools, None);
+            out.push((Key::Item(0, id_key(&m.id)), self.kept(c, m, row)));
         }
         out
     }
 
-    /// One message: the timeline's row layout with the shared body.
-    fn message(
+    /// What the row of `m` shows. All it reads of the app is read here.
+    fn row(
         &self,
         c: &Ctx<'_>,
-        vc: &ViewCtx<'_>,
+        common: &Common,
+        rid: &str,
         m: &RcMessage,
-        toolbar: Vec<Element<'static, Msg>>,
-    ) -> Element<'static, Msg> {
+        tools: Tools,
+        place: Option<Place>,
+    ) -> Row {
         let ws = c.workspace;
+        let vc = c.room_ctx(rid);
         let use_real = c.use_real();
-        let username = m.u.username.clone().unwrap_or_default();
-        let time = common::time_label(m.ts, vc);
-        if m.is_system() {
-            return container(
-                row![
-                    icon::sized(Icon::Info, 13.0).style(style::text_hint),
-                    text(crate::room::panel::messages::system_text(ws, m, use_real))
-                        .size(TEXT_SMALL)
-                        .style(style::text_secondary)
-                        .width(Length::Fill),
-                    text(time).size(TEXT_CAPTION).style(style::text_hint),
-                ]
-                .spacing(SPACE_2)
-                .align_y(Alignment::Center),
-            )
-            .padding([SPACE_1, SPACE_4])
-            .into();
+        let line = if m.is_system() {
+            Line::System(crate::room::panel::messages::system_text(ws, m, use_real))
+        } else {
+            let username = m.u.username.clone().unwrap_or_default();
+            let name = m
+                .alias
+                .clone()
+                .filter(|a| !a.is_empty())
+                .unwrap_or_else(|| {
+                    common::user_display(ws, use_real, &username, m.u.name.as_deref())
+                });
+            let user = Avatar::User {
+                username: username.clone(),
+            };
+            Line::Message {
+                name,
+                username,
+                face: c.images.state(&Images::avatar_url(c.server, &user)),
+                mention: mention_tint(c.prefs.indicator_scheme, ws, m),
+                edited: m.edited_at.is_some(),
+            }
+        };
+        Row {
+            body: common.body_key(&vc, m, self.viewer.render.key(&m.id)),
+            rid: rid.to_owned(),
+            mid: m.id.clone(),
+            time: common::time_label(m.ts, &vc),
+            line,
+            tools,
+            place,
         }
-        let name = m
-            .alias
-            .clone()
-            .filter(|a| !a.is_empty())
-            .unwrap_or_else(|| common::user_display(ws, use_real, &username, m.u.name.as_deref()));
-        let rid = m.rid.clone();
-        let body = self.viewer.body(m, vc).map(move |v| Msg::View {
-            rid: rid.clone(),
-            m: v,
-        });
-        let mut p = MessageRowProps::new(c.user_avatar(&username, &name, 36.0), name, time, body);
-        p.is_mention_highlight = mention_tint(c.prefs.indicator_scheme, ws, m);
-        p.edited = m.edited_at.is_some();
-        p.edited_label = t!("room_timeline.edited").into_owned();
-        p.actions_toolbar = Some(message_toolbar(toolbar));
-        message_row(p)
+    }
+
+    /// The widget of `row`, built again only when it is another one.
+    fn kept<'a>(&'a self, c: &Ctx<'a>, m: &'a RcMessage, row: Row) -> Element<'a, Msg> {
+        let rc = self.viewer.rc(&c.view_ctx(&m.rid));
+        kept_row(row, c.prefs.zoom, move |row: &Row| row.view(m, &rc))
     }
 
     // --- Catch up --------------------------------------------------------------------
 
-    fn catch_up_view<'a>(&'a self, c: &Ctx<'_>) -> Element<'a, Msg> {
+    fn catch_up_view<'a>(&'a self, c: &Ctx<'a>) -> Element<'a, Msg> {
         let Some(cu) = self.catch_up() else {
             return column![].into();
         };
@@ -618,7 +802,7 @@ impl InboxScreen {
 
     // --- Activity --------------------------------------------------------------------
 
-    fn activity_view<'a>(&'a self, c: &Ctx<'_>) -> Element<'a, Msg> {
+    fn activity_view<'a>(&'a self, c: &Ctx<'a>) -> Element<'a, Msg> {
         let items = self.activity(c.workspace, c.use_real());
         let any = !items.is_empty();
         let mark_all: Element<'static, Msg> = secondary_button(
@@ -672,9 +856,12 @@ impl InboxScreen {
             ]
             .into();
         }
-        let mut list: Column<'a, Msg> = column![]
-            .spacing(0)
-            .padding(iced::Padding::ZERO.bottom(SPACE_3));
+        let mut list = keyed_list()
+            // "Reply in thread", of a mention and of a thread.
+            .keep_focus(Key::is_item, &[Icon::MessageCircle, Icon::Reply])
+            .padding(iced::Padding::ZERO.bottom(SPACE_3))
+            .width(Length::Fill);
+        let common = Common::new(&c.room_ctx(""), "");
         let mut in_threads = false;
         let mut first = true;
         for item in items.iter().take(self.activity_shown()) {
@@ -686,6 +873,7 @@ impl InboxScreen {
                     t!("inbox.section_mentions")
                 };
                 list = list.push(
+                    Key::Fixed(u8::from(thread)),
                     container(
                         text(title.into_owned())
                             .size(TEXT_CAPTION)
@@ -697,11 +885,12 @@ impl InboxScreen {
                 in_threads = thread;
                 first = false;
             }
-            list = list.push(self.activity_row(c, item));
+            list = list.push(Key::of(item), self.activity_row(c, &common, item));
         }
         let left = items.len().saturating_sub(self.activity_shown());
         if left > 0 {
             list = list.push(
+                Key::Fixed(2),
                 container(secondary_button(
                     t!("inbox.show_more", count = left.min(super::ACTIVITY_PAGE)),
                     Some(Msg::ShowMoreActivity),
@@ -720,7 +909,12 @@ impl InboxScreen {
         .into()
     }
 
-    fn activity_row(&self, c: &Ctx<'_>, item: &ActivityItem) -> Element<'static, Msg> {
+    fn activity_row<'a>(
+        &'a self,
+        c: &Ctx<'a>,
+        common: &Common,
+        item: &ActivityItem,
+    ) -> Element<'a, Msg> {
         let ws = c.workspace;
         match item {
             ActivityItem::RoomMentions {
@@ -729,32 +923,40 @@ impl InboxScreen {
                 pending,
             } => self.room_line(c, rid, *group, pending),
             ActivityItem::MentionedThread(t) | ActivityItem::Thread(t) => self.thread_row(c, t),
-            ActivityItem::Mention {
-                rid, mid, group, ..
-            } => match self.mention_message(ws, item) {
-                Some(m) => self.mention_row(c, rid, mid, m, None, *group),
+            ActivityItem::Mention { rid, group, .. } => match self.mention_message(ws, item) {
+                Some(m) => self.mention_row(c, common, rid, m, None, *group),
                 None => self.room_line(c, rid, *group, &PendingMentions::Loading),
             },
-            ActivityItem::ThreadMention { rid, tmid, mid, .. } => {
-                match self.mention_message(ws, item) {
-                    Some(m) => self.mention_row(c, rid, mid, m, Some(tmid), false),
-                    None => self.room_line(c, rid, false, &PendingMentions::Loading),
-                }
-            }
+            ActivityItem::ThreadMention { rid, tmid, .. } => match self.mention_message(ws, item) {
+                Some(m) => self.mention_row(c, common, rid, m, Some(tmid), false),
+                None => self.room_line(c, rid, false, &PendingMentions::Loading),
+            },
         }
     }
 
-    /// A mention: where it is, then the message; a click shows it in its
-    /// room (its thread for a thread mention).
-    fn mention_row(
+    /// A mention: where it is, then the message.
+    fn mention_row<'a>(
+        &'a self,
+        c: &Ctx<'a>,
+        common: &Common,
+        rid: &str,
+        m: &'a RcMessage,
+        tmid: Option<&String>,
+        group: bool,
+    ) -> Element<'a, Msg> {
+        let row = self.mention(c, common, rid, m, tmid, group);
+        self.kept(c, m, row)
+    }
+
+    fn mention(
         &self,
         c: &Ctx<'_>,
+        common: &Common,
         rid: &str,
-        mid: &str,
         m: &RcMessage,
         tmid: Option<&String>,
         group: bool,
-    ) -> Element<'static, Msg> {
+    ) -> Row {
         let ws = c.workspace;
         // The room leads the line and does not turn it.
         let mut place = shown_name(&c.room_name(rid)).into_owned();
@@ -764,57 +966,16 @@ impl InboxScreen {
         } else if group {
             place = format!("{place} · {}", t!("inbox.group_mention"));
         }
-        let kind = if group {
-            BadgeKind::GroupMention
-        } else {
-            BadgeKind::Mention
+        let tools = Tools::Mention {
+            tmid: tmid
+                .or(m.tmid.as_ref())
+                .cloned()
+                .unwrap_or_else(|| m.id.clone()),
+            in_thread: tmid.is_some(),
+            online: c.online,
         };
-        let place = container(
-            row![
-                kind_dot(kind),
-                prose(place).size(TEXT_CAPTION).style(style::text_secondary)
-            ]
-            .spacing(SPACE_2)
-            .align_y(Alignment::Center),
-        )
-        .padding([SPACE_1, SPACE_4]);
-        let (mark, mark_tip, reply_tmid) = match tmid {
-            Some(t) => (
-                Msg::MarkThreadRead {
-                    rid: rid.to_owned(),
-                    tmid: t.clone(),
-                },
-                t!("inbox.mark_read").into_owned(),
-                t.clone(),
-            ),
-            None => (
-                Msg::MarkRead(rid.to_owned()),
-                t!("inbox.mark_read_room_tip").into_owned(),
-                m.tmid.clone().unwrap_or_else(|| m.id.clone()),
-            ),
-        };
-        let toolbar = vec![
-            icon_button_with(Icon::Check, c.online.then_some(mark), mark_tip, false, 28.0),
-            icon_button_with(
-                Icon::MessageCircle,
-                Some(Msg::ReplyInThread {
-                    rid: rid.to_owned(),
-                    tmid: reply_tmid,
-                }),
-                t!("inbox.reply_in_thread").into_owned(),
-                false,
-                28.0,
-            ),
-        ];
-        let vc = c.room_ctx(rid);
-        let row_ = self.message(c, &vc, m, toolbar);
-        rustket_ui::widget::selectable::click_area(
-            column![place, row_],
-            Msg::Reveal {
-                rid: rid.to_owned(),
-                mid: mid.to_owned(),
-            },
-        )
+        let place = Place { text: place, group };
+        self.row(c, &common.in_room(ws, rid), rid, m, tools, Some(place))
     }
 
     fn mention_message<'w>(&self, ws: &'w Workspace, item: &ActivityItem) -> Option<&'w RcMessage> {
@@ -1116,5 +1277,198 @@ mod rc_tests {
         };
         assert!(mention_tint(IndicatorScheme::Rustket, &ws, &m));
         assert!(!mention_tint(IndicatorScheme::RocketChat, &ws, &m));
+    }
+
+    /// "Mark as read" of a mention needs the session: a row kept from before it
+    /// came or went is another one. So is a row whose buttons go elsewhere.
+    #[test]
+    fn a_row_is_of_its_connection_and_buttons() {
+        let ws = ws();
+        let (sid, url) = (
+            ServerId("s".into()),
+            ServerUrl::parse("http://localhost:3999").unwrap(),
+        );
+        let (images, prefs) = (Images::new(None), UiPrefs::default());
+        let state = InboxState::default();
+        let screen = InboxScreen::new(InboxKind::Activity);
+        let m = RcMessage {
+            id: "m".into(),
+            rid: "hot".into(),
+            msg: "@me hi".into(),
+            ..Default::default()
+        };
+        let row = |online: bool, tmid: Option<&str>, group: bool| {
+            let c = Ctx {
+                server_id: &sid,
+                server: &url,
+                workspace: &ws,
+                images: &images,
+                prefs: &prefs,
+                state: &state,
+                online,
+                now: Instant::now(),
+            };
+            let common = Common::new(&c.room_ctx("hot"), "hot");
+            let tmid = tmid.map(str::to_owned);
+            let mut row = screen.mention(&c, &common, "hot", &m, tmid.as_ref(), group);
+            // The minute may change between two rows.
+            row.body = 0;
+            row
+        };
+        let first = row(true, None, false);
+        assert_eq!(first, row(true, None, false));
+        assert_ne!(first, row(false, None, false), "the connection");
+        assert_ne!(first, row(true, Some("t"), false), "a thread");
+        assert_ne!(first, row(true, None, true), "a mention of all");
+    }
+
+    /// "Mark as read" takes its row off the list. Pressed again on the
+    /// keyboard it is the next row's, until the last one is gone.
+    #[test]
+    fn marking_read_goes_on_with_the_next_row() {
+        use iced_runtime::user_interface::{Cache, UserInterface};
+        rust_i18n::set_locale("en");
+        let ts = |n: i64| rocketchat::RcDate::from_millis(1_700_000_000_000 + n * 60_000);
+        let mut ws = ws();
+        let rooms = ["a", "b", "c"];
+        for (rid, n) in rooms.into_iter().zip(1..) {
+            ws.apply_room(
+                Change::Inserted,
+                Room {
+                    id: rid.into(),
+                    t: RoomType::Channel,
+                    name: Some(rid.into()),
+                    lm: ts(n),
+                    ..Default::default()
+                },
+            );
+            ws.apply_subscription(
+                Change::Inserted,
+                Subscription {
+                    id: format!("s-{rid}"),
+                    rid: rid.into(),
+                    name: rid.into(),
+                    t: RoomType::Channel,
+                    open: true,
+                    unread: 1,
+                    user_mentions: 1,
+                    alert: true,
+                    ls: ts(0),
+                    tunread: (rid == "a").then(|| vec!["p".into()]),
+                    ..Default::default()
+                },
+            );
+            let req = ws.begin_feed(rid, false).unwrap();
+            let m = RcMessage {
+                id: format!("m-{rid}"),
+                rid: rid.into(),
+                msg: "@me hi".into(),
+                ts: ts(n),
+                mentions: Some(vec![Mention {
+                    id: "me".into(),
+                    username: Some("me".into()),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            };
+            let page = rocketchat::models::History {
+                messages: vec![m],
+                raw_len: 1,
+                ..Default::default()
+            };
+            ws.finish_feed(&req, Ok(page));
+        }
+        ws.set_thread_config(rustket_core::config::ThreadsMode::UnreadKept, [("a", "p")]);
+        ws.apply_thread_parents(vec![RcMessage {
+            id: "p".into(),
+            rid: "a".into(),
+            msg: "a thread".into(),
+            tcount: Some(1),
+            ..Default::default()
+        }]);
+        // "hot" has mentions and nothing loaded: a row without a button in
+        // Activity, the last room in All unreads.
+        let (sid, url) = (
+            ServerId("s".into()),
+            ServerUrl::parse("http://localhost:3999").unwrap(),
+        );
+        let (images, prefs) = (Images::new(None), UiPrefs::default());
+        for (kind, want) in [
+            (InboxKind::Unreads, ["c", "b", "a", "hot"]),
+            (InboxKind::Activity, ["c", "b", "a", "p"]),
+        ] {
+            let mut screen = InboxScreen::new(kind);
+            let mut state = InboxState::default();
+            let mut cache = Cache::default();
+            let mut renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
+                rustket_ui::theme::font_regular(),
+                iced::Pixels(TEXT_BODY),
+            ));
+            let mut pass = |screen: &InboxScreen, state: &InboxState, tab: bool, enter: bool| {
+                let c = Ctx {
+                    server_id: &sid,
+                    server: &url,
+                    workspace: &ws,
+                    images: &images,
+                    prefs: &prefs,
+                    state,
+                    online: true,
+                    now: Instant::now(),
+                };
+                let size = iced::Size::new(900.0, 700.0);
+                let kept = std::mem::take(&mut cache);
+                let mut ui = UserInterface::build(screen.view(&c), size, kept, &mut renderer);
+                if tab {
+                    let next = rustket_ui::widget::focus_cycle(true);
+                    crate::tree_probe::run_operations(&mut ui, &renderer, next);
+                }
+                let mut said = Vec::new();
+                if enter {
+                    let _ = ui.update(
+                        &[crate::tree_probe::enter()],
+                        iced::mouse::Cursor::Unavailable,
+                        &mut renderer,
+                        &mut iced::advanced::clipboard::Null,
+                        &mut said,
+                    );
+                }
+                cache = ui.into_cache();
+                said
+            };
+            let marked = |said: &[Msg]| match said {
+                [Msg::MarkRead(id) | Msg::MarkThreadRead { tmid: id, .. }] => Some(id.clone()),
+                _ => None,
+            };
+            // Until the first "Mark as read"; what the others would do is left out.
+            let first = (0..40).find_map(|_| {
+                let said = pass(&screen, &state, true, true);
+                marked(&said).map(|_| said)
+            });
+            let mut said = first.unwrap();
+            for id in want {
+                assert_eq!(marked(&said).as_deref(), Some(id), "{kind:?}: {said:?}");
+                for m in std::mem::take(&mut said) {
+                    screen.update(m, &ws, &mut state, false, true);
+                }
+                said = pass(&screen, &state, false, true);
+            }
+            assert!(said.is_empty(), "{kind:?}: {said:?}");
+
+            // "Reply in thread" has the focus and its row leaves by itself: the
+            // next row has no such button, or one with another icon, and Enter
+            // marks nothing as read.
+            let mut screen = InboxScreen::new(kind);
+            let mut state = InboxState::default();
+            let in_thread = |said: &[Msg], id: &str| matches!(said, [Msg::ReplyInThread { tmid, .. }] if tmid == id);
+            let found = (0..40).any(|_| in_thread(&pass(&screen, &state, true, true), "m-a"));
+            assert!(found, "{kind:?}");
+            screen.update(Msg::MarkRead("a".into()), &ws, &mut state, false, true);
+            let said = pass(&screen, &state, false, true);
+            let right = match kind {
+                InboxKind::Unreads => matches!(&said[..], [Msg::OpenRoom(rid)] if rid == "hot"),
+                _ => in_thread(&said, "p"),
+            };
+            assert!(right, "{kind:?}: {said:?}");
+        }
     }
 }

@@ -121,6 +121,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   question before signing out can be read in full.
 - Android app on Android 8: a picture that cannot be shown no longer brings up
   "Rustket has stopped".
+- Desktop app: All unreads, Activity and Later stay quick with many messages: a new
+  message draws only its own row, and a room hidden behind such a page is no longer
+  built.
 
 ## [0.6.0] - 2026-12-25
 

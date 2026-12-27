@@ -147,6 +147,44 @@ pub fn assert_first_kept<M>(
     }
 }
 
+/// Runs the widget operations of `task` on `ui`, as the runtime does.
+pub fn run_operations<M: Send + 'static>(
+    ui: &mut iced_runtime::user_interface::UserInterface<'_, M, iced::Theme, iced::Renderer>,
+    renderer: &iced::Renderer,
+    task: iced::Task<M>,
+) {
+    use iced::futures::{FutureExt as _, StreamExt as _};
+    if let Some(mut stream) = iced_runtime::task::into_stream(task) {
+        while let Some(Some(action)) = stream.next().now_or_never() {
+            if let iced_runtime::Action::Widget(op) = action {
+                // Like the runtime: run chained stages (`focus_next` counts first).
+                let mut current = Some(op);
+                while let Some(mut op) = current.take() {
+                    ui.operate(renderer, op.as_mut());
+                    if let iced::advanced::widget::operation::Outcome::Chain(next) = op.finish() {
+                        current = Some(next);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Enter is pressed.
+pub fn enter() -> iced::Event {
+    use iced::keyboard::{Event, Key, Location, Modifiers, key};
+    let key = Key::Named(key::Named::Enter);
+    iced::Event::Keyboard(Event::KeyPressed {
+        modified_key: key.clone(),
+        key,
+        physical_key: key::Physical::Code(key::Code::Enter),
+        location: Location::Standard,
+        modifiers: Modifiers::empty(),
+        text: None,
+        repeat: false,
+    })
+}
+
 /// Lays `view` out at 1280x800, focuses `focused` (when given), runs the
 /// widget operations of `task` on it (`focus`, `focus_next`…) and returns the
 /// ids of the focused widgets afterwards.
@@ -156,7 +194,6 @@ pub fn focus_after<M: Send + 'static>(
     task: iced::Task<M>,
 ) -> Vec<Option<iced::advanced::widget::Id>> {
     use iced::advanced::widget::{Id, Operation};
-    use iced::futures::{FutureExt as _, StreamExt as _};
     use iced::{Pixels, Rectangle, Size};
     use iced_runtime::user_interface::{Cache, UserInterface};
 
@@ -186,20 +223,7 @@ pub fn focus_after<M: Send + 'static>(
         let mut op = iced::advanced::widget::operation::focusable::focus::<()>(Id::new(id));
         ui.operate(&renderer, &mut op);
     }
-    if let Some(mut stream) = iced_runtime::task::into_stream(task) {
-        while let Some(Some(action)) = stream.next().now_or_never() {
-            if let iced_runtime::Action::Widget(op) = action {
-                // Like the runtime: run chained stages (`focus_next` counts first).
-                let mut current = Some(op);
-                while let Some(mut op) = current.take() {
-                    ui.operate(&renderer, op.as_mut());
-                    if let iced::advanced::widget::operation::Outcome::Chain(next) = op.finish() {
-                        current = Some(next);
-                    }
-                }
-            }
-        }
-    }
+    run_operations(&mut ui, &renderer, task);
     let mut ids = Ids(Vec::new());
     ui.operate(&renderer, &mut ids);
     ids.0

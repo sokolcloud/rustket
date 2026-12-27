@@ -231,17 +231,34 @@ impl Common {
 }
 
 impl Common {
+    /// The same for the rows of room `rid`, in a list of several rooms.
+    pub fn in_room(&self, ws: &Workspace, rid: &str) -> Self {
+        let mut c = *self;
+        c.revs.2 = room_state_key(ws, rid);
+        c.receipts = rustket_core::receipts::room_allows(ws, rid);
+        c
+    }
+
     /// `lazy` key of a message body shown outside a timeline (the panels,
-    /// the omnichannel history): the message ([`render::message_key`]),
-    /// its render state `render`, its UIKit state, its loaded images and what
-    /// every body reads of the view, with the minute for relative timestamps.
+    /// the omnichannel history, All unreads, Catch up, Activity and Later): the
+    /// message ([`render::message_key`]), its render state `render`, its UIKit
+    /// and call state, its loaded images and what every body reads of the view.
     pub fn body_key(&self, ctx: &ViewCtx<'_>, m: &RcMessage, render: u64) -> u64 {
         let ws = ctx.workspace;
         let mut h = std::hash::DefaultHasher::new();
         render::message_key(m, ws.username(), ws.user_id()).hash(&mut h);
         render.hash(&mut h);
         crate::uikit::row_key(ws, ctx.images, ctx.server, m).hash(&mut h);
+        crate::videoconf::block::key(ws, ctx.images, ctx.server, m).hash(&mut h);
         row::body_images_key(ctx.images, ws, ctx.server, m).hash(&mut h);
+        self.view_key().hash(&mut h);
+        h.finish()
+    }
+
+    /// What every row reads of the view: the look, the language, the settings,
+    /// and the minute for relative timestamps.
+    pub fn view_key(&self) -> u64 {
+        let mut h = std::hash::DefaultHasher::new();
         self.look.hash(&mut h);
         self.revs.hash(&mut h);
         self.prefs.hash(&mut h);
@@ -474,8 +491,7 @@ pub(crate) fn row<'a>(
     };
     let unread_before = r.unread_before;
     let now = common.now;
-    let key = off_screen_key(&dep, env.prefs.zoom);
-    let row = lazy(dep, move |_| {
+    kept_row(dep, env.prefs.zoom, move |_| {
         let row = row::build(&env, item, flags, collapse, now);
         if day.is_none() && !unread_before {
             return row;
@@ -488,6 +504,45 @@ pub(crate) fn row<'a>(
             c = c.push(unread_separator(t!("room_timeline.unread").into_owned()));
         }
         c.push(row).into()
+    })
+}
+
+#[cfg(debug_assertions)]
+thread_local! {
+    static ROWS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
+
+/// How many rows were asked of [`kept_row`] on this thread, and how many of
+/// them were built (for tests). Only a build with `debug_assertions` counts.
+#[doc(hidden)]
+pub fn rows_counted() -> Option<(u64, u64)> {
+    #[cfg(debug_assertions)]
+    return Some(ROWS.get());
+    #[cfg(not(debug_assertions))]
+    None
+}
+
+#[cfg(debug_assertions)]
+fn count_rows(asked: u64, built: u64) {
+    let (a, b) = ROWS.get();
+    ROWS.set((a + asked, b + built));
+}
+
+/// A row of a list of messages in a window zoomed by `zoom`. It is built again
+/// only when `dep` changes, which therefore holds whatever `build` reads, and
+/// rests out of sight ([`off_screen`]).
+pub(crate) fn kept_row<'a, D: Hash + 'a, M: 'static>(
+    dep: D,
+    zoom: f32,
+    build: impl Fn(&D) -> Element<'static, M> + 'a,
+) -> Element<'a, M> {
+    #[cfg(debug_assertions)]
+    count_rows(1, 0);
+    let key = off_screen_key(&dep, zoom);
+    let row = lazy(dep, move |dep: &D| {
+        #[cfg(debug_assertions)]
+        count_rows(0, 1);
+        build(dep)
     });
     off_screen(row, key)
 }
@@ -1611,6 +1666,48 @@ mod tests {
         );
         assert_eq!(before, other);
         assert_ne!(other, key(&images));
+    }
+
+    /// So it does when what is known of its call changes.
+    #[test]
+    fn body_key_follows_the_call() {
+        use rocketchat::models::VideoConference;
+        use rustket_core::config::UiPrefs;
+        let mut ws = Workspace::new();
+        let sid = rustket_core::ServerId("list-tests".into());
+        let url = rocketchat::ServerUrl::parse("http://chat.test").unwrap();
+        let (images, prefs) = (crate::images::Images::new(None), UiPrefs::default());
+        let m: RcMessage = serde_json::from_value(serde_json::json!({
+            "_id": "m", "rid": "r", "msg": "", "u": {"_id": "u", "username": "u"},
+            "t": "videoconf", "blocks": [{"type": "video_conf", "callId": "c1"}],
+        }))
+        .unwrap();
+        let mut common = None;
+        let mut key = |ws: &Workspace| {
+            let ctx = ViewCtx {
+                server_id: &sid,
+                server: &url,
+                rid: "r",
+                workspace: ws,
+                images: &images,
+                prefs: &prefs,
+                connected: true,
+                panel: None,
+                uncovered: 0,
+                now: std::time::Instant::now(),
+            };
+            common
+                .get_or_insert_with(|| Common::new(&ctx, "r"))
+                .body_key(&ctx, &m, 0)
+        };
+        let before = key(&ws);
+        assert_eq!(before, key(&ws));
+        let now = std::time::Instant::now();
+        assert!(ws.videoconf().want("c1"));
+        assert_eq!(ws.videoconf_mut().take_wanted(now), ["c1"]);
+        ws.videoconf_mut()
+            .finish("c1", Ok(VideoConference::default()), now);
+        assert_ne!(before, key(&ws));
     }
 
     /// `messagesRead` changes only `unread`, which the message key does not

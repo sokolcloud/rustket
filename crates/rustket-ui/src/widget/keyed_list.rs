@@ -17,6 +17,9 @@ use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Shell, Widget};
 use iced::{Alignment, Element, Event, Length, Padding, Pixels, Rectangle, Size, Vector, mouse};
 
+use super::focus_ring::{FocusInSight, focus_button, focused_button};
+use crate::icon::Icon;
+
 /// An empty [`KeyedColumn`].
 pub fn keyed_list<'a, Key, Message, Theme, Renderer>()
 -> KeyedColumn<'a, Key, Message, Theme, Renderer>
@@ -25,6 +28,13 @@ where
     Renderer: renderer::Renderer,
 {
     KeyedColumn::new()
+}
+
+/// [`KeyedColumn::keep_focus`].
+#[derive(Clone, Copy)]
+struct KeepFocus<Key> {
+    is_row: fn(&Key) -> bool,
+    otherwise: &'static [Icon],
 }
 
 /// Distributes its children vertically; each child's state follows its key.
@@ -38,6 +48,7 @@ where
     height: Length,
     max_width: f32,
     align_items: Alignment,
+    focus: Option<KeepFocus<Key>>,
     keys: Vec<Key>,
     children: Vec<Element<'a, Message, Theme, Renderer>>,
 }
@@ -55,6 +66,7 @@ where
             height: Length::Shrink,
             max_width: f32::INFINITY,
             align_items: Alignment::Start,
+            focus: None,
             keys: Vec::new(),
             children: Vec::new(),
         }
@@ -89,6 +101,17 @@ where
     /// Horizontal alignment of the children.
     pub fn align_items(mut self, align: Alignment) -> Self {
         self.align_items = align;
+        self
+    }
+
+    /// Keeps the keyboard focus in the list when the row that has it leaves:
+    /// the row that takes its place (the last one after the last) gets it, on
+    /// the same button or else on one of `otherwise`, which should change
+    /// nothing when pressed unawares. A row with none of them is passed over,
+    /// and out of sight the focus is dropped. `is_row` tells the rows from
+    /// headings and the like.
+    pub fn keep_focus(mut self, is_row: fn(&Key) -> bool, otherwise: &'static [Icon]) -> Self {
+        self.focus = Some(KeepFocus { is_row, otherwise });
         self
     }
 
@@ -136,17 +159,22 @@ pub fn keyed_list_keys<Key: 'static>(tree: &Tree) -> Option<&[Key]> {
 
 struct State<Key> {
     keys: Vec<Key>,
+    /// The focus was handed on, and nobody has looked yet whether it is in
+    /// sight.
+    handed_on: bool,
 }
 
 /// Rebuilds `children` (diffed last with `old_keys`) in the order of `keys`,
 /// moving each previous tree to the child with the same key. A repeated key
-/// takes the trees of that key in their previous order.
+/// takes the trees of that key in their previous order. Returns what is left,
+/// by its previous position.
 fn diff_by_key<Key, Message, Theme, Renderer>(
     children: &mut Vec<Tree>,
     old_keys: &[Key],
     keys: &[Key],
     widgets: &[Element<'_, Message, Theme, Renderer>],
-) where
+) -> Vec<Option<Tree>>
+where
     Key: Copy + Eq + Hash,
     Renderer: renderer::Renderer,
 {
@@ -160,7 +188,7 @@ fn diff_by_key<Key, Message, Theme, Renderer>(
         for (tree, widget) in children.iter_mut().zip(widgets) {
             tree.diff(widget);
         }
-        return;
+        return Vec::new();
     }
     let mut old: Vec<Option<Tree>> = std::mem::take(children).into_iter().map(Some).collect();
     // `first[key]`: the first unused previous position of `key`; `next[i]`:
@@ -186,6 +214,45 @@ fn diff_by_key<Key, Message, Theme, Renderer>(
             None => children.push(Tree::new(widget)),
         }
     }
+    old
+}
+
+/// Hands the keyboard focus of a row among `gone` (what [`diff_by_key`] left)
+/// on, see [`KeyedColumn::keep_focus`]. Whether a row got it.
+fn hand_focus_on<Key: Copy + Eq + Hash>(
+    gone: &[Option<Tree>],
+    old_keys: &[Key],
+    children: &mut [Tree],
+    keys: &[Key],
+    keep: KeepFocus<Key>,
+) -> bool {
+    let is_row = keep.is_row;
+    let mut left = gone.iter().zip(old_keys).enumerate();
+    let Some((from, button)) = left.find_map(|(i, (tree, key))| {
+        let tree = tree.as_ref().filter(|_| is_row(key))?;
+        Some((i, focused_button(tree)?))
+    }) else {
+        return false;
+    };
+    let rows: Vec<usize> = (0..keys.len()).filter(|i| is_row(&keys[*i])).collect();
+    let places: HashMap<Key, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(n, i)| (keys[*i], n))
+        .collect();
+    let place = |key: &Key| places.get(key).copied();
+    // With none of its rows left it is another list.
+    if !old_keys.iter().any(|key| place(key).is_some()) {
+        return false;
+    }
+    let next = old_keys[from + 1..].iter().find_map(place);
+    let at = next.unwrap_or(rows.len() - 1);
+    let otherwise = keep.otherwise.iter().map(|icon| char::from(*icon));
+    let wanted: Vec<char> = button.into_iter().chain(otherwise).collect();
+    rows[at..]
+        .iter()
+        .chain(rows[..at].iter().rev())
+        .any(|i| focus_button(&mut children[*i], &wanted))
 }
 
 impl<Key, Message, Theme, Renderer> Widget<Message, Theme, Renderer>
@@ -201,6 +268,7 @@ where
     fn state(&self) -> tree::State {
         tree::State::new(State {
             keys: self.keys.clone(),
+            handed_on: false,
         })
     }
 
@@ -213,7 +281,12 @@ where
             state, children, ..
         } = tree;
         let state = state.downcast_mut::<State<Key>>();
-        diff_by_key(children, &state.keys, &self.keys, &self.children);
+        let gone = diff_by_key(children, &state.keys, &self.keys, &self.children);
+        if let Some(keep) = self.focus
+            && hand_focus_on(&gone, &state.keys, children, &self.keys, keep)
+        {
+            state.handed_on = true;
+        }
         if state.keys != self.keys {
             state.keys.clone_from(&self.keys);
         }
@@ -282,6 +355,11 @@ where
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        // Only now it is known where the rows are.
+        let state = tree.state.downcast_mut::<State<Key>>();
+        if std::mem::take(&mut state.handed_on) {
+            self.operate(tree, layout, renderer, &mut FocusInSight(*viewport));
+        }
         for ((child, tree), layout) in self
             .children
             .iter_mut()

@@ -245,7 +245,7 @@ impl RenderState {
 static DARK: AtomicBool = AtomicBool::new(false);
 
 /// Sets the appearance used for colours baked into rich text spans (links,
-/// mentions, inline code). The app calls it before building the room view.
+/// mentions, inline code). The app calls it before building any view.
 pub fn set_mode(mode: Mode) {
     DARK.store(mode == Mode::Dark, Ordering::Relaxed);
 }

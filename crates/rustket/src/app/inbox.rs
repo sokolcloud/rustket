@@ -500,7 +500,6 @@ impl App {
             now: Instant::now(),
         };
         let (sid, epoch) = (s.id.clone(), s.generation);
-        crate::room::render::set_mode(self.mode());
         Some(
             screen
                 .view(&ctx)

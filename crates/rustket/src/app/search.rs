@@ -405,7 +405,6 @@ impl App {
             local_now: chrono::Local::now(),
         };
         let (sid, epoch) = (s.id.clone(), s.generation);
-        crate::room::render::set_mode(self.mode());
         Some(
             view.view(&ctx)
                 .map(move |m| Message::Search(sid.clone(), epoch, m)),

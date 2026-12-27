@@ -198,7 +198,7 @@ pub fn icon_button_with<'a, Message: Clone + 'a>(
             style::button_icon
         })
         .on_press_maybe(on_press.clone());
-    let b = focus_ring(b, on_press);
+    let b = focus_ring(b, on_press).glyph(icon.into());
     let label = tooltip_text.into();
     if label.is_empty() {
         b.into()
