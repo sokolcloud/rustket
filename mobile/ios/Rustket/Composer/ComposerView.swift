@@ -96,6 +96,7 @@ final class ComposerView: UIView {
         hairline.isUserInteractionEnabled = false
         hairline.translatesAutoresizingMaskIntoConstraints = false
         typing.show(TypingWords(words: nil))
+        typing.accessibilityElementsHidden = true
         line.show(ComposerLineView(line: nil))
         look()
         showRow()
@@ -114,7 +115,10 @@ final class ComposerView: UIView {
     func show(_ new: ComposerValue) {
         let old = value
         value = new
-        if new.typing != old.typing { typing.show(TypingWords(words: new.typing)) }
+        if new.typing != old.typing {
+            typing.show(TypingWords(words: new.typing))
+            typing.accessibilityElementsHidden = new.typing == nil
+        }
         if new.line != old.line {
             line.show(ComposerLineView(line: new.line))
             if var own = new.line, own.more != nil {

@@ -148,6 +148,8 @@ struct TypingWords: View, Unprinted {
 
     var body: some View {
         Color.clear
+            // iOS 26 makes an element without a name of it.
+            .accessibilityHidden(true)
             .frame(height: textSize.isAccessibilitySize && height != .compact ? 2 * line : line)
             .overlay(alignment: .leading) {
                 if let words {
