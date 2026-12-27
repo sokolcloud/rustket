@@ -139,9 +139,9 @@ extension Walk {
         let said =
             try count.map { try words("room_timeline.unread_count", count: $0) } ?? words("room_timeline.unread")
         // The words are a button where there is a place to jump to.
-        let words = [element("bar.jump"), element("bar.words")].first { $0.exists }
+        let shown = [element("bar.jump"), element("bar.words")].first { $0.exists }
         XCTAssertTrue(
-            words?.label.hasPrefix(said) ?? false, "the bar does not say: \(said)", file: file, line: line)
+            shown?.label.hasPrefix(said) ?? false, "the bar does not say: \(said)", file: file, line: line)
     }
 
     func needNoBar() async throws {
