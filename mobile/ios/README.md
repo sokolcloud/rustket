@@ -714,6 +714,9 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
 - **Whose it is.** `TextOwners` decides: the texts belong to a user id. Nothing of them is shown, marked or
   written over before the core has said who is signed in; only the question before leaving counts them. Another user
   id deletes the file. What was typed before the file was read stands behind what it holds. A deletion that the disk
+- **A disk that refuses** (`TextStore.isRefused`): from the first look, read or write that fails until one succeeds, what is
+  typed lives only in memory, and the composers say so (`ComposerModel.keptNote`). A failed deletion is no reason for that.
+  When the app comes to the front a read and a write are tried again, a write also with the next change.
   refuses is made up for when the app is in front and when somebody signs in, whoever it is. After every deletion what
   is theirs is written again.
 - **After a start** a draft is in its field and has its mark in the room list. A message comes back only when somebody
@@ -730,27 +733,30 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   a room or a text. In doubt it tells: also when the server has ended the session, whose texts are kept, and while the
   core has not said who is signed in and there is a file, for which the folder is asked once.
 - **An encrypted room** has nothing on the disk, nor in the core's draft: `RoomSecrecy` takes the word of the list or of
-  the open room, whichever comes first, and the room's texts leave the file at once. They stay in memory, and
-  `ComposerModel.keptNote` says so. While it is not known whether the room is encrypted nothing new of it is written;
-  what was in the file stays there when it changes hands, as a draft that is sent or a message that comes back
-  (`WrittenTexts`). That a room is less secret than it was counts only by a header taken fresh with `snapshot()`: one
-  that comes with a timeline may be older, and `RoomExit` then looks at the room again.
+  the open room, whichever comes first, and the room's texts leave the file at once. When the write that takes them out
+  fails, as on a full disk, the whole file is deleted and the write tried once more; if that fails too, the texts of the
+  other rooms are in memory until the next try, and if the deletion fails it is made up for as the others are. What was
+  typed in the encrypted room stays in memory, and `ComposerModel.keptNote` says so. While it is not known whether the room is encrypted nothing new of it
+  is written; what was in the file stays there when it changes hands, as a draft that is sent or a message that comes
+  back (`WrittenTexts`). That a room is less secret than it was counts only by a header taken fresh with `snapshot()`:
+  one that comes with a timeline may be older, and `RoomExit` then looks at the room again.
 - **What a person reads.** One sentence stands over the field, and `ComposerNote` says which when several apply: why the
-  last message came back; else that the text stays only until the app is closed (`keptNote`); else what it waits for; else
-  that the locked messages of the room come later. Where nobody can write, it stands behind the reason, over the text that
-  was typed (`composer.kept`); at accessibility sizes, where the reason stands at the list's end, it is the line below
-  it (`RoomEnd.more`), and the list keeps its room. In a room that is not encrypted any more it stands behind the question
-  that asks for a yes to that, at every text size: until the answer the text is only in memory. "Encrypted now" it says
-  only while the room's header says so, else only how long the text stays (`kept_until_closed`). While nothing is known
-  of the room there is no note, and once the session has ended none either. If it does not fit beside the field and
-  its buttons, it is not shown; behind a question it has what the question's own words, what was typed and the answer
-  leave, and the rest is reached by scrolling. One line of what was typed and the buttons never give way to the note;
-  further lines do, as they do to the list. Behind a question what was typed gives way to the question's own words and
-  the answer, not to the note. VoiceOver tells the note once when it comes (`NoteEar`), or, when the page is not seen
-  then, as soon as it is and the sentence still stands there. Why a message came back is told with its failure, but once
-  with why the field has gone when both are the same (`FieldEnd`). Known: at accessibility sizes, below a newest message
-  that is too long to leave the reason room, whoever scrolled down to the reason loses it with the next message or a
-  turn while a note stands below it; the button to the newest message is there, and scrolling brings it back.
+  last message came back; else that the text stays only until the app is closed (`keptNote`: the room is encrypted, or
+  the disk refuses); else what it waits for; else that the locked messages of the room come later. Where nobody can
+  write, it stands behind the reason, over the text that was typed (`composer.kept`); at accessibility sizes, where the
+  reason stands at the list's end, it is the line below it (`RoomEnd.more`), and the list keeps its room. In a room that
+  is not encrypted any more it stands behind the question that asks for a yes to that, at every text size: until the
+  answer the text is only in memory. "Encrypted now" it says only while the room's header says so, else only how long
+  the text stays (`kept_until_closed`). While nothing is known of the room there is no note, and once the session has
+  ended none either. If it does not fit beside the field and its buttons, it is not shown; behind a question it has what
+  the question's own words, what was typed and the answer leave, and the rest is reached by scrolling. One line of what
+  was typed and the buttons never give way to the note; further lines do, as they do to the list. Behind a question what
+  was typed gives way to the question's own words and the answer, not to the note. VoiceOver tells the note once when it
+  comes (`NoteEar`), or, when the page is not seen then, as soon as it is and the sentence still stands there. Why a
+  message came back is told with its failure, but once with why the field has gone when both are the same (`FieldEnd`).
+  Known: at accessibility sizes, below a newest message that is too long to leave the reason room, whoever scrolled down
+  to the reason loses it with the next message or a turn while a note stands below it; the button to the newest message
+  is there, and scrolling brings it back.
 - **A room opened again** has its text from the first frame on, with the cursor at the end and the keyboard closed. The
   text has the place and look of the field before the core has said whether one may write there, so nothing moves when it
   does. A text that the disk gives later than the page is there comes in one frame with its height.

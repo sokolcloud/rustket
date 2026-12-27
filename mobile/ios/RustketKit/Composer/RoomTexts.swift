@@ -30,6 +30,7 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         self.log = log
         coreDraft = CoreDraft(clock: clock)
         composer.isInMemoryOnly = store.secrecy(rid) == .secret
+        composer.isRefusedByDisk = store.isRefused
         if let draft = store.draft(rid) { composer.restore(draft) }
     }
 
@@ -86,11 +87,12 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         if !on { store.unwatched(rid) }
     }
 
-    /// What is known of the room's encryption may have changed.
-    func secrecyChanged() {
+    /// What is known of the room's encryption, or whether the disk takes anything, may have changed.
+    func storeChanged() {
         guard !isDropped else { return }
         let isSecret = store.secrecy(rid) == .secret
         if composer.isInMemoryOnly != isSecret { composer.isInMemoryOnly = isSecret }
+        if composer.isRefusedByDisk != store.isRefused { composer.isRefusedByDisk = store.isRefused }
         followed()
     }
 

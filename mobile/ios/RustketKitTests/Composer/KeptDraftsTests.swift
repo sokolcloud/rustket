@@ -231,7 +231,64 @@ final class KeptDraftsTests: KeptTextsTestCase {
         has("Walnuts")
     }
 
+    /// The next try is made when the app is in front again, and a room that is opened meanwhile says it at once.
+    func testAFullDiskIsToldUntilItTakesTheTexts() async throws {
+        func drawn() async throws -> RoomModel {
+            let model = try await open().model
+            model.draw(in: Records.setting())
+            try await waitUntil("drawn") { model.header != nil }
+            return model
+        }
+        let model = try await drawn()
+        type("Walnuts", model.writing.composer)
+        try await pause()
+        disk.refuseWrites(CocoaError(.fileWriteOutOfSpace))
+        type("Walnuts, pecans", model.writing.composer)
+        try await pause()
+        let kept = ComposerNote(kind: .kept, text: L10n.mobile_composer_kept_until_closed)
+        XCTAssertEqual(model.composerNote, kept)
+        leave()
+        let after = try await drawn()
+        XCTAssertEqual(after.composerNote, kept)
+        XCTAssertEqual(log.taken().count, 1)
+        app.scene(.inactive)
+        try await written()
+        XCTAssertEqual(after.composerNote, kept)
+        disk.refuseWrites(nil)
+        app.scene(.active)
+        try await waitUntil("written") { disk.holds("Walnuts, pecans") && after.composerNote == nil }
+    }
+
     // Encrypted rooms
+
+    /// No write works, but a deletion does.
+    func testAFullDiskKeepsNothingOfARoomThatIsEncrypted() async throws {
+        let (model, _) = try await open()
+        type("Walnuts", model.writing.composer)
+        try await pause()
+        type("Pecans", try await self.model("random").writing.composer)
+        try await pause()
+        disk.refuseWrites(CocoaError(.fileWriteOutOfSpace))
+        try encrypted(10)
+        try await waitUntil("gone") { disk.names.isEmpty }
+        try await written()
+        XCTAssertTrue(model.writing.composer.text == "Walnuts")
+        disk.refuseWrites(nil)
+        app.scene(.inactive)
+        app.scene(.active)
+        try await waitUntil("written") { disk.holds("Pecans") }
+        has("Walnuts", false)
+        _ = log.taken()
+    }
+
+    /// Another room beside "general".
+    private func model(_ rid: String) async throws -> RoomModel {
+        leave()
+        app.open(.room(rid: rid))
+        let model = try XCTUnwrap(app.room(rid))
+        try await waitUntil("open") { model.phase == .open }
+        return model
+    }
 
     func testOfARoomThatIsEncryptedNothingLiesOnTheDisk() async throws {
         for byList in [true, false] {

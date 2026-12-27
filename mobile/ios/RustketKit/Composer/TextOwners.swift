@@ -27,6 +27,9 @@ struct TextOwners: Unprinted {
     /// Whose texts may stand in the file; nil: it is not to be written.
     var writes: String? { isRead && !isClosed && !isHeld ? owner : nil }
 
+    /// The texts in memory are theirs, also while nothing may be written.
+    func holds(_ user: String) -> Bool { owner == user }
+
     mutating func entered() { isClosed = false }
 
     mutating func signedIn(_ user: String) -> Step {

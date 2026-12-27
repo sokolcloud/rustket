@@ -52,8 +52,10 @@ final class TextOrderTests: XCTestCase {
             steps(3)
             let place = MemoryFiles.Place.allCases.randomElement(using: &dice)!
             let gate = files.hold(place)
-            files.refuse(Int.random(in: 0..<5, using: &dice) == 0)
-            trail.append("held \(place)")
+            let refusal = Int.random(in: 0..<10, using: &dice)
+            files.refuse(refusal < 4, refusal < 2 ? [.write, .delete] : refusal == 2 ? [.write] : [.delete])
+            files.fill(refusal == 4)
+            trail.append("held \(place), refusal \(refusal)")
             let task = store.save()
             // There may be nothing to write.
             for _ in 0..<50 where !files.isReached { await Task.yield() }
@@ -63,8 +65,17 @@ final class TextOrderTests: XCTestCase {
             if Bool.random(using: &dice) { await task.value }
             steps(2)
             await task.value
-            files.refuse(false)
             await store.idle()
+            // What may not lie there is gone at once where the disk deletes.
+            if refusal == 2 || refusal == 4, let file = files.stored {
+                let written = Set(file.drafts.keys).union(file.messages.map(\.rid))
+                guard !written.contains(where: { level[$0] == .secret }) else {
+                    XCTFail("seed \(seed): a secret in the file after \(trail)")
+                    return false
+                }
+            }
+            files.refuse(false)
+            files.fill(false)
             store.readAgain()
             await quiet(store)
             trail.append("quiet")

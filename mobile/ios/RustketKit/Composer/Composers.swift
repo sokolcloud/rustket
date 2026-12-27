@@ -53,7 +53,7 @@ final class Composers {
     private func opened() { for desk in desks.values { desk.texts.opened() } }
 
     private func changed() {
-        for desk in desks.values { desk.texts.secrecyChanged() }
+        for desk in desks.values { desk.texts.storeChanged() }
         let rooms = store.rooms
         guard rooms != marked else { return }
         marked = rooms

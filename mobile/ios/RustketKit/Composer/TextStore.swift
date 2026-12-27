@@ -49,6 +49,8 @@ final class TextStore {
     private var stays = WrittenTexts()
     /// The last try failed, and the log says so.
     private var hasFailed = false
+    /// The last look, read or write failed: what is typed now goes with the process. A failed deletion does not count.
+    private(set) var isRefused = false
     /// A deletion failed, and nothing was written over the file since: it holds what nobody may find.
     private var hasToDelete = false
     private var isReading = false
@@ -287,10 +289,10 @@ final class TextStore {
         save()
     }
 
-    /// The app is in front: a file that could not be read may be readable now, one that had to go may be deleted.
+    /// The app is in front: what the disk has refused may be possible now, a read, a deletion or a write.
     func readAgain() {
         if owners.isKnown, !owners.isRead { read() }
-        deleteAgain()
+        if hasToDelete { deleteAgain() } else { save() }
     }
 
     private func open() {
@@ -387,21 +389,64 @@ final class TextStore {
     private func writeNow() async {
         // The one before this has taken it along.
         guard let files, written < revision else { return }
-        stays.writeBegins()
         do {
-            guard let value = try await files.write(server, latest) else { return }
-            // Also back: `open()` may have called written what this one did not have.
-            written = value.revision
-            (hasFailed, hasToDelete) = (false, false)
-            stays.hold(value.texts, revision: value.revision)
-            guard owners.writes == value.texts.user else { return }
-            onDisk = value.texts
-            // A room may have become unsure since the bytes were there: what they have of it stays.
-            change()
-            saveSoon()
+            return try await write(files)
         } catch {
             failed("saved", error)
         }
+        if holdsSecret {
+            // The rest is in memory. Without the old file there may also be room for it.
+            do {
+                try await files.delete(server)
+            } catch {
+                hasToDelete = true
+                return notWritten()
+            }
+            (onDisk, hasToDelete) = (nil, false)
+            // `open()` may have called written what the old file had.
+            written = min(written, revision - 1)
+            do {
+                return try await write(files)
+            } catch {
+                failed("saved", error)
+            }
+        }
+        notWritten()
+    }
+
+    private func write(_ files: any TextFiles) async throws {
+        stays.writeBegins()
+        guard let value = try await files.write(server, latest) else { return }
+        // Also back: `open()` may have called written what this one did not have.
+        written = value.revision
+        (hasFailed, hasToDelete) = (false, false)
+        stays.hold(value.texts, revision: value.revision)
+        refuses(false)
+        guard owners.holds(value.texts.user) else { return }
+        onDisk = value.texts
+        guard owners.writes != nil else { return }
+        // A room may have become unsure since the bytes were there: what they have of it stays.
+        change()
+        saveSoon()
+    }
+
+    /// The file has a text of a room that is encrypted by now. While nothing may be written it is left as it is: a
+    /// removal that fails writes again.
+    private var holdsSecret: Bool {
+        guard let onDisk, owners.writes != nil else { return false }
+        return onDisk.drafts.keys.contains { secrecy($0) == .secret }
+            || onDisk.messages.contains { secrecy($0.rid) == .secret }
+    }
+
+    private func notWritten() {
+        // With nothing to keep it was a deletion that failed.
+        if let texts = latest.value?.texts, texts != KeptTexts(user: texts.user) { refuses(true) }
+    }
+
+    private func refuses(_ on: Bool) {
+        guard on != isRefused else { return }
+        isRefused = on
+        changed()
     }
 
     /// The same, waited for as long as somebody should have to wait. A full disk stops no message.
@@ -449,7 +494,7 @@ final class TextStore {
         // The write before it may have taken what whoever is here now has typed. Within this step: who waits for the
         // deletion waits for that too.
         onDisk = nil
-        guard let texts = latest.value?.texts, texts != KeptTexts(user: texts.user) else { return }
+        guard let texts = latest.value?.texts, texts != KeptTexts(user: texts.user) else { return refuses(false) }
         written = min(written, revision - 1)
         await writeNow()
     }
@@ -461,8 +506,10 @@ final class TextStore {
             defer { store.isLooking = false }
             do {
                 store.hasFile = try await files.exists(store.server)
+                store.refuses(false)
             } catch {
                 store.failed("looked for", error)
+                store.refuses(true)
             }
         }
     }
@@ -474,13 +521,16 @@ final class TextStore {
             defer { store.isReading = false }
             do {
                 let texts = try await files.read(store.server)
+                store.refuses(false)
                 store.took(texts)
             } catch let broken as BrokenTexts {
                 store.log("texts not understood: \(broken.why)")
+                store.refuses(false)
                 store.took(nil)
             } catch {
                 // The file stays as it is, and nothing is written over it.
                 store.failed("read", error)
+                store.refuses(true)
             }
         }
     }

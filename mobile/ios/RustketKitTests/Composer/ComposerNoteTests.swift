@@ -33,7 +33,11 @@ final class ComposerNoteTests: XCTestCase {
         XCTAssertEqual(note(), ComposerNote(kind: .waiting, text: L10n.mobile_composer_waits))
         composer.isUnconfirmed = true
         XCTAssertEqual(note(), ComposerNote(kind: .waiting, text: L10n.mobile_composer_unsent_waiting))
+        composer.isRefusedByDisk = true
+        XCTAssertEqual(note(), ComposerNote(kind: .kept, text: L10n.mobile_composer_kept_until_closed))
         composer.isInMemoryOnly = true
+        XCTAssertEqual(note(), ComposerNote(kind: .kept, text: L10n.mobile_composer_kept_until_closed))
+        composer.isRefusedByDisk = false
         XCTAssertEqual(note(), ComposerNote(kind: .kept, text: L10n.mobile_composer_kept_until_closed))
         composer.returns("Pecans", isCertain: true)
         XCTAssertEqual(note(), ComposerNote(kind: .error, text: L10n.mobile_composer_came_back))
@@ -65,6 +69,9 @@ final class ComposerNoteTests: XCTestCase {
         for (number, (header, text)) in table.enumerated() {
             XCTAssertEqual(note(true, header), text.map { ComposerNote(kind: .kept, text: $0) }, "number \(number)")
         }
+        // The sentence of an encrypted room goes before that of a disk that refuses.
+        composer.isRefusedByDisk = true
+        XCTAssertEqual(note(true, Records.header(encrypted: true))?.text, L10n.mobile_composer_kept_memory)
         composer.returns("Pecans", isCertain: true)
         XCTAssertNil(note(true, nil), "an error before anything is known")
     }

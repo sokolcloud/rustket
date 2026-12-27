@@ -73,6 +73,8 @@ public final class ComposerModel {
     var isUnconfirmed = false
     /// The room is encrypted: what stands here is not on the disk.
     var isInMemoryOnly = false
+    /// The disk took or gave nothing when it was tried last (`TextStore.isRefused`).
+    var isRefusedByDisk = false
 
     private var content = ComposerText()
     private var isTaking = false
@@ -114,7 +116,8 @@ public final class ComposerModel {
 
     /// Beside a text that stands there without a field: it goes with the process.
     public var keptNote: LocalizedText? {
-        isInMemoryOnly && !FieldRules.isBlank(text) ? L10n.mobile_composer_kept_memory : nil
+        guard isInMemoryOnly || isRefusedByDisk, !FieldRules.isBlank(text) else { return nil }
+        return isInMemoryOnly ? L10n.mobile_composer_kept_memory : L10n.mobile_composer_kept_until_closed
     }
 
     /// The text with a word that is being composed.

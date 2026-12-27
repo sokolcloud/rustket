@@ -236,6 +236,33 @@ final class KeptTextTests: XCTestCase {
         try stage.account.publish()
     }
 
+    /// A full disk: over the field, and behind the reason where nobody can write. It goes when the disk takes the text.
+    func testADiskThatRefusesIsTold() async throws {
+        try await start()
+        let told = listen()
+        let room = try await stage.open(Records.timeline(rows()))
+        let kept = label(Self.keptOpen)
+        files.refuseWrites(CocoaError(.fileWriteOutOfSpace))
+        field.insertText("so and so")
+        try await waitUntil("the line") { self.part("composer.line")?.label == kept }
+        XCTAssertNotNil(part("composer.field"))
+        try await waitUntil("told") { !told.all.isEmpty }
+        let count = files.count(.write)
+        field.insertText(" and more")
+        try await waitUntil("another try") { self.files.count(.write) > count }
+        try await stage.frames(10)
+        XCTAssertEqual(part("composer.line")?.label, kept)
+        XCTAssertEqual(told.all, [kept], "it is one note")
+        try await stage.publish(Records.timeline(rows(), version: 5, send: .readOnly), in: room)
+        try await waitUntil("the reason") { self.part("room.bottom") != nil }
+        XCTAssertEqual(part("room.bottom")?.label.contains(kept), true)
+        files.refuseWrites(nil)
+        stage.app.scene(.inactive)
+        stage.app.scene(.active)
+        try await waitUntil("no note") { self.part("room.bottom")?.label.contains(kept) == false }
+        XCTAssertTrue(files.holds("so and so and more"))
+    }
+
     /// The list knows of the encryption before the open room does.
     func testATextThatIsOnlyInMemorySaysSoOverTheField() async throws {
         try await start()
