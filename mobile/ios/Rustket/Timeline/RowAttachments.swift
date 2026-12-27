@@ -115,7 +115,6 @@ private struct QuoteTaps<Content: View>: View, Unprinted {
         } else {
             quote
                 .environment(\.quotePlaces, own)
-                .environment(\.takesTaps, true)
                 .onFinger { own.pressed = $0.map { own.id(at: $0) ?? id } }
                 .onTapGesture(coordinateSpace: .named(QuotePlaces.space)) { go(own.pressed ?? own.id(at: $0) ?? id) }
                 .coordinateSpace(.named(QuotePlaces.space))

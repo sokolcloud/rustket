@@ -1,5 +1,18 @@
 import RustketCore
 
+/// The text of a message, for the pasteboard or for the page on which a part of it is selected.
+public struct MessageText: Equatable, Sendable, Unprinted {
+    let id: String
+    let atMs: Int64
+    /// As the row shows it; empty when nobody is named.
+    public let author: String
+    public let words: String
+    /// The message came encrypted: a copy goes to none of the person's other devices.
+    public let staysHere: Bool
+    /// Its end is not in it.
+    public let isCut: Bool
+}
+
 extension RoomModel {
     /// The person's choice "Quote" on a row that is drawn. Nil: nothing was chosen, and the page or a message says why.
     @discardableResult
@@ -31,24 +44,46 @@ extension RoomModel {
         return L10n.mobile_room_quote_at(time: time)
     }
 
-    /// The text of a message for the pasteboard, or for a page of its own. Nil: there is none to be copied.
-    public func copy(_ id: String) -> String? {
+    /// "Copy text". Nil: there is none to be copied.
+    public func copy(_ id: String) -> MessageText? {
         guard let row = chosen(id), let line = view.lines.last(where: { $0.id == TimelineLines.id(ofMessage: id) })
         else { return nil }
         let face = row.face(startsGroup: true, showsAnyway: line.showsAnyway, showsSpoilers: line.opensSpoilers)
-        return face.choices.copy ? face.words : nil
+        guard face.choices.copy else { return nil }
+        return MessageText(
+            id: id, atMs: row.atMs, author: face.author ?? "", words: face.words, staysHere: row.isDecrypted,
+            isCut: row.isTextCut)
+    }
+
+    /// "Select text…": the page of the message, in place of another one.
+    public func selectText(_ id: String) { selecting = copy(id) }
+
+    /// The person has closed the page.
+    public func endSelecting() { selecting = nil }
+
+    /// The page stays as it was opened, whatever comes, but not longer than its message.
+    func dropDeletedText() {
+        if let selecting, isDeleted(selecting.id, atMs: selecting.atMs) { self.selecting = nil }
     }
 
     /// The row as it is drawn. Nil: the message was deleted since the menu opened, and that is said.
     private func chosen(_ id: String) -> RowValue? {
-        guard let newest else { return nil }
-        let now = newest.rows.first { $0.id == id }
-        // A timeline that begins anew has not lost it.
-        if now.map({ $0.body == .removed }) ?? newest.firstPageLoaded {
+        guard newest != nil else { return nil }
+        let row = drawnRow(id)
+        if isDeleted(id, atMs: row?.atMs) {
             around.tell(L10n.mobile_refusal_message_gone)
             return nil
         }
-        return drawnRow(id)
+        return row
+    }
+
+    /// Not when it may only stand above the loaded messages: a timeline that begins anew has not lost it.
+    private func isDeleted(_ id: String, atMs: Int64?) -> Bool {
+        guard let newest else { return false }
+        if let row = newest.rows.first(where: { $0.id == id }) { return row.body == .removed }
+        // It was drawn when it was chosen, and nothing of it is known now.
+        guard let atMs else { return newest.firstPageLoaded }
+        return QuoteRules.place(Quote(id: id, atMs: atMs, words: nil), in: newest) == .gone
     }
 
     private func drawnRow(_ id: String) -> RowValue? {

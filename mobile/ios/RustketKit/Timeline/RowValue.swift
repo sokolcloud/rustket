@@ -226,7 +226,8 @@ public struct RowFace: Equatable, Sendable, Unprinted {
     public let choices: RowChoices
 
     /// The text of the message as it is copied: the blocks as they are shown, one on a line. Nothing of attachments.
-    public var words: String {
+    /// The app gets it as a `MessageText`, which says where a copy may go.
+    var words: String {
         parts.compactMap { part in
             switch part {
             case .text(let text): text.blocks.map(RichRules.copied).joined(separator: "\n")
@@ -234,6 +235,13 @@ public struct RowFace: Equatable, Sendable, Unprinted {
             default: nil
             }
         }.joined(separator: "\n")
+    }
+
+    /// Nil: no name stands there, as in a system line.
+    var author: String? {
+        parts.lazy.compactMap { part -> String? in
+            if case .header(let header) = part { return header.author.name } else { return nil }
+        }.first
     }
 
     /// Of a message that did not go out, or not yet.
@@ -261,6 +269,10 @@ public struct RowValue: Equatable, Sendable, Identifiable, Unprinted {
     public let isPending: Bool
     /// Encrypted, and readable once the reader's password or the room's key is there.
     public let isLocked: Bool
+    /// It came encrypted and is shown decrypted.
+    let isDecrypted: Bool
+    /// The end of its text is not shown.
+    let isTextCut: Bool
 
     private let collapsed: Look?
     private let covered: Look
@@ -273,11 +285,13 @@ public struct RowValue: Equatable, Sendable, Identifiable, Unprinted {
         atMs = row.tsMs
         isMine = row.author.isMe
         isPending = row.delivery == .sending
+        isDecrypted = row.encrypted != nil
         if case .encrypted(let reason) = row.body { isLocked = Self.isLocked(reason) } else { isLocked = false }
 
         let builder = RowBuilding(row, context)
         collapsed = CollapseRules.collapsed(row).map { builder.collapsed($0) }
         let content = builder.content()
+        isTextCut = content.isTextCut
         covered = builder.look(content.covered)
         uncovered = content.hasSpoiler ? builder.look(content) : nil
     }
@@ -320,6 +334,7 @@ private struct RowContent {
     var attachments: [AttachmentNode] = []
     /// Below the attachments.
     var tail: [RowPart] = []
+    var isTextCut = false
     /// Of cards that are covered with the spoilers.
     var coveredLinks: Set<URL> = []
 
@@ -448,6 +463,7 @@ private struct RowBuilding {
             texts.resolve($0.isEmpty ? L10n.room_timeline_in_thread : L10n.room_timeline_in_thread_of(text: $0))
         }
         let cutNote = RowPart.note(texts.resolve(L10n.room_render_text_cut))
+        content.isTextCut = isCut
         if isCut { content.notes.append(cutNote) }
         if row.encrypted == .decryptedPlaintextEdited {
             content.notes.append(.warning(texts.resolve(L10n.e2e_msg_plaintext_edit)))

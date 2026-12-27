@@ -23,7 +23,7 @@ final class RoomPreviewTests: RoomReadingTestCase {
             await gate?.pass()
             return timeline
         }
-        try XCTUnwrap(Ear.element("row.30", in: stage.window)?.actions.first).act()
+        try XCTUnwrap(Ear.element("row.30", in: stage.window)?.own.first).act()
     }
 
     /// Until the other room is there.
@@ -112,7 +112,7 @@ final class RoomPreviewTests: RoomReadingTestCase {
             try await waitUntil("the last") { Ear.element("row.60", in: self.stage.window) != nil }
             try await rest()
             try await waitUntil("the end of the light", timeout: 8) { (try? reading().lit) ?? nil == nil }
-            let actions = try XCTUnwrap(Ear.element("row.60", in: stage.window)).actions
+            let actions = try XCTUnwrap(Ear.element("row.60", in: stage.window)).own
             try XCTUnwrap(actions.first { $0.name.contains(name) }).act()
             try await waitUntil("the light") { (try? reading().lit) == "m:\(id)" }
             XCTAssertEqual(stage.app.places, [.room(rid: RoomStage.rid), .room(rid: "outside")])

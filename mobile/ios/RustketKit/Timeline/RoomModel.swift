@@ -72,6 +72,9 @@ public final class RoomModel {
     /// The composer, and what becomes of the person's own messages.
     public let writing: RoomWriting
 
+    /// The message whose text has a page of its own, "Select text…". Nil: there is no page.
+    public internal(set) var selecting: MessageText?
+
     /// How the list stood when it went off the screen, for `view.epoch`; nil: at its end.
     @ObservationIgnored public private(set) var place: TimelineHold?
 
@@ -282,6 +285,7 @@ public final class RoomModel {
         feed?.close()
         feed = nil
         newest = nil
+        selecting = nil
         isHeld = false
         isWaiting = false
         pageWaiters = []
@@ -354,6 +358,7 @@ public final class RoomModel {
         divider = DividerRules.drawn(
             snapshot.unreadDividerId, before: divider, sameEpoch: snapshot.epoch == newest?.epoch)
         newest = snapshot
+        dropDeletedText()
         reading.take(snapshot)
         writing.timelineChanged()
         isWaiting = true

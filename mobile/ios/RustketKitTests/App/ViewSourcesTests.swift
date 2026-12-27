@@ -22,6 +22,10 @@ private enum ViewSourceRules {
     static let witness = "Rustket/Timeline/TimelineWitness.swift"
     /// The only file with a field of UIKit, and the only one that may open the keyboard. The trial's pages are not looked at.
     static let field = "Rustket/Composer/MessageField.swift"
+    /// The only file that writes the pasteboard. None reads it.
+    static let clipboard = "Rustket/App/Clipboard.swift"
+    /// The only other file with a text view of UIKit: one in which nobody types.
+    static let textPage = "Rustket/Timeline/TextPage.swift"
     /// The only file with a font that does not grow: an avatar's letter fills a picture of a fixed size.
     static let avatar = "Rustket/Screens/Avatar.swift"
 
@@ -74,8 +78,13 @@ private enum ViewSourceRules {
             for place in places(pattern) { report(place, what) }
         }
 
-        // Another app could read there what belongs to a sign-in; and nothing goes over plain HTTP.
-        forbid(#/\bUIPasteboard\b/#, "the pasteboard")
+        // Another app could read there what belongs to a sign-in, and what lies there is not for this one; and nothing
+        // goes over plain HTTP.
+        let writes = #/UIPasteboard\s*\.\s*general\s*\.\s*(?:string\s*=(?!=)|setItems\s*\()/#
+        for place in places(#/\bUIPasteboard\b/#)
+        where file != clipboard || code[place...].prefixMatch(of: writes) == nil {
+            report(place, "the pasteboard")
+        }
         forbid(#/\bsetAllowCleartext\b/#, "cleartext allowed")
         if file != browser {
             forbid(#/\b(?:print|debugPrint|dump|NSLog|os_log)\s*\(/#, "something printed")
@@ -105,11 +114,15 @@ private enum ViewSourceRules {
         }
         if file != witness {
             forbid(
-                #/\.\s*(?:laidOut|listChanged|listGone|moves|moved)\(|\bRoomLayout\(|\bListOnScreen\(/#,
+                #/\.\s*(?:laidOut|listChanged|listGone|moves|moved|menu)\(|\bRoomLayout\(|\bListOnScreen\(/#,
                 "a room's reading told outside TimelineWitness.swift")
         }
         if file != field, !file.hasPrefix("Rustket/Debug/") {
-            forbid(#/\bUITextView\b|\bUITextField\b/#, "a field outside MessageField.swift")
+            let isReadOnly =
+                file == textPage && code.contains("isEditable = false") && !code.contains("isEditable = true")
+            forbid(
+                isReadOnly ? #/\bUITextField\b/# : #/\bUITextView\b|\bUITextField\b/#,
+                "a field outside MessageField.swift")
             forbid(#/\bbecomeFirstResponder\b/#, "the keyboard opened without a tap")
         }
         // Asked for once, it gives the field the old text system for good.
@@ -589,7 +602,8 @@ final class ViewSourcesTests: XCTestCase {
     func testOnlyOneFileTellsWhatWasSeen() {
         for call in [
             "reading.laidOut(layout)", "model.reading\n    .listChanged(place)", "a.listGone()", "let n = a.moves()",
-            "reading?.moved(3)", "ListOnScreen(isInKeyWindow: true)", "RoomLayout(number: 1)",
+            "reading?.moved(3)", "reading?.menu(isOpen: false)", "ListOnScreen(isInKeyWindow: true)",
+            "RoomLayout(number: 1)",
         ] {
             XCTAssertEqual(lines(call).count, 1, call)
             XCTAssertEqual(lines(call, file: "Rustket/Timeline/TimelineWitness.swift"), [], call)
@@ -602,6 +616,14 @@ final class ViewSourcesTests: XCTestCase {
             XCTAssertEqual(lines(source).count, 1, source)
             XCTAssertEqual(lines(source, file: "Rustket/Composer/MessageField.swift"), [], source)
         }
+        let page = "Rustket/Timeline/TextPage.swift"
+        let text = "final class A: UITextView { init() { isEditable = false } }"
+        XCTAssertEqual(lines(text, file: page), [])
+        XCTAssertEqual(lines(text).count, 1)
+        for source in ["let a = UITextView()", "\(text)\na.isEditable = true", "\(text)\nUITextField()"] {
+            XCTAssertEqual(lines(source, file: page).count, 1, source)
+        }
+        XCTAssertEqual(lines("\(text)\na.becomeFirstResponder()", file: page).count, 1)
         let old = "field.layoutManager.glyphRange(for: a)"
         XCTAssertEqual(lines(old, file: "Rustket/Composer/MessageField.swift").count, 1)
         XCTAssertEqual(lines("field.resignFirstResponder()\nfield.textLayoutManager?.usageBounds"), [])
@@ -929,6 +951,28 @@ final class ViewSourcesTests: XCTestCase {
         ] {
             XCTAssertEqual(lines("\(wrong)\n\(screens)", file: root), ["\(root):1: \(unread)"], wrong)
         }
+    }
+
+    func testOneFileWritesThePasteboardAndNoneReadsIt() {
+        let clipboard = "Rustket/App/Clipboard.swift"
+        let writes = [
+            "UIPasteboard.general.string = a", "UIPasteboard.general.setItems([[b: a]], options: [.localOnly: true])",
+        ]
+        XCTAssertEqual(lines(writes.joined(separator: "\n"), file: clipboard), [])
+        for source in writes {
+            for file in ["Rustket/A.swift", "Rustket/Timeline/TextPage.swift", kit] {
+                XCTAssertEqual(lines(source, file: file), ["\(file):1: the pasteboard"], source)
+            }
+        }
+        for source in [
+            "let a = UIPasteboard.general.string", "let a = UIPasteboard.general",
+            "if UIPasteboard.general.hasStrings {}",
+            "UIPasteboard.general.string == a", "UIPasteboard.general.items", "UIPasteboard(name: a, create: true)",
+            "UIPasteboard.general.addItems(a)",
+        ] {
+            XCTAssertEqual(lines(source, file: clipboard), ["\(clipboard):1: the pasteboard"], source)
+        }
+        XCTAssertEqual(lines("\(writes[0])\nb = UIPasteboard.general.string", file: clipboard).count, 1)
     }
 
     func testNothingGoesToThePasteboardOrOverPlainHTTP() {

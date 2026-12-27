@@ -23,6 +23,8 @@ final class TimelineWitness {
     /// So often it is looked whether something lies over a list at rest: the system tells nobody of its menus and
     /// sheets.
     private static let pause = Duration.milliseconds(500)
+    /// After so many looks a menu that was on screen and is not any more has ended, whoever tells it.
+    private static let mostMissed = 5
 
     weak var reading: ReadingModel?
     private weak var controller: UIViewController?
@@ -50,6 +52,16 @@ final class TimelineWitness {
     private var running: Int?
     private var lastTarget: Int?
 
+    /// What the menu of a row that is open was opened with: another object each time, also for the same row.
+    private var menu: AnyObject?
+    /// It is on its way on screen: what is presented first is the menu itself.
+    private var isMenuComing = false
+    /// What the system presents for it, and whether that was seen.
+    private weak var menuPage: UIViewController?
+    private var hasMenuPage = false
+    /// So often it was looked for the menu since it was seen last.
+    private var missed = 0
+
     init(_ controller: UIViewController, finger: @escaping () -> CGFloat?) {
         self.controller = controller
         self.finger = finger
@@ -60,13 +72,27 @@ final class TimelineWitness {
     private var place: ListOnScreen {
         ListOnScreen(
             isInKeyWindow: controller?.viewIfLoaded?.window?.isKeyWindow ?? false,
-            hasAppeared: hasAppeared && !isCovered, isInTransition: isInTransition, isPresentedOver: isPresentedOver)
+            hasAppeared: hasAppeared && !isCovered, isInTransition: isInTransition && (isTurning || !isMenuMoving),
+            isPresentedOver: isPresentedOver)
     }
 
     /// The coordinator of a turn is told to the page alone.
     var isInTransition: Bool { isTurning || controller?.transitionCoordinator != nil }
 
-    private var isPresentedOver: Bool { controller?.isPresentedOver ?? false }
+    /// The menu of a row comes and goes with a transition of the page under it. A page that leaves tells it itself.
+    private var isMenuMoving: Bool {
+        menu != nil || menuPage?.presentingViewController != nil || menuPage?.isBeingDismissed == true
+    }
+
+    /// The menu of a row is left out, and nothing else: the page that a choice in it opens takes its place long before
+    /// its end is told.
+    private var isPresentedOver: Bool {
+        let over = controller?.presentedOver ?? []
+        if isMenuComing, !hasMenuPage, let page = over.first(where: { !$0.isBeingDismissed }) {
+            (menuPage, hasMenuPage) = (page, true)
+        }
+        return over.contains { $0 !== menuPage }
+    }
 
     /// `changed`: called when the list is, or is no longer, before the person's eyes without a layout.
     func appeared(_ changed: @escaping @MainActor () -> Void) {
@@ -78,6 +104,7 @@ final class TimelineWitness {
                 guard let self else { return }
                 if place != told { changed() }
                 tellPlace()
+                lookAfterMenu()
             }
         }
         tellPlace()
@@ -92,6 +119,8 @@ final class TimelineWitness {
         mark = nil
         rule = SettledRule()
         tellPlace()
+        // Nobody may tell it any more.
+        endMenu()
     }
 
     func tellPlace() {
@@ -139,6 +168,57 @@ final class TimelineWitness {
         reading?.laidOut(layout)
         return isSettled
     }
+
+    // The menu of a row
+
+    /// What is seen meanwhile is not read, and the room stays shown. False: the list is not on screen, and the end of
+    /// the menu would be nobody's.
+    func menuOpens(_ menu: AnyObject) -> Bool {
+        guard hasAppeared else { return false }
+        self.menu = menu
+        (isMenuComing, menuPage, hasMenuPage, missed) = (true, nil, false, 0)
+        reading?.menu(isOpen: true)
+        tellPlace()
+        return true
+    }
+
+    /// All of it is on screen.
+    func menuHasCome(_ menu: AnyObject) {
+        guard menu === self.menu else { return }
+        tellPlace()
+        isMenuComing = false
+    }
+
+    /// The end of an earlier one, which comes late, ends nothing.
+    func menuEnds(_ menu: AnyObject) { if menu === self.menu { endMenu() } }
+
+    /// It lies over the list now. After a choice it does no longer, though its end is told later.
+    var isMenuUp: Bool {
+        guard menu != nil else { return false }
+        return hasMenuPage ? menuPage?.presentingViewController != nil : isMenuComing
+    }
+
+    private func endMenu() {
+        guard menu != nil else { return }
+        (menu, isMenuComing) = (nil, false)
+        // First what lies over the list by now: under a sheet no new viewing begins.
+        tellPlace()
+        reading?.menu(isOpen: false)
+    }
+
+    /// The system tells the end of a menu within a second or so. Were one ever lost, the room would stay unread.
+    private func lookAfterMenu() {
+        guard menu != nil, !(hasMenuPage && isMenuUp) else {
+            missed = 0
+            return
+        }
+        missed += 1
+        guard missed >= Self.mostMissed else { return }
+        if hasMenuPage { endMenu() } else { isMenuComing = false }
+    }
+
+    /// A finger moves the list: no menu lies over it, whatever was told.
+    func dragged() { if menu != nil, !isMenuUp { endMenu() } }
 
     // Movements
 

@@ -15,8 +15,7 @@ struct RowView: View, Unprinted {
 
     var body: some View {
         let spoken = face.spoken(isRetrying: isRetrying)
-        // Until there is a menu nobody takes these.
-        let actions = spoken.actions.filter { ![.quote, .copy, .selectText].contains($0.kind) }
+        let actions = spoken.actions
         drawn
             .contentShape(.accessibility, .rect)
             .accessibilityElement(children: .ignore)
@@ -64,7 +63,6 @@ struct RowView: View, Unprinted {
         .contentShape(.rect)
         // A link in the row comes first.
         .gesture(TapGesture().onEnded { acts.uncover(row.id) }, including: isCovered ? .all : .subviews)
-        .environment(\.takesTaps, isCovered)
         .environment(\.goToQuoted, isCovered ? nil : { acts.goToQuoted($0, row.id) })
         // The one way out for every link of the row.
         .environment(
@@ -89,7 +87,7 @@ struct RowView: View, Unprinted {
         case .show: acts.show(row.id)
         case .uncover: acts.uncover(row.id)
         case .failed(let kind): acts.act(kind, on: row)
-        case .quote, .copy, .selectText: break
+        case .quote, .copy, .selectText: acts.choose(kind, row.id)
         }
     }
 

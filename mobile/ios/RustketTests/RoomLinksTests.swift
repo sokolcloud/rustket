@@ -21,7 +21,7 @@ final class RoomLinksTests: RoomReadingTestCase {
 
     /// By its words: the system gives the actions in an order of its own.
     private func tap(_ number: Int) throws {
-        let actions = try XCTUnwrap(Ear.element("row.30", in: stage.window)).actions
+        let actions = try XCTUnwrap(Ear.element("row.30", in: stage.window)).own
         try XCTUnwrap(actions.first { $0.name.contains("\(number)") }, "no such action").act()
     }
 
@@ -118,7 +118,7 @@ final class RoomLinksTests: RoomReadingTestCase {
 
     func testAQuoteLeadsToItsMessage() async throws {
         try await open(quotes: [R.quote(id: "3"), R.quote(author: "Sam", id: nil)])
-        let actions = try XCTUnwrap(Ear.element("row.30", in: stage.window)).actions
+        let actions = try XCTUnwrap(Ear.element("row.30", in: stage.window)).own
         XCTAssertEqual(actions.count, 1, "one without an id leads somewhere")
         XCTAssertFalse(toldEver.contains("3"), "it stands there already")
         try XCTUnwrap(actions.first).act()
@@ -148,7 +148,7 @@ final class RoomLinksTests: RoomReadingTestCase {
 
     func testLinksInAFileAndACardWithinAQuoteAreActionsOfTheRow() async throws {
         try await open(quotes: quoteWithLinks)
-        let actions = try XCTUnwrap(Ear.element("row.30", in: stage.window)).actions
+        let actions = try XCTUnwrap(Ear.element("row.30", in: stage.window)).own
         XCTAssertEqual(actions.count, 4)
         for (number, link) in Self.linksInQuote.enumerated() {
             let word = try XCTUnwrap(link.split(separator: "/").last)

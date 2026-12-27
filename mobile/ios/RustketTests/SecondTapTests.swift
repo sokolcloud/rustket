@@ -97,8 +97,8 @@ final class SecondTapTests: RoomReadingTestCase {
 
     /// Taps `name` of a failed message on screen.
     private func act(_ name: String) throws {
-        let row = try XCTUnwrap(Ear.elements(list).last { $0.id.hasPrefix("row.") && $0.actions.count == 2 })
-        try XCTUnwrap(row.actions.first { $0.name == name }).act()
+        let row = try XCTUnwrap(Ear.elements(list).last { $0.id.hasPrefix("row.") && $0.own.count == 2 })
+        try XCTUnwrap(row.own.first { $0.name == name }).act()
     }
 
     func testNoButtonOfAMessageRightAfterOneThatMovesTheLines() async throws {
@@ -113,7 +113,7 @@ final class SecondTapTests: RoomReadingTestCase {
                     button.sendActions(for: .primaryActionTriggered)
                     try await waitUntil("no keyboard") { button.isHidden && !self.page.isUnderWay }
                     let isRow = Ear.elements(self.list).contains { row in
-                        row.actions.count == 2 && row.object.accessibilityFrame.contains(place)
+                        row.own.count == 2 && row.object.accessibilityFrame.contains(place)
                     }
                     XCTAssertTrue(isRow, "no message comes there")
                 }

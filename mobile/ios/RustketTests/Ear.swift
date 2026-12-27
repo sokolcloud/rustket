@@ -1,5 +1,8 @@
+import RustketCore
 import UIKit
 import XCTest
+
+@testable import RustketKit
 
 /// What VoiceOver meets on a window, in its order. SwiftUI makes its elements only for somebody who asks for them.
 @MainActor
@@ -13,10 +16,22 @@ enum Ear {
         /// Not their names alone: these can be done.
         var actions: [UIAccessibilityCustomAction] { object.accessibilityCustomActions ?? [] }
 
+        /// What the row does by itself, without what its menu offers.
+        var own: [UIAccessibilityCustomAction] { actions.filter { !Ear.menu.contains($0.name) } }
+
         /// The double tap.
         @discardableResult
         func activate() -> Bool { object.accessibilityActivate() }
     }
+
+    /// The names in the menu of a message, in every language.
+    static let menu = Set(
+        TextLanguage.allCases.flatMap { language in
+            let texts = Texts(directory: KitFiles.strings, language: language) { _ in }
+            return [
+                L10n.room_timeline_act_quote, L10n.room_timeline_act_copy_text, L10n.mobile_room_select_text,
+            ].map(texts.resolve)
+        })
 
     /// To be called before the view is made.
     static func listen() throws {

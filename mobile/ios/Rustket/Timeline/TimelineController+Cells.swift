@@ -8,6 +8,20 @@ extension TimelineController {
         layout.table.index(of: id).flatMap { list.cellForItem(at: IndexPath(item: $0, section: 0)) as? TimelineCell }
     }
 
+    /// The line under this place of the list.
+    func line(at place: CGPoint) -> String? { list.indexPathForItem(at: place).flatMap { line($0.item)?.id } }
+
+    /// The message of a line, and how it is drawn. Nil: the line has gone, or is none of a message.
+    func message(_ id: String) -> (row: RowValue, face: RowFace)? {
+        guard let line = layout.table.index(of: id).map({ layout.table.lines[$0] }),
+            case .message(let row)? = shown?.item(id)
+        else { return nil }
+        return (
+            row,
+            row.face(startsGroup: line.startsGroup, showsAnyway: line.showsAnyway, showsSpoilers: line.opensSpoilers)
+        )
+    }
+
     func makeList() -> UICollectionView {
         let list = UICollectionView(frame: .zero, collectionViewLayout: layout)
         list.delegate = self

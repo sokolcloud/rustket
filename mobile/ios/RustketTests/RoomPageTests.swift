@@ -120,11 +120,11 @@ final class RoomPageTests: XCTestCase {
         try await stage.open(Records.timeline(rows(0..<6) + [hidden]))
         let before = try await find("row.6")
         XCTAssertFalse(before.label.contains("hidden words"))
-        let action = try XCTUnwrap(before.actions.first, "no action to show it")
-        XCTAssertEqual(before.actions.count, 1)
+        let action = try XCTUnwrap(before.own.first, "no action to show it")
+        XCTAssertEqual(before.own.count, 1)
         action.act()
         try await waitUntil("the message") { self.element("row.6")?.label.contains("hidden words") ?? false }
-        XCTAssertEqual(element("row.6")?.actions.count, 0)
+        XCTAssertEqual(element("row.6")?.own.count, 0)
     }
 
     func testASpoilerIsOpenedByATap() async throws {
@@ -134,7 +134,7 @@ final class RoomPageTests: XCTestCase {
         try await stage.open(Records.timeline(rows(0..<6) + covered))
         let row = try await find("row.7")
         XCTAssertFalse(row.label.contains("secret"))
-        try XCTUnwrap(row.actions.first, "no action to open it").act()
+        try XCTUnwrap(row.own.first, "no action to open it").act()
         try await waitUntil("the spoiler") { self.element("row.7")?.label.contains("secret") ?? false }
         XCTAssertEqual(element("row.6")?.label.contains("secret"), false, "that of another message")
         try acts().uncover("6")
@@ -147,7 +147,7 @@ final class RoomPageTests: XCTestCase {
         let row = R.row(R.rich(R.block(.paragraph, R.span("the notes", link: link)))).named("6", atMs: 7000)
         try await stage.open(Records.timeline(rows(0..<6) + [row]))
         let shown = try await find("row.6")
-        try XCTUnwrap(shown.actions.first, "no action to open it").act()
+        try XCTUnwrap(shown.own.first, "no action to open it").act()
         try await waitUntil("the link") { !self.stage.shown.links.isEmpty }
         XCTAssertTrue(stage.shown.links.map(\.absoluteString) == [link], "\(stage.shown.links.count) links went out")
         XCTAssertNil(stage.app.messages.current)

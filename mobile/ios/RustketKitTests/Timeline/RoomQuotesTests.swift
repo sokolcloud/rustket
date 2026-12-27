@@ -75,7 +75,7 @@ final class RoomQuotesTests: WritingAppTestCase {
         try await publish([message("a", "hello")], encrypted: true, model, room)
         XCTAssertNil(model.quote("a"))
         XCTAssertNil(app.messages.current)
-        XCTAssertTrue(model.copy("a") == "hello")
+        XCTAssertTrue(model.copy("a")?.words == "hello")
         XCTAssertTrue(model.copy("nosuch") == nil)
     }
 
@@ -103,7 +103,85 @@ final class RoomQuotesTests: WritingAppTestCase {
         XCTAssertTrue(model.writing.composer.quotes[0].words?.excerpt?.contains("butler") == false)
         model.openSpoilers(of: "s")
         try await waitUntil("uncovered") { model.view.lines.contains { $0.opensSpoilers } }
-        XCTAssertTrue(model.copy("s") == "it was the butler")
+        XCTAssertTrue(model.copy("s")?.words == "it was the butler")
+    }
+
+    /// Whoever copies knows whether the copy may go to the person's other devices.
+    func testACopySaysWhereItMayGo() async throws {
+        let (model, _) = try await opened(
+            RowRecords.row(RowRecords.rich(RowRecords.block(.paragraph, RowRecords.span("hello")), cut: true)))
+        let plain = try XCTUnwrap(model.copy("m"))
+        XCTAssertFalse(plain.staysHere)
+        XCTAssertTrue(plain.isCut)
+        XCTAssertTrue(plain.author == "Bob" && plain.words == "hello")
+        for mark in [EncryptedMark.decrypted, .decryptedPlaintextEdited] {
+            leave()
+            let (model, _) = try await opened(RowRecords.row(encrypted: mark))
+            let text = try XCTUnwrap(model.copy("m"))
+            XCTAssertTrue(text.staysHere)
+            XCTAssertFalse(text.isCut)
+        }
+    }
+
+    func testTheTextOfASystemLineHasNoAuthor() async throws {
+        let (model, _) = try await opened(Records.message("a", text: "Leo has joined"))
+        XCTAssertTrue(model.copy("a")?.author == "")
+    }
+
+    /// The page of "Select text…" stays as it was opened, for as long as its message is there.
+    func testThePageOfATextGoesWithItsMessage() async throws {
+        let (model, room) = try await opened(message("a", "hello"), message("b", "it"))
+        func publish(
+            _ rows: [MessageRow], epoch: UInt64 = 1, more: Bool = false, loaded: Bool = true, from: Int64? = nil
+        )
+            async throws
+        {
+            let version = room.snapshot().version + 1
+            try room.publish(
+                Records.timeline(rows, epoch: epoch, more: more, loaded: loaded, version: version, from: from))
+            try await waitUntil("taken") { model.newest?.version == version || model.isHeld }
+        }
+        model.selectText("a")
+        let text = try XCTUnwrap(model.selecting)
+        try await publish([message("a", "another"), message("b", "it"), message("c", "new")])
+        XCTAssertTrue(model.selecting == text, "edited, and another came")
+        try await publish([], epoch: 2, loaded: false)
+        XCTAssertTrue(model.selecting == text, "the timeline begins anew")
+        try await publish([message("c", "new", at: 9000)], epoch: 2, more: true, from: 9000)
+        XCTAssertTrue(model.selecting == text, "it is older than what is loaded")
+        try await publish([message("c", "new", at: 9000)], epoch: 2, more: true, from: 4000)
+        XCTAssertNil(model.selecting, "it is not there")
+        try await publish([message("a", "hello"), message("b", "it")], epoch: 2)
+        try await waitUntil("drawn") { model.isDrawn([message("a", "hello"), message("b", "it")]) }
+        model.selectText("a")
+        XCTAssertNotNil(model.selecting)
+        try await publish([Records.message("a", at: 5000, body: .removed), message("b", "it")], epoch: 2)
+        XCTAssertNil(model.selecting, "a removed one can stay as a row")
+        model.selectText("b")
+        XCTAssertNotNil(model.selecting)
+        model.endSelecting()
+        XCTAssertNil(model.selecting)
+        XCTAssertNil(app.messages.current)
+        model.selectText("b")
+        model.selectText("nosuch")
+        XCTAssertNil(model.selecting, "the text of an earlier choice")
+        XCTAssertEqual(app.messages.current?.text, L10n.mobile_refusal_message_gone)
+    }
+
+    func testThePageOfATextGoesWithTheRoom() async throws {
+        let (left, _) = try await opened(message("a", "hello"))
+        left.selectText("a")
+        XCTAssertNotNil(left.selecting)
+        leave()
+        try await waitUntil("left") { left.selecting == nil }
+        for reason in [RoomClosedReason.gone, .signedOut] {
+            let (model, room) = try await opened(message("a", "hello"))
+            model.selectText("a")
+            XCTAssertNotNil(model.selecting)
+            try room.end(reason)
+            try await waitUntil("closed") { model.selecting == nil }
+            leave()
+        }
     }
 
     /// The words of an ignored person stand nowhere before their message is shown.
@@ -118,7 +196,7 @@ final class RoomQuotesTests: WritingAppTestCase {
         model.showAnyway("m")
         try await waitUntil("its words") { composer.quotes[0].words?.excerpt == "hello" }
         XCTAssertEqual(model.quote("m"), .there)
-        XCTAssertTrue(model.copy("m") == "hello")
+        XCTAssertTrue(model.copy("m")?.words == "hello")
     }
 
     /// The pages are told of a timeline when the model has it, and not while another one is held.

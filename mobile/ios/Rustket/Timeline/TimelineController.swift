@@ -23,6 +23,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         list.isTracking ? list.panGestureRecognizer.location(in: nil).y : nil
     }
     private(set) lazy var list = makeList()
+    private(set) var menu: RowMenu?
     /// Set with the list.
     var source: UICollectionViewDiffableDataSource<Int, TimelineKey>?
     private(set) var drawing: TimelineDrawing
@@ -43,6 +44,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
             guard isCovered != oldValue else { return }
             loadViewIfNeeded()
             list.isHidden = isCovered
+            if isCovered { menu?.close() }
             witness.isCovered = isCovered
             witness.tellPlace()
             tellTop()
@@ -94,6 +96,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
         setContentScrollView(list)
+        menu = RowMenu(self)
         layout.isMoving = { [weak self] in self.map { $0.movement != .none } ?? false }
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self]) {
             (self: Self, _) in
@@ -153,7 +156,14 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         // Ends of a movement can stay away for good.
         movement = .none
         stopWatching()
+        menu?.close()
         witness.disappears()
+    }
+
+    /// The list goes off the screen for good. Its menu goes first, while it still has a window.
+    func goes() {
+        menu?.close()
+        witness.goes()
     }
 
     // The lines
@@ -396,7 +406,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         defer { watch() }
         if witness.finger() != nil, movement != .finger { return }
         held = nil
-        guard isPlaced, !isCovered, movement != .finger else { return }
+        guard isPlaced, !isCovered, movement != .finger, !witness.isMenuUp else { return }
         var line = newestMessage.map { layout.table.lines[$0].id }
         if case .line(let id) = place { line = layout.table.index(of: id).map { _ in id } }
         guard let line else { return }
@@ -539,6 +549,16 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         }
     }
 
+    // The menu of a message
+
+    /// It takes hold of the list as a finger does. False: the list is not on screen.
+    func menuOpens(_ menu: AnyObject) -> Bool {
+        guard witness.menuOpens(menu) else { return false }
+        held = nil
+        watch()
+        return true
+    }
+
     // Frame by frame, until all is still
 
     private func watch() {
@@ -586,6 +606,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         movement = .finger
         held = nil
         witness.touched()
+        witness.dragged()
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate: Bool) {

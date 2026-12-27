@@ -210,7 +210,8 @@ struct RoomPage: View, Unprinted {
             model: model, list: list,
             drawing: TimelineDrawing(texts: texts, formats: formats, avatars: avatars, acts: acts),
             value: ComposerValue(model, isLarge: isLarge, hasList: list != nil, in: texts),
-            tooLong: texts.resolve(L10n.room_composer_cannot_send_too_long), top: top, bottom: bottom
+            tooLong: texts.resolve(L10n.room_composer_cannot_send_too_long), isSelecting: model.selecting != nil,
+            top: top, bottom: bottom
         ) { [place = $composer] in
             place.wrappedValue = $0
         } say: { [texts] in

@@ -1,39 +1,17 @@
 import RustketKit
 import SwiftUI
 
-extension EnvironmentValues {
-    /// What holds the text takes each tap on it, a covered row or a quote that leads to its message: no text there
-    /// can be selected.
-    var takesTaps: Bool {
-        get { self[TakesTapsKey.self] }
-        set { self[TakesTapsKey.self] = newValue }
-    }
-}
-
-private struct TakesTapsKey: EnvironmentKey {
-    static let defaultValue = false
-}
-
 /// The blocks of a text below each other, a text on screen for each.
 struct BlocksView: View, Unprinted {
     let blocks: [RichBlock]
 
     private static let spacing: CGFloat = 4
-    /// Selection doubles the work of a text on screen: hundreds of them would hold up the scrolling.
-    private static let mostSelectable = 60
-
-    @Environment(\.takesTaps) private var takesTaps
-
-    /// A text that can be selected takes every tap for itself: a link in it would lead nowhere.
-    static func isSelectable(_ block: RichBlock, of count: Int, takesTaps: Bool) -> Bool {
-        count <= mostSelectable && !takesTaps && !block.runs.contains { $0.link != nil }
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(blocks.indices, id: \.self) { index in
                 let block = blocks[index]
-                BlockView(block: block, isSelectable: Self.isSelectable(block, of: blocks.count, takesTaps: takesTaps))
+                BlockView(block: block)
                     .padding(.top, index == 0 ? 0 : Self.spacing)
                     .bars(block.quoteDepth)
             }
@@ -82,7 +60,6 @@ private struct Bars: Shape {
 
 private struct BlockView: View, Unprinted {
     let block: RichBlock
-    let isSelectable: Bool
 
     /// The least width of what stands before an item, so that the texts of a list begin below each other.
     @ScaledMetric(relativeTo: .body) private var marker: CGFloat = 24
@@ -131,13 +108,9 @@ private struct BlockView: View, Unprinted {
         }
     }
 
-    @ViewBuilder private var words: some View {
-        let text = Text(RunDrawing.text(block.runs)).multilineTextAlignment(.leading)
-        if isSelectable {
-            text.textSelection(.enabled).comesAtOnce()
-        } else {
-            text.comesAtOnce()
-        }
+    /// None of it can be selected: that would take the taps on its links, and the long press that opens the menu.
+    private var words: some View {
+        Text(RunDrawing.text(block.runs)).multilineTextAlignment(.leading).comesAtOnce()
     }
 
     private static func heading(_ level: Int) -> Font {

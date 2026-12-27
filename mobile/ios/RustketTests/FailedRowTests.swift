@@ -121,7 +121,7 @@ final class FailedRowTests: RoomReadingTestCase {
     func testARingWhileARetryWaits() async throws {
         try await open(Records.timeline(rows(0..<20) + [failed("20")]))
         let model = try XCTUnwrap(stage.model)
-        XCTAssertEqual(try element("row.20").actions.map(\.name), ["Retry", "Discard"])
+        XCTAssertEqual(try element("row.20").own.map(\.name), ["Retry", "Discard"])
         let gate = Gate()
         defer { gate.open() }
         room.onRetry { _ in
@@ -129,14 +129,14 @@ final class FailedRowTests: RoomReadingTestCase {
             throw FfiError.NotConnected
         }
         let (before, number) = (try stage.now().lines, model.view.number)
-        try XCTUnwrap(element("row.20").actions.first { $0.name == "Retry" }).act()
-        try await waitUntil("the ring") { (try? self.element("row.20").actions.count) == 0 }
+        try XCTUnwrap(element("row.20").own.first { $0.name == "Retry" }).act()
+        try await waitUntil("the ring") { (try? self.element("row.20").own.count) == 0 }
         XCTAssertTrue(try element("row.20").label.hasSuffix("Sending…"))
         XCTAssertEqual(model.view.number, number)
         try await stage.frames(5)
         XCTAssertEqual(try stage.now().lines, before)
         gate.open()
-        try await waitUntil("the buttons are back") { (try? self.element("row.20").actions.count) == 2 }
+        try await waitUntil("the buttons are back") { (try? self.element("row.20").own.count) == 2 }
         XCTAssertEqual(room.count("retry 20"), 1)
     }
 
@@ -168,7 +168,7 @@ final class FailedRowTests: RoomReadingTestCase {
         for (id, next) in [("19", "row.20"), ("20", "row.18")] {
             heard = []
             now += .seconds(1)
-            try XCTUnwrap(element("row.\(id)").actions.first { $0.name == "Discard" }).act()
+            try XCTUnwrap(element("row.\(id)").own.first { $0.name == "Discard" }).act()
             try await waitUntil("it has gone") { Ear.element("row.\(id)", in: self.stage.window) == nil }
             try await waitUntil("VoiceOver is sent") { !heard.isEmpty }
             XCTAssertEqual(heard, [next])
@@ -185,7 +185,7 @@ final class FailedRowTests: RoomReadingTestCase {
         var now = ContinuousClock.now
         controller.drawing.acts.now = { now }
         func discard(_ id: String) throws {
-            try XCTUnwrap(element("row.\(id)").actions.first { $0.name == "Discard" }).act()
+            try XCTUnwrap(element("row.\(id)").own.first { $0.name == "Discard" }).act()
         }
         try discard("19")
         try await waitUntil("it has gone") { Ear.element("row.19", in: self.stage.window) == nil }
@@ -202,26 +202,26 @@ final class FailedRowTests: RoomReadingTestCase {
         let gate = Gate()
         defer { gate.open() }
         room.onRetry { _ in await gate.pass() }
-        try XCTUnwrap(element("row.20").actions.first { $0.name == "Retry" }).act()
-        try await waitUntil("the ring") { (try? self.element("row.20").actions.count) == 0 }
+        try XCTUnwrap(element("row.20").own.first { $0.name == "Retry" }).act()
+        try await waitUntil("the ring") { (try? self.element("row.20").own.count) == 0 }
         gate.open()
         var seen = 0
         let end = Date() + 10
         while (stage.model?.view.item(TimelineLines.id(ofMessage: "20"))).map({ !Self.isPending($0) }) ?? true {
             if Date() > end { return XCTFail("it never goes out") }
-            seen += try element("row.20").actions.isEmpty ? 0 : 1
+            seen += try element("row.20").own.isEmpty ? 0 : 1
             await Task.yield()
         }
         // Until the page has drawn it too.
         for _ in 0..<200 {
-            seen += try element("row.20").actions.isEmpty ? 0 : 1
+            seen += try element("row.20").own.isEmpty ? 0 : 1
             await Task.yield()
         }
         try await stage.frames(5)
         XCTAssertEqual(seen, 0, "the buttons are back for a moment")
-        XCTAssertEqual(try element("row.20").actions.count, 0)
+        XCTAssertEqual(try element("row.20").own.count, 0)
         try room.settle("20", Self.failure)
-        try await waitUntil("the buttons are back") { (try? self.element("row.20").actions.count) == 2 }
+        try await waitUntil("the buttons are back") { (try? self.element("row.20").own.count) == 2 }
     }
 
     private static func isPending(_ item: TimelineItem) -> Bool {
@@ -231,7 +231,7 @@ final class FailedRowTests: RoomReadingTestCase {
     /// It was sent while the finger was on its way.
     func testATapThatComesTooLateDoesNothing() async throws {
         try await open(Records.timeline(rows(0..<20) + [failed("20")]))
-        let actions = try element("row.20").actions
+        let actions = try element("row.20").own
         var heard = 0
         Say.heard = { _ in heard += 1 }
         // The page has not heard of it yet.
@@ -244,7 +244,7 @@ final class FailedRowTests: RoomReadingTestCase {
                 ]))
         for action in actions { action.act() }
         try room.publish(room.snapshot())
-        try await waitUntil("it is sent") { (try? self.element("row.20").actions.count) == 0 }
+        try await waitUntil("it is sent") { (try? self.element("row.20").own.count) == 0 }
         XCTAssertEqual([room.count("retry 20"), room.count("discard 20"), heard], [0, 0, 0])
         XCTAssertNil(stage.app.messages.current)
         // Taken away later by somebody else: that is no answer to the tap.

@@ -223,10 +223,10 @@ final class WritingController: UIViewController {
     }
 
     private func takeAway(_ timeline: TimelineController) {
+        timeline.goes()
         timeline.willMove(toParent: nil)
         timeline.view.removeFromSuperview()
         timeline.removeFromParent()
-        timeline.witness.goes()
         timeline.isUnderWay = { false }
         timeline.hasGone = {}
         setContentScrollView(nil)

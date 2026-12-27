@@ -41,7 +41,7 @@ final class RoomStackTests: RoomReadingTestCase {
     }
 
     private func tapLink(_ row: String) throws {
-        try XCTUnwrap(Ear.element(row, in: stage.window)?.actions.first).act()
+        try XCTUnwrap(Ear.element(row, in: stage.window)?.own.first).act()
     }
 
     private func look(for message: String, until gate: Gate) async throws {

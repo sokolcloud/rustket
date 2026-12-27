@@ -220,7 +220,8 @@ final class RowValueTests: XCTestCase {
                 XCTAssertTrue(face.spoken.label.contains(Texts.english.resolve(text)), "\(reason)")
                 XCTAssertFalse(strings(in: face).contains { $0.lowercased().contains("not sent") }, "\(reason)")
                 XCTAssertEqual(
-                    face.spoken.actions.map(\.name), isOn && mayWrite ? ["Send now", "Discard"] : ["Discard"])
+                    face.spoken.actions.map(\.name),
+                    (isOn && mayWrite ? ["Send now"] : []) + ["Discard", "Copy text", "Select text…"])
             }
         }
     }

@@ -25,6 +25,8 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
     let value: ComposerValue
     /// The line over the field when not all of what was put in had room.
     let tooLong: String
+    /// The model has a text to select from. Another answer brings the page up to date.
+    let isSelecting: Bool
     /// What lies over the page's upper end and over the composer.
     let top: CGFloat
     let bottom: CGFloat
@@ -43,6 +45,10 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
         acts.uncover = { [weak model] in model?.openSpoilers(of: $0) }
         acts.retry = { [weak model] in model?.writing.retry($0) }
         acts.discard = { [weak model] in model?.writing.discard($0) }
+        // The bar moves the lines.
+        acts.quote = { [weak model, weak acts] in if model?.quote($0) == .added { acts?.linesMove() } }
+        acts.copy = { [weak keeper = context.coordinator] in keeper?.copy($0) }
+        acts.selectText = { [weak keeper = context.coordinator] in keeper?.selectText($0) }
         acts.isRetrying = { [weak model] in model?.writing.isRetrying($0) ?? false }
         acts.open = open
         acts.goToQuoted = goToQuoted
@@ -72,6 +78,8 @@ final class RoomKeeper {
     private var say: @MainActor (LocalizedText) -> Void = { _ in }
     /// So long was the text, in UTF-16 units, when something had no room in it. The line stays until it is shorter.
     private var cut: Int?
+    /// The page of "Select text…". There is never more than one.
+    private weak var textPage: TextPage?
 
     init(_ model: RoomModel) {
         self.model = model
@@ -105,11 +113,14 @@ final class RoomKeeper {
         page.cover(top: new.top, bottom: new.bottom)
         show(new.list, new.drawing)
         show()
+        // Not as `new` says it, which can be older than the choice.
+        if model?.selecting == nil { textPage?.goes() }
     }
 
     /// The page goes for good. What stands in its field is the model's.
     func goes() {
-        page.timeline?.witness.goes()
+        page.timeline?.goes()
+        textPage?.goes()
         link?.ends()
         link = nil
     }
@@ -133,6 +144,27 @@ final class RoomKeeper {
         controller.topShown = { [weak model] in model?.topReached($0) }
         controller.leaves = { [weak model] in model?.keep($0, epoch: $1) }
         return controller
+    }
+
+    // The text of a message
+
+    func copy(_ id: String) {
+        guard let text = model?.copy(id) else { return }
+        Clipboard.put(text.words, staysHere: text.staysHere)
+        say(text.isCut ? L10n.room_timeline_copied_beginning : L10n.room_timeline_copied)
+    }
+
+    func selectText(_ id: String) {
+        guard let model, let texts = page.timeline?.drawing.texts, textPage?.isShown != true else { return }
+        model.selectText(id)
+        guard let text = model.selecting else { return }
+        let new = TextPage(text, in: texts) { [weak model] in
+            model?.selecting != nil
+        } closed: { [weak model] in
+            model?.endSelecting()
+        }
+        textPage = new
+        new.show(over: page)
     }
 
     // The composer

@@ -31,14 +31,14 @@ final class RoomEarTests: RoomReadingTestCase {
         XCTAssertFalse(ear.object.accessibilityTraits.contains(.button))
         XCTAssertEqual(ear.object.accessibilityTraits, .none)
         XCTAssertNil(ear.object.accessibilityHint)
-        XCTAssertEqual(ear.actions.count, 2, "the double tap is among the actions")
+        XCTAssertEqual(ear.own.count, 2, "the double tap is among the actions")
     }
 
     func testADoubleTapShowsWhatIsCovered() async throws {
         let spoiler = R.rich(R.block(.paragraph, R.span("secret", spoiler: true)))
         for row in [R.row(spoiler), R.row(R.plain("secret"), collapsed: .ignoredAuthor)] {
             let ear = try await open(last: row)
-            XCTAssertEqual(ear.actions.count, 1)
+            XCTAssertEqual(ear.own.count, 1)
             XCTAssertFalse(ear.label.contains("secret"))
             XCTAssertFalse(ear.object.accessibilityTraits.contains(.button))
             XCTAssertTrue(ear.activate())
@@ -60,10 +60,10 @@ final class RoomEarTests: RoomReadingTestCase {
         XCTAssertEqual(ear.actions.map(\.name), ["Show message"])
         XCTAssertFalse(ear.label.contains("secret"))
         XCTAssertNil(ear.object.accessibilityValue)
-        try XCTUnwrap(ear.actions.first).act()
+        try XCTUnwrap(ear.own.first).act()
         try await waitUntil("the words") { (try? self.row().label.contains("secret")) ?? false }
         // Its links, and what shows the spoiler.
-        XCTAssertEqual(try row().actions.count, 3)
+        XCTAssertEqual(try row().own.count, 3)
     }
 
     func testEachWayHasAName() async throws {
@@ -72,7 +72,7 @@ final class RoomEarTests: RoomReadingTestCase {
             R.quote(author: "Sam", text: "two", id: "2", atMs: R.at + 3_600_000),
         ]
         let body = R.rich(R.block(.paragraph, R.span("Jump to message (Sam)", link: Self.link)))
-        let names = try await open(last: R.row(body, attachments: quotes)).actions.map(\.name)
+        let names = try await open(last: R.row(body, attachments: quotes)).own.map(\.name)
         XCTAssertEqual(names.count, 3)
         XCTAssertEqual(Set(names).count, 3, "\(Set(names).count) names for three ways")
     }
@@ -96,7 +96,7 @@ final class RoomEarTests: RoomReadingTestCase {
             return closed
         }
         func line() -> Bool { Ear.elements(stage.window).contains { $0.id == "way" } }
-        try XCTUnwrap(ear.actions.first).act()
+        try XCTUnwrap(ear.own.first).act()
         try await waitUntil("the word") { said == 1 }
         door.open()
         try await waitUntil("the other room") { self.stage.model?.unreadable != nil }
@@ -127,7 +127,7 @@ final class RoomEarTests: RoomReadingTestCase {
         }
         // The system opens nothing for an app in the background.
         stage.shown.opensLinks = false
-        try XCTUnwrap(ear.actions.first).act()
+        try XCTUnwrap(ear.own.first).act()
         try await waitUntil("the question") { self.stage.account.links.count == 1 }
         stage.app.scene(.background)
         stage.shown.phase = .background

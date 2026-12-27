@@ -17,6 +17,10 @@ final class TimelineActs {
     var retry: (String) -> Void = { _ in }
     /// Takes it away, by its id.
     var discard: (String) -> Void = { _ in }
+    /// "Quote", "Copy text" and "Select text…" of a message, by its id.
+    var quote: (String) -> Void = { _ in }
+    var copy: (String) -> Void = { _ in }
+    var selectText: (String) -> Void = { _ in }
     /// Whether a ring stands in place of its buttons. Asked while a failed row is drawn, which is drawn anew with the
     /// answer.
     var isRetrying: (String) -> Bool = { _ in false }
@@ -33,6 +37,16 @@ final class TimelineActs {
 
     /// Such a button was tapped: "Retry" or "Discard" may come under a finger that taps once more.
     func linesMove() { movedAt = now() }
+
+    /// Of the menu of a message, and the same by ear.
+    func choose(_ kind: RowAction.Kind, _ id: String) {
+        switch kind {
+        case .quote: quote(id)
+        case .copy: copy(id)
+        case .selectText: selectText(id)
+        case .open, .goToQuoted, .show, .uncover, .failed: break
+        }
+    }
 
     func act(_ kind: FailedAction.Kind, on row: RowValue) {
         if let movedAt, now() - movedAt < QuestionGate.delay { return }

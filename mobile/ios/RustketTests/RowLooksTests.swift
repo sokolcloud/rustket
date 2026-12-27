@@ -117,18 +117,6 @@ final class RowLooksTests: XCTestCase {
         }
     }
 
-    /// A text that can be selected takes the taps on its links.
-    func testNoTextWithALinkCanBeSelected() throws {
-        let words = RichBlock(.paragraph, [RichRun("words")])
-        let link = RichBlock(
-            .paragraph, [RichRun("the "), RichRun("notes", link: URL(string: "https://example.org/notes"))])
-        XCTAssertTrue(BlocksView.isSelectable(words, of: 60, takesTaps: false))
-        XCTAssertFalse(BlocksView.isSelectable(words, of: 61, takesTaps: false))
-        XCTAssertFalse(BlocksView.isSelectable(link, of: 1, takesTaps: false))
-        // There a tap anywhere shows what is covered.
-        XCTAssertFalse(BlocksView.isSelectable(words, of: 1, takesTaps: true))
-    }
-
     /// The whole row takes the tap that shows a spoiler, and it is as high as a finger.
     func testACoveredRowIsAsHighAsAFinger() async throws {
         func height(_ body: MessageBody) -> CGFloat {

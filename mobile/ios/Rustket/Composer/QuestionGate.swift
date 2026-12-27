@@ -95,10 +95,18 @@ final class QuestionGate {
 
 extension UIViewController {
     /// A sheet, an alert or a menu lies over it, or over whatever holds it.
-    var isPresentedOver: Bool {
-        if sequence(first: self, next: { $0.parent }).contains(where: { $0.presentedViewController != nil }) {
-            return true
+    var isPresentedOver: Bool { !presentedOver.isEmpty }
+
+    /// All of these, each before what lies over it.
+    var presentedOver: [UIViewController] {
+        var all: [UIViewController] = []
+        func add(_ holder: UIViewController?) {
+            guard let next = holder?.presentedViewController, !all.contains(where: { $0 === next }) else { return }
+            all.append(next)
+            add(next)
         }
-        return viewIfLoaded?.window?.rootViewController?.presentedViewController != nil
+        for holder in sequence(first: self, next: { $0.parent }) { add(holder) }
+        add(viewIfLoaded?.window?.rootViewController)
+        return all
     }
 }
