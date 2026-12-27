@@ -22,15 +22,25 @@
 //! [`CacheDb`] is the synchronous store (tests, the worker); [`CacheHandle`]
 //! runs it on a dedicated thread so no IO happens on the UI thread. A
 //! database that is corrupt or was written by a newer schema is moved aside
-//! and a fresh one is started.
+//! (`cache.sqlite.broken`) and a fresh one is started with the unsent messages,
+//! scheduled messages, drafts and names of interrupted uploads that could still
+//! be read; for damage at most once a day in one run.
+//! Damage shows when a step meets it, or at the check of the whole file, at
+//! most once in seven days and never at the open; a file moved aside is
+//! deleted once such a check ended well, by a write that scrubs
+//! ([`Batch::scrub`]), on "Clear" and with the directory.
 
 pub mod account;
+mod check;
 mod db;
 pub mod drafts;
 pub mod outbox;
+mod rescue;
 pub mod sanitize;
 mod worker;
 
+#[cfg(test)]
+mod check_tests;
 #[cfg(test)]
 mod tests;
 
@@ -371,7 +381,8 @@ pub struct Batch {
     pub drafts: Option<Vec<CachedDraft>>,
     /// What this write removes must not stay readable in the journal: it is
     /// folded into the database and emptied right after, or, when another
-    /// process holds that up, at one of the next writes.
+    /// process holds that up, at one of the next writes. A database moved aside
+    /// is deleted with it.
     pub scrub: bool,
 }
 
@@ -394,6 +405,24 @@ impl Batch {
             && self.service_copies.is_none()
             && self.drafts.is_none()
             && !self.scrub
+    }
+
+    /// Whether it carries data the server delivered, not only what the person
+    /// has not sent yet.
+    fn has_live_data(&self) -> bool {
+        self.full.is_some()
+            || self.me.is_some()
+            || self.server_info.is_some()
+            || self.settings.is_some()
+            || self.permissions.is_some()
+            || self.roles.is_some()
+            || self.custom_emoji.is_some()
+            || self.custom_statuses.is_some()
+            || !self.rooms.is_empty()
+            || !self.timelines.is_empty()
+            || self.threads.is_some()
+            || self.later.is_some()
+            || self.service_copies.is_some()
     }
 
     /// Folds a later batch into this one (later values win).

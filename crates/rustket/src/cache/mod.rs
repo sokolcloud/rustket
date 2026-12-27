@@ -189,8 +189,8 @@ pub struct ServerCache {
     outbox_restored: bool,
     /// What the outbox looked like when last written.
     outbox_sig: Option<Vec<OutboxSig>>,
-    /// Outbox ids read from disk (kept on disk while their room is not
-    /// known yet).
+    /// Outbox ids read from disk, or written before a write failed (kept on
+    /// disk while their room is not known yet).
     restored: HashSet<String>,
     /// Ids sent without an answer, also by an earlier run (possibly
     /// delivered, possibly deleted since).
@@ -253,7 +253,14 @@ impl ServerCache {
     /// The next pass writes everything shown, as if nothing was written.
     fn write_all_again(&mut self) {
         self.core.rewrite_all();
-        self.outbox_sig = None;
+        self.write_outbox_again();
+    }
+
+    /// The next pass writes the outbox, also unchanged. What it held may still
+    /// be on the disk.
+    fn write_outbox_again(&mut self) {
+        let written = self.outbox_sig.take().into_iter().flatten();
+        self.restored.extend(written.map(|e| e.0));
     }
 
     /// The open cache (searches read it).
@@ -406,7 +413,7 @@ pub fn after_update(
         Pass::Ready { rewrote } => {
             if rewrote {
                 // A dropped batch: the outbox is written again too.
-                s.cache.outbox_sig = None;
+                s.cache.write_outbox_again();
             }
         }
     }

@@ -41,6 +41,7 @@ workspace = true
 
 [dev-dependencies]
 meteor-ddp = { path = "../meteor-ddp" }
+rusqlite = { version = "0.41.1", features = ["bundled", "hooks"] }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util", "test-util"] }
 tokio-tungstenite = "0.30.0"

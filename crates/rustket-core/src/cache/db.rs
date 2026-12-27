@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use super::{
     Batch, CacheError, CachedDraft, CachedLater, CachedLaterScan, CachedState, CachedThreads,
     CachedTimeline, DEFAULT_MAX_MESSAGE_BYTES, FILE_NAME, MAX_TIMELINES, MESSAGES_PER_TIMELINE,
-    OutboxEntry, Result, TimelineKey, drafts, sanitize,
+    OutboxEntry, Result, TimelineKey, drafts, rescue, sanitize,
 };
 
 /// Current schema (`PRAGMA user_version`).
@@ -127,6 +127,10 @@ const KIND_LATER_SCAN: &str = "later_scan";
 const META_USER: &str = "user_id";
 const META_SAVED_AT: &str = "saved_at";
 const META_UPLOADS: &str = "interrupted_uploads";
+/// When the whole file was last found sound (Unix ms).
+const META_CHECKED: &str = "checked_at";
+/// A database moved aside could not be deleted: the next start tries again.
+const META_ASIDE: &str = "aside_owed";
 /// The service copies (`CachedState::service_copies`): JSON
 /// `[{"rid": …, "customFields": {…}}]`.
 const META_SERVICE_COPIES: &str = "service_copies";
@@ -140,12 +144,18 @@ pub const MAX_SERVICE_COPIES_BYTES: usize = 1 << 20;
 const QUEUED_MAYBE_SENT: i64 = 2;
 const QUEUED_SCHEDULED: i64 = 4;
 
+/// How long a check of the whole file holds.
+const CHECK_EVERY_MS: i64 = 7 * DAY_MS;
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
 /// What happened while opening.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpenReport {
     /// A corrupt or incompatible database was moved here; a fresh one was
     /// started.
     pub moved_aside: Option<PathBuf>,
+    /// It was corrupt, not only of a newer schema.
+    pub damaged: bool,
     /// The database belonged to another account and was emptied.
     pub user_changed: bool,
 }
@@ -162,6 +172,42 @@ pub struct CacheDb {
     /// Something deleted may still be readable in the WAL: tried again at
     /// every write until the WAL was emptied.
     scrub_owed: bool,
+    rescued: Rescued,
+}
+
+/// The sets a fresh database got from the one moved aside (`cache::rescue`),
+/// each until a write replaces it. That write may leave out a text of a room
+/// that turned encrypted, and its sender does not know that the text is here:
+/// it scrubs, asked or not.
+#[derive(Debug, Clone, Copy, Default)]
+struct Rescued {
+    outbox: bool,
+    drafts: bool,
+    uploads: bool,
+}
+
+impl Rescued {
+    const ALL: Self = Self {
+        outbox: true,
+        drafts: true,
+        uploads: true,
+    };
+
+    /// Whether `batch` replaces one of them.
+    fn replaced_by(self, batch: &Batch) -> bool {
+        self.outbox && batch.outbox.is_some()
+            || self.drafts && batch.drafts.is_some()
+            || self.uploads && batch.interrupted_uploads.is_some()
+    }
+
+    /// What is left of them once `batch` was written.
+    fn after(self, batch: &Batch) -> Self {
+        Self {
+            outbox: self.outbox && batch.outbox.is_none(),
+            drafts: self.drafts && batch.drafts.is_none(),
+            uploads: self.uploads && batch.interrupted_uploads.is_none(),
+        }
+    }
 }
 
 impl std::fmt::Debug for CacheDb {
@@ -337,8 +383,19 @@ fn move_aside(path: &Path) -> std::io::Result<PathBuf> {
     Ok(target)
 }
 
+/// Undoes [`move_aside`] when no fresh database could be made: the next start
+/// tries again, and what the old one holds is not given up.
+fn put_back(aside: &Path, path: &Path) {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let _ = std::fs::remove_file(sidecar(path, suffix));
+    }
+    if let Err(e) = std::fs::rename(aside, path) {
+        tracing::warn!(error = %e, "offline cache: the old file stays aside");
+    }
+}
+
 /// How long a statement waits for another process.
-const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+pub(super) const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long a write waits for the journal to be emptied (it is tried again).
 const SCRUB_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
@@ -349,15 +406,48 @@ pub(super) fn is_corruption(e: &CacheError) -> bool {
             f.code,
             rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
         ),
+        // A column that does not hold what every version writes there: damage
+        // inside a page, which SQLite itself does not see.
+        CacheError::Sqlite(
+            rusqlite::Error::Utf8Error(..)
+            | rusqlite::Error::InvalidColumnType(..)
+            | rusqlite::Error::FromSqlConversionFailure(..)
+            | rusqlite::Error::IntegralValueOutOfRange(..),
+        ) => true,
         CacheError::Corrupt(_) | CacheError::Incompatible { .. } => true,
-        _ => false,
+        e => is_unknown_name(e),
     }
 }
 
+/// Whether a statement found no table or column of a name. The names in ours
+/// are fixed, so the one in the stored schema is garbled. Other refusals of a
+/// statement (a search of too many words) are none of the file's.
+fn is_unknown_name(e: &CacheError) -> bool {
+    let msg = match e {
+        CacheError::Sqlite(rusqlite::Error::SqlInputError { msg, .. }) => msg,
+        CacheError::Sqlite(rusqlite::Error::SqliteFailure(_, Some(msg))) => msg,
+        _ => return false,
+    };
+    msg.starts_with("no such column")
+        || msg.starts_with("no such table")
+        || (msg.starts_with("table ") && msg.contains(" has no column named "))
+}
+
+/// Whether SQLite's JSON functions could not read a text.
+fn is_refused_json(e: &CacheError) -> bool {
+    matches!(
+        e,
+        CacheError::Sqlite(rusqlite::Error::SqliteFailure(_, Some(m))) if m == "malformed JSON"
+    )
+}
+
 impl CacheDb {
-    /// Opens (or creates) the cache in `dir` for account `user_id`. A corrupt
-    /// database, or one written by a newer schema, is moved aside and a fresh
-    /// one is started; one of another account is emptied.
+    /// Opens (or creates) the cache in `dir` for account `user_id`. A database
+    /// that cannot be used, or one written by a newer schema, is moved aside
+    /// and a fresh one is started with what the person typed; one of another
+    /// account is emptied. The file is not read whole: damage further in shows
+    /// at a later step (the worker then does the same) or at the check
+    /// (`cache::check`).
     pub fn open(dir: &Path, user_id: &str) -> Result<(Self, OpenReport)> {
         private_dir(dir)?;
         let path = dir.join(FILE_NAME);
@@ -369,12 +459,40 @@ impl CacheDb {
             }
             Err(e) if is_corruption(&e) => {
                 tracing::warn!(error = %e, "offline cache unusable; starting a new one");
-                report.moved_aside = Some(move_aside(&path)?);
-                Self::try_open(dir, &path, user_id)?.0
+                let (db, aside) = Self::replace(dir, user_id)?;
+                report.moved_aside = Some(aside);
+                report.damaged = !matches!(e, CacheError::Incompatible { .. });
+                db
             }
             Err(e) => return Err(e),
         };
         Ok((db, report))
+    }
+
+    /// Moves the database in `dir` aside and starts a fresh one that holds what
+    /// `user_id` typed there (`cache::rescue`). No connection to it may be open
+    /// (Windows does not rename an open file).
+    pub(super) fn replace(dir: &Path, user_id: &str) -> Result<(Self, PathBuf)> {
+        let path = dir.join(FILE_NAME);
+        // Read before the move, which drops the journal.
+        let typed = rescue::read(&path, user_id);
+        let aside = move_aside(&path)?;
+        let fresh = Self::try_open(dir, &path, user_id).and_then(|(mut db, _)| {
+            if !typed.is_empty() {
+                db.write(typed.into_batch())?;
+            }
+            db.rescued = Rescued::ALL;
+            // The next check, which deletes the old file, is a week away.
+            db.set_meta(META_CHECKED, &now_ms().to_string())?;
+            Ok(db)
+        });
+        match fresh {
+            Ok(db) => Ok((db, aside)),
+            Err(e) => {
+                put_back(&aside, &path);
+                Err(e)
+            }
+        }
     }
 
     fn try_open(dir: &Path, path: &Path, user_id: &str) -> Result<(Self, bool)> {
@@ -384,10 +502,6 @@ impl CacheDb {
         let left = std::fs::metadata(sidecar(path, "-wal")).is_ok_and(|m| m.len() > 0);
         let conn = Connection::open(path)?;
         conn.busy_timeout(BUSY_WAIT)?;
-        let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-        if check != "ok" {
-            return Err(CacheError::Corrupt(check));
-        }
         let app_id: i64 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if app_id != 0 && app_id != APPLICATION_ID {
@@ -414,11 +528,13 @@ impl CacheDb {
             max_timelines: MAX_TIMELINES,
             last_access: 0,
             scrub_owed: false,
+            rescued: Rescued::default(),
         };
         db.migrate(version)?;
         db.conn.execute_batch(SCHEDULED_TABLE)?;
         db.conn.execute_batch(OUTBOX_REACTIONS_TABLE)?;
         db.conn.execute_batch(DRAFTS_TABLE)?;
+        let aside_owed = db.meta(META_ASIDE)?.is_some();
         let stored: Option<String> = db.meta(META_USER)?;
         let changed = stored.as_deref().is_some_and(|u| u != user_id);
         if changed {
@@ -429,7 +545,9 @@ impl CacheDb {
             .conn
             .execute("DELETE FROM drafts WHERE uid <> ?1", [user_id])?;
         if left || changed || others > 0 {
-            db.scrub();
+            db.scrub_all();
+        } else if aside_owed {
+            db.drop_aside();
         }
         if stored.as_deref() != Some(user_id) {
             db.set_meta(META_USER, user_id)?;
@@ -484,6 +602,20 @@ impl CacheDb {
         self.scrub_owed = false;
     }
 
+    /// [`Self::scrub`], and a database moved aside goes too: it holds the same
+    /// texts, and what was unsent in it was taken over.
+    fn scrub_all(&mut self) {
+        self.drop_aside();
+        self.scrub();
+    }
+
+    /// [`Self::remove_aside`]; a failure is only logged.
+    fn drop_aside(&self) {
+        if let Err(e) = self.remove_aside() {
+            tracing::warn!(error = %e, "offline cache: the file moved aside stays for now");
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -523,6 +655,48 @@ impl CacheDb {
         Ok(())
     }
 
+    /// Whether the whole file is to be checked at `now` (Unix ms): the last
+    /// good check is a week old, or lies in the future by more than a day (the
+    /// clock was set back; the check then writes the present time).
+    pub(super) fn check_due(&self, now: i64) -> bool {
+        match self.meta(META_CHECKED) {
+            Ok(at) => at
+                .and_then(|at| at.parse::<i64>().ok())
+                .is_none_or(|at| !(-DAY_MS..CHECK_EVERY_MS).contains(&now.saturating_sub(at))),
+            Err(e) => is_corruption(&e),
+        }
+    }
+
+    /// A check found the whole file sound at `now`. A database moved aside
+    /// earlier (it holds older texts) goes.
+    pub(super) fn checked(&self, now: i64) -> Result<()> {
+        self.set_meta(META_CHECKED, &now.to_string())?;
+        self.remove_aside()
+    }
+
+    /// Deletes a database moved aside earlier. One that cannot be deleted now
+    /// is tried again at the next scrub and at the next start.
+    fn remove_aside(&self) -> Result<()> {
+        match std::fs::remove_file(sidecar(&self.path, ".broken")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                self.set_meta(META_ASIDE, "1")?;
+                Err(e.into())
+            }
+            _ => {
+                if self.meta(META_ASIDE)?.is_some() {
+                    self.conn
+                        .execute("DELETE FROM meta WHERE key = ?1", [META_ASIDE])?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Whether the write of `batch` empties the journal.
+    pub(super) fn will_scrub(&self, batch: &Batch) -> bool {
+        self.scrub_owed || batch.scrub || self.rescued.replaced_by(batch)
+    }
+
     fn tick(&mut self) -> i64 {
         self.last_access = now_ms().max(self.last_access + 1);
         self.last_access
@@ -533,7 +707,7 @@ impl CacheDb {
         let tx = self.conn.transaction()?;
         tx.execute_batch(
             "DELETE FROM docs; DELETE FROM timelines; DELETE FROM messages;
-             DELETE FROM meta WHERE key <> 'user_id';",
+             DELETE FROM meta WHERE key NOT IN ('user_id', 'checked_at');",
         )?;
         if outbox {
             tx.execute("DELETE FROM outbox", [])?;
@@ -552,12 +726,7 @@ impl CacheDb {
         self.conn.execute_batch("VACUUM;")?;
         self.scrub();
         // An unusable database moved aside earlier holds older cached data.
-        let broken = sidecar(&self.path, ".broken");
-        match std::fs::remove_file(&broken) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        }
-        Ok(())
+        self.remove_aside()
     }
 
     // --- writing ------------------------------------------------------------------
@@ -565,8 +734,48 @@ impl CacheDb {
     /// Writes `batch` in one transaction, then evicts least recently used
     /// timelines beyond the size limits.
     pub fn write(&mut self, batch: Batch) -> Result<()> {
+        self.write_ref(&batch)
+    }
+
+    /// [`Self::write`] of a batch the caller still needs when it fails.
+    pub(super) fn write_ref(&mut self, batch: &Batch) -> Result<()> {
+        self.write_all(batch).map_err(|e| {
+            if is_refused_json(&e) {
+                self.refused_json(e)
+            } else {
+                e
+            }
+        })
+    }
+
+    /// A write failed over a text SQLite does not take for JSON: damage when a
+    /// stored document is cut. One that serde reads whole is none (this code
+    /// writes no other): the app would write it into a fresh file again.
+    fn refused_json(&self, e: CacheError) -> CacheError {
+        match self.has_cut_document() {
+            Ok(true) => CacheError::Corrupt("a stored document is cut".into()),
+            Err(found) if is_corruption(&found) => found,
+            _ => e,
+        }
+    }
+
+    fn has_cut_document(&self) -> Result<bool> {
+        let mut st = self
+            .conn
+            .prepare("SELECT json FROM docs WHERE NOT json_valid(json)")?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let json: String = r.get(0)?;
+            if serde_json::from_str::<serde::de::IgnoredAny>(&json).is_err() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn write_all(&mut self, batch: &Batch) -> Result<()> {
         // Stays owed when this write fails.
-        self.scrub_owed |= batch.scrub;
+        self.scrub_owed = self.will_scrub(batch);
         let mut stamps = Vec::with_capacity(batch.timelines.len());
         for _ in &batch.timelines {
             stamps.push(self.tick());
@@ -585,8 +794,8 @@ impl CacheDb {
             || batch.custom_emoji.is_some()
             || batch.custom_statuses.is_some()
             || !batch.rooms.is_empty();
-        if let Some(full) = batch.full {
-            write_full(&tx, &full)?;
+        if let Some(full) = &batch.full {
+            write_full(&tx, full)?;
         }
         if let Some(me) = &batch.me {
             put_doc(&tx, KIND_ME, "me", &sanitize::user(me))?;
@@ -666,8 +875,9 @@ impl CacheDb {
         }
         evict(&tx, self.max_bytes, self.max_timelines)?;
         tx.commit()?;
+        self.rescued = self.rescued.after(batch);
         if self.scrub_owed {
-            self.scrub();
+            self.scrub_all();
         }
         Ok(())
     }
@@ -894,119 +1104,29 @@ impl CacheDb {
 
     /// The persisted outbox, oldest first.
     pub fn load_outbox(&self) -> Result<Vec<OutboxEntry>> {
-        let mut reactions: HashMap<String, Vec<String>> = HashMap::new();
-        {
-            let mut st = self
-                .conn
-                .prepare("SELECT id, list FROM outbox_reactions WHERE uid = ?1")?;
-            let rows = st.query_map([&self.user_id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?;
-            for row in rows {
-                let (id, list) = row?;
-                if let Some(list) = from_json::<Vec<String>>("outbox_reactions", &list) {
-                    reactions.insert(id, list);
-                }
-            }
-        }
-        let mut st = self
-            .conn
-            .prepare("SELECT json, queued, error FROM outbox ORDER BY created, id")?;
-        let rows = st.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, Option<String>>(2)?,
-            ))
-        })?;
+        let mut reactions = HashMap::new();
+        read_reactions(&self.conn, &self.user_id, &mut reactions)?;
         let mut out = Vec::new();
-        // What the user typed is never cut (`OUTBOX` keeps `msg` up to 16 MiB).
-        let mut skipped = Skipped::default();
-        for row in rows {
-            let (json, queued, error) = row?;
-            if let Some(message) = gated::<Message>(&json, &bound::OUTBOX, &mut skipped) {
-                let state = queued & !QUEUED_SCHEDULED;
-                out.push(OutboxEntry {
-                    reactions: reactions.remove(&message.id).unwrap_or_default(),
-                    message,
-                    queued: state != 0,
-                    maybe_sent: state == QUEUED_MAYBE_SENT,
-                    error,
-                    send_at: None,
-                    scheduled: state != 0 && queued & QUEUED_SCHEDULED != 0,
-                });
-            }
+        read_outbox(&self.conn, "ORDER BY created, id", &mut out)?;
+        read_scheduled(&self.conn, &self.user_id, "ORDER BY send_at, id", &mut out)?;
+        for e in &mut out {
+            e.reactions = reactions.remove(&e.message.id).unwrap_or_default();
         }
-        skipped.log("outbox");
-        let mut st = self
-            .conn
-            .prepare("SELECT json, send_at FROM scheduled WHERE uid = ?1 ORDER BY send_at, id")?;
-        let rows = st.query_map([&self.user_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-        })?;
-        let mut skipped = Skipped::default();
-        for row in rows {
-            let (json, send_at) = row?;
-            if let Some(message) = gated::<Message>(&json, &bound::OUTBOX, &mut skipped) {
-                out.push(OutboxEntry {
-                    reactions: reactions.remove(&message.id).unwrap_or_default(),
-                    message,
-                    queued: false,
-                    maybe_sent: false,
-                    error: None,
-                    send_at: Some(send_at),
-                    scheduled: false,
-                });
-            }
-        }
-        skipped.log("scheduled");
         Ok(out)
     }
 
     /// The stored composer drafts; a row over the bounds of `cache::drafts`
     /// is skipped.
     pub fn load_drafts(&self) -> Result<Vec<CachedDraft>> {
-        let mut st = self.conn.prepare(
-            "SELECT rid, tmid, text FROM drafts
-             WHERE uid = ?1 AND length(CAST(text AS BLOB)) <= ?2
-                 AND length(CAST(rid AS BLOB)) <= ?3 AND length(CAST(tmid AS BLOB)) <= ?3
-             ORDER BY length(CAST(text AS BLOB)), rid, tmid",
-        )?;
-        let limit = params![
-            self.user_id,
-            4 * drafts::MAX_DRAFT_CHARS as i64,
-            bound::MAX_ID as i64
-        ];
-        let mut rows = st.query(limit)?;
-        let mut left = drafts::MAX_DRAFTS_BYTES;
         let mut out = Vec::new();
-        while let Some(r) = rows.next()? {
-            let (Ok(rid), Ok(tmid), Ok(text)) = (
-                r.get::<_, String>(0),
-                r.get::<_, String>(1),
-                r.get::<_, String>(2),
-            ) else {
-                continue;
-            };
-            let tmid = Some(tmid).filter(|t| !t.is_empty());
-            if text.trim().is_empty() || !drafts::fits(&rid, tmid.as_deref(), &text) {
-                continue;
-            }
-            let Some(rest) = left.checked_sub(drafts::weight(&rid, tmid.as_deref(), &text)) else {
-                break;
-            };
-            left = rest;
-            out.push(CachedDraft { rid, tmid, text });
-        }
+        let shortest = "ORDER BY length(CAST(text AS BLOB)), rid, tmid";
+        read_drafts(&self.conn, &self.user_id, shortest, &mut out)?;
         Ok(out)
     }
 
     /// Uploads interrupted by quitting, reported once.
     pub fn take_interrupted_uploads(&mut self) -> Result<Vec<String>> {
-        let names: Vec<String> = self
-            .meta(META_UPLOADS)?
-            .and_then(|j| from_json("uploads", &j))
-            .unwrap_or_default();
+        let names = read_uploads(&self.conn)?;
         if !names.is_empty() {
             self.conn
                 .execute("DELETE FROM meta WHERE key = ?1", [META_UPLOADS])?;
@@ -1090,6 +1210,181 @@ impl CacheDb {
         list.truncate(limit);
         Ok(list)
     }
+}
+
+/// The account a database belongs to.
+pub(super) fn owner(conn: &Connection) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", [META_USER], |r| {
+            r.get(0)
+        })
+        .optional()?)
+}
+
+/// Whether room `rid` is stored as encrypted.
+pub(super) fn stored_encrypted(conn: &Connection, rid: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(ENCRYPTED_ROOM)?
+        .exists(params![KIND_ROOM, rid])?)
+}
+
+// The readers of what the person typed. They add to `out` row by row: what was
+// read before an error stays there, and a garbled row is passed over and told
+// at the end (`cache::rescue`). `order` is SQL.
+
+/// The names of uploads interrupted by quitting.
+pub(super) fn read_uploads(conn: &Connection) -> Result<Vec<String>> {
+    let json: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [META_UPLOADS],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(json
+        .and_then(|j| from_json("uploads", &j))
+        .unwrap_or_default())
+}
+
+/// Calls `f` for every row; one whose columns cannot be read costs only itself.
+/// Its error, the first of them, is returned after the last row.
+fn each_row<T>(
+    mut rows: rusqlite::Rows<'_>,
+    columns: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    mut f: impl FnMut(T),
+) -> Result<()> {
+    let mut garbled = None;
+    while let Some(r) = rows.next()? {
+        match columns(r) {
+            Ok(v) => f(v),
+            Err(e) => {
+                garbled.get_or_insert(e);
+            }
+        }
+    }
+    garbled.map_or(Ok(()), |e| Err(e.into()))
+}
+
+/// The reactions of `uid`'s outbox and scheduled messages, by message id.
+pub(super) fn read_reactions(
+    conn: &Connection,
+    uid: &str,
+    out: &mut HashMap<String, Vec<String>>,
+) -> Result<()> {
+    let mut st = conn.prepare("SELECT id, list FROM outbox_reactions WHERE uid = ?1")?;
+    each_row(
+        st.query([uid])?,
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        |(id, list)| {
+            if let Some(list) = from_json::<Vec<String>>("outbox_reactions", &list) {
+                out.insert(id, list);
+            }
+        },
+    )
+}
+
+/// The unsent messages, without their reactions.
+pub(super) fn read_outbox(
+    conn: &Connection,
+    order: &str,
+    out: &mut Vec<OutboxEntry>,
+) -> Result<()> {
+    let mut st = conn.prepare(&format!("SELECT json, queued, error FROM outbox {order}"))?;
+    // What the user typed is never cut (`OUTBOX` keeps `msg` up to 16 MiB).
+    let mut skipped = Skipped::default();
+    let columns = |r: &rusqlite::Row<'_>| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    };
+    let read = each_row(st.query([])?, columns, |(json, queued, error)| {
+        if let Some(message) = gated::<Message>(&json, &bound::OUTBOX, &mut skipped) {
+            let state = queued & !QUEUED_SCHEDULED;
+            out.push(OutboxEntry {
+                message,
+                queued: state != 0,
+                maybe_sent: state == QUEUED_MAYBE_SENT,
+                error,
+                send_at: None,
+                scheduled: state != 0 && queued & QUEUED_SCHEDULED != 0,
+                reactions: Vec::new(),
+            });
+        }
+    });
+    skipped.log("outbox");
+    read
+}
+
+/// The scheduled messages of `uid`, without their reactions.
+pub(super) fn read_scheduled(
+    conn: &Connection,
+    uid: &str,
+    order: &str,
+    out: &mut Vec<OutboxEntry>,
+) -> Result<()> {
+    let mut st = conn.prepare(&format!(
+        "SELECT json, send_at FROM scheduled WHERE uid = ?1 {order}"
+    ))?;
+    let mut skipped = Skipped::default();
+    let columns = |r: &rusqlite::Row<'_>| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?));
+    let read = each_row(st.query([uid])?, columns, |(json, send_at)| {
+        if let Some(message) = gated::<Message>(&json, &bound::OUTBOX, &mut skipped) {
+            out.push(OutboxEntry {
+                message,
+                queued: false,
+                maybe_sent: false,
+                error: None,
+                send_at: Some(send_at),
+                scheduled: false,
+                reactions: Vec::new(),
+            });
+        }
+    });
+    skipped.log("scheduled");
+    read
+}
+
+/// The drafts of `uid` within the bounds of `cache::drafts`.
+pub(super) fn read_drafts(
+    conn: &Connection,
+    uid: &str,
+    order: &str,
+    out: &mut Vec<CachedDraft>,
+) -> Result<()> {
+    let mut st = conn.prepare(&format!(
+        "SELECT rid, tmid, text FROM drafts
+         WHERE uid = ?1 AND length(CAST(text AS BLOB)) <= ?2
+             AND length(CAST(rid AS BLOB)) <= ?3 AND length(CAST(tmid AS BLOB)) <= ?3
+         {order}"
+    ))?;
+    let limit = params![
+        uid,
+        4 * drafts::MAX_DRAFT_CHARS as i64,
+        bound::MAX_ID as i64
+    ];
+    let mut rows = st.query(limit)?;
+    let mut left = drafts::MAX_DRAFTS_BYTES;
+    while let Some(r) = rows.next()? {
+        let (Ok(rid), Ok(tmid), Ok(text)) = (
+            r.get::<_, String>(0),
+            r.get::<_, String>(1),
+            r.get::<_, String>(2),
+        ) else {
+            continue;
+        };
+        let tmid = Some(tmid).filter(|t| !t.is_empty());
+        if text.trim().is_empty() || !drafts::fits(&rid, tmid.as_deref(), &text) {
+            continue;
+        }
+        let Some(rest) = left.checked_sub(drafts::weight(&rid, tmid.as_deref(), &text)) else {
+            break;
+        };
+        left = rest;
+        out.push(CachedDraft { rid, tmid, text });
+    }
+    Ok(())
 }
 
 fn put_doc<T: Serialize>(tx: &Transaction<'_>, kind: &str, id: &str, v: &T) -> Result<()> {
@@ -1533,7 +1828,15 @@ pub fn clear_closed(dir: &Path, user_id: Option<&str>) -> std::io::Result<()> {
         return destroy(dir);
     };
     CacheDb::open(dir, user)
-        .and_then(|(mut db, _)| db.clear())
+        .and_then(|(mut db, report)| match db.clear() {
+            // The first step that reads the whole file.
+            Err(e) if is_corruption(&e) && report.moved_aside.is_none() => {
+                tracing::warn!(error = %e, "offline cache unusable; starting a new one");
+                drop(db);
+                CacheDb::replace(dir, user)?.0.clear()
+            }
+            r => r,
+        })
         .map_err(|e| match e {
             CacheError::Io(e) => e,
             e => std::io::Error::other(e.to_string()),

@@ -2405,10 +2405,33 @@ so that a cold start without a network shows the room list at once
   database (no messages) in its directory until the next start's sweep
   deletes it.
 - Errors: a cache that cannot be opened leaves the account without saved
-  data for the run (a warning in the log, no error for the host); a
-  database that is not usable is moved aside inside the directory and a new
-  one started (the copy is deleted with the directory). The log lines name
-  the server id and the error only, never a message, a room or a path.
+  data for the run (a warning in the log, no error for the host). A
+  database that is damaged, or that a newer version wrote, is moved aside
+  inside the directory (`cache.sqlite.broken`) and a new one started,
+  whichever step meets the damage: the open, a room's saved rows, a write
+  (also one that meets a stored document whose JSON is cut) or the check
+  below. Damage again within a day of the same run leaves the account
+  without saved data until the next start; a newer version's file does not
+  count. The new file gets what the person has not sent (messages,
+  reactions, scheduled messages, drafts and the names of cut uploads of the
+  same user) as far as it can still be read, a garbled row costing only
+  itself; the next write brings the rest from memory. The first write after
+  that of the messages, of the drafts and of the names empties the journal,
+  so that a text it leaves out is in no file. The copy is deleted with the
+  directory, once a later check ended well, and whenever the journal is
+  emptied because a text has to leave the disk (so also by those first
+  writes, and at a start after a run that was cut off). When it cannot be
+  deleted then, it is tried again the next time and at the next start. The
+  log lines name the server id, a table and the error
+  only, never a message, a room or a path.
+- Check: the open does not read the whole file. `PRAGMA quick_check` runs at
+  most once in seven days (`checked_at` in the table `meta`), 10 seconds after
+  a write of live data, on a read-only connection and a thread of its own
+  (`rustket-cache-check`), so no write and no `suspend` waits for it to finish.
+  It is interrupted, and its connection closed, before the flush of a
+  suspension answers, before the directory is deleted and when the cache
+  closes; one cut short does not count and comes again after the next live
+  write.
 - Later: a "Clear saved data" action and the saved size in the account
   screen, pictures and avatars on disk, and a local search.
 

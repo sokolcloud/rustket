@@ -466,6 +466,45 @@ fn a_sign_takes_no_scheduled_message_off_the_disk() {
     assert_eq!(look(&mut s), (Vec::new(), true));
 }
 
+/// After a write that failed the outbox is written again. What it held before
+/// may be on the disk: a message under a question stays there, and one whose
+/// room is encrypted by then is scrubbed off it.
+#[test]
+fn a_failed_write_forgets_no_message_on_the_disk() {
+    use rustket_core::e2e::memory::Saved;
+    let private = |encrypted: bool, key_id: Option<&str>| Room {
+        t: rocketchat::models::RoomType::Private,
+        encrypted: Some(encrypted),
+        e2e_key_id: key_id.map(str::to_owned),
+        ..room("a")
+    };
+    for encrypted in [false, true] {
+        let mut s = room_a_server();
+        s.workspace
+            .restore_encryption_memory("me", Some(Saved::default()));
+        s.workspace
+            .apply_room(Change::Updated, private(false, None));
+        let waiting = s.workspace.new_local_message("a", "typed", None, false);
+        s.workspace.add_pending(waiting);
+        let later = s.workspace.new_local_message("a", "for later", None, false);
+        s.workspace.schedule_message(later, i64::MAX);
+        let look = |s: &mut ServerState| {
+            let mut batch = Batch::default();
+            collect_outbox(s, &mut batch);
+            let rows = batch.outbox.expect("a write").into_iter();
+            let texts: Vec<String> = rows.map(|e| e.message.msg).collect();
+            (texts, batch.scrub)
+        };
+        let both = vec!["typed".to_owned(), "for later".to_owned()];
+        assert_eq!(look(&mut s), (both.clone(), false));
+        s.cache.write_all_again();
+        s.workspace
+            .apply_room(Change::Updated, private(encrypted, Some("k")));
+        let then = if encrypted { Vec::new() } else { both };
+        assert_eq!(look(&mut s), (then, encrypted));
+    }
+}
+
 /// An upload cut by quitting is reported without the file's name where the
 /// room is, was or may be encrypted; the name is not in the database either.
 #[tokio::test]

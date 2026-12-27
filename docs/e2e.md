@@ -1754,6 +1754,12 @@ message of a room whose room object is known and unencrypted, whose subscription
 and that was never seen encrypted (§7.6.1), is written (`cache::persistable`); one already on disk
 stays while its room is not known yet (cleared cache, initial load not in) or only may have been
 encrypted (§7.6.1), and is dropped once the room turns out encrypted.
+From a database moved aside (damaged, or of a newer schema) only what such writes left there is taken
+over, nothing of a room that file has as encrypted (`cache::rescue`). When the file's documents, or
+that room's own, cannot be read, this is not known and the room's texts are taken over: each was
+written while the rule above allowed it, but the room may have turned encrypted since. The rule is
+asked again at the next write of the unsent messages and at that of the drafts, and what it refuses
+then is in no file afterwards: that write empties the journal and deletes the file moved aside.
 The storage layer also skips encrypted shapes and messages of a room stored as encrypted, and
 runs with `secure_delete` so removed rows do not linger in free pages. A pending E2E message holds
 the plaintext until `outgoing::prepare_send` encrypts it at send time, and encrypting it at write

@@ -53,6 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   your sign-in is kept and what that means, instead of a technical error.
 - Desktop app: quitting right after you sign out no longer leaves that sign-in
   valid on the server.
+- Desktop and Android apps: the start is quicker with a large offline cache. The
+  saved file is no longer read whole at every start but checked in the background,
+  at most once a week. When it is damaged, or was written by a newer version,
+  unsent and scheduled messages, drafts and the list of interrupted uploads are
+  kept as far as they can still be read.
 - Desktop app: started minimized, Rustket goes to the tray without showing its
   window for a moment, and no longer sometimes ends at the start under KDE on
   X11. When a link starts Rustket, its window is shown.

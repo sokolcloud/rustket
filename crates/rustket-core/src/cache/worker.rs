@@ -1,17 +1,19 @@
 //! The cache worker: one thread per open cache owns the [`CacheDb`]; the UI
 //! sends it batches (fire and forget, coalesced while it is busy) and awaits
-//! reads through oneshot channels.
+//! reads through oneshot channels. Damage any step meets moves the file aside
+//! and starts a new one ([`Worker::recover`]); the check of the whole file
+//! runs beside the worker (`cache::check`).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::{Arc, Weak, mpsc};
+use std::time::{Duration, Instant};
 
 use rocketchat::models::Message;
 use tokio::sync::oneshot;
 
+use super::check::{Checks, Found, Running};
 use super::db::{destroy, is_corruption};
 use super::{
     Batch, CacheDb, CacheError, CachedDraft, CachedState, CachedTimeline, OpenReport, OutboxEntry,
@@ -29,6 +31,8 @@ enum Cmd {
     /// The same, for a waiter that must not block.
     Flushed(oneshot::Sender<()>),
     Destroy(oneshot::Sender<std::io::Result<()>>),
+    /// The check of this number ended by itself.
+    Checked(u64, Found),
 }
 
 /// A search of the cached messages ([`CacheDb::search`]).
@@ -44,7 +48,8 @@ struct SearchReq {
 /// stops when the last handle is dropped.
 #[derive(Clone)]
 pub struct CacheHandle {
-    tx: mpsc::Sender<Cmd>,
+    /// The handles alone keep the worker running: a check holds it weakly.
+    tx: Arc<mpsc::Sender<Cmd>>,
     dir: PathBuf,
     /// A write failed (its batch was dropped) since the last
     /// [`Self::take_write_failed`].
@@ -85,10 +90,19 @@ impl CacheHandle {
         user_id: String,
         preload: Option<TimelineKey>,
     ) -> Result<Opened> {
+        Self::open_with(dir, user_id, preload, Checks::default()).await
+    }
+
+    pub(super) async fn open_with(
+        dir: PathBuf,
+        user_id: String,
+        preload: Option<TimelineKey>,
+        checks: Checks,
+    ) -> Result<Opened> {
         let (reply, opened) = oneshot::channel();
         std::thread::Builder::new()
             .name("rustket-cache".into())
-            .spawn(move || run(dir, user_id, preload, reply))?;
+            .spawn(move || run(dir, user_id, preload, checks, reply))?;
         opened.await.map_err(|_| CacheError::Closed)?
     }
 
@@ -175,7 +189,8 @@ impl CacheHandle {
     }
 
     /// Blocks until everything queued so far is written, at most `timeout`
-    /// (quitting). Returns whether it finished.
+    /// (quitting, a suspension). A running check of the file is given up, so
+    /// that nothing reads it afterwards. Returns whether it finished.
     pub fn flush_blocking(&self, timeout: Duration) -> bool {
         let (reply, rx) = mpsc::channel();
         if self.tx.send(Cmd::Flush(reply)).is_err() {
@@ -210,72 +225,281 @@ impl CacheHandle {
 }
 
 /// What [`open_db`] reads besides the database itself.
-type Loaded = (
-    CachedState,
-    Vec<OutboxEntry>,
-    Vec<CachedDraft>,
-    Vec<String>,
-    Option<CachedTimeline>,
-    OpenReport,
-);
+struct Loaded {
+    state: CachedState,
+    outbox: Vec<OutboxEntry>,
+    drafts: Vec<CachedDraft>,
+    preloaded: Option<CachedTimeline>,
+    interrupted_uploads: Vec<String>,
+}
 
-fn open_db(dir: &Path, user_id: &str, preload: Option<TimelineKey>) -> Result<(CacheDb, Loaded)> {
-    let (mut db, report) = CacheDb::open(dir, user_id)?;
-    let state = db.load_state()?;
-    let outbox = db.load_outbox()?;
-    let drafts = db.load_drafts()?;
-    let uploads = db.take_interrupted_uploads()?;
-    let preloaded = match preload {
-        Some(k) => db.load_timeline(&k)?,
-        None => None,
-    };
-    Ok((db, (state, outbox, drafts, uploads, preloaded, report)))
+fn load(db: &mut CacheDb, preload: Option<&TimelineKey>) -> Result<Loaded> {
+    Ok(Loaded {
+        state: db.load_state()?,
+        outbox: db.load_outbox()?,
+        drafts: db.load_drafts()?,
+        preloaded: match preload {
+            Some(k) => db.load_timeline(k)?,
+            None => None,
+        },
+        // Last: the read takes them out of the file.
+        interrupted_uploads: db.take_interrupted_uploads()?,
+    })
+}
+
+fn open_db(
+    dir: &Path,
+    user_id: &str,
+    preload: Option<TimelineKey>,
+) -> Result<(CacheDb, Loaded, OpenReport)> {
+    let (mut db, mut report) = CacheDb::open(dir, user_id)?;
+    match load(&mut db, preload.as_ref()) {
+        Err(e) if is_corruption(&e) && !report.damaged => {
+            tracing::warn!(error = %e, "offline cache damaged; starting a new one");
+            drop(db);
+            let (mut db, aside) = CacheDb::replace(dir, user_id)?;
+            report.moved_aside = Some(aside);
+            report.damaged = true;
+            let loaded = load(&mut db, preload.as_ref())?;
+            Ok((db, loaded, report))
+        }
+        Err(e) => Err(e),
+        Ok(loaded) => Ok((db, loaded, report)),
+    }
+}
+
+/// The worker's state after the open.
+struct Worker {
+    /// The running check and its number. Before `db`: it is stopped first.
+    check: Option<(u64, Running)>,
+    /// `None`: the database broke and no other could be used; writes are
+    /// dropped, reads find nothing.
+    db: Option<CacheDb>,
+    dir: PathBuf,
+    user_id: String,
+    /// When a damaged file was last moved aside in this start.
+    replaced: Option<Instant>,
+    write_failed: Arc<AtomicBool>,
+    tx: Weak<mpsc::Sender<Cmd>>,
+    checks: Checks,
+    /// When the next check starts.
+    check_at: Option<Instant>,
+    /// Checks started.
+    started: u64,
+    /// A check could not be done: none is tried again in this start.
+    check_failed: bool,
+}
+
+impl Worker {
+    /// Ends the check, whatever it does, and takes back a planned one. Its
+    /// connection is closed when this returns; the next write of live data
+    /// plans another.
+    fn stop_check(&mut self) {
+        self.check = None;
+        self.check_at = None;
+    }
+
+    /// Plans a check when one is due.
+    fn plan_check(&mut self) {
+        if self.check.is_none()
+            && self.check_at.is_none()
+            && !self.check_failed
+            && self.db.as_ref().is_some_and(|d| d.check_due(now_ms()))
+        {
+            self.check_at = Some(Instant::now() + self.checks.delay);
+        }
+    }
+
+    fn start_check(&mut self) {
+        self.check_at = None;
+        let Some(db) = &self.db else { return };
+        self.started += 1;
+        let (number, tx) = (self.started, self.tx.clone());
+        let report = move |found| {
+            if let Some(tx) = tx.upgrade() {
+                let _ = tx.send(Cmd::Checked(number, found));
+            }
+        };
+        match Running::start(db.path(), &self.checks, report) {
+            Ok(running) => self.check = Some((number, running)),
+            Err(e) => self.no_check(&e),
+        }
+    }
+
+    fn no_check(&mut self, e: &CacheError) {
+        tracing::warn!(error = %e, "offline cache not checked");
+        self.check_failed = true;
+    }
+
+    /// The result of check `number`; one that was stopped meanwhile says
+    /// nothing about the present file.
+    fn checked(&mut self, number: u64, found: Found) {
+        if self.check.as_ref().is_none_or(|(n, _)| *n != number) {
+            return;
+        }
+        self.check = None;
+        match found {
+            Found::Sound => {
+                self.on_db("check", |d| d.checked(now_ms()));
+            }
+            Found::Damaged(e) => self.recover(&e),
+            Found::Failed(e) => self.no_check(&e),
+        }
+    }
+
+    /// Runs a step on the database; `None` when it failed, or without one.
+    fn on_db<T>(&mut self, step: &str, f: impl FnOnce(&mut CacheDb) -> Result<T>) -> Option<T> {
+        match f(self.db.as_mut()?) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                tracing::warn!(step, error = %e, "offline cache step failed");
+                if is_corruption(&e) {
+                    self.recover(&e);
+                }
+                None
+            }
+        }
+    }
+
+    /// The database is damaged: it is moved aside and a fresh one started, with
+    /// what the person typed taken over; what the app holds is written again
+    /// ([`CacheHandle::take_write_failed`]). Damage again within a day
+    /// ([`Checks::replace_every`]) leaves no cache until the next start.
+    fn recover(&mut self, e: &CacheError) {
+        self.stop_check();
+        // The old connection is closed first.
+        drop(self.db.take());
+        let every = self.checks.replace_every;
+        if self.replaced.is_some_and(|at| at.elapsed() < every) {
+            tracing::warn!(error = %e, "offline cache damaged again; none until the next start");
+            return;
+        }
+        self.replaced = Some(Instant::now());
+        tracing::warn!(error = %e, "offline cache damaged; starting a new one");
+        self.db = CacheDb::replace(&self.dir, &self.user_id)
+            .inspect_err(|e| tracing::warn!(error = %e, "offline cache lost"))
+            .ok()
+            .map(|(fresh, _)| fresh);
+        if self.db.is_some() {
+            self.write_failed.store(true, Ordering::Release);
+        }
+    }
+
+    fn write(&mut self, batch: Batch) {
+        let Some(db) = self.db.as_mut() else { return };
+        if db.will_scrub(&batch) {
+            // A reader keeps the journal from being emptied.
+            self.check = None;
+        }
+        let Err(e) = db.write_ref(&batch) else {
+            if batch.has_live_data() {
+                self.plan_check();
+            }
+            return;
+        };
+        tracing::warn!(error = %e, "offline cache write failed");
+        if is_corruption(&e) {
+            // Tells the app that the write failed.
+            self.recover(&e);
+            // The app may end before it writes again: what is unsent is newer
+            // here than what was taken over.
+            let unsent = Batch {
+                outbox: batch.outbox,
+                drafts: batch.drafts,
+                interrupted_uploads: batch.interrupted_uploads,
+                scrub: batch.scrub,
+                ..Default::default()
+            };
+            self.on_db("write", |d| d.write(unsent));
+        } else {
+            self.write_failed.store(true, Ordering::Release);
+        }
+    }
+
+    fn clear(&mut self) -> Result<()> {
+        // It rewrites the whole file.
+        self.stop_check();
+        let Some(db) = self.db.as_mut() else {
+            return Err(CacheError::Closed);
+        };
+        match db.clear() {
+            Err(e) if is_corruption(&e) => {
+                self.recover(&e);
+                self.db.as_mut().map_or(Err(e), CacheDb::clear)
+            }
+            r => r,
+        }
+    }
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
 }
 
 fn run(
     dir: PathBuf,
     user_id: String,
     preload: Option<TimelineKey>,
+    checks: Checks,
     reply: oneshot::Sender<Result<Opened>>,
 ) {
-    let (db, (state, outbox, drafts, interrupted_uploads, preloaded, report)) =
-        match open_db(&dir, &user_id, preload) {
-            Ok(v) => v,
-            Err(e) => {
-                let _ = reply.send(Err(e));
-                return;
-            }
-        };
+    let (db, loaded, report) = match open_db(&dir, &user_id, preload) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = reply.send(Err(e));
+            return;
+        }
+    };
     let (tx, rx) = mpsc::channel();
+    let tx = Arc::new(tx);
     let write_failed = Arc::new(AtomicBool::new(false));
     let search_seq = Arc::new(AtomicU64::new(0));
+    let mut w = Worker {
+        check: None,
+        db: Some(db),
+        dir: dir.clone(),
+        user_id,
+        replaced: report.damaged.then(Instant::now),
+        write_failed: write_failed.clone(),
+        tx: Arc::downgrade(&tx),
+        checks,
+        check_at: None,
+        started: 0,
+        check_failed: false,
+    };
     let opened = Opened {
         handle: CacheHandle {
             tx,
-            dir: dir.clone(),
-            write_failed: write_failed.clone(),
+            dir,
+            write_failed,
             search_seq: search_seq.clone(),
         },
-        state,
-        outbox,
-        drafts,
-        interrupted_uploads,
-        preloaded,
+        state: loaded.state,
+        outbox: loaded.outbox,
+        drafts: loaded.drafts,
+        interrupted_uploads: loaded.interrupted_uploads,
+        preloaded: loaded.preloaded,
         report,
     };
     if reply.send(Ok(opened)).is_err() {
         return;
     }
-    // `None`: the database broke and could not be opened again; writes are
-    // dropped, reads find nothing.
-    let mut db = Some(db);
     let mut next: Option<Cmd> = None;
     loop {
-        let cmd = match next.take() {
-            Some(c) => c,
-            None => match rx.recv() {
+        let cmd = match (next.take(), w.check_at) {
+            (Some(c), _) => c,
+            (None, None) => match rx.recv() {
                 Ok(c) => c,
                 Err(_) => break,
+            },
+            (None, Some(at)) => match rx.recv_timeout(at.saturating_duration_since(Instant::now()))
+            {
+                Ok(c) => c,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    w.start_check();
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             },
         };
         match cmd {
@@ -292,31 +516,10 @@ fn run(
                         }
                     }
                 }
-                let Some(d) = db.as_mut() else {
-                    write_failed.store(true, Ordering::Release);
-                    continue;
-                };
-                if let Err(e) = d.write(batch) {
-                    tracing::warn!(error = %e, "offline cache write failed");
-                    write_failed.store(true, Ordering::Release);
-                    if is_corruption(&e) {
-                        // A database that broke while running starts over;
-                        // the old connection is closed first.
-                        drop(db.take());
-                        db = CacheDb::open(&dir, &user_id)
-                            .inspect_err(|e| tracing::warn!(error = %e, "offline cache lost"))
-                            .ok()
-                            .map(|(fresh, _)| fresh);
-                    }
-                }
+                w.write(batch);
             }
             Cmd::Timeline(key, reply) => {
-                let t = db.as_mut().and_then(|d| {
-                    d.load_timeline(&key)
-                        .inspect_err(|e| tracing::warn!(error = %e, "offline cache read failed"))
-                        .ok()
-                        .flatten()
-                });
+                let t = w.on_db("read", |d| d.load_timeline(&key)).flatten();
                 let _ = reply.send(t);
             }
             Cmd::Search(req, reply) => {
@@ -325,33 +528,31 @@ fn run(
                     let _ = reply.send(Vec::new());
                     continue;
                 }
-                let found = db.as_ref().map_or_else(Vec::new, |d| {
+                let found = w.on_db("search", |d| {
                     d.search(&req.matcher, req.rooms.as_ref(), req.limit, &cancelled)
-                        .inspect_err(|e| tracing::warn!(error = %e, "offline cache search failed"))
-                        .unwrap_or_default()
                 });
-                let _ = reply.send(found);
+                let _ = reply.send(found.unwrap_or_default());
             }
             Cmd::Clear(reply) => {
-                let _ = reply.send(match db.as_mut() {
-                    Some(d) => d.clear(),
-                    None => Err(CacheError::Closed),
-                });
+                let _ = reply.send(w.clear());
             }
             Cmd::Size(reply) => {
-                let _ = reply.send(db.as_ref().map_or(0, CacheDb::disk_size));
+                let _ = reply.send(w.db.as_ref().map_or(0, CacheDb::disk_size));
             }
             Cmd::Flush(reply) => {
+                w.stop_check();
                 let _ = reply.send(());
             }
             Cmd::Flushed(reply) => {
                 let _ = reply.send(());
             }
             Cmd::Destroy(reply) => {
-                drop(db);
-                let _ = reply.send(destroy(&dir));
+                w.stop_check();
+                drop(w.db.take());
+                let _ = reply.send(destroy(&w.dir));
                 return;
             }
+            Cmd::Checked(number, found) => w.checked(number, found),
         }
     }
 }
