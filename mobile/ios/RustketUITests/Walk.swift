@@ -527,6 +527,8 @@ final class Walk {
         let isWhole = last.map(isShown) ?? true
         if !audited { try audit(name, shown, file: file, line: line) }
         guard let last, !isWhole else { return }
+        // The audit scrolls a list too, at times so far up that the cell of its last line is gone.
+        for _ in 0..<5 where !last.exists { drag(by: -free.height * 0.7, in: free) }
         XCTAssertTrue(reach(last), "\(name): its end cannot be reached", file: file, line: line)
         shown = try await record("\(name)-end", still: still, file: file, line: line)
         if !audited { try audit("\(name)-end", shown, file: file, line: line) }
