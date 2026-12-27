@@ -357,10 +357,13 @@ final class TimelineTests: XCTestCase {
 
     /// Text wraps at the width of the list, and nothing of it is cut.
     func testLinesAreAsHighAsTheirText() async throws {
-        let sizes: [(UIContentSizeCategory, Bool)] = [
-            (.large, false), (.large, true), (.accessibilityExtraExtraExtraLarge, true),
+        // The walks count on every size, see the README's ceilings.
+        let sizes: [UIContentSizeCategory] = [
+            .extraSmall, .small, .medium, .large, .extraLarge, .extraExtraLarge, .extraExtraExtraLarge,
+            .accessibilityMedium, .accessibilityLarge, .accessibilityExtraLarge, .accessibilityExtraExtraLarge,
+            .accessibilityExtraExtraExtraLarge,
         ]
-        for (size, isRich) in sizes {
+        for (size, isRich) in [(.large, false)] + sizes.map({ ($0, true) }) {
             try await open { $0.isRich = isRich }
             window.traitOverrides.preferredContentSizeCategory = size
             try await frames(70)

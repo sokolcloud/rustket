@@ -134,6 +134,26 @@ final class LeaveDialogsTests: XCTestCase {
         alert.perform(way, with: action)
     }
 
+    /// To the next question. It is asked once this one is off the screen: what SwiftUI shall show while another alert
+    /// is up or still goes, iOS 26 loses for good.
+    private func goOn(by label: LocalizedText, _ what: String) async throws {
+        let asked = Asked()
+        withObservationTracking {
+            _ = app.leave.ask
+        } onChange: { [watch] in
+            MainActor.assumeIsolated { asked.under = watch?.shown != nil }
+        }
+        try tap(label)
+        try await waitUntil("\(what): the next question") { asked.under != nil }
+        XCTAssertEqual(asked.under, false, "\(what): asked while the last alert is on screen")
+    }
+
+    @MainActor
+    private final class Asked {
+        /// Whether an alert was on screen.
+        var under: Bool?
+    }
+
     /// What comes while a question is up has a warning of its own, right behind the tap that would have deleted it.
     func testWhatComesUnderAQuestionIsNamedInAnother() async throws {
         let password = L10n.mobile_e2e_sign_out_unsure
@@ -157,7 +177,7 @@ final class LeaveDialogsTests: XCTestCase {
             }
             if isPassword { account.onPending { true } } else { composer.typed("x", base: composer.version) }
             let anyway = kind == .remove ? L10n.e2e_remove_anyway : L10n.e2e_sign_out_anyway
-            try tap(kind == .remove ? L10n.app_remove_confirm : anyway)
+            try await goOn(by: kind == .remove ? L10n.app_remove_confirm : anyway, what)
             if isPassword {
                 let unsure = kind == .remove ? L10n.mobile_e2e_remove_unsure : password
                 try await expect(2, L10n.e2e_sign_out_warning_title, [server, words(unsure)], what)
@@ -201,7 +221,7 @@ final class LeaveDialogsTests: XCTestCase {
                             [server] + (waits ? [words(password)] : []) + unsent, what)
                     }
                     if kind == .remove {
-                        if isWarned { app.leave.goOn() }
+                        if isWarned { try await goOn(by: L10n.e2e_remove_anyway, what) }
                         try await expect(
                             isWarned ? 2 : 1, L10n.app_remove_title,
                             [words(L10n.app_remove_body(server: server))] + (isWarned ? [] : unsent), what)

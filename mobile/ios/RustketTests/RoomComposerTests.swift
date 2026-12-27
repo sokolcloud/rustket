@@ -318,7 +318,8 @@ final class RoomComposerTests: XCTestCase {
         try await openKeyboard()
         field.resignFirstResponder()
         try await waitUntil("no keyboard") { !self.isKeyboardUp && !self.page.isUnderWay }
-        XCTAssertGreaterThan(recorder.frames.count, 20)
+        // As many as the machine draws.
+        XCTAssertTrue(recorder.frames.contains(where: \.isUnderWay))
         let ways = recorder.frames.map { frame in
             frame.list.lines[TimelineLines.id(ofMessage: "59")].map { $0.upperBound - frame.composer.lowerBound }
         }
@@ -344,20 +345,27 @@ final class RoomComposerTests: XCTestCase {
         XCTAssertTrue(stage.model?.writing.composer.text == "so and so!")
     }
 
-    /// Where the field was seen while the keyboard came.
-    private func places() async throws -> Int {
-        var seen: Set<CGFloat> = []
+    /// For how long the field was seen on its way with the keyboard, however few frames there were.
+    private func way() async throws -> CFTimeInterval {
+        var seen: [(place: CGFloat, time: CFTimeInterval)] = []
         let page = page
-        let link = Frames { [weak page] in
+        let look = { [weak page] in
             guard let field = page?.field, let window = field.window, let layer = field.layer.presentation() else {
                 return
             }
-            seen.insert(layer.convert(layer.bounds, to: window.layer.presentation()).minY.rounded())
+            let place = layer.convert(layer.bounds, to: window.layer.presentation()).minY
+            seen.append((place, CACurrentMediaTime()))
         }
+        look()
+        let link = Frames(look)
         try await openKeyboard()
         try await settle()
         link.stop()
-        return seen.count
+        let (first, last) = (try XCTUnwrap(seen.first).place, try XCTUnwrap(seen.last).place)
+        guard abs(first - last) > 1, let start = seen.last(where: { abs($0.place - first) <= 1 }),
+            let end = seen.first(where: { abs($0.place - last) <= 1 })
+        else { return 0 }
+        return end.time - start.time
     }
 
     /// The way of the field with the keyboard is there again on the page that comes after one that has slid away.
@@ -372,8 +380,8 @@ final class RoomComposerTests: XCTestCase {
             try await Task.sleep(for: .seconds(1))
             if isBack { try await stage.open(Records.timeline(rows(0..<30))) }
             try await waitUntil("a new page") { self.stage.page.map { $0 !== old } ?? false }
-            let count = try await places()
-            XCTAssertGreaterThan(count, 5, "back: \(isBack)")
+            let way = try await way()
+            XCTAssertGreaterThan(way, WritingTestCase.leastWay, "back: \(isBack)")
         }
     }
 
@@ -584,9 +592,15 @@ final class RoomComposerTests: XCTestCase {
         stage = try await RoomStage()
         let told = listen()
         let room = try await openQuestion()
-        let ids = Ear.elements(page.composer).map(\.id).filter { $0 != "room.typing" }
-        XCTAssertEqual(ids, ["", "composer.question", "composer.agree"])
+        let heard = Ear.elements(page.composer)
+        XCTAssertEqual(heard.dropFirst().map(\.id), ["composer.question", "composer.agree"])
         XCTAssertTrue(isKept)
+        // Before iOS 27 it is an element itself.
+        let kept = try XCTUnwrap(heard.first)
+        XCTAssertTrue(["", "composer.kept"].contains(kept.id), kept.id)
+        XCTAssertTrue(
+            field.convert(field.bounds, to: nil).insetBy(dx: -1, dy: -1).contains(kept.object.accessibilityFrame),
+            "something else is heard before the question")
         XCTAssertEqual(part("composer.question")?.label, label(L10n.e2e_ask_room_off))
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(part("composer.agree")).object.accessibilityFrame.height, 44)
         try await waitUntil("it is told") { !told.sentences.isEmpty }

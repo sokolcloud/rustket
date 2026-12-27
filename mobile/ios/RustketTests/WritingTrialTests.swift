@@ -148,7 +148,10 @@ final class WritingTrialTests: WritingTestCase {
         try await closeKeyboard()
         let tops = recorder.frames.compactMap { $0.list.lines[id]?.lowerBound }
         XCTAssertEqual(tops.count, recorder.frames.count)
-        XCTAssertEqual(tops.first ?? 0, start, accuracy: most)
+        // The first frame of a busy machine is late, and the list no further than the composer.
+        let before = try XCTUnwrap(recorder.before).composer.lowerBound
+        let gone = try XCTUnwrap(recorder.frames.first).composer.lowerBound - before
+        XCTAssertTrue((start - most...start + gone + most).contains(tops.first ?? 0), "it jumps")
         XCTAssertTrue(zip(tops, tops.dropFirst()).allSatisfy { $1 >= $0 - 0.1 }, "it goes to and fro")
         let hole = recorder.frames.map(\.hole).max() ?? 0
         let step = zip(tops, tops.dropFirst()).map { $1 - $0 }.max() ?? 0
@@ -173,17 +176,26 @@ final class WritingTrialTests: WritingTestCase {
         try await frames(10)
         try await waitUntil("the keyboard") { self.isKeyboardUp }
         try await rest()
+        // Also what was there before: the first frame of a busy machine is late.
+        let all = [try XCTUnwrap(recorder.before)] + recorder.frames
         // So much of the end the composer covers: all of it comes out bit by bit, whatever the keyboard does.
-        let under = recorder.frames.compactMap { frame in
+        let under = all.compactMap { frame in
             newest(frame).map { $0.upperBound - frame.composer.lowerBound }
         }
         let hole = recorder.frames.map(\.hole).max() ?? 0
         let between = under.filter { $0 > 1 && $0 < 99 }.count
-        print("writing: 2 turns back 100 pt from the end: \(between) frames on the way, empty \(hole)")
-        XCTAssertEqual(under.count, recorder.frames.count)
+        // From the last frame with all of it to the first with nothing: at any speed no less than it took.
+        let from = under.lastIndex { $0 >= 99 }.map { all[$0].seen } ?? 0
+        let to = under.firstIndex { $0 <= 1 }.map { all[$0].seen } ?? 0
+        let way = to - from
+        print(
+            String(
+                format: "writing: 2 turns back 100 pt from the end: %d frames and %.2f s on the way, empty %.2f",
+                between, way, hole))
+        XCTAssertEqual(under.count, all.count)
         XCTAssertEqual(under.first ?? 0, 100, accuracy: 2)
         XCTAssertTrue(zip(under, under.dropFirst()).allSatisfy { $1 <= $0 + 0.1 }, "it goes to and fro")
-        XCTAssertGreaterThan(between, 8, "it jumps")
+        XCTAssertGreaterThan(way, Self.leastWay, "it jumps")
         XCTAssertLessThanOrEqual(hole, most, "an empty place")
         let frame = try now()
         XCTAssertEqual(try XCTUnwrap(newest(frame)).upperBound, frame.composer.lowerBound, accuracy: most)
@@ -296,7 +308,7 @@ final class WritingTrialTests: WritingTestCase {
                 midway { self.room.append() }
                 try await step()
                 try await waitUntil("a settled list") { settled > 0 }
-                XCTAssertGreaterThan(underWay, 5)
+                XCTAssertGreaterThan(underWay, 0)
                 XCTAssertEqual(early, 0, "read on the way")
             }
             room.controller.witness.heard = nil

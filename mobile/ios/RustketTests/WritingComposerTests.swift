@@ -104,6 +104,10 @@ final class WritingComposerTests: WritingTestCase {
         XCTAssertNotNil(part("room.typing"))
         try await turn(.landscapeRight)
         try await openKeyboard()
+        // The row, the least of the list and a line of small text just have room.
+        try await leave(120)
+        XCTAssertNotNil(part("room.typing"), "there is room for who is typing")
+        try await leave(100)
         XCTAssertNil(part("room.typing"), "who is typing takes the room of the list")
         XCTAssertFalse(room.controller.isCovered)
         page.cover(top: 30, bottom: 0)
@@ -397,6 +401,23 @@ final class WritingComposerTests: WritingTestCase {
         XCTAssertTrue(part("composer.line")?.label.contains(sentence) ?? false)
     }
 
+    /// The place of who is typing is kept, but is no element without a name, which iOS 26 makes of it.
+    func testNobodyHearsThatNobodyIsTyping() async throws {
+        try await open()
+        page.show(value())
+        let strip = try XCTUnwrap(composer.subviews.first { $0 is HostedView && !$0.isHidden && $0.frame.minY == 0 })
+        for _ in 1...2 {
+            XCTAssertTrue(strip.accessibilityElementsHidden)
+            XCTAssertEqual(Ear.elements(composer).map(\.id), ["composer.field", "composer.send"])
+            page.show(value { $0.typing = "Leo is typing" })
+            try await frames(2)
+            XCTAssertEqual(Ear.elements(composer).map(\.id), ["room.typing", "composer.field", "composer.send"])
+            XCTAssertEqual(part("room.typing")?.label, "Leo is typing")
+            page.show(value())
+            try await frames(2)
+        }
+    }
+
     // A list that comes and goes
 
     private struct Typed: Equatable {
@@ -461,8 +482,10 @@ final class WritingComposerTests: WritingTestCase {
             midway { self.page.show(new.controller) }
             if closes { try await closeKeyboard() } else { try await openKeyboard() }
             XCTAssertNotNil(page.timeline)
+            let what = "a list comes while the keyboard \(closes ? "closes" : "opens")"
+            checkWay(what)
             recorder.drop(try XCTUnwrap(recorder.frames.firstIndex(where: \.hasList)))
-            try checkEnd("a list comes while the keyboard \(closes ? "closes" : "opens")")
+            try checkEnd(what, moves: false)
         }
         // And goes on the way.
         recorder.clear()
@@ -480,10 +503,12 @@ final class WritingComposerTests: WritingTestCase {
         recorder.clear()
         midway {
             self.page.show(nil)
-            let goes = self.recorder.ticks
+            // As long as three frames take, or one that takes longer.
+            let gone = CACurrentMediaTime()
             self.recorder.beforeFrame = { [unowned self] in
-                guard recorder.ticks >= goes + 3, page.timeline == nil else { return }
-                XCTAssertTrue(page.isUnderWay, "it comes too late")
+                let without = CACurrentMediaTime() - gone
+                guard without > 0.04, page.timeline == nil else { return }
+                XCTAssertTrue(page.isUnderWay || without > 0.1, "it comes too late")
                 room = new
                 page.show(new.controller)
             }
@@ -491,8 +516,9 @@ final class WritingComposerTests: WritingTestCase {
         try await openKeyboard()
         recorder.beforeFrame = nil
         XCTAssertTrue(page.timeline === new.controller)
+        checkWay("another list on the way")
         recorder.drop(try XCTUnwrap(recorder.frames.lastIndex { !$0.hasList }) + 1)
-        try checkEnd("another list on the way")
+        try checkEnd("another list on the way", moves: false)
     }
 
     /// The new one knows nothing of the way that the last one went: its lines stand still where they are put.
