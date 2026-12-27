@@ -29,6 +29,7 @@ use rustket_core::workspace::RoomEntry;
 use super::account::PresenceStatus;
 use super::attachment::{self, Attachment, AttachmentContext};
 use super::calls::{self, VideoCallCard, VideoCallOffer};
+use super::discussions::DiscussionStub;
 use super::encryption::{
     self, EncryptedMark, EncryptedReason, EncryptionBlock, RoomEncryption, UnencryptedReason,
 };
@@ -432,6 +433,11 @@ pub struct MessageRow {
     /// from before the room was encrypted.
     #[uniffi(default = false)]
     pub open_lock: bool,
+    /// The discussion this message announces: say how many messages it has
+    /// and when the last one came, and open it on a tap. `None` for every
+    /// other row, and once the discussion was deleted.
+    #[uniffi(default)]
+    pub discussion: Option<DiscussionStub>,
 }
 
 /// Why a row is collapsed for its author (`MessageRow.collapsed`).
@@ -1507,6 +1513,7 @@ fn row_of(
             && matches!(state, DeliveryState::Sent)
             && shown::came_unencrypted(m)
             && !cx.ws.is_ephemeral(&m.rid, &m.id),
+        discussion: super::discussions::stub(m),
         body,
     };
     let used = limit - budget.get();

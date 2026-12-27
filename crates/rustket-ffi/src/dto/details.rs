@@ -24,6 +24,7 @@ use rustket_core::room_list::{self as core_list, Avatar};
 
 use super::account::PresenceStatus;
 use super::attachment::{clean_mime, own_asset, own_asset_marked};
+use super::discussions::{self, ParentRoom};
 use super::people::{BlockAction, Blocking, MemberActions, block_offered, member_actions};
 use super::rich::MAX_URL_LEN;
 use super::room_list::{AVATAR_PX, RoomKind, avatar_url, cut_id};
@@ -90,6 +91,20 @@ pub struct RoomDetails {
     pub notifications: Option<super::room_notify::RoomNotifications>,
     /// Which room actions are offered now.
     pub actions: RoomActions,
+    /// The room has a list of discussions (`Room.discussions`): the server
+    /// allows discussions, and the room is neither one itself nor an
+    /// omnichannel room.
+    #[uniffi(default = false)]
+    pub discussions: bool,
+    /// The user may start a discussion in it (`Room.create_discussion`).
+    #[uniffi(default = false)]
+    pub start_discussion: bool,
+    /// A team's main room: its rooms are listed by `Room.team_channels`.
+    #[uniffi(default = false)]
+    pub team_channels: bool,
+    /// The room this discussion belongs to; `None` for any other room.
+    #[uniffi(default)]
+    pub parent: Option<ParentRoom>,
 }
 
 impl fmt::Debug for RoomDetails {
@@ -110,6 +125,9 @@ impl fmt::Debug for RoomDetails {
             .field("favorite", &self.favorite)
             .field("notifications", &self.notifications)
             .field("actions", &self.actions)
+            .field("discussions", &self.discussions)
+            .field("start_discussion", &self.start_discussion)
+            .field("team_channels", &self.team_channels)
             .finish_non_exhaustive()
     }
 }
@@ -190,6 +208,10 @@ pub(crate) fn details(ws: &Workspace, url: &ServerUrl, rid: &str, real_names: bo
                 archive: ArchiveAction::NotOffered,
                 delete: false,
             },
+            discussions: false,
+            start_discussion: false,
+            team_channels: false,
+            parent: None,
         };
     };
     let kind = core_list::room_kind(entry);
@@ -252,6 +274,10 @@ pub(crate) fn details(ws: &Workspace, url: &ServerUrl, rid: &str, real_names: bo
             archive: archive_action(ws, rid),
             delete: allowed(RoomAction::Delete),
         },
+        discussions: discussions::listed(ws, rid),
+        start_discussion: discussions::may_start(ws, rid),
+        team_channels: discussions::team_of(ws, rid).is_some(),
+        parent: discussions::parent_of(ws, rid, real_names),
     }
 }
 

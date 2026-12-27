@@ -75,6 +75,10 @@ pub use dto::details::{
     FileKind, FileRow, FileShape, FilesPage, FilesQuery, MemberRow, MembersPage, MembersQuery,
     MessageListKind, RoomActions, RoomDetails, UserCard, UserRef,
 };
+pub use dto::discussions::{
+    DiscussionDraft, DiscussionRow, DiscussionStub, DiscussionsPage, NewDiscussion, ParentRoom,
+    RoomsQuery, StartedDiscussion, TeamChannelRow, TeamChannelsPage,
+};
 pub use dto::encryption::{
     EncryptedBody, EncryptedMark, EncryptedReason, EncryptionBlock, RoomEncryption, RoomKeyState,
     SearchBlock, SendEncryption, UnencryptedReason,

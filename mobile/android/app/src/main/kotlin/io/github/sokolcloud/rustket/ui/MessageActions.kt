@@ -272,6 +272,7 @@ private fun MenuSheet(
                         MenuItem.FORWARD -> copyScope.launch {
                             if (actions.chooseForward(open.id)) core.openPick(OpenPick.forward(session.key, session.thread, ReplyRules.draft(open.row, open.model)))
                         }
+                        MenuItem.START_DISCUSSION -> core.startDiscussion(session.key, open.id)
                         MenuItem.REACTIONS, MenuItem.EDIT, MenuItem.DELETE, MenuItem.FOLLOW, MenuItem.UNFOLLOW,
                         MenuItem.PIN, MenuItem.UNPIN, MenuItem.STAR, MenuItem.UNSTAR, MenuItem.MARK_UNREAD,
                         -> Unit
@@ -296,6 +297,7 @@ private fun MenuItem.icon(): ImageVector = when (this) {
     MenuItem.STAR -> AppIcons.Starred
     MenuItem.UNSTAR -> AppIcons.StarOff
     MenuItem.MARK_UNREAD -> AppIcons.MarkUnread
+    MenuItem.START_DISCUSSION -> AppIcons.kind(KindIcon.DISCUSSION)
     MenuItem.DELETE -> AppIcons.Delete
     MenuItem.FOLLOW -> AppIcons.Bell
     MenuItem.UNFOLLOW -> AppIcons.BellSilent

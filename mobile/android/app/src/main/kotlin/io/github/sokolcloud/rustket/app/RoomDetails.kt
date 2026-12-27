@@ -50,6 +50,8 @@ enum class DetailsEntry {
     MENTIONS,
     FILES,
     THREADS,
+    DISCUSSIONS,
+    CHANNELS,
     SEARCH,
     NOTIFICATIONS,
 }
@@ -107,7 +109,8 @@ object DetailsRules {
      * header's offer, also one that is not available now), the members (not of a one-to-one direct message),
      * the pinned and starred messages, the mentions (not in a direct message, of two or more),
      * the files, and the thread list and the search where the room's top bar has them
-     * ([threads], [search]), a preview too: a public room's stars and mentions exist; then the
+     * ([threads], [search]), a preview too: a public room's stars and mentions exist; the
+     * discussions and a team's rooms where the facade says the room has them; then the
      * notification settings where the facade offers them (not in a preview).
      */
     fun entries(d: RoomDetails, threads: Boolean, search: Boolean, call: VideoCallOffer?): List<DetailsEntry> = buildList {
@@ -118,6 +121,8 @@ object DetailsRules {
         if (d.kind != RoomKind.Direct && d.kind != RoomKind.GroupDirect) add(DetailsEntry.MENTIONS)
         add(DetailsEntry.FILES)
         if (threads) add(DetailsEntry.THREADS)
+        if (d.discussions) add(DetailsEntry.DISCUSSIONS)
+        if (d.teamChannels) add(DetailsEntry.CHANNELS)
         if (search) add(DetailsEntry.SEARCH)
         if (d.notifications != null) add(DetailsEntry.NOTIFICATIONS)
     }
@@ -130,6 +135,8 @@ object DetailsRules {
         DetailsEntry.MENTIONS -> PanelKind.MENTIONS
         DetailsEntry.FILES -> PanelKind.FILES
         DetailsEntry.NOTIFICATIONS -> PanelKind.NOTIFICATIONS
+        DetailsEntry.DISCUSSIONS -> PanelKind.DISCUSSIONS
+        DetailsEntry.CHANNELS -> PanelKind.CHANNELS
         DetailsEntry.CALL, DetailsEntry.THREADS, DetailsEntry.SEARCH -> null
     }
 
@@ -265,6 +272,9 @@ object DetailsRules {
         PanelKind.ADD_PEOPLE -> text("room_panel.add_users")
         PanelKind.EDIT -> text("room_panel.room_settings")
         PanelKind.NOTIFICATIONS -> text("settings.notifications")
+        PanelKind.DISCUSSIONS -> text("room_panel.discussions")
+        PanelKind.CHANNELS -> text("room_panel.team_channels")
+        PanelKind.START_DISCUSSION -> text("room_timeline.act_start_discussion")
     }
 
     /** The facade's list of a message list's screen, null for the other screens. */

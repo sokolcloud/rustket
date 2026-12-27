@@ -16,6 +16,10 @@ use crate::dto::actions::{MessageAction, WhoReacted};
 use crate::dto::details::{
     FilesPage, FilesQuery, MembersPage, MembersQuery, MessageListKind, RoomDetails,
 };
+use crate::dto::discussions::{
+    DiscussionDraft, DiscussionsPage, NewDiscussion, RoomsQuery, StartedDiscussion,
+    TeamChannelsPage,
+};
 use crate::dto::encryption::UnencryptedReason;
 use crate::dto::people::{InviteLink, InviteOutcome, MemberAction, check_invites};
 use crate::dto::room_list::RoomKind;
@@ -279,6 +283,17 @@ impl Room {
             loaded_from_ms: None,
         }
     }
+}
+
+/// A text over what the server's filter is given: refused before anything
+/// reads it.
+fn check_rooms_query(query: &RoomsQuery) -> Result<(), FfiError> {
+    if crate::dto::find::too_long(&query.text) {
+        return Err(FfiError::invalid_argument(
+            "the text is longer than 256 characters",
+        ));
+    }
+    Ok(())
 }
 
 #[uniffi::export]
@@ -1279,6 +1294,100 @@ impl Room {
             })
         })
         .await
+    }
+
+    /// One page of the room's discussions (`chat.getDiscussions`, as the
+    /// desktop's list): at most 25 from `query.offset`, the newest first;
+    /// `query.text` filters by name on the server (trimmed; empty for all).
+    /// Offered where `RoomDetails.discussions`. Open one with
+    /// `Account.open_target(Room { rid })`: one the user is not in opens as a
+    /// preview they may join. A read as `members`, with the same refusals
+    /// (`InvalidArgument` for a text longer than 256 characters).
+    pub async fn discussions(&self, query: RoomsQuery) -> Result<DiscussionsPage, FfiError> {
+        check_rooms_query(&query)?;
+        let handle = self.handle;
+        self.ask(|reply| {
+            RoomCmd::Details(DetailsCmd::Discussions {
+                handle,
+                query,
+                reply,
+            })
+        })
+        .await
+    }
+
+    /// One page of the rooms of the team whose main room this is
+    /// (`teams.listRooms`, as the desktop's list): the public ones and the
+    /// private ones the user is in (all of them with
+    /// `view-all-team-channels`), the main room left out. Offered where
+    /// `RoomDetails.team_channels`; `InvalidArgument` for any other room.
+    /// Otherwise as `discussions`.
+    pub async fn team_channels(&self, query: RoomsQuery) -> Result<TeamChannelsPage, FfiError> {
+        check_rooms_query(&query)?;
+        let handle = self.handle;
+        self.ask(|reply| {
+            RoomCmd::Details(DetailsCmd::TeamChannels {
+                handle,
+                query,
+                reply,
+            })
+        })
+        .await
+    }
+
+    /// What the form of a new discussion starts with: the parent room, the
+    /// name filled in from message `message_id`, and whether a first message
+    /// may be written. From what the account holds, no request. Refused:
+    /// `Refused { NotAllowed }` where the user may not start one
+    /// (`RoomDetails.start_discussion`, `MessageAction::StartDiscussion`),
+    /// `Refused { MessageGone }`, `Refused { NotSent }`, `NotConnected`
+    /// before the account's first load, `NotSignedIn`, `UnknownRoom` after
+    /// `detach`.
+    pub async fn discussion_draft(
+        &self,
+        message_id: Option<String>,
+    ) -> Result<DiscussionDraft, FfiError> {
+        let handle = self.handle;
+        self.ask(|reply| RoomCmd::DiscussionDraft {
+            handle,
+            message: message_id,
+            reply,
+        })
+        .await
+    }
+
+    /// Starts a discussion (`rooms.createDiscussion`) and returns its room.
+    /// When this returns `Ok`, the room and the user's subscription are
+    /// in the account's rooms and in the published room list, as after
+    /// `Account.create_room`, whose waits and cancellation it shares: a
+    /// caller that stops waiting does not stop it.
+    ///
+    /// Refused, with nothing made, besides `discussion_draft`'s refusals:
+    /// `InvalidArgument` for a blank name or one over 256 characters, and for
+    /// `members` as `create_room`; `MessageTooLong` for the first message;
+    /// `EncryptionRequired` for a first message where
+    /// `DiscussionDraft.first_message` is false (it would go out readable);
+    /// `CleartextNotAllowed`; `NotConnected` when the request certainly never
+    /// left. The server's refusals as for `create_room`; one with a first
+    /// message may have come after the room was made, so the discussion is
+    /// looked for first and, when it is there, returned.
+    ///
+    /// After `RateLimited`, `Network`, `Timeout` or `Server` the discussion
+    /// may exist all the same. The same call (room, message, name) with
+    /// `again` makes no second one: it looks first for one of that name which
+    /// the user started and was not in before. Without `again` it does so only
+    /// until the room list has the discussion, for ten minutes at most. A call
+    /// while the same one still runs is answered with that one. What of this
+    /// call such a discussion does not have is in the answer
+    /// (`StartedDiscussion.unsent`, `not_added`) and is not sent. No error
+    /// repeats a text.
+    pub async fn create_discussion(
+        &self,
+        new: NewDiscussion,
+    ) -> Result<StartedDiscussion, FfiError> {
+        let handle = self.handle;
+        self.ask(|reply| RoomCmd::CreateDiscussion { handle, new, reply })
+            .await
     }
 
     /// One page of the files uploaded to the room (`channels.files`,

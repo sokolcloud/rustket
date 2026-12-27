@@ -12,6 +12,7 @@ import io.github.sokolcloud.rustket.ffi.BlockOutcome
 import io.github.sokolcloud.rustket.ffi.ClockMode
 import io.github.sokolcloud.rustket.ffi.Connection
 import io.github.sokolcloud.rustket.ffi.FfiException
+import io.github.sokolcloud.rustket.ffi.FindResults
 import io.github.sokolcloud.rustket.ffi.LegalLinks
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.LoginService
@@ -473,6 +474,9 @@ class AppCore(
     @Volatile private var formStart: Pair<OpenNew, FormFields>? = null
     /** The edits the next settings form of a room starts with ([restoreNav]). */
     @Volatile private var editStart: Pair<OpenRoom, SettingsEdits>? = null
+
+    /** What a restored form of a new discussion holds, for its first model. */
+    @Volatile private var discussionStart: Pair<PanelKey, DiscussionFields>? = null
     /** What the next thread list session of [NavState.threadList] shows first ([openThreadList], [restoreNav]). */
     @Volatile private var listStart: Pair<OpenThreadList, ThreadQuery>? = null
     private val draftOwners = DraftOwners()
@@ -1151,6 +1155,8 @@ class AppCore(
         restored.create?.let { create -> formStart = create to (saved.form ?: FormFields()) }
         // The room's settings form comes back with the user's edits; its record is read again.
         restored.panels?.takeIf { p -> p.top == PanelKind.EDIT }?.let { p -> saved.settings?.let { editStart = p.room to it } }
+        // A new discussion's form comes back with the person's words in it.
+        PanelRules.top(restored)?.takeIf { it.kind == PanelKind.START_DISCUSSION }?.let { key -> saved.discussion?.let { discussionStart = key to it } }
         // The searches come back with their texts only: their hits are asked again.
         synchronized(searchModels) {
             restored.search?.let { search -> searchStart[search.room] = saved.searchText.orEmpty() }
@@ -1437,9 +1443,10 @@ class AppCore(
         val searchText = nav.search?.room?.let(texts::get)
         val allText = searchAll.value?.takeIf { it.serverId == nav.searchAll }?.state?.value?.text
         val edits = nav.panels?.takeIf { it.top == PanelKind.EDIT }?.let { settingsForm(it.room)?.edits() }
+        val discussion = PanelRules.top(nav)?.let { panelFlow.value[it] as? DiscussionForm }?.fields()
         // One that is still to open again after an earlier death is kept.
         fun picture() = nav.media?.takeIf { it.kind == MediaKind.PICTURE }?.let(::savedPicture) ?: reopening?.takeIf { sameScreen(it.second, nav) }?.first
-        return SavedNav.of(nav, threadListQuery(), preview, form, previews, searchText, texts, allText, edits, picture())
+        return SavedNav.of(nav, threadListQuery(), preview, form, previews, searchText, texts, allText, edits, picture(), discussion)
     }
 
     // Searching a room's messages
@@ -1628,9 +1635,65 @@ class AppCore(
                     }
                 }
             }
+            PanelKind.DISCUSSIONS -> Discussions(
+                room,
+                modelScope,
+                messageSearchPauseMs,
+                { query -> roomSession(room).withHandle { it.discussions(query) } },
+                log,
+                front = false,
+            )
+            PanelKind.CHANNELS -> TeamChannels(
+                room,
+                modelScope,
+                messageSearchPauseMs,
+                { query -> roomSession(room).withHandle { it.teamChannels(query) } },
+                log,
+                front = false,
+            )
+            PanelKind.START_DISCUSSION -> {
+                val start = discussionStart?.takeIf { it.first == key }?.second
+                discussionStart = null
+                // Restored after a process death, the form is there before its account.
+                val find: suspend (String) -> FindResults = { text -> (entry(room.serverId) ?: throw FfiException.NotConnected()).account.find(text) }
+                val people = PeoplePicker(modelScope, searchPauseMs, find, log, NewRules.MAX_MEMBERS, start?.members.orEmpty()) { me(room.serverId) }
+                DiscussionForm(
+                    room,
+                    key.about,
+                    modelScope,
+                    people,
+                    read = { roomSession(room).withHandle { it.discussionDraft(key.about) } },
+                    loaded = {
+                        val entry = accountsFlow.mapNotNull { list -> list.firstOrNull { it.serverId == room.serverId } }.first()
+                        combine(entry.timedFlow, entry.viewFlow) { t, view -> t.snapshot.phase == AccountPhase.SignedIn && view.loaded }.first { it }
+                    },
+                    // A write: on the room's handle as it is at the tap, run to its end in the app's scope.
+                    make = { new -> (liveHandle(room) ?: throw FfiException.UnknownRoom()).createDiscussion(new) },
+                    log = log,
+                    actionScope = scope,
+                    post = { postFor(room, it) },
+                    keep = { rid, words, left -> keepWords(OpenRoom(room.serverId, rid), words, left) },
+                    started = { rid, name -> discussionStarted(key, rid, name) },
+                    changed = { (panelFlow.value[PanelKey(room, PanelKind.DISCUSSIONS)] as? Pager<*>)?.refresh() },
+                    start = start,
+                )
+            }
             // The notification settings are part of the details: their model is the details'.
             PanelKind.PINNED, PanelKind.STARRED, PanelKind.MENTIONS, PanelKind.NOTIFICATIONS -> null
         }
+    }
+
+    /** Opens the form of a new discussion about message [id] of [room], whose menu was open. */
+    fun startDiscussion(room: OpenRoom, id: String) = updateNav { ScreenRules.startDiscussion(it, room, id) }
+
+    /** Opens the discussion or the team's room [rid] over [room], whose list, message or details named it ([name]); Back returns there. */
+    fun openFrom(room: OpenRoom, rid: String, name: String) = openTarget(room.serverId, AppTarget.Room(rid), name, over = true)
+
+    /** The discussion of the form [form] is there: the form closes and, where it was on screen, the discussion [rid] opens over what is under it. */
+    private fun discussionStarted(form: PanelKey, rid: String, name: String) {
+        val seen = signedIn(form.room.serverId) && navFlow.value.let { ScreenRules.showsRoom(it, accounts.value.map { a -> a.serverId }, form.room) && PanelRules.frontKey(it) == form }
+        updateNav { ScreenRules.closePanel(it, form.room, PanelKind.START_DISCUSSION) }
+        if (seen) openFrom(form.room, rid, name)
     }
 
     /** The settings form of [room] on the navigation, null when none is. */
@@ -1735,6 +1798,36 @@ class AppCore(
             }
         } finally {
             handle.detach()
+        }
+    }
+
+    /**
+     * [words] that a new discussion [room] does not have come into its composer. [left]: nobody
+     * opens it now, so the core keeps them as its draft at once (the list's mark, the end of the
+     * process), on a handle opened for it alone. Not once the account was signed out meanwhile:
+     * what was typed there went with it.
+     */
+    private fun keepWords(room: OpenRoom, words: String, left: Boolean) {
+        if (!signedIn(room.serverId)) return
+        val composer = composer(room)
+        composer.add(words)
+        val entry = entry(room.serverId)?.takeIf { left } ?: return
+        scope.launch {
+            try {
+                val handle = startCalls.openRoom(entry.account, room.rid, io.github.sokolcloud.rustket.RoomFlows())
+                try {
+                    composer.kept(handle.draft())
+                    val text = composer.state.value.draftText
+                    if (text.isNotEmpty()) {
+                        composer.told(text)
+                        handle.setDraft(text)
+                    }
+                } finally {
+                    handle.detach()
+                }
+            } catch (e: FfiException) {
+                log("draft not kept: ${e.javaClass.simpleName}")
+            }
         }
     }
 

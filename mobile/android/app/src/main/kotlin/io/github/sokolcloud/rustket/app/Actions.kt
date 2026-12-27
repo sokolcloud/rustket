@@ -35,6 +35,7 @@ enum class MenuItem(val key: String, val group: Int) {
     STAR("room_timeline.act_star", 2),
     UNSTAR("room_timeline.act_unstar", 2),
     MARK_UNREAD("room_timeline.act_mark_unread", 2),
+    START_DISCUSSION("room_timeline.act_start_discussion", 2),
     FOLLOW("room_timeline.act_follow", 2),
     UNFOLLOW("room_timeline.act_unfollow", 2),
     REPORT("room_timeline.act_report", 3),
@@ -78,6 +79,7 @@ object MenuRules {
                 MessageAction.STAR -> MenuItem.STAR
                 MessageAction.UNSTAR -> MenuItem.UNSTAR
                 MessageAction.MARK_UNREAD -> MenuItem.MARK_UNREAD
+                MessageAction.START_DISCUSSION -> MenuItem.START_DISCUSSION
                 MessageAction.DELETE -> MenuItem.DELETE
                 MessageAction.FOLLOW -> MenuItem.FOLLOW
                 MessageAction.UNFOLLOW -> MenuItem.UNFOLLOW
@@ -418,8 +420,8 @@ class MessageActions(
             MenuItem.PIN, MenuItem.UNPIN -> flag { it.pinMessage(m.id, item == MenuItem.PIN) }
             MenuItem.STAR, MenuItem.UNSTAR -> flag { it.starMessage(m.id, item == MenuItem.STAR) }
             MenuItem.MARK_UNREAD -> markUnread(m.id)
-            // The report sheet is the account's: the screen opens it ([ReportTarget]), as the page that picks a room.
-            MenuItem.FORWARD, MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT, MenuItem.COPY_LINK, MenuItem.REPLY_THREAD, MenuItem.REPORT, MenuItem.REPORT_USER -> Unit
+            // The report sheet is the account's: the screen opens it ([ReportTarget]), as the page that picks a room and a new discussion's form.
+            MenuItem.START_DISCUSSION, MenuItem.FORWARD, MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT, MenuItem.COPY_LINK, MenuItem.REPLY_THREAD, MenuItem.REPORT, MenuItem.REPORT_USER -> Unit
         }
         return m
     }

@@ -36,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android app: a room can be muted from the room list's menu, and its notifications set
   from its details: what phones are told, @all and @here, the unread counter and the
   mention badges.
+- Android app: a room's details list its discussions, and a team's main room the team's
+  channels, with a search; a tap opens one, also one you have not joined. Start a
+  discussion from that list or from a message's menu, with a name, people and a first
+  message (none in an encrypted room, where the server could read it).
 - Desktop app: "Reply in direct message" in a message's menu opens the direct message
   with its author and quotes the message there. A draft in it stays.
 - Desktop and Android apps: the picture viewer goes on to the previous and the next

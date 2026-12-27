@@ -5442,3 +5442,184 @@ fn live_push_token_registration() {
     assert_eq!(logout(&account), Ok(()));
     assert!(user.delete(), "the test user is still there");
 }
+
+/// Discussions on the dev server, as alice in a private group of her own:
+/// one started from a message (its words the name), one of its own with a
+/// first message and bob in it; the list, its search, the row that announces
+/// one, and the discussion's details, which name the group.
+#[test]
+fn live_discussions() {
+    use rustket_ffi::{MessageAction, NewDiscussion, RoomsQuery};
+    let Some(server) = server() else { return };
+    let rest = Rest::login(&server, "alice");
+    let group = rest.group("discussions", &[]);
+    let word = rocketchat::ids::random_id_len(10).to_lowercase();
+    let message = rest.post(&group.rid, &format!("about {word}"));
+    let device = Device::new(&server, "live-discussions");
+    let (alice, rec) = device.signed_in("alice");
+    let (room, obs) = open(&alice, &group.rid);
+    wait_timeline(&obs, "the message", |t| {
+        t.rows.iter().any(|r| r.id == message)
+    });
+    let details = |room: &std::sync::Arc<rustket_ffi::Room>| {
+        let r = room.clone();
+        call("details", async move { r.details().await }).unwrap()
+    };
+    let d = details(&room);
+    assert!(d.discussions && d.start_discussion && !d.team_channels && d.parent.is_none());
+    let r = room.clone();
+    let id = message.clone();
+    let actions = call("actions", async move { r.message_actions(id).await }).unwrap();
+    assert!(actions.contains(&MessageAction::StartDiscussion));
+    let r = room.clone();
+    let id = message.clone();
+    let draft = call("draft", async move { r.discussion_draft(Some(id)).await }).unwrap();
+    assert_eq!(draft.name, format!("about {word}"));
+    assert!(draft.first_message && !draft.encrypted);
+
+    let start = |new: NewDiscussion| {
+        let (r, name) = (room.clone(), new.name.clone());
+        let made = call("create_discussion", async move {
+            r.create_discussion(new).await.map(|d| d.rid)
+        });
+        let guard = rest.guard_made(&made, &name);
+        (made.expect("started"), guard)
+    };
+    let (of_message, _guard1) = start(NewDiscussion {
+        message_id: Some(message.clone()),
+        name: draft.name.clone(),
+        members: Vec::new(),
+        first_message: None,
+        again: false,
+    });
+    wait_list(&rec, "it in the list", |l| row_of(l, &of_message).is_some());
+    let own_name = format!("own {word}");
+    let (own, _guard2) = start(NewDiscussion {
+        message_id: None,
+        name: own_name.clone(),
+        members: vec!["bob".to_owned()],
+        first_message: Some("the first".to_owned()),
+        again: false,
+    });
+    let list = |text: &str| {
+        let (r, text) = (room.clone(), text.to_owned());
+        call("discussions", async move {
+            r.discussions(RoomsQuery { text, offset: 0 }).await
+        })
+        .unwrap()
+    };
+    let all = list("");
+    assert_eq!(all.total, 2);
+    assert_eq!(
+        all.rows.iter().map(|r| r.rid.as_str()).collect::<Vec<_>>(),
+        [own.as_str(), of_message.as_str()]
+    );
+    assert!(all.rows.iter().all(|r| r.joined));
+    poll_until("the first message counted", || {
+        list("").rows[0].messages >= 1
+    });
+    let found = list(&own_name[..own_name.len() - 1].to_uppercase());
+    assert_eq!(found.rows.len(), 1);
+    assert_eq!(found.rows[0].name, own_name);
+    wait_timeline(&obs, "the rows that announce them", |t| {
+        [&own, &of_message].iter().all(|rid| {
+            t.rows
+                .iter()
+                .any(|r| r.discussion.as_ref().is_some_and(|d| d.rid == **rid))
+        })
+    });
+    let (inside, seen) = open(&alice, &own);
+    wait_timeline(&seen, "the first message in it", |t| {
+        row_with_text(t, "the first").is_some()
+    });
+    let d = details(&inside);
+    assert!(!d.discussions && !d.start_discussion);
+    let parent = d.parent.expect("its room");
+    assert_eq!(parent.rid, group.rid);
+    assert_eq!(parent.name.as_deref(), Some(group.name.as_str()));
+    inside.detach();
+    room.detach();
+    assert_eq!(logout(&alice), Ok(()));
+}
+
+/// The team of a test, deleted with its rooms when dropped.
+struct TeamGuard(rocketchat::RestClient, String, Vec<String>);
+
+impl Drop for TeamGuard {
+    fn drop(&mut self) {
+        let (c, name, rooms) = (self.0.clone(), self.1.clone(), self.2.clone());
+        let _ = quietly(async move {
+            c.post_ok(
+                "teams.delete",
+                &serde_json::json!({"teamName": name, "roomsToRemove": rooms}),
+            )
+            .await
+        });
+    }
+}
+
+/// A team's rooms on the dev server: bob, in the team, sees its public
+/// channel he is not in and not the private one; alice, who owns it, both.
+#[test]
+fn live_team_channels() {
+    use rustket_ffi::RoomsQuery;
+    let Some(server) = server() else { return };
+    let rest = Rest::login(&server, "alice");
+    let post = |path: &'static str, body: serde_json::Value| {
+        block(path, rest.0.post::<serde_json::Value, _>(path, &body))
+            .unwrap_or_else(|e| panic!("{path}: {e}"))
+    };
+    let name = unique("team");
+    let team = post(
+        "teams.create",
+        serde_json::json!({"name": name, "type": 1, "members": ["bob"]}),
+    );
+    let id = team["team"]["_id"].as_str().unwrap().to_owned();
+    let main = team["team"]["roomId"].as_str().unwrap().to_owned();
+    let mut guard = TeamGuard(rest.0.clone(), name.clone(), Vec::new());
+    let mut rooms = Vec::new();
+    for (path, key, kind) in [
+        ("channels.create", "channel", "open"),
+        ("groups.create", "group", "closed"),
+    ] {
+        let made = post(
+            path,
+            serde_json::json!({"name": format!("{name}-{kind}"), "extraData": {"teamId": id}}),
+        );
+        rooms.push(made[key]["_id"].as_str().unwrap().to_owned());
+        guard.2.clone_from(&rooms);
+    }
+    for (user, expected) in [
+        ("alice", vec![("open", true), ("closed", true)]),
+        ("bob", vec![("open", false)]),
+    ] {
+        let device = Device::new(&server, &format!("live-team-{user}"));
+        let (account, _rec) = device.signed_in(user);
+        let (room, _obs) = open(&account, &main);
+        let r = room.clone();
+        let d = call("details", async move { r.details().await }).unwrap();
+        assert!(d.team_channels, "{user}");
+        let list = |text: &str| {
+            let (r, text) = (room.clone(), text.to_owned());
+            call("team_channels", async move {
+                r.team_channels(RoomsQuery { text, offset: 0 }).await
+            })
+            .unwrap()
+        };
+        let mut seen: Vec<_> = list("")
+            .rows
+            .iter()
+            .map(|r| (r.name.clone(), r.private, r.joined))
+            .collect();
+        seen.sort();
+        let mut wanted: Vec<_> = expected
+            .iter()
+            .map(|(k, joined)| (format!("{name}-{k}"), *k == "closed", *joined))
+            .collect();
+        wanted.sort();
+        assert_eq!(seen, wanted, "{user}");
+        assert_eq!(list(&format!("{name}-op")).rows.len(), 1, "{user}");
+        room.detach();
+        assert_eq!(logout(&account), Ok(()));
+    }
+}

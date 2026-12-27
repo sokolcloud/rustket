@@ -2,6 +2,8 @@ package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.RoomFlows
 import io.github.sokolcloud.rustket.ffi.Delivery
+import io.github.sokolcloud.rustket.ffi.DiscussionDraft
+import io.github.sokolcloud.rustket.ffi.DiscussionsPage
 import io.github.sokolcloud.rustket.ffi.FileOptions
 import io.github.sokolcloud.rustket.ffi.FilesPage
 import io.github.sokolcloud.rustket.ffi.FilesQuery
@@ -21,6 +23,7 @@ import io.github.sokolcloud.rustket.ffi.MemberAction
 import io.github.sokolcloud.rustket.ffi.MessageAction
 import io.github.sokolcloud.rustket.ffi.MessagePlace
 import io.github.sokolcloud.rustket.ffi.MessageRow
+import io.github.sokolcloud.rustket.ffi.NewDiscussion
 import io.github.sokolcloud.rustket.ffi.Reveal
 import io.github.sokolcloud.rustket.ffi.Room
 import io.github.sokolcloud.rustket.ffi.RoomClosedReason
@@ -29,11 +32,14 @@ import io.github.sokolcloud.rustket.ffi.RoomObserver
 import io.github.sokolcloud.rustket.ffi.RoomSettings
 import io.github.sokolcloud.rustket.ffi.RoomSettingsChanges
 import io.github.sokolcloud.rustket.ffi.RoomReading
+import io.github.sokolcloud.rustket.ffi.RoomsQuery
 import io.github.sokolcloud.rustket.ffi.SearchPage
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.SendOptions
 import io.github.sokolcloud.rustket.ffi.Refusal
+import io.github.sokolcloud.rustket.ffi.StartedDiscussion
 import io.github.sokolcloud.rustket.ffi.Suggestions
+import io.github.sokolcloud.rustket.ffi.TeamChannelsPage
 import io.github.sokolcloud.rustket.ffi.ThreadFilter
 import io.github.sokolcloud.rustket.ffi.ThreadListObserver
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
@@ -181,6 +187,18 @@ interface RoomHandle {
     /** A page of the room's members (`Room.members`). */
     suspend fun members(query: MembersQuery): MembersPage
 
+    /** A page of the room's discussions (`Room.discussions`). */
+    suspend fun discussions(query: RoomsQuery): DiscussionsPage
+
+    /** A page of the rooms of the team whose main room this is (`Room.team_channels`). */
+    suspend fun teamChannels(query: RoomsQuery): TeamChannelsPage
+
+    /** What the form of a discussion about message [id], or about none, starts with (`Room.discussion_draft`). */
+    suspend fun discussionDraft(id: String?): DiscussionDraft
+
+    /** Starts a discussion (`Room.create_discussion`): its room's id, once the room list shows it. */
+    suspend fun createDiscussion(new: NewDiscussion): StartedDiscussion
+
     /** Favourites ([on]) or unfavourites the room (`Room.set_favorite`); answers once the room list shows it. */
     suspend fun setFavorite(on: Boolean)
 
@@ -323,6 +341,14 @@ class FfiRoomHandle(private val room: Room) : RoomHandle {
     override suspend fun files(query: FilesQuery): FilesPage = room.files(query)
 
     override suspend fun members(query: MembersQuery): MembersPage = room.members(query)
+
+    override suspend fun discussions(query: RoomsQuery): DiscussionsPage = room.discussions(query)
+
+    override suspend fun teamChannels(query: RoomsQuery): TeamChannelsPage = room.teamChannels(query)
+
+    override suspend fun discussionDraft(id: String?): DiscussionDraft = room.discussionDraft(id)
+
+    override suspend fun createDiscussion(new: NewDiscussion): StartedDiscussion = room.createDiscussion(new)
 
     override suspend fun setFavorite(on: Boolean) = room.setFavorite(on)
 

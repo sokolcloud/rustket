@@ -248,6 +248,9 @@ class Composer {
     /** The text a saved state put here that the core had been told of ([restore]). */
     private var restored: String? = null
 
+    /** The words [add] put into an empty field, until the core's draft was read. */
+    private var added: String? = null
+
     /** The draft the core was told last, or gave ([told]). */
     private var told: String? = null
 
@@ -310,7 +313,19 @@ class Composer {
     }
 
     /**
-     * The draft the core keeps, read as the room opens. It comes into an empty field and in place
+     * [words] that were meant for this room and did not get there: behind the draft, on a new line
+     * (aside while a message is edited). The draft the core keeps goes before them ([kept]).
+     */
+    fun add(words: String) = synchronized(this) {
+        val s = flow.value
+        val now = s.draftText
+        if (now.isEmpty()) added = words
+        putDraft(if (now.isEmpty()) words else "$now\n$words", s)
+    }
+
+    /**
+     * The draft the core keeps, read as the room opens. It comes into an empty field, before the
+     * words that [add] put into an empty one and nobody changed, and in place
      * of a text that a saved state put there ([restore]), nobody changed and the draft holds whole
      * (the saved text was cut, a refused send came back beside it). Over anything else it does
      * nothing: that the core was told of the saved text does not say that the disk has it.
@@ -318,7 +333,10 @@ class Composer {
     fun kept(text: String) = synchronized(this) {
         val s = flow.value
         val now = s.draftText
+        val late = added
+        added = null
         if (s.sending || text.isEmpty() || text == now) return@synchronized
+        if (now.isNotEmpty() && now == late) return@synchronized putDraft("$text\n$now", s)
         if (now.isEmpty() || now == restored && now in text) putDraft(text, s)
     }
 
@@ -340,6 +358,7 @@ class Composer {
         inFlightQuotes = emptyList()
         editSource = null
         restored = null
+        added = null
         told = null
         replace("", ComposerState(version = flow.value.version))
         stale.clear()

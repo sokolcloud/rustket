@@ -136,6 +136,7 @@ import io.github.sokolcloud.rustket.app.DayLabel
 import io.github.sokolcloud.rustket.app.DayRules
 import io.github.sokolcloud.rustket.app.KindIcon
 import io.github.sokolcloud.rustket.app.AppTarget
+import io.github.sokolcloud.rustket.app.DiscussionRules
 import io.github.sokolcloud.rustket.app.LinkOpener
 import io.github.sokolcloud.rustket.app.MenuKey
 import io.github.sokolcloud.rustket.app.MenuKeys
@@ -378,6 +379,7 @@ fun MessageLine(
         if (body is MessageBody.System) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 SystemLine(resolver.resolve(body.text), formats.time(row.tsMs), longPress.semantics(mergeDescendants = true) {}.readerStop(here).then(keys))
+                row.discussion?.let { DiscussionStubLine(it, DiscussionRules.named(row.body) ?: resolver.resolve(text("teams.discussion")), formats) { core.openFrom(session.key, it.rid, resolver.resolve(text("teams.discussion"))) } }
                 val call = row.call
                 if (call != null && calls != null) {
                     // Who started it and when: what tells one call's button from another's.
@@ -480,6 +482,7 @@ fun MessageLine(
                     if (RowPart.THREAD in parts) {
                         row.thread?.let { ThreadLine(serverId, it, formats, core.clock) { session.openThread(row.id, row.id, ThreadFocus.None) } }
                     }
+                    row.discussion?.let { DiscussionStubLine(it, DiscussionRules.named(row.body) ?: resolver.resolve(text("teams.discussion")), formats) { core.openFrom(session.key, it.rid, resolver.resolve(text("teams.discussion"))) } }
                     if (RowPart.FAILED in parts) Failed(session, row, toRow, toField)
                 }
             }

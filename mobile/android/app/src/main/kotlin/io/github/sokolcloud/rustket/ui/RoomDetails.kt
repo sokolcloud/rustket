@@ -88,11 +88,15 @@ import io.github.sokolcloud.rustket.app.AttachmentRules
 import io.github.sokolcloud.rustket.app.CallRules
 import io.github.sokolcloud.rustket.app.DetailsEntry
 import io.github.sokolcloud.rustket.app.DetailsRules
+import io.github.sokolcloud.rustket.app.DiscussionForm
+import io.github.sokolcloud.rustket.app.DiscussionRules
+import io.github.sokolcloud.rustket.app.DiscussionsModel
 import io.github.sokolcloud.rustket.app.DownloadState
 import io.github.sokolcloud.rustket.app.FileAction
 import io.github.sokolcloud.rustket.app.FileRef
 import io.github.sokolcloud.rustket.app.FileTap
 import io.github.sokolcloud.rustket.app.FilesRules
+import io.github.sokolcloud.rustket.app.KindIcon
 import io.github.sokolcloud.rustket.app.MediaKind
 import io.github.sokolcloud.rustket.app.MediaPlace
 import io.github.sokolcloud.rustket.app.MembersModel
@@ -114,6 +118,7 @@ import io.github.sokolcloud.rustket.app.Screen
 import io.github.sokolcloud.rustket.app.Shown
 import io.github.sokolcloud.rustket.app.SpokenRules
 import io.github.sokolcloud.rustket.app.SubmitRules
+import io.github.sokolcloud.rustket.app.TeamChannelsModel
 import io.github.sokolcloud.rustket.app.TextLimits
 import io.github.sokolcloud.rustket.app.ThreadListRules
 import io.github.sokolcloud.rustket.app.ThreadQuery
@@ -170,7 +175,8 @@ fun PanelBar(core: AppCore, screen: Screen.Panel) {
 @Composable
 fun PanelScreen(core: AppCore, entry: AccountEntry, screen: Screen.Panel, padding: PaddingValues) {
     val models by core.panels.collectAsStateWithLifecycle()
-    val model = models[PanelKey(screen.room, screen.kind)]
+    val model = models[PanelKey(screen.room, screen.kind, screen.about)]
+    val open = { rid: String, name: String -> core.openFrom(screen.room, rid, name) }
     when (screen.kind) {
         PanelKind.DETAILS -> (model as? RoomDetailsModel)?.let { DetailsScreen(core, entry, screen, it, padding) }
         PanelKind.PINNED, PanelKind.STARRED, PanelKind.MENTIONS -> (model as? MessageSearch)?.let { m ->
@@ -180,6 +186,15 @@ fun PanelScreen(core: AppCore, entry: AccountEntry, screen: Screen.Panel, paddin
         PanelKind.MEMBERS -> MembersScreen(core, entry, screen, padding)
         PanelKind.ADD_PEOPLE -> (model as? AddPeopleModel)?.let { AddPeopleScreen(core, entry, it, padding) }
         PanelKind.EDIT -> (model as? RoomSettingsForm)?.let { SettingsScreen(core, screen, it, padding) }
+        PanelKind.DISCUSSIONS -> @Suppress("UNCHECKED_CAST") (model as? DiscussionsModel)?.let { m ->
+            val details = (models[PanelKey(screen.room, PanelKind.DETAILS)] as? RoomDetailsModel)?.state?.collectAsStateWithLifecycle()?.value?.details
+            val start = { core.openPanel(screen.room, PanelKind.START_DISCUSSION) }.takeIf { details?.startDiscussion == true }
+            DiscussionsScreen(m, start, open, padding)
+        }
+        PanelKind.CHANNELS -> @Suppress("UNCHECKED_CAST") (model as? TeamChannelsModel)?.let { m ->
+            TeamChannelsScreen(m, open, padding) { row -> Avatar(entry.serverId, row.avatarUrl, row.name, RowRules.kind(DiscussionRules.kind(row)), 40.dp, core.clock) }
+        }
+        PanelKind.START_DISCUSSION -> (model as? DiscussionForm)?.let { StartDiscussionScreen(core, entry.serverId, it, padding) }
         // Part of the details, whose model it shares.
         PanelKind.NOTIFICATIONS -> (models[PanelKey(screen.room, PanelKind.DETAILS)] as? RoomDetailsModel)?.let { NotifyScreen(entry, it, padding) }
     }
@@ -234,6 +249,13 @@ private fun DetailsScreen(core: AppCore, entry: AccountEntry, screen: Screen.Pan
             for ((heading, body) in texts) item(key = heading) { RoomText(core, entry.serverId, str(heading), body) }
         }
         item { HorizontalDivider(Modifier.padding(vertical = 8.dp)) }
+        // The room a discussion belongs to: a tap leads there.
+        d.parent?.let { p ->
+            item(key = "parent") {
+                val label = str(R.string.mobile_details_parent)
+                EntryRow(AppIcons.kind(KindIcon.DISCUSSION), label, below = p.name ?: DiscussionRules.parent(p.name)?.let { tr(it) }) { core.openFrom(screen.room, p.rid, p.name ?: label) }
+            }
+        }
         val threads = ThreadListRules.button(header) != null
         val call = header?.let { CallRules.entry(it.videoCall, it.send) }
         for (e in DetailsRules.entries(d, threads, search = true, call = header?.videoCall)) {
@@ -340,6 +362,8 @@ private fun entryIcon(e: DetailsEntry): ImageVector = when (e) {
     DetailsEntry.THREADS -> AppIcons.Thread
     DetailsEntry.SEARCH -> AppIcons.Search
     DetailsEntry.NOTIFICATIONS -> AppIcons.Bell
+    DetailsEntry.DISCUSSIONS -> AppIcons.kind(KindIcon.DISCUSSION)
+    DetailsEntry.CHANNELS -> AppIcons.kind(KindIcon.CHANNEL)
 }
 
 @Composable
@@ -353,11 +377,13 @@ private fun entryLabel(e: DetailsEntry): String = when (e) {
     DetailsEntry.THREADS -> str(R.string.room_header_threads)
     DetailsEntry.SEARCH -> str(R.string.room_header_search)
     DetailsEntry.NOTIFICATIONS -> str(R.string.settings_notifications)
+    DetailsEntry.DISCUSSIONS -> str(R.string.room_panel_discussions)
+    DetailsEntry.CHANNELS -> str(R.string.room_panel_team_channels)
 }
 
 /** An entry's row; not [enabled]: read out as disabled, with [below] saying why. */
 @Composable
-private fun EntryRow(icon: ImageVector, label: String, enabled: Boolean = true, below: String? = null, onClick: () -> Unit) {
+internal fun EntryRow(icon: ImageVector, label: String, enabled: Boolean = true, below: String? = null, onClick: () -> Unit) {
     val alpha = if (enabled) 1f else 0.38f
     Row(
         verticalAlignment = Alignment.CenterVertically,

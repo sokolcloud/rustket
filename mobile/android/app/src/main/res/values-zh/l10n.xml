@@ -109,10 +109,15 @@
     <string name="create_room_broadcast">广播</string>
     <string name="create_room_broadcast_help">成员只读；回复将发送到私聊</string>
     <string name="create_room_create">创建</string>
+    <string name="create_room_discussion_name">讨论名称</string>
     <string name="create_room_dm_users">用户</string>
     <string name="create_room_err_name_empty">请输入名称</string>
     <string name="create_room_err_name_invalid">请使用字母、数字、“-”、“_”和“.”，不含空格</string>
     <string name="create_room_err_name_taken">已存在同名聊天室</string>
+    <string name="create_room_first_message">第一条消息</string>
+    <string name="create_room_first_message_encrypted">父聊天室已启用端到端加密：加密讨论不能以消息开始。</string>
+    <string name="create_room_first_message_placeholder">可选</string>
+    <string name="create_room_first_message_unknown">第一条消息以未加密方式发送，而目前无法确定父聊天室是否允许这样做。请先创建讨论，然后再在其中发言。</string>
     <string name="create_room_help_channel">公共频道：任何人都可以找到并加入。</string>
     <string name="create_room_help_dm">与一人或多人的私人会话。</string>
     <string name="create_room_help_group">私有频道：只有受邀者可以看到并加入。</string>
@@ -125,6 +130,7 @@
     <string name="create_room_name_free">该名称可用</string>
     <string name="create_room_name_placeholder">例如 project-alpha</string>
     <string name="create_room_not_allowed">你没有在此服务器上创建聊天室的权限。</string>
+    <string name="create_room_parent_not_allowed">你不能在此聊天室中发起讨论</string>
     <string name="create_room_read_only">只读</string>
     <string name="create_room_read_only_help">只有所有者和版主可以发言</string>
     <string name="create_room_topic">话题</string>
@@ -449,10 +455,18 @@
     <string name="mobile_details_confirm_delete">删除 %1$s？该聊天室及其所有消息将对所有人删除，此操作无法撤销。</string>
     <string name="mobile_details_confirm_unarchive">取消归档 %1$s？其成员将可以再次在其中发言。</string>
     <string name="mobile_details_nothing">这里还没有内容</string>
+    <string name="mobile_details_parent">父聊天室</string>
     <string name="mobile_details_unarchive">取消归档聊天室</string>
     <string name="mobile_details_unknown_outcome">不确定操作是否已完成。请查看聊天室列表。</string>
     <string name="mobile_directory_ascending">升序</string>
     <string name="mobile_directory_descending">降序</string>
+    <string name="mobile_discussion_first_unsent">第一条消息未发送，它保留在该讨论的输入框中。</string>
+    <string name="mobile_discussion_maybe_started">讨论可能已经发起。请在此处使用相同名称重试：应用会先查找它，不会再发起一个。</string>
+    <string name="mobile_discussion_maybe_started_left">讨论可能已经发起。再次发起之前，请先在聊天室列表中查找。</string>
+    <string name="mobile_discussion_name_readable">讨论将被加密，但其名称不会：服务器可以读取名称。</string>
+    <string name="mobile_discussion_not_added">讨论此前已经发起，其中没有：%1$s。可以在讨论的详情中添加他们。</string>
+    <string name="mobile_discussion_open">打开讨论</string>
+    <string name="mobile_discussion_within">%1$s 中的讨论</string>
     <string name="mobile_e2e_answer_first">未发送。请先在聊天室中决定是否以未加密方式发送消息。</string>
     <string name="mobile_e2e_change_failed">无法更改 E2EE 密码</string>
     <string name="mobile_e2e_change_maybe_applied">未收到响应：更改可能已经生效。请尝试新的 E2EE 密码，或再次更改。</string>
@@ -1024,6 +1038,7 @@
     <string name="room_panel_delete">删除聊天室</string>
     <string name="room_panel_deleted_ok">聊天室已删除</string>
     <string name="room_panel_description">描述</string>
+    <string name="room_panel_discussions">讨论</string>
     <string name="room_panel_done_ignored">已忽略 %1$s</string>
     <string name="room_panel_done_muted">%1$s 已被禁言</string>
     <string name="room_panel_done_removed">%1$s 已被移除</string>
@@ -1118,6 +1133,7 @@
     <string name="room_panel_size_mb">MB</string>
     <string name="room_panel_starred">星标消息</string>
     <string name="room_panel_status_offline">离线</string>
+    <string name="room_panel_team_channels">团队频道</string>
     <string name="room_panel_thread">讨论串</string>
     <string name="room_panel_thread_also_send">同时发送至频道</string>
     <string name="room_panel_thread_follow_failed">无法更改讨论串关注状态</string>
@@ -1233,6 +1249,7 @@
     <string name="room_timeline_act_reply_thread">在讨论串中回复</string>
     <string name="room_timeline_act_report">举报</string>
     <string name="room_timeline_act_star">加星标</string>
+    <string name="room_timeline_act_start_discussion">发起讨论</string>
     <string name="room_timeline_act_unfollow">取消关注讨论串</string>
     <string name="room_timeline_act_unpin">取消固定</string>
     <string name="room_timeline_act_unstar">取消星标</string>
@@ -1364,6 +1381,16 @@
     <string name="status_menu_status">状态</string>
     <string name="status_menu_status_text">状态消息</string>
     <string name="status_menu_text_placeholder">你在忙什么？</string>
+    <string name="teams_discussion">讨论</string>
+    <string name="teams_discussion_empty">暂无消息</string>
+    <plurals name="teams_messages_count">
+        <item quantity="other">%1$d 条消息</item>
+    </plurals>
+    <string name="teams_no_discussions">没有讨论</string>
+    <string name="teams_no_rooms">此团队中没有聊天室</string>
+    <string name="teams_not_joined">未加入</string>
+    <string name="teams_search_discussions">搜索讨论</string>
+    <string name="teams_search_rooms">搜索聊天室</string>
     <string name="teams_team">团队</string>
     <string name="typing_and">%1$s 和 %2$s</string>
     <plurals name="typing_and_others">

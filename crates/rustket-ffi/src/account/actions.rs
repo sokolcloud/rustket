@@ -564,6 +564,7 @@ fn listed(
             Act::Star | Act::StarThread => Some(MessageAction::Star),
             Act::Unstar | Act::UnstarThread => Some(MessageAction::Unstar),
             Act::MarkUnread => Some(MessageAction::MarkUnread),
+            Act::StartDiscussion => Some(MessageAction::StartDiscussion),
             _ => None,
         })
         .collect()
@@ -585,11 +586,32 @@ fn actions(actor: &Actor, at: &At, id: &str) -> Result<Vec<MessageAction>, FfiEr
     if at.tmid.as_deref() == Some(id) {
         list.retain(|a| *a != MessageAction::ReplyInThread);
     }
-    // It is the room that becomes unread, not the thread.
+    // It is the room that becomes unread, not the thread, and a discussion
+    // starts from the room (as on the desktop).
     if at.tmid.is_some() {
-        list.retain(|a| *a != MessageAction::MarkUnread);
+        list.retain(|a| {
+            !matches!(
+                a,
+                MessageAction::MarkUnread | MessageAction::StartDiscussion
+            )
+        });
     }
     Ok(list)
+}
+
+/// Message `id` of the handle, to start a discussion from: refused where its
+/// menu does not list that.
+pub(in crate::account) fn discussion_source<'a>(
+    actor: &'a Actor,
+    handle: u64,
+    id: &str,
+) -> Result<&'a Message, FfiError> {
+    let at = in_room(actor, handle)?;
+    let m = sent(actor, &at, id)?;
+    if !actions(actor, &at, id)?.contains(&MessageAction::StartDiscussion) {
+        return Err(refused(Refusal::NotAllowed));
+    }
+    Ok(m)
 }
 
 /// Whether `m`'s source fits what an edit may carry: the server's limit and
@@ -1453,6 +1475,7 @@ mod tests {
                 Act::Star => Some(MessageAction::Star),
                 Act::Unstar => Some(MessageAction::Unstar),
                 Act::MarkUnread => Some(MessageAction::MarkUnread),
+                Act::StartDiscussion => Some(MessageAction::StartDiscussion),
                 _ => None,
             })
             .collect()

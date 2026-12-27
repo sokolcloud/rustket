@@ -1042,6 +1042,28 @@ fn create_room_makes_both_kinds() {
     assert!(open(&s.account, &rid, &RoomRec::new()).is_ok());
 }
 
+/// A creation whose request never left says that nothing was made.
+#[test]
+fn create_room_without_a_connection() {
+    let (s, _routes, _w) = setup_writes("create-offline", &[]);
+    s.mock.close();
+    for (private, path) in [
+        (false, "/api/v1/channels.create"),
+        (true, "/api/v1/groups.create"),
+    ] {
+        let room = NewRoom {
+            private,
+            ..new_room("f7-new")
+        };
+        assert_eq!(
+            create_room(&s.account, room),
+            Err(FfiError::NotConnected),
+            "{path}"
+        );
+        assert_eq!(count(&s.mock, "POST", path), 0);
+    }
+}
+
 /// Names the rules refuse, names in use, and a missing permission are
 /// refused without the server's text.
 #[test]

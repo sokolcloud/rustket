@@ -30,8 +30,9 @@
 //! the types that carry them have no `Debug`.
 
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rocketchat::RestClient;
 use rocketchat::models::{Room as RcRoom, RoomType, Subscription};
@@ -47,12 +48,14 @@ use tokio::task::AbortHandle;
 use super::super::Account;
 use super::super::actor::{Actor, Cmd, Done, Reply};
 use super::super::{lifecycle, view};
-use super::{HandleKind, RoomCmd, RoomDone, answer, handle_of};
+use super::discussions::{Arrived, Attempt, MAX_LOST, Wanted};
+use super::{HandleKind, RoomCmd, RoomDone, answer, handle_of, now};
 use crate::FfiError;
 use crate::dto::account::Abilities;
+use crate::dto::discussions::StartedDiscussion;
 use crate::dto::find::{MAX_MEMBERS, MAX_TOPIC_CHARS, NewRoom, RoomTarget, TargetRooms, too_long};
 use crate::dto::text::MAX_ID_LEN;
-use crate::error::Refusal;
+use crate::error::{Refusal, never_sent};
 use crate::room::{Room, RoomObserver, RoomShared};
 
 /// The longest join code `Room.join` takes, in bytes.
@@ -80,8 +83,37 @@ pub(crate) struct JoinCode(pub(crate) String);
 /// A room the server made or joined the user to, and the read of the user's
 /// subscription to it (`None`: the server answered none).
 pub(crate) struct Made {
-    room: RcRoom,
-    sub: rocketchat::Result<Option<Subscription>>,
+    pub(super) room: RcRoom,
+    pub(super) sub: rocketchat::Result<Option<Subscription>>,
+}
+
+/// The end of a creation.
+pub(crate) struct Ended {
+    pub(super) result: Result<Made, FfiError>,
+    /// What a discussion has of what was asked for.
+    pub(super) arrived: Arrived,
+    /// The creation of a discussion the server may have carried out unseen.
+    pub(super) lost: Option<Attempt>,
+}
+
+/// Who asked for a room to be made.
+pub(super) enum Caller {
+    /// `create_room`.
+    Room(Reply<String>),
+    /// `create_discussion`, and what it asked for.
+    Discussion(Reply<StartedDiscussion>, Wanted),
+}
+
+impl Caller {
+    /// Answers with the room `rid`, which has `arrived`, or the error.
+    fn answer(self, actor: &mut Actor, r: Result<&str, FfiError>, arrived: &Arrived) {
+        match self {
+            Self::Room(reply) => answer(actor, reply, r.map(str::to_owned)),
+            Self::Discussion(reply, wanted) => {
+                answer(actor, reply, r.map(|rid| wanted.outcome(rid, arrived)));
+            }
+        }
+    }
 }
 
 /// Ends of this area's requests.
@@ -92,11 +124,11 @@ pub(crate) enum TargetDone {
         handle: u64,
         result: Box<Result<Opened, FfiError>>,
     },
-    /// A `create_room` (`seq`: `Targets::creating`).
+    /// A `create_room` or `create_discussion` (`seq`: `Targets::creating`).
     Created {
         epoch: u64,
         seq: u64,
-        result: Box<rocketchat::Result<Made>>,
+        ended: Box<Ended>,
     },
     /// A join of room `rid` (`seq`: `Targets::joining`).
     Joined {
@@ -114,9 +146,10 @@ pub(crate) enum TargetDone {
 pub(in crate::account) struct Targets {
     /// `open_target` calls, by handle.
     opening: HashMap<u64, Pending>,
-    /// `create_room` calls, by number, and whether the room was asked for as
-    /// encrypted.
-    creating: HashMap<u64, (Reply<String>, bool)>,
+    /// `create_room` and `create_discussion` calls, by number.
+    creating: HashMap<u64, Creating>,
+    /// Creations of a discussion whose answer was lost, the oldest first.
+    lost: VecDeque<Attempt>,
     /// The join running for a room, by room.
     joining: HashMap<String, JoinRun>,
     /// Creations and joins the server carried out, waiting for the user's
@@ -126,6 +159,48 @@ pub(in crate::account) struct Targets {
     wait: Option<Duration>,
     /// Numbers the requests and the waits.
     next: u64,
+}
+
+/// A creation whose request runs.
+struct Creating {
+    callers: Vec<Caller>,
+    /// The room was asked for as encrypted.
+    encrypted: bool,
+    /// The discussion it asks for.
+    attempt: Option<Attempt>,
+}
+
+impl Targets {
+    /// Adds the caller to the running creation like `a`; it comes back when
+    /// none runs.
+    pub(super) fn join(&mut self, a: &Attempt, caller: Caller) -> Option<Caller> {
+        let same = |c: &&mut Creating| c.attempt.as_ref().is_some_and(|x| x.is_same(a));
+        match self.creating.values_mut().find(same) {
+            Some(c) => {
+                c.callers.push(caller);
+                None
+            }
+            None => Some(caller),
+        }
+    }
+
+    /// The creation like `a` whose answer was lost and which a call (`again`
+    /// or a new one) at `at` means; one it does not mean is forgotten.
+    pub(super) fn lost(&mut self, a: &Attempt, again: bool, at: Instant) -> Option<Attempt> {
+        self.lost.retain(|l| !l.is_same(a) || l.is_meant(again, at));
+        self.lost.iter().find(|l| l.is_same(a)).cloned()
+    }
+
+    /// The creation `a` ended at `at`: `lost` is remembered.
+    fn ended(&mut self, a: &Attempt, lost: Option<Attempt>, at: Instant) {
+        self.lost.retain(|l| !l.is_same(a));
+        if let Some(lost) = lost {
+            if self.lost.len() == MAX_LOST {
+                self.lost.pop_front();
+            }
+            self.lost.push_back(lost.lost_at(at));
+        }
+    }
 }
 
 struct Pending {
@@ -147,7 +222,7 @@ struct JoinRun {
 
 /// The callers a [`Wait`] answers.
 enum Waiting {
-    Created(Reply<String>),
+    Created(Vec<Caller>, Arrived),
     Joined(Vec<Reply<()>>),
 }
 
@@ -182,25 +257,42 @@ pub(super) fn done(actor: &mut Actor, done: TargetDone) {
                 resolved(actor, handle, *result);
             }
         }
-        TargetDone::Created { epoch, seq, result } => {
-            let Some((reply, encrypted)) = actor.rooms.targets.creating.remove(&seq) else {
+        TargetDone::Created { epoch, seq, ended } => {
+            let Some(Creating {
+                callers,
+                encrypted,
+                attempt,
+            }) = actor.rooms.targets.creating.remove(&seq)
+            else {
                 return;
             };
             if epoch != actor.epoch || !actor.is_signed_in() {
-                return answer(actor, reply, Err(FfiError::NotSignedIn));
+                return refuse(actor, callers, FfiError::NotSignedIn);
             }
-            match *result {
+            let Ended {
+                result,
+                arrived,
+                lost,
+            } = *ended;
+            if let Some(a) = attempt {
+                let at = now(actor);
+                let lost = lost.map(|mut l| {
+                    l.follow(&actor.ws);
+                    l
+                });
+                actor.rooms.targets.ended(&a, lost, at);
+            }
+            match result {
                 Ok(made) if valid_id(&made.room.id) => {
                     if encrypted {
                         actor.ws.switched_room_on(&made.room.id);
                     }
-                    settle(actor, made, Waiting::Created(reply));
+                    settle(actor, made, Waiting::Created(callers, arrived));
                 }
-                Ok(_) => answer(actor, reply, Err(refused(Refusal::Other))),
+                Ok(_) => refuse(actor, callers, refused(Refusal::Other)),
                 Err(e) => {
-                    let e = FfiError::of_action(&e);
                     tracing::debug!(server = %actor.sid, error = %e, "creating a room failed");
-                    answer(actor, reply, Err(e));
+                    refuse(actor, callers, e);
                 }
             }
         }
@@ -237,8 +329,8 @@ pub(super) fn workspace_replaced(actor: &mut Actor) {
     for (_, p) in t.opening {
         answer(actor, p.reply, Err(FfiError::NotSignedIn));
     }
-    for (_, (r, _)) in t.creating {
-        answer(actor, r, Err(FfiError::NotSignedIn));
+    for (_, c) in t.creating {
+        refuse(actor, c.callers, FfiError::NotSignedIn);
     }
     for (_, run) in t.joining {
         for w in run.waiters {
@@ -267,6 +359,8 @@ pub(super) fn suspended(actor: &mut Actor) {
 /// Where the workspace's changes are published: a wait whose subscription
 /// arrived answers `Ok` (after the batch is published).
 pub(super) fn check_waits(actor: &mut Actor) {
+    let (t, ws) = (&mut actor.rooms.targets, &actor.ws);
+    t.lost.iter_mut().for_each(|l| l.follow(ws));
     if actor.rooms.targets.waits.is_empty() {
         return;
     }
@@ -294,13 +388,13 @@ pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_ID_LEN
 }
 
-fn refused(refusal: Refusal) -> FfiError {
+pub(super) fn refused(refusal: Refusal) -> FfiError {
     FfiError::Refused { refusal }
 }
 
 /// The account's REST client for a write: the cleartext rule, then a
 /// client (`NotConnected` without one).
-fn client(actor: &Actor) -> Result<RestClient, FfiError> {
+pub(super) fn client(actor: &Actor) -> Result<RestClient, FfiError> {
     actor.check_cleartext()?;
     actor.rest.clone().ok_or(FfiError::NotConnected)
 }
@@ -379,13 +473,28 @@ fn settle(actor: &mut Actor, made: Made, replies: Waiting) {
     });
 }
 
+/// Answers the callers of a creation that failed.
+fn refuse(actor: &mut Actor, callers: Vec<Caller>, e: FfiError) {
+    for c in callers {
+        c.answer(actor, Err(e.clone()), &Arrived::default());
+    }
+}
+
 /// Answers the callers of a creation or a join of `rid`.
 fn finish(actor: &mut Actor, replies: Waiting, rid: &str, r: Result<(), FfiError>) {
     if let Err(e) = &r {
         tracing::debug!(server = %actor.sid, rid, error = %e, "a creation or a join ended");
     }
     match replies {
-        Waiting::Created(reply) => answer(actor, reply, r.map(|()| rid.to_owned())),
+        Waiting::Created(list, arrived) => {
+            if r.is_ok() {
+                let (t, ws) = (&mut actor.rooms.targets, &actor.ws);
+                t.lost.retain(|l| !l.made(ws, rid));
+            }
+            for c in list {
+                c.answer(actor, r.clone().map(|()| rid), &arrived);
+            }
+        }
         Waiting::Joined(list) => {
             for w in list {
                 answer(actor, w, r.clone());
@@ -730,21 +839,56 @@ pub(super) fn create(actor: &mut Actor, room: NewRoom, reply: Reply<String>) {
     match create_request(actor, room) {
         Err(e) => answer(actor, reply, Err(e)),
         Ok((rest, private, params)) => {
-            let t = &mut actor.rooms.targets;
-            t.next += 1;
-            let seq = t.next;
-            t.creating.insert(seq, (reply, encrypted));
-            let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
-            tokio::spawn(async move {
-                let result = Box::new(make_room(&rest, private, &params).await);
-                let _ = tx.send(Done::Room(RoomDone::Target(TargetDone::Created {
-                    epoch,
-                    seq,
-                    result,
-                })));
+            start(actor, Caller::Room(reply), encrypted, None, async move {
+                let made = make_room(&rest, private, &params).await;
+                Ended {
+                    result: made.map_err(|e| failed(&e)),
+                    arrived: Arrived::default(),
+                    lost: None,
+                }
             });
         }
     }
+}
+
+/// The error of a request that makes a room: `NotConnected` for one that
+/// certainly never left.
+pub(super) fn failed(e: &rocketchat::Error) -> FfiError {
+    if never_sent(e) {
+        FfiError::NotConnected
+    } else {
+        FfiError::of_action(e)
+    }
+}
+
+/// Runs `request`, which makes a room, to its end whatever the caller does.
+pub(super) fn start(
+    actor: &mut Actor,
+    caller: Caller,
+    encrypted: bool,
+    attempt: Option<Attempt>,
+    request: impl Future<Output = Ended> + Send + 'static,
+) {
+    let t = &mut actor.rooms.targets;
+    t.next += 1;
+    let seq = t.next;
+    t.creating.insert(
+        seq,
+        Creating {
+            callers: vec![caller],
+            encrypted,
+            attempt,
+        },
+    );
+    let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
+    tokio::spawn(async move {
+        let ended = Box::new(request.await);
+        let _ = tx.send(Done::Room(RoomDone::Target(TargetDone::Created {
+            epoch,
+            seq,
+            ended,
+        })));
+    });
 }
 
 /// `channels.create` or `groups.create`, then the user's subscription. The
@@ -766,6 +910,27 @@ async fn make_room(
         Ok(None)
     };
     Ok(Made { room, sub })
+}
+
+/// The user names to add to a new room: without a leading `@`, each once.
+pub(super) fn member_names(names: &[String]) -> Result<Vec<String>, FfiError> {
+    if names.len() > MAX_MEMBERS {
+        return Err(FfiError::invalid_argument("more than 100 members"));
+    }
+    let mut members: Vec<String> = Vec::with_capacity(names.len());
+    for m in names {
+        let m = m.trim();
+        let m = m.strip_prefix('@').unwrap_or(m);
+        if m.is_empty() || m.len() > MAX_ID_LEN {
+            return Err(FfiError::invalid_argument(
+                "a member's user name is empty or longer than 255 bytes",
+            ));
+        }
+        if !members.iter().any(|x| x == m) {
+            members.push(m.to_owned());
+        }
+    }
+    Ok(members)
 }
 
 fn create_request(
@@ -790,22 +955,7 @@ fn create_request(
             "the topic is longer than 1000 characters",
         ));
     }
-    if room.members.len() > MAX_MEMBERS {
-        return Err(FfiError::invalid_argument("more than 100 members"));
-    }
-    let mut members: Vec<String> = Vec::with_capacity(room.members.len());
-    for m in &room.members {
-        let m = m.trim();
-        let m = m.strip_prefix('@').unwrap_or(m);
-        if m.is_empty() || m.len() > MAX_ID_LEN {
-            return Err(FfiError::invalid_argument(
-                "a member's user name is empty or longer than 255 bytes",
-            ));
-        }
-        if !members.iter().any(|x| x == m) {
-            members.push(m.to_owned());
-        }
-    }
+    let members = member_names(&room.members)?;
     let abilities = abilities(actor)?;
     let allowed = if room.private {
         abilities.create_private
@@ -1132,7 +1282,8 @@ impl Account {
     /// a member name empty (also `@` alone) or over 255 bytes, and for
     /// `encrypted` where it is not offered (a public channel, encryption off
     /// on the server); `NotSignedIn`; `NotConnected` before the account's first load (its
-    /// permissions are not known) or without a client; `Refused
+    /// permissions are not known), without a client, or when the request
+    /// certainly never left; `Refused
     /// { NotAllowed }` without `Abilities.create_channel` (or
     /// `create_private` for a group), and a group without `encrypted` where
     /// `Abilities.create_encrypted_forced`, before any request, or when the
@@ -1173,6 +1324,25 @@ mod tests {
         .unwrap()
     }
 
+    fn made(sub: Option<Subscription>) -> Box<Ended> {
+        Box::new(Ended {
+            result: Ok(Made {
+                room: room("r-new"),
+                sub: Ok(sub),
+            }),
+            arrived: Arrived::default(),
+            lost: None,
+        })
+    }
+
+    fn creation(reply: Reply<String>) -> Creating {
+        Creating {
+            callers: vec![Caller::Room(reply)],
+            encrypted: false,
+            attempt: None,
+        }
+    }
+
     /// A name opens the room that has it as its own; a mention also the one
     /// that is shown so.
     #[test]
@@ -1202,16 +1372,13 @@ mod tests {
         let (mut actor, _cmd_tx) = bare_actor(&app, ServerId("s1".into()), "http://127.0.0.1:1");
         actor.credentials = Some(Credentials::new("u1", "token-1"));
         let (reply, mut created) = tokio::sync::oneshot::channel();
-        actor.rooms.targets.creating.insert(1, (reply, false));
+        actor.rooms.targets.creating.insert(1, creation(reply));
         done(
             &mut actor,
             TargetDone::Created {
                 epoch: 0,
                 seq: 1,
-                result: Box::new(Ok(Made {
-                    room: room("r-new"),
-                    sub: Ok(Some(sub("r-new"))),
-                })),
+                ended: made(Some(sub("r-new"))),
             },
         );
         let (reply, mut joined_rx) = tokio::sync::oneshot::channel();
@@ -1256,16 +1423,13 @@ mod tests {
         let (mut actor, _cmd_tx) = bare_actor(&app, ServerId("s1".into()), "http://127.0.0.1:1");
         actor.credentials = Some(Credentials::new("u1", "token-1"));
         let (reply, mut created) = tokio::sync::oneshot::channel();
-        actor.rooms.targets.creating.insert(1, (reply, false));
+        actor.rooms.targets.creating.insert(1, creation(reply));
         done(
             &mut actor,
             TargetDone::Created {
                 epoch: 0,
                 seq: 1,
-                result: Box::new(Ok(Made {
-                    room: room("r-new"),
-                    sub: Ok(None),
-                })),
+                ended: made(None),
             },
         );
         rooms::flush(&mut actor);

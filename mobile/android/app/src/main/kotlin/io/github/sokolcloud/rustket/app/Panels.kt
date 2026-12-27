@@ -9,8 +9,11 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
-/** A screen over a room ([OpenPanels]): its room and kind, the key of its model ([AppCore.panels]). */
-data class PanelKey(val room: OpenRoom, val kind: PanelKind)
+/**
+ * A screen over a room ([OpenPanels]): its room and kind, and the message it is [about] (a new
+ * discussion's); the key of its model ([AppCore.panels]).
+ */
+data class PanelKey(val room: OpenRoom, val kind: PanelKind, val about: String? = null)
 
 /** The model of a screen over a room ([AppCore.panels]): ended when its screen leaves the navigation. */
 interface PanelModel {
@@ -32,12 +35,15 @@ object PanelRules {
         val room = nav.room ?: return null
         val panels = nav.panels?.takeIf { it.front && it.room == room } ?: return null
         if (nav.thread != null || nav.threadList != null || nav.search?.front == true || nav.media != null || nav.text != null || nav.accountScreen != null) return null
-        return PanelKey(room, panels.top)
+        return PanelKey(room, panels.top, panels.about(panels.top))
     }
+
+    /** The last screen over the room on screen, in front or behind it; null when it has none. */
+    fun top(nav: NavState): PanelKey? = nav.panels?.let { PanelKey(it.room, it.top, it.about(it.top)) }
 
     /** The screens over rooms on the navigation: over the room on screen, or over one under it. */
     fun liveKeys(nav: NavState): Set<PanelKey> = buildSet {
-        fun add(p: OpenPanels?) = p?.kinds?.forEach { add(PanelKey(p.room, it)) }
+        fun add(p: OpenPanels?) = p?.kinds?.forEach { add(PanelKey(p.room, it, p.about(it))) }
         add(nav.panels)
         nav.below.forEach { add(it.panels) }
     }

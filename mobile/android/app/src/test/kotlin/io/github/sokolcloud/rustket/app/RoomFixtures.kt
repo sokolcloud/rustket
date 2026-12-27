@@ -5,6 +5,9 @@ import io.github.sokolcloud.rustket.ffi.Attachment
 import io.github.sokolcloud.rustket.ffi.Author
 import io.github.sokolcloud.rustket.ffi.BlockKind
 import io.github.sokolcloud.rustket.ffi.Delivery
+import io.github.sokolcloud.rustket.ffi.DiscussionDraft
+import io.github.sokolcloud.rustket.ffi.DiscussionRow
+import io.github.sokolcloud.rustket.ffi.ParentRoom
 import io.github.sokolcloud.rustket.ffi.EmojiRef
 import io.github.sokolcloud.rustket.ffi.EncryptionBlock
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
@@ -183,10 +186,26 @@ fun roomDetails(
     dmUsername: String? = null,
     actions: RoomActions = roomActions(),
     notifications: RoomNotifications? = null,
+    discussions: Boolean = false,
+    startDiscussion: Boolean = false,
+    teamChannels: Boolean = false,
+    parent: ParentRoom? = null,
 ) = RoomDetails(
     "R", name, roomName, kind, "https://chat.example.com/avatar/room/R", topic, announcement, description, memberCount,
-    readOnly, archived, encrypted, broadcast, joined, favorite, dmUsername, notifications, actions,
+    readOnly, archived, encrypted, broadcast, joined, favorite, dmUsername, notifications,
+    actions = actions,
+    discussions = discussions,
+    startDiscussion = startDiscussion,
+    teamChannels = teamChannels,
+    parent = parent,
 )
+
+/** What the form of a new discussion in room "R" starts with. */
+fun discussionDraft(name: String = "", encrypted: Boolean = false, firstMessage: Boolean = !encrypted) =
+    DiscussionDraft(ParentRoom("R", "general"), name, encrypted, firstMessage)
+
+fun discussionRow(rid: String, name: String = "name $rid", messages: ULong = 1u, lastMs: Long? = 1_000, joined: Boolean = true) =
+    DiscussionRow(rid, name, messages, lastMs, joined)
 
 /** A room's notification settings: a room without any of its own, the account's "All messages" for phones. */
 fun roomNotifications(

@@ -109,10 +109,15 @@
     <string name="create_room_broadcast">Transmisión</string>
     <string name="create_room_broadcast_help">Solo lectura para los miembros; las respuestas van a mensajes directos</string>
     <string name="create_room_create">Crear</string>
+    <string name="create_room_discussion_name">Nombre de la discusión</string>
     <string name="create_room_dm_users">Personas</string>
     <string name="create_room_err_name_empty">Introduce un nombre</string>
     <string name="create_room_err_name_invalid">Usa letras, dígitos, \'-\', \'_\' y \'.\' sin espacios</string>
     <string name="create_room_err_name_taken">Ya existe una sala con este nombre</string>
+    <string name="create_room_first_message">Primer mensaje</string>
+    <string name="create_room_first_message_encrypted">La sala principal tiene cifrado de extremo a extremo: una discusión cifrada no puede empezar con un mensaje.</string>
+    <string name="create_room_first_message_placeholder">Opcional</string>
+    <string name="create_room_first_message_unknown">El primer mensaje se envía sin cifrar y no se sabe con certeza si la sala principal lo permite. Crea primero la discusión y escribe después en ella.</string>
     <string name="create_room_help_channel">Un canal público: cualquiera puede encontrarlo y unirse.</string>
     <string name="create_room_help_dm">Una conversación privada con una o varias personas.</string>
     <string name="create_room_help_group">Un canal privado: solo las personas invitadas pueden verlo y unirse.</string>
@@ -125,6 +130,7 @@
     <string name="create_room_name_free">El nombre está disponible</string>
     <string name="create_room_name_placeholder">p. ej. proyecto-alfa</string>
     <string name="create_room_not_allowed">No tienes permiso para crear salas en este servidor.</string>
+    <string name="create_room_parent_not_allowed">No puedes iniciar discusiones en esta sala</string>
     <string name="create_room_read_only">Solo lectura</string>
     <string name="create_room_read_only_help">Solo los propietarios y moderadores pueden publicar</string>
     <string name="create_room_topic">Tema</string>
@@ -455,10 +461,18 @@
     <string name="mobile_details_confirm_delete">¿Eliminar %1$s? La sala y todos sus mensajes se eliminarán para todos. Esta acción no se puede deshacer.</string>
     <string name="mobile_details_confirm_unarchive">¿Desarchivar %1$s? Sus miembros podrán volver a escribir en ella.</string>
     <string name="mobile_details_nothing">Todavía no hay nada aquí</string>
+    <string name="mobile_details_parent">Sala principal</string>
     <string name="mobile_details_unarchive">Desarchivar sala</string>
     <string name="mobile_details_unknown_outcome">No se sabe si se realizó. Revisa la lista de salas.</string>
     <string name="mobile_directory_ascending">Ascendente</string>
     <string name="mobile_directory_descending">Descendente</string>
+    <string name="mobile_discussion_first_unsent">El primer mensaje no se ha enviado. Espera en el campo de mensaje de la discusión.</string>
+    <string name="mobile_discussion_maybe_started">Puede que la discusión se haya iniciado de todos modos. Vuelve a intentarlo aquí con el mismo nombre: la aplicación la busca primero y no inicia otra.</string>
+    <string name="mobile_discussion_maybe_started_left">Puede que la discusión se haya iniciado de todos modos. Búscala en la lista de salas antes de volver a iniciarla.</string>
+    <string name="mobile_discussion_name_readable">La discusión se cifrará, pero su nombre no: el servidor puede leer el nombre.</string>
+    <string name="mobile_discussion_not_added">La discusión ya se había iniciado, sin: %1$s. Puedes añadirlos desde sus detalles.</string>
+    <string name="mobile_discussion_open">Abrir la discusión</string>
+    <string name="mobile_discussion_within">Discusión en %1$s</string>
     <string name="mobile_e2e_answer_first">No enviado. Primero decide en la sala si quieres escribir allí sin cifrar.</string>
     <string name="mobile_e2e_change_failed">No se pudo cambiar la contraseña E2E</string>
     <string name="mobile_e2e_change_maybe_applied">Se perdió la respuesta: puede que el cambio se haya aplicado. Prueba la nueva contraseña E2E o cámbiala de nuevo.</string>
@@ -1068,6 +1082,7 @@
     <string name="room_panel_delete">Eliminar sala</string>
     <string name="room_panel_deleted_ok">Sala eliminada</string>
     <string name="room_panel_description">Descripción</string>
+    <string name="room_panel_discussions">Discusiones</string>
     <string name="room_panel_done_ignored">%1$s está ignorado</string>
     <string name="room_panel_done_muted">%1$s ha sido silenciado</string>
     <string name="room_panel_done_removed">%1$s ha sido eliminado</string>
@@ -1168,6 +1183,7 @@
     <string name="room_panel_size_mb">MB</string>
     <string name="room_panel_starred">Mensajes destacados</string>
     <string name="room_panel_status_offline">Fuera de línea</string>
+    <string name="room_panel_team_channels">Canales del equipo</string>
     <string name="room_panel_thread">Hilo</string>
     <string name="room_panel_thread_also_send">Enviar también al canal</string>
     <string name="room_panel_thread_follow_failed">No se pudo cambiar el seguimiento del hilo</string>
@@ -1287,6 +1303,7 @@
     <string name="room_timeline_act_reply_thread">Responder en hilo</string>
     <string name="room_timeline_act_report">Denunciar</string>
     <string name="room_timeline_act_star">Destacar</string>
+    <string name="room_timeline_act_start_discussion">Iniciar una discusión</string>
     <string name="room_timeline_act_unfollow">Dejar de seguir hilo</string>
     <string name="room_timeline_act_unpin">Desfijar</string>
     <string name="room_timeline_act_unstar">Quitar destacado</string>
@@ -1424,6 +1441,18 @@
     <string name="status_menu_status">Estado</string>
     <string name="status_menu_status_text">Mensaje de estado</string>
     <string name="status_menu_text_placeholder">¿Qué estás haciendo?</string>
+    <string name="teams_discussion">Discusión</string>
+    <string name="teams_discussion_empty">Aún no hay mensajes</string>
+    <plurals name="teams_messages_count">
+        <item quantity="one">%1$d mensaje</item>
+        <item quantity="many">%1$d mensajes</item>
+        <item quantity="other">%1$d mensajes</item>
+    </plurals>
+    <string name="teams_no_discussions">No hay discusiones</string>
+    <string name="teams_no_rooms">No hay salas en este equipo</string>
+    <string name="teams_not_joined">no eres miembro</string>
+    <string name="teams_search_discussions">Buscar discusiones</string>
+    <string name="teams_search_rooms">Buscar salas</string>
     <string name="teams_team">Equipo</string>
     <string name="typing_and">%1$s y %2$s</string>
     <plurals name="typing_and_others">

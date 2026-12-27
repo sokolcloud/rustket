@@ -791,7 +791,8 @@ fn refusal_of(code: Option<&str>) -> Refusal {
         c if c.starts_with("error-password-policy-not-met") => Refusal::PasswordRejected,
         // A workspace that requires encrypted private groups: this version
         // creates none.
-        "error-encrypted-private-rooms-enforced" => Refusal::NotAllowed,
+        "error-encrypted-private-rooms-enforced"
+        | "error-encrypted-private-rooms-enforced-discussion" => Refusal::NotAllowed,
         "error-invalid-file-type" => Refusal::FileTypeNotAllowed,
         // An app installed on the server refused the file.
         "error-app-prevented" => Refusal::NotAllowed,

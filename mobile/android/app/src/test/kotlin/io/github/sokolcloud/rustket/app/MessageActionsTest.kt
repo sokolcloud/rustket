@@ -76,7 +76,7 @@ class MessageActionsTest {
             listOf(
                 MenuItem.REPLY_THREAD, MenuItem.QUOTE, MenuItem.REACTIONS, MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT, MenuItem.COPY_LINK, MenuItem.EDIT,
                 MenuItem.DELETE, MenuItem.FOLLOW, MenuItem.UNFOLLOW, MenuItem.REPORT, MenuItem.REPORT_USER, MenuItem.FORWARD, MenuItem.PIN, MenuItem.UNPIN,
-                MenuItem.STAR, MenuItem.UNSTAR, MenuItem.MARK_UNREAD,
+                MenuItem.STAR, MenuItem.UNSTAR, MenuItem.MARK_UNREAD, MenuItem.START_DISCUSSION,
             ),
             MenuRules.entries(all, hasText = true),
         )
@@ -98,14 +98,14 @@ class MessageActionsTest {
         val whole = MenuRules.entries(
             listOf(
                 MessageAction.REACT, MessageAction.QUOTE, MessageAction.COPY_LINK, MessageAction.FORWARD, MessageAction.EDIT, MessageAction.PIN,
-                MessageAction.UNSTAR, MessageAction.MARK_UNREAD, MessageAction.FOLLOW, MessageAction.REPORT, MessageAction.DELETE,
+                MessageAction.UNSTAR, MessageAction.MARK_UNREAD, MessageAction.START_DISCUSSION, MessageAction.FOLLOW, MessageAction.REPORT, MessageAction.DELETE,
             ),
             hasText = true,
         )
         assertEquals(
             listOf(
                 MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT, MenuItem.COPY_LINK, MenuItem.FORWARD, MenuItem.EDIT, MenuItem.PIN,
-                MenuItem.UNSTAR, MenuItem.MARK_UNREAD, MenuItem.FOLLOW, MenuItem.REPORT, MenuItem.DELETE,
+                MenuItem.UNSTAR, MenuItem.MARK_UNREAD, MenuItem.START_DISCUSSION, MenuItem.FOLLOW, MenuItem.REPORT, MenuItem.DELETE,
             ),
             whole,
         )

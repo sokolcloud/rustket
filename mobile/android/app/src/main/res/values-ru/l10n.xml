@@ -109,10 +109,15 @@
     <string name="create_room_broadcast">Трансляция</string>
     <string name="create_room_broadcast_help">Участники только читают, ответы — в личные сообщения</string>
     <string name="create_room_create">Создать</string>
+    <string name="create_room_discussion_name">Название обсуждения</string>
     <string name="create_room_dm_users">Люди</string>
     <string name="create_room_err_name_empty">Введите название</string>
     <string name="create_room_err_name_invalid">Используйте латинские буквы, цифры, «-», «_» и «.» без пробелов</string>
     <string name="create_room_err_name_taken">Комната с таким названием уже есть</string>
+    <string name="create_room_first_message">Первое сообщение</string>
+    <string name="create_room_first_message_encrypted">Родительская комната зашифрована сквозным шифрованием: зашифрованное обсуждение нельзя начать с сообщения.</string>
+    <string name="create_room_first_message_placeholder">Необязательно</string>
+    <string name="create_room_first_message_unknown">Первое сообщение отправляется без шифрования, а допускает ли это родительская комната, неизвестно. Сначала создайте обсуждение, затем напишите в нём.</string>
     <string name="create_room_help_channel">Публичный канал: любой может найти его и вступить.</string>
     <string name="create_room_help_dm">Личная переписка с одним или несколькими людьми.</string>
     <string name="create_room_help_group">Приватный канал: видят и вступают только приглашённые.</string>
@@ -125,6 +130,7 @@
     <string name="create_room_name_free">Название свободно</string>
     <string name="create_room_name_placeholder">например, project-alpha</string>
     <string name="create_room_not_allowed">У вас нет прав на создание комнат на этом сервере.</string>
+    <string name="create_room_parent_not_allowed">В этой комнате нельзя создавать обсуждения</string>
     <string name="create_room_read_only">Только чтение</string>
     <string name="create_room_read_only_help">Писать могут только владельцы и модераторы</string>
     <string name="create_room_topic">Тема</string>
@@ -458,10 +464,18 @@
     <string name="mobile_details_confirm_delete">Удалить %1$s? Комната и все её сообщения будут удалены для всех. Это нельзя отменить.</string>
     <string name="mobile_details_confirm_unarchive">Разархивировать %1$s? Участники снова смогут в ней писать.</string>
     <string name="mobile_details_nothing">Здесь пока ничего нет</string>
+    <string name="mobile_details_parent">Родительская комната</string>
     <string name="mobile_details_unarchive">Разархивировать комнату</string>
     <string name="mobile_details_unknown_outcome">Неизвестно, выполнено ли действие. Проверьте список комнат.</string>
     <string name="mobile_directory_ascending">По возрастанию</string>
     <string name="mobile_directory_descending">По убыванию</string>
+    <string name="mobile_discussion_first_unsent">Первое сообщение не отправлено. Оно ждёт в поле сообщения этого обсуждения.</string>
+    <string name="mobile_discussion_maybe_started">Обсуждение всё же могло быть создано. Повторите здесь же с тем же названием: приложение сначала поищет его и не создаст второе.</string>
+    <string name="mobile_discussion_maybe_started_left">Обсуждение всё же могло быть создано. Прежде чем создавать его снова, поищите его в списке комнат.</string>
+    <string name="mobile_discussion_name_readable">Обсуждение будет зашифровано, а его название нет: сервер может прочитать название.</string>
+    <string name="mobile_discussion_not_added">Обсуждение уже было создано, и в нём нет: %1$s. Добавить их можно в сведениях об обсуждении.</string>
+    <string name="mobile_discussion_open">Открыть обсуждение</string>
+    <string name="mobile_discussion_within">Обсуждение в %1$s</string>
     <string name="mobile_e2e_answer_first">Не отправлено. Сначала решите в комнате, писать ли туда без шифрования.</string>
     <string name="mobile_e2e_change_failed">Не удалось изменить пароль E2E</string>
     <string name="mobile_e2e_change_maybe_applied">Ответ не получен: пароль мог быть изменён. Попробуйте новый пароль E2E или измените его ещё раз.</string>
@@ -1090,6 +1104,7 @@
     <string name="room_panel_delete">Удалить комнату</string>
     <string name="room_panel_deleted_ok">Комната удалена</string>
     <string name="room_panel_description">Описание</string>
+    <string name="room_panel_discussions">Обсуждения</string>
     <string name="room_panel_done_ignored">%1$s игнорируется</string>
     <string name="room_panel_done_muted">%1$s заглушён</string>
     <string name="room_panel_done_removed">%1$s удалён</string>
@@ -1193,6 +1208,7 @@
     <string name="room_panel_size_mb">МБ</string>
     <string name="room_panel_starred">Отмеченные сообщения</string>
     <string name="room_panel_status_offline">Не в сети</string>
+    <string name="room_panel_team_channels">Каналы команды</string>
     <string name="room_panel_thread">Тред</string>
     <string name="room_panel_thread_also_send">Также отправить в канал</string>
     <string name="room_panel_thread_follow_failed">Не удалось изменить подписку на тред</string>
@@ -1314,6 +1330,7 @@
     <string name="room_timeline_act_reply_thread">Ответить в треде</string>
     <string name="room_timeline_act_report">Пожаловаться</string>
     <string name="room_timeline_act_star">В избранное</string>
+    <string name="room_timeline_act_start_discussion">Начать обсуждение</string>
     <string name="room_timeline_act_unfollow">Не следить за тредом</string>
     <string name="room_timeline_act_unpin">Открепить</string>
     <string name="room_timeline_act_unstar">Убрать из избранного</string>
@@ -1454,6 +1471,19 @@
     <string name="status_menu_status">Статус</string>
     <string name="status_menu_status_text">Текст статуса</string>
     <string name="status_menu_text_placeholder">Чем вы заняты?</string>
+    <string name="teams_discussion">Обсуждение</string>
+    <string name="teams_discussion_empty">Сообщений пока нет</string>
+    <plurals name="teams_messages_count">
+        <item quantity="one">%1$d сообщение</item>
+        <item quantity="few">%1$d сообщения</item>
+        <item quantity="many">%1$d сообщений</item>
+        <item quantity="other">%1$d сообщений</item>
+    </plurals>
+    <string name="teams_no_discussions">Нет обсуждений</string>
+    <string name="teams_no_rooms">В команде нет комнат</string>
+    <string name="teams_not_joined">вы не участник</string>
+    <string name="teams_search_discussions">Поиск обсуждений</string>
+    <string name="teams_search_rooms">Поиск комнат</string>
     <string name="teams_team">Команда</string>
     <string name="typing_and">%1$s и %2$s</string>
     <plurals name="typing_and_others">

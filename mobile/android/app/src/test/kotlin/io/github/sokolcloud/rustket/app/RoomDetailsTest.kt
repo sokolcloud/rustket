@@ -136,6 +136,12 @@ class RoomDetailsTest {
         assertEquals(all - DetailsEntry.MENTIONS, DetailsRules.entries(group, threads = true, search = true, call = null))
         // A preview: the stars and mentions too (a public room's exist), as the desktop.
         assertEquals(all - DetailsEntry.THREADS, DetailsRules.entries(roomDetails(joined = false), threads = false, search = true, call = null))
+        // The discussions and a team's rooms where the facade says the room has them, after the threads.
+        val with = all.flatMap { if (it == DetailsEntry.THREADS) listOf(it, DetailsEntry.DISCUSSIONS, DetailsEntry.CHANNELS) else listOf(it) }
+        assertEquals(with, DetailsRules.entries(roomDetails(discussions = true, teamChannels = true), threads = true, search = true, call = null))
+        assertEquals(with - DetailsEntry.CHANNELS, DetailsRules.entries(roomDetails(discussions = true), threads = true, search = true, call = null))
+        assertEquals(PanelKind.DISCUSSIONS, DetailsRules.panel(DetailsEntry.DISCUSSIONS))
+        assertEquals(PanelKind.CHANNELS, DetailsRules.panel(DetailsEntry.CHANNELS))
         // The video call first, where the room's header has one, also one that is not available now.
         for (offer in VideoCallOffer.entries) {
             assertEquals(listOf(DetailsEntry.CALL) + all, DetailsRules.entries(roomDetails(), threads = true, search = true, call = offer))

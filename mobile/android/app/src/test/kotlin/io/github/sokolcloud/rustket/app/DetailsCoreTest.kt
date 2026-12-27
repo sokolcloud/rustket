@@ -18,6 +18,7 @@ import io.github.sokolcloud.rustket.ffi.RoomObserver
 import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.ffi.SearchPage
 import io.github.sokolcloud.rustket.ffi.SendAvailability
+import io.github.sokolcloud.rustket.ffi.StartedDiscussion
 import io.github.sokolcloud.rustket.waitUntil
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -627,5 +628,169 @@ class DetailsCoreTest {
         val saved = core.savedNav()
         assertEquals(OpenPanels(id, "A", listOf(PanelKind.DETAILS, PanelKind.FILES)), saved.panels)
         assertFalse(saved.toString().contains("secret"))
+    }
+
+    private suspend fun form(key: PanelKey): DiscussionForm =
+        (core.panels.await("the form") { it[key] != null }[key] as DiscussionForm).also { f -> f.state.await("its draft") { it.draft != null } }
+
+    @Test
+    fun aDiscussionStartedFromTheListOpensOverItAndBackReturnsToTheListReadAgain() = runBlocking<Unit> {
+        val id = signedIn()
+        val key = OpenRoom(id, "A")
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        onScreen(id, "A")
+        val fake = room("A")
+        fake.detailsAnswer = { roomDetails(discussions = true, startDiscussion = true) }
+        core.openDetails(key)
+        core.openPanel(key, PanelKind.DISCUSSIONS)
+        waitUntil("the list") { "discussions:0" in fake.calls }
+        core.openPanel(key, PanelKind.START_DISCUSSION)
+        val f = form(PanelKey(key, PanelKind.START_DISCUSSION))
+        assertTrue("draft:null" in fake.calls)
+        f.name("plan")
+        fake.discussionsAnswer = { io.github.sokolcloud.rustket.ffi.DiscussionsPage(listOf(discussionRow("D")), 1u, null) }
+        f.create()
+        onScreen(id, "D")
+        assertEquals(1, fake.calls.count { it == "start" })
+        core.back(screen())
+        assertEquals(Screen.Panel(id, "A", PanelKind.DISCUSSIONS), screen())
+        @Suppress("UNCHECKED_CAST")
+        val list = core.panels.value[PanelKey(key, PanelKind.DISCUSSIONS)] as DiscussionsModel
+        list.state.await("the new one in it") { s -> s.hits.map { it.rid } == listOf("D") }
+        // The details name the room a discussion belongs to: it opens over it, or comes to the front when it is under it.
+        core.openFrom(OpenRoom(id, "A"), "P", "Parent")
+        onScreen(id, "P")
+        core.back(screen())
+        assertEquals(Screen.Panel(id, "A", PanelKind.DISCUSSIONS), screen())
+    }
+
+    @Test
+    fun aDiscussionStartedFromAMessageOpensOverTheRoomAndALeftFormOpensNothing() = runBlocking<Unit> {
+        val id = signedIn()
+        val key = OpenRoom(id, "A")
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        onScreen(id, "A")
+        val fake = room("A")
+        fake.draftAnswer = { discussionDraft("words of $it") }
+        core.startDiscussion(key, "m1")
+        assertEquals(Screen.Panel(id, "A", PanelKind.START_DISCUSSION, "m1"), screen())
+        val left = form(PanelKey(key, PanelKind.START_DISCUSSION, "m1"))
+        assertEquals("words of m1", left.state.value.name)
+        // Its fields are what the saved state keeps.
+        assertEquals("words of m1", core.savedNav().discussion?.name)
+        val gate = CompletableDeferred<Unit>()
+        fake.startAnswer = { gate.await(); StartedDiscussion("D", null, emptyList()) }
+        left.create()
+        waitUntil("asked") { "start" in fake.calls }
+        core.back(screen())
+        assertEquals(Screen.Room(id, "A"), screen())
+        gate.complete(Unit)
+        // A window in which it would open.
+        delay(300)
+        assertEquals(Screen.Room(id, "A"), screen())
+        fake.startAnswer = { StartedDiscussion("E", null, emptyList()) }
+        core.startDiscussion(key, "m2")
+        val f = form(PanelKey(key, PanelKind.START_DISCUSSION, "m2"))
+        assertEquals("words of m2", f.state.value.name)
+        f.create()
+        onScreen(id, "E")
+        core.back(screen())
+        assertEquals(Screen.Room(id, "A"), screen())
+    }
+
+    @Test
+    fun wordsTheDiscussionDoesNotHaveComeIntoItsComposer() = runBlocking<Unit> {
+        val id = signedIn()
+        val key = OpenRoom(id, "A")
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        onScreen(id, "A")
+        // Something is typed there already.
+        core.composer(OpenRoom(id, "D")).type("before")
+        for ((rid, words) in listOf("D" to "before\nhello", "E" to "hello")) {
+            room("A").startAnswer = { StartedDiscussion(rid, it.firstMessage, emptyList()) }
+            core.startDiscussion(key, "m-$rid")
+            val f = form(PanelKey(key, PanelKind.START_DISCUSSION, "m-$rid"))
+            f.name("plan")
+            f.first("hello")
+            f.create()
+            val session = onScreen(id, rid)
+            assertEquals(words, session.composer.state.value.text)
+            core.back(screen())
+        }
+    }
+
+    @Test
+    fun wordsOfAFormThatWasLeftAreTheDiscussionsDraftAtOnce() = runBlocking<Unit> {
+        val id = signedIn()
+        val key = OpenRoom(id, "A")
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        onScreen(id, "A")
+        val there = sheetRooms.getOrPut("D") { FakeRoom().apply { roomId = "D" } }
+        there.coreDraft = "before"
+        val gate = CompletableDeferred<Unit>()
+        room("A").startAnswer = { gate.await(); StartedDiscussion("D", it.firstMessage, emptyList()) }
+        core.startDiscussion(key, "m")
+        val f = form(PanelKey(key, PanelKind.START_DISCUSSION, "m"))
+        f.name("plan")
+        f.first("hello")
+        f.create()
+        waitUntil("asked") { "start" in room("A").calls }
+        core.back(screen())
+        gate.complete(Unit)
+        waitUntil("the core has them") { there.drafts.toList() == listOf("before\nhello") }
+        waitUntil("its handle is gone") { "detach" in there.calls }
+        assertEquals("before\nhello", core.draft(OpenRoom(id, "D")))
+        assertTrue(core.draftTold(OpenRoom(id, "D")))
+        assertEquals(Screen.Room(id, "A"), screen())
+    }
+
+    @Test
+    fun aFormOpenBeforeItsAccountIsLoadedIsFilledInOnceItIs() = runBlocking<Unit> {
+        val id = signedIn()
+        val key = OpenRoom(id, "A")
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        onScreen(id, "A")
+        val fake = room("A")
+        fake.draftAnswer = { throw FfiException.NotConnected() }
+        // The list of the test's own from here on.
+        val entry = core.accounts.value.single()
+        entry.watcher.cancel()
+        val list = entry.view.value
+        entry.viewFlow.value = list.copy(loaded = false)
+        core.startDiscussion(key, "m")
+        waitUntil("asked") { "draft:m" in fake.calls }
+        val at = PanelKey(key, PanelKind.START_DISCUSSION, "m")
+        val f = core.panels.await("the form") { it[at] != null }[at] as DiscussionForm
+        // A window in which it would give up or ask again without a reason.
+        delay(600)
+        assertNull(f.state.value.draftError)
+        assertEquals(1, fake.calls.count { it == "draft:m" })
+        fake.draftAnswer = { discussionDraft("words of $it") }
+        entry.viewFlow.value = list.copy(loaded = true)
+        assertEquals("words of m", f.state.await("its draft") { it.draft != null }.name)
+    }
+
+    @Test
+    fun aRestoredFormHasThePersonsWords() = runBlocking<Unit> {
+        val id = signedIn()
+        val key = OpenRoom(id, "A")
+        val r = Rustket.withMemorySecrets(HostLibrary.tempDirs()).also { rustkets += it }
+        val fresh = AppCore(r, debug = false, clock = { 0L }, log = {}, startCalls = calls)
+        fresh.restoreNav(
+            SavedNav(
+                id, key, null,
+                panels = OpenPanels(id, "A", listOf(PanelKind.START_DISCUSSION), about = "m"),
+                discussion = DiscussionFields("mine", listOf(Chosen("bob", "Bob")), "hello"),
+            ),
+        )
+        fresh.launch()
+        // As an activity's start: the core starts suspended (a process may be started for a push).
+        fresh.toForeground()
+        val at = PanelKey(key, PanelKind.START_DISCUSSION, "m")
+        val f = fresh.panels.await("the form") { it[at] != null }[at] as DiscussionForm
+        assertEquals(DiscussionFields("mine", listOf(Chosen("bob", "Bob")), "hello"), f.fields())
+        // And stay in what is saved next.
+        assertEquals(f.fields(), fresh.savedNav().discussion)
+        assertEquals("m", fresh.savedNav().panels?.about)
     }
 }

@@ -547,6 +547,24 @@ room_panel.files_videos
 room_panel.files_audio
 room_panel.files_texts
 room_panel.files_other
+# Room details on Android, discussions and a team's rooms: the lists and the form of a new discussion.
+room_panel.discussions
+room_panel.team_channels
+teams.discussion
+teams.discussion_empty
+teams.messages_count
+teams.no_discussions
+teams.no_rooms
+teams.not_joined
+teams.search_discussions
+teams.search_rooms
+create_room.discussion_name
+create_room.first_message
+create_room.first_message_placeholder
+create_room.first_message_encrypted
+create_room.first_message_unknown
+create_room.parent_not_allowed
+room_timeline.act_start_discussion
 # Room details on Android, people: the members and a user's card.
 room_panel.search_members
 room_panel.no_members

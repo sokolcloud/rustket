@@ -42,6 +42,7 @@ use super::reading;
 
 mod commands;
 mod details;
+mod discussions;
 mod links;
 mod lists;
 mod people;
@@ -208,7 +209,21 @@ pub(crate) enum RoomCmd {
         offset: u32,
         reply: Reply<crate::dto::search::SearchPage>,
     },
-    /// `Room.details`, `members`, `message_list`, `files` and
+    /// `Room.discussion_draft` (`discussions`).
+    DiscussionDraft {
+        handle: u64,
+        message: Option<String>,
+        reply: Reply<crate::dto::discussions::DiscussionDraft>,
+    },
+    /// `Room.create_discussion` (`discussions`). No `Debug`: its texts are
+    /// the user's.
+    CreateDiscussion {
+        handle: u64,
+        new: crate::dto::discussions::NewDiscussion,
+        reply: Reply<crate::dto::discussions::StartedDiscussion>,
+    },
+    /// `Room.details`, `members`, `message_list`, `files`, `discussions`,
+    /// `team_channels` and
     /// `Account.user_card` (`details`).
     Details(details::DetailsCmd),
     /// `Room.suggest` (`suggest`). No `Debug`: the query is the user's.
@@ -1015,6 +1030,14 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             reply,
         } => targets::open_target(actor, target, rooms, handle, shared, reply),
         RoomCmd::Create { room, reply } => targets::create(actor, room, reply),
+        RoomCmd::DiscussionDraft {
+            handle,
+            message,
+            reply,
+        } => discussions::draft(actor, handle, message.as_deref(), reply),
+        RoomCmd::CreateDiscussion { handle, new, reply } => {
+            discussions::create(actor, handle, new, reply);
+        }
         RoomCmd::Join {
             handle,
             code,

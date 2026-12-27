@@ -2,6 +2,11 @@ package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.await
 import io.github.sokolcloud.rustket.ffi.Delivery
+import io.github.sokolcloud.rustket.ffi.DiscussionDraft
+import io.github.sokolcloud.rustket.ffi.DiscussionsPage
+import io.github.sokolcloud.rustket.ffi.NewDiscussion
+import io.github.sokolcloud.rustket.ffi.RoomsQuery
+import io.github.sokolcloud.rustket.ffi.TeamChannelsPage
 import io.github.sokolcloud.rustket.ffi.EncryptionBlock
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
@@ -30,6 +35,7 @@ import io.github.sokolcloud.rustket.ffi.RoomSettingsChanges
 import io.github.sokolcloud.rustket.ffi.RoomReading
 import io.github.sokolcloud.rustket.ffi.SearchPage
 import io.github.sokolcloud.rustket.ffi.SendAvailability
+import io.github.sokolcloud.rustket.ffi.StartedDiscussion
 import io.github.sokolcloud.rustket.ffi.Suggestions
 import io.github.sokolcloud.rustket.ffi.ThreadFilter
 import io.github.sokolcloud.rustket.ffi.ThreadListObserver
@@ -253,6 +259,38 @@ class FakeRoom : RoomHandle {
         calls += "members:${query.offset}"
         check()
         return membersAnswer(query)
+    }
+
+    /** What the discussions' and the team's lists answer; recorded as "discussions:<offset>", "channels:<offset>". */
+    var discussionsAnswer: suspend (RoomsQuery) -> DiscussionsPage = { DiscussionsPage(emptyList(), 0u, null) }
+    var channelsAnswer: suspend (RoomsQuery) -> TeamChannelsPage = { TeamChannelsPage(emptyList(), 0u, null) }
+
+    override suspend fun discussions(query: RoomsQuery): DiscussionsPage {
+        calls += "discussions:${query.offset}"
+        check()
+        return discussionsAnswer(query)
+    }
+
+    override suspend fun teamChannels(query: RoomsQuery): TeamChannelsPage {
+        calls += "channels:${query.offset}"
+        check()
+        return channelsAnswer(query)
+    }
+
+    /** What a new discussion's form starts with and what makes it; recorded as "draft:<message>", "start". */
+    var draftAnswer: suspend (String?) -> DiscussionDraft = { discussionDraft() }
+    var startAnswer: suspend (NewDiscussion) -> StartedDiscussion = { StartedDiscussion("D", null, emptyList()) }
+
+    override suspend fun discussionDraft(id: String?): DiscussionDraft {
+        calls += "draft:$id"
+        check()
+        return draftAnswer(id)
+    }
+
+    override suspend fun createDiscussion(new: NewDiscussion): StartedDiscussion {
+        calls += "start"
+        check()
+        return startAnswer(new)
     }
 
     /** What the room's actions do (each call; may throw or wait); recorded as "favorite:<on>", "hide", "leave". */

@@ -6,8 +6,8 @@
 //! widgets; shared with the mobile facade.
 
 use chrono::{FixedOffset, Utc};
-use rocketchat::models::{FileItem, Message, Paginated, RoomType, UserStatus, UserSummary};
-use rocketchat::rest::RoomMembersOptions;
+use rocketchat::models::{FileItem, Message, Paginated, Room, RoomType, UserStatus, UserSummary};
+use rocketchat::rest::{Page, RoomMembersOptions, TeamRef};
 use rocketchat::{RestClient, Result};
 
 use crate::permissions;
@@ -154,6 +154,35 @@ pub async fn files(
         (!name.is_empty()).then_some(name),
         offset,
         PAGE,
+    )
+    .await
+}
+
+/// The discussions of `rid` whose name contains `text`, newest first: the
+/// messages that announce them (`chat.getDiscussions`).
+pub async fn discussions(
+    rest: RestClient,
+    rid: String,
+    text: String,
+    offset: u64,
+) -> Result<Paginated<Message>> {
+    rest.chat_get_discussions(&rid, Some(text.trim()), Page::new(offset, PAGE))
+        .await
+}
+
+/// The rooms of team `team` the user may see, its main room left out, whose
+/// name contains `text` (`teams.listRooms`).
+pub async fn team_channels(
+    rest: RestClient,
+    team: String,
+    text: String,
+    offset: u64,
+) -> Result<Paginated<Room>> {
+    rest.teams_list_rooms(
+        TeamRef::Id(&team),
+        Some(text.trim()),
+        false,
+        Page::new(offset, PAGE),
     )
     .await
 }

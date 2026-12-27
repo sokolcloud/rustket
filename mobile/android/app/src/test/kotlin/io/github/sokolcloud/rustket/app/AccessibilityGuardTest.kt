@@ -57,8 +57,9 @@ class AccessibilityGuardTest {
                 if (!one) several++
             }
         }
-        // The composer, the files' caption, the report, a new room's topic, a room's texts, the bio.
-        assertEquals(6, several)
+        // The composer, the files' caption, the report, a new room's topic, a room's texts, the bio, a new
+        // discussion's name and first message.
+        assertEquals(8, several)
         val leaves = function(ui("Common.kt"), "fun Modifier.tabLeaves(")
         assertTrue(leaves.contains("onPreviewKeyEvent"))
         assertTrue(leaves.contains("TabMove.NEXT -> focus.moveFocus(FocusDirection.Next)"))
@@ -78,7 +79,7 @@ class AccessibilityGuardTest {
                 hinted++
             }
         }
-        assertEquals(10, hinted)
+        assertEquals(11, hinted)
         // The composer says that a message is being edited.
         assertTrue(ui("RoomScreen.kt").contains(".fieldHint(value.text, if (editing != null) str(R.string.room_composer_editing) else hint)"))
         assertTrue(function(ui("Common.kt"), "fun Modifier.fieldHint(").contains("semantics { hintText = said }"))

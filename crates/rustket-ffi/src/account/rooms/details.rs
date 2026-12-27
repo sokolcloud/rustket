@@ -26,6 +26,9 @@ use crate::dto::details::{
     self as dto_details, FilesPage, FilesQuery, MembersPage, MembersQuery, MessageListKind,
     RoomDetails, UserCard, UserRef, bounded_roles,
 };
+use crate::dto::discussions::{
+    self as dto_discussions, DiscussionsPage, RoomsQuery, TeamChannelsPage,
+};
 use crate::dto::encryption;
 use crate::dto::search::{self, SearchPage};
 
@@ -55,6 +58,16 @@ pub(crate) enum DetailsCmd {
         handle: u64,
         query: FilesQuery,
         reply: Reply<FilesPage>,
+    },
+    Discussions {
+        handle: u64,
+        query: RoomsQuery,
+        reply: Reply<DiscussionsPage>,
+    },
+    TeamChannels {
+        handle: u64,
+        query: RoomsQuery,
+        reply: Reply<TeamChannelsPage>,
     },
     Card {
         who: UserRef,
@@ -88,6 +101,16 @@ enum End {
         searched: bool,
         result: Ended<Paginated<FileItem>>,
         reply: Reply<FilesPage>,
+    },
+    Discussions {
+        offset: u32,
+        result: Ended<Paginated<Message>>,
+        reply: Reply<DiscussionsPage>,
+    },
+    TeamChannels {
+        offset: u32,
+        result: Ended<Paginated<rocketchat::models::Room>>,
+        reply: Reply<TeamChannelsPage>,
     },
     Card {
         who: UserRef,
@@ -185,6 +208,50 @@ pub(super) fn handle(actor: &mut Actor, cmd: DetailsCmd) {
                     searched,
                     result,
                     reply,
+                });
+            }
+            Err(e) => {
+                let _ = reply.send(Err(e));
+            }
+        },
+        DetailsCmd::Discussions {
+            handle,
+            query,
+            reply,
+        } => match checks(actor, handle) {
+            Ok((rid, _, rest)) => {
+                let offset = query.offset;
+                let request = core::discussions(rest, rid, query.text, offset.into());
+                spawn(actor, request, reply, move |result, reply| {
+                    End::Discussions {
+                        offset,
+                        result,
+                        reply,
+                    }
+                });
+            }
+            Err(e) => {
+                let _ = reply.send(Err(e));
+            }
+        },
+        DetailsCmd::TeamChannels {
+            handle,
+            query,
+            reply,
+        } => match checks(actor, handle).and_then(|(rid, _, rest)| {
+            let team = dto_discussions::team_of(&actor.ws, &rid).map(str::to_owned);
+            let team = team.ok_or_else(|| FfiError::invalid_argument("the room is no team"))?;
+            Ok((team, rest))
+        }) {
+            Ok((team, rest)) => {
+                let offset = query.offset;
+                let request = core::team_channels(rest, team, query.text, offset.into());
+                spawn(actor, request, reply, move |result, reply| {
+                    End::TeamChannels {
+                        offset,
+                        result,
+                        reply,
+                    }
                 });
             }
             Err(e) => {
@@ -374,6 +441,28 @@ pub(super) fn done(actor: &mut Actor, done: DetailsDone) {
                 next_offset: search::next_offset(offset, page.raw_len),
             })
         }),
+        End::Discussions {
+            offset,
+            result,
+            reply,
+        } => answer(current, result, reply, list_error, |page| {
+            Ok(DiscussionsPage {
+                rows: dto_discussions::discussion_rows(ws, &page.items),
+                total: page.total,
+                next_offset: search::next_offset_of(offset, page.raw_len, page.total),
+            })
+        }),
+        End::TeamChannels {
+            offset,
+            result,
+            reply,
+        } => answer(current, result, reply, list_error, |page| {
+            Ok(TeamChannelsPage {
+                rows: dto_discussions::channel_rows(ws, url, &page.items),
+                total: page.total,
+                next_offset: search::next_offset_of(offset, page.raw_len, page.total),
+            })
+        }),
         End::Card {
             who,
             rid,
@@ -431,6 +520,18 @@ fn read_error(e: &rocketchat::Error) -> FfiError {
             refusal: Refusal::NotAllowed,
         },
         _ => FfiError::of_action(e),
+    }
+}
+
+/// The error of a list of discussions or of a team's rooms: as
+/// [`read_error`]; a private team the user is not in has no code of its own
+/// (`user-not-on-private-team`).
+fn list_error(e: &rocketchat::Error) -> FfiError {
+    match e.api_error_code() {
+        Some("user-not-on-private-team") => FfiError::Refused {
+            refusal: Refusal::NotAllowed,
+        },
+        _ => read_error(e),
     }
 }
 
@@ -574,6 +675,14 @@ mod tests {
         );
         assert_eq!(
             read_error(&api(400, Some("something secret"))),
+            refused(Refusal::Other)
+        );
+        assert_eq!(
+            list_error(&api(400, Some("user-not-on-private-team"))),
+            refused(Refusal::NotAllowed)
+        );
+        assert_eq!(
+            list_error(&api(400, Some("something secret"))),
             refused(Refusal::Other)
         );
     }

@@ -347,6 +347,9 @@ public enum L10n {
     /// Create
     public static let create_room_create = LocalizedText(key: "create_room.create", args: [])
 
+    /// Discussion name
+    public static let create_room_discussion_name = LocalizedText(key: "create_room.discussion_name", args: [])
+
     /// People
     public static let create_room_dm_users = LocalizedText(key: "create_room.dm_users", args: [])
 
@@ -358,6 +361,18 @@ public enum L10n {
 
     /// A room with this name already exists
     public static let create_room_err_name_taken = LocalizedText(key: "create_room.err_name_taken", args: [])
+
+    /// First message
+    public static let create_room_first_message = LocalizedText(key: "create_room.first_message", args: [])
+
+    /// The parent room is end-to-end encrypted: an encrypted discussion cannot start with a message.
+    public static let create_room_first_message_encrypted = LocalizedText(key: "create_room.first_message_encrypted", args: [])
+
+    /// Optional
+    public static let create_room_first_message_placeholder = LocalizedText(key: "create_room.first_message_placeholder", args: [])
+
+    /// A first message is sent unencrypted, and it is not certain that the parent room allows this. Create the discussion first, then write in it.
+    public static let create_room_first_message_unknown = LocalizedText(key: "create_room.first_message_unknown", args: [])
 
     /// A public channel: anyone can find and join it.
     public static let create_room_help_channel = LocalizedText(key: "create_room.help_channel", args: [])
@@ -394,6 +409,9 @@ public enum L10n {
 
     /// You don't have permission to create rooms on this server.
     public static let create_room_not_allowed = LocalizedText(key: "create_room.not_allowed", args: [])
+
+    /// You can't start discussions in this room
+    public static let create_room_parent_not_allowed = LocalizedText(key: "create_room.parent_not_allowed", args: [])
 
     /// Read-only
     public static let create_room_read_only = LocalizedText(key: "create_room.read_only", args: [])
@@ -1452,6 +1470,9 @@ public enum L10n {
     /// Nothing here yet
     public static let mobile_details_nothing = LocalizedText(key: "mobile.details.nothing", args: [])
 
+    /// Parent room
+    public static let mobile_details_parent = LocalizedText(key: "mobile.details.parent", args: [])
+
     /// Unarchive room
     public static let mobile_details_unarchive = LocalizedText(key: "mobile.details.unarchive", args: [])
 
@@ -1463,6 +1484,31 @@ public enum L10n {
 
     /// Descending
     public static let mobile_directory_descending = LocalizedText(key: "mobile.directory.descending", args: [])
+
+    /// The first message was not sent. It waits in the discussion's message field.
+    public static let mobile_discussion_first_unsent = LocalizedText(key: "mobile.discussion.first_unsent", args: [])
+
+    /// The discussion may have been started all the same. Try again here with the same name: the app looks for it first and starts no second one.
+    public static let mobile_discussion_maybe_started = LocalizedText(key: "mobile.discussion.maybe_started", args: [])
+
+    /// The discussion may have been started all the same. Look for it in the room list before you start it again.
+    public static let mobile_discussion_maybe_started_left = LocalizedText(key: "mobile.discussion.maybe_started_left", args: [])
+
+    /// The discussion will be encrypted, its name will not: the server can read the name.
+    public static let mobile_discussion_name_readable = LocalizedText(key: "mobile.discussion.name_readable", args: [])
+
+    /// The discussion had already been started, without: %{names}. You can add them from its details.
+    public static func mobile_discussion_not_added(names: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.discussion.not_added", args: [TextArg(name: "names", value: names.textValue)])
+    }
+
+    /// Open the discussion
+    public static let mobile_discussion_open = LocalizedText(key: "mobile.discussion.open", args: [])
+
+    /// Discussion in %{room}
+    public static func mobile_discussion_within(room: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.discussion.within", args: [TextArg(name: "room", value: room.textValue)])
+    }
 
     /// Not sent. First decide in the room whether to write there unencrypted.
     public static let mobile_e2e_answer_first = LocalizedText(key: "mobile.e2e.answer_first", args: [])
@@ -3304,6 +3350,9 @@ public enum L10n {
     /// Description
     public static let room_panel_description = LocalizedText(key: "room_panel.description", args: [])
 
+    /// Discussions
+    public static let room_panel_discussions = LocalizedText(key: "room_panel.discussions", args: [])
+
     /// %{user} is ignored
     public static func room_panel_done_ignored(user: some TextArgument) -> LocalizedText {
         LocalizedText(key: "room_panel.done_ignored", args: [TextArg(name: "user", value: user.textValue)])
@@ -3606,6 +3655,9 @@ public enum L10n {
 
     /// Offline
     public static let room_panel_status_offline = LocalizedText(key: "room_panel.status_offline", args: [])
+
+    /// Team channels
+    public static let room_panel_team_channels = LocalizedText(key: "room_panel.team_channels", args: [])
 
     /// Thread
     public static let room_panel_thread = LocalizedText(key: "room_panel.thread", args: [])
@@ -4042,6 +4094,9 @@ public enum L10n {
     /// Star
     public static let room_timeline_act_star = LocalizedText(key: "room_timeline.act_star", args: [])
 
+    /// Start a discussion
+    public static let room_timeline_act_start_discussion = LocalizedText(key: "room_timeline.act_start_discussion", args: [])
+
     /// Unfollow thread
     public static let room_timeline_act_unfollow = LocalizedText(key: "room_timeline.act_unfollow", args: [])
 
@@ -4439,6 +4494,33 @@ public enum L10n {
 
     /// What are you up to?
     public static let status_menu_text_placeholder = LocalizedText(key: "status_menu.text_placeholder", args: [])
+
+    /// Discussion
+    public static let teams_discussion = LocalizedText(key: "teams.discussion", args: [])
+
+    /// No messages yet
+    public static let teams_discussion_empty = LocalizedText(key: "teams.discussion_empty", args: [])
+
+    /// one: %{count} message
+    /// many: %{count} messages
+    public static func teams_messages_count(count: Int64) -> LocalizedText {
+        LocalizedText(key: "teams.messages_count", args: [TextArg(name: "count", value: .count(value: count))])
+    }
+
+    /// No discussions
+    public static let teams_no_discussions = LocalizedText(key: "teams.no_discussions", args: [])
+
+    /// No rooms in this team
+    public static let teams_no_rooms = LocalizedText(key: "teams.no_rooms", args: [])
+
+    /// not joined
+    public static let teams_not_joined = LocalizedText(key: "teams.not_joined", args: [])
+
+    /// Search discussions
+    public static let teams_search_discussions = LocalizedText(key: "teams.search_discussions", args: [])
+
+    /// Search rooms
+    public static let teams_search_rooms = LocalizedText(key: "teams.search_rooms", args: [])
 
     /// Team
     public static let teams_team = LocalizedText(key: "teams.team", args: [])

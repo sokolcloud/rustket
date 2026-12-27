@@ -109,10 +109,15 @@
     <string name="create_room_broadcast">Broadcast</string>
     <string name="create_room_broadcast_help">Read-only for members; replies go to direct messages</string>
     <string name="create_room_create">Create</string>
+    <string name="create_room_discussion_name">Discussion name</string>
     <string name="create_room_dm_users">People</string>
     <string name="create_room_err_name_empty">Enter a name</string>
     <string name="create_room_err_name_invalid">Use letters, digits, \'-\', \'_\' and \'.\' without spaces</string>
     <string name="create_room_err_name_taken">A room with this name already exists</string>
+    <string name="create_room_first_message">First message</string>
+    <string name="create_room_first_message_encrypted">The parent room is end-to-end encrypted: an encrypted discussion cannot start with a message.</string>
+    <string name="create_room_first_message_placeholder">Optional</string>
+    <string name="create_room_first_message_unknown">A first message is sent unencrypted, and it is not certain that the parent room allows this. Create the discussion first, then write in it.</string>
     <string name="create_room_help_channel">A public channel: anyone can find and join it.</string>
     <string name="create_room_help_dm">A private conversation with one or more people.</string>
     <string name="create_room_help_group">A private channel: only invited people can see and join it.</string>
@@ -125,6 +130,7 @@
     <string name="create_room_name_free">The name is available</string>
     <string name="create_room_name_placeholder">e.g. project-alpha</string>
     <string name="create_room_not_allowed">You don\'t have permission to create rooms on this server.</string>
+    <string name="create_room_parent_not_allowed">You can\'t start discussions in this room</string>
     <string name="create_room_read_only">Read-only</string>
     <string name="create_room_read_only_help">Only owners and moderators can post</string>
     <string name="create_room_topic">Topic</string>
@@ -452,10 +458,18 @@
     <string name="mobile_details_confirm_delete">Delete %1$s? The room and all its messages are deleted for everyone. This cannot be undone.</string>
     <string name="mobile_details_confirm_unarchive">Unarchive %1$s? Its members can write in it again.</string>
     <string name="mobile_details_nothing">Nothing here yet</string>
+    <string name="mobile_details_parent">Parent room</string>
     <string name="mobile_details_unarchive">Unarchive room</string>
     <string name="mobile_details_unknown_outcome">It is not known whether this was done. Look at the room list.</string>
     <string name="mobile_directory_ascending">Ascending</string>
     <string name="mobile_directory_descending">Descending</string>
+    <string name="mobile_discussion_first_unsent">The first message was not sent. It waits in the discussion\'s message field.</string>
+    <string name="mobile_discussion_maybe_started">The discussion may have been started all the same. Try again here with the same name: the app looks for it first and starts no second one.</string>
+    <string name="mobile_discussion_maybe_started_left">The discussion may have been started all the same. Look for it in the room list before you start it again.</string>
+    <string name="mobile_discussion_name_readable">The discussion will be encrypted, its name will not: the server can read the name.</string>
+    <string name="mobile_discussion_not_added">The discussion had already been started, without: %1$s. You can add them from its details.</string>
+    <string name="mobile_discussion_open">Open the discussion</string>
+    <string name="mobile_discussion_within">Discussion in %1$s</string>
     <string name="mobile_e2e_answer_first">Not sent. First decide in the room whether to write there unencrypted.</string>
     <string name="mobile_e2e_change_failed">The E2E password could not be changed</string>
     <string name="mobile_e2e_change_maybe_applied">The answer was lost: the change may have been applied. Try the new E2E password, or change it again.</string>
@@ -1046,6 +1060,7 @@
     <string name="room_panel_delete">Delete room</string>
     <string name="room_panel_deleted_ok">Room deleted</string>
     <string name="room_panel_description">Description</string>
+    <string name="room_panel_discussions">Discussions</string>
     <string name="room_panel_done_ignored">%1$s is ignored</string>
     <string name="room_panel_done_muted">%1$s was muted</string>
     <string name="room_panel_done_removed">%1$s was removed</string>
@@ -1143,6 +1158,7 @@
     <string name="room_panel_size_mb">MB</string>
     <string name="room_panel_starred">Starred messages</string>
     <string name="room_panel_status_offline">Offline</string>
+    <string name="room_panel_team_channels">Team channels</string>
     <string name="room_panel_thread">Thread</string>
     <string name="room_panel_thread_also_send">Also send to channel</string>
     <string name="room_panel_thread_follow_failed">Couldn\'t change thread following</string>
@@ -1260,6 +1276,7 @@
     <string name="room_timeline_act_reply_thread">Reply in thread</string>
     <string name="room_timeline_act_report">Report</string>
     <string name="room_timeline_act_star">Star</string>
+    <string name="room_timeline_act_start_discussion">Start a discussion</string>
     <string name="room_timeline_act_unfollow">Unfollow thread</string>
     <string name="room_timeline_act_unpin">Unpin</string>
     <string name="room_timeline_act_unstar">Remove star</string>
@@ -1394,6 +1411,17 @@
     <string name="status_menu_status">Status</string>
     <string name="status_menu_status_text">Status message</string>
     <string name="status_menu_text_placeholder">What are you up to?</string>
+    <string name="teams_discussion">Discussion</string>
+    <string name="teams_discussion_empty">No messages yet</string>
+    <plurals name="teams_messages_count">
+        <item quantity="one">%1$d message</item>
+        <item quantity="other">%1$d messages</item>
+    </plurals>
+    <string name="teams_no_discussions">No discussions</string>
+    <string name="teams_no_rooms">No rooms in this team</string>
+    <string name="teams_not_joined">not joined</string>
+    <string name="teams_search_discussions">Search discussions</string>
+    <string name="teams_search_rooms">Search rooms</string>
     <string name="teams_team">Team</string>
     <string name="typing_and">%1$s and %2$s</string>
     <plurals name="typing_and_others">

@@ -1447,7 +1447,9 @@ the notice.
   with row `id` now, as `MessageAction` in the desktop's menu order: `React`,
   `ReplyInThread`, `Quote`, `Reactions` (who reacted), `CopyLink`,
   `Forward`, `Edit`, `Pin` or `Unpin`, `Star` or `Unstar` (both where more
-  people starred it than a client keeps), `MarkUnread`, `Follow` or
+  people starred it than a client keeps), `MarkUnread`, `StartDiscussion`
+  (a room's handle only, a top-level message; Discussions and a team's
+  rooms, below), `Follow` or
   `Unfollow`, `Report`, `ReportUser`, `Delete`. A screen shows
   the list in the message's menu (long press) and nothing else; it asks
   again each time the menu opens, since the answer follows permissions,
@@ -2763,8 +2765,8 @@ read's error; a suspension answers it at once, a sign-out `NotSignedIn`.
   private, name, topic, members, read_only, broadcast, encrypted }` makes a
   public channel (`channels.create`) or a private group (`groups.create`,
   always sent with `extraData.encrypted` as `encrypted` says, so the
-  server's default never decides behind the switch); teams and discussions
-  are not in this version. `encrypted` for a channel, or where
+  server's default never decides behind the switch); teams are not in this
+  version, a discussion is `Room.create_discussion`. `encrypted` for a channel, or where
   `Abilities.create_encrypted` is false, is `InvalidArgument`; a group
   without it where `create_encrypted_forced` is `Refused { NotAllowed }`;
   both with no request. An encrypted group gets its first key from this
@@ -2788,7 +2790,8 @@ read's error; a suspension answers it at once, a sign-out `NotSignedIn`.
   `Server` the room may exist all the same (made, then its subscription
   could not be read within the wait, or the answer was lost): it then
   arrives in the room list, and a retry may answer `NameTaken`.
-  `NotConnected` before the first load (the abilities are not known).
+  `NotConnected` before the first load (the abilities are not known), and
+  when no connection could be made: the request never left.
 - `Room.join(code)`: joins the handle's previewed room (`rooms.join` with
   the code when given, then the user's subscription) and returns once the
   handle's published header no longer says `NotJoined` and the room is in
@@ -3131,7 +3134,8 @@ helpers are the core's `rustket_core::room_details`; the facade's part is
 `account/rooms/room_actions.rs`. Roles, muting, removing and adding
 members and the invite link are Managing a room's people, below; a room's
 settings, archiving and deleting it are A room's settings, below; the
-user's notification settings of a room are A room's notifications, below.
+user's notification settings of a room are A room's notifications, below;
+its discussions and a team's rooms are Discussions and a team's rooms.
 
 - `Room.details() -> RoomDetails`: from what the account holds, no
   request, so it answers at once, also offline. `rid`; `name` (as the room
@@ -3146,7 +3150,9 @@ user's notification settings of a room are A room's notifications, below.
   sent one); the marks `read_only`, `archived`, `encrypted`, `broadcast`;
   `joined` (false for a preview); `favorite`; `dm_username` (the partner of
   a one-to-one direct message, for `user_card(UserRef.Username …)`);
-  `notifications` (A room's notifications, below); `actions: RoomActions
+  `notifications` (A room's notifications, below); `discussions`,
+  `start_discussion`, `team_channels` and `parent` (Discussions and a team's
+  rooms, below); `actions: RoomActions
   { favorite, hide, leave }`, whether each is offered now by the desktop's
   rule (`room_action_allowed`: a member, favourites not turned off by
   `Favorite_Rooms`; leaving a channel or private group with `leave-c` or
@@ -3712,6 +3718,75 @@ rule, the form and the bodies are the core's `rustket_core::room_notify`
 - A push that was on its way when its room was muted is still shown:
   `push_note` reads a push by the config alone, without a session and
   without the account's rooms, so it does not know which are muted.
+
+#### Discussions and a team's rooms
+
+The desktop's lists (`crates/rustket/src/teams/discussions.rs`,
+`channels.rs`) and its form (`dialogs/create_room.rs`). The reads are the
+core's `rustket_core::room_details`, the rights its `permissions`; the
+facade's part is `account/rooms/discussions.rs`, records in
+`dto/discussions.rs`.
+
+- What `details` says, with no request: `discussions` (the room has a list:
+  `Discussion_enabled`, and it is neither a discussion nor an omnichannel
+  room), `start_discussion` (the user is in it and may start one: the core's
+  `can_create_discussion`), `team_channels` (a team's main room), `parent`
+  (of a discussion: `ParentRoom { rid, name }`, the name `None` while the
+  account does not know the room). Open any of these rooms with
+  `Account.open_target(Room { rid })`: one the user is not in opens as a
+  preview or says why not.
+- `Room.discussions(RoomsQuery { text, offset }) -> DiscussionsPage { rows,
+  total, next_offset }`: `chat.getDiscussions`, 25 a page, the newest
+  discussion first; `Room.team_channels(RoomsQuery) -> TeamChannelsPage`:
+  `teams.listRooms`, the public rooms of the team and the private ones the
+  user is in (all with `view-all-team-channels`), without the main room.
+  `text` filters by name on the server (trimmed, at most 256 characters; a
+  name is not encrypted, so this holds in an encrypted room too). Reads with
+  `members`' errors; pass `next_offset` on and drop a `rid` shown already. A
+  room that disappears between two pages moves the others up: the page after
+  it starts one row late, as with every list by offset; a new first page
+  shows it.
+- `MessageRow.discussion: Option<DiscussionStub { rid, messages, last_ms }>`:
+  the discussion this message announces (the server's `drid`), how many
+  messages it has and when the last one came.
+- `Room.discussion_draft(message_id) -> DiscussionDraft { parent, name,
+  encrypted, first_message }`, no request: the name is the start of the
+  message (140 characters, as the desktop's), empty for an encrypted one. A
+  discussion's name and a first message go to the server readable, so
+  `first_message` is false where the parent is encrypted, was, or is not
+  known not to be (`e2e::outgoing::takes_readable_text`): show no field
+  and say why. The desktop drops the text there; `create_discussion` refuses
+  it (`EncryptionRequired`), so that no words are lost unseen.
+- `Room.create_discussion(NewDiscussion { message_id, name, members,
+  first_message, again }) -> StartedDiscussion { rid, unsent, not_added }`:
+  `rooms.createDiscussion` in the account's actor, answered and carried on as
+  `create_room` (`NotConnected` when the request never left). The server
+  makes a second discussion for the same call sent twice, also about the same
+  message. So a same call (room, message, name) while one runs gets that
+  one's discussion, and after `RateLimited`, `Network`, `Timeout`, `Server`
+  or `Internal` the same call with `again` looks first: in
+  `chat.getDiscussions` for one of exactly that name which this user started
+  and was not in before the first try, and creates only when there is none.
+  Without `again` (a new form) it looks only until the room list has the
+  discussion of the lost call and for ten minutes at most: from then on it
+  is another one of the name. So a form sets `again` from its first such
+  answer on, whatever its later calls end with. Lost calls are remembered by
+  the process only (the last eight, gone with the sign-out): after a restart,
+  or with another name, a second one can be made.
+  The server sends the first message after it made the room, so a refusal of
+  a call with a first message may leave the discussion without it: it is
+  looked for at once, and the refusal is the answer only when there is none.
+  Nothing is sent or added a second time by itself. What of this call a
+  discussion found (or the one of the call that ran) does not have is in the
+  answer: `unsent`, the first message, when it was refused, the server counts
+  no message there or the lost call had other words; `not_added`, the people the lost
+  call did not name. Put `unsent` into the discussion's composer and say who
+  was not added. An app of the server that swallows a first message without
+  refusing it is not seen: the call answers as if it had been sent.
+- Changes for hosts: the calls, the records, `MessageAction::StartDiscussion`,
+  `MessageRow.discussion` and the four fields of `RoomDetails` are new. The
+  Android app has the screens (`mobile/android/README.md`, Discussions and a
+  team's rooms); the iPhone app has none yet.
 
 #### Suggestions while typing
 
@@ -6971,6 +7046,7 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `moderation.rs` | Reports and blocks (the reports slice): the menu's `Report`/`ReportUser` by the core's rule and `report_max_chars`; one request each for a message, its author and the card's user, with the id and the trimmed description (the bound inclusive in characters); refusals with nothing sent (empty and over-long descriptions, ids, the user's own message and id, a system message, an unknown row, another room's message, a room message on a thread's handle); a second report of the same target in flight refused (a user from a message and from the card one target); a Kotlin cancellation that does not stop a report; a sign-out answering a running report `NotSignedIn` and the target free after signing in again; a suspension (`NotConnected`, nothing sent); the server's refusals by code against a lost answer and a 502; no description in a flushed log line, an error text or a `Debug`; the card's `block` and `can_report` (the user's own card, another room, no room); block and unblock by `im.blockUser` and, before 8.6, the methods (answered once the subscription shows it, a second block joining the first, the 5-second rule's settle); a failed block (`error-invalid-room` as `NotAllowed`, by REST and by the method) changing nothing; no offer in a direct room whose record has not come (of two or three) or for an id its `uids` lacks, `member_action` refused with nothing sent; `MessageRow.collapsed` on room and thread rows by the stream (`IgnoredAuthor`, `BlockedAuthor`, its revision, own and system rows, blocked by the partner); `live.rs` `live_report_and_block` |
 | `block_person.rs` | Blocking a person from a card of any room: what the card offers (a room of three people is not theirs, the permission, the user's own card); the ignoring, then the block, each answered once the state shows it, a second tap joining; the direct room made with the present user name and its members checked, then hidden while it is empty; every way to end halfway and the next call that finishes it; the methods before 8.6; a caller that leaves, a sign-out between the steps |
 | `room_notify.rs` | A room's notification settings: what the subscription holds shown, an unknown value as none and the account's default beside; a save naming only the fields that differ, nothing asked when none does; refusals, an answer cut off and a server error each with its error and the settings unchanged; a change from elsewhere during a call standing; calls in the order made; the room left meanwhile; a suspension meanwhile |
+| `discussions.rs` | Discussions and a team's rooms: pages, search and a room gone between two pages; the refusals of the reads, a private team; what the details offer by right, setting and kind, a discussion's parent; the row that announces one; the draft's name and an encrypted parent without a first message; a creation refused, two calls at once making one, a lost answer found by the same call and one that did not arrive made then, what the found one lacks told and not sent, a first message refused after the room was made, a lost call forgotten by a new call once its discussion is listed and after ten minutes, no connection (`NotConnected`, nothing sent), a missing subscription, a sign-out in between |
 | `settings.rs` | A room's settings: what is offered and locked by role (owner, moderator, plain member, an administrator) and room (a channel, a private group, a direct message, a team's main room, a broadcast room, a default room, an archived room, a topic the facade shows cut), with nothing asked; each field alone and several together (the request's body, the answer only after the stream's room and, for the name and the type, the subscription; `settings` showing it; a type change keeping the handle); nothing sent for an unchanged field, a value the facade shows normalised, a locked field with its value, no field; a locked field that differs, archiving and deleting not offered, bad names and texts over the bounds refused with nothing asked; the dev server's refusals by code (`tests/fixtures/f11/`: name taken, name invalid, not allowed, not authorized, a room gone), a rate limit, a 500 without its text, an answer lost after the request (asked once), a connection never made (`NotConnected`, nothing sent); archive and unarchive (out of the room list and back, the handle going on); a delete ending every handle of the room once with `Gone` before its answer; the 5-second bound applying the change (also a delete) and a newer copy standing; the room's queue (a save behind a favourite, two archivings sharing one request, a delete behind them, a second save with nothing left to send); a Kotlin cancellation; a suspension and a sign-out |
 | `commands.rs` | `Room.run_command` (the input slice): a built-in command run as the desktop runs it (the list loaded once, `commands.run` with the name in lower case and without its slash, the parameters trimmed, the room, a fresh 17-character trigger id; the call answering only after the server, held behind the gate), on a thread's handle with `tmid`; every refusal with nothing sent (not a command, over 1 MiB, over the server's limit, unknown, an app's, without the permission, a 300-byte name, a read-only and an encrypted room, `detach`; an encrypted room whose server allows unencrypted messages and a room known only by its subscription, both `EncryptionRequired`; a room encrypted while the call waits for the list, `EncryptionRequired` at its turn; a thread's handle after threads were turned off, `Refused { ThreadsOff }`); the list loaded on demand, an empty list and a failed load as the call's error and tried again at once, a suggestion's load waited for; the server's refusals by code with no server text and no parameter in an error or a log line; a Kotlin cancellation that does not stop the command; two calls on one room in turn while another room's runs; a sign-out (`NotSignedIn` for a running, a queued and a list-waiting call) and a suspension (`NotConnected` for the queued call, the running one answered as usual) |
 | `suggest.rs` | `Room.suggest` and `apply_suggestion` (the input slice): each trigger at a cursor in UTF-16 units with non-ASCII text before it and inside a surrogate pair; `/` only at the text's start; the local answer with nothing loaded (`pending`, one load for many calls) and after the load (the core's ranking, `@all`/`@here` by the room's rule, real names); `ask_server` merging the server's users and rooms without duplicates, cut to ten; a cancelled call (its query dropped, the load still kept); a failed members load tried again after the 15-second pause, an empty list kept five minutes; a call parked for one room's members not answered by another room's load; at most 64 rooms' members kept; the commands by permission, their retry pause and their i18n keys apart (`hint_key`, `subtitle_key`); emoji with the server's own first; a long room name that takes none of the ten places; nothing where the composer may not send; a direct message's members by its type; a thread suggesting for its room; the bounds; a sign-out (waiting calls `NotSignedIn`, a load in flight dropped, nothing kept for the next login) and a suspension (`NotConnected`, a query in flight dropped); no text in a log line or `Debug` |
@@ -8949,8 +9025,7 @@ again comes with another `viewing`, which asks for the rows on screen
     lazy list).
 
 - Find slice: the iOS app uses none of it yet. Not in this
-  version: making teams and discussions (`teams.create`,
-  `rooms.createDiscussion`) and encrypted rooms. Message search in a
+  version: making teams (`teams.create`) and encrypted rooms. Message search in a
   room came with the search slice (below); across rooms it is not there
   yet. A preview is dropped by a full
   load unless the room's stream touched it after the load started (the

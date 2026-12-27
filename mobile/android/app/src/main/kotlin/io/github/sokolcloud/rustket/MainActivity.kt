@@ -68,6 +68,7 @@ import io.github.sokolcloud.rustket.app.NewKind
 import io.github.sokolcloud.rustket.app.OldAndroidRules
 import io.github.sokolcloud.rustket.app.OpenNew
 import io.github.sokolcloud.rustket.app.OpenRoom
+import io.github.sokolcloud.rustket.app.DiscussionFields
 import io.github.sokolcloud.rustket.app.OpenPanels
 import io.github.sokolcloud.rustket.app.OpenSearch
 import io.github.sokolcloud.rustket.app.PanelKind
@@ -409,6 +410,12 @@ class MainActivity : ComponentActivity() {
         }
         // The room's settings form on top: the user's edits (the form's own field texts), nothing else of the room.
         nav.settings?.let { e -> putSettings(outState, e) }
+        nav.discussion?.let { f ->
+            outState.putString(KEY_DISCUSSION_NAME, f.name)
+            outState.putString(KEY_DISCUSSION_FIRST, f.first)
+            outState.putStringArray(KEY_DISCUSSION_MEMBERS, f.members.map { it.username }.toTypedArray())
+            outState.putStringArray(KEY_DISCUSSION_MEMBER_TITLES, f.members.map { it.title }.toTypedArray())
+        }
         // The same of the thread on screen, which has a composer of its own.
         nav.thread?.let { t ->
             outState.putString(KEY_THREAD_DRAFT, DraftRules.forSavedState(core.threadDraft(t)))
@@ -420,12 +427,13 @@ class MainActivity : ComponentActivity() {
     private fun putPanels(outState: Bundle, prefix: String, panels: OpenPanels) {
         outState.putStringArray("$prefix$PANELS", panels.kinds.map { it.name }.toTypedArray())
         outState.putBoolean("$prefix$PANELS_FRONT", panels.front)
+        panels.about?.let { outState.putString("$prefix$PANELS_ABOUT", it) }
     }
 
     private fun readPanels(state: Bundle, prefix: String, room: OpenRoom): OpenPanels? {
         val kinds = state.getStringArray("$prefix$PANELS")?.mapNotNull { k -> PanelKind.entries.firstOrNull { it.name == k } }.orEmpty()
         if (kinds.isEmpty()) return null
-        return OpenPanels(room.serverId, room.rid, kinds, state.getBoolean("$prefix$PANELS_FRONT", true))
+        return OpenPanels(room.serverId, room.rid, kinds, state.getBoolean("$prefix$PANELS_FRONT", true), state.getString("$prefix$PANELS_ABOUT"))
     }
 
     private fun readLayers(state: Bundle, server: String, below: List<String>): List<SavedLayer> = below.mapIndexedNotNull { i, rid ->
@@ -496,6 +504,7 @@ class MainActivity : ComponentActivity() {
             searchAll = state.getString(KEY_SEARCH_ALL),
             searchAllText = state.getString(KEY_SEARCH_ALL_TEXT),
             settings = readSettings(state),
+            discussion = readDiscussion(state),
             appSettings = state.getString(KEY_APP_SETTINGS),
             profile = state.getString(KEY_PROFILE),
             picture = readPicture(state),
@@ -532,6 +541,13 @@ class MainActivity : ComponentActivity() {
             hideSystemMessages = flag(KEY_EDIT_HIDE_SYSTEM),
         )
         return e.takeUnless { it.isEmpty }
+    }
+
+    private fun readDiscussion(state: Bundle): DiscussionFields? {
+        val name = state.getString(KEY_DISCUSSION_NAME) ?: return null
+        val titles = state.getStringArray(KEY_DISCUSSION_MEMBER_TITLES).orEmpty()
+        val members = state.getStringArray(KEY_DISCUSSION_MEMBERS).orEmpty().mapIndexed { i, u -> Chosen(u, titles.getOrNull(i) ?: u) }
+        return DiscussionFields(name, members, state.getString(KEY_DISCUSSION_FIRST).orEmpty())
     }
 
     private fun readCreate(state: Bundle): OpenNew? {
@@ -772,6 +788,7 @@ private const val KEY_SEARCH_ALL_TEXT = "nav.search_all.text"
 // Under "nav." for the room on screen, "nav.below.<i>." for a room under it.
 private const val PANELS = "panels"
 private const val PANELS_FRONT = "panels.front"
+private const val PANELS_ABOUT = "panels.about"
 private const val SEARCH_FRONT = "search.front"
 private const val SEARCH_TEXT = "search.text"
 private const val KEY_THREAD = "nav.thread"
@@ -793,6 +810,10 @@ private const val KEY_NEW_MEMBER_TITLES = "nav.new.member_titles"
 private const val KEY_NEW_READ_ONLY = "nav.new.read_only"
 private const val KEY_NEW_BROADCAST = "nav.new.broadcast"
 private const val KEY_NEW_ENCRYPTED = "nav.new.encrypted"
+private const val KEY_DISCUSSION_NAME = "nav.discussion.name"
+private const val KEY_DISCUSSION_FIRST = "nav.discussion.first"
+private const val KEY_DISCUSSION_MEMBERS = "nav.discussion.members"
+private const val KEY_DISCUSSION_MEMBER_TITLES = "nav.discussion.member_titles"
 private const val KEY_EDIT_NAME = "nav.edit.name"
 private const val KEY_EDIT_TOPIC = "nav.edit.topic"
 private const val KEY_EDIT_ANNOUNCEMENT = "nav.edit.announcement"

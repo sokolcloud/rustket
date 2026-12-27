@@ -59,17 +59,34 @@ enum class PanelKind {
     EDIT,
     /** The room's notification settings, over the details (whose model it shares). */
     NOTIFICATIONS,
+    /** The room's discussions, over the details. */
+    DISCUSSIONS,
+    /** The rooms of a team, over its main room's details. */
+    CHANNELS,
+    /** The form of a new discussion: over the list of discussions, or over the room for one of its messages. */
+    START_DISCUSSION,
 }
 
 /**
  * The screens over room [rid] of account [serverId] ([NavState.panels]), the first opened first:
  * the last is on screen, Back returns to the one before it. [front]: they are on screen; false
  * while a message one of them led to is shown in the room under them (Back from the room brings
- * them back as they were). Never empty.
+ * them back as they were). Never empty. [about]: the message a new discussion starts from
+ * ([PanelKind.START_DISCUSSION]), null for one without.
  */
-data class OpenPanels(val serverId: String, val rid: String, val kinds: List<PanelKind>, val front: Boolean = true) {
+data class OpenPanels(val serverId: String, val rid: String, val kinds: List<PanelKind>, val front: Boolean = true, val about: String? = null) {
     val room: OpenRoom get() = OpenRoom(serverId, rid)
     val top: PanelKind get() = kinds.last()
+
+    /** What the screen [kind] is about. */
+    fun about(kind: PanelKind): String? = about.takeIf { kind == PanelKind.START_DISCUSSION }
+
+    /** Without the last screen, or null when none is left. */
+    fun popped(): OpenPanels? = with(kinds.dropLast(1))
+
+    /** With [left] only, or null when none is left. */
+    fun with(left: List<PanelKind>): OpenPanels? =
+        if (left.isEmpty()) null else copy(kinds = left, about = about.takeIf { PanelKind.START_DISCUSSION in left })
 }
 
 /**
@@ -204,6 +221,8 @@ data class SavedNav(
     val searchAllText: String? = null,
     /** The user's edits in the settings form over [room] ([PanelKind.EDIT] on top of [panels]): the form's own field texts only. */
     val settings: SettingsEdits? = null,
+    /** What the form of a new discussion over [room] holds ([PanelKind.START_DISCUSSION] on top of [panels]). */
+    val discussion: DiscussionFields? = null,
     /** The app's settings over [accountScreen] ([NavState.appSettings]). */
     val appSettings: String? = null,
     /** The own profile's screen over [accountScreen] ([NavState.profile]); never its edits. */
@@ -232,6 +251,7 @@ data class SavedNav(
             searchAllText: String? = null,
             settings: SettingsEdits? = null,
             picture: SavedPicture? = null,
+            discussion: DiscussionFields? = null,
         ): SavedNav {
             val top = nav.room?.takeIf { !preview }
             val under = nav.below.map { it.room }.filter { it !in previews }
@@ -262,6 +282,7 @@ data class SavedNav(
                 searchAllText?.takeIf { nav.searchAll != null },
                 // Only for the form on top of the room's screens, and only what differs.
                 settings?.takeIf { panels?.top == PanelKind.EDIT && !it.isEmpty },
+                discussion?.takeIf { panels?.top == PanelKind.START_DISCUSSION },
                 appSettings = nav.appSettings?.takeIf { it == nav.accountScreen },
                 profile = nav.profile?.takeIf { it == nav.accountScreen },
                 picture = picture?.takeIf { top != null },
@@ -346,7 +367,7 @@ sealed interface Screen {
     }
 
     /** A screen of the room's details over its room ([OpenPanels]): the details, or a list reached from them. */
-    data class Panel(val serverId: String, val rid: String, val kind: PanelKind) : Screen {
+    data class Panel(val serverId: String, val rid: String, val kind: PanelKind, val about: String? = null) : Screen {
         val room: OpenRoom get() = OpenRoom(serverId, rid)
     }
 
@@ -701,12 +722,24 @@ object ScreenRules {
     }
 
     /**
+     * [nav] with the form of a discussion about message [id] over [room], while the room's own
+     * timeline is on screen (the message's menu): it takes the
+     * place of the details left behind the room, as [openDetails]; Back returns to the message.
+     */
+    fun startDiscussion(nav: NavState, room: OpenRoom, id: String): NavState =
+        if (!pageOver(nav, room, null)) {
+            nav
+        } else {
+            nav.copy(panels = OpenPanels(room.serverId, room.rid, listOf(PanelKind.START_DISCUSSION), about = id))
+        }
+
+    /**
      * [nav] with the screen [kind] over [room]'s details closed wherever it is (a form that is
      * done): on top, under another of the room's screens, or in a layer under another room.
      */
     fun closePanel(nav: NavState, room: OpenRoom, kind: PanelKind): NavState {
         fun drop(p: OpenPanels?): OpenPanels? =
-            if (p == null || p.room != room || kind !in p.kinds) p else p.kinds.filter { it != kind }.takeIf { it.isNotEmpty() }?.let { p.copy(kinds = it) }
+            if (p == null || p.room != room || kind !in p.kinds) p else p.with(p.kinds.filter { it != kind })
         if (drop(nav.panels) == nav.panels && nav.below.none { drop(it.panels) != it.panels }) return nav
         return nav.copy(panels = drop(nav.panels), below = nav.below.map { l -> l.copy(panels = drop(l.panels)) })
     }
@@ -800,7 +833,7 @@ object ScreenRules {
                     ?.let { Screen.Thread(id, it.rid, it.id, it.tmid) }
                     ?: nav.threadList?.takeIf { it.room == nav.room }?.let { Screen.ThreadList(id, it.rid) }
                     ?: nav.search?.takeIf { it.front && it.room == nav.room }?.let { Screen.Search(id, it.rid) }
-                    ?: nav.panels?.takeIf { it.front && it.room == nav.room }?.let { Screen.Panel(id, it.rid, it.top) }
+                    ?: nav.panels?.takeIf { it.front && it.room == nav.room }?.let { Screen.Panel(id, it.rid, it.top, it.about(it.top)) }
                     ?: Screen.Room(id, nav.room.rid)
                 nav.opening?.serverId == id -> Screen.Opening(id, nav.opening)
                 nav.searchAll == id -> Screen.SearchAll(id)
@@ -829,7 +862,7 @@ object ScreenRules {
             else -> pop(nav) ?: nav.copy(room = null, thread = null, threadList = null)
         }
         // The list or the details before it, else the room as it was.
-        is Screen.Panel -> nav.copy(panels = nav.panels?.let { it.copy(kinds = it.kinds.dropLast(1)) })
+        is Screen.Panel -> nav.copy(panels = nav.panels?.popped())
         // The search closes: its room as it was.
         is Screen.Search -> nav.copy(search = null)
         is Screen.Opening -> pop(nav) ?: nav.copy(opening = null)

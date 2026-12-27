@@ -334,7 +334,10 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   saves, a restored form, the saved state and no text in a `toString`), `RoomNotifyTest`
   (a room's notification settings: the word and the entry, a change shown at once, kept once saved
   and taken back with its sentence, changes made while one runs, also from a closed screen, a change
-  from elsewhere), `RoomAdminActionsTest`
+  from elsewhere), `DiscussionsTest`
+  (a room's discussions and a team's rooms: pages, search, failures; the form of a new one: its
+  fields, one call per tap, no first message where none may go, each failure's sentence, left while
+  it runs, its place on the navigation and in the saved state), `RoomAdminActionsTest`
   (archive, unarchive and delete offered by the record and only on the details, their
   confirmations and buttons, busy while running, each outcome's sentence), `SettingsCoreTest`
   (`AppCore` over the REST stub: the form saved on the room's handle and closed after `Ok`, Back
@@ -456,7 +459,8 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   in one line, with pictures (`UnreadBarScreenTest`), the encryption banner of each kind in one row, with
   pictures (`EncryptionBannerScreenTest`), the questions before a sign-out and a removal, with pictures
   (`LeaveDialogTest`), a room's notification settings 320 dp wide in five languages, with pictures
-  (`RoomNotifyScreenTest`), the real picture process (`PictureServiceTest`: its pixels
+  (`RoomNotifyScreenTest`), the lists of discussions and of a team's rooms and the form of a new
+  discussion the same way (`DiscussionsScreenTest`), the real picture process (`PictureServiceTest`: its pixels
   against a decode in the app, the viewer's and the send sheet's too, what it cannot reach, and that
   its crash, hang, memory or lie ends only itself; `ObedientPictureService` of the debug build does
   those on a word), a TLS handshake with a
@@ -629,7 +633,8 @@ state does not, nor does the direct message's screen (the room list shows). A fo
 before its account is back gets its model once the account is there, and its name is checked
 once the account is signed in again.
 
-Not there yet: teams and discussions, and encrypted rooms.
+A discussion is started from its room (Discussions and a team's rooms, below). Not there yet:
+making teams.
 
 ## Showing a message
 
@@ -1003,6 +1008,40 @@ above.
 The room list's sheet (Room details, above) has the switch as "Mute" or "Unmute", after the
 favourite; the row's muted mark follows the facade's list. A failure is the sheet's own line, as an
 action's. A notification of the room that is shown already stays until the room is read.
+
+## Discussions and a team's rooms
+
+The details have "Discussions" where `RoomDetails.discussions` says so and, of a team's main room,
+"Team channels" (`team_channels`); a discussion's own details name its parent room above the
+entries, and a tap leads there. Both lists (`PanelKind.DISCUSSIONS`, `CHANNELS`;
+`app/Discussions`, `ui/Discussions`) are a `Pager` as the room's files: the search field, 25 rows a
+page, a pull to ask again, a failure with "Retry". A discussion's row says how many messages it has
+and when the last came, a team's room whether it is private and its members, both "not joined"
+where the user is not in it. A tap opens the room over the list as a link does
+(`AppCore.openFrom`): one the user is not in as the preview they may join. The same tap is under
+the message that announces a discussion (`DiscussionStubLine`) and brings back a room that is
+already under the one on screen.
+
+"Start a discussion" stands at the top of the list where `start_discussion` allows it and in a
+message's menu (`MessageAction.StartDiscussion`). The form (`PanelKind.START_DISCUSSION`,
+`DiscussionForm`) is a panel over the list, or alone over the room for a message, whose id is
+`OpenPanels.about`, part of the panel's key: Back returns to where it was opened. The name comes
+from `discussion_draft`; people are added with the picker; the first message's field gives way to
+the reason where none may be sent (an encrypted parent: its discussion is encrypted too, and the
+form says that its name is not). "Create" takes one tap, runs in the app's scope and, once the
+facade answered, closes the form and opens the discussion over what was under it; a form left
+meanwhile opens nothing, and its failure is a notice. After an answer that did not arrive the
+sentence says that the discussion may be there and that the same name finds it from this form
+(docs/mobile.md, `create_discussion`; from then on the form's calls say that they ask again); the
+notice of a form left says to look in the room list first. Of a discussion that was there
+already, or whose first message the server refused, the words it does not have come into its
+composer, behind what is typed there (`Composer.add`), and a notice names who was not added. For a
+form left a notice says where the words are, and the core keeps them as the room's draft at once. The
+fields survive a rotation and a process death, after which the form waits until its account is
+loaded and is then filled in by itself (`SavedNav.discussion`; no
+first message where none may be sent).
+
+Not there yet: adding a room to a team or taking one out.
 
 ## Managing a room's people
 

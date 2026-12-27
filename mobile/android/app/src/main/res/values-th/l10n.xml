@@ -109,10 +109,15 @@
     <string name="create_room_broadcast">กระจายข่าว</string>
     <string name="create_room_broadcast_help">สมาชิกอ่านได้อย่างเดียว การตอบกลับจะไปที่ข้อความส่วนตัว</string>
     <string name="create_room_create">สร้าง</string>
+    <string name="create_room_discussion_name">ชื่อการสนทนา</string>
     <string name="create_room_dm_users">ผู้คน</string>
     <string name="create_room_err_name_empty">ป้อนชื่อ</string>
     <string name="create_room_err_name_invalid">ใช้ตัวอักษร ตัวเลข \'-\' \'_\' และ \'.\' โดยไม่มีช่องว่าง</string>
     <string name="create_room_err_name_taken">มีห้องชื่อนี้อยู่แล้ว</string>
+    <string name="create_room_first_message">ข้อความแรก</string>
+    <string name="create_room_first_message_encrypted">ห้องหลักเข้ารหัสแบบต้นทางถึงปลายทาง: การสนทนาที่เข้ารหัสไม่สามารถเริ่มด้วยข้อความได้</string>
+    <string name="create_room_first_message_placeholder">ไม่บังคับ</string>
+    <string name="create_room_first_message_unknown">ข้อความแรกจะถูกส่งแบบไม่เข้ารหัส และยังไม่แน่ชัดว่าห้องหลักยอมให้ทำเช่นนั้นหรือไม่ ให้สร้างการสนทนาก่อน แล้วค่อยเขียนในนั้น</string>
     <string name="create_room_help_channel">ช่องสาธารณะ: ทุกคนค้นหาและเข้าร่วมได้</string>
     <string name="create_room_help_dm">บทสนทนาส่วนตัวกับคนหนึ่งคนหรือมากกว่า</string>
     <string name="create_room_help_group">ช่องส่วนตัว: เฉพาะผู้ที่ได้รับเชิญเท่านั้นที่เห็นและเข้าร่วมได้</string>
@@ -125,6 +130,7 @@
     <string name="create_room_name_free">ชื่อนี้ใช้ได้</string>
     <string name="create_room_name_placeholder">เช่น project-alpha</string>
     <string name="create_room_not_allowed">คุณไม่มีสิทธิ์สร้างห้องบนเซิร์ฟเวอร์นี้</string>
+    <string name="create_room_parent_not_allowed">คุณเริ่มการสนทนาในห้องนี้ไม่ได้</string>
     <string name="create_room_read_only">อ่านอย่างเดียว</string>
     <string name="create_room_read_only_help">เฉพาะเจ้าของและผู้ดูแลเท่านั้นที่โพสต์ได้</string>
     <string name="create_room_topic">หัวข้อ</string>
@@ -449,10 +455,18 @@
     <string name="mobile_details_confirm_delete">ลบ %1$s ใช่ไหม ห้องและข้อความทั้งหมดจะถูกลบสำหรับทุกคน การดำเนินการนี้ไม่สามารถย้อนกลับได้</string>
     <string name="mobile_details_confirm_unarchive">ยกเลิกการเก็บถาวร %1$s ใช่ไหม สมาชิกจะเขียนข้อความในห้องนี้ได้อีกครั้ง</string>
     <string name="mobile_details_nothing">ยังไม่มีอะไรที่นี่</string>
+    <string name="mobile_details_parent">ห้องหลัก</string>
     <string name="mobile_details_unarchive">ยกเลิกการเก็บถาวรห้อง</string>
     <string name="mobile_details_unknown_outcome">ไม่ทราบว่าดำเนินการสำเร็จหรือไม่ โปรดดูที่รายการห้อง</string>
     <string name="mobile_directory_ascending">จากน้อยไปมาก</string>
     <string name="mobile_directory_descending">จากมากไปน้อย</string>
+    <string name="mobile_discussion_first_unsent">ข้อความแรกยังไม่ได้ส่ง และรออยู่ในช่องข้อความของการสนทนา</string>
+    <string name="mobile_discussion_maybe_started">การสนทนาอาจเริ่มขึ้นแล้ว ลองอีกครั้งที่นี่ด้วยชื่อเดิม: แอปจะค้นหาก่อนและจะไม่เริ่มซ้ำ</string>
+    <string name="mobile_discussion_maybe_started_left">การสนทนาอาจเริ่มขึ้นแล้ว ค้นหาในรายการห้องก่อนเริ่มอีกครั้ง</string>
+    <string name="mobile_discussion_name_readable">การสนทนาจะถูกเข้ารหัส แต่ชื่อจะไม่ถูกเข้ารหัส: เซิร์ฟเวอร์อ่านชื่อได้</string>
+    <string name="mobile_discussion_not_added">การสนทนาเริ่มไว้แล้วโดยไม่มี: %1$s คุณเพิ่มพวกเขาได้จากรายละเอียดของการสนทนา</string>
+    <string name="mobile_discussion_open">เปิดการสนทนา</string>
+    <string name="mobile_discussion_within">การสนทนาใน %1$s</string>
     <string name="mobile_e2e_answer_first">ยังไม่ได้ส่ง โปรดตัดสินใจในห้องก่อนว่าจะเขียนที่นั่นแบบไม่เข้ารหัสหรือไม่</string>
     <string name="mobile_e2e_change_failed">ไม่สามารถเปลี่ยนรหัสผ่าน E2E ได้</string>
     <string name="mobile_e2e_change_maybe_applied">ไม่ได้รับคำตอบ: การเปลี่ยนอาจมีผลแล้ว ลองใช้รหัสผ่าน E2E ใหม่ หรือเปลี่ยนอีกครั้ง</string>
@@ -1024,6 +1038,7 @@
     <string name="room_panel_delete">ลบห้อง</string>
     <string name="room_panel_deleted_ok">ลบห้องแล้ว</string>
     <string name="room_panel_description">คำอธิบาย</string>
+    <string name="room_panel_discussions">การสนทนา</string>
     <string name="room_panel_done_ignored">เพิกเฉย %1$s แล้ว</string>
     <string name="room_panel_done_muted">ปิดเสียง %1$s แล้ว</string>
     <string name="room_panel_done_removed">นำ %1$s ออกแล้ว</string>
@@ -1118,6 +1133,7 @@
     <string name="room_panel_size_mb">MB</string>
     <string name="room_panel_starred">ข้อความที่ติดดาว</string>
     <string name="room_panel_status_offline">ออฟไลน์</string>
+    <string name="room_panel_team_channels">ช่องของทีม</string>
     <string name="room_panel_thread">เธรด</string>
     <string name="room_panel_thread_also_send">ส่งไปยังช่องด้วย</string>
     <string name="room_panel_thread_follow_failed">ไม่สามารถเปลี่ยนการติดตามเธรดได้</string>
@@ -1233,6 +1249,7 @@
     <string name="room_timeline_act_reply_thread">ตอบกลับในเธรด</string>
     <string name="room_timeline_act_report">รายงาน</string>
     <string name="room_timeline_act_star">ติดดาว</string>
+    <string name="room_timeline_act_start_discussion">เริ่มการสนทนา</string>
     <string name="room_timeline_act_unfollow">เลิกติดตามเธรด</string>
     <string name="room_timeline_act_unpin">เลิกปักหมุด</string>
     <string name="room_timeline_act_unstar">เอาดาวออก</string>
@@ -1364,6 +1381,16 @@
     <string name="status_menu_status">สถานะ</string>
     <string name="status_menu_status_text">ข้อความสถานะ</string>
     <string name="status_menu_text_placeholder">กำลังทำอะไรอยู่</string>
+    <string name="teams_discussion">การสนทนา</string>
+    <string name="teams_discussion_empty">ยังไม่มีข้อความ</string>
+    <plurals name="teams_messages_count">
+        <item quantity="other">%1$d ข้อความ</item>
+    </plurals>
+    <string name="teams_no_discussions">ไม่มีการสนทนา</string>
+    <string name="teams_no_rooms">ไม่มีห้องในทีมนี้</string>
+    <string name="teams_not_joined">ยังไม่ได้เข้าร่วม</string>
+    <string name="teams_search_discussions">ค้นหาการสนทนา</string>
+    <string name="teams_search_rooms">ค้นหาห้อง</string>
     <string name="teams_team">ทีม</string>
     <string name="typing_and">%1$s และ %2$s</string>
     <plurals name="typing_and_others">

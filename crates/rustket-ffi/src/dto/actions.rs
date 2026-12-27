@@ -68,6 +68,10 @@ pub enum MessageAction {
     /// leave the room. Offered on room handles only, on someone else's
     /// message, not in an omnichannel room.
     MarkUnread,
+    /// Start a discussion from the message: `Room.discussion_draft(id)`,
+    /// ask for the name, then `Room.create_discussion`. Offered on room
+    /// handles only, on a top-level message.
+    StartDiscussion,
 }
 
 /// The users who reacted to a message, by reaction (`Room.who_reacted`).
