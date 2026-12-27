@@ -726,6 +726,7 @@ pub(super) fn done(actor: &mut Actor, done: SessionDone) {
             // Else older than what a sync started since brings.
             if owed_is_current(actor, generation, seq) {
                 actor.ws.apply_owed(*data);
+                super::push::keep_site_url(actor);
                 retry_owed_later(actor);
             }
         }

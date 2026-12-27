@@ -541,7 +541,7 @@ enum class PushNotice(val tag: String, val key: String) {
     MISSED("notice-missed", "mobile.push.missed"),
 }
 
-/** One notification to show or extend (one per room: [tag], id 0). */
+/** One notification to show or extend (one per room and one per thread: [tag], id 0). */
 class PushShown(
     /** What the push is; null for a [PushNotice]. */
     val kind: PushNoteKind?,
@@ -562,7 +562,8 @@ class PushShown(
     /**
      * When Firebase sent it, by its own clock and as it says, for [ReadElsewhere]. Null where a
      * read room does not prove that it was seen: not known; a call; a thread's reply, whose unread
-     * mark goes also when another reply of the thread is deleted; a message named by its id alone,
+     * mark goes also when another reply of the thread is deleted (it is in the room's notification
+     * only when its thread is not known); a message named by its id alone,
      * which may be such a reply. Never this phone's time.
      */
     val sent: Long? = null,
@@ -589,13 +590,18 @@ object PushRules {
      */
     const val MAX_AGE_MS = 13L * 24 * 3_600_000
 
-    fun tag(accountId: String, roomId: String?): String = "$accountId|${roomId.orEmpty()}"
+    /**
+     * The tag of a room's notification, or of one of its thread's ([threadId]): of its own, so
+     * that what a tap opens is that of every line it shows.
+     */
+    fun tag(accountId: String, roomId: String?, threadId: String? = null): String =
+        "$accountId|${roomId.orEmpty()}" + threadId?.let { "|$it" }.orEmpty()
 
     /**
      * [note] as a notification, or null: no note, notifications [on] off, or a room message
      * ([PushNoteKind.MESSAGE], [PushNoteKind.ID_ONLY]) while the app is in the [foreground] (it
      * shows unread itself). [several]: more than one account can get pushes, so a title begins with
-     * its account's name ([named]). [at] is when it was sent ([sentAt]), [sent] the same as
+     * its account's name ([named]); a thread's title begins with the word for one. [at] is when it was sent ([sentAt]), [sent] the same as
      * Firebase says it (null: it does not).
      */
     fun decide(note: PushNote?, foreground: Boolean, on: Boolean, several: Boolean, at: Long, now: Long, sent: Long? = null): PushShown? {
@@ -611,19 +617,20 @@ object PushRules {
         val account = note.accountId ?: return null
         val name = note.accountName
         val target = PushTarget(account, note.roomId, note.roomId?.let { note.threadId })
-        val tag = tag(account, note.roomId)
+        val tag = tag(account, note.roomId, target.threadId)
+        val titled = { t: String -> if (target.threadId == null) PushText.Plain(t) else PushText.Localized(text("mobile.push.thread_title", "title" to t)) }
         val sentAt = sent.takeIf { note.kind == PushNoteKind.MESSAGE && !note.call && !note.inThread }
         return when (note.kind) {
             PushNoteKind.ID_ONLY -> {
                 val n = name ?: return null
-                PushShown(note.kind, PushChannel.MESSAGES, tag, PushText.Plain(n), PushText.Localized(text("desktop.hidden_body")), target, n, at, now, note.messageId, sentAt)
+                PushShown(note.kind, PushChannel.MESSAGES, tag, titled(n), PushText.Localized(text("desktop.hidden_body")), target, n, at, now, note.messageId, sentAt)
             }
             else -> {
                 val title = plain(note.title) ?: plain(note.roomName) ?: plain(note.senderName) ?: name?.let { PushText.Plain(it) }
                 val line = plain(note.text)
                     ?: PushText.Localized(text(if (note.encrypted) "desktop.encrypted_body" else "desktop.hidden_body"))
-                val shown = if (several && title != null && name != null) PushText.Plain(named(name, title.text)) else title
-                PushShown(note.kind, PushChannel.MESSAGES, tag, shown, line, target, name, at, now, note.messageId, sentAt)
+                val shown = if (several && title != null && name != null) named(name, title.text) else title?.text
+                PushShown(note.kind, PushChannel.MESSAGES, tag, shown?.let(titled), line, target, name, at, now, note.messageId, sentAt)
             }
         }
     }
@@ -686,7 +693,8 @@ object PushRules {
 }
 
 /**
- * Which notifications go (decision 5): the room on screen in the foreground cancels its own, an
+ * Which notifications go (decision 5): the room on screen in the foreground cancels its own and
+ * its threads', the thread on screen (its room is not then) its own alone, an
  * account's sign-out (or removal) cancels the account's, the app coming to the foreground cancels its
  * own notices, switching notifications off cancels all, and a room read elsewhere cancels its own
  * ([ReadElsewhere]).
@@ -725,16 +733,32 @@ class PushCancels(
         shelf.cancel(tag)
     }
 
-    fun room(accountId: String, roomId: String) = cancel(PushRules.tag(accountId, roomId))
+    /** The room's notification and those of its threads. */
+    @Synchronized
+    fun room(accountId: String, roomId: String) {
+        val tag = PushRules.tag(accountId, roomId)
+        cancel(tag)
+        known().filter { it.startsWith("$tag|") }.forEach(::cancel)
+    }
 
-    fun account(accountId: String) = ofAccount(accountId, shelf.activeTags()).forEach(::cancel)
+    fun thread(accountId: String, roomId: String, threadId: String) = cancel(PushRules.tag(accountId, roomId, threadId))
+
+    @Synchronized
+    fun account(accountId: String) = ofAccount(accountId, known()).forEach(::cancel)
 
     // Not `cancel`: called on the main thread, which waits for no notification being shown.
     fun notices() = PushNotice.entries.forEach { shelf.cancel(it.tag) }
 
-    fun all() = shelf.activeTags().forEach(::cancel)
+    @Synchronized
+    fun all() = known().forEach(::cancel)
 
-    /** The rooms [readUpTo] ([ReadElsewhere.readUpTo]) of an account: the notifications whose every message was read go. */
+    /** The tags shown, those posted a moment ago and not listed yet included. */
+    private fun known(): Set<String> = shelf.activeTags().toSet() + posted.keys
+
+    /**
+     * The rooms [readUpTo] ([ReadElsewhere.readUpTo]) of an account: their notifications whose every
+     * message was read go. A thread's stays: no room has its tag.
+     */
     @Synchronized
     fun readElsewhere(accountId: String, readUpTo: Map<String, Long>) {
         val newest = shelf.newest()

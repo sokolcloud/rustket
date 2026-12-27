@@ -125,6 +125,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "Rustket has stopped".
 - Android app: a sheet nearly as high as the screen, such as a long message menu, takes
   taps at once after it was pulled up.
+- Android app: notifications also arrive for an account that was added under another
+  address than the server's own. After the update, open the app once, so that it learns
+  that address.
+- Android app: replies in a thread have a notification of their own, titled "Thread" and
+  the room's name. Opening the thread takes it away; opening the room takes away the
+  room's and those of all its threads.
+- Android app: a room's notification also goes when the room was read on another device
+  after a reply in one of its threads had arrived.
+- Android app: opening one notification no longer takes away the others of the room the
+  app was left in.
 - Desktop app: All unreads, Activity and Later stay quick with many messages: a new
   message draws only its own row, and a room hidden behind such a page is no longer
   built.

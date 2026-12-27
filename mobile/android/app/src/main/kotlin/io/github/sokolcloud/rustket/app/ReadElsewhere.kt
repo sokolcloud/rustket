@@ -5,7 +5,8 @@ import io.github.sokolcloud.rustket.ffi.RoomRow
 
 /**
  * Whether a room's notification goes because the room was read elsewhere (`mobile/rules/read-elsewhere.json`,
- * docs/mobile.md, "Rule tables"). An unread message's notification must never go; in doubt it stays.
+ * docs/mobile.md, "Rule tables"). An unread message's notification must never go; in doubt it stays,
+ * and a thread's always does.
  */
 object ReadElsewhere {
     /**

@@ -52,7 +52,7 @@ impl EarlySettings {
         self.get(config_dir).terms_pending
     }
 
-    /// The accounts a push can be for by the early read.
+    /// The configured servers by the early read, for the choice of a push's account.
     pub(crate) fn push_accounts(&self, config_dir: &str) -> Vec<PushAccount> {
         self.get(config_dir).accounts.clone()
     }

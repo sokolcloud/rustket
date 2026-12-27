@@ -651,6 +651,7 @@
     <string name="mobile_push_state_server_off">此服务器不发送通知</string>
     <string name="mobile_push_state_waiting">注册尚未完成</string>
     <string name="mobile_push_switch">显示新消息通知</string>
+    <string name="mobile_push_thread_title">讨论串 · %1$s</string>
     <string name="mobile_refusal_app_command">暂时无法在本应用中执行此命令。</string>
     <string name="mobile_refusal_call_over">此通话已结束或不再可用。</string>
     <string name="mobile_refusal_command_not_sent">命令不能作为消息发送。</string>

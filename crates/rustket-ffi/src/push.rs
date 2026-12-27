@@ -169,15 +169,19 @@ impl Rustket {
     /// before the accounts are restored and before `start` (also when that
     /// failed): while the config is not loaded, the configured servers come
     /// from the one early read of its file that `app_settings` makes (a file
-    /// it cannot read has none), by the same rules. `None` when the data is not
+    /// it cannot read has none), by the same rules. The account is the one
+    /// whose address is the push's `host` and whose user its `userId`; when
+    /// there is none, the only one here with that user, if `host` is the
+    /// address its server named as its own at the account's last sync and
+    /// no other server's here. `None` when the data is not
     /// a push of ours to show: more than 8 KiB in all; an `ejson` that is
-    /// not a JSON object or whose `host` is no server address; a `host` that
-    /// no account with a user here has (a signed-out account, whose config
+    /// not a JSON object or whose `host` is no server address; no such
+    /// account (a signed-out account, whose config
     /// entry has no user, gets none, nor does one being removed; one waiting
     /// for a new sign-in after its stored token was missing keeps its user
-    /// and does); a `userId` that the account's user is not; no `userId` (an
+    /// and does); no `userId` (an
     /// empty one counts as absent) unless exactly one account with a user is
-    /// configured here, on any server; a map
+    /// configured here, on any server, and `host` is one of its two addresses; a map
     /// without `ejson` that has neither a title nor a text; a video call's
     /// push (`notificationType` `videoconf`) that says the ringing is over (a
     /// `status` other than 0: somebody joined, or it was given up), or a voice
@@ -206,12 +210,12 @@ impl Rustket {
     /// Synchronous. Without one a host shows no notice of its own about
     /// pushes it could not read or never got.
     pub fn push_expected(&self) -> bool {
-        !self.push_accounts().is_empty()
+        self.push_accounts().iter().any(PushAccount::gets_pushes)
     }
 }
 
 impl Rustket {
-    /// Every account of the device a push can be for now.
+    /// Every configured server, for [`account_of`].
     fn push_accounts(&self) -> Vec<PushAccount> {
         let mut list = self
             .shared
@@ -219,25 +223,81 @@ impl Rustket {
             .read(push_accounts)
             .unwrap_or_else(|_| self.early_settings.push_accounts(&self.dirs.config_dir));
         let removing = self.shared.removing_lock();
-        list.retain(|a| !removing.iter().any(|sid| sid.as_str() == a.id));
+        for a in &mut list {
+            a.leaving = removing.iter().any(|sid| sid.as_str() == a.id);
+        }
         list
     }
 }
 
-/// An account a push can be for: a configured server with a user.
+/// A configured server as [`account_of`] looks at it.
 #[derive(Clone)]
 pub(crate) struct PushAccount {
     /// `Account.server_id`.
     id: String,
     /// The server's normalised address.
     url: String,
-    user: String,
+    /// `ServerEntry.site_url`.
+    site_url: Option<String>,
+    /// `None`: signed out.
+    user: Option<String>,
+    /// Its removal has begun.
+    leaving: bool,
     /// `PushNote.account_name`.
     name: String,
 }
 
-/// The accounts of `config` a push can be for: a signed-out one, whose entry
-/// has no user, is none.
+impl PushAccount {
+    /// Whether a push can be for it.
+    fn gets_pushes(&self) -> bool {
+        self.user.is_some() && !self.leaving
+    }
+
+    fn is_at(&self, host: &str) -> bool {
+        self.url == host || self.site_url.as_deref() == Some(host)
+    }
+}
+
+/// The account of `list` a push of the server `host` (normalised) for `user`
+/// is for.
+///
+/// The account's own address goes first. The address a server names as its
+/// own is a claim that nothing proves, and the kept one may be out of date, so
+/// it counts only where no other server here can be meant: `user` is that of
+/// one account alone, and `host` is neither address of another entry, a
+/// signed-out one included.
+fn account_of(list: Vec<PushAccount>, host: &str, user: Option<&str>) -> Option<PushAccount> {
+    let one = |of: &dyn Fn(&PushAccount) -> bool| {
+        let mut found = list.iter().enumerate().filter(|(_, a)| of(a));
+        match (found.next(), found.next()) {
+            (Some((i, _)), None) => Ok(Some(i)),
+            (None, _) => Ok(None),
+            _ => Err(()),
+        }
+    };
+    let named = |i: usize| {
+        let elsewhere = |(j, a): (usize, &PushAccount)| j != i && a.is_at(host);
+        list[i].gets_pushes()
+            && list[i].site_url.as_deref() == Some(host)
+            && !list.iter().enumerate().any(elsewhere)
+    };
+    let at = match user {
+        Some(user) => {
+            let is_user = |a: &PushAccount| a.user.as_deref() == Some(user);
+            match one(&|a| a.gets_pushes() && a.url == host && is_user(a)).ok()? {
+                Some(i) => i,
+                None => one(&is_user).ok()?.filter(|i| named(*i))?,
+            }
+        }
+        // Nothing says whom it is for: taken only when there is no choice.
+        None => one(&PushAccount::gets_pushes)
+            .ok()?
+            .filter(|i| list[*i].url == host || named(*i))?,
+    };
+    list.into_iter().nth(at)
+}
+
+/// The servers of `config` for [`account_of`].
 pub(crate) fn push_accounts(config: &AppConfig) -> Vec<PushAccount> {
     // Compared as the app shows them (`AccountInfo.name`).
     let names: Vec<_> = config
@@ -249,23 +309,23 @@ pub(crate) fn push_accounts(config: &AppConfig) -> Vec<PushAccount> {
         .servers
         .iter()
         .zip(&names)
-        .filter_map(|(e, shown)| {
-            let user = e.user_id.clone().filter(|u| !u.is_empty())?;
+        .map(|(e, shown)| {
             let name = Some(shown)
                 .filter(|n| names.iter().filter(|other| other == n).count() == 1)
                 .and_then(|n| some(label(n, MAX_LABEL)));
-            Some(PushAccount {
+            PushAccount {
                 id: e.id.as_str().to_owned(),
                 url: e.url.clone(),
-                user,
+                site_url: e.site_url.clone(),
+                user: e.user_id.clone().filter(|u| !u.is_empty()),
+                leaving: false,
                 name: name.unwrap_or_else(|| label(&e.url, MAX_LABEL)),
-            })
+            }
         })
         .collect()
 }
 
-/// [`Rustket::push_note`]: `accounts` gives every account of the device a
-/// push can be for.
+/// [`Rustket::push_note`]: `accounts` gives every configured server.
 pub(crate) fn read_note(
     data: &HashMap<String, String>,
     accounts: impl FnOnce() -> Vec<PushAccount>,
@@ -325,19 +385,7 @@ pub(crate) fn read_note(
         Some(u) => Some(id(u)?),
         None => None,
     };
-    let accounts = accounts();
-    // Without a `userId` the push says nothing of whom it is for: taken only
-    // when there is no choice.
-    if user.is_none() && accounts.len() != 1 {
-        return None;
-    }
-    let mut matching = accounts
-        .into_iter()
-        .filter(|a| a.url == url.as_str() && user.is_none_or(|u| a.user == u));
-    let account = match (matching.next(), matching.next()) {
-        (Some(a), None) => a,
-        _ => return None,
-    };
+    let account = account_of(accounts(), url.as_str(), user)?;
     let kind = if field("notificationType") == Some("message-id-only") {
         PushNoteKind::IdOnly
     } else {
@@ -819,6 +867,289 @@ mod tests {
         };
         assert!(apple_on(&sized(MAX_DATA), &one).is_some());
         assert_eq!(apple_on(&sized(MAX_DATA + 1), &one), None);
+    }
+
+    /// A configured server of [`a_push_finds_its_account`]: its id, its
+    /// address, the address it named as its own (settings `Site_Url` and
+    /// `Force_SSL`), its user.
+    type Entry<'a> = (&'a str, &'a str, Option<(&'a str, bool)>, Option<&'a str>);
+
+    /// What it is, the servers, the push's `host` and `userId`, whose it is.
+    type Case<'a> = (
+        &'a str,
+        Vec<Entry<'a>>,
+        &'a str,
+        Option<&'a str>,
+        Option<&'a str>,
+    );
+
+    fn found(list: &[Entry], leaving: &[&str], host: &str, user: Option<&str>) -> Option<String> {
+        let mut c = config(&list.iter().map(|e| (e.0, e.1, e.3)).collect::<Vec<_>>());
+        for (e, of) in c.servers.iter_mut().zip(list) {
+            e.url = ServerUrl::parse(of.1).unwrap().as_str().to_owned();
+            e.site_url =
+                of.2.and_then(|(site, ssl)| rustket_core::deeplink::push_host(site, ssl))
+                    .map(|u| u.as_str().to_owned());
+        }
+        let accounts = || {
+            let mut l = push_accounts(&c);
+            for a in &mut l {
+                a.leaving = leaving.contains(&a.id.as_str());
+            }
+            l
+        };
+        let e = json!({"host": host, "rid": "r1", "messageId": "m1"}).to_string();
+        let mut android = HashMap::from([("ejson".to_owned(), e.clone())]);
+        let mut apple = json!({"aps": {}, "ejson": e});
+        if let Some(u) = user {
+            android.insert("userId".to_owned(), u.to_owned());
+            apple["userId"] = json!(u);
+        }
+        let at = |n: Option<PushNote>| n.and_then(|n| n.account_id);
+        let android = at(read_note(&android, accounts));
+        let apple = at(read_note(
+            &apple_data(&apple.to_string()).unwrap(),
+            accounts,
+        ));
+        assert_eq!(android, apple);
+        android
+    }
+
+    /// Which account a push is for, by both readers. Seen red, each alone:
+    /// without the look at `site_url`; with another account's user, another
+    /// entry's address or another entry's `site_url` not looked at; with
+    /// signed-out entries left out; with an account being removed not counted;
+    /// with the account's own address not first.
+    #[test]
+    fn a_push_finds_its_account() {
+        const REAL: &str = "https://chat.example.com";
+        const ALIAS: &str = "https://intern.example.com";
+        const OTHER: &str = "https://other.example.net";
+        let site = |s| Some((s, false));
+        let ssl = |s| Some((s, true));
+        let u1 = Some("u1");
+        let one = |at, site| vec![("v", at, site, u1)];
+        let cases: Vec<Case> = vec![
+            ("own address", one(REAL, None), REAL, u1, Some("v")),
+            (
+                "another address",
+                one(ALIAS, site(REAL)),
+                REAL,
+                u1,
+                Some("v"),
+            ),
+            (
+                "its slash",
+                one(ALIAS, site("https://chat.example.com/")),
+                "https://chat.example.com/",
+                u1,
+                Some("v"),
+            ),
+            (
+                "the address it was added with goes on",
+                one(ALIAS, site(REAL)),
+                ALIAS,
+                u1,
+                Some("v"),
+            ),
+            (
+                "another user",
+                one(ALIAS, site(REAL)),
+                REAL,
+                Some("u2"),
+                None,
+            ),
+            (
+                "an entry of an older version",
+                one(ALIAS, None),
+                REAL,
+                u1,
+                None,
+            ),
+            (
+                "the setting changed since the last session",
+                one(ALIAS, site(REAL)),
+                "https://new.example.com",
+                u1,
+                None,
+            ),
+            (
+                "Force_SSL",
+                one("http://10.0.0.5:3000", ssl("http://chat.example.com")),
+                REAL,
+                u1,
+                Some("v"),
+            ),
+            (
+                "Force_SSL off",
+                one("http://10.0.0.5:3000", site("http://chat.example.com")),
+                REAL,
+                u1,
+                None,
+            ),
+            (
+                "a port",
+                one(ALIAS, site("https://chat.example.com:8443")),
+                "https://chat.example.com:8443/",
+                u1,
+                Some("v"),
+            ),
+            (
+                "another port",
+                one(ALIAS, site("https://chat.example.com:8443")),
+                REAL,
+                u1,
+                None,
+            ),
+            (
+                "a path",
+                one(ALIAS, site("https://example.com/chat/")),
+                "https://example.com/chat/",
+                u1,
+                Some("v"),
+            ),
+            (
+                "another path",
+                one(ALIAS, site("https://example.com/chat")),
+                "https://example.com/",
+                u1,
+                None,
+            ),
+            (
+                "an international host",
+                one(ALIAS, site("https://чат.example.com")),
+                "https://xn--80a0bn.example.com/",
+                u1,
+                Some("v"),
+            ),
+            (
+                "and the other way",
+                one(ALIAS, site("https://xn--80a0bn.example.com")),
+                "https://ЧАТ.example.com",
+                u1,
+                Some("v"),
+            ),
+            (
+                "no full address",
+                one(ALIAS, site("chat.example.com")),
+                REAL,
+                u1,
+                None,
+            ),
+            // The account's own address goes first.
+            (
+                "a server that names another's address",
+                vec![("v", REAL, site(REAL), u1), ("h", OTHER, site(REAL), u1)],
+                REAL,
+                u1,
+                Some("v"),
+            ),
+            (
+                "the same, another user there",
+                vec![
+                    ("v", REAL, site(REAL), Some("u2")),
+                    ("h", OTHER, site(REAL), u1),
+                ],
+                REAL,
+                u1,
+                None,
+            ),
+            // Known, but out of date: nothing tells the two apart.
+            (
+                "two accounts with one user id, the one's address out of date",
+                vec![
+                    ("v", ALIAS, site("https://old.example.com"), u1),
+                    ("h", OTHER, site(REAL), u1),
+                ],
+                REAL,
+                u1,
+                None,
+            ),
+            (
+                "two accounts with one user id, both of that address",
+                vec![("v", ALIAS, site(REAL), u1), ("h", OTHER, site(REAL), u1)],
+                REAL,
+                u1,
+                None,
+            ),
+            (
+                "a signed-out account's address",
+                vec![("v", REAL, None, None), ("h", OTHER, site(REAL), u1)],
+                REAL,
+                u1,
+                None,
+            ),
+            (
+                "a signed-out account's own address",
+                vec![("v", ALIAS, site(REAL), None), ("h", OTHER, site(REAL), u1)],
+                REAL,
+                u1,
+                None,
+            ),
+            (
+                "two accounts of one server under two addresses",
+                vec![
+                    ("v", REAL, site(REAL), Some("u2")),
+                    ("w", ALIAS, site(REAL), u1),
+                ],
+                REAL,
+                Some("u2"),
+                Some("v"),
+            ),
+            (
+                "another server besides",
+                vec![
+                    ("v", ALIAS, site(REAL), u1),
+                    ("o", OTHER, site(OTHER), Some("u2")),
+                ],
+                REAL,
+                u1,
+                Some("v"),
+            ),
+            // Without a `userId`: only where there is no choice.
+            ("no user", one(REAL, None), REAL, None, Some("v")),
+            (
+                "no user, another address",
+                one(ALIAS, site(REAL)),
+                REAL,
+                None,
+                Some("v"),
+            ),
+            (
+                "no user, neither address",
+                one(ALIAS, site(REAL)),
+                OTHER,
+                None,
+                None,
+            ),
+            (
+                "no user, two accounts",
+                vec![("v", ALIAS, site(REAL), u1), ("o", OTHER, None, Some("u2"))],
+                REAL,
+                None,
+                None,
+            ),
+            (
+                "no user, a signed-out account's address",
+                vec![("v", REAL, None, None), ("h", OTHER, site(REAL), u1)],
+                REAL,
+                None,
+                None,
+            ),
+        ];
+        for (what, list, host, user, want) in cases {
+            assert_eq!(found(&list, &[], host, user).as_deref(), want, "{what}");
+        }
+        // One being removed gets none, and another does not get its pushes.
+        let two = [("v", REAL, None, u1), ("h", OTHER, site(REAL), u1)];
+        assert_eq!(found(&two, &["v"], REAL, u1), None);
+        assert_eq!(found(&two, &["v"], REAL, None), None);
+        let two = [
+            ("v", ALIAS, site("https://old.example.com"), u1),
+            ("h", OTHER, site(REAL), u1),
+        ];
+        assert_eq!(found(&two, &["v"], REAL, u1), None);
+        assert_eq!(found(&two[1..], &["h"], REAL, u1), None);
     }
 
     #[test]

@@ -624,6 +624,7 @@
     "mobile.push.state_server_off": "Este servidor no envía notificaciones",
     "mobile.push.state_waiting": "Registro pendiente",
     "mobile.push.switch": "Mostrar notificaciones de mensajes nuevos",
+    "mobile.push.thread_title": "Hilo · %{title}",
     "mobile.refusal.app_command": "Este comando todavía no se puede ejecutar en esta aplicación.",
     "mobile.refusal.call_over": "Esta llamada ha finalizado o ya no está disponible.",
     "mobile.refusal.command_not_sent": "Los comandos no se pueden enviar como mensaje.",

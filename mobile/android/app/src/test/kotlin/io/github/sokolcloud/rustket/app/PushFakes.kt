@@ -310,6 +310,7 @@ fun note(
     encrypted: Boolean = false,
     accountName: String? = "Work chat",
     call: Boolean = false,
+    inThread: Boolean = thread != null,
 ) = PushNote(
     accountId = account,
     accountName = accountName.takeIf { account != null },
@@ -326,7 +327,7 @@ fun note(
     text = text,
     group = 0,
     call = call,
-    inThread = thread != null,
+    inThread = inThread,
 )
 
 /**

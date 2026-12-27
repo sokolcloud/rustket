@@ -3,14 +3,18 @@ package io.github.sokolcloud.rustket.app
 import io.github.sokolcloud.rustket.HostLibrary
 import io.github.sokolcloud.rustket.RestStub
 import io.github.sokolcloud.rustket.await
+import io.github.sokolcloud.rustket.ffi.Account
 import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.Connection
 import io.github.sokolcloud.rustket.ffi.HostDirs
+import io.github.sokolcloud.rustket.ffi.NameCheck
+import io.github.sokolcloud.rustket.ffi.NewRoom
 import io.github.sokolcloud.rustket.ffi.PushNote
 import io.github.sokolcloud.rustket.ffi.PushNoteKind
 import io.github.sokolcloud.rustket.ffi.PushState
 import io.github.sokolcloud.rustket.ffi.PushStatus
 import io.github.sokolcloud.rustket.ffi.RoomListSnapshot
+import io.github.sokolcloud.rustket.ffi.RoomObserver
 import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.waitUntil
@@ -93,6 +97,7 @@ class PushCoreTest {
     private fun core(
         waitMs: Long = AppCore.PUSH_START_WAIT_MS,
         roomWaitMs: Long = 300,
+        seenMs: Long = 20,
         dirs: HostDirs = HostLibrary.tempDirs(),
         clock: () -> Long = { System.nanoTime() / 1_000_000 },
         pushes: (Rustket) -> PushCalls = { calls },
@@ -138,8 +143,46 @@ class PushCoreTest {
             lifeCalls = recorded,
             pushStartWaitMs = waitMs,
             pushRoomWaitMs = roomWaitMs,
+            seenMs = seenMs,
+            startCalls = opens,
         )
     }
+
+    /** Rooms and threads on fake handles. */
+    private val opens = object : StartCalls {
+        override suspend fun openTarget(account: Account, target: AppTarget, observer: RoomObserver): RoomHandle =
+            FakeRoom().also {
+                it.roomId = (target as AppTarget.Room).rid
+                it.observer = observer
+            }
+
+        override suspend fun openThread(account: Account, rid: String, tmid: String, observer: RoomObserver): RoomHandle =
+            FakeRoom().also {
+                it.roomId = rid
+                it.observer = observer
+            }
+
+        override suspend fun createRoom(account: Account, room: NewRoom): String = throw AssertionError("no create")
+
+        override suspend fun checkRoomName(account: Account, name: String): NameCheck = throw AssertionError("no check")
+    }
+
+    /** Room [rid] opened, not on screen yet: the test says when it is ([RoomSession.screen]). */
+    private suspend fun openRoom(core: AppCore, sid: String, rid: String): RoomSession {
+        core.openTarget(sid, AppTarget.Room(rid), rid)
+        return core.session.await("the room") { it?.key == OpenRoom(sid, rid) }!!.also { s -> s.phase.await("open") { it == RoomPhase.Open } }
+    }
+
+    private suspend fun openThread(core: AppCore, room: RoomSession, tmid: String): RoomSession {
+        core.openThread(room.key, tmid)
+        return shownThread(core, tmid)
+    }
+
+    private suspend fun shownThread(core: AppCore, tmid: String): RoomSession =
+        core.threadSession.await("the thread") { it?.thread?.tmid == tmid }!!.also { s -> s.phase.await("open") { it == RoomPhase.Open } }
+
+    /** What was cancelled of rooms and threads. */
+    private fun gone(): List<String> = platform.shelf.cancelled.filter { "|" in it }
 
     /** A started core with one (never signed-in) account; its id. */
     private suspend fun withAccount(core: AppCore): String {
@@ -753,17 +796,64 @@ class PushCoreTest {
         core.roomRequest.await("no room asked") { it == null }
     }
 
+    /** A thread on screen says nothing of its room: only its own goes, the others when Back shows the room. */
+    @Test
+    fun aThreadOnScreenTakesItsOwnNotificationOnly() = runBlocking<Unit> {
+        val core = core()
+        val (sid, _) = signedIn(core)
+        val room = openRoom(core, sid, "r9")
+        val thread = openThread(core, room, "t1")
+        platform.shelf.tags += listOf("$sid|r9", "$sid|r9|t1", "$sid|r9|t2")
+        thread.screen(true)
+        waitUntil("the thread's own") { "$sid|r9|t1" in platform.shelf.cancelled }
+        delay(150)
+        assertEquals(listOf("$sid|r9|t1"), gone())
+        thread.screen(false)
+        room.screen(true)
+        waitUntil("the room's and its other thread's") { gone().containsAll(listOf("$sid|r9", "$sid|r9|t2")) }
+    }
+
+    /**
+     * The app was left in a room, and one of the notifications that came since is tapped: the room
+     * is on screen until the tapped one's opens, however long that takes, and nobody read it.
+     */
+    @Test
+    fun aRoomOnTheWayToATappedNotificationKeepsItsOwn() = runBlocking<Unit> {
+        val core = core(roomWaitMs = 20_000, seenMs = 300)
+        val (sid, _) = signedIn(core)
+        val entry = core.accounts.value.single()
+        val room = openRoom(core, sid, "r9")
+        core.toBackground()
+        platform.shelf.tags += listOf("$sid|r9", "$sid|r9|t1", "$sid|r9|t2")
+        core.toForeground()
+        room.screen(true)
+        delay(50)
+        core.openPush(PushTap.ACTION, sid, "r9", "t1")
+        core.roomRequest.await("the tap") { it != null }
+        delay(600)
+        assertEquals("the list is not loaded yet", emptyList<String>(), gone())
+        entry.viewFlow.value = RoomListView.EMPTY.copy(revision = 2u, loaded = true, sections = listOf(section("s", row("r9"))))
+        val thread = shownThread(core, "t1")
+        room.screen(false)
+        thread.screen(true)
+        waitUntil("the thread's own") { "$sid|r9|t1" in platform.shelf.cancelled }
+        delay(600)
+        assertEquals(listOf("$sid|r9|t1"), gone())
+    }
+
     @Test
     fun notificationsGoWithTheirRoomTheirAccountAndTheSwitch() = runBlocking<Unit> {
         val core = core()
-        // The room on screen (restored), in the foreground: its notification goes.
-        core.restoreNav(SavedNav(selected = "x", room = OpenRoom("x", "r9"), accountScreen = null))
-        platform.shelf.tags += listOf("x|r9", "x|r8")
-        val sid = withAccount(core)
-        platform.shelf.tags += listOf("$sid|r1", "$sid|", "plain")
-        assertFalse(platform.shelf.cancelled.contains("x|r9"))
-        core.toForeground()
-        waitUntil("the room's notification cancelled") { platform.shelf.cancelled.contains("x|r9") }
+        val (sid, _) = signedIn(core)
+        val room = openRoom(core, sid, "r9")
+        platform.shelf.tags += listOf("$sid|r9", "$sid|r8", "$sid|r9|t0", "$sid|r8|t0", "$sid|r1", "$sid|", "plain")
+        // Open is not on screen.
+        delay(150)
+        assertEquals(emptyList<String>(), gone())
+        room.screen(true)
+        waitUntil("the room's notification and its thread's cancelled") { gone().containsAll(listOf("$sid|r9", "$sid|r9|t0")) }
+        delay(150)
+        assertEquals(2, gone().size)
         // The account removed: its notifications go.
         core.removeServer(sid)
         waitUntil("the account's cancelled") { "$sid|r1" in platform.shelf.cancelled && "$sid|" in platform.shelf.cancelled }

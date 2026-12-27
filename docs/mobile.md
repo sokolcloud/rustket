@@ -803,7 +803,8 @@ the notice.
   filter holds the room's row, the row is `read`, `last_message_ms` is not
   later than `last_seen_ms` (or is of the person's own message:
   `last_message_own`), and neither is the time the notification's newest push
-  was sent; never one that holds a call, a thread's reply or an id-only push.
+  was sent; never one that holds a call, a thread's reply or an id-only push. A
+  thread's own notification says nothing of the room's.
   In doubt it stays. What each part is for: Push
   notifications, Android.
 - `RoomSection.folded` (`FoldedMark { count, variant, dot, rooms }`): what the
@@ -7657,14 +7658,54 @@ Android app's side is below (Android); no code in the iOS app yet.
   refuses the same address twice). An account elsewhere sends nothing. The
   removal of an account whose actor had stopped (`Failed`) tells nobody: the
   others register at their next session start after the hour.
-  Only the registration knows a server under two addresses, the reading of a
-  push does not: the server writes its own address (its `Site_Url`) as `host`,
-  and `push_note` and `push_note_apple` take a push only for the account added
-  under that address. So of two accounts on one server at most one can have
-  its pushes read. The other one is registered and says `Registered`, yet each
-  of its pushes is `None`: Android shows nothing, the iPhone shows it without a
-  way to its room. The same holds for a single account added under another
-  address than the server's own. So `None` for a push with an `ejson` does not
+- **The server's own address.** The server writes its own address (its
+  `Site_Url`) as `host` into a push, whatever address the account was added
+  under. The config keeps it per server (`site_url` of the entry): written,
+  where it differs, at the end of every sync, in the first of a session before
+  the token is registered, and when settings that a sync did not bring arrive
+  after it; from the public settings `Site_Url` (only a full `http(s)` address) and
+  `Force_SSL` (then the server writes `https` for `http`, except for
+  `localhost` and `127.0.0.1`), normalised as an added server's address is. A
+  change of the settings is known with the next sync; pushes in between are
+  `None`. An entry of an older version of the app has none until its first
+  sync with this one, and until then only the address it was added with
+  counts. An older version that writes the config keeps the value and does not
+  renew it. `push_note` and `push_note_apple` choose the account so:
+  1. the one whose own address is `host` and whose user is `userId`; two of
+     them: `None`;
+  2. only when there is none: the account whose `site_url` is `host`, if it is
+     the only one on the phone with this user id, and `host` is neither the
+     address nor the `site_url` of any other entry, signed-out ones included;
+  3. without a `userId`: only the single account with a user on the phone, by
+     its address or, as in 2, its `site_url`.
+
+  So an account that only 2 finds has its pushes read only while no other entry
+  has its server's own address. Of two accounts on one server, one added under
+  the server's own address and one under another, the second has none of its
+  pushes read; of two added under two other addresses neither has; and a
+  signed-out entry left under the server's own address silences the account
+  under another one until it is removed. Such an account says `Registered`,
+  Android shows nothing, the iPhone shows its pushes without a way to their room.
+
+  `Site_Url` is the server's claim, and nothing proves it. What a server that
+  names another's address as its own changes for the other's pushes:
+  - An account added under that address keeps them (1 goes first).
+  - An account that only 2 or 3 finds loses them: any other entry with that
+    address, as its own or as its `site_url`, hides them, whatever its user and
+    also when it is signed out. So does another account with the same user id,
+    whatever its address (2), and for a push without a `userId` any other
+    account with a user (3).
+  - In one case they are shown as the claiming server's: no entry here has the
+    address but the claiming one (the real server's was removed, or it is signed
+    out, or in with another user, and its own address is not known here or has
+    changed), the real server
+    still sends, since the sign-out or removal did not reach it, and the account
+    on the claiming server is the only one here with the push's user id (without
+    a `userId`: the only account with a user). The phone has nothing to compare
+    then. A note is untrusted in any case (below); whatever answers one must
+    know that it can go to the claiming server.
+
+  So `None` for a push with an `ejson` does not
   prove that it is for nobody here: a host that takes shown notifications away
   keeps one whose `userId` is the user of an account that is here
   (`AccountSnapshot.me.user_id`). `me` is not there yet while an account is
@@ -7677,8 +7718,10 @@ Android app's side is below (Android); no code in the iOS app yet.
   the servers come from the one early read of `config.toml` that
   `app_settings()` makes, by the same rules (a file it cannot read has no
   account, and its terms count as pending). It is the one place that decides
-  which account a push is for: the account with a user whose server address
-  equals the push's `host` (normalised as an added server's address is). A
+  which account a push is for: the account with a user whose server address,
+  or else the address its server names as its own, equals the push's `host`
+  (normalised as an added server's address is; the rules are above, The
+  server's own address). A
   signed-out account, whose config entry has no user (a sign-out, also when
   its revoke did not reach the server, or the server's), gets no push, nor
   does one that is being removed; an account that waits for a new sign-in
@@ -7686,7 +7729,7 @@ Android app's side is below (Android); no code in the iOS app yet.
   and a host that opens it lands on its sign-in. With a `userId` key that is
   not empty the account's user must be that one (an empty one counts as
   absent). Without it the push is taken only when the device has exactly one
-  account with a user, on whatever server: a sender that names no user
+  account with a user, on whatever server, and `host` is that one's: a sender that names no user
   cannot pick among several. Rustket's gateway passes on the `userId` that
   the server always sends. `account_name` is the workspace's name (its
   address when it has none or shares it), so that a host needs no
@@ -7864,8 +7907,11 @@ pieces and the emulator's debug hook):
   and the app in the background, and go when it comes to the foreground.
 - **Showing**: a data message goes to `push_note`; a room's message is not
   shown while the app is in the foreground; one notification per room (tag
-  `<account id>|<room id>`) with its last 8 lines, each with the time its
-  message was sent (Firebase's; now when that is missing or in the future) and
+  `<account id>|<room id>`) and one per thread (`<account id>|<room id>|<thread
+  id>`, its title begins with the word, "Thread · general", since Android cuts a
+  long one at its end; a reply whose `thread_id` is absent stands
+  with its room), so that a tap opens what every line of it is in; each with its
+  last 8 lines, each line with the time its message was sent (Firebase's; now when that is missing or in the future) and
   in that order, one per message id (a push delivered twice while its line is
   shown changes nothing); the notification's own time is its newest line's, but
   at most 13 days back, since Android 16 drops one older than 14 days without
@@ -7879,8 +7925,8 @@ pieces and the emulator's debug hook):
   15 s for it to arrive with the list (the first message of a new
   conversation), then shows the account's list. The app's log lines about a
   push carry a counter and the note's kind, or a notice's name, only; Android
-  itself writes a notification's key, the tag with the account and room ids
-  included, to its own events log when the notification is posted, tapped or
+  itself writes a notification's key, the tag with the account, room and thread
+  ids included, to its own events log when the notification is posted, tapped or
   cancelled (seen on the emulator). These ids are not secrets, and that log is
   not readable by other apps.
 - **Read elsewhere** (`ReadElsewhere`, `PushCancels.readElsewhere`): the
@@ -7888,13 +7934,16 @@ pieces and the emulator's debug hook):
   account has caught up after a return to the app and with each change of a
   row while the app is in the foreground ("mark read" in the list's menu
   included). In the background nothing asks: no session runs there.
+  - A thread's own notification always stays: only the thread, or its room, on
+    the phone's screen takes it away. What follows is the room's own.
   - The push carries no time of its message (the server's `ejson` has none),
     so the time Firebase took it from the gateway stands for it
     (`RemoteMessage.sentTime`): never earlier than the message, by Google's
     clock. The notification keeps that of its newest push in its extras, no
     text or id, and so outlives the process; the phone's own clock is never
-    used. A push without a time, a call, a thread's reply, an id-only push
-    and a notification of an earlier version of the app make the whole
+    used. A push without a time, a call, a reply whose thread is not known
+    (`thread_id` absent), an id-only push
+    and a notification of an earlier version of the app make the room's whole
     notification stay until its room is opened on the phone, whatever else it
     holds.
   - A thread's reply (`PushNote.in_thread`), also one sent to the channel:
@@ -8336,6 +8385,9 @@ of `rows` once it is there and also when it failed to load: no page brings it):
 `push.json` has five lists. `switch` is always the app's own switch
 (`AppSettings.notifications`), `allowed` whether the system lets the app show
 notifications. The number on the iPhone's icon is not in it: Android has none.
+Nor are the notifications' tags and a thread's title, which are Android's alone,
+nor which account a push is for: both apps ask the facade, whose own test has
+that table (`a_push_finds_its_account`).
 
 `wanted`, whether a push token is asked for (`PushAccounts.wanted` and
 `signedIn`):
@@ -8415,10 +8467,13 @@ its room was read elsewhere (`ReadElsewhere`):
 - `caughtUp`, `filter`: the newest `RoomListSnapshot`'s; `row`: the room's row
   in it, `{"read", "lastSeen", "lastMessage", "own"}`, the times null where the
   row has none, `own` its `last_message_own`; or null without a row.
-- `pushes`: what the notification holds, in the order of arrival, each `{"sent",
+- `pushes`: the room's pushes, in the order of arrival, each `{"sent",
   "kind"}`: when the push service took it (null: not known) and what it is:
-  `message`, `thread` (a thread's reply), `call` or `idOnly`.
-- `goes`: `true` or `false` (it stays).
+  `message`, `thread` (a thread's reply, which has a notification of its own),
+  `threadUnknown` (one whose thread is not known, in the room's notification; so
+  is every reply in one of an earlier version of the app), `call` or `idOnly`.
+- `goes`: whether the room's own notification goes: `true` or `false` (it stays,
+  or there is none). A thread's always stays.
 
 `seen.json` has two lists. `settled`, in which frames of a list's movement what
 it shows counts as seen (`SettledRule`):
@@ -8645,12 +8700,13 @@ again comes with another `viewing`, which asks for the rows on screen
 - Push notifications: of two accounts on one server on one device only the
   one that registered last gets pushes (the server keeps one record per
   token and app name; a per-account app name would lift it), though each says
-  `Registered`; when that one's login ends, another takes over. An account
-  added under another address than the server's own `Site_Url` is registered,
-  but its pushes are not recognised (`push_note` compares the addresses;
-  Several accounts of one server, above). The record of an account removed
+  `Registered`; when that one's login ends, another takes over. Of two accounts
+  on one server under two addresses only the pushes of the one added under the
+  server's own `Site_Url` are recognised, and none when neither was (The
+  server's own address, above). The record of an account removed
   without reaching the server stays until its login ends; its pushes are
-  `None` for `push_note` (no account matches), so Android drops them, while
+  `None` for `push_note` (no account matches, but for the one case under The
+  server's own address), so Android drops them, while
   the iPhone's system shows them and the app can take them away only when it
   runs.
 - Video calls: nothing rings (incoming and outgoing direct calls, call

@@ -640,6 +640,7 @@ object L10nTable {
         "mobile.push.state_server_off" to L10nEntry(R.string.mobile_push_state_server_off, false, listOf()),
         "mobile.push.state_waiting" to L10nEntry(R.string.mobile_push_state_waiting, false, listOf()),
         "mobile.push.switch" to L10nEntry(R.string.mobile_push_switch, false, listOf()),
+        "mobile.push.thread_title" to L10nEntry(R.string.mobile_push_thread_title, false, listOf("title")),
         "mobile.refusal.app_command" to L10nEntry(R.string.mobile_refusal_app_command, false, listOf()),
         "mobile.refusal.call_over" to L10nEntry(R.string.mobile_refusal_call_over, false, listOf()),
         "mobile.refusal.command_not_sent" to L10nEntry(R.string.mobile_refusal_command_not_sent, false, listOf()),

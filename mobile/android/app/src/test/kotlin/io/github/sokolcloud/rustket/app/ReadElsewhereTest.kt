@@ -29,16 +29,18 @@ class ReadElsewhereTest {
             val push = when (kind) {
                 "message" -> note()
                 "thread" -> note(thread = "t1")
+                "threadUnknown" -> note(inThread = true)
                 "call" -> note(call = true)
                 "idOnly" -> note(kind = PushNoteKind.ID_ONLY)
                 else -> RuleTable.unknown("kind", kind)
             }
             cancels.show(PushRules.decide(push, foreground = false, on = true, several = false, at = 1, now = 1, sent = sent)!!, shelf::post)
         }
-        // By what the notification itself says, and by the process that showed it.
-        val alone = ReadElsewhere.goes(shelf.sent["acc|r1"], ReadElsewhere.readUpTo(list)["r1"])
+        // By what the room's notification itself says, and by the process that showed it.
+        val alone = "acc|r1" in shelf.tags && ReadElsewhere.goes(shelf.sent["acc|r1"], ReadElsewhere.readUpTo(list)["r1"])
         cancels.readElsewhere("acc", ReadElsewhere.readUpTo(list))
-        assertEquals(alone, shelf.cancelled == listOf("acc|r1"))
+        // Nothing else goes: a thread's stays.
+        assertEquals(if (alone) listOf("acc|r1") else emptyList(), shelf.cancelled.toList())
         case.bool("goes") to alone
     }
 

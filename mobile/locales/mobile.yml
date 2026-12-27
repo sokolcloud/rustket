@@ -2901,6 +2901,14 @@ mobile.push.missed:
   es: "Es posible que te hayas perdido mensajes"
   th: "คุณอาจพลาดข้อความบางรายการ"
   zh: "你可能错过了一些消息"
+# The title of the notification of a thread's replies: the word first, since Android cuts a long
+# title at its end, then the room's. Android only.
+mobile.push.thread_title:
+  en: "Thread · %{title}"
+  ru: "Тред · %{title}"
+  es: "Hilo · %{title}"
+  th: "เธรด · %{title}"
+  zh: "讨论串 · %{title}"
 mobile.push.channel_messages:
   en: "Messages"
   ru: "Сообщения"

@@ -624,6 +624,7 @@
     "mobile.push.state_server_off": "此服务器不发送通知",
     "mobile.push.state_waiting": "注册尚未完成",
     "mobile.push.switch": "显示新消息通知",
+    "mobile.push.thread_title": "讨论串 · %{title}",
     "mobile.refusal.app_command": "暂时无法在本应用中执行此命令。",
     "mobile.refusal.call_over": "此通话已结束或不再可用。",
     "mobile.refusal.command_not_sent": "命令不能作为消息发送。",

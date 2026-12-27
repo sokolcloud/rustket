@@ -9,6 +9,7 @@
 mod support;
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1037,6 +1038,124 @@ fn a_push_names_the_configured_account() {
     let r = rk.clone();
     block_on_foreign(async move { r.start().await }).unwrap();
     assert_eq!(rk.push_note(data(Some(UID))).unwrap(), note);
+}
+
+/// The account a push from `host` for `user` is for.
+fn found(rk: &Rustket, host: &str, user: Option<&str>) -> Option<String> {
+    let e = json!({"host": host, "rid": "r1", "messageId": "m1"}).to_string();
+    let mut data = HashMap::from([("ejson".to_owned(), e)]);
+    if let Some(u) = user {
+        data.insert("userId".to_owned(), u.to_owned());
+    }
+    rk.push_note(data).and_then(|n| n.account_id)
+}
+
+/// An account added under another address than the server's own: its pushes
+/// are found by the address the server names in its settings, kept with the
+/// config from each sync, for a process that has not started its core too.
+/// Seen red without `keep_site_url`, with it called in the first session only
+/// and with it called at the first sync of each session only.
+#[test]
+fn an_account_under_another_address_gets_its_pushes() {
+    let Some(s) = setup("push-site-url", true, |m| {
+        m.set_setting("Site_Url", json!(format!("{}/", m.url_localhost())));
+    }) else {
+        return;
+    };
+    let sid = s.account.server_id();
+    let own = format!("{}/", s.mock.url_localhost());
+    // Written at the end of the first sync, which the state may show earlier.
+    wait_until("found by the server's own address", || {
+        found(&s.rk, &own, Some(UID)).is_some()
+    });
+    assert_eq!(found(&s.rk, &own, Some(UID)).as_ref(), Some(&sid));
+    assert_eq!(found(&s.rk, &own, None).as_ref(), Some(&sid));
+    assert_eq!(found(&s.rk, &s.mock.url(), Some(UID)).as_ref(), Some(&sid));
+    assert_eq!(found(&s.rk, &own, Some("SomeoneElse12345")), None);
+    // The administrator changes it: known with the next sync of the session.
+    let later = "https://later.example.com/";
+    s.mock
+        .set_setting("Site_Url", json!("https://later.example.com"));
+    s.mock.kill();
+    wait_until("found by the address of a later sync", || {
+        found(&s.rk, later, Some(UID)).is_some()
+    });
+    assert_eq!(found(&s.rk, &own, Some(UID)), None);
+    // And with the next session.
+    let new = "https://chat.example.com/";
+    s.mock
+        .set_setting("Site_Url", json!("http://chat.example.com"));
+    s.mock.set_setting("Force_SSL", json!(true));
+    s.suspend();
+    assert_eq!(found(&s.rk, new, Some(UID)), None);
+    assert_eq!(found(&s.rk, later, Some(UID)).as_ref(), Some(&sid));
+    s.rk.resume();
+    wait_until("found by the new address", || {
+        found(&s.rk, new, Some(UID)).is_some()
+    });
+    assert_eq!(found(&s.rk, later, Some(UID)), None);
+    s.suspend();
+    let dirs = s.rk.dirs();
+    drop(s.account);
+    drop(s.rk);
+    let rk = Rustket::with_memory_secrets(dirs).unwrap();
+    assert_eq!(found(&rk, new, Some(UID)).as_ref(), Some(&sid));
+    assert_eq!(found(&rk, new, None).as_ref(), Some(&sid));
+}
+
+/// Settings that the session's first sync did not bring and that come alone
+/// later: the server's own address is known from then on. Seen red without
+/// `keep_site_url` after `apply_owed`.
+#[test]
+fn a_servers_own_address_that_comes_late_is_kept() {
+    let mock = MockRc::start();
+    let _answers = push_routes(&mock);
+    let own = format!("{}/", mock.url_localhost());
+    let settings = |site: &str| {
+        let all = json!([
+            {"_id": "Site_Url", "value": site},
+            {"_id": "Accounts_ShowFormLogin", "value": true},
+            {"_id": "E2E_Enable", "value": false},
+            {"_id": "Push_enable", "value": true},
+        ]);
+        json!({"settings": all, "count": 4, "offset": 0, "total": 4, "success": true})
+    };
+    let served = settings(&own);
+    let late = Arc::new(AtomicBool::new(true));
+    let fails = late.clone();
+    mock.route_fn("GET", "/api/v1/settings.public", move |r| {
+        // The few asked by their ids are answered, all of them are not.
+        match r.query_param("_id") {
+            None if fails.load(Ordering::SeqCst) => Reply::json(502, json!({})),
+            None => Reply::json(200, served.clone()),
+            Some(ids) => {
+                let mut some = served.clone();
+                let all = some["settings"].as_array_mut().unwrap();
+                all.retain(|s| ids.split(',').any(|id| s["_id"] == id));
+                let n = all.len();
+                some["count"] = json!(n);
+                some["total"] = json!(n);
+                Reply::json(200, some)
+            }
+        }
+    });
+    let (rk, account, _dirs) = account_on(&mock, "push-site-url-late");
+    account.set_sync_retry_delay_for_tests(Duration::from_millis(50));
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    sign_in(&account, &rec);
+    set_token(&rk, PushTokenKind::Fcm, "tok".to_owned(), APP.to_owned()).unwrap();
+    wait_until("registered", || {
+        account.state().push.status == PushStatus::Registered
+    });
+    assert_eq!(found(&rk, &own, Some(UID)), None);
+    let connections = mock.ddp_connections();
+    late.store(false, Ordering::SeqCst);
+    wait_until("found by the server's own address", || {
+        found(&rk, &own, Some(UID)).is_some()
+    });
+    // By the settings asked alone, not by another sync.
+    assert_eq!(mock.ddp_connections(), connections);
 }
 
 /// The retry after a failed registration of the token this login already

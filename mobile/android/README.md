@@ -155,6 +155,7 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   waits run out by hand, `HandTime`), the token in nothing the flow carries, logs or holds;
   `PushGuardTest`: the manifest's and the sources' lines that no JVM test runs; `PushRulesTest`: the notification rules over a table
   of notes; `ReadElsewhereTest`: when a room read elsewhere takes its notification along;
+  `PushCancelsTest`: which notifications go with a room, a thread and an account;
   `PushTapTest`: the tap's extras with hostile values, one data address per room, no
   replay from Recents; `PushSettingsTest`: the settings' lines, the permission's rules, the
   cancels; `PushCoreTest`: `AppCore` over a real `Rustket`, a start that resumes nothing until an
@@ -1806,7 +1807,10 @@ described here.
   waits for the start and reads once more (until 15 s after the process began, one deadline for all
   its pushes, since Firebase hands over one at a time and gives each 20 s; not at all after a failed
   start). It shows it by `PushRules`: nothing for a room message while the app is in the foreground;
-  one notification per room (tag `<account id>|<room id>`, id 0) whose messaging style keeps the
+  one notification per room (tag `<account id>|<room id>`, id 0) and one per thread
+  (`<account id>|<room id>|<thread id>`, its title the word and then the room's, "Thread · general", so a tap
+  opens what every line is in; a reply whose thread id is not known stands with its room, as in the
+  notifications an earlier version of the app left), whose messaging style keeps the
   last 8 lines, read back from the active notification, each dated with the time its message was
   sent (`RemoteMessage.sentTime`; now when it is 0 or in the future), in that order, and carrying
   the message's id in its extras, so that a push delivered twice adds no second line; the
@@ -1817,8 +1821,8 @@ described here.
   push from the same source as `pushNote`, so also before the core's start) the title begins with the
   account's name ("Work · general"), unless it is that name already (`PushRules.named`; a sub text
   would not be seen: Android 14 shows none for a messaging style, collapsed, opened or in the app's
-  group). It stands in front because Android cuts a title at its end and members choose the names of
-  rooms and people; it takes at most 16 characters, a longer one is cut in the middle, and an address
+  group). It stands before the name because Android cuts a title at its end and members choose the names of
+  rooms and people (the word for a thread stands first for the same reason); it takes at most 16 characters, a longer one is cut in the middle, and an address
   (two accounts of one name) comes without its scheme and takes at most 20; each notification is marked
   private and carries a public version (the app's name and "New message"), which Android shows on a
   secured lock screen only when the person has chosen to
@@ -1827,9 +1831,16 @@ described here.
   plain note such as the server's test push), made when first needed. The app's log gets a counter
   and the note's kind (`push 2 shown (MESSAGE)`, written before the check for a message that has its
   line already) and a notice's name (`push notice MISSED shown`), never a title, text, name, id or
-  token. The notification's tag is `<account id>|<room id>`, and Android writes a notification's
+  token. The notification's tag holds these ids, and Android writes a notification's
   key, tag included, to its own events log when it is posted, tapped or cancelled; these ids are not
   secrets, and that log is not readable by other apps.
+- The app posts no group and no summary: Android bundles them itself under the app's name, each with
+  its title and last line ("Thread · general", "general"), Android 14 from the fourth on, Android 16
+  already with three. The end of a long room name is
+  cut, collapsed and in the bundle, where it also leaves no room for the message; the word for a
+  thread stays (seen on both with a name of 62 letters). A tap on the closed bundle is Android's:
+  on Android 16 it opened the app and took every notification in it away. Android shows at most 50 notifications of one app and drops
+  further ones with a line in its own log only; threads count towards them.
 - Two notices of the app's own (`PushNotice`, tags without an account, one of each kind at most):
   "New message" when the facade throws on reading a push, and "You may have missed messages" when
   Firebase dropped the messages it kept for the phone (`onDeletedMessages` →
@@ -1839,8 +1850,8 @@ described here.
   them.
 - A tap opens `MainActivity` with the action `io.github.sokolcloud.rustket.action.OPEN_PUSH` and
   the account, room and thread ids as extras (an immutable pending intent, request code 0; its
-  data address `rustket-push:<SHA-256 of the tag in hex>` makes each room's intent its own, so two
-  rooms never share one, and names no id in Android's activity-start log). A tap is opened once: not again on a recreation or a restore, nor when
+  data address `rustket-push:<SHA-256 of the tag in hex>` makes each room's and thread's intent its own,
+  so two never share one, and names no id in Android's activity-start log). A tap is opened once: not again on a recreation or a restore, nor when
   Android replays it from Recents (`FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`). `MainActivity` is
   exported, so `PushTap` checks the extras whoever sent them (each at most 255 bytes, no control
   characters, the account one of the app's, a thread only with its room); the room is opened by
@@ -1849,14 +1860,20 @@ described here.
   before the app went away, and the first message of a new conversation names a room that only
   the resume's sync brings. Then the account's room list shows with "This room is not in your
   list".
-- The room on screen while the app is in the foreground cancels its notification; an account's
+- A room on screen (`RoomSession.visible`: resumed, focused, nothing over it, no thread either)
+  cancels its notification and those of its threads; a thread on screen cancels its own alone, and
+  the others go when Back shows the room. It counts once it has been there for half a second with no
+  tapped notification on its way (`AppCore.onSeen`): the app comes back to the room it was left in
+  before the tapped one opens. In two panes the room list stands beside a thread, never its room
+  (`PushCancels`; also one posted a moment ago, which Android
+  does not list yet); a room read elsewhere cancels the room's, never a thread's; an account's
   sign-out or removal cancels the account's; switching notifications off cancels all.
 - A room read elsewhere cancels its notification (`app/ReadElsewhere.kt`, the rule and why in
   `docs/mobile.md`, Push notifications, Android; cases in `mobile/rules/read-elsewhere.json`):
   `AppCore` gives `PushCancels.readElsewhere` the rooms the list says were read, while the app is
   in the foreground and the account has caught up. When the newest push of a notification was sent
   stands in the notification's own extras (`PushRules.newest`), so a new process knows it; a call, a
-  thread's reply and an id-only push have no such time and hold the notification. Showing
+  reply whose thread is not known and an id-only push have no such time and hold the notification. Showing
   and cancelling run one at a time, and `PushCancels` remembers what it just posted: Android's
   list of shown notifications lags a moment behind.
 - A process started for a push opens no session: the core starts suspended
@@ -1884,7 +1901,9 @@ without one it never goes because its room was read elsewhere. Each message need
 nothing (which is how to try a push delivered twice).
 
 A plain note (`--es title Test --es message Hello`, no `ejson`) is shown also in the
-foreground. The `host` must be the server address of a signed-in account as the app stores it.
+foreground. The `host` must be the server address of a signed-in account as the app stores it, or the
+address that server names as its own (its `Site_Url`, once the account has synced; `docs/mobile.md`, The server's own
+address).
 
 **Not built:** fetching an id-only push's text, decrypting an encrypted room's push, reply and
 mark-read actions, per-account switches, avatars in notifications, an app switch that hides the

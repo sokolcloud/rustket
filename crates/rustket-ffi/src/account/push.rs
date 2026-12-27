@@ -66,10 +66,12 @@ use tokio::sync::oneshot;
 use rocketchat::rest::{PushInfo, PushTokenRemoved};
 use rocketchat::{RestClient, ServerUrl};
 use rustket_core::ServerId;
+use rustket_core::deeplink::push_host;
 
 use super::actor::{Actor, Cmd, Done};
 use super::{lifecycle, view};
 use crate::dto::push::{PushState, PushStatus};
+use crate::dto::rich::MAX_URL_LEN;
 use crate::error::ErrorInfo;
 use crate::push::DeviceToken;
 use crate::{Account, AppShared, FfiError};
@@ -84,6 +86,9 @@ pub(crate) const FRESH_FOR: Duration = Duration::from_secs(60 * 60);
 const PUSH_ENABLE: &str = "Push_enable";
 /// The public setting that names the server, at whatever address.
 const UNIQUE_ID: &str = "uniqueID";
+/// The public settings the server makes its own address of.
+const SITE_URL: &str = "Site_Url";
+const FORCE_SSL: &str = "Force_SSL";
 
 /// A command of this area.
 pub(crate) enum PushCmd {
@@ -345,6 +350,8 @@ fn token_changed(actor: &mut Actor) {
 /// A sync of the current session completed: the first one is the session's
 /// start for this area.
 pub(super) fn session_synced(actor: &mut Actor) {
+    // Before the token is registered: `push_note` finds the account by it.
+    keep_site_url(actor);
     let generation = actor.session.generation;
     if actor.push.session == Some(generation) {
         return;
@@ -364,6 +371,34 @@ pub(super) fn session_synced(actor: &mut Actor) {
             .is_some_and(|at| now.saturating_duration_since(at) < FRESH_FOR);
     p.due = !fresh;
     drive(actor);
+}
+
+/// The server entry's `site_url` follows the settings, at each sync and when
+/// they came after it. Settings without a `Site_Url` say nothing.
+pub(super) fn keep_site_url(actor: &Actor) {
+    let settings = actor.ws.settings();
+    let Some(site) = settings.str(SITE_URL) else {
+        return;
+    };
+    let site = push_host(site, settings.bool(FORCE_SSL) == Some(true))
+        .map(|u| u.as_str().to_owned())
+        .filter(|u| u.len() <= MAX_URL_LEN);
+    let edited = actor.with_app(|app| {
+        let known = app
+            .config
+            .read(|c| c.server(&actor.sid).is_none_or(|e| e.site_url == site));
+        if known.unwrap_or(true) {
+            return Ok(());
+        }
+        app.config.edit(|c| {
+            if let Some(e) = c.server_mut(&actor.sid) {
+                e.site_url = site;
+            }
+        })
+    });
+    if let Some(Err(e)) = edited {
+        tracing::debug!(server = %actor.sid, error = %e, "the server's own address was not noted");
+    }
 }
 
 /// The workspace is replaced (a sign-in, a sign-out): what this login

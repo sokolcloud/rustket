@@ -11,8 +11,8 @@ import io.github.sokolcloud.rustket.app.PushTarget
 /** What a tap on a notification does. Explicit and immutable. */
 object TapIntents {
     /**
-     * Opens `MainActivity` with the app's action and the ids of [target]'s room. The data address
-     * carries [tag] ([PushTap.dataFor]), so two rooms' intents differ by `filterEquals` and never
+     * Opens `MainActivity` with the app's action and the ids of [target]'s room and thread. The data address
+     * carries [tag] ([PushTap.dataFor]), so the intents of two rooms or threads differ by `filterEquals` and never
      * share one pending intent (request code 0 for all).
      */
     fun room(context: Context, tag: String, target: PushTarget?): PendingIntent {

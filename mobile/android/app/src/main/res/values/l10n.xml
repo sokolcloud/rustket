@@ -660,6 +660,7 @@
     <string name="mobile_push_state_server_off">This server does not send notifications</string>
     <string name="mobile_push_state_waiting">Registration pending</string>
     <string name="mobile_push_switch">Show notifications of new messages</string>
+    <string name="mobile_push_thread_title">Thread · %1$s</string>
     <string name="mobile_refusal_app_command">This command cannot be run in this app yet.</string>
     <string name="mobile_refusal_call_over">This call has ended or is no longer available.</string>
     <string name="mobile_refusal_command_not_sent">Commands cannot be sent as a message.</string>

@@ -185,6 +185,16 @@ class GeneratedStringsTest {
     private fun nested(name: String, key: String, vararg args: TextArg) =
         TextArg(name, TextValue.Localized(LocalizedText(key, args.toList())))
 
+    /** Android cuts a long title at its end: the room's name may go, the word for a thread not. */
+    @Test
+    fun aThreadsTitleEndsWithItsRoom() {
+        val entry = L10nTable.entry("mobile.push.thread_title")!!
+        for ((lang, dir) in languages) {
+            val title = FileSource(dir, Locale.ROOT) { "other" }.string(entry.res, arrayOf("general"))
+            assertTrue("$lang: $title", title.endsWith(" · general") && title.length > " · general".length)
+        }
+    }
+
     @Test
     fun everyTableEntryHasItsResourceInEveryLanguage() {
         val sources = languages.map { (_, dir) -> FileSource(dir, Locale.ROOT) { "other" } }

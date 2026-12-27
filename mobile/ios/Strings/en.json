@@ -624,6 +624,7 @@
     "mobile.push.state_server_off": "This server does not send notifications",
     "mobile.push.state_waiting": "Registration pending",
     "mobile.push.switch": "Show notifications of new messages",
+    "mobile.push.thread_title": "Thread · %{title}",
     "mobile.refusal.app_command": "This command cannot be run in this app yet.",
     "mobile.refusal.call_over": "This call has ended or is no longer available.",
     "mobile.refusal.command_not_sent": "Commands cannot be sent as a message.",

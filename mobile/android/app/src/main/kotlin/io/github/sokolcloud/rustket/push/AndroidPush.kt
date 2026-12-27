@@ -30,7 +30,8 @@ import io.github.sokolcloud.rustket.l10n.textResolver
 
 /**
  * Android's side of push: whether notifications are allowed, the permission's state, the
- * notifications themselves (one per room, tag `<account>|<room>`, id 0; a further message adds
+ * notifications themselves (one per room, tag `<account>|<room>`, and one per thread,
+ * `<account>|<room>|<thread>`, id 0; a further message adds
  * a line to the messaging style read back from the active notification, whose lines carry their
  * message's id, so that a push delivered twice adds none) and Firebase's token
  * calls. Texts are the app's language ([language]); a push's own title and text are shown as
@@ -103,7 +104,7 @@ class AndroidPush(
         val appName = local.getString(R.string.app_name)
         val user = Person.Builder().setName(shown.accountName ?: appName).build()
         val sender = Person.Builder().setName(title ?: appName).build()
-        // The lines the room's notification shows already, then this one.
+        // The lines the notification shows already, then this one.
         val before = manager.activeNotifications.firstOrNull { it.id == 0 && it.tag == shown.tag }?.notification
         val previous = before
             ?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }

@@ -355,6 +355,34 @@ pub fn permalink_path(link: &str, server: &ServerUrl, site_url: Option<&str>) ->
 /// taken for foreign and not parsed.
 pub const MAX_LINK_LEN: usize = 8 * 1024;
 
+/// `site_url` without the white space around it, when it is a full `http(s)`
+/// address.
+fn full_address(site_url: &str) -> Option<&str> {
+    let site = site_url.trim();
+    let full = ["http://", "https://"].iter().any(|scheme| {
+        site.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    });
+    full.then_some(site)
+}
+
+/// The address a server names itself by in its pushes (`host`), from its
+/// settings `Site_Url` (`None` unless a full `http(s)` address) and
+/// `Force_SSL`: with that one on, the server (Meteor's `absoluteUrl`) writes
+/// `https` for `http`, the port kept, except for `localhost` and `127.0.0.1`.
+pub fn push_host(site_url: &str, force_ssl: bool) -> Option<ServerUrl> {
+    let site = full_address(site_url)?;
+    let secured = site
+        .strip_prefix("http://")
+        .filter(|_| force_ssl)
+        .filter(|rest| {
+            let host = rest.split([':', '/']).next();
+            !matches!(host, Some("localhost" | "127.0.0.1"))
+        })
+        .map(|rest| format!("https://{rest}"));
+    ServerUrl::parse(secured.as_deref().unwrap_or(site)).ok()
+}
+
 /// The addresses that are the account's own server: the one it signs in
 /// with and the server's `Site_Url`, on which the server builds its links.
 pub(crate) struct Addresses<'a> {
@@ -365,15 +393,11 @@ pub(crate) struct Addresses<'a> {
 impl<'a> Addresses<'a> {
     /// `site_url` counts only when it is a full `http(s)` address.
     pub(crate) fn new(server: &'a ServerUrl, site_url: Option<&str>) -> Self {
-        let site = site_url.map(str::trim).filter(|s| {
-            ["http://", "https://"].iter().any(|scheme| {
-                s.get(..scheme.len())
-                    .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
-            })
-        });
         Self {
             server,
-            site: site.and_then(|s| ServerUrl::parse(s).ok()),
+            site: site_url
+                .and_then(full_address)
+                .and_then(|s| ServerUrl::parse(s).ok()),
         }
     }
 
@@ -473,6 +497,75 @@ pub fn find_room(ws: &Workspace, kind: &str, name: &str) -> Option<String> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// As Meteor's `absoluteUrl` with Rocket.Chat's two settings writes it,
+    /// normalised.
+    #[test]
+    fn a_servers_own_address_in_its_pushes() {
+        let host = |site: &str, ssl| push_host(site, ssl).map(|u| u.as_str().to_owned());
+        for (site, plain, secured) in [
+            (
+                "https://chat.example.com/",
+                "https://chat.example.com",
+                "https://chat.example.com",
+            ),
+            (
+                "http://chat.example.com",
+                "http://chat.example.com",
+                "https://chat.example.com",
+            ),
+            (
+                "http://chat.example.com:3000/",
+                "http://chat.example.com:3000",
+                "https://chat.example.com:3000",
+            ),
+            (
+                "http://chat.example.com:80",
+                "http://chat.example.com",
+                "https://chat.example.com:80",
+            ),
+            (
+                "http://example.com/chat/",
+                "http://example.com/chat",
+                "https://example.com/chat",
+            ),
+            (
+                "http://localhost:3000",
+                "http://localhost:3000",
+                "http://localhost:3000",
+            ),
+            ("http://localhost", "http://localhost", "http://localhost"),
+            (
+                "http://127.0.0.1:3000/",
+                "http://127.0.0.1:3000",
+                "http://127.0.0.1:3000",
+            ),
+            (
+                "http://localhost.example.com",
+                "http://localhost.example.com",
+                "https://localhost.example.com",
+            ),
+            (
+                " https://ЧАТ.example.com ",
+                "https://xn--80a0bn.example.com",
+                "https://xn--80a0bn.example.com",
+            ),
+        ] {
+            assert_eq!(host(site, false).as_deref(), Some(plain), "{site}");
+            assert_eq!(host(site, true).as_deref(), Some(secured), "{site}");
+        }
+        for none in [
+            "",
+            " ",
+            "chat.example.com",
+            "ftp://chat.example.com",
+            "https://",
+            "https://u:p@chat.example.com",
+        ] {
+            assert_eq!(host(none, false), None, "{none}");
+            assert_eq!(host(none, true), None, "{none}");
+        }
+    }
     use rocketchat::auth::parse_deep_link;
 
     fn server() -> ServerUrl {

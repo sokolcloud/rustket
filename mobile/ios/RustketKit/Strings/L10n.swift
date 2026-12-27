@@ -2110,6 +2110,11 @@ public enum L10n {
     /// Show notifications of new messages
     public static let mobile_push_switch = LocalizedText(key: "mobile.push.switch", args: [])
 
+    /// Thread · %{title}
+    public static func mobile_push_thread_title(title: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.push.thread_title", args: [TextArg(name: "title", value: title.textValue)])
+    }
+
     /// This command cannot be run in this app yet.
     public static let mobile_refusal_app_command = LocalizedText(key: "mobile.refusal.app_command", args: [])
 

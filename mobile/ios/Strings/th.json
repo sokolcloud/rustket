@@ -624,6 +624,7 @@
     "mobile.push.state_server_off": "เซิร์ฟเวอร์นี้ไม่ส่งการแจ้งเตือน",
     "mobile.push.state_waiting": "การลงทะเบียนยังไม่เสร็จ",
     "mobile.push.switch": "แสดงการแจ้งเตือนข้อความใหม่",
+    "mobile.push.thread_title": "เธรด · %{title}",
     "mobile.refusal.app_command": "ยังเรียกใช้คำสั่งนี้ในแอปนี้ไม่ได้",
     "mobile.refusal.call_over": "การโทรนี้สิ้นสุดแล้วหรือไม่พร้อมใช้งานอีกต่อไป",
     "mobile.refusal.command_not_sent": "ไม่สามารถส่งคำสั่งเป็นข้อความได้",

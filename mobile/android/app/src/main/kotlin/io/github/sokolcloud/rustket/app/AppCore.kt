@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -368,6 +369,8 @@ class AppCore(
     private val pushStartWaitMs: Long = PUSH_START_WAIT_MS,
     /** How long a tapped notification's room may take to arrive in its account's list. */
     private val pushRoomWaitMs: Long = PUSH_ROOM_WAIT_MS,
+    /** How long a room or thread is on screen before its notification goes ([onSeen]). */
+    private val seenMs: Long = SEEN_MS,
     /** How long a held call's address may wait at most before its age is looked at (tests shorten it). */
     private val callLookMs: Long = CallRules.OPEN_MS,
     /** [CallRules.HANDED_MS] (tests shorten it). */
@@ -764,10 +767,13 @@ class AppCore(
             }
         }
         scope.launch {
-            // The room on screen while the app is in the foreground: its notification goes.
-            navFlow.map { it.room }.combine(foregroundFlow) { room, fg -> room?.takeIf { fg } }.distinctUntilChanged().collect { room ->
-                room?.let { pushCancels.room(it.serverId, it.rid) }
-            }
+            // The room on screen: its notification goes, and its threads'. Under an open thread it
+            // is not on screen: they stay until Back shows it.
+            onSeen(sessionFlow) { pushCancels.room(it.key.serverId, it.key.rid) }
+        }
+        scope.launch {
+            // The thread on screen: its own alone.
+            onSeen(threadSessionFlow) { s -> s.thread?.let { pushCancels.thread(it.serverId, it.rid, it.tmid) } }
         }
         scope.launch { roomRequestFlow.collectLatest { it?.let { request -> resolve(request) } } }
         scope.launch { navFlow.map { it.selected }.distinctUntilChanged().filterNotNull().collect(lastAccount::set) }
@@ -876,6 +882,22 @@ class AppCore(
             ageModel.firstCheck()
         }
     }
+
+    /**
+     * Tells [seen] each room (thread) of [sessions] that a person has before them for [seenMs]. Not
+     * one that only shows on the way to another: the app comes back to the room it was left in
+     * before the tapped notification's opens.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun onSeen(sessions: Flow<RoomSession?>, seen: (RoomSession) -> Unit) =
+        sessions.flatMapLatest { s -> s?.visible?.map { on -> s.takeIf { on } } ?: flowOf(null) }
+            .combine(roomRequestFlow) { s, request -> s?.takeIf { request == null } }
+            .distinctUntilChanged()
+            .collectLatest { s ->
+                if (s == null) return@collectLatest
+                delay(seenMs)
+                seen(s)
+            }
 
     /** From the connectivity callback (not the main thread); the core returns at once. */
     fun networkChanged(online: Boolean) = rustket.networkChanged(online)
@@ -3551,6 +3573,8 @@ class AppCore(
         const val SEARCH_PAUSE_MS = 300L
 
         /** How long after the process's start a push that cannot be read yet waits for the core's (Firebase gives each push 20 s). */
+        const val SEEN_MS = 500L
+
         const val PUSH_START_WAIT_MS = 15_000L
 
         /** How long a tapped notification waits for its room to arrive in the account's list. */

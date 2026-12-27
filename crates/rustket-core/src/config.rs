@@ -213,6 +213,15 @@ pub struct ServerEntry {
         deserialize_with = "lenient_opt"
     )]
     pub http_confirmed_url: Option<String>,
+    /// The address the server names itself by in its pushes
+    /// ([`crate::deeplink::push_host`]), as its settings said at the last
+    /// sync. It may be out of date, and it is the server's own claim.
+    /// Written and read only by the mobile facade.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_opt"
+    )]
+    pub site_url: Option<String>,
     /// Encrypted rooms of this server were written down
     /// (`crate::e2e::memory::Store`): a file that is not there then was lost.
     #[serde(skip_serializing_if = "is_false")]
@@ -1084,6 +1093,7 @@ const SERVER_KEYS: &[&str] = &[
     "status_expiry",
     "e2e_kept_passphrases",
     "http_confirmed_url",
+    "site_url",
     "encrypted_rooms_kept",
     "added_at",
     "sort_order",
@@ -1661,6 +1671,46 @@ mod tests {
             AppConfig::parse(&bad).unwrap().servers[0].http_confirmed_url,
             None
         );
+    }
+
+    /// The server's own address is written only when it is known, read back,
+    /// and an unusable value costs nothing but itself.
+    #[test]
+    fn the_servers_own_address_is_kept() {
+        let mut cfg = AppConfig::default();
+        cfg.add_server(ServerEntry::new("https://a.example", "A"));
+        let without = toml::to_string_pretty(&cfg).unwrap();
+        assert!(!without.contains("site_url"), "{without}");
+        assert_eq!(
+            AppConfig::parse(&without).unwrap().servers[0].site_url,
+            None
+        );
+        cfg.servers[0].site_url = Some("https://chat.a.example".into());
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        assert_eq!(AppConfig::parse(&text).unwrap(), cfg);
+        let bad = text.replace("site_url = \"https://chat.a.example\"", "site_url = 7");
+        assert_ne!(bad, text);
+        let read = AppConfig::parse(&bad).unwrap().servers[0].clone();
+        assert_eq!(
+            (read.site_url, read.url),
+            (None, "https://a.example".into())
+        );
+    }
+
+    /// A version that does not know a server's key keeps it through a save,
+    /// `site_url` for the versions before it.
+    #[test]
+    fn a_servers_unknown_key_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(CONFIG_FILE);
+        let text = "[[servers]]\nid = \"s1\"\nurl = \"https://a.example\"\nlater_key = \"x\"\n";
+        fs::write(&file, text).unwrap();
+        let mut cfg = AppConfig::load(dir.path()).unwrap();
+        cfg.servers[0].username = Some("ada".into());
+        cfg.save(dir.path()).unwrap();
+        let saved = fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("later_key = \"x\""), "{saved}");
+        assert!(saved.contains("username = \"ada\""), "{saved}");
     }
 
     /// A server's name is bounded when it is made, stored and loaded.
@@ -2272,6 +2322,7 @@ mod tests {
         );
         s.e2e_kept_passphrases = vec!["u".into()];
         s.http_confirmed_url = Some("http://a.example".into());
+        s.site_url = Some("https://chat.a.example".into());
         s.encrypted_rooms_kept = true;
         c.add_server(s);
         c.ensure_device_id();

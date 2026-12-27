@@ -1,6 +1,7 @@
 package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.ffi.PushNoteKind
+import io.github.sokolcloud.rustket.ffi.TextValue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -18,16 +19,39 @@ class PushRulesTest {
 
     @Test
     fun aMessageInTheBackgroundIsShownAsItsRoomsLine() {
-        val s = decide(note(room = "r1", thread = "t1"))!!
+        val s = decide(note(room = "r1"))!!
         assertEquals(PushChannel.MESSAGES, s.channel)
         assertEquals("acc|r1", s.tag)
         assertEquals("Bob", plain(s.title))
         assertEquals(MARKER_TEXT, plain(s.line))
-        assertEquals(PushTarget("acc", "r1", "t1"), s.target)
+        assertEquals(PushTarget("acc", "r1", null), s.target)
         assertEquals("Work chat", s.accountName)
         assertEquals(7L, s.at)
         assertEquals(9L, s.now)
         assertEquals("m1", s.lineId)
+    }
+
+    /** Its own notification, whose tap opens what each of its lines is in. */
+    @Test
+    fun aThreadsReplyIsShownApartFromItsRoom() {
+        fun titled(s: PushShown) = key(s.title) to ((s.title as PushText.Localized).text.args.single().value as TextValue.Text).value
+        val s = decide(note(thread = "t1"))!!
+        assertEquals("acc|r1|t1", s.tag)
+        assertEquals("mobile.push.thread_title" to "Bob", titled(s))
+        assertEquals(MARKER_TEXT, plain(s.line))
+        assertEquals(PushTarget("acc", "r1", "t1"), s.target)
+        val tags = listOf(note(), note(thread = "t1"), note(thread = "t2"), note(room = "r2", thread = "t1")).map { decide(it)!!.tag }
+        assertEquals(tags.toString(), 4, tags.toSet().size)
+        // The workspace stands before the room's name.
+        assertEquals("mobile.push.thread_title" to "Work chat · general", titled(decide(note(title = "general", thread = "t1"), several = true)!!))
+        assertEquals("mobile.push.thread_title" to "Work chat", titled(decide(note(kind = PushNoteKind.ID_ONLY, thread = "t1"))!!))
+        assertNull(decide(note(title = null, accountName = null, thread = "t1"))!!.title)
+        // A reply whose thread is not known stays with the room, as does a thread without its room.
+        for (n in listOf(note(inThread = true), note(room = null, thread = "t1"))) {
+            val shown = decide(n)!!
+            assertEquals("acc|${n.roomId.orEmpty()}", shown.tag)
+            assertEquals("Bob", plain(shown.title))
+        }
     }
 
     @Test

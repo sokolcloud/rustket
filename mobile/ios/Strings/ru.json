@@ -624,6 +624,7 @@
     "mobile.push.state_server_off": "Этот сервер не отправляет уведомления",
     "mobile.push.state_waiting": "Регистрация ещё не завершена",
     "mobile.push.switch": "Показывать уведомления о новых сообщениях",
+    "mobile.push.thread_title": "Тред · %{title}",
     "mobile.refusal.app_command": "Эту команду пока нельзя выполнить в этом приложении.",
     "mobile.refusal.call_over": "Этот звонок завершён или больше недоступен.",
     "mobile.refusal.command_not_sent": "Команды нельзя отправлять как сообщение.",
