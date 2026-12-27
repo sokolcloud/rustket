@@ -90,17 +90,17 @@ final class RowSpokenTests: XCTestCase {
             RowValue(row, in: context).face(startsGroup: false)
         }
         let row = face(R.row(body, delivery: failure))
-        XCTAssertEqual(row.spoken.actions.map(\.name), ["Retry", "Discard", "Link: the plan"])
-        XCTAssertEqual(row.spoken.actions.prefix(2).map(\.kind), [.failed(.retry), .failed(.discard)])
+        XCTAssertEqual(row.spoken.ways.map(\.name), ["Retry", "Discard", "Link: the plan"])
+        XCTAssertEqual(row.spoken.ways.prefix(2).map(\.kind), [.failed(.retry), .failed(.discard)])
         XCTAssertNil(row.spoken.shows, "a double tap would do it")
         let closed = face(R.row(body, delivery: failure), R.context(send: .readOnly))
-        XCTAssertEqual(closed.spoken.actions.map(\.name), ["Discard", "Link: the plan"])
+        XCTAssertEqual(closed.spoken.ways.map(\.name), ["Discard", "Link: the plan"])
         let hidden = face(R.row(body, delivery: failure, collapsed: .ignoredAuthor))
-        XCTAssertEqual(hidden.spoken.actions.map(\.kind), [.failed(.retry), .failed(.discard), .show])
+        XCTAssertEqual(hidden.spoken.ways.map(\.kind), [.failed(.retry), .failed(.discard), .show])
 
         XCTAssertEqual(row.spoken(isRetrying: false), row.spoken)
         let waits = row.spoken(isRetrying: true)
-        XCTAssertEqual(waits.actions.map(\.name), ["Link: the plan"])
+        XCTAssertEqual(waits.ways.map(\.name), ["Link: the plan"])
         XCTAssertEqual(waits.label, row.spoken.label + "\nSending…")
         // Of a row that has none of it any more nothing is said.
         let sent = face(R.row(body))
@@ -119,7 +119,7 @@ final class RowSpokenTests: XCTestCase {
                 // The same again.
                 R.block(.paragraph, R.span("the plan", link: "https://a.example/1"))),
             attachments: [R.preview(), R.card(title: "x", link: "file:///etc/hosts")])
-        let actions = spoken(row).actions
+        let actions = spoken(row).ways
         XCTAssertEqual(
             actions.map(\.name),
             ["Link: the plan", "Link: bank.example (evil.example)", "Link: A page (https://example.org/a)"])
@@ -134,7 +134,7 @@ final class RowSpokenTests: XCTestCase {
     func testOnlyWhatTheFacadeNamesIsSaidAsThePlaceOfALink() {
         func names(_ spans: TextSpan..., spoilers: Bool = false) -> [String] {
             let row = R.row(.rich(text: RichText(blocks: [R.block(.paragraph).with(spans)]), textCut: false))
-            return spoken(row, spoilers: spoilers).actions.map(\.name)
+            return spoken(row, spoilers: spoilers).ways.map(\.name)
         }
         let (one, two) = (R.span("one", link: "https://a.example/"), R.span("two", link: "https://b.example/"))
         XCTAssertEqual(names(one, R.span(" (a.example)")), ["Link: one"])
@@ -156,7 +156,7 @@ final class RowSpokenTests: XCTestCase {
         let before = String(repeating: "b", count: 12_000 - 40 - 40 - "shop.exa".count)
         let row = R.row(
             R.rich(R.block(.paragraph, R.span(before), R.span("shop.example", link: "https://shop.example/"))))
-        XCTAssertEqual(spoken(row).actions, [])
+        XCTAssertEqual(spoken(row).ways, [])
         XCTAssertTrue(spoken(row).label.contains("bshop.exa…"))
     }
 
@@ -164,7 +164,7 @@ final class RowSpokenTests: XCTestCase {
         let place = "https://shop.example." + String(repeating: "sub.", count: 30) + "other.example"
         for (words, link) in [(place, place + "/"), (place + "/x", place + "/x")] {
             let row = R.row(R.rich(R.block(.paragraph, R.span(words, link: link))))
-            XCTAssertEqual(spoken(row).actions.map(\.name), ["Link: " + link])
+            XCTAssertEqual(spoken(row).ways.map(\.name), ["Link: " + link])
         }
     }
 
@@ -173,7 +173,7 @@ final class RowSpokenTests: XCTestCase {
         func actions(_ links: Int) -> Int {
             let spans = (0..<links).flatMap { [R.span("l", link: "https://b.example/\($0)"), R.span(" ")] }
             let text = TextBlock(kind: .paragraph, quoteDepth: 0, spans: spans)
-            return spoken(R.row(R.rich(text), attachments: cards)).actions.count
+            return spoken(R.row(R.rich(text), attachments: cards)).ways.count
         }
         XCTAssertEqual(actions(18), 50, "each link of an ordinary row")
         XCTAssertEqual(actions(19), 50)
@@ -182,15 +182,15 @@ final class RowSpokenTests: XCTestCase {
     func testTheNumberAndTheNamesOfTheLinksAreBounded() {
         let spans = (0..<100).flatMap { [R.span("l\($0)", link: "https://a.example/\($0)"), R.span(" ")] }
         let many = TextBlock(kind: .paragraph, quoteDepth: 0, spans: spans + [R.span("s", spoiler: true)])
-        let actions = spoken(R.row(R.rich(many))).actions
+        let actions = spoken(R.row(R.rich(many))).ways
         XCTAssertEqual(actions.count, 51)
         XCTAssertEqual(actions.last?.kind, .uncover, "the links do not take its place")
         let long = R.span(String(repeating: "w", count: 5000), link: "https://a.example/")
         XCTAssertEqual(
-            spoken(R.row(R.rich(R.block(.paragraph, long)))).actions[0].name,
+            spoken(R.row(R.rich(R.block(.paragraph, long)))).ways[0].name,
             "Link: " + String(repeating: "w", count: 100) + "… (https://a.example/)")
         let blank = R.span("  ", link: "https://a.example/")
-        XCTAssertEqual(spoken(R.row(R.rich(R.block(.paragraph, blank)))).actions[0].name, "Link: https://a.example/")
+        XCTAssertEqual(spoken(R.row(R.rich(R.block(.paragraph, blank)))).ways[0].name, "Link: https://a.example/")
     }
 
     /// The facade has judged whole words: the beginning of one can be another place.
@@ -198,7 +198,7 @@ final class RowSpokenTests: XCTestCase {
         func name(_ words: String, link: String = "https://evil.example/x", host: String? = nil) -> String? {
             let spans = [R.span(words, link: link)] + (host.map { [R.host($0)] } ?? [])
             let row = R.row(.rich(text: RichText(blocks: [R.block(.paragraph).with(spans)]), textCut: false))
-            return spoken(row).actions.first?.name
+            return spoken(row).ways.first?.name
         }
         let (some, many) = (String(repeating: "a", count: 85), String(repeating: "a", count: 100))
         XCTAssertEqual(name(some + " github.examplelogin"), "Link: \(some)…")
@@ -218,7 +218,7 @@ final class RowSpokenTests: XCTestCase {
     func testALinkWithAPlaceTooLongToBeSaidHasOnlyItsWords() {
         func names(_ words: String, _ length: Int) -> [String] {
             let link = "https://" + String(repeating: "h", count: length)
-            return spoken(R.row(R.rich(R.block(.paragraph, R.span(words, link: link))))).actions.map(\.name)
+            return spoken(R.row(R.rich(R.block(.paragraph, R.span(words, link: link))))).ways.map(\.name)
         }
         let start = "https://" + String(repeating: "h", count: 200)
         for words in [" ", start] {
@@ -238,15 +238,15 @@ final class RowSpokenTests: XCTestCase {
             ])
         let spoken = spoken(row)
         XCTAssertEqual(
-            spoken.actions.prefix(4),
+            spoken.ways.prefix(4),
             [
                 RowAction(name: "Jump to message (Priya)", kind: .goToQuoted("q1")),
                 RowAction(name: "Jump to message (Sam)", kind: .goToQuoted("q2")),
                 RowAction(name: "Jump to message (21 Dec 2026 at 10:30)", kind: .goToQuoted("q3")),
                 RowAction(name: "Jump to message", kind: .goToQuoted("q4")),
             ])
-        XCTAssertEqual(spoken.actions.count, 5)
-        XCTAssertLessThan(spoken.actions[4].name.count, 130)
+        XCTAssertEqual(spoken.ways.count, 5)
+        XCTAssertLessThan(spoken.ways[4].name.count, 130)
         XCTAssertTrue(spoken.label.contains("\nQuote, 21 Dec 2026 at 10:30\nQuote\n"))
     }
 
@@ -262,7 +262,7 @@ final class RowSpokenTests: XCTestCase {
         let spans = words.enumerated().flatMap { [R.span($1, link: "https://b.example/\($0)"), R.span(" ")] }
         let text = TextBlock(kind: .paragraph, quoteDepth: 0, spans: spans)
         XCTAssertEqual(
-            spoken(R.row(R.rich(text), attachments: quotes)).actions.map(\.name),
+            spoken(R.row(R.rich(text), attachments: quotes)).ways.map(\.name),
             [
                 "Link: Jump to message (Ann)", "Link: here", "Link: here 2", "Link: here 2 2",
                 "Jump to message (Sam, 21 Dec 2026 at 10:30)", "Jump to message (Sam, 21 Dec 2026 at 11:30)",
@@ -288,15 +288,15 @@ final class RowSpokenTests: XCTestCase {
             let text = TextBlock(kind: .paragraph, quoteDepth: 0, spans: spans + end)
             return R.row(R.rich(text), attachments: quotes, collapsed: collapsed)
         }
-        XCTAssertEqual(spoken(row(18)).actions.count, 50)
-        XCTAssertEqual(spoken(row(40)).actions.count, 50)
-        XCTAssertEqual(spoken(row(40)).actions.last?.kind, .goToQuoted("q9"))
+        XCTAssertEqual(spoken(row(18)).ways.count, 50)
+        XCTAssertEqual(spoken(row(40)).ways.count, 50)
+        XCTAssertEqual(spoken(row(40)).ways.last?.kind, .goToQuoted("q9"))
         // There a tap on a quote shows what is covered.
-        let covered = spoken(row(3, covers: true)).actions
+        let covered = spoken(row(3, covers: true)).ways
         XCTAssertEqual(covered.count, 4)
         XCTAssertEqual(covered.last?.kind, .uncover)
-        XCTAssertEqual(spoken(row(3, covers: true), spoilers: true).actions.count, 35)
-        XCTAssertEqual(spoken(row(3, .ignoredAuthor)).actions.map(\.kind), [.show])
+        XCTAssertEqual(spoken(row(3, covers: true), spoilers: true).ways.count, 35)
+        XCTAssertEqual(spoken(row(3, .ignoredAuthor)).ways.map(\.kind), [.show])
     }
 
     func testACoveredSpoilerIsHeardAsOne() {
@@ -304,9 +304,9 @@ final class RowSpokenTests: XCTestCase {
             R.rich(R.block(.paragraph, R.span("it is"), R.span("red", spoiler: true), R.span("now"))))
         let covered = spoken(row)
         XCTAssertEqual(covered.label, "Bob, 10:30\nit is Spoiler — tap to reveal now")
-        XCTAssertEqual(covered.actions, [RowAction(name: "Spoiler — tap to reveal", kind: .uncover)])
+        XCTAssertEqual(covered.ways, [RowAction(name: "Spoiler — tap to reveal", kind: .uncover)])
         let shown = spoken(row, spoilers: true)
         XCTAssertEqual(shown.label, "Bob, 10:30\nit isrednow")
-        XCTAssertEqual(shown.actions, [])
+        XCTAssertEqual(shown.ways, [])
     }
 }

@@ -83,11 +83,11 @@ final class AttachmentRulesTests: XCTestCase {
         for (link, shown) in addresses {
             let face = face([R.card(title: "Shop", link: link)])
             XCTAssertEqual(face.attachments.first?.card?.address, shown)
-            XCTAssertEqual(face.spoken.actions.first?.name, "Link: Shop (\(shown))")
+            XCTAssertEqual(face.spoken.ways.first?.name, "Link: Shop (\(shown))")
             // Without words of the sender the address is the title.
             let bare = self.face([R.card(link: link)])
             XCTAssertEqual(bare.attachments.first?.card?.title, shown)
-            XCTAssertEqual(bare.spoken.actions.first?.name, "Link: " + shown)
+            XCTAssertEqual(bare.spoken.ways.first?.name, "Link: " + shown)
         }
     }
 
@@ -100,7 +100,7 @@ final class AttachmentRulesTests: XCTestCase {
         for link in links(512) {
             let face = face([R.card(title: "Shop", link: link)])
             XCTAssertEqual(face.attachments.first?.card?.link?.absoluteString, link)
-            XCTAssertEqual(face.spoken.actions.count, 1)
+            XCTAssertEqual(face.spoken.ways.count, 1)
         }
         for link in links(513) {
             let face = face([R.card(title: "Shop", link: link, author: "CI", text: "passed")])
@@ -108,7 +108,7 @@ final class AttachmentRulesTests: XCTestCase {
             XCTAssertNil(card.link)
             XCTAssertNil(card.address)
             XCTAssertEqual([card.title, card.source, card.text.plain], ["Shop", "CI", "passed"])
-            XCTAssertEqual(face.spoken.actions, [])
+            XCTAssertEqual(face.spoken.ways, [])
             XCTAssertEqual(face.names, ["header", "attachments", "note"], "the row says that something is missing")
             XCTAssertEqual(nodes(R.card(link: link)).count, 0, "nothing is left of it")
             XCTAssertEqual(self.face([R.card(link: link)]).names.last, "note")
@@ -179,7 +179,7 @@ final class AttachmentRulesTests: XCTestCase {
             XCTAssertEqual(card.title, "shop.example")
             let isThere = [card.link != nil, card.address != nil, card.linkHost != nil]
             XCTAssertEqual(isThere, [Bool](repeating: isOffered, count: 3))
-            XCTAssertEqual(face.spoken.actions.count, isOffered ? 1 : 0)
+            XCTAssertEqual(face.spoken.ways.count, isOffered ? 1 : 0)
             XCTAssertEqual(face.names.last, isOffered ? "attachments" : "note")
         }
     }

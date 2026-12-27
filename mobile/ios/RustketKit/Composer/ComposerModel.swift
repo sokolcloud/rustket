@@ -23,8 +23,11 @@ protocol RoomOut: AnyObject {
     func snapshot() -> TimelineSnapshot
     /// At the tap: what is tapped later goes out later.
     func takePlace() -> Int
+    /// Loads older pages until these messages are there, or one of them is gone.
+    func load(_ quotes: [Quote]) async -> QuotePages.End
+    func stopLoading()
     /// Through `SendCall`, once it is this one's turn, also when the room is left meanwhile.
-    func send(_ text: String, at place: Int) async throws -> String
+    func send(_ message: Written, at place: Int) async throws -> String
     /// Once for each `takePlace`, when the text is where it belongs.
     func leave(_ place: Int, _ end: OutEnd)
 }
@@ -33,18 +36,18 @@ protocol RoomOut: AnyObject {
 /// changes hands.
 @MainActor
 protocol ComposerKeeper: AnyObject {
-    /// The composer's text is another one, or the word in it that is being composed.
+    /// The composer's text is another one, or the word in it that is being composed, or what it quotes.
     func changed()
-    /// A message has taken `text`. Its number for what follows; nil: it is not kept.
-    func took(_ text: String) -> Int?
+    /// A message has taken text and quotes. Its number for what follows; nil: it is not kept.
+    func took(_ message: Written) -> Int?
     /// The core has made a row of it. `room`: as it is now.
     func noted(_ number: Int, _ id: String, in room: TimelineSnapshot)
     /// The text of the message stands in the composer again.
     func returned(_ number: Int)
 }
 
-/// The text typed in one room. It outlives the room's page. A text leaves it only when it is in the timeline; one that
-/// does not get there stands in front of what was typed since.
+/// The text typed in one room, with the messages that it quotes. It outlives the room's page. A text leaves it only when
+/// it is in the timeline; one that does not get there stands in front of what was typed since, and so do its quotes.
 ///
 /// The field owns the text while somebody types and tells of each change. Whoever owns the field writes `text` with
 /// `version` into it, in the same turn in which `version` grew, and calls `fieldIsNew()` first for each new field:
@@ -54,14 +57,28 @@ protocol ComposerKeeper: AnyObject {
 public final class ComposerModel {
     public enum State: Hashable, Sendable {
         case ready
+        /// A message waits for the older pages with what it quotes. Its text and quotes stand here until it goes out.
+        case loading
         /// A message was taken from the field and is not in the timeline yet.
         case taking
         /// Something of the room is on its way.
         case waiting
     }
 
-    /// Why the last message came back. It stays until the text is another one.
+    public enum Choice: Sendable {
+        case added
+        /// It is quoted already, and nothing has changed.
+        case there
+        /// `QuoteRules.most` are quoted.
+        case full
+    }
+
+    /// In the order in which they were chosen, each message once.
+    public private(set) var quotes: [Quote] = []
+    /// Why the last message came back. It stays until the text or the quotes are others.
     public private(set) var error: LocalizedText?
+    /// Of the quotes those that made the last message come back: they are not there any more. As long as `error`.
+    public private(set) var gone: Set<String> = []
     /// Grows with each `error`: the same sentence twice is two of them.
     public private(set) var failures = 0
     /// Grows with each message that is in the timeline now: the list goes to its end.
@@ -78,13 +95,25 @@ public final class ComposerModel {
 
     private var content = ComposerText()
     private var isTaking = false
+    private var loading: Loading?
     private var out: (any RoomOut)?
 
+    /// A tap on "Send" that waits for older pages. Whatever changes meanwhile ends it.
+    private struct Loading: Unprinted {
+        let number: Int
+        let place: Int
+        let out: any RoomOut
+        /// What stood here at the tap.
+        let message: Written
+    }
+
+    /// The words of a message for its bar, of the newest page.
+    @ObservationIgnored private var words: @MainActor (String) -> QuoteWords? = { _ in nil }
     /// The newest field.
     @ObservationIgnored weak var link: FieldLink?
     @ObservationIgnored var keeper: (any ComposerKeeper)?
     /// The message that was taken, until the call has returned.
-    @ObservationIgnored private(set) var inFlight: String?
+    @ObservationIgnored private(set) var inFlight: Written?
     /// Another one after each send and after `drop()`: the answer to an older one counts no more.
     @ObservationIgnored private var number = 0
     @ObservationIgnored private let before: @MainActor () async -> Void
@@ -100,16 +129,18 @@ public final class ComposerModel {
     public var version: UInt64 { content.version }
 
     public var state: State {
+        if loading != nil { return .loading }
         if isTaking { return .taking }
         return out?.isBusy == true ? .waiting : .ready
     }
 
     public var canSend: Bool { out != nil && state == .ready && !FieldRules.isBlank(text) }
 
-    /// Why the last message came back, else what a text that stands there waits for. Which sentence is shown says
+    /// Why the last message came back, else what the text that stands there waits for. Which sentence is shown says
     /// `ComposerNote`.
     public var note: LocalizedText? {
         if let error { return error }
+        if loading != nil { return L10n.mobile_composer_quote_loading }
         if isUnconfirmed { return L10n.mobile_composer_unsent_waiting }
         return out?.isSlow == true && !FieldRules.isBlank(text) ? L10n.mobile_composer_waits : nil
     }
@@ -120,8 +151,8 @@ public final class ComposerModel {
         return isInMemoryOnly ? L10n.mobile_composer_kept_memory : L10n.mobile_composer_kept_until_closed
     }
 
-    /// The text with a word that is being composed.
-    var whole: String { content.whole }
+    /// The text with a word that is being composed, and the quotes.
+    var whole: Written { Written(text: content.whole, quotes: quotes) }
 
     // The room
 
@@ -131,7 +162,17 @@ public final class ComposerModel {
 
     /// The room was left. Nothing when it is open again already.
     func leave(_ out: any RoomOut) {
-        if self.out === out { self.out = nil }
+        guard self.out === out else { return }
+        self.out = nil
+        guard let loading else { return }
+        self.loading = nil
+        // Only in a later turn somebody listens who tells that it was not sent (`LeftRooms`).
+        Task { out.leave(loading.place, .cameBack(isCertain: true)) }
+    }
+
+    /// The room as it was published. Where nobody can write any more nothing waits to be sent.
+    func saw(_ header: RoomHeader) {
+        if loading != nil, ComposerLine.of(header) != .field { stopLoading() }
     }
 
     // The field
@@ -151,42 +192,142 @@ public final class ComposerModel {
     /// the word that is being composed; nil: there is none.
     public func typed(_ text: String, base: UInt64, withWord: String? = nil) {
         guard !isDropped else { return }
-        if content.typed(text, base: base, withWord: withWord) { error = nil }
+        let isOther = content.typed(text, base: base, withWord: withWord)
+        if isOther { forgetError() }
+        if isOther || content.isComposing { stopLoading() }
         keeper?.changed()
         link?.tell()
     }
 
     /// The tap on "Send". The field has given its text away and is empty. What may not go out now, or was not seen as a
-    /// whole, is written into it again.
-    public func send(_ text: String, base: UInt64) {
+    /// whole, is written into it again. `seen`: the ids of the quotes whose bars stand on the page, in their order.
+    public func send(_ text: String, base: UInt64, seen: [String]) {
         guard !isDropped else { return }
         defer { link?.tell() }
         let (old, room) = (content.text, out?.snapshot())
-        let mayGo = state == .ready && !FieldRules.isBlank(text) && ComposerLine.of(room?.header) == .field
-        if let back = content.sent(text, base: base, mayGo: mayGo) {
-            if back != old { error = nil }
+        let mayGo =
+            state == .ready && !FieldRules.isBlank(text) && ComposerLine.of(room?.header) == .field
+            && seen == quotes.map(\.id)
+        let waits = mayGo && room.map { QuoteRules.needPages(quotes, in: $0) } ?? false
+        // What a tap without that would do.
+        var tried = content
+        let loads = waits && tried.sent(text, base: base, mayGo: true) == nil
+        if let back = content.sent(text, base: base, mayGo: mayGo && !waits) {
+            if back != old {
+                forgetError()
+                stopLoading()
+            }
             keeper?.changed()
+            if loads, let out { load(out) }
             return
         }
         guard let out, let room else { return }
-        error = nil
-        inFlight = text
+        goes(text, out, room, out.takePlace())
+    }
+
+    /// The field has given `text` away.
+    private func goes(_ text: String, _ out: any RoomOut, _ room: TimelineSnapshot, _ place: Int) {
+        let message = Written(text: text, quotes: quotes)
+        forgetError()
+        quotes = []
+        inFlight = message
         isTaking = true
         number += 1
-        let (number, known, place) = (number, Set(room.rows.map(\.id)), out.takePlace())
-        let kept = keeper?.took(text)
-        Task { out.leave(place, await take(text, out, place, known, number, kept)) }
+        let (number, known) = (number, Set(room.rows.map(\.id)))
+        let kept = keeper?.took(message)
+        Task { out.leave(place, await take(message, out, place, known, number, kept)) }
+    }
+
+    // The quotes
+
+    /// Nil: nobody writes here any more.
+    func choose(_ quote: Quote) -> Choice? {
+        guard !isDropped else { return nil }
+        if quotes.contains(where: { $0.id == quote.id }) { return .there }
+        // With those on their way, which may come back.
+        let ids = Set((inFlight?.quotes ?? []).map(\.id) + quotes.map(\.id) + [quote.id])
+        guard ids.count <= QuoteRules.most else { return .full }
+        quotes.append(quote)
+        quotesChanged()
+        return .added
+    }
+
+    public func removeQuote(_ id: String) {
+        guard !isDropped, let index = quotes.firstIndex(where: { $0.id == id }) else { return }
+        quotes.remove(at: index)
+        quotesChanged()
+    }
+
+    private func quotesChanged() {
+        forgetError()
+        stopLoading()
+        keeper?.changed()
+    }
+
+    /// `words`: of the messages as a page shows them now. It is asked for each quote that has none, or a name alone.
+    func look(_ words: @escaping @MainActor (String) -> QuoteWords?) {
+        self.words = words
+        nameQuotes()
+    }
+
+    private func nameQuotes() {
+        for index in quotes.indices where quotes[index].words?.excerpt == nil {
+            if let new = words(quotes[index].id), new != quotes[index].words { quotes[index].words = new }
+        }
+    }
+
+    // The older pages
+
+    /// Text and quotes stay where they are until all pages are there.
+    private func load(_ out: any RoomOut) {
+        forgetError()
+        number += 1
+        let number = number
+        loading = Loading(
+            number: number, place: out.takePlace(), out: out, message: Written(text: content.text, quotes: quotes))
+        Task {
+            guard let loading, loading.number == number else { return }
+            let end = await out.load(loading.message.quotes)
+            if self.loading?.number == number { loaded(loading, end) }
+        }
+    }
+
+    /// There is no tap now: what a tap asks is asked again, but for the room's rest, which this one's own place
+    /// disturbs, and for the quotes, which the pages have just answered.
+    private func loaded(_ loading: Loading, _ end: QuotePages.End) {
+        let room = loading.out.snapshot()
+        guard end == .loaded, out === loading.out, !content.isComposing, whole.isSame(as: loading.message),
+            ComposerLine.of(room.header) == .field
+        else {
+            if end == .failed { says(L10n.mobile_composer_quote_not_loaded) }
+            return stopLoading()
+        }
+        self.loading = nil
+        defer { link?.tell() }
+        let text = content.text
+        guard content.sent(text, base: content.version, mayGo: true) == nil else {
+            return loading.out.leave(loading.place, .cameBack(isCertain: true))
+        }
+        goes(text, loading.out, room, loading.place)
+    }
+
+    /// "Cancel", and whatever else ends the waiting: nothing goes out, and nothing has to come back.
+    public func stopLoading() {
+        guard let loading else { return }
+        self.loading = nil
+        loading.out.stopLoading()
+        loading.out.leave(loading.place, .cameBack(isCertain: true))
     }
 
     private func take(
-        _ text: String, _ out: any RoomOut, _ place: Int, _ known: Set<String>, _ number: Int,
+        _ message: Written, _ out: any RoomOut, _ place: Int, _ known: Set<String>, _ number: Int,
         _ kept: Int?
     ) async -> OutEnd {
         await before()
         // Dropped meanwhile: nothing of it goes out.
         guard number == self.number else { return .gone() }
         do {
-            let id = try await out.send(text, at: place)
+            let id = try await out.send(message, at: place)
             // Also when the text was dropped meanwhile: the store has it.
             if let kept { keeper?.noted(kept, id, in: out.snapshot()) }
             guard number == self.number else { return .gone() }
@@ -196,7 +337,7 @@ public final class ComposerModel {
         } catch {
             guard number == self.number else { return .gone() }
             settle()
-            return failed(error, text, out, known, kept)
+            return failed(error, message, out, known, kept)
         }
     }
 
@@ -206,64 +347,84 @@ public final class ComposerModel {
     }
 
     private func failed(
-        _ error: any Error, _ text: String, _ out: any RoomOut, _ known: Set<String>, _ kept: Int?
+        _ error: any Error, _ message: Written, _ out: any RoomOut, _ known: Set<String>, _ kept: Int?
     ) -> OutEnd {
         defer { link?.tell() }
         // First, or the text of a room that is encrypted by now would be written.
         let room = out.snapshot()
         if error is NotWritable {
-            comesBack(text, kept)
+            comesBack(message, kept)
             return .cameBack(isCertain: true)
         }
         if error is TooLate {
             says(L10n.room_timeline_not_sent)
-            comesBack(text, kept)
+            comesBack(message, kept)
             return .cameBack(isCertain: true)
         }
         log("message not taken: \(ErrorName.of(error))")
         let isCertain = SendFailure.isCertain(error)
         if isCertain, Self.isSaidByLine(error, room.header) {
-            self.error = nil
+            forgetError()
         } else if isCertain {
-            says(SendFailure.text(error, send: room.header.send, isGone: out.isGone))
-        } else if let row = room.rows.first(where: { !known.contains($0.id) && Self.isMade($0, of: text) }) {
+            let (quoting, notLoaded) = (!message.quotes.isEmpty, QuoteRules.needPages(message.quotes, in: room))
+            says(
+                SendFailure.text(
+                    error, send: room.header.send, isGone: out.isGone, quoting: quoting, notLoaded: notLoaded))
+            if self.error == L10n.mobile_composer_quote_unavailable {
+                gone = Set(message.quotes.filter { QuoteRules.place($0, in: room) == .gone }.map(\.id))
+            }
+        } else if let row = room.rows.first(where: { !known.contains($0.id) && Self.isMade($0, of: message.text) }) {
             sent += 1
             if let kept { keeper?.noted(kept, row.id, in: room) }
             return .gone(row: row.id)
         } else {
             says(L10n.mobile_composer_came_back_unsure)
         }
-        comesBack(text, kept)
+        comesBack(message, kept)
         return .cameBack(isCertain: isCertain)
     }
 
-    private func comesBack(_ text: String, _ kept: Int?) {
-        content.comesBack(text)
+    private func comesBack(_ message: Written, _ kept: Int?) {
+        stands(message)
         if let kept { keeper?.returned(kept) } else { keeper?.changed() }
     }
 
     // From the store
 
     /// The draft of an earlier process or session. What was typed since stands behind it.
-    func restore(_ text: String) {
-        content.comesBack(text)
+    func restore(_ draft: Written) {
+        stopLoading()
+        stands(draft)
         link?.tell()
     }
 
+    /// In front of what is here.
+    private func stands(_ message: Written) {
+        content.comesBack(message.text)
+        quotes = QuoteRules.back(message.quotes, quotes)
+        nameQuotes()
+    }
+
     /// A message from before that is not in the room, or of which nobody knows it.
-    func returns(_ text: String, isCertain: Bool) {
+    func returns(_ message: Written, isCertain: Bool) {
         // Of several the one that may have gone out is said.
         if isCertain, error != L10n.mobile_composer_came_back_unsure {
             says(L10n.mobile_composer_came_back)
         } else {
             says(L10n.mobile_composer_came_back_unsure)
         }
-        restore(text)
+        restore(message)
     }
 
     private func says(_ sentence: LocalizedText) {
         error = sentence
+        gone = []
         failures += 1
+    }
+
+    private func forgetError() {
+        if error != nil { error = nil }
+        if !gone.isEmpty { gone = [] }
     }
 
     /// What the encryption asks for stands in place of the field, as the question does. Over the field, which is there
@@ -287,12 +448,15 @@ public final class ComposerModel {
     /// field may tell of a word that was being composed only later.
     func drop() {
         isDropped = true
+        stopLoading()
         number += 1
         settle()
-        error = nil
+        forgetError()
         isUnconfirmed = false
         out = nil
+        words = { _ in nil }
         content.clear()
+        quotes = []
         link?.tell()
     }
 }

@@ -49,8 +49,8 @@ final class KeptTextTests: XCTestCase {
         clock: ModelClock = .system
     ) async throws {
         let texts = KeptTexts(
-            user: "maya", drafts: draft.map { [RoomStage.rid: .init(text: $0, at: 1)] } ?? [:],
-            messages: messages.map { .init(rid: RoomStage.rid, id: $0, text: Self.text, at: 1) })
+            user: "maya", drafts: draft.map { [RoomStage.rid: .init(text: $0, quotes: [], at: 1)] } ?? [:],
+            messages: messages.map { .init(rid: RoomStage.rid, id: $0, text: Self.text, quotes: [], at: 1) })
         try texts.encoded()?.write(to: files.file("a.json"))
         stage = try await RoomStage(size: size, clock: clock, texts: files)
     }

@@ -13,6 +13,9 @@ public final class RoomWriting {
 
     /// The tap on "Send" has taken a message.
     @ObservationIgnored var taken: @MainActor () -> Void = {}
+    /// Of the room's model, for the older pages: as for `UnreadJump`.
+    @ObservationIgnored var timeline: @MainActor () -> TimelineSnapshot? = { nil }
+    @ObservationIgnored var page: @MainActor (@escaping @MainActor (UnreadJump.Page) -> Void) -> Void = { $0(.none) }
     @ObservationIgnored private let line: OutLine
     @ObservationIgnored private let texts: RoomTexts
     @ObservationIgnored private let around: RoomSurroundings
@@ -83,7 +86,11 @@ public final class RoomWriting {
             retried: { [weak self] in
                 self?.failures.retried($0, before: $1, after: $2)
                 self?.sayFailures()
-            })
+            },
+            older: QuotePages(
+                clock: around.clock,
+                timeline: timeline,
+                page: page))
         self.exit = exit
         composer.open(exit)
         texts.open(calls, tracker: tracker) { [weak exit] in exit?.snapshot() }
@@ -93,8 +100,12 @@ public final class RoomWriting {
         newest = room
         exit?.take(room)
         texts.look(room)
+        composer.saw(room.header)
         sayFailures()
     }
+
+    /// `timeline` answers with another one now.
+    func timelineChanged() { exit?.page?.older?.changed() }
 
     /// The page shows this timeline now.
     func drew(_ room: TimelineSnapshot) { line.drew(room) }
@@ -131,6 +142,9 @@ public final class RoomWriting {
         sayings += 1
         said = next
     }
+
+    /// The person has chosen a message to be quoted.
+    func quoted(_ text: LocalizedText) { say(text) }
 
     private func say(_ text: LocalizedText) {
         guard around.isInFront() else { return }

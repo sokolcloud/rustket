@@ -51,12 +51,13 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         followed()
     }
 
+    /// The core's draft knows no quotes.
     private func followed() { coreDraft.follow(store.secrecy(rid) == .plain ? composer.text : "") }
 
-    func took(_ text: String) -> Int? {
+    func took(_ message: Written) -> Int? {
         guard !isDropped else { return nil }
         defer { followed() }
-        return store.took(rid, text, rest: composer.whole)
+        return store.took(rid, message, rest: composer.whole)
     }
 
     func noted(_ number: Int, _ id: String, in room: TimelineSnapshot) {
@@ -133,9 +134,9 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     /// The server has the message.
     func found(_ message: TextStore.Message) { store.ended(message.number) }
 
-    /// Its text stands in the field again.
+    /// Its text stands in the field again, and its quotes over it.
     func comesBack(_ message: TextStore.Message, isCertain: Bool) {
-        composer.returns(message.text, isCertain: isCertain)
+        composer.returns(message.written, isCertain: isCertain)
         returned(message.number)
     }
 }

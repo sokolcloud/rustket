@@ -23,9 +23,10 @@ public final class FieldLink {
         if isNewest { model.typed(text, base: base, withWord: withWord) }
     }
 
-    /// The tap on "Send": the field has given its text away and is empty.
-    public func sent(_ text: String, base: UInt64) {
-        if isNewest { model.send(text, base: base) }
+    /// The tap on "Send": the field has given its text away and is empty. `seen`: the ids of the quotes whose bars
+    /// stand on the page, in their order.
+    public func sent(_ text: String, base: UInt64, seen: [String]) {
+        if isNewest { model.send(text, base: base, seen: seen) }
     }
 
     /// The field goes for good.

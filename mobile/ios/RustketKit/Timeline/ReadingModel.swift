@@ -239,7 +239,7 @@ public final class ReadingModel {
         }
         movement = nil
         target = nil
-        reporter.resume()
+        reporter.resume(.movement)
         settle()
     }
 
@@ -410,7 +410,7 @@ public final class ReadingModel {
         guard isVisible != reporter.isVisible else { return }
         reporter.show(isVisible)
         // A movement that began before the page came goes on.
-        if isVisible, movement != nil { reporter.pause() }
+        if isVisible, movement != nil { reporter.pause(.movement) }
     }
 
     /// Brings what the screen reads up to date.
@@ -496,7 +496,7 @@ public final class ReadingModel {
         movements += 1
         movement = movements
         target = nil
-        reporter.pause()
+        reporter.pause(.movement)
         return movements
     }
 

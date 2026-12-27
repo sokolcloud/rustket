@@ -71,8 +71,8 @@ final class ShownReporterTests: XCTestCase {
         report(1...2)
         reporter.show(false)
         reporter.show(true)
-        reporter.pause()
-        reporter.resume()
+        reporter.pause(.movement)
+        reporter.resume(.movement)
         XCTAssertEqual(new(), ["visible"])
     }
 
@@ -254,31 +254,107 @@ final class ShownReporterTests: XCTestCase {
         start()
         report(90...92)
         _ = new()
-        reporter.pause()
+        reporter.pause(.movement)
         report(80...89)
         room.beginViewing()
         take()
         report(80...89)
         XCTAssertEqual(new(), [])
-        reporter.resume()
+        reporter.resume(.movement)
         XCTAssertEqual(new(), Self.anew)
         report(93...95, viewing: room.viewing - 1)
         XCTAssertEqual(new(), [])
         take()
         report(93...95)
         XCTAssertEqual(new(), shown(93...95))
-        reporter.resume()
+        reporter.resume(.movement)
         XCTAssertEqual(new(), [])
     }
 
     func testAMovementThatTheScreenEnds() async {
         start()
-        reporter.pause()
+        reporter.pause(.movement)
         reporter.show(false)
-        reporter.resume()
+        reporter.resume(.movement)
         reporter.show(true)
         take()
         report(1...2)
         XCTAssertEqual(new(), ["hidden", "visible"] + shown(1...2))
+    }
+
+    // The menu of a row
+
+    /// The room stays shown, so that the divider stays, and nothing that comes into sight meanwhile is read.
+    func testUnderTheMenuNothingIsRead() async {
+        start()
+        report(90...92)
+        _ = new()
+        reporter.pause(.menu)
+        report(80...92)
+        // The app moved the list before, and that ends now.
+        reporter.pause(.movement)
+        reporter.resume(.movement)
+        report(80...92)
+        XCTAssertEqual(new(), [])
+        XCTAssertTrue(reporter.isVisible)
+        reporter.resume(.menu)
+        XCTAssertEqual(new(), Self.anew)
+        take()
+        report(90...92)
+        XCTAssertEqual(new(), shown(90...92))
+        reporter.resume(.menu)
+        XCTAssertEqual(new(), [])
+    }
+
+    func testAMovementOutlivesTheMenu() async {
+        start()
+        reporter.pause(.movement)
+        reporter.pause(.menu)
+        reporter.resume(.menu)
+        report(90...92)
+        XCTAssertEqual(new(), [])
+        reporter.resume(.movement)
+        XCTAssertEqual(new(), Self.anew)
+    }
+
+    /// Whatever begins anew under the menu: only its own end ends it.
+    func testOnlyItsEndEndsTheMenu() async {
+        let changes: [(String, @MainActor () -> Void)] = [
+            (
+                "off the screen and back",
+                {
+                    self.reporter.show(false)
+                    self.reporter.show(true)
+                }
+            ),
+            (
+                "a preview and none",
+                {
+                    self.reporter.take(isPreview: true)
+                    self.reporter.take(isPreview: false)
+                }
+            ),
+            (
+                "another timeline",
+                {
+                    self.reporter.hold()
+                    self.room.beginViewing()
+                }
+            ),
+        ]
+        start()
+        for (name, change) in changes {
+            reporter.pause(.menu)
+            change()
+            take()
+            _ = new()
+            report(1...2)
+            XCTAssertEqual(new(), [], name)
+            reporter.resume(.menu)
+            take()
+            _ = new()
+            report(1...2)
+            XCTAssertEqual(new(), shown(1...2), name)
+        }
     }
 }

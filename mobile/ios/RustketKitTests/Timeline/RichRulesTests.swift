@@ -211,7 +211,7 @@ final class RichRulesTests: XCTestCase {
             let runs = face.text[0].runs
             XCTAssertEqual(runs.last, RichRun("…"))
             XCTAssertEqual(runs.filter { $0.role == .linkHost }.count, 1)
-            let ways = face.spoken.actions.count
+            let ways = face.spoken.ways.count
             XCTAssertEqual(ways, runs.filter { $0.link != nil }.count)
             return runs.filter { $0.link != nil }.map(\.text)
         }
@@ -271,7 +271,7 @@ final class RichRulesTests: XCTestCase {
             let runs = face.text[0].runs
             return (
                 runs.map(\.text), runs.filter { $0.link != nil }.map(\.text),
-                face.spoken.actions.filter { $0.kind != .uncover }.map(\.name)
+                face.spoken.ways.filter { $0.kind != .uncover }.map(\.name)
             )
         }
         func bar(_ length: Int) -> String { String(repeating: "█", count: length) }
@@ -403,7 +403,7 @@ final class RichRulesTests: XCTestCase {
         let covered = value.face(startsGroup: true)
         XCTAssertFalse(strings(in: covered).contains { $0.contains("lamp") || $0.contains("b.example") })
         XCTAssertEqual(covered.attachments.map { $0.card?.title }, ["Open", nil, "No link"])
-        XCTAssertEqual(covered.spoken.actions.map(\.name).last, "Spoiler — tap to reveal")
+        XCTAssertEqual(covered.spoken.ways.map(\.name).last, "Spoiler — tap to reveal")
         let shown = value.face(startsGroup: true, showsSpoilers: true)
         XCTAssertEqual(shown.attachments.map { $0.card?.title }, ["A lamp", "Open", nil, "lamp two", "No link"])
         XCTAssertEqual(shown.attachments[3].children.count, 1)
@@ -441,12 +441,12 @@ final class RichRulesTests: XCTestCase {
         for word in ["ab", "cd", "secret", "hidden", "hush"] {
             XCTAssertFalse(strings(in: covered).contains { $0.contains(word) }, "in the covered face")
         }
-        XCTAssertEqual(covered.spoken.actions.map(\.kind), [.uncover])
+        XCTAssertEqual(covered.spoken.ways.map(\.kind), [.uncover])
 
         let shown = value.face(startsGroup: true, showsSpoilers: true)
         XCTAssertEqual(shown.text.plain, "see abcd and " + long)
         XCTAssertEqual(shown.attachments[0].file?.caption.plain, "hush")
-        XCTAssertEqual(shown.spoken.actions.map(\.name), ["Link: cd", "Jump to message (Priya)"])
+        XCTAssertEqual(shown.spoken.ways.map(\.name), ["Link: cd", "Jump to message (Priya)"])
         XCTAssertTrue(shown.spoken.label.contains("see abcd and secret"))
     }
 

@@ -307,6 +307,19 @@ public enum RichRules {
         blocks.contains { $0.runs.contains(where: \.isSpoiler) }
     }
 
+    /// The line, or the lines, of a block in a copied text. Android's the same.
+    static func copied(_ block: RichBlock) -> String {
+        let words = block.runs.map(\.text).joined()
+        let line =
+            switch block.kind {
+            case .item(let marker, _): "\(marker) \(words)"
+            case .task(let done, _): (done ? "☑ " : "☐ ") + words
+            case .rule: "———"
+            case .paragraph, .heading, .code, .bigEmoji: words
+            }
+        return String(repeating: "> ", count: block.quoteDepth) + line
+    }
+
     /// Whether anything of it is drawn.
     static func hasContent(_ blocks: [RichBlock]) -> Bool {
         blocks.contains { !$0.runs.isEmpty || $0.kind == .rule }

@@ -243,7 +243,8 @@ extension TimelineSnapshot {
             rid: rid, epoch: epoch, version: version + 1, header: header ?? self.header, rows: rows ?? self.rows,
             hasMoreBefore: hasMoreBefore, loadingBefore: loadingBefore, firstPageLoaded: firstPageLoaded,
             historyError: historyError, unreadDividerId: unreadDividerId, typing: typing, reading: reading,
-            firstUnreadId: firstUnreadId, thread: thread, savedRows: savedRows, viewing: viewing)
+            firstUnreadId: firstUnreadId, thread: thread, savedRows: savedRows, viewing: viewing,
+            loadedFromMs: loadedFromMs)
     }
 }
 

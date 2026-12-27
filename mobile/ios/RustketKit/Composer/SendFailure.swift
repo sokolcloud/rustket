@@ -40,8 +40,12 @@ enum SendFailure {
         }
     }
 
-    static func text(_ error: any Error, send: SendAvailability?, isGone: Bool = false) -> LocalizedText {
-        (error as? FfiError).map { text($0.info(), send: send, isGone: isGone) } ?? Sentences.text(error)
+    static func text(
+        _ error: any Error, send: SendAvailability?, isGone: Bool = false, quoting: Bool = false,
+        notLoaded: Bool = false
+    ) -> LocalizedText {
+        guard let error = error as? FfiError else { return Sentences.text(error) }
+        return text(error.info(), send: send, isGone: isGone, quoting: quoting, notLoaded: notLoaded)
     }
 
     /// The two lines of a failed row. One that may have arrived is never called "not sent".

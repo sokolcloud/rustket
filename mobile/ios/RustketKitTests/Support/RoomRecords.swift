@@ -23,7 +23,7 @@ extension Records {
     static func message(
         _ id: String, at ms: Int64 = 0, revision: UInt64 = 1, text: String = "", body: MessageBody? = nil,
         follows: Bool = false, mine: Bool = false, delivery: Delivery = .sent,
-        maybeSent: Bool = false
+        maybeSent: Bool = false, ephemeral: Bool = false
     ) -> MessageRow {
         MessageRow(
             id: id, revision: revision, tsMs: ms,
@@ -31,7 +31,7 @@ extension Records {
             body: body ?? .system(text: L10n.mobile_text(text: text)), edited: false,
             thread: nil, tmid: nil, inThread: nil,
             attachments: [], moreAttachments: 0, partHidden: false, reactions: [], moreReactions: 0, delivery: delivery,
-            ephemeral: false, followsPrevious: follows, maybeSent: maybeSent)
+            ephemeral: ephemeral, followsPrevious: follows, maybeSent: maybeSent)
     }
 
     static func timeline(
@@ -39,15 +39,15 @@ extension Records {
         more: Bool = false, loading: Bool = false, loaded: Bool = true, error: ErrorInfo? = nil,
         divider: String? = nil, typing: LocalizedText? = nil, saved: Bool = false, body: EncryptedBody? = nil,
         reading: RoomReading = .notWaiting, first: String? = nil, version: UInt64 = 1, viewing: UInt64 = 1,
-        send: SendAvailability = .allowed, join: JoinOffer? = nil, encrypted: Bool = false
+        send: SendAvailability = .allowed, join: JoinOffer? = nil, encrypted: Bool = false, from: Int64? = nil
     ) -> TimelineSnapshot {
         TimelineSnapshot(
             rid: rid, epoch: epoch, version: version,
             header: header(name, body: body, send: send, join: join, encrypted: encrypted),
             rows: rows, hasMoreBefore: more, loadingBefore: loading, firstPageLoaded: loaded, historyError: error,
-            unreadDividerId: divider,
-            typing: typing, reading: reading, firstUnreadId: first, thread: nil, savedRows: saved,
-            viewing: viewing)
+            unreadDividerId: divider, typing: typing, reading: reading, firstUnreadId: first, thread: nil,
+            savedRows: saved,
+            viewing: viewing, loadedFromMs: from)
     }
 
     /// The same timeline with somebody typing, so that a test sees when it is drawn.
@@ -57,7 +57,8 @@ extension Records {
             more: timeline.hasMoreBefore, loading: timeline.loadingBefore, loaded: timeline.firstPageLoaded,
             error: timeline.historyError, divider: timeline.unreadDividerId, typing: typing, saved: timeline.savedRows,
             reading: timeline.reading, first: timeline.firstUnreadId, version: timeline.version,
-            viewing: timeline.viewing, send: timeline.header.send, join: timeline.header.join)
+            viewing: timeline.viewing, send: timeline.header.send, join: timeline.header.join,
+            from: timeline.loadedFromMs)
     }
 
     static func numbered(_ timeline: TimelineSnapshot, _ viewing: UInt64) -> TimelineSnapshot {
@@ -67,7 +68,7 @@ extension Records {
             firstPageLoaded: timeline.firstPageLoaded, historyError: timeline.historyError,
             unreadDividerId: timeline.unreadDividerId, typing: timeline.typing, reading: timeline.reading,
             firstUnreadId: timeline.firstUnreadId, thread: timeline.thread, savedRows: timeline.savedRows,
-            viewing: viewing)
+            viewing: viewing, loadedFromMs: timeline.loadedFromMs)
     }
 
     /// The same timeline with other rows or another header.
@@ -80,7 +81,7 @@ extension Records {
             firstPageLoaded: timeline.firstPageLoaded, historyError: timeline.historyError,
             unreadDividerId: timeline.unreadDividerId, typing: timeline.typing, reading: timeline.reading,
             firstUnreadId: timeline.firstUnreadId, thread: timeline.thread, savedRows: timeline.savedRows,
-            viewing: timeline.viewing)
+            viewing: timeline.viewing, loadedFromMs: timeline.loadedFromMs)
     }
 
     /// Of the same content as another one with the same number.

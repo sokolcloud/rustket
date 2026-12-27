@@ -1,6 +1,7 @@
 import RustketCore
 
-/// One way back to the first unread message, page by page, until its row is loaded. It moves nothing itself.
+/// One way back through the older pages, to the first unread message as a rule, until its row is loaded. It moves
+/// nothing itself.
 @MainActor
 final class UnreadJump {
     enum End: Equatable, Sendable, Unprinted {
@@ -40,22 +41,25 @@ final class UnreadJump {
     private let clock: ModelClock
     private let timeline: @MainActor () -> TimelineSnapshot?
     private let page: @MainActor (@escaping @MainActor (Page) -> Void) -> Void
+    private let next: @MainActor (TimelineSnapshot) -> JumpRules.Step
     private let ended: @MainActor (End) -> Void
     private var state = State.waiting
     private var timer: Task<Void, Never>?
     private var pages = 0
     private var waits = 0
 
-    /// `timeline`: the newest, nil while there is none to go by; `page` asks for an older page; `ended` is called
-    /// once, never after `cancel()`.
+    /// `timeline`: the newest, nil while there is none to go by; `page` asks for an older page; `next`: what is to
+    /// be done with a timeline at rest; `ended` is called once, never after `cancel()`.
     init(
         clock: ModelClock, timeline: @escaping @MainActor () -> TimelineSnapshot?,
         page: @escaping @MainActor (@escaping @MainActor (Page) -> Void) -> Void,
+        next: @escaping @MainActor (TimelineSnapshot) -> JumpRules.Step = JumpRules.next,
         ended: @escaping @MainActor (End) -> Void
     ) {
         self.clock = clock
         self.timeline = timeline
         self.page = page
+        self.next = next
         self.ended = ended
     }
 
@@ -85,7 +89,7 @@ final class UnreadJump {
         state = .waiting
         // Until the first page is there the core names no message.
         guard let now = timeline(), !now.loadingBefore, now.firstPageLoaded || now.historyError != nil else { return }
-        switch JumpRules.next(now) {
+        switch next(now) {
         case .scroll(let id): end(.message(id))
         case .oldest: end(.oldest)
         case .loadOlder:

@@ -103,7 +103,7 @@ final class Composers {
     func lostTexts(_ isThere: (String) -> Bool) -> Set<LeaveLoss> {
         if store.isUnread || store.hasTextsOfNobody { return [.drafts, .messages] }
         // Also typed before it is known by whom.
-        let typed = desks.filter { !FieldRules.isBlank($0.value.composer.whole) }.keys
+        let typed = desks.filter { !FieldRules.isBlank($0.value.composer.whole.text) }.keys
         var lost: Set<LeaveLoss> = []
         if store.draftRooms.union(typed).contains(where: isThere) { lost.insert(.drafts) }
         if store.messageRooms.contains(where: isThere) { lost.insert(.messages) }

@@ -197,7 +197,7 @@ final class ComposerModelTests: XCTestCase {
             field.send()
             try await waitUntil("begun") { hasBegun }
             field.type("there")
-            XCTAssertTrue(model.inFlight == "hi")
+            XCTAssertTrue(model.inFlight == Written("hi"))
             XCTAssertTrue(out.room.texts == [])
             try out.become(header)
             gate.open()

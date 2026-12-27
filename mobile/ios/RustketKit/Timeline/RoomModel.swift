@@ -76,6 +76,7 @@ public final class RoomModel {
     @ObservationIgnored public private(set) var place: TimelineHold?
 
     @ObservationIgnored private let tracker: CallTracker
+    @ObservationIgnored let around: RoomSurroundings
     @ObservationIgnored private let onGone: @MainActor () -> Void
     @ObservationIgnored private let log: @Sendable (String) -> Void
     /// Nil once closed: the core of an account ends only with its last reference.
@@ -85,10 +86,10 @@ public final class RoomModel {
     /// Another one after each opening and each end: the answer to an older one counts no more.
     @ObservationIgnored private var number = 0
 
-    @ObservationIgnored private var setting: TimelineSetting?
+    @ObservationIgnored private(set) var setting: TimelineSetting?
     @ObservationIgnored private let builder = RowBuilder()
     /// The newest one that is drawn or to be drawn.
-    @ObservationIgnored private var newest: TimelineSnapshot?
+    @ObservationIgnored private(set) var newest: TimelineSnapshot?
     /// Another timeline has begun after `newest`: nothing is asked for until it has something to show.
     @ObservationIgnored private(set) var isHeld = false
     /// `newest` has not been given to the builder with this setting yet.
@@ -106,7 +107,7 @@ public final class RoomModel {
     @ObservationIgnored private var restingTop = TopState.more
     @ObservationIgnored private var tops = 0
     @ObservationIgnored private var openSpoilers: Set<String> = []
-    @ObservationIgnored private var shownAnyway: Set<String> = []
+    @ObservationIgnored private(set) var shownAnyway: Set<String> = []
 
     @ObservationIgnored private var trigger = PagingTrigger()
     @ObservationIgnored private var stalled: PagePlace.Oldest?
@@ -129,6 +130,7 @@ public final class RoomModel {
         self.rid = rid
         self.account = account
         self.tracker = tracker
+        self.around = around
         self.onGone = onGone
         self.log = log
         phase = .opening
@@ -149,6 +151,7 @@ public final class RoomModel {
         rid = opened.calls.rid()
         self.account = account
         self.tracker = tracker
+        self.around = around
         self.onGone = onGone
         self.log = log
         phase = .open
@@ -165,6 +168,11 @@ public final class RoomModel {
 
     private func connect() {
         writing.taken = { [weak reading] in reading?.sends() }
+        writing.timeline = { [weak self] in self.flatMap { $0.isHeld ? nil : $0.newest } }
+        writing.page = { [weak self] in
+            guard let self else { return $0(.none) }
+            page($0)
+        }
         reading.connect(
             page: { [weak self] in self?.page($0) },
             jumpChanged: { [weak self] in
@@ -215,7 +223,7 @@ public final class RoomModel {
         }
     }
 
-    /// For the jump. A page that is asked for already is its page too.
+    /// For the jump and the quotes. A page that is asked for already is its page too.
     private func page(_ answered: @escaping @MainActor (UnreadJump.Page) -> Void) {
         loadOlder()
         if isAsking { pageWaiters.append(answered) } else { answered(.none) }
@@ -347,6 +355,7 @@ public final class RoomModel {
             snapshot.unreadDividerId, before: divider, sameEpoch: snapshot.epoch == newest?.epoch)
         newest = snapshot
         reading.take(snapshot)
+        writing.timelineChanged()
         isWaiting = true
         build()
     }
@@ -451,6 +460,7 @@ public final class RoomModel {
                 ReadingModel.Drawn(
                     number: view.number, epoch: view.epoch, version: drawnVersion, hasPage: drawnHasPage,
                     rows: built.loaded))
+            nameQuotes()
         }
         let epoch = epoch ?? view.epoch
         var lines = built.lines

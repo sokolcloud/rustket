@@ -3,10 +3,12 @@ import RustketCore
 
 @testable import RustketKit
 
-/// The lists `back` and `failure` of `mobile/rules/composer.json`, read as strictly as the room list's. The others,
-/// `excerpt`, `quotes` and `older`, are about quotes, which the app does not have yet: only that they are there is read.
+/// `mobile/rules/composer.json`, read as strictly as the room list's.
 struct ComposerTable: Decodable {
     let back: [BackCase]
+    let excerpt: [ExcerptCase]
+    let quotes: [QuotesCase]
+    let older: [OlderCase]
     let failure: [FailureCase]
 
     static func read() throws -> ComposerTable {
@@ -23,6 +25,9 @@ struct ComposerTable: Decodable {
     init(from decoder: Decoder) throws {
         let members = try decoder.members(Member.self)
         back = try members.decode([BackCase].self, forKey: .back)
+        excerpt = try members.decode([ExcerptCase].self, forKey: .excerpt)
+        quotes = try members.decode([QuotesCase].self, forKey: .quotes)
+        older = try members.decode([OlderCase].self, forKey: .older)
         failure = try members.decode([FailureCase].self, forKey: .failure)
     }
 }
@@ -38,6 +43,62 @@ struct BackCase: Decodable {
         taken = try members.decode(String.self, forKey: .taken)
         typed = try members.decode(String.self, forKey: .typed)
         text = try members.decode(String.self, forKey: .text)
+    }
+}
+
+struct ExcerptCase: Decodable {
+    let name, line, shown: String
+
+    private enum Member: String, CodingKey, CaseIterable { case name, line, shown }
+
+    init(from decoder: Decoder) throws {
+        let members = try decoder.members(Member.self)
+        name = try members.decode(String.self, forKey: .name)
+        line = try members.decode(String.self, forKey: .line)
+        shown = try members.decode(String.self, forKey: .shown)
+    }
+}
+
+struct QuotesCase: Decodable {
+    let name: String
+    let sent, since, quotes: [String]
+
+    private enum Member: String, CodingKey, CaseIterable { case name, sent, since, quotes }
+
+    init(from decoder: Decoder) throws {
+        let members = try decoder.members(Member.self)
+        name = try members.decode(String.self, forKey: .name)
+        sent = try members.decode([String].self, forKey: .sent)
+        since = try members.decode([String].self, forKey: .since)
+        quotes = try members.decode([String].self, forKey: .quotes)
+    }
+}
+
+struct OlderCase: Decodable {
+    let name: String
+    let ids: [String]
+    /// One for each of `ids`.
+    let at: [Int64?]
+    let rows: [String]
+    let loadedFrom: Int64?
+    let hasMoreBefore, failed, needsOlder, notLoaded: Bool
+
+    private enum Member: String, CodingKey, CaseIterable {
+        case name, ids, at, rows, loadedFrom, hasMoreBefore, failed, needsOlder, notLoaded
+    }
+
+    init(from decoder: Decoder) throws {
+        let members = try decoder.members(Member.self)
+        name = try members.decode(String.self, forKey: .name)
+        ids = try members.decode([String].self, forKey: .ids)
+        at = try members.decode([Int64?].self, forKey: .at)
+        guard at.count == ids.count else { throw Unknown(what: "a time") }
+        rows = try members.decode([String].self, forKey: .rows)
+        loadedFrom = try members.decode(Int64?.self, forKey: .loadedFrom)
+        hasMoreBefore = try members.decode(Bool.self, forKey: .hasMoreBefore)
+        failed = try members.decode(Bool.self, forKey: .failed)
+        needsOlder = try members.decode(Bool.self, forKey: .needsOlder)
+        notLoaded = try members.decode(Bool.self, forKey: .notLoaded)
     }
 }
 

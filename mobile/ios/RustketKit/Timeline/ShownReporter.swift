@@ -44,8 +44,14 @@ final class ShownReporter {
     private var turn = 0
     /// Of what is on screen, the lines that were told with this number.
     private var told: Set<String> = []
-    /// The app moves the list.
-    private var isMoving = false
+    /// Why nothing that is on screen counts for now.
+    enum Pause {
+        /// The app moves the list.
+        case movement
+        /// The menu of a row is open: without the keyboard rows come into sight that nobody reads.
+        case menu
+    }
+    private var pauses: Set<Pause> = []
 
     var isOpen: Bool { calls != nil }
 
@@ -55,6 +61,7 @@ final class ShownReporter {
     func end() {
         calls = nil
         forget()
+        pauses = []
         isVisible = false
     }
 
@@ -72,9 +79,9 @@ final class ShownReporter {
         self.isPreview = isPreview
         guard isVisible else { return }
         // A movement goes on.
-        let isMoving = isMoving
+        let pauses = pauses
         forget()
-        self.isMoving = isMoving
+        self.pauses = pauses
         calls?.setVisible(!isPreview)
     }
 
@@ -83,7 +90,8 @@ final class ShownReporter {
         seen = [:]
         turn = 0
         told = []
-        isMoving = false
+        // Whoever has opened the menu tells its end.
+        pauses.remove(.movement)
     }
 
     /// A timeline has come. It need not be drawn yet.
@@ -100,13 +108,13 @@ final class ShownReporter {
     /// Another timeline has begun that shows nothing yet.
     func hold() { hasTimeline = false }
 
-    /// The app begins to move the list: what passes by is not read.
-    func pause() { isMoving = true }
+    /// What is on screen from now on is not read.
+    func pause(_ why: Pause) { pauses.insert(why) }
 
-    /// It has moved it: what was seen before and what is seen now are two viewings, nothing between them is.
-    func resume() {
-        guard isMoving else { return }
-        isMoving = false
+    /// It is over. Once nothing else pauses: what was seen before and what is seen now are two viewings, nothing between
+    /// them is.
+    func resume(_ why: Pause) {
+        guard pauses.remove(why) != nil, pauses.isEmpty else { return }
         if isVisible { beginAnew() }
     }
 
@@ -120,7 +128,7 @@ final class ShownReporter {
 
     /// `shown`: the messages on screen in a settled layout of `rows`; `number`: the `viewing` of their timeline.
     func report(_ shown: [String], of rows: LoadedRows, viewing number: UInt64) {
-        guard let calls, isVisible, !isPreview, number == viewing, !isMoving, hasTimeline else { return }
+        guard let calls, isVisible, !isPreview, number == viewing, pauses.isEmpty, hasTimeline else { return }
         let present = Set(shown)
         told.formIntersection(present)
         guard present.contains(where: { rows.isSent($0) && !told.contains($0) }) else { return }

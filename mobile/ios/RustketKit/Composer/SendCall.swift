@@ -18,11 +18,11 @@ struct NotYet: Error, Unprinted {
 enum SendCall {
     /// The row's id, and the room with it.
     static func send(
-        _ text: String, on room: any RoomCalls
+        _ message: Written, on room: any RoomCalls
     ) async throws -> (id: String, after: TimelineSnapshot) {
         let now = try ask(room)
         guard now.onItsWay.isEmpty else { throw NotYet(room: now) }
-        let id = try await room.send(text, quoting: [])
+        let id = try await room.send(message.text, quoting: message.quotes.map(\.id))
         return (id, room.snapshot())
     }
 

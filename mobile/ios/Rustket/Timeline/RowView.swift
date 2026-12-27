@@ -15,6 +15,8 @@ struct RowView: View, Unprinted {
 
     var body: some View {
         let spoken = face.spoken(isRetrying: isRetrying)
+        // Until there is a menu nobody takes these.
+        let actions = spoken.actions.filter { ![.quote, .copy, .selectText].contains($0.kind) }
         drawn
             .contentShape(.accessibility, .rect)
             .accessibilityElement(children: .ignore)
@@ -26,8 +28,8 @@ struct RowView: View, Unprinted {
             .accessibilityRemoveTraits(.isButton)
             .accessibilityActions {
                 // SwiftUI hands them to VoiceOver from the last to the first (seen on iOS 27.3).
-                ForEach(spoken.actions.indices.reversed(), id: \.self) { index in
-                    let action = spoken.actions[index]
+                ForEach(actions.indices.reversed(), id: \.self) { index in
+                    let action = actions[index]
                     Button {
                         act(action.kind)
                     } label: {
@@ -87,6 +89,7 @@ struct RowView: View, Unprinted {
         case .show: acts.show(row.id)
         case .uncover: acts.uncover(row.id)
         case .failed(let kind): acts.act(kind, on: row)
+        case .quote, .copy, .selectText: break
         }
     }
 

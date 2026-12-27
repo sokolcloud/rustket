@@ -26,6 +26,8 @@ final class TextOrderTests: XCTestCase {
     /// Words that the file had when all was quiet last.
     private var must: Set<String> = []
     private var words = 0
+    /// Of each room, the quoted message that was taken away last: it can be chosen again.
+    private var removed: [String: String] = [:]
     private var trail: [String] = []
     private var user = "u"
 
@@ -36,7 +38,7 @@ final class TextOrderTests: XCTestCase {
     private func play(withPeople: Bool) async {
         for seed in Self.seeds {
             (drafts, messages, level, may, must) = ([:], [], [:], [], [])
-            (words, trail, user) = (0, [], "u")
+            (words, removed, trail, user) = (0, [:], [], "u")
             guard await game(seed, withPeople: withPeople) else { return }
         }
     }
@@ -114,9 +116,22 @@ final class TextOrderTests: XCTestCase {
         (drafts[rid] ?? []) + messages.filter { $0.rid == rid }.flatMap(\.words)
     }
 
-    private func split(_ text: String) -> [String] { text.isEmpty ? [] : text.components(separatedBy: "\n") }
+    /// The words of the text, "w1", and behind them the quoted messages, "q2".
+    private func split(_ text: String, _ quotes: [KeptTexts.Quote]) -> [String] {
+        (text.isEmpty ? [] : text.components(separatedBy: "\n")) + quotes.map(\.id)
+    }
 
-    private var typed: [String: String] { drafts.mapValues { $0.joined(separator: "\n") } }
+    private func sorted(_ words: [String]) -> [String] {
+        words.filter { $0.hasPrefix("w") } + words.filter { $0.hasPrefix("q") }
+    }
+
+    private var typed: [String: Written] {
+        drafts.mapValues { words in
+            Written(
+                text: words.filter { $0.hasPrefix("w") }.joined(separator: "\n"),
+                quotes: words.filter { $0.hasPrefix("q") }.map { Quote(id: $0, atMs: 7, words: nil) })
+        }
+    }
 
     private func step(_ store: TextStore, _ dice: inout Dice, withPeople: Bool) {
         let rid = rids.randomElement(using: &dice)!
@@ -125,19 +140,36 @@ final class TextOrderTests: XCTestCase {
         switch kind {
         case 0, 1, 2:
             words += 1
-            drafts[rid, default: []].append("w\(words)")
-            if level[rid] ?? .plain == .plain { may.insert("w\(words)") }
+            var word = (Int.random(in: 0..<5, using: &dice) < 3 ? "q" : "w") + "\(words)"
+            if let old = removed.removeValue(forKey: rid), Bool.random(using: &dice) {
+                word = old
+                trail.append("again \(old)")
+            }
+            drafts[rid] = sorted((drafts[rid] ?? []) + [word])
+            if level[rid] ?? .plain == .plain { may.insert(word) }
             store.typed(rid, typed[rid]!)
         case 3:
-            must.subtract(drafts.removeValue(forKey: rid) ?? [])
-            store.typed(rid, "")
+            // The text, the quotes, both, or one of several quotes.
+            let kinds = [["w"], ["q"], ["w", "q"]].randomElement(using: &dice)!
+            var goes = (drafts[rid] ?? []).filter { kinds.contains(String($0.prefix(1))) }
+            let quotes = (drafts[rid] ?? []).filter { $0.hasPrefix("q") }
+            if quotes.count > 1, Int.random(in: 0..<3, using: &dice) > 0, let one = quotes.randomElement(using: &dice) {
+                goes = [one]
+                removed[rid] = one
+                trail.append("one \(one)")
+            }
+            must.subtract(goes)
+            drafts[rid]?.removeAll(where: goes.contains)
+            store.typed(rid, typed[rid] ?? .none)
         case 4, 5:
-            guard let text = typed[rid], let number = store.took(rid, text, rest: "") else { return }
+            guard let message = typed[rid], !message.text.isEmpty,
+                let number = store.took(rid, message, rest: .none)
+            else { return }
             messages.append(Sent(number: number, rid: rid, words: drafts.removeValue(forKey: rid) ?? []))
         case 6, 7:
             guard let index = messages.indices.randomElement(using: &dice) else { return }
             let one = messages.remove(at: index)
-            drafts[one.rid] = one.words + (drafts[one.rid] ?? [])
+            drafts[one.rid] = sorted(one.words + (drafts[one.rid] ?? []))
             store.returned(one.number, one.rid, typed[one.rid]!)
         case 8:
             guard let index = messages.indices.randomElement(using: &dice) else { return }
@@ -192,11 +224,11 @@ final class TextOrderTests: XCTestCase {
         var (seen, faults): ([String], [String]) = ([], [])
         if let file, file.user != user { faults.append("of somebody else") }
         for rid in rids {
-            let draft = split(file?.drafts[rid]?.text ?? "")
+            let draft = split(file?.drafts[rid]?.text ?? "", file?.drafts[rid]?.quotes ?? [])
             if draft != (drafts[rid] ?? []).filter(draft.contains) { faults.append("\(rid) the draft") }
             var all = draft
             for message in file?.messages.filter({ $0.rid == rid }) ?? [] {
-                let its = split(message.text)
+                let its = split(message.text, message.quotes)
                 all += its
                 // By its words: a real file has no numbers.
                 if let mine = messages.first(where: { $0.rid == rid && Set(its).isSubset(of: $0.words) }) {
@@ -223,12 +255,12 @@ final class TextOrderTests: XCTestCase {
     /// Another process has read the file.
     private func read(_ file: KeptTexts?, _ store: TextStore, _ seed: UInt64) {
         level = [:]
-        drafts = (file?.drafts ?? [:]).mapValues { split($0.text) }
+        drafts = (file?.drafts ?? [:]).mapValues { split($0.text, $0.quotes) }
         messages = []
         for rid in rids {
             let left = store.left(rid).reversed()
-            messages += left.map { Sent(number: $0.number, rid: rid, words: split($0.text), id: $0.id) }
-            XCTAssertEqual(store.draft(rid), file?.drafts[rid]?.text, "seed \(seed)")
+            messages += left.map { Sent(number: $0.number, rid: rid, words: split($0.text, $0.quotes), id: $0.id) }
+            XCTAssertEqual(store.draft(rid), file?.drafts[rid]?.written, "seed \(seed)")
             XCTAssertEqual(left.count, file?.messages.filter { $0.rid == rid }.count ?? 0, "seed \(seed)")
             may.formUnion(memory(rid))
         }

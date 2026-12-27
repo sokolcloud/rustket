@@ -214,10 +214,24 @@ final class MockServer: Sendable {
     struct Stored: Decodable, Sendable {
         let id: String
         let msg: String
+        private let attachments: [Attachment]?
+
+        private struct Attachment: Decodable {
+            let link: String?
+
+            private enum CodingKeys: String, CodingKey { case link = "message_link" }
+        }
+
+        /// The ids of the messages that it quotes, in order.
+        var quoted: [String] {
+            (attachments ?? []).compactMap { one in
+                one.link.flatMap { URLComponents(string: $0) }?.queryItems?.first { $0.name == "msg" }?.value
+            }
+        }
 
         private enum CodingKeys: String, CodingKey {
             case id = "_id"
-            case msg
+            case msg, attachments
         }
     }
 

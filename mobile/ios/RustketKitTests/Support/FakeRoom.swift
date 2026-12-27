@@ -23,6 +23,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private var retryAnswer: (@Sendable (_ id: String) async throws -> Void)?
     private var agreeAnswer: (@Sendable () async throws -> Void)?
     private var given: [String] = []
+    private var quoted: [[String]] = []
     private var givenDrafts: [String] = []
     private var most = 5000
     private var quoteAnswer: (@Sendable (_ quoted: String) async throws -> LinkTarget?)?
@@ -106,6 +107,9 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
 
     /// The texts of the sends, also of those that were refused.
     var texts: [String] { lock.withLock { given } }
+
+    /// What each of them quoted.
+    var quotes: [[String]] { lock.withLock { quoted } }
 
     /// The longest message in UTF-16 units.
     func limit(_ units: Int) { lock.withLock { most = units } }
@@ -218,12 +222,15 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
         let answer = lock.withLock {
             made.append("send")
             given.append(text)
+            quoted.append(quoting)
             return sendAnswer
         }
         try await answer?(text)
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard count("detach") == 0 else { throw FfiError.UnknownRoom }
         guard !words.isEmpty else { throw FfiError.InvalidArgument(reason: "no text") }
+        let there = snapshot().rows.filter { $0.delivery == .sent && !$0.ephemeral && $0.isRich }.map(\.id)
+        guard quoting.allSatisfy(there.contains) else { throw FfiError.InvalidArgument(reason: "no such message") }
         let command = words.dropFirst().prefix { !$0.isWhitespace }
         if words.hasPrefix("/"), !command.isEmpty, !command.contains("/") {
             throw FfiError.Refused(refusal: .commandNotSent)
@@ -292,4 +299,8 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     func setDraft(_ text: String) { lock.withLock { givenDrafts.append(text) } }
 
     func detach() { lock.withLock { made.append("detach") } }
+}
+
+extension MessageRow {
+    fileprivate var isRich: Bool { if case .rich = body { true } else { false } }
 }

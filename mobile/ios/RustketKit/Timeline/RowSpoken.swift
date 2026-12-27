@@ -13,6 +13,12 @@ public struct RowAction: Equatable, Sendable, Unprinted {
         case uncover
         /// Of a message that did not go out.
         case failed(FailedAction.Kind)
+        /// Quotes the message in the next one.
+        case quote
+        /// Copies its text.
+        case copy
+        /// Shows its text on a page, where a part of it can be selected.
+        case selectText
     }
 
     public let name: String
@@ -34,8 +40,8 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
 
     /// Made of what is drawn and of nothing else, so it cannot tell what is covered. `lead` comes first:
     /// who and when, which a row within a group does not show.
-    init(lead: String, _ parts: [RowPart], texts: Texts) {
-        var words = Words(texts: texts)
+    init(lead: String, _ parts: [RowPart], choices: RowChoices, texts: Texts) {
+        var words = Words(texts: texts, choices: choices)
         words.add(lead)
         for part in parts { words.add(part) }
         label = words.lines.joined(separator: "\n")
@@ -79,21 +85,31 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
 
     private struct Words {
         let texts: Texts
+        let choices: RowChoices
         private(set) var lines: [String] = []
         private var links: [Way] = []
         private var shows: String?
         private var isCovered = false
         private var failed: [FailedAction] = []
 
-        init(texts: Texts) { self.texts = texts }
+        init(texts: Texts, choices: RowChoices) { (self.texts, self.choices) = (texts, choices) }
 
         var actions: [RowAction] {
             // While something is covered a tap anywhere shows it, on a quote too.
             let ways = Way.named(links.filter { !isCovered || !$0.isQuote })
             // First what the person has to decide.
-            return failed.map { RowAction(name: $0.name, kind: .failed($0.kind)) } + ways
+            return failed.map { RowAction(name: $0.name, kind: .failed($0.kind)) } + chosen + ways
                 + (shows.map { [RowAction(name: $0, kind: .show)] } ?? [])
                 + (isCovered ? [RowAction(name: spoiler, kind: .uncover)] : [])
+        }
+
+        private var chosen: [RowAction] {
+            let all: [(RowAction.Kind, LocalizedText, Bool)] = [
+                (.quote, L10n.room_timeline_act_quote, choices.quote),
+                (.copy, L10n.room_timeline_act_copy_text, choices.copy),
+                (.selectText, L10n.mobile_room_select_text, choices.copy),
+            ]
+            return all.filter(\.2).map { RowAction(name: texts.resolve($0.1), kind: $0.0) }
         }
 
         private var spoiler: String { texts.resolve(L10n.mobile_room_spoiler) }

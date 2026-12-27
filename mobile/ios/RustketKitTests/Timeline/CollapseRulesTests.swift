@@ -27,7 +27,7 @@ final class CollapseRulesTests: XCTestCase {
             // Nor with its spoilers shown.
             XCTAssertEqual(value.face(startsGroup: true, showsSpoilers: true), face)
             XCTAssertEqual(face.spoken.label, "Bob, 10:30\n\(line)")
-            XCTAssertEqual(face.spoken.actions, [RowAction(name: "Show message", kind: .show)])
+            XCTAssertEqual(face.spoken.ways, [RowAction(name: "Show message", kind: .show)])
             let all = strings(in: face)
             for word in ["words", "parent", "cat", "👍", "edited", "Encrypted", "4 "] {
                 XCTAssertFalse(all.contains { $0.contains(word) }, "of the message")

@@ -209,11 +209,32 @@ public enum RowPart: Equatable, Sendable, Unprinted {
     case failed(FailedLine)
 }
 
+/// What the menu of a row offers beside what the row itself does.
+public struct RowChoices: Equatable, Sendable {
+    public let quote: Bool
+    /// "Copy text" and "Select text…".
+    public let copy: Bool
+
+    static let none = RowChoices(quote: false, copy: false)
+}
+
 /// What is on screen of a row, and what VoiceOver hears of it.
 public struct RowFace: Equatable, Sendable, Unprinted {
     /// From top to bottom.
     public let parts: [RowPart]
     public let spoken: RowSpoken
+    public let choices: RowChoices
+
+    /// The text of the message as it is copied: the blocks as they are shown, one on a line. Nothing of attachments.
+    public var words: String {
+        parts.compactMap { part in
+            switch part {
+            case .text(let text): text.blocks.map(RichRules.copied).joined(separator: "\n")
+            case .system(let text): text
+            default: nil
+            }
+        }.joined(separator: "\n")
+    }
 
     /// Of a message that did not go out, or not yet.
     public var failed: FailedLine? {
@@ -273,6 +294,11 @@ public struct RowValue: Equatable, Sendable, Identifiable, Unprinted {
         return startsGroup ? look.first : look.following
     }
 
+    /// For the bar of a quote. Its spoilers stay covered, whatever of them is shown; `showsAnyway` as for `face`.
+    func quoteWords(showsAnyway: Bool) -> QuoteWords? {
+        QuoteRules.words(face(startsGroup: true, showsAnyway: showsAnyway))
+    }
+
     static func isLocked(_ reason: EncryptedReason) -> Bool { reason == .locked || reason == .waiting }
 
     fileprivate struct Look: Equatable, Sendable, Unprinted {
@@ -297,11 +323,15 @@ private struct RowContent {
     /// Of cards that are covered with the spoilers.
     var coveredLinks: Set<URL> = []
 
+    /// Its spoilers are covered.
+    private(set) var isCovered = false
+
     var hasSpoiler: Bool { RichRules.hasSpoiler(blocks ?? []) || AttachmentRules.hasSpoiler(attachments) }
 
     var covered: RowContent {
         guard hasSpoiler else { return self }
         var covered = self
+        covered.isCovered = true
         covered.blocks = blocks.map(RichRules.covered)
         covered.attachments = AttachmentRules.covered(attachments, without: coveredLinks)
         return covered
@@ -340,25 +370,35 @@ private struct RowBuilding {
         let parts = CollapseRules.parts(why, failed: failed, texts: context.texts)
         // The marks are of the message.
         let quiet = RowHeader(author: header.author, time: header.time, marks: [])
-        let spoken = RowSpoken(lead: RowRules.joined([quiet.author.name, quiet.time]), parts, texts: context.texts)
+        let spoken = RowSpoken(
+            lead: RowRules.joined([quiet.author.name, quiet.time]), parts, choices: .none, texts: context.texts)
         return RowValue.Look(
-            first: RowFace(parts: [.header(quiet)] + parts, spoken: spoken),
-            following: RowFace(parts: parts, spoken: spoken))
+            first: RowFace(parts: [.header(quiet)] + parts, spoken: spoken, choices: .none),
+            following: RowFace(parts: parts, spoken: spoken, choices: .none))
     }
 
     func look(_ content: RowContent) -> RowValue.Look {
+        let choices = RowChoices(quote: QuoteRules.canQuote(row, context.line), copy: hasText(content))
         if isSystem {
             // Its time is only heard.
-            let spoken = RowSpoken(lead: "", content.instead + [.note(header.time)], texts: context.texts)
-            let face = RowFace(parts: content.instead, spoken: spoken)
+            let spoken = RowSpoken(
+                lead: "", content.instead + [.note(header.time)], choices: choices, texts: context.texts)
+            let face = RowFace(parts: content.instead, spoken: spoken, choices: choices)
             return RowValue.Look(first: face, following: face)
         }
         let first = parts(content, header: header)
         let lead = RowRules.joined([header.author.name, header.time] + header.marks.map(\.words))
-        let spoken = RowSpoken(lead: lead, first, texts: context.texts)
+        let spoken = RowSpoken(lead: lead, first, choices: choices, texts: context.texts)
         return RowValue.Look(
-            first: RowFace(parts: first, spoken: spoken),
-            following: RowFace(parts: parts(content, header: nil), spoken: spoken))
+            first: RowFace(parts: first, spoken: spoken, choices: choices),
+            following: RowFace(parts: parts(content, header: nil), spoken: spoken, choices: choices))
+    }
+
+    /// There is a text to copy, and nothing of the message is covered: the copy would tell what.
+    private func hasText(_ content: RowContent) -> Bool {
+        if isSystem { return row.call == nil }
+        let runs = (content.blocks ?? []).lazy.flatMap(\.runs)
+        return !content.isCovered && runs.contains { !FieldRules.isBlank($0.text) }
     }
 
     /// Without a `header` its marks stand below the text, the key or the lock at the text's end.

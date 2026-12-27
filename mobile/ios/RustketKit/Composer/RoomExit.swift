@@ -24,8 +24,10 @@ final class RoomExit: RoomOut {
         var sent: @MainActor () -> Void = {}
         /// The core took a retry of this row: the room before and after it.
         var retried: @MainActor (String, TimelineSnapshot, TimelineSnapshot) -> Void = { _, _, _ in }
+        /// The older pages for a message that waits for them.
+        var older: QuotePages?
     }
-    var page: Page?
+    var page: Page? { didSet { if page == nil { oldValue?.older?.stop() } } }
 
     /// Of a room that was left.
     private struct Left {
@@ -71,8 +73,15 @@ final class RoomExit: RoomOut {
         return line.takePlace(self)
     }
 
-    func send(_ text: String, at place: Int) async throws -> String {
-        let (id, after) = try await inTurn(place) { try await SendCall.send(text, on: $0) }
+    func load(_ quotes: [Quote]) async -> QuotePages.End {
+        guard let older = page?.older else { return .stopped }
+        return await older.load(quotes, since: snapshot())
+    }
+
+    func stopLoading() { page?.older?.stop() }
+
+    func send(_ message: Written, at place: Int) async throws -> String {
+        let (id, after) = try await inTurn(place) { try await SendCall.send(message, on: $0) }
         saw(after, with: id)
         page?.sent()
         return id

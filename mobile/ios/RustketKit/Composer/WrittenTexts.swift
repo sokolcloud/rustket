@@ -8,7 +8,8 @@ struct WrittenTexts: Unprinted {
         case returned(number: Int, rid: String)
         /// The server has the message, or the person has thrown it away.
         case ended(number: Int)
-        case emptied(rid: String)
+        /// The draft of the room has no text any more, or of its quotes only those with these ids.
+        case emptied(rid: String, text: Bool, keeps: Set<String>)
         /// The room is encrypted.
         case banned(rid: String, numbers: Set<Int>)
         /// They belong to nobody here any more.
@@ -44,14 +45,19 @@ struct WrittenTexts: Unprinted {
         switch move {
         case .took(let rid, let number):
             guard let draft = drafts.removeValue(forKey: rid) else { return }
-            messages[number] = KeptTexts.Message(number: number, rid: rid, text: draft.text, at: draft.at)
+            messages[number] = KeptTexts.Message(
+                number: number, rid: rid, text: draft.text, quotes: draft.quotes, at: draft.at)
         case .returned(let number, let rid):
             guard let message = messages.removeValue(forKey: number) else { return }
             let draft = drafts[rid]
             drafts[rid] = KeptTexts.Draft(
-                text: ComposerText.back(message.text, draft?.text ?? ""), at: max(message.at, draft?.at ?? 0))
+                Written.back(message.written, draft?.written ?? .none), at: max(message.at, draft?.at ?? 0))
         case .ended(let number): messages[number] = nil
-        case .emptied(let rid): drafts[rid] = nil
+        case .emptied(let rid, let text, let ids):
+            guard let draft = drafts[rid] else { return }
+            let rest = KeptTexts.Draft(
+                text: text ? "" : draft.text, quotes: draft.quotes.filter { ids.contains($0.id) }, at: draft.at)
+            drafts[rid] = rest.isEmpty ? nil : rest
         case .banned(let rid, let numbers):
             drafts[rid] = nil
             for number in numbers { messages[number] = nil }

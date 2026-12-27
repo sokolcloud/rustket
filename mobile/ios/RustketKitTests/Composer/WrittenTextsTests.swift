@@ -64,7 +64,7 @@ final class WrittenTextsTests: XCTestCase {
         }
         var kept = WrittenTexts()
         kept.hold(texts("two", [3: "one"]))
-        kept.move(.emptied(rid: "r1"), after: 1)
+        kept.move(.emptied(rid: "r1", text: true, keeps: []), after: 1)
         check(kept, nil, [3: "one"])
     }
 

@@ -50,6 +50,7 @@ extension ComposerValue {
     private static func state(_ state: ComposerModel.State) -> LocalizedText? {
         switch state {
         case .ready: nil
+        case .loading: L10n.mobile_composer_quote_loading
         case .taking: L10n.mobile_room_sending
         case .waiting: L10n.mobile_composer_waits
         }

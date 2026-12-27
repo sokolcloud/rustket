@@ -83,7 +83,8 @@ final class RoomKeeper {
         field.typed = { [weak self] in self?.typed($0, $1, $2) }
         field.sent = { [weak self] text, base in
             self?.cut = nil
-            self?.link?.sent(text, base: base)
+            // No bar of a quote is drawn yet: a text with quotes would not go out.
+            self?.link?.sent(text, base: base, seen: [])
         }
         field.wasCut = { [weak self] in self?.wasCut() }
         page.toNewest = { [weak self, weak model] in

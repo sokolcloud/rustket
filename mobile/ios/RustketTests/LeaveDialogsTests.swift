@@ -73,8 +73,8 @@ final class LeaveDialogsTests: XCTestCase {
     private func start(_ lost: Set<LeaveLoss>, waits: Bool) async throws {
         dirs = try TempDirs()
         let kept = KeptTexts(
-            user: "maya", drafts: lost.contains(.drafts) ? ["general": .init(text: "x", at: 1)] : [:],
-            messages: lost.contains(.messages) ? [.init(rid: "general", id: "m1", text: "y", at: 1)] : [])
+            user: "maya", drafts: lost.contains(.drafts) ? ["general": .init(text: "x", quotes: [], at: 1)] : [:],
+            messages: lost.contains(.messages) ? [.init(rid: "general", id: "m1", text: "y", quotes: [], at: 1)] : [])
         try kept.encoded()?.write(to: dirs.texts.appendingPathComponent("a.json"))
         account = FakeAccount("a")
         account.set(Records.state(2, phase: .signedIn, connection: .online, user: "maya"))

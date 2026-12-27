@@ -15,6 +15,8 @@ final class FakeField {
     private var held: (text: String, version: UInt64, told: String)?
     /// Each change of the model is written in the same turn, as the screen does it. False: only by `update()`.
     var isPrompt: Bool
+    /// The quotes whose bars stand over it. Nil: those that there are.
+    var bars: [String]?
 
     init(_ model: ComposerModel, isPrompt: Bool = true) {
         self.model = model
@@ -67,7 +69,7 @@ final class FakeField {
         guard !isOther, !FieldRules.isBlank(text) else { return }
         let text = text
         (self.text, told) = ("", "")
-        model.send(text, base: version)
+        model.send(text, base: version, seen: bars ?? model.quotes.map(\.id))
     }
 
     private func write(_ text: String, version: UInt64) {
