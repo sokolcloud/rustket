@@ -800,8 +800,14 @@ public enum L10n {
     /// Save your encryption password
     public static let e2e_save_password_title = LocalizedText(key: "e2e.save_password_title", args: [])
 
+    /// Search unencrypted
+    public static let e2e_search_allow = LocalizedText(key: "e2e.search_allow", args: [])
+
     /// This room was encrypted or may have been, so the words you search for are not sent to the server. Once you agree to write unencrypted in this room, it can be searched.
     public static let e2e_search_asks = LocalizedText(key: "e2e.search_asks", args: [])
+
+    /// This room was encrypted or may have been, so the words you search for are not sent to the server. If you allow it, they go there unencrypted, and so does whatever you write in this room later: whoever runs the server can read it.
+    public static let e2e_search_asks_here = LocalizedText(key: "e2e.search_asks_here", args: [])
 
     /// The server cannot read the encrypted messages of this room, so it cannot search them. Older messages from before the encryption are not found here either.
     public static let e2e_search_encrypted = LocalizedText(key: "e2e.search_encrypted", args: [])

@@ -11,7 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use rustket_ffi::{
-    ErrorKind, FfiError, FileKind, Refusal, Room, SearchBlock, ThreadFilter, UnencryptedReason,
+    ErrorKind, FfiError, FileKind, Refusal, Room, SearchBlock, SendAvailability, ThreadFilter,
+    UnencryptedReason,
 };
 use serde_json::{Value, json};
 use support::account::*;
@@ -156,6 +157,39 @@ fn words_are_not_sent_where_a_message_would_not_go_out_readable() {
     for line in logs.flushed() {
         assert!(!line.contains(WORDS), "{line}");
     }
+}
+
+/// Where the person may not write, nothing else asks: the header says so, and
+/// the yes given there is taken. Seen red: with `Asks` for every such room.
+#[test]
+fn a_read_only_room_asks_where_it_is_searched() {
+    let x = Searched::new("enc-search-ro", |_| {});
+    x.wait_block(None);
+    let ro = || room_event(THREADS, json!({"ro": true}));
+    room_says(&x.s, ro(), true);
+    x.wait_block(Some(SearchBlock::Encrypted));
+    room_says(&x.s, ro(), false);
+    x.wait_block(Some(SearchBlock::AsksHere));
+    let why = Some(refused(Refusal::MaybeEncrypted));
+    assert_eq!(x.ask(), [why.clone(), why.clone(), why]);
+    assert_eq!(x.words_sent(), [0, 0, 0]);
+
+    // The room is written to again: the composer asks.
+    x.says(false);
+    x.wait_block(Some(SearchBlock::Asks));
+    room_says(&x.s, ro(), false);
+    x.wait_block(Some(SearchBlock::AsksHere));
+
+    let r = x.room.clone();
+    call("write_unencrypted", async move {
+        r.write_unencrypted(UnencryptedReason::RoomOff).await
+    })
+    .unwrap();
+    let t = x.room.snapshot();
+    assert_eq!(t.header.encryption.search, None);
+    assert_eq!(t.header.send, SendAvailability::ReadOnly);
+    assert_eq!(x.ask(), [None, None, None]);
+    wait_until("the list's page", || x.words_sent() == [1, 1, 1]);
 }
 
 /// A room of which only the subscription came: whether it is encrypted is not

@@ -13,11 +13,11 @@ use std::sync::atomic::Ordering::SeqCst;
 use std::time::{Duration, Instant};
 
 use rustket_ffi::{FfiError, MessageSearchSnapshot, SearchPhase, SearchStop};
-use serde_json::json;
+use serde_json::{Value, json};
 use support::account::*;
 use support::find::serve_rooms;
-use support::mock_rc::{Gate, Reply, UID};
-use support::rooms::{T0, call, message, setup_with, sub};
+use support::mock_rc::{Gate, Reply, Request, UID};
+use support::rooms::{T0, call, iso, message, setup_with, sub};
 use support::search_all::*;
 
 /// The least time between two starts of the provider's searches, less what
@@ -42,6 +42,11 @@ fn rejected() -> Reply {
 
 fn server_error() -> Reply {
     Reply::json(500, json!({"success": false, "error": "broken"}))
+}
+
+/// The room list's request of a resync.
+fn resynced(r: &Request) -> bool {
+    r.is("GET", "/api/v1/rooms.get") && r.query_param("updatedSince").is_some()
 }
 
 fn ids(s: &MessageSearchSnapshot, rid: &str) -> Vec<String> {
@@ -192,6 +197,98 @@ fn a_waiting_room_that_becomes_encrypted_is_not_asked() {
         (SearchPhase::Done, 2, 2)
     );
     assert!(searches(&s.mock).iter().all(|a| a.rid != C));
+}
+
+/// A room encrypted during an outage is not asked after it, however late the
+/// room list's answer comes; the search goes on by itself then. Seen red: with
+/// the requests waiting for the connection alone, the room got the words.
+#[test]
+fn a_room_encrypted_during_an_outage_is_not_asked() {
+    let (s, routes) = setup_search("sa-outage-encrypted", 0, |_| {});
+    let held = [B, A].map(|rid| {
+        let gate = Gate::new();
+        routes.search.push(rid, found(Vec::new()).held(&gate));
+        gate
+    });
+    let obs = SearchRec::new();
+    let search = open_search(&s.account, &obs).unwrap();
+    let serial = set_query(&search, "found").unwrap();
+    wait_searches(&s.mock, 2);
+    go_offline(&s);
+    let (_, all) = rooms(0);
+    let mut c = all.into_iter().find(|r| r["_id"] == C).unwrap();
+    c["encrypted"] = json!(true);
+    c["_updatedAt"] = json!(iso(T0 + 9_000_000));
+    let gate = Gate::new();
+    s.mock.route(
+        "GET",
+        "/api/v1/rooms.get",
+        Reply::json(200, json!({"update": [c], "remove": [], "success": true})).held(&gate),
+    );
+    s.mock.refuse_websocket(false);
+    s.mock.wait_request(resynced);
+    // Both turns are free now, and the pacing's pause passes.
+    held.iter().for_each(Gate::open);
+    obs.wait_snapshot("both answers", |x| x.rooms_done == 2);
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(!s.account.room_list().caught_up);
+    assert_eq!(searches(&s.mock).len(), 2);
+    gate.open();
+    let done = wait_over(&obs, serial);
+    assert_eq!(
+        (done.phase, done.rooms_done, done.rooms_encrypted),
+        (SearchPhase::Done, 2, 2)
+    );
+    assert!(searches(&s.mock).iter().all(|a| a.rid != C));
+}
+
+/// A search that waited for the room list's answer goes on with it, when
+/// nothing else happens. Seen red: with the requests waiting for the connection
+/// alone, they came before the answer.
+#[test]
+fn a_search_goes_on_once_the_rooms_are_up_to_date() {
+    let (s, routes) = setup_search("sa-outage-goes-on", 0, |_| {});
+    routes.search.push(C, found(docs_of(C, 1, T0)));
+    let obs = SearchRec::new();
+    let search = open_search(&s.account, &obs).unwrap();
+    wait_until("the lookup", || lookups(&s.mock) == 1);
+    go_offline(&s);
+    let gate = Gate::new();
+    s.mock.route(
+        "GET",
+        "/api/v1/rooms.get",
+        Reply::json(200, json!({"update": [], "remove": [], "success": true})).held(&gate),
+    );
+    s.mock.refuse_websocket(false);
+    s.mock.wait_request(resynced);
+    let serial = set_query(&search, "found").unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(searches(&s.mock).is_empty());
+    gate.open();
+    let done = wait_over(&obs, serial);
+    assert_eq!((done.phase, done.hits_total), (SearchPhase::Done, 1));
+}
+
+/// A stream that stays down and brings no room does not hold the search back.
+/// Seen red: with the requests waiting for `session::is_caught_up`, nothing
+/// was asked.
+#[test]
+fn a_stream_that_stays_down_does_not_hold_the_search() {
+    let (s, routes) = setup_search("sa-stream-down", 0, |_| {});
+    routes.search.push(B, found(docs_of(B, 1, T0)));
+    wait_until("caught up", || s.account.room_list().caught_up);
+    let emoji = |f: &Value| f["msg"] == "sub" && f["params"][0] == "updateEmojiCustom";
+    s.mock.forbid_subs(emoji);
+    let frames = s.mock.ddp_frames();
+    let (_, sub) = frames.iter().rfind(|(_, f)| emoji(f)).unwrap();
+    s.mock.push(json!({"msg": "nosub", "id": sub["id"]}));
+    wait_until("the stream down", || !s.account.room_list().caught_up);
+    let obs = SearchRec::new();
+    let search = open_search(&s.account, &obs).unwrap();
+    let serial = set_query(&search, "found").unwrap();
+    let done = wait_over(&obs, serial);
+    assert_eq!((done.phase, done.hits_total), (SearchPhase::Done, 1));
+    assert!(!s.account.room_list().caught_up);
 }
 
 /// Another provider than the default one: `chat.search` room by room (25

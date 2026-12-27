@@ -171,7 +171,7 @@ private fun ThreadList(core: AppCore, serverId: String, screen: Screen.ThreadLis
                 SearchField(session)
             } else {
                 // A large font scrolls the sentence: the threads keep their place under it.
-                SearchOffNote(why, files = false, Modifier.atMostOfHeight(NOTE_SHARE).verticalScroll(rememberScrollState()))
+                SearchOffNote(core, OpenRoom(screen.serverId, screen.rid), why, files = false, Modifier.atMostOfHeight(NOTE_SHARE).verticalScroll(rememberScrollState()))
             }
         }
         HorizontalDivider(Modifier.boundedTo(Widths.List))

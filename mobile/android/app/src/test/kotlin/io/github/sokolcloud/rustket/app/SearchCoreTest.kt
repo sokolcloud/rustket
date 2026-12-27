@@ -13,6 +13,7 @@ import io.github.sokolcloud.rustket.ffi.RoomObserver
 import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.ffi.SearchBlock
 import io.github.sokolcloud.rustket.ffi.SearchPage
+import io.github.sokolcloud.rustket.ffi.UnencryptedReason
 import io.github.sokolcloud.rustket.waitUntil
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -264,5 +265,39 @@ class SearchCoreTest {
         files.state.await("said") { it.block == SearchBlock.ENCRYPTED }
         says(null, 8uL)
         files.state.await("the field again") { it.block == null }
+    }
+
+    /** The yes given on the search page goes to the room's handle once, and the header's word brings the field back. */
+    @Test
+    fun theYesOnTheSearchPageBringsTheFieldBack() = runBlocking<Unit> {
+        val id = signedIn()
+        val key = OpenRoom(id, "A")
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        onScreen(id, "A")
+        val plain = timeline(message("m", 5))
+        fun says(why: SearchBlock?, version: ULong) = room("A").publish(
+            plain.copy(version = version, header = plain.header.copy(encryption = plain.header.encryption.copy(search = why))),
+        )
+        says(null, 1uL)
+        core.openMessageSearch(key)
+        val m = core.messageSearch.await("the search") { it?.key == key }!!
+        m.type("hello")
+        says(SearchBlock.ASKS_HERE, 2uL)
+        m.state.await("said") { it.block == SearchBlock.ASKS_HERE && it.text.isEmpty() }
+        val gate = CompletableDeferred<Unit>()
+        room("A").agreeAnswer = {
+            gate.await()
+            says(null, 3uL)
+        }
+        val session = core.session.value!!
+        assertEquals(key, session.key)
+        session.writeUnencrypted(UnencryptedReason.ROOM_OFF)
+        session.writeUnencrypted(UnencryptedReason.ROOM_OFF)
+        gate.complete(Unit)
+        m.state.await("the field again") { it.block == null }
+        session.agreeing.await("answered") { !it }
+        assertEquals(1, room("A").calls.count { it == "agree:ROOM_OFF" })
+        m.type("again")
+        waitUntil("asked") { "search:again|0" in room("A").calls }
     }
 }

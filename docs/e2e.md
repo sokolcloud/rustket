@@ -988,7 +988,7 @@ its own "Send unencrypted": that yes is the yes for the room.
 readable (`outgoing::search_block`): the room's search, the filter of its threads, the name filter of
 its files, and its part of the search over all rooms. In an encrypted room, one with an open question
 and one that is not known yet (also while only saved data is shown) a note stands in place of the
-field; where the person may not write, the desktop's note asks the question itself. An encrypted room
+field; where the person may not write, the note asks the question itself. An encrypted room
 is never searched there, whatever was agreed. A server-wide search provider gets the words without a room.
 The filters of a room's members, discussions and team channels go to the server in every room: they
 search names that it has readable anyway.

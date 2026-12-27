@@ -389,7 +389,7 @@ class AccessibilityGuardTest {
         val files = function(ui("RoomDetails.kt"), "private fun FilesScreen(")
         for ((code, head, first) in listOf(
             Triple(members, "MEMBERS_HEAD", listOf("item(key = MembersHead.SEARCH) { MembersSearch(m) }", "item(key = MembersHead.ONLINE)", "item(key = MembersHead.ADMIN)")),
-            Triple(files, "FILES_HEAD", listOf("item(key = FilesHead.SEARCH) { FilesSearch(m) }", "item(key = FilesHead.KINDS)")),
+            Triple(files, "FILES_HEAD", listOf("item(key = FilesHead.SEARCH) { FilesSearch(core, screen.room, m) }", "item(key = FilesHead.KINDS)")),
         )) {
             assertTrue(code.contains("PagingEffect(m, listState, $head)"))
             // Nothing above the list; the rows after its head, in this order.

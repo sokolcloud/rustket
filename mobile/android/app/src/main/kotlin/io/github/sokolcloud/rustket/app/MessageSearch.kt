@@ -66,15 +66,19 @@ object SearchBlockRules {
     /** The search page's heading over the sentence. */
     fun title(why: SearchBlock): LocalizedText = when (why) {
         SearchBlock.ENCRYPTED -> text("e2e.search_hint")
-        SearchBlock.ASKS, SearchBlock.UNKNOWN -> text("e2e.search_not_yet")
+        SearchBlock.ASKS, SearchBlock.ASKS_HERE, SearchBlock.UNKNOWN -> text("e2e.search_not_yet")
     }
 
     /** The sentence; [files]: the names of files are searched, not messages. */
     fun sentence(why: SearchBlock, files: Boolean = false): LocalizedText = when (why) {
         SearchBlock.ENCRYPTED -> text(if (files) "e2e.search_encrypted_files" else "e2e.search_encrypted")
         SearchBlock.ASKS -> text("e2e.search_asks")
+        SearchBlock.ASKS_HERE -> text("e2e.search_asks_here")
         SearchBlock.UNKNOWN -> text("e2e.search_unknown")
     }
+
+    /** The button under the sentence, a yes to [UnencryptedReason.ROOM_OFF]; null where nothing is asked, or the composer asks. */
+    fun agree(why: SearchBlock): LocalizedText? = if (why == SearchBlock.ASKS_HERE) text("e2e.search_allow") else null
 
     /** What is left of the words [typed] under [why]: they wait only while it is not known yet whether the room is encrypted. */
     fun kept(typed: String, why: SearchBlock?): String = if (why == null || why == SearchBlock.UNKNOWN) typed else ""

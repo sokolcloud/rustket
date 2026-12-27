@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -84,6 +85,7 @@ import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.SearchBlock
 import io.github.sokolcloud.rustket.ffi.SearchHit
+import io.github.sokolcloud.rustket.ffi.UnencryptedReason
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 
@@ -192,7 +194,7 @@ fun MessageSearchScreen(core: AppCore, entry: AccountEntry, screen: Screen.Searc
     val m = model?.takeIf { it.key == screen.room } ?: return
     val why = m.state.collectAsStateWithLifecycle().value.block
     if (why != null) {
-        SearchOff(why, padding)
+        SearchOff(core, screen.room, why, padding)
         return
     }
     HitsList(core, entry, m, text("room_panel.no_results"), padding) { hit -> core.openSearchHit(screen.room, hit) }
@@ -200,7 +202,7 @@ fun MessageSearchScreen(core: AppCore, entry: AccountEntry, screen: Screen.Searc
 
 /** Why the room is not searched ([SearchBlockRules]), in place of the search; a large font scrolls it. */
 @Composable
-private fun SearchOff(why: SearchBlock, padding: PaddingValues) {
+private fun SearchOff(core: AppCore, room: OpenRoom, why: SearchBlock, padding: PaddingValues) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).verticalScroll(rememberScrollState()),
@@ -222,26 +224,40 @@ private fun SearchOff(why: SearchBlock, padding: PaddingValues) {
                 textAlign = TextAlign.Center,
             )
         }
+        SearchAgree(core, room, why, Modifier.padding(start = 24.dp, end = 24.dp, bottom = 24.dp))
     }
 }
 
 /** [SearchOff] over a list that stays, in place of its field ([files]: of file names). */
 @Composable
-fun SearchOffNote(why: SearchBlock, files: Boolean, modifier: Modifier = Modifier) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
-    ) {
-        Icon(AppIcons.Locked, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
-        Text(
-            tr(SearchBlockRules.sentence(why, files)),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f).padding(start = 8.dp),
-        )
+fun SearchOffNote(core: AppCore, room: OpenRoom, why: SearchBlock, files: Boolean, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+            Icon(AppIcons.Locked, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+            Text(
+                tr(SearchBlockRules.sentence(why, files)),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f).padding(start = 8.dp),
+            )
+        }
+        SearchAgree(core, room, why, Modifier.align(Alignment.End).padding(top = 8.dp))
     }
+}
+
+/** The yes under the sentence where nothing else asks ([SearchBlockRules.agree]); the field comes back with the header's word. */
+@Composable
+private fun SearchAgree(core: AppCore, room: OpenRoom, why: SearchBlock, modifier: Modifier) {
+    val label = SearchBlockRules.agree(why) ?: return
+    val current by core.session.collectAsStateWithLifecycle()
+    val session = current?.takeIf { it.key == room } ?: return
+    val takesTap = rememberQuestionArming(why, core.clock)
+    val busy by session.agreeing.collectAsStateWithLifecycle()
+    Button(
+        onClick = { if (takesTap()) session.writeUnencrypted(UnencryptedReason.ROOM_OFF) },
+        enabled = !busy,
+        modifier = modifier.heightIn(min = 48.dp),
+    ) { Text(tr(label)) }
 }
 
 /**

@@ -19,8 +19,12 @@
 //! a sign-out and a suspension abort the requests in flight. No request (the
 //! provider's lookup included) starts while the app is suspended, without a
 //! client, for a cleartext server the host does not allow, or while the
-//! session is not connected (the run waits for it, as the desktop's does); a
-//! suspension or a client that went away stops a run that is not over
+//! session is not connected (the run waits for it, as the desktop's does). A
+//! request with the words waits also, as a message does, until a sync brought
+//! the rooms as they are on this connection (the core's `is_up_to_date`): a
+//! room encrypted meanwhile is known then. A stream that stays down holds
+//! nothing back (`session::is_caught_up` would wait for it). A suspension or a
+//! client that went away stops a run that is not over
 //! (`Stopped { NotConnected }`). Requests go only through the account's REST
 //! client.
 //!
@@ -28,9 +32,9 @@
 //! plan is made at the first batch after the first load), *awaiting the
 //! backend* (the provider is not known: planned with it when the lookup
 //! answers, a failed lookup meaning `chat.search`), *asking* (requests while
-//! connected, waiting for the pacing, for the connection or for a back-off),
-//! then `Done` or `Stopped`. A new session plans a run again that has had no
-//! answer and has nothing in flight (with the new session's provider). Any of
+//! connected, waiting for the pacing, for the rooms to be up to date or for a
+//! back-off), then `Done` or `Stopped`. A new session plans a run again that
+//! has had no answer and has nothing in flight (with the new session's provider). Any of
 //! the waits ends with a new query, `detach`, a sign-out, or a suspension
 //! (`Stopped { NotConnected }`: the client is gone while suspended).
 //!
@@ -743,6 +747,8 @@ fn drive(actor: &mut Actor) {
     let now = now(actor);
     let client = client(actor);
     let connected = *actor.ws.connection() == ConnectionState::Connected;
+    // The sync that makes it so is an input: the call after its batch goes on.
+    let up_to_date = connected && actor.ws.is_up_to_date();
     if let Some(rest) = &client
         && connected
         && actor.search.provider.due(now)
@@ -775,7 +781,7 @@ fn drive(actor: &mut Actor) {
         open.timer = None;
         return;
     };
-    if !connected || run.unplanned || run.run.awaiting_backend() {
+    if !up_to_date || run.unplanned || run.run.awaiting_backend() {
         return;
     }
     // Rooms that became encrypted, or are not known any more, since the plan.

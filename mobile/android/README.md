@@ -248,7 +248,7 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   quote's message located and revealed, a link's room opened over the room and Back to it, a
 quote of another room's message opened where `quote_target` says, a quote without a target in
 its own room, a `rocketchat://room` link's message shown once its room is open),
-  `SearchBlockTest` (a room that is not searched: each reason's sentence, the hits and the words that go with the field, the lists without them, the field back),
+  `SearchBlockTest` (a room that is not searched: each reason's sentence and the button, the hits and the words that go with the field, the lists without them, the field back),
   `MessageSearchTest` (a room's search: no call for a blank text, which answer belongs to which
   text, the cancelled call of an older text, the keyboard's action, the field's limit, paging by
   `next_offset` once per reach, nothing found, each failure's sentence and its Retry, a rate
@@ -761,7 +761,8 @@ list's search field and the files' name field show why in their place (`SearchBl
 `ThreadListSession.block`): a call that runs or waits is dropped with its rows, the thread list and
 the files are loaded without the words, and the words are forgotten; while it is not known yet
 whether the room is encrypted they wait, are left out of the saved state, and are asked once it is
-known. When the reason goes, the field is back.
+known. Where the person may not write, no composer asks the question: the button under the sentence
+(`SearchAgree`) says yes to it, as the question's own does. When the reason goes, the field is back.
 
 ## Searching all rooms
 

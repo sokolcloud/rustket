@@ -256,7 +256,9 @@
     <string name="e2e_save_failed">无法完成密码保存</string>
     <string name="e2e_save_password_body">这是你的端到端加密密码。在其他设备上或重新登录后读取加密消息都需要它。它不会存储在服务器上。</string>
     <string name="e2e_save_password_title">保存你的加密密码</string>
+    <string name="e2e_search_allow">以未加密方式搜索</string>
     <string name="e2e_search_asks">此聊天室曾经加密或可能曾经加密，因此你搜索的内容不会发送到服务器。当你同意在此聊天室以未加密方式发送后，即可搜索。</string>
+    <string name="e2e_search_asks_here">此聊天室曾经加密或可能曾经加密，因此你搜索的内容不会发送到服务器。如果你允许，这些内容以及你以后在此聊天室发送的内容都将以未加密方式发送：控制服务器的人可以读取。</string>
     <string name="e2e_search_encrypted">服务器无法读取此聊天室的加密消息，因此无法搜索。启用加密之前的较早消息在此处也无法找到。</string>
     <string name="e2e_search_encrypted_files">服务器没有此聊天室加密文件的名称，因此无法按名称搜索。启用加密之前的较早文件在此处也无法按名称找到。</string>
     <string name="e2e_search_hint">无法搜索加密内容</string>

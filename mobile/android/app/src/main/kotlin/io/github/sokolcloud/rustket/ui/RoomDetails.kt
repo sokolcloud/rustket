@@ -551,7 +551,7 @@ private fun FilesScreen(core: AppCore, entry: AccountEntry, screen: Screen.Panel
         val formats = rememberRoomFormats()
         BoundedRows(Widths.List, Modifier.weight(1f).fillMaxWidth()) { side ->
             LazyColumn(state = listState, contentPadding = PaddingValues(horizontal = side), modifier = Modifier.fillMaxSize()) {
-                item(key = FilesHead.SEARCH) { FilesSearch(m) }
+                item(key = FilesHead.SEARCH) { FilesSearch(core, screen.room, m) }
                 item(key = FilesHead.KINDS) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 16.dp)) {
                         items(FilesRules.KINDS) { kind ->
@@ -574,10 +574,10 @@ private fun FilesScreen(core: AppCore, entry: AccountEntry, screen: Screen.Panel
 
 /** The files' name field, or why names are not searched: it mirrors the model's text (a rotation and its return to the screen keep it there); it is not in the saved state. */
 @Composable
-private fun FilesSearch(m: RoomFilesModel) {
+private fun FilesSearch(core: AppCore, room: OpenRoom, m: RoomFilesModel) {
     val why = m.state.collectAsStateWithLifecycle().value.block
     if (why != null) {
-        SearchOffNote(why, files = true)
+        SearchOffNote(core, room, why, files = true)
         return
     }
     var typed by remember(m) { mutableStateOf(m.state.value.text) }

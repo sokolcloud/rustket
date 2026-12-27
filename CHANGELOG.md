@@ -85,6 +85,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android app: the same holds for a room's search, the filter of its threads and the
   names of its files: a sentence stands in place of the field where the words would leave
   the phone readable, also while the app does not know yet whether the room is encrypted.
+  Where you may not write in a room that was encrypted, the button "Search unencrypted"
+  stands under the sentence. After a lost connection the search over all rooms goes on
+  only once the app knows again which rooms are encrypted.
 - Desktop app: a message that arrived without the app hearing of it, and was deleted on
   another device meanwhile, no longer comes back when the computer's clock is wrong.
 - Desktop app: "Direct message" on a person's card opens the conversation with exactly

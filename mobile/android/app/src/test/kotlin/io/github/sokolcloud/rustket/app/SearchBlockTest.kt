@@ -55,10 +55,32 @@ class SearchBlockTest {
             listOf(
                 listOf("e2e.search_hint", "e2e.search_encrypted", "e2e.search_encrypted_files"),
                 listOf("e2e.search_not_yet", "e2e.search_asks", "e2e.search_asks"),
+                listOf("e2e.search_not_yet", "e2e.search_asks_here", "e2e.search_asks_here"),
                 listOf("e2e.search_not_yet", "e2e.search_unknown", "e2e.search_unknown"),
             ),
             words,
         )
+        // The button stands only where nothing else asks.
+        assertEquals(
+            listOf(null, null, "e2e.search_allow", null),
+            SearchBlock.entries.map { SearchBlockRules.agree(it)?.key },
+        )
+    }
+
+    /** All three places have the button, after the sentence, and a tap counts as on the question over the composer. */
+    @Test
+    fun theButtonStandsUnderTheSentence() {
+        fun source(name: String) = java.io.File("src/main/kotlin/io/github/sokolcloud/rustket/ui/$name.kt").readText()
+        val ui = source("MessageSearch")
+        for (place in listOf("private fun SearchOff(", "fun SearchOffNote(")) {
+            val body = ui.substringAfter(place).substringBefore("\n}")
+            assertTrue(place, body.indexOf("SearchBlockRules.sentence(") in 0 until body.indexOf("SearchAgree(core, room, why,"))
+        }
+        val button = ui.substringAfter("private fun SearchAgree(").substringBefore("\n}")
+        assertTrue("if (takesTap()) session.writeUnencrypted(UnencryptedReason.ROOM_OFF)" in button)
+        assertTrue("enabled = !busy" in button)
+        assertTrue("SearchOffNote(core, " in source("ThreadListScreen"))
+        assertTrue("SearchOffNote(core, " in source("RoomDetails"))
     }
 
     /** The header's word is taken from a room's timeline, not from the handle's placeholder. */
@@ -76,7 +98,7 @@ class SearchBlockTest {
 
     @Test
     fun aSearchLosesItsHitsAndItsWordsWhenTheRoomBecomesEncrypted() = runBlocking<Unit> {
-        for (why in listOf(SearchBlock.ENCRYPTED, SearchBlock.ASKS)) {
+        for (why in listOf(SearchBlock.ENCRYPTED, SearchBlock.ASKS, SearchBlock.ASKS_HERE)) {
             asked.clear()
             val m = search()
             m.type("words")

@@ -112,6 +112,10 @@ pub enum SearchBlock {
     /// to readable text in it (`e2e.search_asks`; the question stands over the
     /// composer). A call answers `Refused { MaybeEncrypted }`.
     Asks,
+    /// As `Asks`, but the person may not write there, so nothing else asks:
+    /// show `e2e.search_asks_here` with the button `e2e.search_allow`, which
+    /// calls `Room.write_unencrypted(RoomOff)`.
+    AsksHere,
     /// Whether the room is encrypted is not known yet, also while only saved
     /// data is shown (`e2e.search_unknown`). A call answers
     /// `Refused { EncryptionUnknown }`.
@@ -122,7 +126,7 @@ impl SearchBlock {
     fn refusal(self) -> Refusal {
         match self {
             Self::Encrypted => Refusal::Encrypted,
-            Self::Asks => Refusal::MaybeEncrypted,
+            Self::Asks | Self::AsksHere => Refusal::MaybeEncrypted,
             Self::Unknown => Refusal::EncryptionUnknown,
         }
     }
@@ -133,6 +137,9 @@ impl SearchBlock {
 pub(crate) fn search_block(ws: &Workspace, rid: &str) -> Option<SearchBlock> {
     outgoing::room_search_block(ws, rid).map(|b| match b {
         outgoing::SearchBlock::Encrypted => SearchBlock::Encrypted,
+        outgoing::SearchBlock::Asks if permissions::post_block(ws, rid).is_some() => {
+            SearchBlock::AsksHere
+        }
         outgoing::SearchBlock::Asks => SearchBlock::Asks,
         outgoing::SearchBlock::Unknown => SearchBlock::Unknown,
     })

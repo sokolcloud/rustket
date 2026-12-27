@@ -256,7 +256,9 @@
     <string name="e2e_save_failed">No se pudo terminar de guardar la contraseña</string>
     <string name="e2e_save_password_body">Esta es tu contraseña de cifrado de extremo a extremo. La necesitas para leer mensajes cifrados en otros dispositivos y después de volver a iniciar sesión. No se almacena en el servidor.</string>
     <string name="e2e_save_password_title">Guarda tu contraseña de cifrado</string>
+    <string name="e2e_search_allow">Buscar sin cifrar</string>
     <string name="e2e_search_asks">Esta sala estuvo cifrada o pudo estarlo, así que las palabras que buscas no se envían al servidor. Cuando aceptes escribir sin cifrar en esta sala, se podrá buscar en ella.</string>
+    <string name="e2e_search_asks_here">Esta sala estuvo cifrada o pudo estarlo, así que las palabras que buscas no se envían al servidor. Si lo permites, saldrán sin cifrar, igual que lo que escribas más adelante en esta sala: quien controla el servidor puede leerlo.</string>
     <string name="e2e_search_encrypted">El servidor no puede leer los mensajes cifrados de esta sala, así que no puede buscar en ellos. Los mensajes anteriores al cifrado tampoco se encuentran aquí.</string>
     <string name="e2e_search_encrypted_files">El servidor no tiene los nombres de los archivos cifrados de esta sala, así que no puede buscar por nombre. Los archivos anteriores al cifrado tampoco se encuentran aquí por nombre.</string>
     <string name="e2e_search_hint">No se puede buscar en el contenido cifrado</string>
