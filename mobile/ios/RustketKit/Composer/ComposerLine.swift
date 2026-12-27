@@ -29,6 +29,15 @@ public enum ComposerLine: Equatable, Sendable, Unprinted {
 
     private static func closed(by send: SendAvailability) -> ComposerLine { blocked(send).map(closed) ?? .unknown }
 
+    /// Why nobody can write; nil: one can, or nothing is known yet.
+    var why: LocalizedText? {
+        switch self {
+        case .unknown, .field: return nil
+        case .question(let why): return Self.text(of: why)
+        case .closed(let why): return why
+        }
+    }
+
     public static func text(of question: UnencryptedReason) -> LocalizedText {
         switch question {
         case .roomOff: return L10n.e2e_ask_room_off

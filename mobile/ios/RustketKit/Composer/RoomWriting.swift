@@ -127,7 +127,7 @@ public final class RoomWriting {
     private func sayFailures() {
         guard let newest, !failures.hasBegun || around.isInFront() else { return }
         let unsent = failures.next(newest)
-        guard let next = WritingSaid(id: sayings + 1, unsent: unsent, send: newest.header.send) else { return }
+        guard let next = WritingSaid(id: sayings + 1, unsent: unsent, in: newest.header) else { return }
         sayings += 1
         said = next
     }

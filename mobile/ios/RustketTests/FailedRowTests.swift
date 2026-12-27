@@ -140,6 +140,25 @@ final class FailedRowTests: RoomReadingTestCase {
         XCTAssertEqual(room.count("retry 20"), 1)
     }
 
+    /// The message is the same, only the line in place of the field is another one: eye and ear learn it.
+    func testWhatWaitsForTheKeyFollowsTheLineOfTheRoom() async throws {
+        let waiting = Records.message(
+            "20", at: 20_000, body: R.plain("words"), mine: true, delivery: .waiting(reason: .roomKey))
+        try await open(Records.timeline(rows(0..<20) + [waiting]))
+        let texts = stage.shown.texts
+        let (plain, key) = (texts.resolve(L10n.cache_waiting_key_plain), texts.resolve(L10n.cache_waiting_key))
+        let why = texts.resolve(L10n.mobile_room_no_encrypted_writing)
+        for encrypted in [false, true, false] {
+            try await stage.publish(room.snapshot().with(header: Records.header(encrypted: encrypted)), in: room)
+            try await waitUntil("encrypted \(encrypted)") {
+                guard let row = try? self.element("row.20") else { return false }
+                return row.label.contains(encrypted ? key : plain) && row.label.contains(why) == encrypted
+                    && row.actions.map(\.name) == (encrypted ? ["Discard"] : ["Send now", "Discard"])
+            }
+            XCTAssertEqual(try element("row.20").label.contains(plain), !encrypted)
+        }
+    }
+
     func testVoiceOverGoesToTheNextMessageAfterDiscard() async throws {
         try await open(Records.timeline(rows(0..<18) + [failed("18"), failed("19"), failed("20")]))
         var heard: [String] = []

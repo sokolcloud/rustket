@@ -46,6 +46,25 @@ final class RowBuilderTests: XCTestCase {
         XCTAssertFalse(said[0] == said[1])
     }
 
+    /// The line in place of the field changes, and the message does not.
+    func testAnotherLineBuildsWhatWaitsAnew() async {
+        let builder = RowBuilder()
+        let rows: @Sendable (RoomHeader) -> RowContext = {
+            RowContext($0, formats: RowRecords.formats(), texts: .english, me: "maya", now: Records.noon)
+        }
+        let setting = TimelineSetting(zone: .gmt, now: { Records.noon }, rows: rows)
+        let row = Records.message(
+            "a", body: RowRecords.plain("words"), mine: true, delivery: .waiting(reason: .roomKey))
+        var said: [String?] = []
+        for encrypted in [false, true, false] {
+            let made = await builder.build(Records.timeline([row], encrypted: encrypted), divider: nil, in: setting)
+            guard case .message(let row)? = made.items["m:a"] else { return XCTFail("no row") }
+            said.append(row.face(startsGroup: true).failed?.text)
+        }
+        let texts = [L10n.cache_waiting_key_plain, L10n.cache_waiting_key, L10n.cache_waiting_key_plain]
+        XCTAssertEqual(said, texts.map(Texts.english.resolve))
+    }
+
     func testNothingOfTheRowsIsPrinted() async {
         let builder = RowBuilder()
         _ = await builder.build(

@@ -211,6 +211,8 @@ final class RowValueTests: XCTestCase {
                 let face = face(row, R.context(send: send))
                 let line = face.failed
                 XCTAssertEqual(line?.mark, .waits, "\(reason)")
+                // `testWhatWaitsForTheKeyPromisesNothingThatIsOff`
+                if reason == .roomKey, !mayWrite { continue }
                 XCTAssertEqual(line?.text, Texts.english.resolve(text), "\(reason)")
                 XCTAssertEqual(line?.reason, why.map(Texts.english.resolve), "\(reason)")
                 XCTAssertEqual(line?.actions.map(\.name), ["Send now", "Discard"], "\(reason)")
@@ -220,6 +222,25 @@ final class RowValueTests: XCTestCase {
                 XCTAssertEqual(
                     face.spoken.actions.map(\.name), isOn && mayWrite ? ["Send now", "Discard"] : ["Discard"])
             }
+        }
+    }
+
+    /// "Send now" sends it unencrypted only where one may write.
+    func testWhatWaitsForTheKeyPromisesNothingThatIsOff() {
+        let row = R.row(delivery: .waiting(reason: .roomKey))
+        let cases: [(RowContext, LocalizedText?)] = [
+            (R.context(encrypted: true), L10n.mobile_room_no_encrypted_writing),
+            (R.context(send: .readOnly), L10n.room_composer_block_read_only),
+            (R.context(send: .readOnly, encrypted: true), L10n.room_composer_block_read_only),
+            (R.context(send: .askUnencrypted(why: .roomOff, keyLocked: false)), L10n.e2e_ask_room_off),
+        ]
+        for (index, (context, why)) in cases.enumerated() {
+            let face = face(row, context)
+            XCTAssertEqual(face.failed?.text, Texts.english.resolve(L10n.cache_waiting_key), "case \(index)")
+            XCTAssertEqual(face.failed?.reason, why.map(Texts.english.resolve), "case \(index)")
+            XCTAssertEqual(face.failed?.actions.map(\.isOn), [false, true], "case \(index)")
+            XCTAssertEqual(face.spoken.actions.map(\.name), ["Discard"], "case \(index)")
+            XCTAssertFalse(strings(in: face).contains { $0.contains("Send now") && $0 != "Send now" }, "case \(index)")
         }
     }
 

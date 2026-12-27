@@ -92,8 +92,8 @@ public struct WritingSaid: Equatable, Sendable, Unprinted {
     }
 
     /// Of one row why it was not sent, of several their number, those that may have been sent and those that go out by
-    /// themselves apart.
-    init?(id: Int, unsent rows: [MessageRow], send: SendAvailability) {
+    /// themselves apart. `header`: the room's now.
+    init?(id: Int, unsent rows: [MessageRow], in header: RoomHeader) {
         guard let row = rows.first else { return nil }
         guard rows.count == 1 else {
             let waiting = rows.count(where: \.isWaiting)
@@ -109,10 +109,10 @@ public struct WritingSaid: Equatable, Sendable, Unprinted {
         switch row.delivery {
         case .sent, .sending: return nil
         case .waiting(let reason):
-            let lines = SendFailure.lines(reason)
+            let lines = SendFailure.lines(reason, line: ComposerLine.of(header))
             self.init(id: id, [lines.text], why: lines.why)
         case .failed(let error):
-            let lines = SendFailure.lines(error, maybeSent: row.maybeSent, send: send)
+            let lines = SendFailure.lines(error, maybeSent: row.maybeSent, send: header.send)
             self.init(id: id, [lines.text], why: row.maybeSent ? nil : lines.why)
         }
     }

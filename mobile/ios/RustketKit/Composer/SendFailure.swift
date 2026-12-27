@@ -54,13 +54,15 @@ enum SendFailure {
         return (L10n.room_timeline_not_sent, why == L10n.room_timeline_not_sent ? L10n.mobile_error_internal : why)
     }
 
-    /// The lines of one that is sent by itself: no error, it only waits.
-    static func lines(_ reason: WaitReason) -> (text: LocalizedText, why: LocalizedText?) {
+    /// The lines of one that is sent by itself: no error, it only waits. `line`: what stands at the room's end now.
+    static func lines(_ reason: WaitReason, line: ComposerLine) -> (text: LocalizedText, why: LocalizedText?) {
         switch reason {
         case .connection: return (L10n.mobile_room_waiting, L10n.mobile_room_waiting_why)
         case .earlier: return (L10n.cache_waiting_earlier, nil)
         case .nextTry: return (L10n.cache_waiting_retry, nil)
         case .encryption: return (L10n.cache_waiting_key, nil)
+        // "Send now" is off there: it promises nothing of it.
+        case .roomKey where line != .field: return (L10n.cache_waiting_key, line.why)
         case .roomKey: return (L10n.cache_waiting_key_plain, nil)
         }
     }

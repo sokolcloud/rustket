@@ -646,10 +646,12 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
   (`SendFailure.isCertain`): its text comes back with that sentence, unless a new row of ours with these words is
   there. In doubt the text stands twice.
 - **What waits goes out by itself** (`Delivery.waiting`; the core's rule, "Sent by itself" in `docs/mobile.md`): written
-  without a connection, behind one that waits, or after a send that failed in passing. Its row says what it waits for, in
-  grey and with a clock (`FailedLine.mark`), and offers "Send now" and "Discard"; no "Send now" while the keys of its room
-  are not there. It holds up nothing in the line of the room. Only what the server refuses has failed, and what was
-  tried in vain for minutes. By ear a message that waits is told of once, however often it is tried (`FailedSaid`).
+  without a connection, behind one that waits, or after a send that failed in passing. Its row says what it waits for,
+  in grey and with a clock (`FailedLine.mark`), and offers "Send now" and "Discard"; no "Send now" while the keys of its
+  room are not there. That "Send now" sends it unencrypted (`WaitReason.roomKey`) is said only where there is a field;
+  elsewhere the row says that it waits for the key, and why nobody can write. It holds up nothing in the line of the
+  room. Only what the server refuses has failed, and what was tried in vain for minutes. By ear a message that waits is
+  told of once, however often it is tried (`FailedSaid`).
 - "Retry" and "Send now" are on only where there is a field, "Discard" always (`FailedAction.isOn`). A refused one is told
   only of a row that is still not sent.
 - The ring of a retry stays until a timeline is drawn that shows what became of it (`OutLine.hasRing`), or until the

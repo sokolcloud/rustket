@@ -88,7 +88,7 @@ final class FailedSaidTests: XCTestCase {
 
     func testWhatWaitsIsSaidWithWhatForAndSeveralByTheirNumber() async {
         func words(_ rows: MessageRow...) -> String? {
-            WritingSaid(id: 1, unsent: rows, send: .allowed)?.words(.english)
+            WritingSaid(id: 1, unsent: rows, in: Records.header())?.words(.english)
         }
         let texts = Texts.english
         XCTAssertEqual(
@@ -103,10 +103,27 @@ final class FailedSaidTests: XCTestCase {
         XCTAssertNil(words(sending("a")))
     }
 
+    /// "Send now" is off where nobody may write: nothing is promised of it.
+    func testWhatWaitsForTheKeyWhereNobodyMayWrite() async {
+        let texts = Texts.english
+        func words(_ reason: WaitReason, _ header: RoomHeader) -> String? {
+            WritingSaid(id: 1, unsent: [waiting("a", reason)], in: header)?.words(.english)
+        }
+        for (header, why) in [
+            (Records.header(encrypted: true), L10n.mobile_room_no_encrypted_writing),
+            (Records.header(send: .readOnly, encrypted: true), L10n.room_composer_block_read_only),
+        ] {
+            XCTAssertEqual(
+                words(.roomKey, header),
+                SpokenRules.about(texts.resolve(L10n.cache_waiting_key), texts.resolve(why)))
+            XCTAssertEqual(words(.nextTry, header), texts.resolve(L10n.cache_waiting_retry))
+        }
+    }
+
     /// Android's `aFailedSendSaysWhyAndSeveralTheirNumber`.
     func testAFailureSaysWhyAndSeveralTheirNumber() async {
         func words(_ rows: MessageRow...) -> String? {
-            WritingSaid(id: 1, unsent: rows, send: .allowed)?.words(.english)
+            WritingSaid(id: 1, unsent: rows, in: Records.header())?.words(.english)
         }
         XCTAssertNil(words())
         XCTAssertEqual(
