@@ -77,7 +77,9 @@ final class FieldRulesTests: XCTestCase {
     /// `new` in place of the units `place` of `old`: the text then, and how much stands in front of the cursor.
     private func cut(_ new: String, _ old: String, at place: Range<Int>? = nil) -> [String]? {
         let place = place ?? old.utf16.count..<old.utf16.count
-        let now = (old as NSString).replacingCharacters(in: NSRange(place), with: new)
+        // Not by NSString: on Linux it takes the whole character in which `place` begins.
+        let units = Array(old.utf16)
+        let now = String(decoding: units[..<place.lowerBound] + new.utf16 + units[place.upperBound...], as: UTF16.self)
         return FieldRules.cut(now, from: old, at: place).map { [$0.text, $0.end.map { String($0) } ?? "-"] }
     }
 
