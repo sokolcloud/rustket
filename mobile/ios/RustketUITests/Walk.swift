@@ -40,7 +40,7 @@ final class Walk {
     var frames: FrameLog?
     /// Every picture of rooms waits for these.
     var avatars: ServerAvatars?
-    /// Where the app writes the place of every finger that comes down in it.
+    /// Where the app writes the place of every finger that comes down in it, and how the finger goes.
     private let touches: URL
 
     private let test: XCTestCase
@@ -177,7 +177,10 @@ final class Walk {
     func need(_ what: String, timeout: TimeInterval = 40, _ holds: () -> Bool) async throws {
         if try await wait(timeout, holds) { return }
         let came = fingers
-        try? note("stuck-\(method)", what, "fingers so far: \(came.count), the last at \(came.last ?? "no place")")
+        let end = touchLines.last.map { Self.isEnd($0) ? ", \($0)" : ", still down" } ?? ""
+        try? note(
+            "stuck-\(method)", what,
+            "fingers so far: \(came.count), the last at \(came.last ?? "no place")\(end)")
         try? save("stuck-\(method)", picture: picture(), tree: tree())
         throw Stuck(what: what)
     }
@@ -201,8 +204,16 @@ final class Walk {
     }
 
     /// The places of the fingers that came down in the app so far, as "x y".
-    var fingers: [String] {
+    var fingers: [String] { touchLines.filter { !Self.isEnd($0) } }
+
+    /// The app's record: "x y" of a finger that came down, and of one that went "x y after n ms" behind "up",
+    /// "cancelled" or "lost".
+    private var touchLines: [String] {
         ((try? String(contentsOf: touches, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+
+    private static func isEnd(_ line: String) -> Bool {
+        ["up ", "cancelled ", "lost "].contains(where: line.hasPrefix)
     }
 
     /// One tap that comes to the app. The simulator loses one now and then, before the app hears of it: only then

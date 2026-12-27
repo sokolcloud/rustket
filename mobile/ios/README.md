@@ -1026,7 +1026,8 @@ there after 10 seconds, nor after the app has answered a query, never came to th
 within the button in the tree of that name, the app lost the tap; beside it, the page moved between the walk's look and
 the finger. Alerts, menus and a few buttons are tapped directly: there the last finger can be an earlier one. A tap on
 the clock is the system's and not among the fingers: where the rooms have not moved at all after it there is another,
-once, with a line `lost tap`.
+once, with a line `lost tap`. Where a covered message of `testHidden` stays covered after a tap that came, the walk
+taps the same place once more, writes `second tap | answered` or `not answered`, and fails all the same.
 A walk's `tearDown` is not `async`: a tap or a typing that fails ends the test on the main thread, and an
 `async` end waits there for itself, for as long as the step has time.
 The line `return` in pass 8 says how often the walk looked before the strip was back: 0 means that the machine
@@ -1049,7 +1050,9 @@ Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOp
   active, the part that nothing lies over, and the id, top and bottom of each line. In the simulator the file is one
   of the Mac's.
 - `RUSTKET_UI_TOUCHES=<file>`: writes a line for each finger that comes down in a window of the app: its place, in
-  points.
+  points; and one when it goes, with the time it was down: `up`, `cancelled` when the system took it away, or `lost`
+  when UIKit did so without a word. The line `stuck-<test>` ends with the last of these: `up` says that the whole tap
+  came to the window, not that a view got it.
 - `RUSTKET_UI_WRITING=uikit` or `=swiftui`, with `RUSTKET_UI_NO_CORE=1`: the list and the field over made messages,
   in a stack of UIKit or of SwiftUI (`WritingTrialWalk`). `RUSTKET_UI_FRAMES` then also tells where the composer and
   the keyboard are, and of the field numbers alone. `=plain`: a list and a field of the system's own, to see what of

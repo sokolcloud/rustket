@@ -249,9 +249,24 @@ final class RoomTapsWalk: WalkCase {
         XCTAssertTrue(row.label.contains(try walk.words(key)), "\(id) does not say that a tap opens it")
         XCTAssertGreaterThanOrEqual(row.frame.height, 43.5, "\(id) is too low for a finger")
         let point = place(row.frame)
-        walk.app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: point.x, dy: point.y)).tap()
-        try await walk.need("\(id) stays covered") { words.allSatisfy(row.label.contains) }
+        func tap() {
+            walk.app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: point.x, dy: point.y)).tap()
+        }
+        func isOpen() -> Bool { words.allSatisfy(row.label.contains) }
+        let before = walk.fingers.count
+        tap()
+        do {
+            try await walk.need("\(id) stays covered", isOpen)
+        } catch let stuck as Walk.Stuck {
+            // Only for the record: the first tap came and did nothing, and that is the failure.
+            if walk.fingers.count > before {
+                tap()
+                let isAnswered = try await walk.wait(10, isOpen)
+                try walk.note(id, "second tap", isAnswered ? "answered" : "not answered")
+            }
+            throw stuck
+        }
         try await walk.needRest()
         let seen = try walk.seen(since: mark)
         let below = Set((seen[0].lines ?? []).map(\.id).drop { $0 != line }.dropFirst())

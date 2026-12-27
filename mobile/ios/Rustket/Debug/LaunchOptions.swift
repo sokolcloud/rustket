@@ -25,7 +25,7 @@
         let tellsBackground: Bool
         /// `RUSTKET_UI_FRAMES`: a file that gets what a room's list shows in every frame, by `FrameFile`.
         let frames: URL?
-        /// `RUSTKET_UI_TOUCHES`: a file that gets the place of every finger that comes down, by `TouchFile`.
+        /// `RUSTKET_UI_TOUCHES`: a file that gets every finger that comes down, and how it goes, by `TouchFile`.
         let touches: URL?
         /// `RUSTKET_UI_WRITING`: `uikit` or `swiftui`, with `RUSTKET_UI_NO_CORE`: the list and the field over made
         /// messages in place of the app; or `plain`: `WritingPlainPage`.
