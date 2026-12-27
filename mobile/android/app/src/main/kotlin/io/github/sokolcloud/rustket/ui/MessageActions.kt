@@ -31,7 +31,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -68,6 +67,7 @@ import io.github.sokolcloud.rustket.app.KindIcon
 import io.github.sokolcloud.rustket.app.MenuItem
 import io.github.sokolcloud.rustket.app.MenuRules
 import io.github.sokolcloud.rustket.app.MenuState
+import io.github.sokolcloud.rustket.app.OpenPick
 import io.github.sokolcloud.rustket.app.OpenText
 import io.github.sokolcloud.rustket.app.PickerEmoji
 import io.github.sokolcloud.rustket.app.QuickReaction
@@ -218,7 +218,7 @@ private fun MenuSheet(
     // The sheet is named by its message.
     val label = tr(text(ReplyRules.MENU_LABEL))
     val title = SpokenRules.menuTitle(label, row.author.name.ifBlank { row.author.username.orEmpty() })
-    ModalBottomSheet(onDismissRequest = actions::dismissMenu, modifier = Modifier.sheetTitle(title), sheetState = rememberSheetState(skipPartiallyExpanded = rememberWholeSheet())) {
+    AppSheet(onDismissRequest = actions::dismissMenu, modifier = Modifier.sheetTitle(title), sheetState = rememberSheetState(skipPartiallyExpanded = rememberWholeSheet())) {
         Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).sheetSides().padding(bottom = 8.dp)) {
             val entries = menu.entries
             if (entries == null) {
@@ -269,7 +269,12 @@ private fun MenuSheet(
                         // The report sheet, for the message or its author, on the handle of this timeline.
                         MenuItem.REPORT, MenuItem.REPORT_USER ->
                             ReportRules.ofMenu(item, session.key, session.thread, open.row)?.let { core.openReport(session.key.serverId, it) }
-                        MenuItem.REACTIONS, MenuItem.EDIT, MenuItem.DELETE, MenuItem.FOLLOW, MenuItem.UNFOLLOW -> Unit
+                        MenuItem.FORWARD -> copyScope.launch {
+                            if (actions.chooseForward(open.id)) core.openPick(OpenPick.forward(session.key, session.thread, ReplyRules.draft(open.row, open.model)))
+                        }
+                        MenuItem.REACTIONS, MenuItem.EDIT, MenuItem.DELETE, MenuItem.FOLLOW, MenuItem.UNFOLLOW,
+                        MenuItem.PIN, MenuItem.UNPIN, MenuItem.STAR, MenuItem.UNSTAR, MenuItem.MARK_UNREAD,
+                        -> Unit
                     }
                 }
             }
@@ -284,7 +289,13 @@ private fun MenuItem.icon(): ImageVector = when (this) {
     MenuItem.COPY_TEXT -> AppIcons.Copy
     MenuItem.SELECT_TEXT -> AppIcons.SelectText
     MenuItem.COPY_LINK -> AppIcons.Link
+    MenuItem.FORWARD -> AppIcons.Forward
     MenuItem.EDIT -> AppIcons.Edit
+    MenuItem.PIN -> AppIcons.Pin
+    MenuItem.UNPIN -> AppIcons.PinOff
+    MenuItem.STAR -> AppIcons.Starred
+    MenuItem.UNSTAR -> AppIcons.StarOff
+    MenuItem.MARK_UNREAD -> AppIcons.MarkUnread
     MenuItem.DELETE -> AppIcons.Delete
     MenuItem.FOLLOW -> AppIcons.Bell
     MenuItem.UNFOLLOW -> AppIcons.BellSilent
@@ -353,7 +364,7 @@ private fun EmojiButton(emoji: String, given: Boolean, onClick: () -> Unit) {
 private fun PickerSheet(session: RoomSession, id: String, view: TimelineView, onGiven: (GivenReaction) -> Unit) {
     val actions = session.actions
     val reactions = rowIn(view, id)?.reactions.orEmpty()
-    ModalBottomSheet(onDismissRequest = actions::dismissPicker, modifier = Modifier.sheetTitle(str(R.string.room_timeline_act_react)), sheetState = rememberSheetState(skipPartiallyExpanded = rememberWholeSheet())) {
+    AppSheet(onDismissRequest = actions::dismissPicker, modifier = Modifier.sheetTitle(str(R.string.room_timeline_act_react)), sheetState = rememberSheetState(skipPartiallyExpanded = rememberWholeSheet())) {
         Text(
             str(R.string.room_timeline_act_react),
             style = MaterialTheme.typography.titleMedium,
@@ -388,7 +399,7 @@ private fun PickerSheet(session: RoomSession, id: String, view: TimelineView, on
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun WhoSheet(core: AppCore, serverId: String, session: RoomSession, state: WhoState) {
-    ModalBottomSheet(onDismissRequest = session.actions::dismissWho, modifier = Modifier.sheetTitle(str(R.string.room_timeline_reactions_title)), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
+    AppSheet(onDismissRequest = session.actions::dismissWho, modifier = Modifier.sheetTitle(str(R.string.room_timeline_reactions_title)), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
         Text(
             str(R.string.room_timeline_reactions_title),
             style = MaterialTheme.typography.titleMedium,

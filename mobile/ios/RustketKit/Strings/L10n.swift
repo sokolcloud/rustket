@@ -238,6 +238,9 @@ public enum L10n {
     /// Loading rooms…
     public static let app_loading_rooms = LocalizedText(key: "app.loading_rooms", args: [])
 
+    /// Could not mark as unread
+    public static let app_mark_unread_failed = LocalizedText(key: "app.mark_unread_failed", args: [])
+
     /// %{server} will be removed from this app and you will be signed out.
     public static func app_remove_body(server: some TextArgument) -> LocalizedText {
         LocalizedText(key: "app.remove_body", args: [TextArg(name: "server", value: server.textValue)])
@@ -2872,8 +2875,23 @@ public enum L10n {
     /// Archived
     public static let quick_switcher_archived = LocalizedText(key: "quick_switcher.archived", args: [])
 
+    /// Person or channel
+    public static let quick_switcher_forward_placeholder = LocalizedText(key: "quick_switcher.forward_placeholder", args: [])
+
+    /// Messages can't be forwarded to this room
+    public static let quick_switcher_forward_refused = LocalizedText(key: "quick_switcher.forward_refused", args: [])
+
+    /// one: Forward %{count} message to…
+    /// many: Forward %{count} messages to…
+    public static func quick_switcher_forward_title(count: Int64) -> LocalizedText {
+        LocalizedText(key: "quick_switcher.forward_title", args: [TextArg(name: "count", value: .count(value: count))])
+    }
+
     /// Hidden
     public static let quick_switcher_hidden = LocalizedText(key: "quick_switcher.hidden", args: [])
+
+    /// No matches
+    public static let quick_switcher_no_results = LocalizedText(key: "quick_switcher.no_results", args: [])
 
     /// Not joined
     public static let quick_switcher_not_joined = LocalizedText(key: "quick_switcher.not_joined", args: [])
@@ -3895,6 +3913,15 @@ public enum L10n {
     /// Follow thread
     public static let room_timeline_act_follow = LocalizedText(key: "room_timeline.act_follow", args: [])
 
+    /// Forward
+    public static let room_timeline_act_forward = LocalizedText(key: "room_timeline.act_forward", args: [])
+
+    /// Mark as unread
+    public static let room_timeline_act_mark_unread = LocalizedText(key: "room_timeline.act_mark_unread", args: [])
+
+    /// Pin
+    public static let room_timeline_act_pin = LocalizedText(key: "room_timeline.act_pin", args: [])
+
     /// Quote
     public static let room_timeline_act_quote = LocalizedText(key: "room_timeline.act_quote", args: [])
 
@@ -3910,8 +3937,17 @@ public enum L10n {
     /// Report
     public static let room_timeline_act_report = LocalizedText(key: "room_timeline.act_report", args: [])
 
+    /// Star
+    public static let room_timeline_act_star = LocalizedText(key: "room_timeline.act_star", args: [])
+
     /// Unfollow thread
     public static let room_timeline_act_unfollow = LocalizedText(key: "room_timeline.act_unfollow", args: [])
+
+    /// Unpin
+    public static let room_timeline_act_unpin = LocalizedText(key: "room_timeline.act_unpin", args: [])
+
+    /// Remove star
+    public static let room_timeline_act_unstar = LocalizedText(key: "room_timeline.act_unstar", args: [])
 
     /// %{action} failed
     public static func room_timeline_action_failed(action: some TextArgument) -> LocalizedText {

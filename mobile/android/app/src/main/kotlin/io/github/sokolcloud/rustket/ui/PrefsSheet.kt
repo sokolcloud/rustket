@@ -15,7 +15,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -37,7 +36,7 @@ import io.github.sokolcloud.rustket.ffi.RoomSort
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PrefsSheet(prefs: RoomListPrefs, onChange: (RoomListPrefs) -> Unit, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, modifier = Modifier.sheetTitle(str(R.string.mobile_rooms_view_title)), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
+    AppSheet(onDismissRequest = onDismiss, modifier = Modifier.sheetTitle(str(R.string.mobile_rooms_view_title)), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

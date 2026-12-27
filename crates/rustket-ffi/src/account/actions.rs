@@ -10,7 +10,7 @@
 //! through that the list would no longer offer. Calls that change the
 //! message answer after the timeline that shows the change is published.
 
-use rocketchat::models::{Message, Reaction, RoomType};
+use rocketchat::models::{IdRef, Message, Reaction, RoomType};
 use rocketchat::{RestClient, ServerUrl};
 use rustket_core::Workspace;
 // What an edit replaces, as the server takes it: a file's caption when the
@@ -26,9 +26,10 @@ use super::actor::{Actor, Done, Reply};
 use super::rooms::{self, RoomDone};
 use crate::FfiError;
 use crate::dto::actions::{MessageAction, WhoReacted, who_reacted};
+use crate::dto::find::TargetRooms;
 use crate::dto::rich::{MAX_TEXT_WEIGHT, without_quote_lines};
 use crate::dto::text::MAX_ID_LEN;
-use crate::dto::timeline::shown_filter;
+use crate::dto::timeline::{ForwardedMessage, shown_filter, ts_ms};
 use crate::error::Refusal;
 
 /// The longest link `Room.message_link` gives, in bytes.
@@ -82,6 +83,42 @@ pub(crate) enum ActCmd {
         description: String,
         reply: Reply<()>,
     },
+    /// `Room.pin_message`, `Room.star_message`.
+    Flag {
+        id: String,
+        flag: Flag,
+        on: bool,
+        reply: Reply<()>,
+    },
+    /// `Room.mark_unread` (`rooms::unread`).
+    MarkUnread {
+        id: String,
+        reply: Reply<()>,
+    },
+    /// `Room.forward_message`.
+    Forward {
+        id: String,
+        reply: Reply<()>,
+    },
+}
+
+/// A mark a message carries on the server.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Flag {
+    /// For everybody in the room.
+    Pin,
+    /// For the user alone.
+    Star,
+}
+
+impl Flag {
+    /// The entries that set it and take it away.
+    fn entries(self) -> (MessageAction, MessageAction) {
+        match self {
+            Self::Pin => (MessageAction::Pin, MessageAction::Unpin),
+            Self::Star => (MessageAction::Star, MessageAction::Unstar),
+        }
+    }
 }
 
 /// `RoomDone::Act`: the server's answer and the caller waiting for it.
@@ -123,6 +160,20 @@ pub(crate) enum ActDone {
         tmid: String,
         follow: bool,
         result: rocketchat::Result<()>,
+        reply: Reply<()>,
+    },
+    Flagged {
+        epoch: u64,
+        rid: String,
+        /// The thread of the handle that asked.
+        tmid: Option<String>,
+        id: String,
+        flag: Flag,
+        on: bool,
+        result: rocketchat::Result<()>,
+        /// The message as the server has it after the change
+        /// (`chat.getMessage`), when it took it.
+        after: Option<Box<rocketchat::Result<Message>>>,
         reply: Reply<()>,
     },
 }
@@ -193,6 +244,31 @@ pub(super) fn handle(actor: &mut Actor, handle: u64, cmd: ActCmd) {
             Ok(target) => rooms::reports::start(actor, target, description, reply),
             Err(e) => rooms::answer(actor, reply, Err(e)),
         },
+        ActCmd::Flag {
+            id,
+            flag,
+            on,
+            reply,
+        } => match in_room(actor, handle).and_then(|at| set_flag(actor, &at, &id, flag, on)) {
+            Ok(Some(start)) => start(actor, reply),
+            Ok(None) => rooms::answer(actor, reply, Ok(())),
+            Err(e) => rooms::answer(actor, reply, Err(e)),
+        },
+        ActCmd::MarkUnread { id, reply } => {
+            let r = in_room(actor, handle).and_then(|at| {
+                let ts = ts_ms(sent(actor, &at, &id)?);
+                offered(actor, &at, &id, MessageAction::MarkUnread)?;
+                Ok((at.rid, ts))
+            });
+            match r {
+                Ok((rid, ts)) => rooms::unread::start(actor, rid, id, ts, reply),
+                Err(e) => rooms::answer(actor, reply, Err(e)),
+            }
+        }
+        ActCmd::Forward { id, reply } => {
+            let r = in_room(actor, handle).and_then(|at| choose_forward(actor, at, id));
+            rooms::answer(actor, reply, r);
+        }
     }
 }
 
@@ -211,14 +287,21 @@ fn report_target(
     } else {
         MessageAction::Report
     };
-    if !actions(actor, at, id)?.contains(&wanted) {
-        return Err(refused(Refusal::NotAllowed));
-    }
+    offered(actor, at, id, wanted)?;
     Ok(if author {
         rooms::reports::Target::User(m.u.id.clone())
     } else {
         rooms::reports::Target::Message(m.id.clone())
     })
+}
+
+/// `NotAllowed` when the list does not offer `wanted` for message `id` now.
+fn offered(actor: &Actor, at: &At, id: &str, wanted: MessageAction) -> Result<(), FfiError> {
+    if actions(actor, at, id)?.contains(&wanted) {
+        Ok(())
+    } else {
+        Err(refused(Refusal::NotAllowed))
+    }
 }
 
 pub(super) fn done(actor: &mut Actor, done: ActDone) {
@@ -301,6 +384,25 @@ pub(super) fn done(actor: &mut Actor, done: ActDone) {
         } => {
             if result.is_ok() && epoch == actor.epoch {
                 patch_follow(actor, &rid, &tmid, follow);
+            }
+            rooms::answer(actor, reply, result.map_err(|e| FfiError::of_action(&e)));
+        }
+        ActDone::Flagged {
+            epoch,
+            rid,
+            tmid,
+            id,
+            flag,
+            on,
+            result,
+            after,
+            reply,
+        } => {
+            if result.is_ok() && epoch == actor.epoch {
+                match after.map(|a| *a) {
+                    Some(Ok(m)) if m.rid == rid && m.id == id => actor.ws.apply_message(m),
+                    _ => patch_flag(&mut actor.ws, &rid, tmid.as_deref(), &id, flag, on),
+                }
             }
             rooms::answer(actor, reply, result.map_err(|e| FfiError::of_action(&e)));
         }
@@ -454,6 +556,14 @@ fn listed(
             }
             Act::Report => Some(MessageAction::Report),
             Act::ReportUser => Some(MessageAction::ReportUser),
+            // What goes into the other room is the message's link.
+            Act::Forward => (!omnichannel && link(ws, url, &m.rid, &m.id).is_some())
+                .then_some(MessageAction::Forward),
+            Act::Pin => Some(MessageAction::Pin),
+            Act::Unpin => Some(MessageAction::Unpin),
+            Act::Star | Act::StarThread => Some(MessageAction::Star),
+            Act::Unstar | Act::UnstarThread => Some(MessageAction::Unstar),
+            Act::MarkUnread => Some(MessageAction::MarkUnread),
             _ => None,
         })
         .collect()
@@ -474,6 +584,10 @@ fn actions(actor: &Actor, at: &At, id: &str) -> Result<Vec<MessageAction>, FfiEr
     // The parent inside its own thread.
     if at.tmid.as_deref() == Some(id) {
         list.retain(|a| *a != MessageAction::ReplyInThread);
+    }
+    // It is the room that becomes unread, not the thread.
+    if at.tmid.is_some() {
+        list.retain(|a| *a != MessageAction::MarkUnread);
     }
     Ok(list)
 }
@@ -646,6 +760,177 @@ fn patch_reaction(
     reactions.retain(|_, r| !r.usernames.is_empty());
     m.reactions = (!reactions.is_empty()).then_some(reactions);
     ws.apply_message(m);
+}
+
+// --- pin and star -----------------------------------------------------------
+
+/// Sets (`on`) or takes away `flag` of message `id`; `None` when it is so
+/// already (the change came from elsewhere since the menu was read).
+fn set_flag(
+    actor: &mut Actor,
+    at: &At,
+    id: &str,
+    flag: Flag,
+    on: bool,
+) -> Result<Option<Start>, FfiError> {
+    sent(actor, at, id)?;
+    let list = actions(actor, at, id)?;
+    let (set, clear) = flag.entries();
+    let (wanted, other) = if on { (set, clear) } else { (clear, set) };
+    if !list.contains(&wanted) {
+        return if list.contains(&other) {
+            Ok(None)
+        } else {
+            Err(refused(Refusal::NotAllowed))
+        };
+    }
+    let Some(rest) = actor.rest.clone() else {
+        return Err(FfiError::NotConnected);
+    };
+    let (rid, tmid, id) = (at.rid.clone(), at.tmid.clone(), id.to_owned());
+    Ok(Some(Box::new(move |actor: &mut Actor, reply| {
+        let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
+        tokio::spawn(async move {
+            let result = match (flag, on) {
+                // Its answer is the room's "pinned a message" row.
+                (Flag::Pin, true) => rest.pin_message(&id).await.map(|_| ()),
+                (Flag::Pin, false) => rest.unpin_message(&id).await,
+                (Flag::Star, true) => rest.star_message(&id).await,
+                (Flag::Star, false) => rest.unstar_message(&id).await,
+            };
+            // The server tells nobody that a message was pinned but by that
+            // row: its record says what holds.
+            let after = match &result {
+                Ok(()) => Some(Box::new(rest.get_message(&id).await)),
+                Err(_) => None,
+            };
+            let _ = tx.send(Done::Room(RoomDone::Act(ActDone::Flagged {
+                epoch,
+                rid,
+                tmid,
+                id,
+                flag,
+                on,
+                result,
+                after,
+                reply,
+            })));
+        });
+    })))
+}
+
+/// Changes the copy of message `id` as the server changed its own, only when
+/// the server's record could not be read back.
+fn patch_flag(ws: &mut Workspace, rid: &str, tmid: Option<&str>, id: &str, flag: Flag, on: bool) {
+    let Some(me) = ws.user_id().map(str::to_owned) else {
+        return;
+    };
+    let Some(mut m) = held(ws, rid, tmid, id).map(|(m, _)| m.clone()) else {
+        return;
+    };
+    match flag {
+        // Who pinned it and when come with the server's record.
+        Flag::Pin => m.pinned = Some(on),
+        Flag::Star => {
+            let list = m.starred.get_or_insert_with(Vec::new);
+            let before = list.len();
+            list.retain(|r| r.id != me);
+            if on {
+                list.push(IdRef { id: me });
+            } else if list.len() < before
+                && let Some(total) = m.bounded.starred_total.as_mut()
+            {
+                *total = total.saturating_sub(1);
+            }
+        }
+    }
+    ws.apply_message(m);
+}
+
+// --- forward ----------------------------------------------------------------
+
+/// The most chosen messages remembered; the oldest goes first.
+const MAX_FORWARDS: usize = 64;
+
+/// The messages chosen to be forwarded (`Room.forward_message`). Their rooms
+/// may be closed by the time they are sent, so what the send needs is kept:
+/// that the message was one to forward, and its link. No `Debug`.
+#[derive(Default)]
+pub(super) struct Forwards(std::collections::VecDeque<Chosen>);
+
+struct Chosen {
+    rid: String,
+    /// The thread of the handle it was chosen on.
+    tmid: Option<String>,
+    id: String,
+    link: String,
+}
+
+fn choose_forward(actor: &mut Actor, at: At, id: String) -> Result<(), FfiError> {
+    if is_e2e(sent(actor, &at, &id)?) {
+        return Err(refused(Refusal::Encrypted));
+    }
+    offered(actor, &at, &id, MessageAction::Forward)?;
+    let link = link(&actor.ws, &actor.url, &at.rid, &id).ok_or(refused(Refusal::NotAllowed))?;
+    let list = &mut actor.rooms.forwards.0;
+    list.retain(|c| c.id != id || c.rid != at.rid);
+    if list.len() >= MAX_FORWARDS {
+        list.pop_front();
+    }
+    list.push_back(Chosen {
+        rid: at.rid,
+        tmid: at.tmid,
+        id,
+        link,
+    });
+    Ok(())
+}
+
+/// The links of the messages `wanted` for a send into room `to` (duplicates
+/// dropped, order kept). The room must take them now and each must have been
+/// chosen; a copy still held must still be one to forward: not encrypted, not
+/// removed.
+pub(super) fn forwarded(
+    actor: &Actor,
+    to: &str,
+    tmid: Option<&str>,
+    wanted: &[ForwardedMessage],
+) -> Result<Vec<String>, FfiError> {
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    if tmid.is_some() {
+        return Err(FfiError::invalid_argument(
+            "messages are not forwarded into a thread",
+        ));
+    }
+    let ws = &actor.ws;
+    let room = ws.room(to).ok_or(FfiError::UnknownRoom)?;
+    if let Some(e) = TargetRooms::Forward.refusal(ws, room) {
+        return Err(e);
+    }
+    let mut links: Vec<String> = Vec::new();
+    for f in wanted {
+        let mut chosen = actor.rooms.forwards.0.iter();
+        let c = chosen
+            .find(|c| c.id == f.id && c.rid == f.rid)
+            .ok_or_else(|| {
+                FfiError::invalid_argument("a message was not chosen to be forwarded")
+            })?;
+        let copies = [None, c.tmid.as_deref()].map(|t| held(ws, &c.rid, t, &c.id));
+        for (m, _) in copies.into_iter().flatten() {
+            if is_e2e(m) {
+                return Err(refused(Refusal::Encrypted));
+            }
+            if m.t.as_deref() == Some("rm") {
+                return Err(refused(Refusal::MessageGone));
+            }
+        }
+        if !links.contains(&c.link) {
+            links.push(c.link.clone());
+        }
+    }
+    Ok(links)
 }
 
 // --- follow -----------------------------------------------------------------
@@ -1071,6 +1356,7 @@ mod tests {
             ("Message_AllowDeleting", json!(true)),
             ("E2E_Enable", json!(true)),
             ("E2E_Allow_Unencrypted_Messages", json!(false)),
+            ("Message_AllowStarring", json!(false)),
         ];
         settings.extend(w.settings.iter().cloned());
         ws.apply_initial(InitialData {
@@ -1141,7 +1427,7 @@ mod tests {
         ServerUrl::parse("https://chat.example.com").unwrap()
     }
 
-    /// What the desktop's menu lists of the six facade actions: its list
+    /// What the desktop's menu lists of the facade's actions: its list
     /// (`rustket_core::actions::available`, which the desktop's
     /// `timeline::actions::available` maps) with its encryption filter.
     fn desktop(ws: &Workspace, m: &Message) -> Vec<MessageAction> {
@@ -1161,6 +1447,12 @@ mod tests {
                 Act::Unfollow => Some(MessageAction::Unfollow),
                 Act::Report => Some(MessageAction::Report),
                 Act::ReportUser => Some(MessageAction::ReportUser),
+                Act::Forward => Some(MessageAction::Forward),
+                Act::Pin => Some(MessageAction::Pin),
+                Act::Unpin => Some(MessageAction::Unpin),
+                Act::Star => Some(MessageAction::Star),
+                Act::Unstar => Some(MessageAction::Unstar),
+                Act::MarkUnread => Some(MessageAction::MarkUnread),
                 _ => None,
             })
             .collect()
@@ -1279,12 +1571,44 @@ mod tests {
             settings: &long_site,
             ..World::default()
         };
+        let marks_settings = [
+            ("Message_AllowPinning", json!(true)),
+            ("Message_AllowStarring", json!(true)),
+        ];
+        let marks_perms = with(("pin-message", &["user"]));
+        let marks_world = |t: RoomType, room: Value| World {
+            t,
+            room,
+            settings: &marks_settings,
+            perms: &marks_perms,
+            ..World::default()
+        };
+        let marks = marks_world(RoomType::Channel, json!({}));
+        let omnichannel = marks_world(RoomType::Livechat, json!({}));
+        let marks_encrypted = marks_world(RoomType::Private, json!({"encrypted": true}));
+        let marked = msg(
+            "m8",
+            "bob",
+            json!({"pinned": true, "starred": [{"_id": "x"}, {"_id": "me"}]}),
+        );
+        let mut cut_star = msg("m9", "bob", json!({"starred": [{"_id": "x"}]}));
+        cut_star.bounded.starred_total = Some(30_000);
+        let reply = msg("m10", "bob", json!({"tmid": "m2"}));
         let cases: Vec<(&str, &World<'_>, &Message, Vec<MessageAction>)> = vec![
             (
                 "own",
                 &plain,
                 &mine,
-                vec![React, ReplyInThread, Quote, CopyLink, Edit, Follow, Delete],
+                vec![
+                    React,
+                    ReplyInThread,
+                    Quote,
+                    CopyLink,
+                    Forward,
+                    Edit,
+                    Follow,
+                    Delete,
+                ],
             ),
             (
                 "theirs",
@@ -1295,6 +1619,8 @@ mod tests {
                     ReplyInThread,
                     Quote,
                     CopyLink,
+                    Forward,
+                    MarkUnread,
                     Follow,
                     Report,
                     ReportUser,
@@ -1309,7 +1635,9 @@ mod tests {
                     ReplyInThread,
                     Quote,
                     CopyLink,
+                    Forward,
                     Edit,
+                    MarkUnread,
                     Follow,
                     Report,
                     ReportUser,
@@ -1326,17 +1654,24 @@ mod tests {
                     Quote,
                     Reactions,
                     CopyLink,
+                    Forward,
+                    MarkUnread,
                     Follow,
                     Report,
                     ReportUser,
                 ],
             ),
-            ("read-only", &read_only, &mine, vec![CopyLink, Follow]),
+            (
+                "read-only",
+                &read_only,
+                &mine,
+                vec![CopyLink, Forward, Follow],
+            ),
             (
                 "encrypted room",
                 &encrypted,
                 &mine,
-                vec![React, ReplyInThread, CopyLink, Follow, Delete],
+                vec![React, ReplyInThread, CopyLink, Forward, Follow, Delete],
             ),
             (
                 "encrypted message",
@@ -1349,25 +1684,50 @@ mod tests {
                 "over the limit",
                 &plain,
                 &long,
-                vec![React, ReplyInThread, Quote, CopyLink, Follow, Delete],
+                vec![
+                    React,
+                    ReplyInThread,
+                    Quote,
+                    CopyLink,
+                    Forward,
+                    Follow,
+                    Delete,
+                ],
             ),
             (
                 "past the limits",
                 &limited,
                 &old,
-                vec![React, ReplyInThread, Quote, CopyLink, Follow],
+                vec![React, ReplyInThread, Quote, CopyLink, Forward, Follow],
             ),
             (
                 "in the limits",
                 &limited,
                 &mine,
-                vec![React, ReplyInThread, Quote, CopyLink, Edit, Follow, Delete],
+                vec![
+                    React,
+                    ReplyInThread,
+                    Quote,
+                    CopyLink,
+                    Forward,
+                    Edit,
+                    Follow,
+                    Delete,
+                ],
             ),
             (
                 "no editing",
                 &no_editing,
                 &mine,
-                vec![React, ReplyInThread, Quote, CopyLink, Follow, Delete],
+                vec![
+                    React,
+                    ReplyInThread,
+                    Quote,
+                    CopyLink,
+                    Forward,
+                    Follow,
+                    Delete,
+                ],
             ),
             (
                 "moderator, no editing",
@@ -1378,7 +1738,9 @@ mod tests {
                     ReplyInThread,
                     Quote,
                     CopyLink,
+                    Forward,
                     Edit,
+                    MarkUnread,
                     Follow,
                     Report,
                     ReportUser,
@@ -1389,56 +1751,175 @@ mod tests {
                 "direct message",
                 &direct,
                 &mine,
-                vec![React, ReplyInThread, Quote, CopyLink, Edit, Follow, Delete],
+                vec![
+                    React,
+                    ReplyInThread,
+                    Quote,
+                    CopyLink,
+                    Forward,
+                    Edit,
+                    Follow,
+                    Delete,
+                ],
             ),
             (
                 "archived",
                 &archived,
                 &mine,
-                vec![React, CopyLink, Follow, Delete],
+                vec![React, CopyLink, Forward, Follow, Delete],
             ),
             (
                 "archived, theirs",
                 &archived,
                 &reacted,
-                vec![React, Reactions, CopyLink, Follow, Report, ReportUser],
+                vec![
+                    React, Reactions, CopyLink, Forward, MarkUnread, Follow, Report, ReportUser,
+                ],
             ),
-            ("muted", &muted, &mine, vec![CopyLink, Follow, Delete]),
+            (
+                "muted",
+                &muted,
+                &mine,
+                vec![CopyLink, Forward, Follow, Delete],
+            ),
             (
                 "muted, theirs",
                 &muted,
                 &reacted,
-                vec![Reactions, CopyLink, Follow, Report, ReportUser],
+                vec![
+                    Reactions, CopyLink, Forward, MarkUnread, Follow, Report, ReportUser,
+                ],
             ),
             (
                 "react when read-only",
                 &react_ro,
                 &mine,
-                vec![React, CopyLink, Follow],
+                vec![React, CopyLink, Forward, Follow],
             ),
             (
                 "post-readonly",
                 &post_ro,
                 &mine,
-                vec![React, ReplyInThread, Quote, CopyLink, Edit, Follow, Delete],
+                vec![
+                    React,
+                    ReplyInThread,
+                    Quote,
+                    CopyLink,
+                    Forward,
+                    Edit,
+                    Follow,
+                    Delete,
+                ],
             ),
             (
                 "bypassing the limits",
                 &bypass,
                 &old,
-                vec![React, ReplyInThread, Quote, CopyLink, Edit, Follow, Delete],
+                vec![
+                    React,
+                    ReplyInThread,
+                    Quote,
+                    CopyLink,
+                    Forward,
+                    Edit,
+                    Follow,
+                    Delete,
+                ],
             ),
             (
                 "force-delete past the limit",
                 &force,
                 &old,
-                vec![React, ReplyInThread, Quote, CopyLink, Follow, Delete],
+                vec![
+                    React,
+                    ReplyInThread,
+                    Quote,
+                    CopyLink,
+                    Forward,
+                    Follow,
+                    Delete,
+                ],
             ),
             (
                 "no link",
                 &no_link,
                 &mine,
                 vec![React, ReplyInThread, Edit, Follow, Delete],
+            ),
+            (
+                "pinning and starring, own",
+                &marks,
+                &mine,
+                vec![
+                    React,
+                    ReplyInThread,
+                    Quote,
+                    CopyLink,
+                    Forward,
+                    Edit,
+                    Pin,
+                    Star,
+                    Follow,
+                    Delete,
+                ],
+            ),
+            (
+                "pinned and starred, theirs",
+                &marks,
+                &marked,
+                vec![
+                    React,
+                    ReplyInThread,
+                    Quote,
+                    CopyLink,
+                    Forward,
+                    Unpin,
+                    Unstar,
+                    MarkUnread,
+                    Follow,
+                    Report,
+                    ReportUser,
+                ],
+            ),
+            (
+                "starred by more than are kept",
+                &marks,
+                &cut_star,
+                vec![
+                    React,
+                    ReplyInThread,
+                    Quote,
+                    CopyLink,
+                    Forward,
+                    Pin,
+                    Star,
+                    Unstar,
+                    MarkUnread,
+                    Follow,
+                    Report,
+                    ReportUser,
+                ],
+            ),
+            (
+                "a thread reply",
+                &marks,
+                &reply,
+                vec![
+                    React, Quote, CopyLink, Forward, Pin, Star, MarkUnread, Follow, Report,
+                    ReportUser,
+                ],
+            ),
+            (
+                "omnichannel",
+                &omnichannel,
+                &theirs,
+                vec![React, Quote, CopyLink, Pin, Star],
+            ),
+            (
+                "encrypted message, pinning and starring",
+                &marks_encrypted,
+                &e2e,
+                vec![React, ReplyInThread, Pin, Star, Follow, Delete],
             ),
         ];
         for (name, world, m, want) in cases {
@@ -1450,7 +1931,8 @@ mod tests {
             let has_link = link(&w, &url(), "r1", &m.id).is_some();
             desk.retain(|a| match a {
                 Quote => writable && has_link,
-                CopyLink => has_link,
+                CopyLink | Forward => has_link,
+                ReplyInThread | Follow | Unfollow => world.t != RoomType::Livechat,
                 Edit => source_fits(&w, m).is_ok(),
                 _ => true,
             });

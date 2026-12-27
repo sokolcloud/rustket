@@ -42,6 +42,7 @@ class LayoutTest {
         Screen.Terms,
         Screen.AgeClosed(AgeReason.ADULTS),
         Screen.SelectText(OpenText(room, null, "m", 1, "Bob", "text", false, emptyMap())),
+        Screen.Pick(OpenPick.forward(room, null, QuoteDraft("m", "Bob", "text"))),
     )
 
     private val beside = setOf(Screen.Home::class, Screen.Opening::class, Screen.Room::class, Screen.Thread::class, Screen.ThreadList::class, Screen.Search::class, Screen.Panel::class)
@@ -75,17 +76,18 @@ class LayoutTest {
         Screen.Terms -> 24
         is Screen.AgeClosed -> 25
         is Screen.SelectText -> 26
+        is Screen.Pick -> 27
     }
 
     @Test
     fun everyKindIsListed() {
-        assertEquals((0..26).toList(), all.map(::kind))
+        assertEquals((0..27).toList(), all.map(::kind))
     }
 
     @Test
     fun theTopBarGivesWayOnlyInAShortWindowWithTheKeyboardUpAndNoFieldInIt() {
         for (s in all) {
-            val field = s is Screen.Search || s is Screen.SearchAll
+            val field = s is Screen.Search || s is Screen.SearchAll || s is Screen.Pick
             // The keyboard down: always shown.
             assertTrue("$s", LayoutRules.topBarShown(s, 387, 0, listSearch = false))
             // A phone upright with the keyboard: shown.

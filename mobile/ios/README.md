@@ -5,7 +5,8 @@ built as a static library, wrapped in an XCFramework and called through generate
 bindings. So far the app has the terms of use, "Add a workspace", the sign-in with a password and a
 second factor or in the browser, several workspaces side by side, and the list of a workspace's rooms,
 live and saved, with a search, avatars and links to a room. A room shows its messages and marks them as read;
-nothing can be written yet.
+nothing can be written yet, and a message has no menu: what the facade offers for one (`MessageAction`: pin, star,
+"mark unread", forward and the rest) is shown nowhere.
 
 ## Prerequisites
 

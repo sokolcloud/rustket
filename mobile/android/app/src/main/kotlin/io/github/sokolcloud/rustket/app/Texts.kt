@@ -193,6 +193,7 @@ object ErrorText {
         Refusal.CALLS_NOT_ENABLED -> text("videoconf.not_configured_body")
         Refusal.CALL_OVER -> text("mobile.refusal.call_over")
         Refusal.CALL_LINK_REFUSED -> text("videoconf.bad_url")
+        Refusal.FORWARD_REFUSED -> text("quick_switcher.forward_refused")
         Refusal.OTHER -> text("mobile.refusal.other")
     }
 

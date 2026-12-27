@@ -202,7 +202,10 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   outcome of a save, the draft and reply kept aside, the leave question, delete, the link and the
   clipboard's confirmation, "Report" and "Report user" in the facade's order and the target each
   names), `SelectTextTest` (the page of a message's text: what it shows, its copy's mark, where it stands,
-  what closes it, nothing saved, logged or reported), `ReportsTest` (the report sheet: the text counted and trimmed as the facade does, the
+  what closes it, nothing saved, logged or reported), `PickRoomTest` (forwarding: what the page lists, where
+  it stands, the room picked and the way back, a refusal and its Retry, a forwarded message sent without
+  words, nothing saved, printed or logged; a room marked unread is left for the list after the call went
+  out), `ReportsTest` (the report sheet: the text counted and trimmed as the facade does, the
   field's bound and its "characters left", "Report" enabled and sent once, each end and its
   sentence, what is kept and what goes, a sheet closed while its report runs; source guards: the
   sheet opened only from the menu's two entries and the card's row, the description in no log
@@ -2177,10 +2180,13 @@ helpers are in `ui/Common.kt`:
   downloads, with the ring in it, and when the sound cannot be played: it then says why and takes no
   press. Stopping what loads is said ("Cancelled."). The player's slider is one stop with semantics of its own
   (`clearAndSetSemantics`): with Material's thumb inside, its name is not read. They say where the keyboard's focus is, too.
-- Every bottom sheet is named by `Modifier.sheetTitle(title)` on the `ModalBottomSheet` itself, where it takes the
+- Every bottom sheet is named by `Modifier.sheetTitle(title)` on the sheet itself, where it takes the
   place of Material's "Bottom Sheet"; inside the sheet it would not be heard. The message's menu
   and the reaction picker open whole with a screen reader or the keyboard (`rememberWholeSheet`), half
   otherwise; every other sheet has no half.
+- Every bottom sheet is an `AppSheet` (`Sheets.kt`), the one place that calls Material's: its height does not
+  change while it is dragged (`SheetRules.fills`). One a little lower than the screen would otherwise grow under
+  the status bar, and its animation would never end and take every tap.
 - A list's search says how it ended (`OutcomeSay`: `SpokenRules.outcome`, `OutcomeWatch`): the
   screen's own "nothing found", how many were found, or that the first ones are shown; once for
   each text or filter the person changed, not when the list opens, for a further page or a pull.
@@ -2496,7 +2502,20 @@ helpers are in `ui/Common.kt`:
   saves, and the bar's cancel waits for the save too); a changed edit left another way (a link, a
   notification) waits in the room until it is opened again.
   "Delete" asks with the desktop's words and shows busy until the answer; a refusal stays in the
-  dialog. "Report" and "Report user" (the facade's `Report`, `ReportUser`, after following and
+  dialog. "Pin", "Star" and their opposites call `pin_message` and `star_message`: nothing shows
+  before the server took it (the rows have no such mark: the menu's entry turns), a refusal is said.
+  "Mark unread" sends `mark_unread` and goes back to the room list at once (beside the list, the room
+  closes: `ScreenRules.markedUnread`); a failure is said on the screen shown by then. "Forward" opens a
+  page over the room or thread (`Screen.Pick`, `app/PickRoom`, `ui/PickRoom`) once `forward_message`
+  took the message: the search field on top with the keyboard open, the user's rooms before anything is
+  typed, then those that match and the people under their title (`Account.forward_targets`; without a
+  connection the rooms known here, and "Could not ask the server" with Retry). The room picked opens over
+  the message's own, to which Back returns, through `open_target_for`, so that one that takes nothing any
+  more says so; its composer then holds the message as a quote with its room (`QuoteDraft.rid`), beside
+  what was typed there, and sends it with words or without. The page takes the rooms it offers from its
+  caller (`OpenPick.rooms`). Neither it nor a forwarded message in a composer is in the saved state: the
+  core forgets with the process what was chosen. It forgets it with the session, too: when one ends, also by
+  the server, the forwarded messages leave the composers (`Composer.dropForwarded`), the words typed stay. "Report" and "Report user" (the facade's `Report`, `ReportUser`, after following and
   before "Delete") open the report sheet for the message or its author, on the handle of the
   timeline the row was shown in (the room's or the thread's; Reports and blocks below). "Copy link" copies `message_link`, "Copy text" the row's whole text; below Android 13 the
   app confirms a copy, from 13 on the system does. "Select text…" opens the same text (`CopyRules.text`) on

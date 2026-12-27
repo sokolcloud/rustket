@@ -13,6 +13,7 @@ import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.WhoReacted
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,7 +28,13 @@ enum class MenuItem(val key: String, val group: Int) {
     COPY_TEXT("room_timeline.act_copy_text", 1),
     SELECT_TEXT("mobile.room.select_text", 1),
     COPY_LINK("room_timeline.act_copy_link", 1),
+    FORWARD("room_timeline.act_forward", 1),
     EDIT("room_timeline.act_edit", 2),
+    PIN("room_timeline.act_pin", 2),
+    UNPIN("room_timeline.act_unpin", 2),
+    STAR("room_timeline.act_star", 2),
+    UNSTAR("room_timeline.act_unstar", 2),
+    MARK_UNREAD("room_timeline.act_mark_unread", 2),
     FOLLOW("room_timeline.act_follow", 2),
     UNFOLLOW("room_timeline.act_unfollow", 2),
     REPORT("room_timeline.act_report", 3),
@@ -64,7 +71,13 @@ object MenuRules {
                 MessageAction.QUOTE -> MenuItem.QUOTE
                 MessageAction.REACTIONS -> MenuItem.REACTIONS
                 MessageAction.COPY_LINK -> MenuItem.COPY_LINK
+                MessageAction.FORWARD -> MenuItem.FORWARD
                 MessageAction.EDIT -> MenuItem.EDIT
+                MessageAction.PIN -> MenuItem.PIN
+                MessageAction.UNPIN -> MenuItem.UNPIN
+                MessageAction.STAR -> MenuItem.STAR
+                MessageAction.UNSTAR -> MenuItem.UNSTAR
+                MessageAction.MARK_UNREAD -> MenuItem.MARK_UNREAD
                 MessageAction.DELETE -> MenuItem.DELETE
                 MessageAction.FOLLOW -> MenuItem.FOLLOW
                 MessageAction.UNFOLLOW -> MenuItem.UNFOLLOW
@@ -304,6 +317,10 @@ class MessageActions(
     private val log: (String) -> Unit,
     /** The room's header now: a `RoomNotWritable` refusal says its reason. */
     private val send: () -> SendAvailability?,
+    /** Says a sentence also after the room was left ([markUnread]). */
+    private val tell: (LocalizedText) -> Unit = post,
+    /** The room was marked unread: the app goes back to the room list. */
+    private val leave: () -> Unit = {},
     /** A monotonic clock in milliseconds: the menu's arming never follows the wall clock. */
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
@@ -398,8 +415,11 @@ class MessageActions(
             MenuItem.EDIT -> beginEdit(m.id)
             MenuItem.DELETE -> askDelete(m.id)
             MenuItem.FOLLOW, MenuItem.UNFOLLOW -> follow(m.row.tmid ?: m.id, m.id, item == MenuItem.FOLLOW)
-            // The report sheet is the account's: the screen opens it ([ReportTarget]).
-            MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT, MenuItem.COPY_LINK, MenuItem.REPLY_THREAD, MenuItem.REPORT, MenuItem.REPORT_USER -> Unit
+            MenuItem.PIN, MenuItem.UNPIN -> flag { it.pinMessage(m.id, item == MenuItem.PIN) }
+            MenuItem.STAR, MenuItem.UNSTAR -> flag { it.starMessage(m.id, item == MenuItem.STAR) }
+            MenuItem.MARK_UNREAD -> markUnread(m.id)
+            // The report sheet is the account's: the screen opens it ([ReportTarget]), as the page that picks a room.
+            MenuItem.FORWARD, MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT, MenuItem.COPY_LINK, MenuItem.REPLY_THREAD, MenuItem.REPORT, MenuItem.REPORT_USER -> Unit
         }
         return m
     }
@@ -589,6 +609,61 @@ class MessageActions(
             } finally {
                 followingFlow.update { it - thread }
             }
+        }
+    }
+
+    /** Pins or stars a message ([call]), or takes that back: nothing shows before the server took it; a refusal is said. */
+    private fun flag(call: suspend (RoomHandle) -> Unit) {
+        val h = handle() ?: return
+        scope.launch {
+            try {
+                call(h)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FfiException) {
+                log("mark refused: ${e.javaClass.simpleName}")
+                post(ActionText.of(e, send()))
+            } catch (e: Exception) {
+                log("mark failed: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /**
+     * Marks the room unread from message [id] on and leaves it ([leave]). The call starts here,
+     * before the room's handle ends, and goes on without the room; a failure is said on
+     * whatever screen shows by then.
+     */
+    private fun markUnread(id: String) {
+        val h = handle() ?: return
+        appScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                h.markUnread(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("mark unread failed: ${e.javaClass.simpleName}")
+                tell(text("app.mark_unread_failed"))
+            }
+        }
+        leave()
+    }
+
+    /** Chooses message [id] to be forwarded (`Room.forward_message`); false with its sentence said. */
+    suspend fun chooseForward(id: String): Boolean {
+        val h = handle() ?: return false
+        return try {
+            h.forwardMessage(id)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FfiException) {
+            log("forward refused: ${e.javaClass.simpleName}")
+            post(ActionText.of(e, send()))
+            false
+        } catch (e: Exception) {
+            log("forward failed: ${e.javaClass.simpleName}")
+            false
         }
     }
 

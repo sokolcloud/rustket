@@ -6,11 +6,11 @@ use std::time::Instant;
 use crate::i18n::t;
 use iced::Task;
 use rustket_core::ServerId;
+use rustket_core::find::forward_target;
 use rustket_ui::widget::BannerKind;
 
 use super::{App, Screen, components};
 use crate::component;
-use crate::dialogs::quick_switcher::forward_target;
 use crate::error::Failure;
 use crate::message::Message;
 use crate::room::{self, RoomView, UpdateCtx, timeline};

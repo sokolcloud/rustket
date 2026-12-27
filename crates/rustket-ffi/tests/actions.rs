@@ -225,7 +225,17 @@ fn the_list_names_what_the_user_may_do() {
     let w = world("actions-list");
     assert_eq!(
         actions(&w.room, &own(0)).unwrap(),
-        [React, ReplyInThread, Quote, CopyLink, Edit, Follow, Delete]
+        [
+            React,
+            ReplyInThread,
+            Quote,
+            CopyLink,
+            Forward,
+            Edit,
+            Star,
+            Follow,
+            Delete
+        ]
     );
     assert_eq!(
         actions(&w.room, &mid(MAIN, 119)).unwrap(),
@@ -234,6 +244,9 @@ fn the_list_names_what_the_user_may_do() {
             ReplyInThread,
             Quote,
             CopyLink,
+            Forward,
+            Star,
+            MarkUnread,
             Follow,
             Report,
             ReportUser
@@ -247,6 +260,9 @@ fn the_list_names_what_the_user_may_do() {
             Quote,
             Reactions,
             CopyLink,
+            Forward,
+            Star,
+            MarkUnread,
             Follow,
             Report,
             ReportUser
@@ -255,7 +271,16 @@ fn the_list_names_what_the_user_may_do() {
     // A source over the server's limit is not offered for editing.
     assert_eq!(
         actions(&w.room, "long").unwrap(),
-        [React, ReplyInThread, Quote, CopyLink, Follow, Delete]
+        [
+            React,
+            ReplyInThread,
+            Quote,
+            CopyLink,
+            Forward,
+            Star,
+            Follow,
+            Delete
+        ]
     );
     assert_eq!(
         refused(actions(&w.room, "no-such-id")),
@@ -628,6 +653,9 @@ fn read_only_rooms_and_system_messages_refuse_reactions() {
         actions(&ro, &mid(RO, 0)).unwrap(),
         [
             MessageAction::CopyLink,
+            MessageAction::Forward,
+            MessageAction::Star,
+            MessageAction::MarkUnread,
             MessageAction::Follow,
             MessageAction::Report,
             MessageAction::ReportUser
@@ -767,13 +795,23 @@ fn time_limits_end_edits_and_deletes() {
     use MessageAction::*;
     assert_eq!(
         actions(&w.room, "fresh").unwrap(),
-        [React, ReplyInThread, Quote, CopyLink, Edit, Follow, Delete]
+        [
+            React,
+            ReplyInThread,
+            Quote,
+            CopyLink,
+            Forward,
+            Edit,
+            Star,
+            Follow,
+            Delete
+        ]
     );
     w.s.account
         .advance_reading_clock_for_tests(std::time::Duration::from_secs(150));
     assert_eq!(
         actions(&w.room, "fresh").unwrap(),
-        [React, ReplyInThread, Quote, CopyLink, Follow]
+        [React, ReplyInThread, Quote, CopyLink, Forward, Star, Follow]
     );
     assert_eq!(
         refused(edit_source(&w.room, "fresh")),

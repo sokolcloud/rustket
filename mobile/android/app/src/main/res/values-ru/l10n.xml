@@ -76,6 +76,7 @@
     <string name="app_error">Что-то пошло не так</string>
     <string name="app_force_logout">Сервер завершил ваш сеанс.</string>
     <string name="app_loading_rooms">Загрузка комнат…</string>
+    <string name="app_mark_unread_failed">Не удалось отметить непрочитанным</string>
     <string name="app_remove_body">%1$s будет удалено из приложения, а вы выйдете из аккаунта.</string>
     <string name="app_remove_confirm">Удалить</string>
     <string name="app_remove_title">Удалить рабочее пространство?</string>
@@ -946,7 +947,16 @@
     <string name="preview_video">Видео</string>
     <string name="preview_you">Вы: %1$s</string>
     <string name="quick_switcher_archived">В архиве</string>
+    <string name="quick_switcher_forward_placeholder">Человек или канал</string>
+    <string name="quick_switcher_forward_refused">В эту комнату нельзя пересылать сообщения</string>
+    <plurals name="quick_switcher_forward_title">
+        <item quantity="one">Переслать %1$d сообщение в…</item>
+        <item quantity="few">Переслать %1$d сообщения в…</item>
+        <item quantity="many">Переслать %1$d сообщений в…</item>
+        <item quantity="other">Переслать %1$d сообщений в…</item>
+    </plurals>
     <string name="quick_switcher_hidden">Скрыта</string>
+    <string name="quick_switcher_no_results">Совпадений нет</string>
     <string name="quick_switcher_not_joined">Вы не участник</string>
     <string name="quiet_clear_1h">1 час</string>
     <string name="quiet_clear_30m">30 минут</string>
@@ -1263,12 +1273,18 @@
     <string name="room_timeline_act_delete">Удалить</string>
     <string name="room_timeline_act_edit">Редактировать</string>
     <string name="room_timeline_act_follow">Следить за тредом</string>
+    <string name="room_timeline_act_forward">Переслать</string>
+    <string name="room_timeline_act_mark_unread">Отметить непрочитанным</string>
+    <string name="room_timeline_act_pin">Закрепить</string>
     <string name="room_timeline_act_quote">Цитировать</string>
     <string name="room_timeline_act_react">Добавить реакцию</string>
     <string name="room_timeline_act_reactions">Кто отреагировал</string>
     <string name="room_timeline_act_reply_thread">Ответить в треде</string>
     <string name="room_timeline_act_report">Пожаловаться</string>
+    <string name="room_timeline_act_star">В избранное</string>
     <string name="room_timeline_act_unfollow">Не следить за тредом</string>
+    <string name="room_timeline_act_unpin">Открепить</string>
+    <string name="room_timeline_act_unstar">Убрать из избранного</string>
     <string name="room_timeline_action_failed">Не удалось: %1$s</string>
     <string name="room_timeline_cancel">Отмена</string>
     <string name="room_timeline_close">Закрыть</string>

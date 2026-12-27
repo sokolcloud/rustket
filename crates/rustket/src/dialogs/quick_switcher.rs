@@ -12,9 +12,9 @@ use std::time::Duration;
 use crate::i18n::t;
 use iced::widget::{button, column, container, row, text_input};
 use iced::{Alignment, Element, Length, Subscription, Task};
-use rocketchat::models::{RoomType, SpotlightResult};
+use rocketchat::models::SpotlightResult;
 use rustket_core::Workspace;
-use rustket_core::find::{Candidate, Limits, candidates};
+use rustket_core::find::{Candidate, Limits, candidates, forward_target};
 use rustket_core::indicators::{IndicatorScheme, RcBadge};
 use rustket_core::room_list::{self, Avatar, RoomKind, RoomListOptions};
 use rustket_core::workspace::RoomEntry;
@@ -120,17 +120,6 @@ pub fn results(
     remote: Option<&SpotlightResult>,
 ) -> Vec<Item> {
     results_for(ws, opts, query, remote, false)
-}
-
-/// Whether messages can be forwarded to joined room `e`: the user may post
-/// there, it is not end-to-end encrypted (the server must read the quote
-/// links) and has no open question before readable text, and not an
-/// omnichannel room.
-pub(crate) fn forward_target(ws: &Workspace, e: &RoomEntry) -> bool {
-    use crate::e2e::outgoing::{Mode, mode};
-    rustket_core::permissions::post_block(ws, e.rid()).is_none()
-        && !matches!(e.room_type(), RoomType::Livechat | RoomType::Voip)
-        && !matches!(mode(ws, e.rid()), Mode::Encrypt(_) | Mode::Blocked)
 }
 
 /// [`results`]; `forward`: only rooms messages can be forwarded to and
@@ -607,7 +596,9 @@ pub(crate) use tests::overflow_shot;
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use rocketchat::models::{Room, RoomSummary, Subscription, User, UserRef, UserSummary};
+    use rocketchat::models::{
+        Room, RoomSummary, RoomType, Subscription, User, UserRef, UserSummary,
+    };
     use rustket_core::Change;
 
     fn add(ws: &mut Workspace, rid: &str, name: &str, t: RoomType, unread: u64) {

@@ -306,7 +306,9 @@ object QuoteRules {
      * which on everything is loaded (`loadedFromMs`, a room's or a thread's) is gone. At the same
      * time it may be above.
      */
-    private fun mayBeAbove(snapshot: TimelineSnapshot, quotes: List<QuoteDraft>): Boolean {
+    private fun mayBeAbove(snapshot: TimelineSnapshot, all: List<QuoteDraft>): Boolean {
+        // A forwarded message is another room's: no page of this one brings it.
+        val quotes = all.filter { it.rid == null }
         val rows = snapshot.rows.mapTo(HashSet(snapshot.rows.size + 1)) { it.id }
         snapshot.thread?.let { t ->
             // A thread's parent is loaded with it, never a row of its pages.

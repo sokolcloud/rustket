@@ -210,6 +210,7 @@ object SpokenRules {
             is Screen.Viewer -> screen.media.name?.let(::said) ?: resolve(text("preview.image"))
             is Screen.Video -> screen.media.name?.let(::said) ?: resolve(text("preview.video"))
             is Screen.SelectText -> selectTitle(screen.text, resolve)
+            is Screen.Pick -> resolve(PickRules.title())
             is Screen.Failed -> resolve(failed(screen.error))
             Screen.Terms -> resolve(text("legal.terms_title"))
             is Screen.AgeClosed -> resolve(AgeTexts.title(screen.why))
@@ -351,6 +352,7 @@ class LastRoom {
             is Screen.Viewer -> screen.media.room
             is Screen.Video -> screen.media.room
             is Screen.SelectText -> screen.text.room
+            is Screen.Pick -> screen.pick.room
             else -> null
         }
     }
@@ -365,7 +367,7 @@ class LastMedia {
     private var url: String? = null
     private var card: String? = null
 
-    /** The message of the text's page: its room, its thread and its id. */
+    /** The message of the text's page or of the page that picks a room: its room, its thread and its id. */
     private var row: Triple<OpenRoom, OpenThread?, String>? = null
 
     /** [screen] is shown. */
@@ -373,6 +375,10 @@ class LastMedia {
         val media = when (screen) {
             is Screen.SelectText -> {
                 row = Triple(screen.text.room, screen.text.thread, screen.text.id)
+                return
+            }
+            is Screen.Pick -> {
+                row = Triple(screen.pick.room, screen.pick.thread, screen.pick.quote.id)
                 return
             }
             is Screen.Viewer -> screen.media
@@ -669,6 +675,16 @@ object SheetRules {
      * the window of [window] px: only what lies over the sheet, which stands in the window's middle.
      */
     fun side(covered: Int, window: Int, sheet: Int): Int = (covered - (window - sheet).coerceAtLeast(0) / 2).coerceAtLeast(0)
+
+    /**
+     * Whether a sheet whose content leaves [free] px of the window takes the whole height: where, whole, it
+     * would stand under the status bar of [bar] px. Its content is kept clear of the bar by as much ([kept]) as
+     * the sheet reaches under it now: without this, such a sheet grows as it nears the top.
+     */
+    fun fills(free: Int, kept: Int, bar: Int): Boolean = free + kept < bar
+
+    /** What a sheet standing at [offset] px keeps clear of a status bar of [bar] px. */
+    fun kept(offset: Int, bar: Int): Int = (bar - offset.coerceAtLeast(0)).coerceAtLeast(0)
 
     /** Whether a notice stays until it is dismissed: one with an [action], for a person who needs time to reach it. */
     fun noticeStays(action: Boolean, touchExploration: Boolean, keyboard: Boolean): Boolean = action && (touchExploration || keyboard)

@@ -1,0 +1,168 @@
+package io.github.sokolcloud.rustket.ui
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.sokolcloud.rustket.R
+import io.github.sokolcloud.rustket.app.AppCore
+import io.github.sokolcloud.rustket.app.FindRules
+import io.github.sokolcloud.rustket.app.FoundLine
+import io.github.sokolcloud.rustket.app.PickRules
+import io.github.sokolcloud.rustket.app.RoomPicker
+import io.github.sokolcloud.rustket.app.RowRules
+import io.github.sokolcloud.rustket.app.Screen
+import io.github.sokolcloud.rustket.app.SearchItem
+import io.github.sokolcloud.rustket.app.TextLimits
+import io.github.sokolcloud.rustket.ffi.RoomKind
+
+// The page that picks the room or person a message goes to.
+
+/** Its top bar: Back returns to the message's room, the search field with its clear button. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PickBar(core: AppCore, screen: Screen.Pick) {
+    val model by core.picker.collectAsStateWithLifecycle()
+    val m = model?.takeIf { it.pick === screen.pick }
+    TopAppBar(
+        navigationIcon = { BackButton { core.back(screen) } },
+        title = { if (m != null) PickField(m) },
+    )
+}
+
+@Composable
+private fun PickField(m: RoomPicker) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    // The field's own state, so that typing never waits for a flow; the model gets each change.
+    var value by remember(m) { mutableStateOf(TextFieldValue(m.typed, TextRange(m.typed.length))) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(m) { if (m.takeFocus()) focus.requestFocus() }
+    val hint = str(R.string.quick_switcher_forward_placeholder)
+    TextField(
+        value = value,
+        onValueChange = { v ->
+            val cut = TextLimits.cut(v.text, FindRules.MAX_TEXT)
+            value = if (cut == v.text) v else TextFieldValue(cut, TextRange(minOf(v.selection.end, cut.length)))
+            m.type(cut)
+        },
+        placeholder = { Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        trailingIcon = if (value.text.isEmpty()) {
+            null
+        } else {
+            {
+                IconButton(
+                    onClick = {
+                        value = TextFieldValue("")
+                        m.type("")
+                        focus.requestFocus()
+                    },
+                ) { Icon(AppIcons.Close, contentDescription = str(R.string.search_clear)) }
+            }
+        },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = Color.Transparent,
+            unfocusedContainerColor = Color.Transparent,
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+        ),
+        modifier = Modifier.fillMaxWidth().focusRequester(focus).fieldHint(value.text, hint),
+    )
+}
+
+/** What is asked of the person, then the rooms, the people, and how the search stands ([PickRules.lines]). */
+@Composable
+fun PickScreen(core: AppCore, screen: Screen.Pick, padding: PaddingValues) {
+    val model by core.picker.collectAsStateWithLifecycle()
+    val m = model?.takeIf { it.pick === screen.pick } ?: return
+    val find by m.search.state.collectAsStateWithLifecycle()
+    val serverId = screen.pick.serverId
+    val lines = remember(find) { PickRules.lines(find, core.me(serverId)) }
+    OutcomeSay(m, find.text, 0, PickRules.outcome(lines))
+    Column(modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
+        BoundedRows(Widths.List) { side ->
+            LazyColumn(contentPadding = PaddingValues(horizontal = side), modifier = Modifier.fillMaxSize()) {
+                item(key = "title") {
+                    Text(
+                        tr(PickRules.title()),
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.fillMaxWidth().semantics { heading() }.padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                }
+                items(lines, key = { it.key }) { line ->
+                    when (line) {
+                        is SearchItem.Title -> FoundTitle(tr(line.text))
+                        is SearchItem.Found -> PickRow(core, serverId, line.line) { core.pickRoom(screen.pick, line.line) }
+                        SearchItem.Asking -> FindAsking()
+                        is SearchItem.Partial -> FindPartial(line.canRetry, m.search::retry)
+                        SearchItem.Nothing -> FindNothing(tr(PickRules.NOTHING))
+                        is SearchItem.Own, SearchItem.Waiting, is SearchItem.Messages -> Unit
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A room (avatar, title, its kind, "Hidden") or a person (avatar, name, user name); a tap picks it. */
+@Composable
+private fun PickRow(core: AppCore, serverId: String, line: FoundLine, onPick: () -> Unit) {
+    when (line) {
+        is FoundLine.Person -> {
+            val presence = line.status?.let { tr(RowRules.presenceText(it)) }
+            FoundLineLayout(
+                onClick = onPick,
+                avatar = { Avatar(serverId, line.avatarUrl, line.title, RowRules.kind(RoomKind.Direct), 44.dp, core.clock, line.status, presence) },
+                title = line.title,
+                subtitle = "@${line.username}",
+                mark = null,
+            )
+        }
+        is FoundLine.Room -> {
+            val kind = RowRules.kind(line.kind)
+            FoundLineLayout(
+                onClick = onPick,
+                avatar = { Avatar(serverId, line.avatarUrl, line.title, kind, 44.dp, core.clock) },
+                title = line.title,
+                subtitle = tr(RowRules.kindText(kind)),
+                mark = FindRules.mark(line)?.let { tr(it) },
+            )
+        }
+    }
+}

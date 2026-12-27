@@ -13,6 +13,9 @@
 //!   resume, after a mark in flight) goes around it. `Room.mark_read`
 //!   stays explicit and never waits.
 //!
+//! Under both rules a room marked unread here (`Room.mark_unread`) is marked
+//! by no handle that was open then: `rooms/unread.rs`.
+//!
 //! The facade has no viewport, only the rows the host reports
 //! (`Room.message_shown`, one message at a time, in any order). [`Seen`]
 //! keeps the oldest and the newest position ([`Position`]: the time and the

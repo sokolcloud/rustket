@@ -34,7 +34,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -260,7 +259,7 @@ fun AttachButton(onClick: () -> Unit) {
 @Composable
 fun AttachSheet(attach: Attach, warning: LocalizedText?, onDismiss: () -> Unit) {
     // The sheet shows no title: it is named as the button that opened it.
-    ModalBottomSheet(onDismissRequest = onDismiss, modifier = Modifier.sheetTitle(str(R.string.mobile_attach_button)), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
+    AppSheet(onDismissRequest = onDismiss, modifier = Modifier.sheetTitle(str(R.string.mobile_attach_button)), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -337,7 +336,7 @@ fun SendFilesSheet(session: RoomSession, route: FileRoute?, question: Encryption
     // With the keyboard's keys they stay where they are when the field leaves (its bar goes then): a button that moved would lose the focus.
     val keys = LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val buttonsScroll = SheetRules.buttonsScroll(window.heightDp, window.keyboard || keys)
-    ModalBottomSheet(onDismissRequest = sheet::dismiss, modifier = Modifier.sheetTitle(str(R.string.mobile_send_files_title)), sheetState = sheetState) {
+    AppSheet(onDismissRequest = sheet::dismiss, modifier = Modifier.sheetTitle(str(R.string.mobile_send_files_title)), sheetState = sheetState) {
         SheetStays(state.sending)
         // Of this window: a stop made outside of the sheet would be looked for behind it.
         val messageStop = rememberReaderStop()

@@ -32,6 +32,7 @@ use rustket_core::create_room::names::{NameError, check_room_name};
 use rustket_core::find::{Candidate, Limits, candidates};
 use rustket_core::open::local_dm;
 use rustket_core::room_list;
+use rustket_core::workspace::RoomEntry;
 use tokio::sync::watch;
 
 use super::Account;
@@ -40,7 +41,7 @@ use super::view;
 use crate::dto::account::Abilities;
 use crate::dto::find::{
     DirectoryKind, DirectoryPage, DirectoryQuery, DirectoryRow, FindResults, FoundPerson,
-    FoundRoom, MAX_FOUND, NameCheck, UserRow, too_long,
+    FoundRoom, MAX_FOUND, NameCheck, TargetRooms, UserRow, too_long,
 };
 use crate::error::Refusal;
 use crate::{FfiError, runtime};
@@ -54,6 +55,8 @@ const MAX_REMOTE: usize = 4 * MAX_FOUND;
 pub(crate) enum FindCmd {
     Find {
         text: String,
+        /// `Account.forward_targets`: only these rooms, and people.
+        rooms: Option<TargetRooms>,
         reply: Reply<FindResults>,
     },
     Directory {
@@ -92,7 +95,7 @@ pub(crate) enum FindDone {
         epoch: u64,
         /// The number of the request (`FindState::busy`).
         seq: u64,
-        text: String,
+        asked: Asked,
         result: Ended<SpotlightResult>,
         reply: Reply<FindResults>,
     },
@@ -104,6 +107,12 @@ pub(crate) enum FindDone {
     },
 }
 
+/// What a `find` looks for.
+pub(crate) struct Asked {
+    text: String,
+    rooms: Option<TargetRooms>,
+}
+
 /// The spotlight requests of the account.
 pub(super) struct FindState {
     /// The number of the request in flight.
@@ -111,7 +120,7 @@ pub(super) struct FindState {
     /// Numbers the requests.
     next: u64,
     /// The `find` waiting for the request in flight to end.
-    waiting: Option<(String, Reply<FindResults>)>,
+    waiting: Option<(Asked, Reply<FindResults>)>,
     /// Grows at every sign-out: the requests in flight (`find`,
     /// `directory`) stop; dropped with the actor, which stops them too.
     signed_out: watch::Sender<u64>,
@@ -147,7 +156,10 @@ impl FindState {
 
 pub(super) fn handle(actor: &mut Actor, cmd: FindCmd) {
     match cmd {
-        FindCmd::Find { text, reply } => find(actor, &text, reply),
+        FindCmd::Find { text, rooms, reply } => {
+            let text = text.trim().to_owned();
+            find(actor, Asked { text, rooms }, reply);
+        }
         FindCmd::Directory { query, reply } => directory(actor, query, reply),
         FindCmd::Name { name, reply } => {
             let step = client(actor).map(|rest| match check_room_name(&actor.ws, &name) {
@@ -165,7 +177,7 @@ pub(super) fn done(actor: &mut Actor, done: FindDone) {
         FindDone::Spotlight {
             epoch,
             seq,
-            text,
+            asked,
             result,
             reply,
         } => {
@@ -176,9 +188,9 @@ pub(super) fn done(actor: &mut Actor, done: FindDone) {
             let answer = match result {
                 Ended::Left => None,
                 _ if !current => Some(Err(FfiError::NotSignedIn)),
-                Ended::Answer(result) => Some(Ok(spotlight_answer(actor, &text, result))),
+                Ended::Answer(result) => Some(Ok(spotlight_answer(actor, &asked, result))),
                 // Suspended: the user's own rooms, the server's part missing.
-                Ended::Stopped => Some(Ok(results(actor, &text, None, false, None))),
+                Ended::Stopped => Some(Ok(results(actor, &asked, None, false, None))),
             };
             if let Some(answer) = answer {
                 let _ = reply.send(answer);
@@ -217,9 +229,9 @@ pub(super) fn workspace_replaced(actor: &mut Actor) {
 /// ends, each answering the user's own rooms with `complete` false.
 pub(super) fn suspended(actor: &mut Actor) {
     actor.find.suspended.send_modify(|n| *n += 1);
-    if let Some((text, reply)) = actor.find.waiting.take() {
+    if let Some((asked, reply)) = actor.find.waiting.take() {
         let answer = if actor.is_signed_in() {
-            Ok(results(actor, &text, None, false, None))
+            Ok(results(actor, &asked, None, false, None))
         } else {
             Err(FfiError::NotSignedIn)
         };
@@ -239,7 +251,7 @@ fn client(actor: &Actor) -> Result<RestClient, FfiError> {
 
 // --- find --------------------------------------------------------------------
 
-fn find(actor: &mut Actor, text: &str, reply: Reply<FindResults>) {
+fn find(actor: &mut Actor, asked: Asked, reply: Reply<FindResults>) {
     let rest = match client(actor) {
         Ok(rest) => rest,
         Err(e) => {
@@ -251,23 +263,22 @@ fn find(actor: &mut Actor, text: &str, reply: Reply<FindResults>) {
     if let Some((_, old)) = actor.find.waiting.take() {
         let _ = old.send(Err(FfiError::Cancelled));
     }
-    let text = text.trim();
-    if text.is_empty() {
+    if asked.text.is_empty() {
         // The desktop's switcher asks the server nothing for an empty text.
-        let answer = results(actor, "", None, true, None);
+        let answer = results(actor, &asked, None, true, None);
         let _ = reply.send(Ok(answer));
         return;
     }
     if actor.find.busy.is_some() {
-        actor.find.waiting = Some((text.to_owned(), reply));
+        actor.find.waiting = Some((asked, reply));
         return;
     }
-    start(actor, rest, text.to_owned(), reply);
+    start(actor, rest, asked, reply);
 }
 
 /// Starts the spotlight request of `text`; its end comes back as
 /// `FindDone::Spotlight`.
-fn start(actor: &mut Actor, rest: RestClient, text: String, mut reply: Reply<FindResults>) {
+fn start(actor: &mut Actor, rest: RestClient, asked: Asked, mut reply: Reply<FindResults>) {
     actor.find.next += 1;
     let seq = actor.find.next;
     actor.find.busy = Some(seq);
@@ -276,7 +287,7 @@ fn start(actor: &mut Actor, rest: RestClient, text: String, mut reply: Reply<Fin
     let mut suspended = actor.find.suspended.subscribe();
     tokio::spawn(async move {
         let result = tokio::select! {
-            r = rest.spotlight(&text) => Ended::Answer(r),
+            r = rest.spotlight(&asked.text) => Ended::Answer(r),
             () = reply.closed() => Ended::Left,
             _ = signed_out.changed() => Ended::Stopped,
             _ = suspended.changed() => Ended::Stopped,
@@ -284,7 +295,7 @@ fn start(actor: &mut Actor, rest: RestClient, text: String, mut reply: Reply<Fin
         let _ = tx.send(Done::Find(FindDone::Spotlight {
             epoch,
             seq,
-            text,
+            asked,
             result,
             reply,
         }));
@@ -297,14 +308,14 @@ fn start_waiting(actor: &mut Actor) {
     if actor.find.busy.is_some() {
         return;
     }
-    let Some((text, reply)) = actor.find.waiting.take() else {
+    let Some((asked, reply)) = actor.find.waiting.take() else {
         return;
     };
     if reply.is_closed() {
         return;
     }
     match client(actor) {
-        Ok(rest) => start(actor, rest, text, reply),
+        Ok(rest) => start(actor, rest, asked, reply),
         Err(e) => {
             let _ = reply.send(Err(e));
         }
@@ -314,14 +325,14 @@ fn start_waiting(actor: &mut Actor) {
 /// The answer to a `find` of `text` once its spotlight request ended.
 fn spotlight_answer(
     actor: &mut Actor,
-    text: &str,
+    asked: &Asked,
     result: rocketchat::Result<SpotlightResult>,
 ) -> FindResults {
     match result {
         Ok(mut remote) => {
             remote.users.truncate(MAX_REMOTE);
             remote.rooms.truncate(MAX_REMOTE);
-            results(actor, text, Some(&remote), true, None)
+            results(actor, asked, Some(&remote), true, None)
         }
         Err(e) => {
             let retry = match &e {
@@ -330,16 +341,16 @@ fn spotlight_answer(
                 }
                 _ => None,
             };
-            results(actor, text, None, false, retry)
+            results(actor, asked, None, false, retry)
         }
     }
 }
 
-/// The quick switcher's rows for `text`, split into rooms and people and
-/// bounded ([`MAX_FOUND`] of each).
+/// The quick switcher's rows for what was asked, split into rooms and people
+/// and bounded ([`MAX_FOUND`] of each).
 fn results(
     actor: &mut Actor,
-    text: &str,
+    asked: &Asked,
     remote: Option<&SpotlightResult>,
     complete: bool,
     retry_after_ms: Option<u64>,
@@ -364,7 +375,9 @@ fn results(
         .unwrap_or_default();
     let mut rooms = Vec::new();
     let mut people = Vec::new();
-    for c in candidates(ws, &opts, text, remote, limits, None) {
+    let takes = |e: &RoomEntry| asked.rooms.is_none_or(|r| r.refusal(ws, e).is_none());
+    let only: Option<&dyn Fn(&RoomEntry) -> bool> = asked.rooms.is_some().then_some(&takes);
+    for c in candidates(ws, &opts, &asked.text, remote, limits, only) {
         match c {
             Candidate::Joined(e) if rooms.len() < MAX_FOUND => {
                 let item = room_list::item(ws, e, &opts);
@@ -530,7 +543,29 @@ impl Account {
         if too_long(&text) {
             return Err(too_long_text());
         }
-        self.ask(|reply| Cmd::Find(FindCmd::Find { text, reply }))
+        let rooms = None;
+        self.ask(|reply| Cmd::Find(FindCmd::Find { text, rooms, reply }))
+            .await
+    }
+
+    /// Finds where a message can go, as `find` does with the same order and
+    /// limits: of the user's own rooms only those `rooms` allows, no room
+    /// the user has not joined, and no person whose existing direct message
+    /// it does not allow. An empty text answers the rooms alone. It shares
+    /// `find`'s one place on the server: a newer call of either replaces a
+    /// waiting one (`Cancelled`). Offline the user's rooms are found all the
+    /// same, with `complete` false. Open what was picked with
+    /// `open_target_for`, which asks the rule again.
+    pub async fn forward_targets(
+        &self,
+        text: String,
+        rooms: TargetRooms,
+    ) -> Result<FindResults, FfiError> {
+        if too_long(&text) {
+            return Err(too_long_text());
+        }
+        let rooms = Some(rooms);
+        self.ask(|reply| Cmd::Find(FindCmd::Find { text, rooms, reply }))
             .await
     }
 

@@ -13,6 +13,7 @@ import io.github.sokolcloud.rustket.ffi.RoomDetails
 import io.github.sokolcloud.rustket.ffi.FileToSend
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
+import io.github.sokolcloud.rustket.ffi.ForwardedMessage
 import io.github.sokolcloud.rustket.ffi.InviteLink
 import io.github.sokolcloud.rustket.ffi.InviteOutcome
 import io.github.sokolcloud.rustket.ffi.LocalizedText
@@ -76,9 +77,10 @@ interface RoomHandle {
 
     /**
      * Sends [text] quoting the messages [quoting] (ids of sent rows of this room); the new row's id.
-     * [alsoToRoom]: a thread's reply is shown in the room too (ignored on a room).
+     * [alsoToRoom]: a thread's reply is shown in the room too (ignored on a room). [forwarding]:
+     * messages of other rooms, each chosen with [forwardMessage]; [text] may be empty with them.
      */
-    suspend fun send(text: String, quoting: List<String>, alsoToRoom: Boolean = false): String
+    suspend fun send(text: String, quoting: List<String>, alsoToRoom: Boolean = false, forwarding: List<ForwardedMessage> = emptyList()): String
 
     suspend fun retrySend(id: String)
 
@@ -111,6 +113,18 @@ interface RoomHandle {
     suspend fun edit(id: String, text: String)
 
     suspend fun deleteMessage(id: String)
+
+    /** Pins ([pin]) or unpins message [id] for the room; answers once the server took it. */
+    suspend fun pinMessage(id: String, pin: Boolean)
+
+    /** Stars ([star]) message [id] for the user alone, or takes the star away. */
+    suspend fun starMessage(id: String, star: Boolean)
+
+    /** Marks the room unread from message [id] on (`Room.mark_unread`): the room is left without waiting for it. */
+    suspend fun markUnread(id: String)
+
+    /** Chooses message [id] to be sent into another room (`Room.forward_message`). */
+    suspend fun forwardMessage(id: String)
 
     /** Follows ([follow] true) or unfollows the thread of message [id] (a parent's or a reply's id, or a thread's own). */
     suspend fun followThread(id: String, follow: Boolean)
@@ -233,8 +247,8 @@ class FfiRoomHandle(private val room: Room) : RoomHandle {
 
     override suspend fun loadOlder(): Boolean = room.loadOlder()
 
-    override suspend fun send(text: String, quoting: List<String>, alsoToRoom: Boolean): String =
-        room.send(text, SendOptions(quoting = quoting, alsoToRoom = alsoToRoom))
+    override suspend fun send(text: String, quoting: List<String>, alsoToRoom: Boolean, forwarding: List<ForwardedMessage>): String =
+        room.send(text, SendOptions(quoting = quoting, alsoToRoom = alsoToRoom, forwarding = forwarding))
 
     override suspend fun retrySend(id: String) = room.retrySend(id)
 
@@ -261,6 +275,14 @@ class FfiRoomHandle(private val room: Room) : RoomHandle {
     override suspend fun edit(id: String, text: String) = room.edit(id, text)
 
     override suspend fun deleteMessage(id: String) = room.deleteMessage(id)
+
+    override suspend fun pinMessage(id: String, pin: Boolean) = room.pinMessage(id, pin)
+
+    override suspend fun starMessage(id: String, star: Boolean) = room.starMessage(id, star)
+
+    override suspend fun markUnread(id: String) = room.markUnread(id)
+
+    override suspend fun forwardMessage(id: String) = room.forwardMessage(id)
 
     override suspend fun followThread(id: String, follow: Boolean) = room.followThread(id, follow)
 
@@ -435,6 +457,8 @@ class RoomSession(
     appClosed: () -> Boolean = { false },
     /** The account's suspension, which a reveal waits out ([show]). */
     private val suspension: Suspension = Suspension.NONE,
+    /** The person marked the room unread: its screen goes back to the room list. */
+    private val onMarkedUnread: () -> Unit = {},
 ) {
     private val flows = opened?.flows ?: RoomFlows()
     private val lock = Any()
@@ -590,6 +614,8 @@ class RoomSession(
         post = { t -> if (!synchronized(lock) { closed }) post(t) },
         log = log,
         send = { flows.timeline.value?.header?.send },
+        tell = post,
+        leave = { onMarkedUnread() },
         clock = clock,
     )
 
@@ -1029,7 +1055,7 @@ class RoomSession(
         val command = out.text.startsWith("/")
         synchronized(lock) {
             val known = command && draftCore?.trim() == out.text
-            if (!known && (command || out.quoting.isNotEmpty() || !draftCore.isNullOrEmpty())) flushDraft(out.text)
+            if (!known && (command || out.quotes.isNotEmpty() || !draftCore.isNullOrEmpty())) flushDraft(out.text)
         }
         appScope.launch {
             if (sendText(h, composer, out, alsoToRoom)) {
@@ -1052,7 +1078,7 @@ class RoomSession(
             } finally {
                 composer.lookingUp(false)
             }
-            h.send(out.text, out.quoting, alsoToRoom)
+            h.send(out.text, out.quoting, alsoToRoom, out.forwarding)
             composer.sent()
             if (thread != null) alsoSend.sent(flows.timeline.value?.thread?.alsoSendDefault)
             // The own message, also when the list was scrolled up (as the desktop).
@@ -1062,14 +1088,14 @@ class RoomSession(
             composer.refused(text("room_timeline.not_sent"))
             throw e
         } catch (e: FfiException) {
-            if (e is FfiException.Refused && e.refusal == Refusal.COMMAND_NOT_SENT && out.quoting.isEmpty()) return true
+            if (e is FfiException.Refused && e.refusal == Refusal.COMMAND_NOT_SENT && out.quotes.isEmpty()) return true
             log("send refused: ${e.javaClass.simpleName}")
             val now = published(h)
             composer.refused(
                 SendText.failure(
                     e,
                     now?.header?.send,
-                    quoting = out.quoting.isNotEmpty(),
+                    quoting = out.quotes.isNotEmpty(),
                     quoteNotLoaded = QuoteRules.notLoaded(now, out.quotes),
                 ),
             )

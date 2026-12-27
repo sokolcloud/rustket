@@ -241,6 +241,9 @@ fn the_menu_offers_the_reports() {
             ReplyInThread,
             Quote,
             CopyLink,
+            Forward,
+            Star,
+            MarkUnread,
             Follow,
             Report,
             ReportUser

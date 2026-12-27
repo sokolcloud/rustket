@@ -8,6 +8,7 @@ import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.FilesPage
 import io.github.sokolcloud.rustket.ffi.FilesQuery
+import io.github.sokolcloud.rustket.ffi.ForwardedMessage
 import io.github.sokolcloud.rustket.ffi.InviteLink
 import io.github.sokolcloud.rustket.ffi.InviteOutcome
 import io.github.sokolcloud.rustket.ffi.LinkTarget
@@ -112,9 +113,10 @@ class FakeRoom : RoomHandle {
         return olderAnswer
     }
 
-    override suspend fun send(text: String, quoting: List<String>, alsoToRoom: Boolean): String {
+    override suspend fun send(text: String, quoting: List<String>, alsoToRoom: Boolean, forwarding: List<ForwardedMessage>): String {
         calls += (if (quoting.isEmpty()) "send:$text" else "send:$text|quoting:${quoting.joinToString(",")}") +
-            (if (alsoToRoom) "|also" else "")
+            (if (alsoToRoom) "|also" else "") +
+            (if (forwarding.isEmpty()) "" else "|forwarding:${forwarding.joinToString(",") { "${it.rid}/${it.id}" }}")
         check()
         return sendAnswer()
     }
@@ -329,6 +331,23 @@ class FakeRoom : RoomHandle {
         check()
         followAnswer(id, follow)
     }
+
+    /** What pinning, starring, "mark unread" and forwarding do (each call; may throw or wait), with the call as recorded. */
+    var markAnswer: suspend (String) -> Unit = {}
+
+    private suspend fun mark(call: String) {
+        calls += call
+        check()
+        markAnswer(call)
+    }
+
+    override suspend fun pinMessage(id: String, pin: Boolean) = mark("pin:$id|$pin")
+
+    override suspend fun starMessage(id: String, star: Boolean) = mark("star:$id|$star")
+
+    override suspend fun markUnread(id: String) = mark("unread:$id")
+
+    override suspend fun forwardMessage(id: String) = mark("forward:$id")
 
     /** What the message actions answer (each may throw); every call is recorded. */
     var actionsAnswer: suspend (String) -> List<MessageAction> = { MessageAction.entries }

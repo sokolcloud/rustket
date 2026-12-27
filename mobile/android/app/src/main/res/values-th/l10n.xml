@@ -76,6 +76,7 @@
     <string name="app_error">เกิดข้อผิดพลาดบางอย่าง</string>
     <string name="app_force_logout">เซิร์ฟเวอร์ได้นำคุณออกจากระบบแล้ว</string>
     <string name="app_loading_rooms">กำลังโหลดห้อง…</string>
+    <string name="app_mark_unread_failed">ทำเครื่องหมายว่ายังไม่ได้อ่านไม่ได้</string>
     <string name="app_remove_body">%1$s จะถูกนำออกจากแอปนี้และคุณจะออกจากระบบ</string>
     <string name="app_remove_confirm">นำออก</string>
     <string name="app_remove_title">นำเวิร์กสเปซออกหรือไม่</string>
@@ -886,7 +887,13 @@
     <string name="preview_video">วิดีโอ</string>
     <string name="preview_you">คุณ: %1$s</string>
     <string name="quick_switcher_archived">เก็บถาวรแล้ว</string>
+    <string name="quick_switcher_forward_placeholder">บุคคลหรือช่อง</string>
+    <string name="quick_switcher_forward_refused">ไม่สามารถส่งต่อข้อความไปยังห้องนี้ได้</string>
+    <plurals name="quick_switcher_forward_title">
+        <item quantity="other">ส่งต่อ %1$d ข้อความไปยัง…</item>
+    </plurals>
     <string name="quick_switcher_hidden">ซ่อนอยู่</string>
+    <string name="quick_switcher_no_results">ไม่พบรายการที่ตรงกัน</string>
     <string name="quick_switcher_not_joined">ยังไม่ได้เข้าร่วม</string>
     <string name="quiet_clear_1h">1 ชั่วโมง</string>
     <string name="quiet_clear_30m">30 นาที</string>
@@ -1185,12 +1192,18 @@
     <string name="room_timeline_act_delete">ลบ</string>
     <string name="room_timeline_act_edit">แก้ไข</string>
     <string name="room_timeline_act_follow">ติดตามเธรด</string>
+    <string name="room_timeline_act_forward">ส่งต่อ</string>
+    <string name="room_timeline_act_mark_unread">ทำเครื่องหมายว่ายังไม่ได้อ่าน</string>
+    <string name="room_timeline_act_pin">ปักหมุด</string>
     <string name="room_timeline_act_quote">อ้างอิง</string>
     <string name="room_timeline_act_react">แสดงความรู้สึก</string>
     <string name="room_timeline_act_reactions">ใครแสดงความรู้สึก</string>
     <string name="room_timeline_act_reply_thread">ตอบกลับในเธรด</string>
     <string name="room_timeline_act_report">รายงาน</string>
+    <string name="room_timeline_act_star">ติดดาว</string>
     <string name="room_timeline_act_unfollow">เลิกติดตามเธรด</string>
+    <string name="room_timeline_act_unpin">เลิกปักหมุด</string>
+    <string name="room_timeline_act_unstar">เอาดาวออก</string>
     <string name="room_timeline_action_failed">%1$s ไม่สำเร็จ</string>
     <string name="room_timeline_cancel">ยกเลิก</string>
     <string name="room_timeline_close">ปิด</string>

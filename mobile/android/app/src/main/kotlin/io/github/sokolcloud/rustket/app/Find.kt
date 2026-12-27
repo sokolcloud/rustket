@@ -171,6 +171,8 @@ class FindSearch(
     private val pauseMs: Long,
     private val find: suspend (String) -> FindResults,
     private val log: (String) -> Unit,
+    /** Whether an empty text is asked too: the page that picks a room lists the user's own rooms for it ([start]). */
+    private val asksEmpty: Boolean = false,
 ) {
     private val lock = Any()
     private var seq = 0L
@@ -179,6 +181,11 @@ class FindSearch(
     private val stateFlow = MutableStateFlow(FindState.NONE)
 
     val state: StateFlow<FindState> = stateFlow.asStateFlow()
+
+    /** Asks for the empty field, now ([asksEmpty]). */
+    fun start() = synchronized(lock) { ask("", pause = false) }
+
+    private fun askable(text: String): Boolean = FindRules.askable(text) || asksEmpty && text.isEmpty()
 
     /** The field holds [typed]; asked once typing pauses. */
     fun typed(typed: String) = synchronized(lock) {
@@ -194,7 +201,7 @@ class FindSearch(
      */
     fun again() = synchronized(lock) {
         val s = stateFlow.value
-        if (!FindRules.askable(s.text)) return
+        if (!askable(s.text)) return
         ask(s.text, pause = true, keep = s.results)
     }
 
@@ -218,7 +225,7 @@ class FindSearch(
         val mine = ++seq
         job?.cancel()
         waitJob?.cancel()
-        if (!FindRules.askable(text)) {
+        if (!askable(text)) {
             stateFlow.value = FindState(text)
             return
         }

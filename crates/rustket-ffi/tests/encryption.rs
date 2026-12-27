@@ -2623,6 +2623,62 @@ fn edits_in_an_encrypted_room() {
     w.room.detach();
 }
 
+/// Forwarding and an encrypted room whose key is here: a message shown
+/// decrypted is not offered nor taken, a plain row of the room goes into
+/// another room, and nothing is forwarded into this one, where a text can be
+/// written. Seen red without the room's rule in `actions::forwarded`, and
+/// with `choose_forward` taking any row.
+#[test]
+fn nothing_is_forwarded_out_of_or_into_encryption() {
+    use rustket_ffi::{ForwardedMessage, MessageAction as A, SendOptions, TargetRooms};
+    use support::rooms::{QUIET, RoomRec, call, open};
+
+    let w = writer("e2e-write-forward", |_| {});
+    assert!(!actions(&w.room, "e-1").contains(&A::Forward));
+    assert!(actions(&w.room, "p-1").contains(&A::Forward));
+    let choose = |id: &str| {
+        let (r, id) = (w.room.clone(), id.to_owned());
+        call(
+            "forward_message",
+            async move { r.forward_message(id).await },
+        )
+    };
+    assert_eq!(refused(choose("e-1")), Refusal::Encrypted);
+    choose("p-1").unwrap();
+    let forward = |to: &Arc<rustket_ffi::Room>, id: &str| {
+        let options = SendOptions {
+            forwarding: vec![ForwardedMessage {
+                rid: ENC.into(),
+                id: id.into(),
+            }],
+            ..Default::default()
+        };
+        let r = to.clone();
+        call("send", async move { r.send("note".into(), options).await })
+    };
+    assert_eq!(refused(forward(&w.room, "p-1")), Refusal::ForwardRefused);
+    let plain = open(&w.s.account, QUIET, &RoomRec::new()).unwrap();
+    assert!(matches!(
+        forward(&plain, "e-1"),
+        Err(FfiError::InvalidArgument { .. })
+    ));
+    assert!(sent_messages(&w.mock).is_empty());
+    forward(&plain, "p-1").unwrap();
+    wait_until("the forwarded message", || {
+        sent_messages(&w.mock).len() == 1
+    });
+    let targets = |rooms| {
+        let a = w.s.account.clone();
+        let r = call("forward_targets", async move {
+            a.forward_targets("enc".into(), rooms).await
+        });
+        r.unwrap().rooms.iter().any(|r| r.rid == ENC)
+    };
+    assert!(!targets(TargetRooms::Forward));
+    assert!(targets(TargetRooms::Write));
+    w.room.detach();
+}
+
 /// Quoting a decrypted message works and its link travels inside the
 /// ciphertext; quoting one that is not decrypted is refused. The actions:
 /// a decrypted row offers quote (never a link), an undecrypted one neither

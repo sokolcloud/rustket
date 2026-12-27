@@ -171,7 +171,10 @@ pub(crate) fn rich_text_charged(
         // A quote reply on its way has no tree yet: its quote links are not
         // shown (the echo's quote attachments show them).
         let msg = if m.temp == Some(true) {
-            without_quote_lines(&m.msg)
+            let msg = without_quote_lines(&m.msg);
+            // A forwarded message sent without words: the address, as the
+            // room list shows it.
+            only_quote_link(msg).unwrap_or(msg)
         } else {
             &m.msg
         };
@@ -502,6 +505,12 @@ pub(crate) fn without_quote_lines(text: &str) -> &str {
         rest = &rest[4 + line_end + 2..];
     }
     rest
+}
+
+/// The address of `text` that is one `[ ](link)` and nothing else.
+fn only_quote_link(text: &str) -> Option<&str> {
+    let link = text.strip_prefix("[ ](")?.strip_suffix(')')?;
+    (!link.contains(char::is_whitespace)).then_some(link)
 }
 
 /// The heaviest one text may be ([`weight`]): a message's body, or one

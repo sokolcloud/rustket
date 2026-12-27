@@ -2,11 +2,15 @@ package io.github.sokolcloud.rustket.ui
 
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.runtime.Composable
@@ -53,6 +57,48 @@ fun rememberSheetState(skipPartiallyExpanded: Boolean = false, confirmValueChang
             skipHiddenState = false,
         )
     }
+}
+
+/**
+ * Every modal sheet of the app: Material's, whose height does not change with its place. Material keeps a
+ * sheet's content clear of the status bar by as much as the sheet reaches under it. A sheet a little lower
+ * than the window so grew while it was dragged to the top, its place there moved with each frame, and the
+ * animation to it never ended: no tap arrived any more. Here such a sheet has the window's height from the
+ * start ([SheetRules.fills]); at rest it stands as before.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppSheet(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier,
+    sheetState: SheetState,
+    properties: ModalBottomSheetProperties = ModalBottomSheetProperties(),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        modifier = modifier,
+        sheetState = sheetState,
+        contentWindowInsets = { BottomSheetDefaults.modalWindowInsets },
+        properties = properties,
+    ) {
+        Column(Modifier.steadyHeight(sheetState, BottomSheetDefaults.modalWindowInsets), content = content)
+    }
+}
+
+/** On all of a sheet's content below its handle: the height of [SheetRules.fills], with the sheet's [insets]. */
+@OptIn(ExperimentalMaterial3Api::class)
+private fun Modifier.steadyHeight(state: SheetState, insets: WindowInsets): Modifier = layout { measurable, constraints ->
+    val content = measurable.measure(constraints)
+    val bar = insets.getTop(this)
+    val offset = try {
+        state.requireOffset().toInt()
+    } catch (e: IllegalStateException) {
+        // Not placed yet: Material reckons with the top.
+        0
+    }
+    val fills = constraints.hasBoundedHeight && SheetRules.fills(constraints.maxHeight - content.height, SheetRules.kept(offset, bar), bar)
+    layout(content.width, if (fills) constraints.maxHeight else content.height) { content.place(0, 0) }
 }
 
 /**

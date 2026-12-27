@@ -126,8 +126,17 @@ pub enum Refused {
 /// (also with quotes: a command text is never posted), the quote links put
 /// before it, and the limit checked on the whole text.
 pub fn message_text(raw: &str, permalinks: &[String], max: usize) -> Result<String, Refused> {
+    if typed(raw).is_empty() {
+        return Err(Refused::Empty);
+    }
+    quoting_text(raw, permalinks, max)
+}
+
+/// [`message_text`] that may be quotes alone (a forwarded message sent
+/// without a word of one's own).
+pub fn quoting_text(raw: &str, permalinks: &[String], max: usize) -> Result<String, Refused> {
     let text = typed(raw);
-    if text.is_empty() {
+    if text.is_empty() && permalinks.is_empty() {
         return Err(Refused::Empty);
     }
     if parse_slash(&text).is_some() {

@@ -49,6 +49,25 @@ pub enum MessageAction {
     /// (`Room.report_author`): asks the user for a description first.
     /// Offered with `Report` when the author is known by id.
     ReportUser,
+    /// Forward the message to another room or person:
+    /// `Room.forward_message`, pick one (`Account.forward_targets`,
+    /// `Account.open_target_for`), then send there with
+    /// `SendOptions.forwarding`. Never offered on an end-to-end encrypted
+    /// message or in an omnichannel room.
+    Forward,
+    /// Pin the message for the room (`Room.pin_message(id, true)`).
+    Pin,
+    /// Take the pin away (`Room.pin_message(id, false)`).
+    Unpin,
+    /// Star the message for the user alone (`Room.star_message(id, true)`).
+    Star,
+    /// Take the star away (`Room.star_message(id, false)`). Both are listed
+    /// when more people starred the message than a client keeps.
+    Unstar,
+    /// Mark the room unread from this message on (`Room.mark_unread`), then
+    /// leave the room. Offered on room handles only, on someone else's
+    /// message, not in an omnichannel room.
+    MarkUnread,
 }
 
 /// The users who reacted to a message, by reaction (`Room.who_reacted`).

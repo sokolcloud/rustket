@@ -220,6 +220,13 @@ room_timeline.act_reactions
 room_timeline.act_copy_link
 room_timeline.act_edit
 room_timeline.act_delete
+room_timeline.act_forward
+room_timeline.act_pin
+room_timeline.act_unpin
+room_timeline.act_star
+room_timeline.act_unstar
+room_timeline.act_mark_unread
+app.mark_unread_failed
 room_timeline.link_copied
 room_timeline.delete_title
 room_timeline.delete_body
@@ -301,6 +308,11 @@ room_timeline.open_in_viewer
 quick_switcher.hidden
 quick_switcher.archived
 quick_switcher.not_joined
+# The page that picks where a forwarded message goes.
+quick_switcher.forward_title
+quick_switcher.forward_placeholder
+quick_switcher.forward_refused
+quick_switcher.no_results
 room_composer.ac.people
 create_room.err_name_taken
 create_room.err_name_invalid

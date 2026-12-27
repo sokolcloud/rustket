@@ -9,7 +9,9 @@ use rocketchat::RcDate;
 use rocketchat::models::{RoomType, SpotlightResult};
 
 use crate::Workspace;
+use crate::e2e::outgoing::{Mode, mode};
 use crate::open::local_dm;
+use crate::permissions;
 use crate::room_list::{self, RoomListOptions};
 use crate::workspace::RoomEntry;
 
@@ -87,6 +89,16 @@ pub enum Candidate<'a> {
         name: String,
         private: bool,
     },
+}
+
+/// Whether messages can be forwarded to joined room `e`: the user may post
+/// there, it is not end-to-end encrypted (the server must read the quote
+/// links) and has no open question before readable text, and not an
+/// omnichannel room.
+pub fn forward_target(ws: &Workspace, e: &RoomEntry) -> bool {
+    permissions::post_block(ws, e.rid()).is_none()
+        && !matches!(e.room_type(), RoomType::Livechat | RoomType::Voip)
+        && !matches!(mode(ws, e.rid()), Mode::Encrypt(_) | Mode::Blocked)
 }
 
 /// The rows for `query`, in the order to show: the user's matching rooms

@@ -29,7 +29,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -104,7 +103,7 @@ fun UserCardHost(core: AppCore) {
     val model by core.card.collectAsStateWithLifecycle()
     val m = model ?: return
     val sheet = rememberSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = { core.closeCard() }, modifier = Modifier.sheetTitle(str(R.string.room_panel_user_info)), sheetState = sheet) {
+    AppSheet(onDismissRequest = { core.closeCard() }, modifier = Modifier.sheetTitle(str(R.string.room_panel_user_info)), sheetState = sheet) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).sheetSides().padding(bottom = 16.dp)) {
             Text(
                 str(R.string.room_panel_user_info),

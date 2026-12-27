@@ -576,6 +576,7 @@ fn finish(
             visible: false,
             seq,
             fresh: true,
+            left: None,
         },
     );
     actor.rooms.handles.insert(

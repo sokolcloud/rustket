@@ -350,6 +350,7 @@ fn refused(refusal: Refusal) -> &'static str {
         Refusal::CallsNotEnabled => "videoconf.not_configured_body",
         Refusal::CallOver => "mobile.refusal.call_over",
         Refusal::CallLinkRefused => "videoconf.bad_url",
+        Refusal::ForwardRefused => "quick_switcher.forward_refused",
         Refusal::Other => "mobile.refusal.other",
     }
 }
@@ -393,7 +394,8 @@ mod tests {
             EncryptionPassphraseWrong, EncryptedTooLarge, EditUnreadable, EditUnavailable, EditStartUnknown,
             EditPlaintextRefused, EncryptionChanged, EncryptionPassphraseWeak, EncryptionRoomNoKey,
             FileHashMismatch, FileKeyMissing, ImageTooLarge, FilesMustBeEncrypted,
-            CallsNoProvider, CallsNotEnabled, CallOver, CallLinkRefused, Other)
+            CallsNoProvider, CallsNotEnabled, CallOver, CallLinkRefused, ForwardRefused,
+            Other)
     }
 
     /// The same for [`ErrorKind`]: the kinds without fields, then the others,
@@ -483,7 +485,7 @@ mod tests {
     /// sentence after the error's. Thai ends none with a mark.
     #[test]
     fn a_sentence_ends_as_one_except_those_listed() {
-        const OPEN: [&str; 16] = [
+        const OPEN: [&str; 17] = [
             "create_room.err_name_invalid",
             "create_room.err_name_taken",
             "e2e.edit_plaintext_refused",
@@ -497,6 +499,7 @@ mod tests {
             "e2e.reset_no_key",
             "e2e.wrong_password",
             "mobile.refusal.wrong_join_code",
+            "quick_switcher.forward_refused",
             "room_timeline.dl_error_disk",
             "room_timeline.dl_error_disk_full",
             "room_timeline.dl_error_permission",

@@ -50,7 +50,7 @@ use super::super::{lifecycle, view};
 use super::{HandleKind, RoomCmd, RoomDone, answer, handle_of};
 use crate::FfiError;
 use crate::dto::account::Abilities;
-use crate::dto::find::{MAX_MEMBERS, MAX_TOPIC_CHARS, NewRoom, RoomTarget, too_long};
+use crate::dto::find::{MAX_MEMBERS, MAX_TOPIC_CHARS, NewRoom, RoomTarget, TargetRooms, too_long};
 use crate::dto::text::MAX_ID_LEN;
 use crate::error::Refusal;
 use crate::room::{Room, RoomObserver, RoomShared};
@@ -129,6 +129,7 @@ pub(in crate::account) struct Targets {
 }
 
 struct Pending {
+    rooms: Option<TargetRooms>,
     shared: Arc<RoomShared>,
     reply: Reply<()>,
 }
@@ -542,6 +543,7 @@ fn step(actor: &Actor, target: RoomTarget) -> Result<Step, FfiError> {
 pub(super) fn open_target(
     actor: &mut Actor,
     target: RoomTarget,
+    rooms: Option<TargetRooms>,
     handle: u64,
     shared: Arc<RoomShared>,
     reply: Reply<()>,
@@ -549,8 +551,7 @@ pub(super) fn open_target(
     match step(actor, target) {
         Err(e) => answer(actor, reply, Err(e)),
         Ok(Step::Now(rid)) => {
-            let _ = shared.rid.set(rid.clone());
-            let r = super::open(actor, rid, handle, shared);
+            let r = open_checked(actor, rid, rooms, handle, shared);
             answer(actor, reply, r);
         }
         Ok(Step::Ask(rest, target)) => {
@@ -563,13 +564,34 @@ pub(super) fn open_target(
                     result,
                 })));
             });
-            actor
-                .rooms
-                .targets
-                .opening
-                .insert(handle, Pending { shared, reply });
+            actor.rooms.targets.opening.insert(
+                handle,
+                Pending {
+                    rooms,
+                    shared,
+                    reply,
+                },
+            );
         }
     }
+}
+
+/// Opens `rid` for `handle` when it is one of `rooms` as it is known now.
+fn open_checked(
+    actor: &mut Actor,
+    rid: String,
+    rooms: Option<TargetRooms>,
+    handle: u64,
+    shared: Arc<RoomShared>,
+) -> Result<(), FfiError> {
+    let ws = &actor.ws;
+    if let Some(rooms) = rooms
+        && let Some(e) = ws.room(&rid).and_then(|e| rooms.refusal(ws, e))
+    {
+        return Err(e);
+    }
+    let _ = shared.rid.set(rid.clone());
+    super::open(actor, rid, handle, shared)
 }
 
 /// A room asked by id or name that does not exist or may not be seen:
@@ -672,8 +694,11 @@ fn resolved(actor: &mut Actor, handle: u64, result: Result<Opened, FfiError>) {
             match pending {
                 Some(p) => {
                     rustket_core::open::apply(&mut actor.ws, o);
-                    let _ = p.shared.rid.set(rid.clone());
-                    let r = super::open(actor, rid, handle, p.shared);
+                    let r = open_checked(actor, rid.clone(), p.rooms, handle, p.shared);
+                    if r.is_err() {
+                        // A room the user is not in was only looked at.
+                        actor.ws.forget_preview(&rid);
+                    }
                     return answer(actor, p.reply, r);
                 }
                 None => {
@@ -1000,6 +1025,32 @@ impl Account {
     }
 }
 
+impl Account {
+    async fn open_found(
+        &self,
+        target: RoomTarget,
+        rooms: Option<TargetRooms>,
+        observer: Arc<dyn RoomObserver>,
+    ) -> Result<Arc<Room>, FfiError> {
+        let shared = RoomShared::new(self.shared.notify.clone(), observer);
+        // Made first: when the caller stops waiting, dropping it closes the
+        // handle the actor may have opened, or forgets the pending open.
+        let room = Arc::new(Room::unresolved(self.shared.clone(), shared.clone()));
+        let handle = room.handle();
+        self.ask(|reply| {
+            Cmd::Room(RoomCmd::OpenTarget {
+                target,
+                rooms,
+                handle,
+                shared,
+                reply,
+            })
+        })
+        .await?;
+        Ok(room)
+    }
+}
+
 #[uniffi::export]
 impl Account {
     /// Opens what a search, the directory, a mention or a link names and
@@ -1047,21 +1098,24 @@ impl Account {
         target: RoomTarget,
         observer: Arc<dyn RoomObserver>,
     ) -> Result<Arc<Room>, FfiError> {
-        let shared = RoomShared::new(self.shared.notify.clone(), observer);
-        // Made first: when the caller stops waiting, dropping it closes the
-        // handle the actor may have opened, or forgets the pending open.
-        let room = Arc::new(Room::unresolved(self.shared.clone(), shared.clone()));
-        let handle = room.handle();
-        self.ask(|reply| {
-            Cmd::Room(RoomCmd::OpenTarget {
-                target,
-                handle,
-                shared,
-                reply,
-            })
-        })
-        .await?;
-        Ok(room)
+        self.open_found(target, None, observer).await
+    }
+
+    /// `open_target` for a room picked to put a message in
+    /// (`forward_targets`): opens it only when `rooms` allows it as it is by
+    /// then. A room may have changed since the list was shown, and a direct
+    /// message made or shown again here may be encrypted or closed to the
+    /// user. Refused besides `open_target`'s refusals, with no handle opened
+    /// (the direct message stays): with `Forward`
+    /// `Refused { ForwardRefused }`; with `Write` `Refused { RoomNotWritable }`
+    /// or, when this device cannot encrypt there now, `EncryptionRequired`.
+    pub async fn open_target_for(
+        &self,
+        target: RoomTarget,
+        rooms: TargetRooms,
+        observer: Arc<dyn RoomObserver>,
+    ) -> Result<Arc<Room>, FfiError> {
+        self.open_found(target, Some(rooms), observer).await
     }
 
     /// Creates a public channel or a private group (end-to-end encrypted as

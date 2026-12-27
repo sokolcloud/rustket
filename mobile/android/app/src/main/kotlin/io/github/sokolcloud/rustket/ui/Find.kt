@@ -140,7 +140,7 @@ internal fun FoundRow(core: AppCore, serverId: String, line: FoundLine) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FoundLineLayout(
+internal fun FoundLineLayout(
     onClick: () -> Unit,
     avatar: @Composable () -> Unit,
     title: String,
@@ -224,9 +224,9 @@ internal fun FindPartial(canRetry: Boolean, onRetry: () -> Unit) {
 
 /** Nothing at all for the text. */
 @Composable
-internal fun FindNothing() {
+internal fun FindNothing(text: String = str(R.string.sidebar_no_results)) {
     Text(
-        str(R.string.sidebar_no_results),
+        text,
         style = MaterialTheme.typography.bodyLarge,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,

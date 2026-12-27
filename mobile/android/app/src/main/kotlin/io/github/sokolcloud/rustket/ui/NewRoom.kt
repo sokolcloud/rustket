@@ -25,7 +25,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -77,7 +76,7 @@ internal fun NewButton(onClick: () -> Unit) {
 internal fun NewSheet(entries: List<NewKind>, onPick: (NewKind) -> Unit, onDismiss: () -> Unit) {
     // No title is drawn: its name is the button's that opened it.
     val title = str(R.string.sidebar_create)
-    ModalBottomSheet(onDismissRequest = onDismiss, modifier = Modifier.sheetTitle(title), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
+    AppSheet(onDismissRequest = onDismiss, modifier = Modifier.sheetTitle(title), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

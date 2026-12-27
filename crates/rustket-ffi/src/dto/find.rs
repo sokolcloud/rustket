@@ -13,11 +13,17 @@ use rocketchat::models::{RoomSummary, RoomType, UserSummary};
 use rocketchat::rest::{
     DirectoryItem, DirectoryItemKind, DirectorySort as RcSort, DirectoryType as RcType,
 };
+use rustket_core::Workspace;
+use rustket_core::find::forward_target;
+use rustket_core::permissions::post_block;
 use rustket_core::room_list::{Avatar, RoomListItem};
+use rustket_core::workspace::RoomEntry;
 
 use super::account::PresenceStatus;
 use super::room_list::{RoomKind, avatar_url, cut_id};
 use super::text::{MAX_ID_LEN, MAX_LABEL, MAX_LINE, label, line, shown_label};
+use crate::FfiError;
+use crate::error::Refusal;
 
 /// The most rows of each kind `Account.find` answers.
 pub(crate) const MAX_FOUND: usize = 50;
@@ -393,6 +399,41 @@ pub enum RoomTarget {
     /// The direct message with these users (a group of up to the server's
     /// limit); made when there is none.
     Users { usernames: Vec<String> },
+}
+
+/// Which rooms a picker offers (`Account.forward_targets`,
+/// `Account.open_target_for`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TargetRooms {
+    /// Rooms a message can be forwarded to, by the desktop's rule: the user
+    /// may post there, the room is not end-to-end encrypted (the server
+    /// makes the quote) and is no omnichannel conversation.
+    Forward,
+    /// Rooms something new can be written into: encrypted ones too, where
+    /// this device can encrypt; no omnichannel conversation.
+    Write,
+}
+
+impl TargetRooms {
+    /// Why room `e` is none of these; `None` when it is one.
+    pub(crate) fn refusal(self, ws: &Workspace, e: &RoomEntry) -> Option<FfiError> {
+        let refused = |refusal| Some(FfiError::Refused { refusal });
+        match self {
+            Self::Forward if !forward_target(ws, e) => refused(Refusal::ForwardRefused),
+            Self::Forward => None,
+            Self::Write
+                if post_block(ws, e.rid()).is_some()
+                    || matches!(e.room_type(), RoomType::Livechat | RoomType::Voip) =>
+            {
+                refused(Refusal::RoomNotWritable)
+            }
+            Self::Write => matches!(
+                super::encryption::send_mode(ws, e.rid()),
+                rustket_core::e2e::outgoing::Mode::Blocked
+            )
+            .then_some(FfiError::EncryptionRequired),
+        }
+    }
 }
 
 /// A new channel or private group (`Account.create_room`). No `Debug`:

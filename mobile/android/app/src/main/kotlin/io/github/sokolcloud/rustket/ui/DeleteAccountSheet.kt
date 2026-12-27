@@ -21,7 +21,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
@@ -84,7 +83,7 @@ fun DeleteAccountSheet(core: AppCore, entry: AccountEntry) {
     // The profile screen's one write slot: another write under way holds the deletion back.
     val screen by entry.profile.state.collectAsStateWithLifecycle()
     if (!s.open) return
-    ModalBottomSheet(
+    AppSheet(
         onDismissRequest = { core.closeDeletion(entry.serverId) },
         modifier = Modifier.sheetTitle(str(R.string.legal_delete_title)),
         sheetState = rememberSheetState(skipPartiallyExpanded = true),

@@ -78,7 +78,7 @@ class AccessibilityGuardTest {
                 hinted++
             }
         }
-        assertEquals(9, hinted)
+        assertEquals(10, hinted)
         // The composer says that a message is being edited.
         assertTrue(ui("RoomScreen.kt").contains(".fieldHint(value.text, if (editing != null) str(R.string.room_composer_editing) else hint)"))
         assertTrue(function(ui("Common.kt"), "fun Modifier.fieldHint(").contains("semantics { hintText = said }"))
@@ -545,7 +545,7 @@ class AccessibilityGuardTest {
         assertTrue(bar.contains("semantics { contentDescription = label }"))
         assertFalse(bar.contains("liveRegion"))
         // A sheet's name is on the sheet itself, where it takes the place of Material's "Bottom Sheet".
-        for ((file, code) in sources) for (call in calls(code, Regex("""\bModalBottomSheet\("""))) assertTrue("$file: $call", call.contains("modifier = Modifier.sheetTitle("))
+        for ((file, code) in sources) for (call in calls(code, Regex("""(?<!fun )\bAppSheet\("""))) assertTrue("$file: $call", call.contains("modifier = Modifier.sheetTitle("))
         assertTrue(ui("Sheets.kt").contains("fun Modifier.sheetTitle(title: String): Modifier = namedPane(title)"))
         // "Remove Alice" is not a selected thing.
         assertFalse(ui("NewRoom.kt").contains("InputChip("))
@@ -880,7 +880,7 @@ class AccessibilityGuardTest {
     @Test
     fun aFoundRowSaysItsMarkOnceAndASortItsOrder() {
         val find = ui("Find.kt")
-        for (start in listOf("private fun FoundLineLayout(", "private fun DirectoryLine(")) {
+        for (start in listOf("internal fun FoundLineLayout(", "private fun DirectoryLine(")) {
             val row = function(find, start)
             assertTrue(start, row.contains(".semantics(mergeDescendants = true) {}"))
             assertFalse(start, row.contains("stateDescription"))
@@ -1143,14 +1143,14 @@ class AccessibilityGuardTest {
         assertTrue(function(ui("StatusSheet.kt"), "private fun KeyboardSeen(").contains("if (fieldKeys()) onSeen()"))
         assertTrue(function(ui("SendFiles.kt"), "fun SendFilesSheet(").contains(".focusRequester(message).readerStop(messageStop)"))
         // The sheet is a window of its own, where the stop is looked for.
-        assertTrue(function(ui("SendFiles.kt"), "fun SendFilesSheet(").substringAfter("ModalBottomSheet(").contains("val messageStop = rememberReaderStop()"))
+        assertTrue(function(ui("SendFiles.kt"), "fun SendFilesSheet(").substringAfter("AppSheet(").contains("val messageStop = rememberReaderStop()"))
         assertTrue(ui("ProfileScreen.kt").contains("Modifier.focusRequester(first).readerStop(firstStop)"))
     }
 
     /** A file with a sheet is looked at before it is added here: the sheet has a heading or a `paneTitle`. */
     @Test
     fun theSheetsAreNamed() {
-        val sheet = Regex("""\bModalBottomSheet\(""")
+        val sheet = Regex("""(?<!fun )\bAppSheet\(""")
         val named = setOf(
             "Admin.kt", "Calls.kt", "CredentialSheet.kt", "DeleteAccountSheet.kt", "Encryption.kt", "MessageActions.kt", "NewRoom.kt", "People.kt",
             "PrefsSheet.kt", "ReportSheet.kt", "RoomDetails.kt", "SendFiles.kt", "StatusSheet.kt",
@@ -1161,11 +1161,25 @@ class AccessibilityGuardTest {
         }
     }
 
+    /** Material's sheet stands in [AppSheet] alone, whose height does not change with its place: no other sheet of the app goes without it. */
+    @Test
+    fun everySheetIsTheAppsOwn() {
+        for ((file, code) in sources) {
+            val own = Regex("""\b(ModalBottomSheet|BottomSheetScaffold|BottomSheet|ModalBottomSheetDialog)\(""").findAll(code).count()
+            assertEquals(file, if (file == "Sheets.kt") 1 else 0, own)
+        }
+        val sheet = function(ui("Sheets.kt"), "fun AppSheet(")
+        assertTrue(sheet.contains("contentWindowInsets = { BottomSheetDefaults.modalWindowInsets },"))
+        assertTrue(sheet.contains("Column(Modifier.steadyHeight(sheetState, BottomSheetDefaults.modalWindowInsets), content = content)"))
+        assertTrue(function(ui("Sheets.kt"), "private fun Modifier.steadyHeight(").contains("SheetRules.fills("))
+    }
+
     /** Every sheet stands centred with its content; the ones that may refuse to close do not shrink under the back gesture. */
     @Test
     fun theSheetsKeepTheirPlaceAndTheirSize() {
-        for ((file, code) in sources.filterValues { it.contains("ModalBottomSheet(") }) {
-            val sheets = Regex("""\bModalBottomSheet\(""").findAll(code).map { it.range.first }.toList()
+        val sheet = Regex("""(?<!fun )\bAppSheet\(""")
+        for ((file, code) in sources.filterValues { sheet.containsMatchIn(it) }) {
+            val sheets = sheet.findAll(code).map { it.range.first }.toList()
             for ((i, at) in sheets.withIndex()) assertTrue("$file, sheet $i", code.substring(at, sheets.getOrElse(i + 1) { code.length }).contains(".sheetSides()"))
             // It would keep the bar's width free also where the sheet is clear of the bar.
             assertFalse(file, code.contains("navigationBarsPadding()"))

@@ -39,7 +39,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -469,7 +468,7 @@ fun RoomSheetHost(core: AppCore) {
     val s = sheet ?: return
     val state by s.model.state.collectAsStateWithLifecycle()
     var asking by rememberSaveable(s.key) { mutableStateOf<RoomAction?>(null) }
-    ModalBottomSheet(onDismissRequest = core::closeRoomSheet, modifier = Modifier.sheetTitle(s.name), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
+    AppSheet(onDismissRequest = core::closeRoomSheet, modifier = Modifier.sheetTitle(s.name), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).sheetSides().padding(bottom = 8.dp)) {
             Text(
                 s.name,
@@ -592,7 +591,7 @@ private fun FilesPlayer(core: AppCore, room: OpenRoom) {
     val track = sound?.track?.takeIf { it.place == MediaPlace(room, null, files = true) } ?: return
     val media = remember(core, room) { MediaContext(core, MediaPlace(room, null, files = true)) }
     val ref = remember(track) { FileRef(track.serverId, track.url, track.name) }
-    ModalBottomSheet(onDismissRequest = { audio.stopWhere { it == track } }, modifier = Modifier.sheetTitle(track.name ?: str(R.string.preview_audio)), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
+    AppSheet(onDismissRequest = { audio.stopWhere { it == track } }, modifier = Modifier.sheetTitle(track.name ?: str(R.string.preview_audio)), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
         Box(Modifier.fillMaxWidth().sheetSides().padding(16.dp)) {
             FileCard(
                 Shown.FileCard(track.url, track.name, CardKind.AUDIO, null, AttachmentRules.extension(track.name), null),

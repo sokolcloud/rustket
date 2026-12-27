@@ -53,6 +53,7 @@ mod settings;
 mod suggest;
 mod targets;
 mod threads;
+pub(crate) mod unread;
 mod uploads;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -145,6 +146,8 @@ pub(crate) enum RoomCmd {
         text: String,
         /// Ids of the messages the text quotes (`SendOptions.quoting`).
         quoting: Vec<String>,
+        /// `SendOptions.forwarding`.
+        forwarding: Vec<crate::dto::timeline::ForwardedMessage>,
         /// `SendOptions.also_to_room` (a thread reply's `tshow`).
         also_to_room: bool,
         reply: Reply<String>,
@@ -273,6 +276,8 @@ pub(crate) enum RoomCmd {
     /// No `Debug`: the target's names are the user's.
     OpenTarget {
         target: crate::dto::find::RoomTarget,
+        /// `Account.open_target_for`: opened only when the room is of these.
+        rooms: Option<crate::dto::find::TargetRooms>,
         handle: u64,
         shared: Arc<RoomShared>,
         reply: Reply<()>,
@@ -378,6 +383,8 @@ pub(crate) enum RoomDone {
     },
     /// An action on a message came back (`super::actions`).
     Act(super::actions::ActDone),
+    /// The request of a `Room.mark_unread` ended (`unread`).
+    Unread(unread::UnreadDone),
     /// Upload work came back (`uploads`).
     Upload(uploads::UpDone),
     /// A write of `targets` came back.
@@ -520,6 +527,13 @@ pub(super) struct RoomsState {
     prefs: Option<(u64, Prefs)>,
     /// The edits begun, and how their messages were shown then (`actions`).
     pub(super) edits: super::actions::Edits,
+    /// The messages chosen to be forwarded (`actions`).
+    pub(super) forwards: super::actions::Forwards,
+    /// The read marks and "mark unread" requests, one after another in each
+    /// room (`unread`).
+    turns: unread::Turns,
+    /// Numbers `Room.mark_unread` calls (`Handle::left`).
+    next_unread: u64,
     /// The account's uploads, by room and thread (`uploads`).
     uploads: uploads::Uploads,
     /// Opens, creations and joins whose request runs (`targets`).
@@ -576,6 +590,16 @@ struct Handle {
     seq: u64,
     /// Nothing was published to it yet.
     fresh: bool,
+    /// The `Room.mark_unread` (its number) since which this handle's viewing
+    /// is over: it shows the room and reads nothing (`unread`).
+    left: Option<u64>,
+}
+
+impl Handle {
+    /// On screen before a person who reads the room.
+    fn views(&self) -> bool {
+        self.visible && self.left.is_none()
+    }
 }
 
 /// What a timeline snapshot was last built from.
@@ -797,7 +821,7 @@ impl Drop for Grace {
 impl OpenRoom {
     /// Over room handles only: a thread handle never makes its room visible.
     fn visible(&self) -> bool {
-        self.handles.values().any(|h| h.visible)
+        self.handles.values().any(Handle::views)
     }
 
     /// The callers waiting for a page and for read marks.
@@ -897,10 +921,11 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             handle,
             text,
             quoting,
+            forwarding,
             also_to_room,
             reply,
         } => {
-            let r = send(actor, handle, &text, &quoting, also_to_room);
+            let r = send(actor, handle, &text, &quoting, &forwarding, also_to_room);
             answer_kept(actor, reply, r);
         }
         RoomCmd::Retry { handle, id, reply } => {
@@ -987,10 +1012,11 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
         }
         RoomCmd::OpenTarget {
             target,
+            rooms,
             handle,
             shared,
             reply,
-        } => targets::open_target(actor, target, handle, shared, reply),
+        } => targets::open_target(actor, target, rooms, handle, shared, reply),
         RoomCmd::Create { room, reply } => targets::create(actor, room, reply),
         RoomCmd::Join {
             handle,
@@ -1110,6 +1136,7 @@ pub(super) fn done(actor: &mut Actor, done: RoomDone) {
             }
         }
         RoomDone::Act(done) => super::actions::done(actor, done),
+        RoomDone::Unread(done) => unread::done(actor, done),
         RoomDone::Upload(done) => uploads::done(actor, done),
         RoomDone::Target(done) => targets::done(actor, done),
         RoomDone::Action(done) => room_actions::done(actor, done),
@@ -1503,6 +1530,8 @@ pub(super) fn workspace_replaced(actor: &mut Actor) {
     actor.rooms.lists.clear();
     actor.rooms.failed.clear();
     actor.rooms.edits = super::actions::Edits::default();
+    actor.rooms.forwards = super::actions::Forwards::default();
+    actor.rooms.turns.clear();
     actor.rooms.unsure.clear();
     actor.rooms.going.clear();
     uploads::clear(actor);
@@ -1613,7 +1642,7 @@ pub(super) fn kept_unread(actor: &Actor) -> Option<String> {
         .flat_map(|(rid, r)| {
             r.handles
                 .values()
-                .filter(|h| h.visible)
+                .filter(|h| h.views())
                 .map(move |h| (h.seq, rid))
         })
         .max()
@@ -1649,6 +1678,7 @@ fn open(
                 visible: false,
                 seq,
                 fresh: true,
+                left: None,
             },
         );
     }
@@ -2199,12 +2229,15 @@ fn handle_rid(actor: &Actor, handle: u64) -> Result<String, FfiError> {
 /// links of the quoted messages before it and the limit checked on the whole
 /// text. The text checks come first, so that a command is refused (and the
 /// host keeps its text) whatever the room's state. On a thread handle the
-/// message is a reply (`tmid`, and `tshow` with `also_to_room`).
+/// message is a reply (`tmid`, and `tshow` with `also_to_room`). Forwarded
+/// messages go before the quoted ones and may go without a text
+/// (`super::actions::forwarded`).
 fn send(
     actor: &mut Actor,
     handle: u64,
     raw: &str,
     quoting: &[String],
+    forwarding: &[dto::ForwardedMessage],
     also_to_room: bool,
 ) -> Result<String, FfiError> {
     let (rid, kind) = handle_of(actor, handle)?;
@@ -2212,7 +2245,7 @@ fn send(
         return Err(FfiError::NotSignedIn);
     }
     let typed = compose::typed(raw);
-    if typed.is_empty() {
+    if typed.is_empty() && forwarding.is_empty() {
         return Err(FfiError::invalid_argument("the message is empty"));
     }
     if compose::parse_slash(&typed).is_some() {
@@ -2223,9 +2256,10 @@ fn send(
         threads::accepts_reply(actor, &rid, tmid)?;
     }
     let how = send_how(actor, &rid)?;
-    let links = quote_links(actor, &rid, tmid, quoting)?;
+    let mut links = super::actions::forwarded(actor, &rid, tmid, forwarding)?;
+    links.extend(quote_links(actor, &rid, tmid, quoting)?);
     let max = actor.ws.settings().max_message_size();
-    let text = compose::message_text(raw, &links, max).map_err(|r| match r {
+    let text = compose::quoting_text(raw, &links, max).map_err(|r| match r {
         compose::Refused::Empty => FfiError::invalid_argument("the message is empty"),
         compose::Refused::Command => command_refused(),
         compose::Refused::TooLong { max } => FfiError::MessageTooLong {
@@ -3324,8 +3358,10 @@ fn send_read(actor: &mut Actor, rid: &str, threads: bool, waiters: Vec<Reply<()>
     r.marked_upto = r.marked_upto.max(newest);
     r.ls_due = r.marked_upto;
     r.due_state = state;
+    let mut place = unread::read_place(actor, rid);
     let (tx, epoch, rid) = (actor.done_tx.clone(), actor.epoch, rid.to_owned());
     tokio::spawn(async move {
+        place.come().await;
         let result = rest.subscriptions_read_with(&rid, threads).await;
         let _ = tx.send(Done::Room(RoomDone::MarkedRead {
             epoch,
@@ -3422,6 +3458,10 @@ fn explicit_read(actor: &mut Actor, handle: u64, threads: bool, reply: Reply<()>
     // unless something came since: a mark reaches over it, so it waits for
     // that to be seen).
     room.read.dismissed = dismissed;
+    // Also when the room was marked unread here before.
+    for h in room.handles.values_mut() {
+        h.left = None;
+    }
     tracing::debug!(server = %actor.sid, rid, handle, threads, "explicit mark");
     if room.read.in_flight.is_some() {
         let queued = room.read.queued.get_or_insert_with(|| (false, Vec::new()));
@@ -3527,7 +3567,7 @@ fn show(actor: &mut Actor, handle: u64, visible: bool, renewed: bool) {
     let Some(h) = room.handles.get_mut(&handle) else {
         return;
     };
-    let shown = visible && !h.visible;
+    let shown = visible && !h.visible && h.left.is_none();
     let changed = visible != h.visible;
     h.visible = visible;
     if changed {
@@ -3617,7 +3657,7 @@ fn message_shown(actor: &mut Actor, handle: u64, id: &str, viewing: u64) {
         .rooms
         .get(&rid)
         .and_then(|r| r.handles.get(&handle))
-        .is_some_and(|h| h.visible);
+        .is_some_and(Handle::views);
     if !visible {
         tracing::trace!(server = %actor.sid, rid, handle, id, at = at.0, "row reported: handle hidden");
         return;
@@ -4236,6 +4276,7 @@ mod tests {
                 handle: 7,
                 text: "x".into(),
                 quoting: Vec::new(),
+                forwarding: Vec::new(),
                 also_to_room: false,
                 reply,
             },

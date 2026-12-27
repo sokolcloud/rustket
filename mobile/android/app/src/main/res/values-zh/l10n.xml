@@ -76,6 +76,7 @@
     <string name="app_error">出现错误</string>
     <string name="app_force_logout">服务器已将你退出登录。</string>
     <string name="app_loading_rooms">正在加载聊天室…</string>
+    <string name="app_mark_unread_failed">无法标记为未读</string>
     <string name="app_remove_body">%1$s 将从本应用中移除，你也将退出登录。</string>
     <string name="app_remove_confirm">移除</string>
     <string name="app_remove_title">移除工作区？</string>
@@ -886,7 +887,13 @@
     <string name="preview_video">视频</string>
     <string name="preview_you">你：%1$s</string>
     <string name="quick_switcher_archived">已归档</string>
+    <string name="quick_switcher_forward_placeholder">用户或频道</string>
+    <string name="quick_switcher_forward_refused">无法将消息转发到此房间</string>
+    <plurals name="quick_switcher_forward_title">
+        <item quantity="other">将 %1$d 条消息转发到…</item>
+    </plurals>
     <string name="quick_switcher_hidden">已隐藏</string>
+    <string name="quick_switcher_no_results">无匹配结果</string>
     <string name="quick_switcher_not_joined">未加入</string>
     <string name="quiet_clear_1h">1 小时</string>
     <string name="quiet_clear_30m">30 分钟</string>
@@ -1185,12 +1192,18 @@
     <string name="room_timeline_act_delete">删除</string>
     <string name="room_timeline_act_edit">编辑</string>
     <string name="room_timeline_act_follow">关注讨论串</string>
+    <string name="room_timeline_act_forward">转发</string>
+    <string name="room_timeline_act_mark_unread">标记为未读</string>
+    <string name="room_timeline_act_pin">固定</string>
     <string name="room_timeline_act_quote">引用</string>
     <string name="room_timeline_act_react">添加回应</string>
     <string name="room_timeline_act_reactions">谁做出了回应</string>
     <string name="room_timeline_act_reply_thread">在讨论串中回复</string>
     <string name="room_timeline_act_report">举报</string>
+    <string name="room_timeline_act_star">加星标</string>
     <string name="room_timeline_act_unfollow">取消关注讨论串</string>
+    <string name="room_timeline_act_unpin">取消固定</string>
+    <string name="room_timeline_act_unstar">取消星标</string>
     <string name="room_timeline_action_failed">%1$s失败</string>
     <string name="room_timeline_cancel">取消</string>
     <string name="room_timeline_close">关闭</string>

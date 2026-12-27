@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a proxy can see.
 - Android app: "Select text…" in a message's menu opens its text on a page of
   its own, where any part can be selected, copied or shared.
+- Android app: a message's menu can pin and star it, mark the room unread from it, and
+  forward it to another room or person.
 - Desktop app: "Reply in direct message" in a message's menu opens the direct message
   with its author and quotes the message there. A draft in it stays.
 
@@ -121,6 +123,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   question before signing out can be read in full.
 - Android app on Android 8: a picture that cannot be shown no longer brings up
   "Rustket has stopped".
+- Android app: a sheet nearly as high as the screen, such as a long message menu, takes
+  taps at once after it was pulled up.
 - Desktop app: All unreads, Activity and Later stay quick with many messages: a new
   message draws only its own row, and a room hidden behind such a page is no longer
   built.

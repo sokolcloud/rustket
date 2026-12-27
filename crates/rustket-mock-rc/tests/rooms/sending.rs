@@ -848,7 +848,7 @@ impl Open {
         let (room, text) = (self.room.clone(), text.to_owned());
         let options = SendOptions {
             quoting,
-            also_to_room: false,
+            ..Default::default()
         };
         on_app(async move { room.send(text, options).await })
     }

@@ -55,7 +55,7 @@ class MessageActionsTest {
     fun stop() = scope.cancel()
 
     private fun actions(handle: () -> RoomHandle? = { room }, send: SendAvailability? = SendAvailability.Allowed) =
-        MessageActions(scope, appScope, handle, composer, { posted += it }, {}, { send }, now::get)
+        MessageActions(scope, appScope, handle, composer, { posted += it }, {}, { send }, clock = now::get)
 
     private fun model(row: io.github.sokolcloud.rustket.ffi.MessageRow) = MessageModels.of(row, null)
 
@@ -75,7 +75,8 @@ class MessageActionsTest {
         assertEquals(
             listOf(
                 MenuItem.REPLY_THREAD, MenuItem.QUOTE, MenuItem.REACTIONS, MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT, MenuItem.COPY_LINK, MenuItem.EDIT,
-                MenuItem.DELETE, MenuItem.FOLLOW, MenuItem.UNFOLLOW, MenuItem.REPORT, MenuItem.REPORT_USER,
+                MenuItem.DELETE, MenuItem.FOLLOW, MenuItem.UNFOLLOW, MenuItem.REPORT, MenuItem.REPORT_USER, MenuItem.FORWARD, MenuItem.PIN, MenuItem.UNPIN,
+                MenuItem.STAR, MenuItem.UNSTAR, MenuItem.MARK_UNREAD,
             ),
             MenuRules.entries(all, hasText = true),
         )
@@ -93,6 +94,22 @@ class MessageActionsTest {
                 hasText = true,
             ),
         )
+        // The new entries stand where the facade lists them, in the desktop's groups.
+        val whole = MenuRules.entries(
+            listOf(
+                MessageAction.REACT, MessageAction.QUOTE, MessageAction.COPY_LINK, MessageAction.FORWARD, MessageAction.EDIT, MessageAction.PIN,
+                MessageAction.UNSTAR, MessageAction.MARK_UNREAD, MessageAction.FOLLOW, MessageAction.REPORT, MessageAction.DELETE,
+            ),
+            hasText = true,
+        )
+        assertEquals(
+            listOf(
+                MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.SELECT_TEXT, MenuItem.COPY_LINK, MenuItem.FORWARD, MenuItem.EDIT, MenuItem.PIN,
+                MenuItem.UNSTAR, MenuItem.MARK_UNREAD, MenuItem.FOLLOW, MenuItem.REPORT, MenuItem.DELETE,
+            ),
+            whole,
+        )
+        assertEquals("each group once", whole.map { it.group }.distinct().size, whole.zipWithNext().count { (a, b) -> a.group != b.group } + 1)
         assertEquals(listOf(MenuItem.REPORT), MenuRules.entries(listOf(MessageAction.REPORT), hasText = false))
         assertEquals(listOf(MenuItem.REPORT_USER), MenuRules.entries(listOf(MessageAction.REPORT_USER), hasText = false))
         // A read-only room's message: no Copy text before the reports' group.
@@ -160,6 +177,68 @@ class MessageActionsTest {
         assertEquals(ReportTarget.User("u-c", "Carol"), ReportRules.ofCard(userCard(userId = "u-c", username = "", name = "Carol")))
         assertEquals(text("moderation.act_report_user"), ReportRules.title(ReportRules.ofCard(userCard(userId = "u-z", username = "", name = ""))))
         for (item in MenuItem.entries - listOf(MenuItem.REPORT, MenuItem.REPORT_USER)) assertNull("$item", ReportRules.ofMenu(item, key, null, row))
+    }
+
+    /** Opens the menu of message "m" with [action] alone and taps [item]. */
+    private suspend fun tap(a: MessageActions, action: MessageAction, item: MenuItem) {
+        room.actionsAnswer = { listOf(action) }
+        val row = message("m", 1)
+        a.openMenu(row, model(row), hasText = false)
+        a.menu.await("filled") { (it as? MenuState.Open)?.entries == listOf(item) }
+        now.addAndGet(MenuRules.ARM_MS)
+        assertNotNull(a.choose(item))
+        assertEquals(MenuState.Closed, a.menu.value)
+    }
+
+    @Test
+    fun aPinAndAStarAskForWhatTheEntrySaysAndSayARefusal() = runBlocking<Unit> {
+        val a = actions()
+        for ((action, item, call) in listOf(
+            Triple(MessageAction.PIN, MenuItem.PIN, "pin:m|true"),
+            Triple(MessageAction.UNPIN, MenuItem.UNPIN, "pin:m|false"),
+            Triple(MessageAction.STAR, MenuItem.STAR, "star:m|true"),
+            Triple(MessageAction.UNSTAR, MenuItem.UNSTAR, "star:m|false"),
+        )) {
+            tap(a, action, item)
+            waitUntil(call) { room.calls.last() == call }
+        }
+        assertTrue("nothing is said of one taken", posted.isEmpty())
+        room.markAnswer = { throw FfiException.Refused(Refusal.NOT_ALLOWED) }
+        tap(a, MessageAction.PIN, MenuItem.PIN)
+        waitUntil("said") { posted.isNotEmpty() }
+        assertEquals(listOf(text("admin.not_allowed")), posted.toList())
+    }
+
+    @Test
+    fun markUnreadIsAskedBeforeTheRoomIsLeftAndItsFailureIsStillSaid() = runBlocking<Unit> {
+        val order = CopyOnWriteArrayList<String>()
+        val said = CopyOnWriteArrayList<LocalizedText>()
+        val answer = CompletableDeferred<Unit>()
+        room.markAnswer = { order += it; answer.await(); throw FfiException.Network("down") }
+        var left = false
+        val a = MessageActions(
+            scope, appScope, { room.takeUnless { left } }, composer, { if (!left) posted += it }, {}, { SendAvailability.Allowed },
+            tell = { said += it },
+            leave = { order += "left"; left = true },
+            clock = now::get,
+        )
+        tap(a, MessageAction.MARK_UNREAD, MenuItem.MARK_UNREAD)
+        // Asked at once, on this thread: the room's handle ends right after.
+        assertEquals(listOf("unread:m", "left"), order.toList())
+        answer.complete(Unit)
+        waitUntil("said") { said.isNotEmpty() }
+        assertEquals(listOf(text("app.mark_unread_failed")), said.toList())
+    }
+
+    @Test
+    fun forwardIsChosenByTheFacadeFirst() = runBlocking<Unit> {
+        val a = actions()
+        assertTrue(a.chooseForward("m"))
+        assertEquals("forward:m", room.calls.last())
+        room.markAnswer = { throw FfiException.Refused(Refusal.ENCRYPTED) }
+        assertFalse(a.chooseForward("m"))
+        assertEquals(1, posted.size)
+        assertFalse("the room was left", actions(handle = { null }).chooseForward("m"))
     }
 
     @Test

@@ -82,7 +82,7 @@ pub use dto::encryption::{
 pub use dto::encryption::{PassphraseRuleCheck, PassphraseRuleKind, PassphraseRules};
 pub use dto::find::{
     DirectoryKind, DirectoryPage, DirectoryQuery, DirectoryRow, DirectoryRowKind, DirectorySort,
-    FindResults, FoundPerson, FoundRoom, NameCheck, NewRoom, RoomTarget, UserRow,
+    FindResults, FoundPerson, FoundRoom, NameCheck, NewRoom, RoomTarget, TargetRooms, UserRow,
 };
 pub use dto::letter_avatar::LetterAvatar;
 pub use dto::own::{
@@ -112,10 +112,10 @@ pub use dto::suggest::{
 pub use dto::text::{LocalizedText, TextArg, TextLabel, TextValue};
 pub use dto::thread_list::{ThreadFilter, ThreadListRow, ThreadListSnapshot};
 pub use dto::timeline::{
-    Asset, Author, Collapsed, Delivery, FollowState, JoinOffer, MAX_UNREAD_THREADS, MessageBody,
-    MessageRow, Participant, ReactionStub, RoomClosedReason, RoomHeader, RoomReading,
-    SendAvailability, SendOptions, ThreadInfo, ThreadMark, ThreadSummary, TimelineSnapshot,
-    UploadAvailability,
+    Asset, Author, Collapsed, Delivery, FollowState, ForwardedMessage, JoinOffer,
+    MAX_UNREAD_THREADS, MessageBody, MessageRow, Participant, ReactionStub, RoomClosedReason,
+    RoomHeader, RoomReading, SendAvailability, SendOptions, ThreadInfo, ThreadMark, ThreadSummary,
+    TimelineSnapshot, UploadAvailability,
 };
 pub use dto::upload::{
     CutUpload, FailedUpload, FileOptions, FileToSend, UploadRow, UploadState, UploadsSummary,

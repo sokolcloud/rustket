@@ -16,6 +16,7 @@ class NoStaticRoomStateTest {
             "io.github.sokolcloud.rustket.ui.RoomScreenKt",
             "io.github.sokolcloud.rustket.ui.MessageRowKt",
             "io.github.sokolcloud.rustket.ui.SelectTextScreenKt",
+            "io.github.sokolcloud.rustket.ui.PickRoomKt",
             // The third-party notices live only while their screen is shown.
             "io.github.sokolcloud.rustket.ui.NoticesScreenKt",
         ).flatMap { name ->

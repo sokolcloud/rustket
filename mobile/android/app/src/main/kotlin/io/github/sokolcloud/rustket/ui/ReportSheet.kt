@@ -14,7 +14,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
@@ -60,7 +59,7 @@ fun ReportSheetHost(entry: AccountEntry) {
     val target = state.target ?: return
     // A report being sent keeps the sheet: a drag or Back does not close it.
     val sheet = rememberSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || !model.state.value.busy })
-    ModalBottomSheet(onDismissRequest = model::dismiss, modifier = Modifier.sheetTitle(tr(ReportRules.title(target))), sheetState = sheet) {
+    AppSheet(onDismissRequest = model::dismiss, modifier = Modifier.sheetTitle(tr(ReportRules.title(target))), sheetState = sheet) {
         SheetStays(state.busy)
         Column(
             Modifier

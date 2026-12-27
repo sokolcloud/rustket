@@ -362,6 +362,26 @@ class AccessibilityTest {
         assertEquals(10, SheetRules.side(covered = 10, window = 0, sheet = 1080))
     }
 
+    /**
+     * A sheet's height is the same wherever it stands, and at rest it stands as Material's: at its own height
+     * while that ends below the status bar, else at the window's. Material alone grew it near the top.
+     */
+    @Test
+    fun aSheetsHeightDoesNotDependOnItsPlace() {
+        val window = 2400
+        val bar = 128
+        for (content in listOf(300, 1200, 2271, 2272, 2273, 2317, 2355, 2399, 2400, 5000)) {
+            val heights = (0..window).filter { it >= bar || content > window - bar }.map { offset ->
+                val kept = SheetRules.kept(offset, bar)
+                val inner = content.coerceAtMost(window - kept)
+                kept + if (SheetRules.fills(window - kept - inner, kept, bar)) window - kept else inner
+            }
+            assertEquals("$content", setOf(if (content <= window - bar) content else window), heights.toSet())
+        }
+        assertEquals(bar, SheetRules.kept(-40, bar))
+        assertFalse("no bar to keep clear of", SheetRules.fills(free = 0, kept = 0, bar = 0))
+    }
+
     @Test
     fun tabLeavesAFieldAndTypesNothing() {
         fun tab(down: Boolean, shift: Boolean = false, ctrl: Boolean = false, alt: Boolean = false, meta: Boolean = false) =
@@ -745,6 +765,7 @@ class AccessibilityTest {
         Screen.Video(media.copy(kind = MediaKind.VIDEO, name = "b.mp4")) to "b.mp4",
         // Not a direct message's own title, which is the author's name too.
         selected to "mobile.room.select_text_title, Bob",
+        Screen.Pick(OpenPick.forward(OpenRoom("S", "R"), null, QuoteDraft("m", "Bob", "hello"))) to "quick_switcher.forward_title",
         Screen.Failed("S", ErrorInfo(ErrorKind.Internal, "x")) to "mobile.account.failed",
         Screen.Terms to "legal.terms_title",
         Screen.AgeClosed(AgeReason.ADULTS) to "mobile.age.adults_title",

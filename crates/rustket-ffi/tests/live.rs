@@ -1685,6 +1685,132 @@ fn live_quote_reply() {
     assert_eq!(logout(&alice), Ok(()));
 }
 
+/// Proves the message menu's marks and the forward against the real server:
+/// a pin and a star set and taken back are on the stored message (the calls
+/// answer with the menu turned), a room marked unread stays so with its page
+/// still open and visible, the server's subscription agrees, and a forwarded
+/// message becomes a quote in the other room.
+#[test]
+fn live_message_menu() {
+    use rustket_ffi::MessageAction::{Forward, MarkUnread, Pin, Star, Unpin, Unstar};
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let bob_rest = Rest::login(&server, "bob");
+    // Alice owns the room: a plain member may not pin.
+    let room = f1_room(&alice_rest, &["bob"]);
+    let other = f1_room(&alice_rest, &["bob"]);
+    let id = bob_rest.post(&room.rid, "menu: bob's message");
+    let device = Device::new(&server, "live-menu");
+    let (alice, rec) = device.signed_in("alice");
+    let (r, obs) = open(&alice, &room.rid);
+    wait_timeline(&obs, "the message", |t| {
+        t.first_page_loaded && t.rows.iter().any(|r| r.id == id)
+    });
+    let actions = |r: &std::sync::Arc<rustket_ffi::Room>| {
+        let (r, id) = (r.clone(), id.clone());
+        call(
+            "message_actions",
+            async move { r.message_actions(id).await },
+        )
+        .unwrap()
+    };
+    let has = |wanted: &[rustket_ffi::MessageAction], not: &[rustket_ffi::MessageAction]| {
+        let list = actions(&r);
+        assert!(
+            wanted.iter().all(|a| list.contains(a)) && not.iter().all(|a| !list.contains(a)),
+            "{list:?}"
+        );
+    };
+    has(&[Forward, Pin, Star, MarkUnread], &[Unpin, Unstar]);
+    let me = alice_rest.user_id();
+    for on in [true, false] {
+        let (rr, i) = (r.clone(), id.clone());
+        assert_eq!(
+            call("pin_message", async move { rr.pin_message(i, on).await }),
+            Ok(())
+        );
+        let (rr, i) = (r.clone(), id.clone());
+        assert_eq!(
+            call("star_message", async move { rr.star_message(i, on).await }),
+            Ok(())
+        );
+        if on {
+            has(&[Unpin, Unstar], &[Pin, Star]);
+        } else {
+            has(&[Pin, Star], &[Unpin, Unstar]);
+        }
+        let stored = block("chat.getMessage", alice_rest.0.get_message(&id)).unwrap();
+        assert_eq!(stored.pinned.unwrap_or(false), on);
+        assert_eq!(stored.starred.iter().flatten().any(|s| s.id == me), on);
+    }
+    // Read, then marked unread from the message on, with the page still there.
+    r.set_visible(true);
+    shown(&r, id.clone());
+    let rr = r.clone();
+    assert_eq!(
+        call("mark_read", async move { rr.mark_read(false).await }),
+        Ok(())
+    );
+    wait_list(&rec, "the room read", |l| {
+        row_of(l, &room.rid).is_some_and(|r| !unread(r))
+    });
+    let (rr, i) = (r.clone(), id.clone());
+    assert_eq!(
+        call("mark_unread", async move { rr.mark_unread(i).await }),
+        Ok(())
+    );
+    assert!(row_of(&alice.room_list(), &room.rid).is_some_and(unread));
+    r.set_visible(true);
+    shown(&r, id.clone());
+    let sub = || block("getOne", alice_rest.0.subscriptions_get_one(&room.rid)).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let now = sub();
+    assert!(now.unread > 0 || now.alert, "read again on the server");
+    assert!(row_of(&alice.room_list(), &room.rid).is_some_and(unread));
+    // Forwarded: the other room is among the targets, the server makes the quote.
+    let (rr, i) = (r.clone(), id.clone());
+    assert_eq!(
+        call(
+            "forward_message",
+            async move { rr.forward_message(i).await }
+        ),
+        Ok(())
+    );
+    let a = alice.clone();
+    let found = call("forward_targets", async move {
+        a.forward_targets(String::new(), rustket_ffi::TargetRooms::Forward)
+            .await
+    })
+    .unwrap();
+    assert!(found.people.is_empty());
+    assert!(!found.rooms.is_empty());
+    let (o, oobs) = open(&alice, &other.rid);
+    let forwarding = vec![rustket_ffi::ForwardedMessage {
+        rid: room.rid.clone(),
+        id: id.clone(),
+    }];
+    let oo = o.clone();
+    let sent = call("send", async move {
+        let options = rustket_ffi::SendOptions {
+            forwarding,
+            ..Default::default()
+        };
+        oo.send(String::new(), options).await
+    })
+    .unwrap();
+    wait_timeline(&oobs, "the forwarded message as a quote", |t| {
+        t.rows.iter().any(|r| {
+            r.id == sent
+                && r.delivery == Delivery::Sent
+                && r.attachments.iter().any(|a| {
+                    matches!(&a.content, rustket_ffi::AttachmentContent::Quote { message_id, .. }
+                    if message_id.as_deref() == Some(id.as_str()))
+                })
+        })
+    });
+    assert_eq!(logout(&alice), Ok(()));
+}
+
 /// A 40×30 red PNG.
 const PNG: [u8; 100] = [
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,

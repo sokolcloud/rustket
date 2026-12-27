@@ -186,7 +186,7 @@ class EncryptedWritingTest {
     @Test
     fun eachNewRefusalOfAnEditKeepsTheEditAndItsText() = runBlocking<Unit> {
         val composer = Composer()
-        val a = MessageActions(scope, appScope, { room }, composer, { posted += it }, {}, { SendAvailability.Allowed }, AtomicLong(1_000)::get)
+        val a = MessageActions(scope, appScope, { room }, composer, { posted += it }, {}, { SendAvailability.Allowed }, clock = AtomicLong(1_000)::get)
         a.beginEdit("m")
         composer.state.await("editing") { it.editing != null }
         for ((refusal, key) in newRefusals) {

@@ -29,7 +29,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -330,7 +329,7 @@ fun InviteLinkHost(core: AppCore) {
     // Whether this sheet said "Link copied" (a notice would be under the sheet); not the link.
     var copied by remember(m) { mutableStateOf(false) }
     // A secure window: neither a screenshot nor the Recents thumbnail keeps the link.
-    ModalBottomSheet(
+    AppSheet(
         onDismissRequest = core::closeInviteLink,
         modifier = Modifier.sheetTitle(str(R.string.room_panel_invite_link)),
         sheetState = rememberSheetState(skipPartiallyExpanded = true),

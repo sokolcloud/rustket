@@ -76,6 +76,7 @@
     <string name="app_error">Something went wrong</string>
     <string name="app_force_logout">You were signed out by the server.</string>
     <string name="app_loading_rooms">Loading rooms…</string>
+    <string name="app_mark_unread_failed">Could not mark as unread</string>
     <string name="app_remove_body">%1$s will be removed from this app and you will be signed out.</string>
     <string name="app_remove_confirm">Remove</string>
     <string name="app_remove_title">Remove workspace?</string>
@@ -906,7 +907,14 @@
     <string name="preview_video">Video</string>
     <string name="preview_you">You: %1$s</string>
     <string name="quick_switcher_archived">Archived</string>
+    <string name="quick_switcher_forward_placeholder">Person or channel</string>
+    <string name="quick_switcher_forward_refused">Messages can\'t be forwarded to this room</string>
+    <plurals name="quick_switcher_forward_title">
+        <item quantity="one">Forward %1$d message to…</item>
+        <item quantity="other">Forward %1$d messages to…</item>
+    </plurals>
     <string name="quick_switcher_hidden">Hidden</string>
+    <string name="quick_switcher_no_results">No matches</string>
     <string name="quick_switcher_not_joined">Not joined</string>
     <string name="quiet_clear_1h">1 hour</string>
     <string name="quiet_clear_30m">30 minutes</string>
@@ -1211,12 +1219,18 @@
     <string name="room_timeline_act_delete">Delete</string>
     <string name="room_timeline_act_edit">Edit</string>
     <string name="room_timeline_act_follow">Follow thread</string>
+    <string name="room_timeline_act_forward">Forward</string>
+    <string name="room_timeline_act_mark_unread">Mark as unread</string>
+    <string name="room_timeline_act_pin">Pin</string>
     <string name="room_timeline_act_quote">Quote</string>
     <string name="room_timeline_act_react">Add reaction</string>
     <string name="room_timeline_act_reactions">Who reacted</string>
     <string name="room_timeline_act_reply_thread">Reply in thread</string>
     <string name="room_timeline_act_report">Report</string>
+    <string name="room_timeline_act_star">Star</string>
     <string name="room_timeline_act_unfollow">Unfollow thread</string>
+    <string name="room_timeline_act_unpin">Unpin</string>
+    <string name="room_timeline_act_unstar">Remove star</string>
     <string name="room_timeline_action_failed">%1$s failed</string>
     <string name="room_timeline_cancel">Cancel</string>
     <string name="room_timeline_close">Close</string>

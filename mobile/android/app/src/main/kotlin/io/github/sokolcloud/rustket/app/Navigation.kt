@@ -131,6 +131,11 @@ data class NavState(
      */
     val text: OpenText? = null,
     /**
+     * The page that picks where a message goes, over the room or thread its menu was opened in (only
+     * while that is on screen: [ScreenRules.normal]). Never saved.
+     */
+    val pick: OpenPick? = null,
+    /**
      * A room being opened from a target (a search's row, the directory, a mention, a link), over
      * the room list of its account; it gives way to [room] once the facade answered. Not saved.
      */
@@ -365,6 +370,9 @@ sealed interface Screen {
     /** A message's text to select from, over its room or thread. */
     data class SelectText(val text: OpenText) : Screen
 
+    /** The page that picks the room or person a message goes to, over the message's room or thread. */
+    data class Pick(val pick: OpenPick) : Screen
+
     data class Failed(val serverId: String, val error: ErrorInfo) : Screen
 
     data object Diagnostics : Screen
@@ -395,7 +403,8 @@ object ScreenRules {
         if (n.search != null && n.search.room != n.room) n = n.copy(search = null)
         if (n.panels != null && (n.panels.room != n.room || n.panels.kinds.isEmpty())) n = n.copy(panels = null)
         if (n.media != null && !mediaOver(n, n.media)) n = n.copy(media = null)
-        if (n.text != null && !textOver(n, n.text)) n = n.copy(text = null)
+        if (n.text != null && !pageOver(n, n.text.room, n.text.thread)) n = n.copy(text = null)
+        if (n.pick != null && !pageOver(n, n.pick.room, n.pick.thread)) n = n.copy(pick = null)
         n = normalBelow(n)
         if (n.appSettings != null && n.appSettings != n.accountScreen) n = n.copy(appSettings = null)
         if (n.profile != null && n.profile != n.accountScreen) n = n.copy(profile = null)
@@ -482,6 +491,7 @@ object ScreenRules {
             panels = null,
             media = null,
             text = null,
+            pick = null,
             opening = null,
             below = pushed(nav).filter { it.room != room },
         )
@@ -498,6 +508,7 @@ object ScreenRules {
             panels = layer.panels,
             media = null,
             text = null,
+            pick = null,
             opening = null,
             below = nav.below.dropLast(1),
         )
@@ -543,6 +554,7 @@ object ScreenRules {
             panels = null,
             media = null,
             text = null,
+            pick = null,
             opening = null,
             below = emptyList(),
             directory = nav.directory?.takeIf { it != under },
@@ -578,17 +590,27 @@ object ScreenRules {
     fun openMedia(nav: NavState, media: OpenMedia): NavState =
         if (nav.media == null && mediaOver(nav, media)) nav.copy(media = media) else nav
 
-    /** Whether [text]'s room or thread is the screen of [nav], with nothing else over it. */
-    private fun textOver(nav: NavState, text: OpenText): Boolean =
-        nav.room == text.room &&
+    /** Whether [room] or its [thread] is the screen of [nav], with nothing else over it (but a message's page). */
+    private fun pageOver(nav: NavState, room: OpenRoom, thread: OpenThread?): Boolean =
+        nav.room == room &&
             nav.accountScreen == null &&
             nav.media == null &&
-            nav.thread == text.thread &&
-            (text.thread != null || nav.threadList == null && nav.search?.front != true && nav.panels?.front != true)
+            nav.thread == thread &&
+            (thread != null || nav.threadList == null && nav.search?.front != true && nav.panels?.front != true)
 
     /** [nav] with [text]'s page over its room or thread, while that is on screen. */
     fun openText(nav: NavState, text: OpenText): NavState =
-        if (nav.text == null && textOver(nav, text)) nav.copy(text = text) else nav
+        if (nav.text == null && nav.pick == null && pageOver(nav, text.room, text.thread)) nav.copy(text = text) else nav
+
+    /** [nav] with the page [pick] over its room or thread, while that is on screen. */
+    fun openPick(nav: NavState, pick: OpenPick): NavState =
+        if (nav.text == null && nav.pick == null && pageOver(nav, pick.room, pick.thread)) nav.copy(pick = pick) else nav
+
+    /**
+     * [nav] on the room list after [room] was marked unread from its screen: the room and what was over
+     * and under it leave (beside the list, the room's pane); unchanged when it is no longer on screen.
+     */
+    fun markedUnread(nav: NavState, room: OpenRoom): NavState = if (nav.room == room) fromList(nav) else nav
 
     /** The thread [nav] holds open (over its room), null when none. */
     fun thread(nav: NavState): OpenThread? = normal(nav).thread
@@ -763,7 +785,8 @@ object ScreenRules {
                     MediaKind.PICTURE -> Screen.Viewer(nav.media)
                     MediaKind.VIDEO -> Screen.Video(nav.media)
                 }
-                nav.room?.serverId == id && nav.text != null && textOver(nav, nav.text) -> Screen.SelectText(nav.text)
+                nav.room?.serverId == id && nav.text != null && pageOver(nav, nav.text.room, nav.text.thread) -> Screen.SelectText(nav.text)
+                nav.room?.serverId == id && nav.pick != null && pageOver(nav, nav.pick.room, nav.pick.thread) -> Screen.Pick(nav.pick)
                 nav.room?.serverId == id -> nav.thread?.takeIf { it.room == nav.room }
                     ?.let { Screen.Thread(id, it.rid, it.id, it.tmid) }
                     ?: nav.threadList?.takeIf { it.room == nav.room }?.let { Screen.ThreadList(id, it.rid) }
@@ -816,6 +839,7 @@ object ScreenRules {
         is Screen.Notices -> nav.copy(notices = null)
         is Screen.Viewer, is Screen.Video -> nav.copy(media = null)
         is Screen.SelectText -> nav.copy(text = null)
+        is Screen.Pick -> nav.copy(pick = null)
         // The account's own screens, the start, the terms and the closed app: back leaves the app, as from a
         // home screen.
         Screen.Starting, is Screen.StartFailed, is Screen.Restoring, is Screen.WaitingForSecrets,

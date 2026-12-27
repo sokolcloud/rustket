@@ -641,6 +641,19 @@ pub struct SendOptions {
     /// Ignored on a room handle.
     #[uniffi(default)]
     pub also_to_room: bool,
+    /// On a room handle: messages of other rooms (or of this one) to forward,
+    /// each chosen with `Room.forward_message` since the sign-in. Their
+    /// permalinks go before the quoted ones, and the text may be empty.
+    #[uniffi(default)]
+    pub forwarding: Vec<ForwardedMessage>,
+}
+
+/// A message to forward (`SendOptions.forwarding`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ForwardedMessage {
+    /// The room it is in.
+    pub rid: String,
+    pub id: String,
 }
 
 /// Why an open room ended (`RoomObserver.on_closed`).

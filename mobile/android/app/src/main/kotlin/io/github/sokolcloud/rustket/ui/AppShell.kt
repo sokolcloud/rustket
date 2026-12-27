@@ -230,7 +230,7 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
             val first = opened == null
             opened = screen
             if (twoPanes && !first) backStop.takeLost()
-            if (screen !is Screen.Viewer && screen !is Screen.Video && screen !is Screen.SelectText) {
+            if (screen !is Screen.Viewer && screen !is Screen.Video && screen !is Screen.SelectText && screen !is Screen.Pick) {
                 delay(CARDS_MS)
                 lastMedia.forget()
             }
@@ -538,6 +538,7 @@ private fun ScreenBar(
         )
         screen is Screen.Search -> MessageSearchBar(core, screen, roomState)
         screen is Screen.SearchAll -> SearchAllBar(core, screen)
+        screen is Screen.Pick -> PickBar(core, screen)
         screen is Screen.Panel -> PanelBar(core, screen)
         screen is Screen.Opening -> TopAppBar(
             navigationIcon = { BackButton { core.back(screen) } },
@@ -750,6 +751,7 @@ private fun Body(
         is Screen.Viewer -> screen.media.serverId
         is Screen.Video -> screen.media.serverId
         is Screen.SelectText -> screen.text.room.serverId
+        is Screen.Pick -> screen.pick.serverId
         is Screen.Failed -> screen.serverId
         Screen.Starting, is Screen.StartFailed, is Screen.AddServer, Screen.Diagnostics, Screen.Terms, is Screen.AgeClosed -> null
     }
@@ -811,6 +813,7 @@ private fun Screens(
         is Screen.Viewer -> key(screen.media) { ViewerScreen(core, screen, padding) }
         is Screen.Video -> key(screen.media) { VideoScreen(core, screen, padding) }
         is Screen.SelectText -> key(screen.text) { SelectTextScreen(screen.text, padding, core::post) }
+        is Screen.Pick -> key(screen.pick) { PickScreen(core, screen, padding) }
         // Drawn by the shell alone (Shell).
         Screen.Diagnostics, Screen.Terms, is Screen.AgeClosed -> Unit
     }

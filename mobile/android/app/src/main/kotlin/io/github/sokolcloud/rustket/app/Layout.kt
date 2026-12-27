@@ -42,7 +42,7 @@ object LayoutRules {
      */
     fun barHoldsInput(screen: Screen, listSearch: Boolean): Boolean = when (screen) {
         is Screen.Home -> listSearch
-        is Screen.Search, is Screen.SearchAll -> true
+        is Screen.Search, is Screen.SearchAll, is Screen.Pick -> true
         else -> false
     }
 

@@ -29,7 +29,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
@@ -280,7 +279,7 @@ fun CallSheetHost(entry: AccountEntry, clock: () -> Long) {
         skipPartiallyExpanded = true,
         confirmValueChange = { it != SheetValue.Hidden || CallRules.canLeave(model.sheet.value) },
     )
-    ModalBottomSheet(onDismissRequest = model::dismiss, modifier = Modifier.sheetTitle(str(R.string.videoconf_start_title)), sheetState = sheet) {
+    AppSheet(onDismissRequest = model::dismiss, modifier = Modifier.sheetTitle(str(R.string.videoconf_start_title)), sheetState = sheet) {
         SheetStays(!CallRules.canLeave(state))
         val scroll = rememberScrollState()
         val shown = CallRules.sheet(state)

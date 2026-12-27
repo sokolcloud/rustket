@@ -3,6 +3,7 @@ package io.github.sokolcloud.rustket.app
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
+import io.github.sokolcloud.rustket.ffi.ForwardedMessage
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.Refusal
@@ -113,17 +114,21 @@ object SendText {
 /**
  * A message the composer quotes: its id (what the facade takes), and what the quote bar shows,
  * as the desktop's composer shows it: the author and the start of the text. [tsMs]: when the message
- * was sent; null when it is not known (a state saved by an app that did not keep it).
+ * was sent; null when it is not known (a state saved by an app that did not keep it). [rid]: the
+ * room it is forwarded from ([OpenPick]); null for a message of the composer's own room.
  */
-data class QuoteDraft(val id: String, val author: String, val excerpt: String, val tsMs: Long? = null) {
+data class QuoteDraft(val id: String, val author: String, val excerpt: String, val tsMs: Long? = null, val rid: String? = null) {
     // The user's data: never in a log line through toString.
     override fun toString(): String = "QuoteDraft(length=${excerpt.length})"
 }
 
 /** What a send takes out of the composer. */
 data class Outgoing(val text: String, val quotes: List<QuoteDraft>) {
-    /** The quoted ids. */
-    val quoting: List<String> = quotes.map { it.id }
+    /** The quoted ids of the room's own messages. */
+    val quoting: List<String> = quotes.filter { it.rid == null }.map { it.id }
+
+    /** The messages forwarded from other rooms. */
+    val forwarding: List<ForwardedMessage> = quotes.mapNotNull { q -> q.rid?.let { ForwardedMessage(it, q.id) } }
 
     override fun toString(): String = "Outgoing(length=${text.length}, quotes=${quotes.size})"
 }
@@ -176,10 +181,10 @@ data class ComposerState(
     val lookingUp: Boolean = false,
 ) {
     /**
-     * The button sends (something besides white space, no send under way), or saves an edit
+     * The button sends (something besides white space or a forwarded message, no send under way), or saves an edit
      * (no save under way; an emptied text asks to delete the message, as on the desktop).
      */
-    val canSend: Boolean get() = editing?.let { !it.saving } ?: (!sending && text.isNotBlank())
+    val canSend: Boolean get() = editing?.let { !it.saving } ?: (!sending && (text.isNotBlank() || quotes.any { it.rid != null }))
 
     /** The room's draft: the field, or what waits aside while a message is edited. */
     val draftText: String get() = editing?.asideText ?: text
@@ -371,6 +376,17 @@ class Composer {
     /** The user cancelled the quote of message [id]. */
     fun removeQuote(id: String) = synchronized(this) {
         flow.update { s -> s.copy(quotes = s.quotes.filterNot { it.id == id }) }
+    }
+
+    /**
+     * The account's session ended, and with it the core forgot which messages were chosen to be
+     * forwarded ([QuoteDraft.rid]): they go, also those waiting aside or in a send under way, since no
+     * later send could take them. The text and the room's own quotes stay.
+     */
+    fun dropForwarded() = synchronized(this) {
+        fun own(quotes: List<QuoteDraft>) = quotes.filter { it.rid == null }
+        inFlightQuotes = own(inFlightQuotes)
+        flow.update { s -> s.copy(quotes = own(s.quotes), editing = s.editing?.let { it.copy(asideQuotes = own(it.asideQuotes)) }) }
     }
 
     /** Whether a send waits for the pages that hold a quoted message (the composer says so). */
@@ -639,8 +655,11 @@ object DraftRules {
      */
     const val MAX_SAVED = 32_000
 
-    /** The quotes that go into the saved state with the draft: at most [MAX_SAVED_QUOTES]. */
-    fun quotesForSavedState(quotes: List<QuoteDraft>): List<QuoteDraft> = quotes.take(MAX_SAVED_QUOTES)
+    /**
+     * The quotes that go into the saved state with the draft: at most [MAX_SAVED_QUOTES], none of a
+     * forwarded message (the core forgets with the process what was chosen).
+     */
+    fun quotesForSavedState(quotes: List<QuoteDraft>): List<QuoteDraft> = quotes.filter { it.rid == null }.take(MAX_SAVED_QUOTES)
 
     /** The times of [quotes] for the saved state, [NO_TIME] where it is not known. */
     fun quoteTimesForSavedState(quotes: List<QuoteDraft>): LongArray = LongArray(quotes.size) { quotes[it].tsMs ?: NO_TIME }

@@ -31,7 +31,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -197,7 +196,7 @@ fun StatusSheetHost(core: AppCore, entry: AccountEntry, me: Me?) {
     }
     if (!state.open) return
     val sheet = rememberSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = { core.closeStatusSheet(entry.serverId) }, modifier = Modifier.sheetTitle(str(R.string.status_menu_status)), sheetState = sheet) {
+    AppSheet(onDismissRequest = { core.closeStatusSheet(entry.serverId) }, modifier = Modifier.sheetTitle(str(R.string.status_menu_status)), sheetState = sheet) {
         Column(
             Modifier
                 .fillMaxWidth()

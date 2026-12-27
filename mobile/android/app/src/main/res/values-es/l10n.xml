@@ -76,6 +76,7 @@
     <string name="app_error">Algo salió mal</string>
     <string name="app_force_logout">El servidor cerró tu sesión.</string>
     <string name="app_loading_rooms">Cargando salas…</string>
+    <string name="app_mark_unread_failed">No se pudo marcar como no leído</string>
     <string name="app_remove_body">%1$s se quitará de esta aplicación y se cerrará tu sesión.</string>
     <string name="app_remove_confirm">Quitar</string>
     <string name="app_remove_title">¿Quitar el espacio de trabajo?</string>
@@ -926,7 +927,15 @@
     <string name="preview_video">Vídeo</string>
     <string name="preview_you">Tú: %1$s</string>
     <string name="quick_switcher_archived">Archivada</string>
+    <string name="quick_switcher_forward_placeholder">Persona o canal</string>
+    <string name="quick_switcher_forward_refused">No se pueden reenviar mensajes a esta sala</string>
+    <plurals name="quick_switcher_forward_title">
+        <item quantity="one">Reenviar %1$d mensaje a…</item>
+        <item quantity="many">Reenviar %1$d mensajes a…</item>
+        <item quantity="other">Reenviar %1$d mensajes a…</item>
+    </plurals>
     <string name="quick_switcher_hidden">Oculta</string>
+    <string name="quick_switcher_no_results">Sin coincidencias</string>
     <string name="quick_switcher_not_joined">No eres miembro</string>
     <string name="quiet_clear_1h">1 hora</string>
     <string name="quiet_clear_30m">30 minutos</string>
@@ -1237,12 +1246,18 @@
     <string name="room_timeline_act_delete">Eliminar</string>
     <string name="room_timeline_act_edit">Editar</string>
     <string name="room_timeline_act_follow">Seguir hilo</string>
+    <string name="room_timeline_act_forward">Reenviar</string>
+    <string name="room_timeline_act_mark_unread">Marcar como no leído</string>
+    <string name="room_timeline_act_pin">Fijar</string>
     <string name="room_timeline_act_quote">Citar</string>
     <string name="room_timeline_act_react">Añadir reacción</string>
     <string name="room_timeline_act_reactions">Quién reaccionó</string>
     <string name="room_timeline_act_reply_thread">Responder en hilo</string>
     <string name="room_timeline_act_report">Denunciar</string>
+    <string name="room_timeline_act_star">Destacar</string>
     <string name="room_timeline_act_unfollow">Dejar de seguir hilo</string>
+    <string name="room_timeline_act_unpin">Desfijar</string>
+    <string name="room_timeline_act_unstar">Quitar destacado</string>
     <string name="room_timeline_action_failed">Error: %1$s</string>
     <string name="room_timeline_cancel">Cancelar</string>
     <string name="room_timeline_close">Cerrar</string>

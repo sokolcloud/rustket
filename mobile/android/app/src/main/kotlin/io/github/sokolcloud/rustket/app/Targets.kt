@@ -5,6 +5,7 @@ import io.github.sokolcloud.rustket.ffi.Account
 import io.github.sokolcloud.rustket.ffi.CutUpload
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
+import io.github.sokolcloud.rustket.ffi.FindResults
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.MentionKind
 import io.github.sokolcloud.rustket.ffi.MentionRef
@@ -13,6 +14,7 @@ import io.github.sokolcloud.rustket.ffi.NewRoom
 import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.RoomObserver
 import io.github.sokolcloud.rustket.ffi.RoomTarget
+import io.github.sokolcloud.rustket.ffi.TargetRooms
 import io.github.sokolcloud.rustket.ffi.Unsent
 import io.github.sokolcloud.rustket.ffi.UserCard
 import io.github.sokolcloud.rustket.ffi.UserRef
@@ -53,7 +55,15 @@ sealed interface AppTarget {
  * the row or the mention showed) until the facade answers with the room. [id] tells two opens
  * of one target apart; [again]: the user tapped Retry. Never in the saved state: after a process death the room list shows.
  */
-data class OpenTarget(val serverId: String, val target: AppTarget, val title: String, val id: Long, val again: Boolean = false)
+data class OpenTarget(
+    val serverId: String,
+    val target: AppTarget,
+    val title: String,
+    val id: Long,
+    val again: Boolean = false,
+    /** The page this room was picked on ([OpenPick]): it opens only when a message may still go there, and its composer takes the message. */
+    val pick: OpenPick? = null,
+)
 
 /** Where the open of an [OpenTarget] is. */
 sealed interface TargetState {
@@ -191,6 +201,13 @@ object MentionRules {
  */
 interface StartCalls {
     suspend fun openTarget(account: Account, target: AppTarget, observer: RoomObserver): RoomHandle
+
+    /** [openTarget] of a room picked to put a message in: only when [rooms] allows it as it is now (`Account.open_target_for`). */
+    suspend fun openTargetFor(account: Account, target: AppTarget, rooms: TargetRooms, observer: RoomObserver): RoomHandle =
+        FfiRoomHandle(account.openTargetFor(target.ffi(), rooms, observer))
+
+    /** The rooms and people a message can go to (`Account.forward_targets`). */
+    suspend fun forwardTargets(account: Account, text: String, rooms: TargetRooms): FindResults = account.forwardTargets(text, rooms)
 
     suspend fun createRoom(account: Account, room: NewRoom): String
 

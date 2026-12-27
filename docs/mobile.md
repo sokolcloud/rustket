@@ -1403,8 +1403,11 @@ the notice.
     of its own later steps failed. Its row says "not sent" until the copy
     arrives. Uploads have no such flag.
 - Acting on a message: `message_actions(id)` lists what the user may do
-  with row `id` now, as `MessageAction` in menu order: `React`, `Quote`,
-  `Reactions` (who reacted), `CopyLink`, `Edit`, `Delete`. A screen shows
+  with row `id` now, as `MessageAction` in the desktop's menu order: `React`,
+  `ReplyInThread`, `Quote`, `Reactions` (who reacted), `CopyLink`,
+  `Forward`, `Edit`, `Pin` or `Unpin`, `Star` or `Unstar` (both where more
+  people starred it than a client keeps), `MarkUnread`, `Follow` or
+  `Unfollow`, `Report`, `ReportUser`, `Delete`. A screen shows
   the list in the message's menu (long press) and nothing else; it asks
   again each time the menu opens, since the answer follows permissions,
   settings, the time limits and the room's state at the time of the call
@@ -1426,8 +1429,9 @@ the notice.
   counts the UTF-16 units of a source only when its length in bytes lies
   between the limit and three times the limit). An
   end-to-end encrypted message (`MessageBody::Encrypted`) lists at most
-  `React`, `Reactions` and `Delete`; its link is not offered, as on the
-  desktop.
+  `React`, `Reactions`, `Pin`, `Star`, `MarkUnread` and `Delete`; neither
+  its link nor `Forward` is offered, as on the desktop. `MarkUnread` is
+  listed on room handles only (the desktop has it in threads too).
   - `react(id, reaction, on)` sets (`on = true`) or removes the user's
     reaction. `reaction` is a key of the message's reactions
     (`ReactionStub.key`, `ReactionUsers.key`, passed back unchanged, also
@@ -1515,8 +1519,38 @@ the notice.
   `Quote` is `send` with `SendOptions.quoting` (above). Copying the text is
   the host's (the row's text is in the snapshot). `Report` and
   `ReportUser` are `Room.report_message` and `Room.report_author`
-  (Reports and blocks, below). Forward, pin, star, reminders and the other
-  entries of the desktop's menu come in later slices.
+  (Reports and blocks, below). Reminders and the other entries of the
+  desktop's menu come in later slices.
+  - `pin_message(id, pin)` and `star_message(id, star)` pin the message for
+    the room and star it for the user alone, or take that back. The call
+    answers once the server took it, with the message read back: its list of
+    actions has the opposite entry then, and the server's pinned and starred
+    lists (`message_list`) have it. Nothing changes before, as on the
+    desktop, so a refusal leaves everything as it was. `Ok` with nothing
+    sent when it is so already; `NotAllowed` when the list does not offer it
+    now. A row shows neither mark.
+  - `mark_unread(id)` marks the room unread from someone else's message on
+    (`subscriptions.unread`). The room list shows it at once, and the room
+    stays unread: the handles open then count for nothing any more
+    (whatever they report, a new message, a reconnect, a resume), until the
+    room is opened again or `mark_read` is called. So a host leaves the room
+    after the call, without waiting for its answer; neither a cancelled
+    caller nor `detach` stops it. A failure puts the room back. The call
+    goes out after the read marks on their way, and later ones after it.
+  - `forward_message(id)` chooses the message for a send into another room.
+    It asks the server nothing and holds until the session ends (a sign-out,
+    or the server's end of it: a host that keeps what was typed drops the
+    message from it then), for the 64 chosen last, also after the room was
+    left. `Encrypted` for an encrypted message. Then the host lets the user pick a room
+    (`Account.forward_targets`), opens it (`Account.open_target_for`) and
+    sends there with `SendOptions.forwarding` (`ForwardedMessage { rid, id
+    }`), with words or with an empty text: the message goes as its link,
+    which the server turns into a quote, like the desktop's (until then a
+    row without words shows the address). That send is
+    refused with `InvalidArgument` for a message not chosen, `MessageGone`
+    for one deleted since, `Encrypted` for one that is encrypted by then and
+    `ForwardRefused` when its room no longer takes a forwarded message.
+    Never goes into an encrypted room: the server makes the quote.
 - `set_visible(visible)`: the room is on screen with the app in the
   foreground; handles start hidden. Becoming visible moves the unread
   divider to what arrived while the room was hidden. A hidden room is never
@@ -2527,6 +2561,15 @@ previews, new rooms and joining (`account/rooms/targets.rs`).
   it at once (`NotSignedIn`, `AccountStopped`); a suspension answers the
   call in flight and the waiting one at once with the own rooms and
   `complete` false.
+- `Account.forward_targets(text, rooms) -> FindResults`: `find` for a page
+  that picks where something goes. Of the user's own rooms only those that
+  `rooms` allows, none the user has not joined, and no person whose existing
+  direct message it does not allow; an empty text lists the rooms alone.
+  `TargetRooms` is `Forward` (the desktop's rule, `find::forward_target`: the
+  user may post, not encrypted, no omnichannel conversation) or `Write` (new
+  content: encrypted rooms too, where this device can encrypt). It shares
+  `find`'s one place on the server. Without a connection the user's rooms
+  are listed with `complete` false.
 - `FoundRoom { rid, kind, title, name, avatar_url, joined, hidden,
   archived }`: `kind` is the room list's `RoomKind`; `joined` false for a
   room the user has not joined (`open_target` opens it as a preview;
@@ -2648,6 +2691,12 @@ read's error; a suspension answers it at once, a sign-out `NotSignedIn`.
   failed read-back (`rooms.info`, the subscription) answers its error all
   the same: the room exists, arrives in the room list, and a retry finds
   it.
+- `Account.open_target_for(target, rooms, observer) -> Room`: `open_target`
+  for a room picked with `forward_targets`, which asks its rule again on the
+  room as it is by then (it may have become read-only or encrypted, and so
+  may a direct message made or shown again here). Refused with no handle:
+  with `Forward` `Refused { ForwardRefused }`, with `Write`
+  `Refused { RoomNotWritable }` or `EncryptionRequired`.
 - A preview is a room the user has not joined, opened by `open_target`: its
   header's `send` is `NotJoined` and `join` (`Option<JoinOffer {
   code_required }>`) says whether it may be joined (a channel or a
@@ -4847,6 +4896,7 @@ have no default branch that would hide one. `Refusal`, with the sentence each wa
 | `CallsNotEnabled` | the same calls: the server's call app is not chosen, not configured or not available (`no-active-video-conf-provider`, `video-conf-provider-not-configured`, `video-conf-provider-unavailable`), or, for a join, its apps are still starting (`apps-engine-not-loaded`); nothing was started | the desktop's "A workspace admin needs to enable the conference call feature first." (`videoconf.not_configured_body`) |
 | `CallOver` | `join_video_call`: the call ended, or the server does not know it or does not show it to the user (`invalid-params`) | "This call has ended or is no longer available." |
 | `CallLinkRefused` | `join_video_call`: the provider's address is not one this app opens | the desktop's "The call link is not a secure web address." (`videoconf.bad_url`) |
+| `ForwardRefused` | `open_target_for` with `Forward`, `send` with `forwarding`: the room takes no forwarded message (read-only for the user, encrypted, an omnichannel conversation) | the desktop's `quick_switcher.forward_refused` |
 | `Other` | any other refusal of the server (a code without a kind of its own); `open_target`: a user name nobody has; `delete_own_account` while another deletion of the account runs | "The server refused this." |
 
 Where it applies: the errors of a send (`Delivery::Failed`), of an upload

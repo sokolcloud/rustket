@@ -432,6 +432,7 @@ class AppCore(
     private val threadListSessionFlow = MutableStateFlow<ThreadListSession?>(null)
     private val targetSessionFlow = MutableStateFlow<TargetSession?>(null)
     private val directoryFlow = MutableStateFlow<DirectoryModel?>(null)
+    private val pickerFlow = MutableStateFlow<RoomPicker?>(null)
     private val searchAllHolder = SearchAllHolder { serverId, start -> makeSearchAll(serverId, start) }
 
     private val messageSearchFlow = MutableStateFlow<MessageSearch?>(null)
@@ -675,6 +676,9 @@ class AppCore(
     /** The directory on screen ([NavState.directory]); kept across a rotation, dropped when it is left. */
     val directory: StateFlow<DirectoryModel?> = directoryFlow.asStateFlow()
 
+    /** The page that picks a room on screen ([NavState.pick]); kept across a rotation, dropped when it is left. */
+    val picker: StateFlow<RoomPicker?> = pickerFlow.asStateFlow()
+
     /**
      * The search of every room on screen ([NavState.searchAll]): its facade handle and its last
      * snapshot live here, so that they survive a rotation and a room opened from a hit over it;
@@ -785,6 +789,7 @@ class AppCore(
             }
         }
         scope.launch { navFlow.map { it.directory }.distinctUntilChanged().collect(::switchDirectory) }
+        scope.launch { navFlow.map { it.pick }.distinctUntilChanged().collect(::switchPicker) }
         scope.launch {
             // Also the accounts: a search restored after a process death waits for its account.
             navFlow.map { it.searchAll }
@@ -1187,6 +1192,33 @@ class AppCore(
         return opening
     }
 
+    /** Opens the page that picks where the message of [pick] goes, over its room or thread. */
+    fun openPick(pick: OpenPick) = updateNav { ScreenRules.openPick(it, pick) }
+
+    /**
+     * [line] was tapped on the page [pick]: the room opens over the message's own (Back returns
+     * there), also one of the stack, since the facade checks once more that the message may go there;
+     * its composer takes the message ([switchOpening]). Nothing once the page is left (a second tap).
+     */
+    fun pickRoom(pick: OpenPick, line: FoundLine) {
+        if (NewRules.isMe((line.target as? AppTarget.User)?.username.orEmpty(), me(pick.serverId))) return
+        dropRoomRequest()
+        val opening = OpenTarget(pick.serverId, line.target, line.title, ids.getAndIncrement(), pick = pick)
+        updateNav { if (it.pick === pick) ScreenRules.opening(it, opening, over = true) else it }
+    }
+
+    /** Ends the search of the page left, starts the one of [pick]. */
+    private fun switchPicker(pick: OpenPick?) {
+        pickerFlow.value?.close()
+        pickerFlow.value = null
+        val entry = pick?.let { entry(it.serverId) } ?: return
+        val modelScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+        val model = RoomPicker(pick, modelScope, searchPauseMs, { text -> startCalls.forwardTargets(entry.account, text, pick.rooms) }, log)
+        // Asked before the page shows it: an answer not there yet is no "No matches".
+        model.start()
+        pickerFlow.value = model
+    }
+
     // Showing a message where it lives
 
     private val showSteps = object : ShowSteps {
@@ -1320,7 +1352,8 @@ class AppCore(
             sessionScope,
             open = { target, observer ->
                 val account = entry(opening.serverId)?.account ?: throw FfiException.UnknownServer()
-                startCalls.openTarget(account, target, observer)
+                val pick = opening.pick
+                if (pick == null) startCalls.openTarget(account, target, observer) else startCalls.openTargetFor(account, target, pick.rooms, observer)
             },
             log = log,
         )
@@ -1331,6 +1364,10 @@ class AppCore(
             // The room's screen takes over (and the handle: switchRoom) while this is still on
             // screen; a room of the stack comes to the front (its own session, this handle goes).
             lastOpened = opening to opened.rid
+            // The message picked for it waits in its composer before the room shows.
+            opening.pick?.takeIf { navFlow.value.opening == opening }?.let { pick ->
+                if (!composer(OpenRoom(opening.serverId, opened.rid)).addQuote(pick.quote)) post(SendText.quoteLimit())
+            }
             updateNav { ScreenRules.opened(it, opening, opened.rid) }
             // Left meanwhile: the handle goes (nobody took it).
             if (targetSessionFlow.value !== session) session.close()
@@ -2145,6 +2182,7 @@ class AppCore(
             cancelUploads = { uploads.cancelAgain(room.serverId) },
             appClosed = uploads::closed,
             suspension = suspension(room.serverId),
+            onMarkedUnread = { updateNav { ScreenRules.markedUnread(it, room) } },
         )
         // A room opened anew: its account's "signed out" may be said again.
         synchronized(signedOutSaid) { signedOutSaid.remove(room.serverId) }
@@ -2407,6 +2445,12 @@ class AppCore(
             composers.filterKeys { it.serverId == serverId }.values.forEach(Composer::clear)
             threadComposers.filterKeys { it.serverId == serverId }.values.forEach(Composer::clear)
         }
+    }
+
+    /** The messages waiting in the composers of [serverId] to be forwarded go ([Composer.dropForwarded]). */
+    private fun dropForwarded(serverId: String) = synchronized(composers) {
+        composers.filterKeys { it.serverId == serverId }.values.forEach(Composer::dropForwarded)
+        threadComposers.filterKeys { it.serverId == serverId }.values.forEach(Composer::dropForwarded)
     }
 
     /** The status sheet of [serverId], over its account screen (closed with it). */
@@ -3257,7 +3301,8 @@ class AppCore(
     /**
      * The account left the signed-in phases (or another user signed in): its search, its open
      * room and account screen, and its images go. The drafts stay for the same user's next
-     * sign-in ([draftsOf]; a sign-out of the user's own drops them, [logout]).
+     * sign-in ([draftsOf]; a sign-out of the user's own drops them, [logout]), without the
+     * messages they were to forward ([dropForwarded]).
      */
     private fun signedOut(entry: AccountEntry) {
         pushCancels.account(entry.serverId)
@@ -3278,6 +3323,8 @@ class AppCore(
                 create = it.create?.takeIf { c -> c.serverId != entry.serverId },
             )
         }
+        // After the room being opened left: it puts no picked message into its composer any more.
+        dropForwarded(entry.serverId)
         avatarEvents.dropAccount(entry.serverId)
         // The facade removed the account's files: nothing downloaded stays, no sound plays on.
         entry.downloads.drop()

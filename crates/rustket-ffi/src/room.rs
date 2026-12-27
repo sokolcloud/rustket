@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 
 use tokio::sync::oneshot;
 
-use crate::account::actions::ActCmd;
+use crate::account::actions::{ActCmd, Flag};
 use crate::account::rooms::{DetailsCmd, PeopleJob, QueueJob, RoomCmd};
 use crate::account::{AccountShared, Cmd, Reply};
 use crate::dto::actions::{MessageAction, WhoReacted};
@@ -439,8 +439,9 @@ impl Room {
     /// before this returns, and keeps its id when it becomes `Sent` or
     /// `Failed`. The text is trimmed and an unclosed code block closed; with
     /// `options.quoting` the permalinks of the quoted messages go before it,
-    /// one line each (the server turns them into quote attachments). The
-    /// limit counts the whole text that goes out.
+    /// one line each (the server turns them into quote attachments), and with
+    /// `options.forwarding` those of the forwarded messages before them; the
+    /// text may be empty then. The limit counts the whole text that goes out.
     ///
     /// Refused, with nothing sent: `InvalidArgument` for an empty text or a
     /// quoted id that is not a sent message shown in this room (not pending,
@@ -451,7 +452,10 @@ impl Room {
     /// accept messages from the user (the header's `send` says why);
     /// `EncryptionRequired` while the header's `send` is `EncryptionRequired`
     /// or `AskUnencrypted`; `MessageTooLong` above the
-    /// server's limit or above 1 MiB of UTF-8 (then with `max` 349,525). The
+    /// server's limit or above 1 MiB of UTF-8 (then with `max` 349,525). With
+    /// `forwarding`: `InvalidArgument` for a message not chosen,
+    /// `Refused { MessageGone }` or `Refused { Encrypted }` for one that is by
+    /// now, `Refused { ForwardRefused }` where this room takes none. The
     /// message still goes out, and settles, when the room is closed meanwhile.
     pub async fn send(&self, text: String, options: SendOptions) -> Result<String, FfiError> {
         let handle = self.handle;
@@ -459,6 +463,7 @@ impl Room {
             handle,
             text,
             quoting: options.quoting,
+            forwarding: options.forwarding,
             also_to_room: options.also_to_room,
             reply,
         })
@@ -923,6 +928,68 @@ impl Room {
     pub async fn follow_thread(&self, message_id: String, follow: bool) -> Result<(), FfiError> {
         let id = message_id;
         self.act(|reply| ActCmd::Follow { id, follow, reply }).await
+    }
+
+    /// Pins (`pin`) or unpins message `message_id` for the whole room, a row
+    /// of this handle. Answers once the server took it, with the message's
+    /// actions as they are then (`Unpin` in place of `Pin`); nothing changes
+    /// before, so a refusal leaves everything as it was. The room's pinned
+    /// messages (`message_list`) are the server's and have it by then. `Ok`
+    /// with nothing sent when the message is pinned (or not) already.
+    /// Refused with the kinds of `message_actions` and `Refused { NotAllowed }`
+    /// when they do not offer it now; the server's refusals as for the other
+    /// actions. A caller that stops waiting does not stop it.
+    pub async fn pin_message(&self, message_id: String, pin: bool) -> Result<(), FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::Flag {
+            id,
+            flag: Flag::Pin,
+            on: pin,
+            reply,
+        })
+        .await
+    }
+
+    /// Stars (`star`) message `message_id` for the user alone, or takes the
+    /// star away; otherwise as `pin_message`. When both are listed (more
+    /// people starred it than a client keeps) what was asked is sent.
+    pub async fn star_message(&self, message_id: String, star: bool) -> Result<(), FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::Flag {
+            id,
+            flag: Flag::Star,
+            on: star,
+            reply,
+        })
+        .await
+    }
+
+    /// Marks the room unread from message `message_id` on, a row of this room
+    /// handle (`subscriptions.unread`). The room list shows it at once, and
+    /// the viewing of every handle open now is over: whatever the host
+    /// reports about them (`set_visible`, `message_shown`), a new message, a
+    /// reconnect or a resume, the room stays unread until it is opened again
+    /// (a new handle) or `mark_read` is called. Leave the room after calling
+    /// this, without waiting for the answer. A failure puts the room back as
+    /// it was, its handles count again. Refused with the kinds of
+    /// `message_actions`, `Refused { NotAllowed }` when they do not offer it
+    /// now (always on a thread handle), `NotConnected` without a client. A
+    /// caller that stops waiting, or `detach`, does not stop it.
+    pub async fn mark_unread(&self, message_id: String) -> Result<(), FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::MarkUnread { id, reply }).await
+    }
+
+    /// Chooses message `message_id`, a row of this handle, to be forwarded:
+    /// a send into another room may name it from now on
+    /// (`SendOptions.forwarding`), also after this handle was detached, until
+    /// the user signs out (the 64 chosen last are kept). Asks the server
+    /// nothing. Refused with the kinds of `message_actions`,
+    /// `Refused { Encrypted }` for an end-to-end encrypted message and
+    /// `Refused { NotAllowed }` when they do not offer `Forward` now.
+    pub async fn forward_message(&self, message_id: String) -> Result<(), FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::Forward { id, reply }).await
     }
 
     /// Opens the room's thread list (`chat.getThreadsList`): the threads

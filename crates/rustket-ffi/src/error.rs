@@ -360,6 +360,12 @@ pub enum Refusal {
     /// not one this app opens (not `https://`, or too long). Sentence: "The
     /// call link is not a secure web address." (`videoconf.bad_url`).
     CallLinkRefused,
+    /// `Account.open_target_for` with `TargetRooms::Forward`, `Room.send`
+    /// with `SendOptions.forwarding`: no message can be forwarded to this
+    /// room (it is encrypted, or not one the user may write in). Nothing was
+    /// sent. Sentence: "Messages can't be forwarded to this room"
+    /// (`quick_switcher.forward_refused`).
+    ForwardRefused,
     /// Another refusal of the server, without a kind of its own;
     /// `Account.delete_own_account` while another deletion runs.
     Other,
