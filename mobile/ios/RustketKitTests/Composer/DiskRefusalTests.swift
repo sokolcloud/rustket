@@ -147,6 +147,31 @@ final class DiskRefusalTests: XCTestCase {
         has("Walnuts\nPecans")
     }
 
+    /// The write that would end it never comes: the file has the text of whoever comes back.
+    func testWhatIsInTheFileAgainNeedsNoWrite() async throws {
+        for failsLate in [false, true] {
+            await start()
+            type("Walnuts")
+            await save()
+            files.refuse(true, [.write])
+            type("Pecans", "r2")
+            if !failsLate { await save() }
+            let gate = failsLate ? files.hold(.bytes) : nil
+            let task = store.save()
+            if failsLate { try await waitUntil("at the disk") { files.isReached } }
+            type("", "r2")
+            composers.sessionEnded()
+            composers.entered()
+            composers.signedIn("alice")
+            gate?.open()
+            await task.value
+            await store.idle()
+            files.refuse(false)
+            has("Walnuts")
+            says(nil)
+        }
+    }
+
     func testAFailedDeletionIsNoReason() async {
         await start()
         type("Walnuts")

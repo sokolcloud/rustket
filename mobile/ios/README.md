@@ -117,7 +117,7 @@ Rules:
   sentence is missing, on Android too.
 - When the server has ended the session, the sign-in page gives the reason, by ear as the title's value, and says nothing
   of what was typed. Android names there the unsent messages and drafts that went with the session
-  (`LoginScreen.lost`). Here that would be false: the core counts its own copies, and `TextStore` keeps the texts for the
+  (`LoginRules.lost`). Here that would be false: the core counts its own copies, and `TextStore` keeps the texts for the
   same person (What was typed survives, below).
 - Known: the picture that iOS keeps for the app switcher can show a user name or a code that stands in
   its field, never a password.
@@ -714,8 +714,9 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
 - **It is written** at most half a second after a change, when the app is not in front any more (`.inactive`, and
   `.background`, whose time lasts until it is written), and around each send. A write takes the texts at its last moment
   (`LatestTexts`), so what may not be on the disk any more is not in a write that has waited.
-- **A disk that refuses** (`TextStore.isRefused`): from the first look, read or write that fails until one succeeds, what is
-  typed lives only in memory, and the composers say so (`ComposerModel.keptNote`). A failed deletion is no reason for that.
+- **A disk that refuses** (`TextStore.isRefused`): from the first look, read or write that fails until one succeeds, or
+  until the file has the text anyway, what is typed lives only in memory, and the composers say so
+  (`ComposerModel.keptNote`). A failed deletion is no reason for that.
   When the app comes to the front a read and a write are tried again, a write also with the next change.
 - **Around a send** the message is written before its call, for which the call waits at most a second: a full or slow disk
   stops no message. A message that the store knows is in one of three states: on its way; failed or waiting; or left
@@ -743,9 +744,9 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   the open room, whichever comes first, and the room's texts leave the file at once. When the write that takes them out
   fails, as on a full disk, the whole file is deleted and the write tried once more; if that fails too, the texts of the
   other rooms are in memory until the next try, and if the deletion fails it is made up for as the others are. What was
-  typed in the encrypted room stays in memory, and `ComposerModel.keptNote` says so. While it is not known whether the room is encrypted nothing new of it
-  is written; what was in the file stays there when it changes hands, as a draft that is sent or a message that comes
-  back (`WrittenTexts`). That a room is less secret than it was counts only by a header taken fresh with `snapshot()`:
+  typed in the encrypted room stays in memory, and `ComposerModel.keptNote` says so. While it is not known whether the
+  room is encrypted nothing new of it is written; what was in the file stays there when it changes hands, as a draft that
+  is sent or a message that comes back (`WrittenTexts`). That a room is less secret than it was counts only by a header taken fresh with `snapshot()`:
   one that comes with a timeline may be older, and `RoomExit` then looks at the room again.
 - **What a person reads.** One sentence stands over the field, and `ComposerNote` says which when several apply: why the
   last message came back; else that the text stays only until the app is closed (`keptNote`: the room is encrypted, or
@@ -790,6 +791,9 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   after the start. The same person who signs in again finds the drafts; for somebody else the file is deleted unseen.
 - Known: when the system kills the app with the field open, the last half second of typing may be gone.
 - Known: a text in a room that is encrypted lives only until the app is closed, as does one of more than 1 MiB.
+- Known: when the disk refuses, only the field says so. A message that waits for the connection, or a draft of a room
+  that is not open and whose file had to go, is lost without a word when the app ends before the disk takes it again. A
+  draft that was in the file and was sent meanwhile is then in its field again.
 
 ## Build
 

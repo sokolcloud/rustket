@@ -299,7 +299,11 @@ final class TextStore {
         opened()
         change()
         // As a rule nothing is new.
-        if let texts = latest.value?.texts, texts == onDisk ?? KeptTexts(user: texts.user) { written = revision }
+        if let texts = latest.value?.texts, texts == onDisk ?? KeptTexts(user: texts.user) {
+            written = revision
+            // Nor is anything in memory only.
+            refuses(false)
+        }
         save()
     }
 
@@ -439,8 +443,8 @@ final class TextStore {
     }
 
     private func notWritten() {
-        // With nothing to keep it was a deletion that failed.
-        if let texts = latest.value?.texts, texts != KeptTexts(user: texts.user) { refuses(true) }
+        // With nothing to keep it was a deletion that failed. What `open()` has called written meanwhile is there.
+        if written < revision, let texts = latest.value?.texts, texts != KeptTexts(user: texts.user) { refuses(true) }
     }
 
     private func refuses(_ on: Bool) {

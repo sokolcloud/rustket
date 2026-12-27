@@ -371,7 +371,7 @@ final class KeptDraftsTests: KeptTextsTestCase {
         let gate = disk.hold(.wrote)
         app.scene(.inactive)
         app.scene(.active)
-        try await waitUntil("the bytes") { disk.holds("Walnuts") }
+        try await waitUntil("the bytes") { disk.isWritten("Walnuts") }
         try room.publish(
             Records.timeline(
                 typing: L10n.mobile_text(text: "x"), version: 50, send: .encryptionRequired(block: .roomUnknown)))
@@ -397,7 +397,7 @@ final class KeptDraftsTests: KeptTextsTestCase {
         try await pause()
         has("pecans", false)
         try publish(Records.header())
-        try await waitUntil("written") { disk.holds("Walnuts, pecans") }
+        try await waitUntil("written") { disk.isWritten("Walnuts, pecans") }
         try publish(asks)
         try await waitUntil("told again") { room.drafts.last == "" }
         try await written()

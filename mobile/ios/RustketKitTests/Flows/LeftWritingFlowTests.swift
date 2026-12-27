@@ -10,7 +10,8 @@ final class LeftWritingFlowTests: WritingFlowTestCase {
         try await mock.answer(.send, .hold)
         write(text)
         try await row(text, .sending)
-        XCTAssertEqual(composer.state, .waiting)
+        // The row can come before the call's answer.
+        try await waitUntil("the send waits") { composer.state == .waiting }
     }
 
     /// On its way until `refuse`: its answer was lost, and the core's question for it is held.
@@ -20,7 +21,8 @@ final class LeftWritingFlowTests: WritingFlowTestCase {
         write(text)
         try await mock.heard(1, "GET", "/api/v1/chat.getMessage")
         try await row(text, .sending)
-        XCTAssertEqual(composer.state, .waiting)
+        // The row can come before the call's answer.
+        try await waitUntil("the send waits") { composer.state == .waiting }
     }
 
     private func refuse() async throws {

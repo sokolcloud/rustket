@@ -54,6 +54,9 @@ final class HeldFiles: TextFiles, @unchecked Sendable {
 
     func holds(_ text: String) -> Bool { bytes.range(of: Data(text.utf8)) != nil }
 
+    /// The same once the new file is in its place: until then a write may still be given up.
+    func isWritten(_ text: String) -> Bool { !names.contains { $0.hasSuffix(".new") } && holds(text) }
+
     func file(_ name: String) -> URL { folder.appendingPathComponent(name) }
 
     func exists(_ server: String) async throws -> Bool { try await pass(.look) ? real.exists(server) : false }

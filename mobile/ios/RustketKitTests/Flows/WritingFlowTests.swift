@@ -24,7 +24,7 @@ final class WritingFlowTests: WritingFlowTestCase {
                 XCTAssertTrue(id == after)
             } else {
                 let id = try await row(text, .sending)
-                XCTAssertEqual(composer.state, .waiting)
+                try await waitUntil("the send waits") { composer.state == .waiting }
                 try await mock.answer(.send, .ok)
                 let after = try await row(text, .sent)
                 XCTAssertTrue(id == after)
