@@ -479,6 +479,8 @@ async fn missing_pictures_do_not_keep_the_window_drawing() {
         d.open_room(&[&url]);
         d.settle(hanging).await;
         let asked = || server.asked(&format!("/file-upload/{what}/")).len();
+        // One that gets no answer may still be on its way.
+        d.until("the request", |_| asked() > 0).await;
         assert_eq!(asked(), 1, "{what}");
         assert_eq!(d.drawn_in(2_000).await, 0, "{what}");
         // Drawn for some other reason it stays quiet too.
