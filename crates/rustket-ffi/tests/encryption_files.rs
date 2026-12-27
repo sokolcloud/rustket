@@ -2374,6 +2374,11 @@ fn a_waiting_file_does_not_go_readable_into_an_encrypted_room() {
     file("b1.bin", "first-one");
     file("b2.bin", "second-one");
     let waiting = file("b3.bin", "plainword");
+    // One that has not left yet is stopped by what the room says in between,
+    // and its place goes to the third too early.
+    wait_until("two on their way as they are", || {
+        mock.requests_to("POST", &media_path()).len() == 2
+    });
     live_setting(&mock, "E2E_Enable_Encrypt_Files", false);
     live_setting(&mock, "E2E_Allow_Unencrypted_Messages", true);
     room_says(&mock, true, 1);

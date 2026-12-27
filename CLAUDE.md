@@ -171,6 +171,9 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
   only in `session::start`, which asks `lifecycle::may_start`. Keep it the one place: a session
   started elsewhere would live through the suspension. Nor does a restored account without a user or
   a token fetch its login options then (the resume does; a host's own request is served).
+- Which message goes out by itself, in what order, when it is tried again and when it is given up is
+  decided only by the core's `send_queue`, for the desktop and the facade (`rooms/sends.rs`): no other
+  path sends a waiting message, and one that may have arrived is looked up first.
 - Whether a text goes into a room plain, encrypted or not at all is decided only by the core's
   `e2e::outgoing::mode` (the facade's `rooms::send_how`, read at each send and retry); an
   encryption that fails fails the send, never a plain fallback. The typed text of an encrypted
