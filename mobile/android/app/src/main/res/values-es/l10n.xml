@@ -761,6 +761,14 @@
     <string name="mobile_room_mark_not_sent">No enviado</string>
     <string name="mobile_room_mark_thread">Mensajes no leídos en hilos</string>
     <string name="mobile_room_mark_unread">Mensajes no leídos</string>
+    <string name="mobile_room_notify_default_now">Por defecto (ahora: %1$s)</string>
+    <string name="mobile_room_notify_mute">Silenciar</string>
+    <string name="mobile_room_notify_off">Desactivadas</string>
+    <string name="mobile_room_notify_on">Notificaciones en esta sala</string>
+    <string name="mobile_room_notify_on_hint">Si se desactivan, ninguno de tus dispositivos avisará de los mensajes de esta sala.</string>
+    <string name="mobile_room_notify_phones">En los teléfonos</string>
+    <string name="mobile_room_notify_unmute">Dejar de silenciar</string>
+    <string name="mobile_room_notify_unsure">No se sabe si el cambio se guardó. Se muestra lo que se sabe ahora de la sala.</string>
     <string name="mobile_rooms_collapsed">Contraído</string>
     <string name="mobile_rooms_expanded">Expandido</string>
     <string name="mobile_rooms_none_match">Ninguna sala de tu lista coincide. Todavía no se pueden buscar personas ni mensajes.</string>
@@ -1040,6 +1048,10 @@
     <string name="room_header_search">Buscar mensajes</string>
     <string name="room_header_threads">Hilos</string>
     <string name="room_panel_add_users">Añadir usuarios</string>
+    <string name="room_panel_alert_all">Todos los mensajes</string>
+    <string name="room_panel_alert_default">Por defecto</string>
+    <string name="room_panel_alert_mentions">Menciones</string>
+    <string name="room_panel_alert_nothing">Nada</string>
     <string name="room_panel_all">Todos</string>
     <string name="room_panel_announcement">Anuncio</string>
     <string name="room_panel_archived">Archivada</string>
@@ -1107,6 +1119,7 @@
     <string name="room_panel_members">Miembros</string>
     <string name="room_panel_members_count">Miembros: %1$s</string>
     <string name="room_panel_mentions">Menciones</string>
+    <string name="room_panel_mute_group_mentions">Silenciar menciones @all y @here</string>
     <string name="room_panel_mute_user">Silenciar usuario</string>
     <string name="room_panel_name">Nombre</string>
     <string name="room_panel_no_files">No hay archivos</string>
@@ -1116,6 +1129,7 @@
     <string name="room_panel_no_results">No se encontraron mensajes</string>
     <string name="room_panel_no_starred">No hay mensajes destacados</string>
     <string name="room_panel_no_threads">No hay hilos</string>
+    <string name="room_panel_not_member">No eres miembro de esta sala</string>
     <string name="room_panel_pinned">Mensajes fijados</string>
     <string name="room_panel_private">Privada</string>
     <string name="room_panel_private_hint">Solo pueden unirse las personas invitadas</string>
@@ -1144,6 +1158,8 @@
     <string name="room_panel_set_leader">Establecer como líder</string>
     <string name="room_panel_set_moderator">Establecer como moderador</string>
     <string name="room_panel_set_owner">Establecer como propietario</string>
+    <string name="room_panel_show_counter">Mostrar contador de no leídos</string>
+    <string name="room_panel_show_mentions">Mostrar insignias de menciones</string>
     <string name="room_panel_size_b">B</string>
     <string name="room_panel_size_gb">GB</string>
     <string name="room_panel_size_kb">KB</string>

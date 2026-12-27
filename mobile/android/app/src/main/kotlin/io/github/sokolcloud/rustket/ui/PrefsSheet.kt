@@ -109,16 +109,16 @@ private fun SwitchLine(label: String, checked: Boolean, inset: Dp, onChange: (Bo
 
 /** One option of a group (put the group in a `selectableGroup`): announced as a radio button, selected or not; at least 48 dp. */
 @Composable
-fun RadioLine(label: String, selected: Boolean, inset: Dp = 24.dp, onSelect: () -> Unit) {
+fun RadioLine(label: String, selected: Boolean, inset: Dp = 24.dp, enabled: Boolean = true, onSelect: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect)
             .padding(horizontal = inset)
             .heightIn(min = 48.dp),
     ) {
-        RadioButton(selected = selected, onClick = null)
+        RadioButton(selected = selected, onClick = null, enabled = enabled)
         Spacer(Modifier.width(16.dp))
         Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(vertical = 12.dp))
     }

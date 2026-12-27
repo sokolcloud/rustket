@@ -3128,7 +3128,8 @@ helpers are the core's `rustket_core::room_details`; the facade's part is
 `dto/details.rs`; favouriting, hiding and leaving a room are
 `account/rooms/room_actions.rs`. Roles, muting, removing and adding
 members and the invite link are Managing a room's people, below; a room's
-settings, archiving and deleting it are A room's settings, below.
+settings, archiving and deleting it are A room's settings, below; the
+user's notification settings of a room are A room's notifications, below.
 
 - `Room.details() -> RoomDetails`: from what the account holds, no
   request, so it answers at once, also offline. `rid`; `name` (as the room
@@ -3142,7 +3143,8 @@ settings, archiving and deleting it are A room's settings, below.
   `None` when empty); `member_count` (the server's `usersCount`, when it
   sent one); the marks `read_only`, `archived`, `encrypted`, `broadcast`;
   `joined` (false for a preview); `favorite`; `dm_username` (the partner of
-  a one-to-one direct message, for `user_card(UserRef.Username …)`); `actions: RoomActions
+  a one-to-one direct message, for `user_card(UserRef.Username …)`);
+  `notifications` (A room's notifications, below); `actions: RoomActions
   { favorite, hide, leave }`, whether each is offered now by the desktop's
   rule (`room_action_allowed`: a member, favourites not turned off by
   `Favorite_Rooms`; leaving a channel or private group with `leave-c` or
@@ -3663,6 +3665,51 @@ action queue of `room_actions.rs`, records in `dto/settings.rs`.
   and the argument errors mean it did not. No name or text
   of a room reaches a log line, an error text or a `Debug` output
   (`RoomSettings` and `RoomSettingsChanges` print only lengths).
+
+#### A room's notifications
+
+The user's own notification settings of a room, the part of the desktop's
+panel (`crates/rustket/src/room/panel/notify.rs`) that concerns a phone. The
+rule, the form and the bodies are the core's `rustket_core::room_notify`
+(the desktop's too); records in `dto/room_notify.rs`, the call in
+`room_actions.rs`.
+
+- `RoomDetails.notifications: RoomNotifications { on, phones,
+  phones_default, mute_group_mentions, show_counter, show_mentions }`,
+  `None` where the desktop does not offer them: a room without a
+  subscription of the user (a preview). Every other room has them, of any
+  type, archived and read-only ones too: the server asks for nothing but
+  the subscription. No request, also offline; they follow
+  `details_digest`. `on` false is the server's `disableNotifications`:
+  nothing on any device, and `RoomRow.muted`. `phones` (`PhoneAlert {
+  Default, All, Mentions, Nothing }`) is the room's own
+  `mobilePushNotifications`; `None` for a value this version does not know:
+  show none as chosen. `phones_default` says what `Default` means now (the
+  account's preference `pushNotifications`, else the server's default),
+  `None` when not known. The room's settings for computers, sound and e-mail
+  are not in the record.
+- `Room.save_notifications(RoomNotificationsChanges)`: each field optional
+  (`None`: keep). At its turn the call is compared with what the account
+  holds, and one `rooms.saveNotification` names only the fields that differ;
+  the server keeps every field not named (`saveNotificationSettings`), so
+  the settings not shown, and a value not known here, stay as they are.
+  Nothing that differs: `Ok` with nothing asked.
+- A write in the room's queue as A room's settings' calls are: in the order
+  made, sent once, answered after the publish that shows it (`details`, the
+  row's `muted`), at the latest 5 seconds after the server's answer, when it
+  is applied to the copy of the subscription the request started from; a
+  newer copy stands and the call answers `Ok`. `NotConnected` with nothing
+  asked while suspended; `Refused { NotAllowed }` in a room the user is not
+  in, and for the server's `error-invalid-subscription`; `UnknownRoom` when
+  the user left the room meanwhile; the other errors and what they say of the
+  change as there.
+- Changes for hosts: the call, the records and the field
+  `RoomDetails.notifications` are new. The Android app shows them
+  (`mobile/android/README.md`, Room notifications); the iPhone app has no
+  screen for them yet.
+- A push that was on its way when its room was muted is still shown:
+  `push_note` reads a push by the config alone, without a session and
+  without the account's rooms, so it does not know which are muted.
 
 #### Suggestions while typing
 
@@ -6918,6 +6965,7 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `calls.rs` | Video calls (the video slice): a card per state for reported rows only, in a room and as a thread's parent, one request per row, the row's revision and its unchanged system line; no request for a hidden handle or a saved row; twenty rows within the budget; a passing failure repeated; the room's event, a failure inside the server that leaves the card; a reconnect, a resume and a room opened again asking about running calls; a call of another room, an answer about another call, an over-long id and a plain message with a block; direct calls (join, again, back, a block); a thousand people with long names; `RoomHeader.video_call` by setting, permission, room state and both block marks, in a preview; the options asked once, kept, forgotten when the server's apps change and at a resume, each provider code asked again at every call; a start that asks for the provider first and rings nobody, its failures, one per room, a caller that leaves, a suspension, a sign-out or a room closed to calls during the wait; the addresses of a join, a refusal without a reason told apart by the call, one join per call, a suspension and a sign-out; no address in a log line, snapshot, error or `Debug`, a call's id only escaped; `live.rs` `live_video_call_without_provider` |
 | `moderation.rs` | Reports and blocks (the reports slice): the menu's `Report`/`ReportUser` by the core's rule and `report_max_chars`; one request each for a message, its author and the card's user, with the id and the trimmed description (the bound inclusive in characters); refusals with nothing sent (empty and over-long descriptions, ids, the user's own message and id, a system message, an unknown row, another room's message, a room message on a thread's handle); a second report of the same target in flight refused (a user from a message and from the card one target); a Kotlin cancellation that does not stop a report; a sign-out answering a running report `NotSignedIn` and the target free after signing in again; a suspension (`NotConnected`, nothing sent); the server's refusals by code against a lost answer and a 502; no description in a flushed log line, an error text or a `Debug`; the card's `block` and `can_report` (the user's own card, another room, no room); block and unblock by `im.blockUser` and, before 8.6, the methods (answered once the subscription shows it, a second block joining the first, the 5-second rule's settle); a failed block (`error-invalid-room` as `NotAllowed`, by REST and by the method) changing nothing; no offer in a direct room whose record has not come (of two or three) or for an id its `uids` lacks, `member_action` refused with nothing sent; `MessageRow.collapsed` on room and thread rows by the stream (`IgnoredAuthor`, `BlockedAuthor`, its revision, own and system rows, blocked by the partner); `live.rs` `live_report_and_block` |
 | `block_person.rs` | Blocking a person from a card of any room: what the card offers (a room of three people is not theirs, the permission, the user's own card); the ignoring, then the block, each answered once the state shows it, a second tap joining; the direct room made with the present user name and its members checked, then hidden while it is empty; every way to end halfway and the next call that finishes it; the methods before 8.6; a caller that leaves, a sign-out between the steps |
+| `room_notify.rs` | A room's notification settings: what the subscription holds shown, an unknown value as none and the account's default beside; a save naming only the fields that differ, nothing asked when none does; refusals, an answer cut off and a server error each with its error and the settings unchanged; a change from elsewhere during a call standing; calls in the order made; the room left meanwhile; a suspension meanwhile |
 | `settings.rs` | A room's settings: what is offered and locked by role (owner, moderator, plain member, an administrator) and room (a channel, a private group, a direct message, a team's main room, a broadcast room, a default room, an archived room, a topic the facade shows cut), with nothing asked; each field alone and several together (the request's body, the answer only after the stream's room and, for the name and the type, the subscription; `settings` showing it; a type change keeping the handle); nothing sent for an unchanged field, a value the facade shows normalised, a locked field with its value, no field; a locked field that differs, archiving and deleting not offered, bad names and texts over the bounds refused with nothing asked; the dev server's refusals by code (`tests/fixtures/f11/`: name taken, name invalid, not allowed, not authorized, a room gone), a rate limit, a 500 without its text, an answer lost after the request (asked once), a connection never made (`NotConnected`, nothing sent); archive and unarchive (out of the room list and back, the handle going on); a delete ending every handle of the room once with `Gone` before its answer; the 5-second bound applying the change (also a delete) and a newer copy standing; the room's queue (a save behind a favourite, two archivings sharing one request, a delete behind them, a second save with nothing left to send); a Kotlin cancellation; a suspension and a sign-out |
 | `commands.rs` | `Room.run_command` (the input slice): a built-in command run as the desktop runs it (the list loaded once, `commands.run` with the name in lower case and without its slash, the parameters trimmed, the room, a fresh 17-character trigger id; the call answering only after the server, held behind the gate), on a thread's handle with `tmid`; every refusal with nothing sent (not a command, over 1 MiB, over the server's limit, unknown, an app's, without the permission, a 300-byte name, a read-only and an encrypted room, `detach`; an encrypted room whose server allows unencrypted messages and a room known only by its subscription, both `EncryptionRequired`; a room encrypted while the call waits for the list, `EncryptionRequired` at its turn; a thread's handle after threads were turned off, `Refused { ThreadsOff }`); the list loaded on demand, an empty list and a failed load as the call's error and tried again at once, a suggestion's load waited for; the server's refusals by code with no server text and no parameter in an error or a log line; a Kotlin cancellation that does not stop the command; two calls on one room in turn while another room's runs; a sign-out (`NotSignedIn` for a running, a queued and a list-waiting call) and a suspension (`NotConnected` for the queued call, the running one answered as usual) |
 | `suggest.rs` | `Room.suggest` and `apply_suggestion` (the input slice): each trigger at a cursor in UTF-16 units with non-ASCII text before it and inside a surrogate pair; `/` only at the text's start; the local answer with nothing loaded (`pending`, one load for many calls) and after the load (the core's ranking, `@all`/`@here` by the room's rule, real names); `ask_server` merging the server's users and rooms without duplicates, cut to ten; a cancelled call (its query dropped, the load still kept); a failed members load tried again after the 15-second pause, an empty list kept five minutes; a call parked for one room's members not answered by another room's load; at most 64 rooms' members kept; the commands by permission, their retry pause and their i18n keys apart (`hint_key`, `subtitle_key`); emoji with the server's own first; a long room name that takes none of the ten places; nothing where the composer may not send; a direct message's members by its type; a thread suggesting for its room; the bounds; a sign-out (waiting calls `NotSignedIn`, a load in flight dropped, nothing kept for the next login) and a suspension (`NotConnected`, a query in flight dropped); no text in a log line or `Debug` |

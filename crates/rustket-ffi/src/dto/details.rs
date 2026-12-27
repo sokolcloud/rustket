@@ -84,6 +84,10 @@ pub struct RoomDetails {
     /// For a one-to-one direct message: the other user's user name (at most
     /// 255 bytes), for `Account.user_card`. `None` otherwise.
     pub dm_username: Option<String>,
+    /// The user's notification settings of the room, `None` where they are
+    /// not offered (a preview, a room the user is not in);
+    /// `Room.save_notifications` changes them.
+    pub notifications: Option<super::room_notify::RoomNotifications>,
     /// Which room actions are offered now.
     pub actions: RoomActions,
 }
@@ -104,6 +108,7 @@ impl fmt::Debug for RoomDetails {
             .field("broadcast", &self.broadcast)
             .field("joined", &self.joined)
             .field("favorite", &self.favorite)
+            .field("notifications", &self.notifications)
             .field("actions", &self.actions)
             .finish_non_exhaustive()
     }
@@ -174,6 +179,7 @@ pub(crate) fn details(ws: &Workspace, url: &ServerUrl, rid: &str, real_names: bo
             joined: false,
             favorite: false,
             dm_username: None,
+            notifications: None,
             actions: RoomActions {
                 favorite: false,
                 hide: false,
@@ -233,6 +239,7 @@ pub(crate) fn details(ws: &Workspace, url: &ServerUrl, rid: &str, real_names: bo
         dm_username: partner
             .filter(|u| u.len() <= MAX_ID_LEN)
             .map(|u| shown_label(u).into_owned()),
+        notifications: super::room_notify::notifications(ws, rid),
         actions: RoomActions {
             favorite: allowed(RoomAction::Favorite(true)),
             hide: allowed(RoomAction::Hide),

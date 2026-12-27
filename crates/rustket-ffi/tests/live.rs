@@ -4102,6 +4102,104 @@ fn live_room_settings() {
     assert_eq!(logout(&alice), Ok(()));
 }
 
+/// A room's notification settings on the dev server, as alice in a channel
+/// of her own (named `notify-`): each changed, seen in `details` when the
+/// call returns and in the server's own subscription, and set back; the
+/// settings for computers and e-mail, set before, are as they were.
+#[test]
+fn live_room_notifications() {
+    use rustket_ffi::{PhoneAlert, RoomNotificationsChanges};
+    let Some(server) = server() else { return };
+    let suffix = rocketchat::ids::random_id_len(10).to_lowercase();
+    let alice_rest = Rest::login(&server, "alice");
+    let name = format!("notify-{suffix}");
+    let created = block(
+        "channels.create",
+        alice_rest
+            .0
+            .channels_create(&rocketchat::rest::CreateRoom::new(name.clone())),
+    )
+    .unwrap_or_else(|e| panic!("channels.create: {e}"));
+    let guard = alice_rest.guard(created.id, name);
+    let rid = guard.rid.clone();
+    block(
+        "rooms.saveNotification",
+        alice_rest.0.post_ok(
+            "rooms.saveNotification",
+            &serde_json::json!({"roomId": rid, "notifications": {
+                "desktopNotifications": "nothing", "emailNotifications": "mentions",
+                "audioNotificationValue": "none"
+            }}),
+        ),
+    )
+    .unwrap_or_else(|e| panic!("rooms.saveNotification: {e}"));
+    let device = Device::new(&server, "live-room-notifications");
+    let (alice, _rec) = device.signed_in("alice");
+    let (room, _obs) = open(&alice, &rid);
+    let shown = || {
+        let r = room.clone();
+        call("details", async move { r.details().await })
+            .unwrap()
+            .notifications
+            .expect("offered")
+    };
+    let save = |changes: RoomNotificationsChanges| {
+        let r = room.clone();
+        call("save_notifications", async move {
+            r.save_notifications(changes).await
+        })
+    };
+    let on_server = || {
+        block(
+            "subscriptions.getOne",
+            alice_rest.0.get::<serde_json::Value>(
+                "subscriptions.getOne",
+                &rocketchat::rest::Query::new().push("roomId", &rid),
+            ),
+        )
+        .unwrap()["subscription"]
+            .clone()
+    };
+    let before = shown();
+    assert!(
+        before.on && before.show_counter && before.show_mentions,
+        "{before:?}"
+    );
+    assert_eq!(before.phones, Some(PhoneAlert::Default));
+    assert!(before.phones_default.is_some());
+    let changed = RoomNotificationsChanges {
+        on: Some(false),
+        phones: Some(PhoneAlert::Mentions),
+        mute_group_mentions: Some(true),
+        show_counter: Some(false),
+        show_mentions: Some(false),
+    };
+    assert_eq!(save(changed), Ok(()));
+    let now = shown();
+    assert!(!now.on && now.mute_group_mentions && !now.show_counter && !now.show_mentions);
+    assert_eq!(now.phones, Some(PhoneAlert::Mentions));
+    let sub = on_server();
+    assert_eq!(sub["disableNotifications"], true, "{sub}");
+    assert_eq!(sub["mobilePushNotifications"], "mentions");
+    assert_eq!(sub["mobilePrefOrigin"], "subscription");
+    let back = RoomNotificationsChanges {
+        on: Some(true),
+        phones: Some(PhoneAlert::Default),
+        mute_group_mentions: Some(false),
+        show_counter: Some(true),
+        show_mentions: Some(true),
+    };
+    assert_eq!(save(back), Ok(()));
+    assert_eq!(shown(), before);
+    let sub = on_server();
+    assert_ne!(sub["mobilePrefOrigin"], "subscription", "{sub}");
+    assert_eq!(sub["desktopNotifications"], "nothing");
+    assert_eq!(sub["emailNotifications"], "mentions");
+    assert_eq!(sub["audioNotificationValue"], "none");
+    room.detach();
+    assert_eq!(logout(&alice), Ok(()));
+}
+
 /// Proves that the data a real account saves for offline reading (its rooms
 /// and the messages of a room it read) is written while it is live and is
 /// gone from the device when `logout` returns.

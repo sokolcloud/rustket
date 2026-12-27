@@ -752,6 +752,14 @@
     <string name="mobile_room_mark_not_sent">Not sent</string>
     <string name="mobile_room_mark_thread">Unread messages in threads</string>
     <string name="mobile_room_mark_unread">Unread messages</string>
+    <string name="mobile_room_notify_default_now">Default (now: %1$s)</string>
+    <string name="mobile_room_notify_mute">Mute</string>
+    <string name="mobile_room_notify_off">Off</string>
+    <string name="mobile_room_notify_on">Notifications in this room</string>
+    <string name="mobile_room_notify_on_hint">When off, no message of this room is announced on any of your devices.</string>
+    <string name="mobile_room_notify_phones">On phones</string>
+    <string name="mobile_room_notify_unmute">Unmute</string>
+    <string name="mobile_room_notify_unsure">It is not known whether the change was saved. You see what is known of the room now.</string>
     <string name="mobile_rooms_collapsed">Collapsed</string>
     <string name="mobile_rooms_expanded">Expanded</string>
     <string name="mobile_rooms_none_match">No room in your list matches. People and messages cannot be searched yet.</string>
@@ -1018,6 +1026,10 @@
     <string name="room_header_search">Search messages</string>
     <string name="room_header_threads">Threads</string>
     <string name="room_panel_add_users">Add users</string>
+    <string name="room_panel_alert_all">All messages</string>
+    <string name="room_panel_alert_default">Default</string>
+    <string name="room_panel_alert_mentions">Mentions</string>
+    <string name="room_panel_alert_nothing">Nothing</string>
     <string name="room_panel_all">All</string>
     <string name="room_panel_announcement">Announcement</string>
     <string name="room_panel_archived">Archived</string>
@@ -1082,6 +1094,7 @@
     <string name="room_panel_members">Members</string>
     <string name="room_panel_members_count">Members: %1$s</string>
     <string name="room_panel_mentions">Mentions</string>
+    <string name="room_panel_mute_group_mentions">Mute @all and @here mentions</string>
     <string name="room_panel_mute_user">Mute user</string>
     <string name="room_panel_name">Name</string>
     <string name="room_panel_no_files">No files</string>
@@ -1091,6 +1104,7 @@
     <string name="room_panel_no_results">No messages found</string>
     <string name="room_panel_no_starred">No starred messages</string>
     <string name="room_panel_no_threads">No threads</string>
+    <string name="room_panel_not_member">You are not a member of this room</string>
     <string name="room_panel_pinned">Pinned messages</string>
     <string name="room_panel_private">Private</string>
     <string name="room_panel_private_hint">Only invited people can join</string>
@@ -1119,6 +1133,8 @@
     <string name="room_panel_set_leader">Set as leader</string>
     <string name="room_panel_set_moderator">Set as moderator</string>
     <string name="room_panel_set_owner">Set as owner</string>
+    <string name="room_panel_show_counter">Show unread counter</string>
+    <string name="room_panel_show_mentions">Show mention badges</string>
     <string name="room_panel_size_b">B</string>
     <string name="room_panel_size_gb">GB</string>
     <string name="room_panel_size_kb">KB</string>

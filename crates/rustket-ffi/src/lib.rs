@@ -101,6 +101,7 @@ pub use dto::room_list::{
     BadgeVariant, FoldedMark, Indicator, PreviewKind, RoomKind, RoomListPrefs, RoomListSnapshot,
     RoomPreview, RoomRow, RoomSection, RoomSort, SectionKind, UnsentMark,
 };
+pub use dto::room_notify::{PhoneAlert, RoomNotifications, RoomNotificationsChanges};
 pub use dto::search::{
     LinkTarget, MessagePlace, MessageSearchSnapshot, Reveal, SearchClosedReason, SearchGroup,
     SearchHit, SearchPage, SearchPhase, SearchStop,

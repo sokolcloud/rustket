@@ -9,6 +9,8 @@ import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.RoomDetails
 import io.github.sokolcloud.rustket.ffi.RoomEncryption
 import io.github.sokolcloud.rustket.ffi.RoomKind
+import io.github.sokolcloud.rustket.ffi.RoomNotifications
+import io.github.sokolcloud.rustket.ffi.RoomNotificationsChanges
 import io.github.sokolcloud.rustket.ffi.VideoCallOffer
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -49,20 +51,26 @@ enum class DetailsEntry {
     FILES,
     THREADS,
     SEARCH,
+    NOTIFICATIONS,
 }
 
 /**
  * The details screen's state: the room's record as the facade last answered it ([details], null
  * before the first answer), [error] the reading's failure (with Retry), [busy] the action running
  * on the room (from this screen or another), [failure] the sentence of this screen's last action
- * that failed, where the screen shows it itself (the room list's sheet: a notice would be under it).
+ * that failed, where the screen shows it itself (the room list's sheet: a notice would be under it),
+ * [pending] the changes of the room's notification settings on their way.
  */
 data class DetailsState(
     val details: RoomDetails? = null,
     val error: LocalizedText? = null,
     val busy: RoomAction? = null,
     val failure: LocalizedText? = null,
+    val pending: RoomNotificationsChanges = RoomNotificationsChanges(),
 ) {
+    /** The room's notification settings as shown: what it holds with the changes on their way; null where they are not offered. */
+    val notifications: RoomNotifications? get() = details?.notifications?.let { NotifyRules.over(it, pending) }
+
     // The room's name and texts are never written out.
     override fun toString(): String = "DetailsState(details=${details != null}, error=${error != null}, busy=$busy, failure=${failure != null})"
 }
@@ -99,7 +107,8 @@ object DetailsRules {
      * header's offer, also one that is not available now), the members (not of a one-to-one direct message),
      * the pinned and starred messages, the mentions (not in a direct message, of two or more),
      * the files, and the thread list and the search where the room's top bar has them
-     * ([threads], [search]). A preview has them all: a public room's stars and mentions exist.
+     * ([threads], [search]), a preview too: a public room's stars and mentions exist; then the
+     * notification settings where the facade offers them (not in a preview).
      */
     fun entries(d: RoomDetails, threads: Boolean, search: Boolean, call: VideoCallOffer?): List<DetailsEntry> = buildList {
         if (call != null) add(DetailsEntry.CALL)
@@ -110,6 +119,7 @@ object DetailsRules {
         add(DetailsEntry.FILES)
         if (threads) add(DetailsEntry.THREADS)
         if (search) add(DetailsEntry.SEARCH)
+        if (d.notifications != null) add(DetailsEntry.NOTIFICATIONS)
     }
 
     /** The screen an entry puts over the details, null for one of the room's own screens. */
@@ -119,6 +129,7 @@ object DetailsRules {
         DetailsEntry.STARRED -> PanelKind.STARRED
         DetailsEntry.MENTIONS -> PanelKind.MENTIONS
         DetailsEntry.FILES -> PanelKind.FILES
+        DetailsEntry.NOTIFICATIONS -> PanelKind.NOTIFICATIONS
         DetailsEntry.CALL, DetailsEntry.THREADS, DetailsEntry.SEARCH -> null
     }
 
@@ -253,6 +264,7 @@ object DetailsRules {
         PanelKind.DETAILS -> text("room_panel.room_info")
         PanelKind.ADD_PEOPLE -> text("room_panel.add_users")
         PanelKind.EDIT -> text("room_panel.room_settings")
+        PanelKind.NOTIFICATIONS -> text("settings.notifications")
     }
 
     /** The facade's list of a message list's screen, null for the other screens. */
@@ -352,6 +364,11 @@ object DetailsRules {
  * [actionScope] (the app's): it ends and does its follow-up also when this model has been closed
  * meanwhile. [failureInPlace]: a failure is the screen's own line ([DetailsState.failure]) while
  * the model is open, a notice once it is closed. [close] ends it.
+ *
+ * [notify] changes the room's notification settings, shown at once ([DetailsState.notifications])
+ * and sent by [save] in their turn ([notifyGate]), in [actionScope] too: [save] asks its argument
+ * what is left to send, sends it and reads the details after it. One that failed is taken back
+ * with its sentence.
  */
 class RoomDetailsModel(
     val key: OpenRoom,
@@ -365,6 +382,8 @@ class RoomDetailsModel(
     private val actionScope: CoroutineScope = scope,
     private val gate: RoomActionGate = RoomActionGate(),
     private val failureInPlace: Boolean = false,
+    private val notifyGate: NotifyGate = NotifyGate(),
+    private val save: suspend (turn: suspend () -> RoomNotificationsChanges?) -> RoomDetails? = { null },
 ) : PanelModel {
     private val lock = Any()
     private val stateFlow = MutableStateFlow(DetailsState())
@@ -380,7 +399,10 @@ class RoomDetailsModel(
     @Volatile
     var position: Pair<Int, Int> = 0 to 0
 
+    private val watcher = NotifyGate.Watcher(::settingsChanged)
+
     init {
+        notifyGate.watch(key, watcher)
         scope.launch { gate.busy(key).collect { b -> stateFlow.update { it.copy(busy = b) } } }
         scope.launch {
             digests.collect { digest ->
@@ -445,21 +467,67 @@ class RoomDetailsModel(
                 done(action)
             } else {
                 log("room action failed: ${failed.javaClass.simpleName}")
-                val sentence = DetailsRules.failure(failed, action)
-                val shown = failureInPlace && synchronized(lock) {
-                    if (!closed) stateFlow.update { it.copy(failure = sentence) }
-                    !closed
-                }
-                if (!shown) post(sentence)
+                say(DetailsRules.failure(failed, action))
                 // The state tells what happened: the favourite's row follows it.
                 reload()
             }
         }
     }
 
-    override fun close() = synchronized(lock) {
-        closed = true
-        reads++
-        scope.cancel()
+    /** Changes the room's notification settings; nothing where they are not offered. */
+    fun notify(changes: RoomNotificationsChanges) {
+        synchronized(lock) {
+            if (closed || stateFlow.value.details?.notifications == null) return
+            stateFlow.update { it.copy(failure = null) }
+        }
+        val ticket = notifyGate.begin(key, changes)
+        actionScope.launch {
+            var fresh: RoomDetails? = null
+            val failed = try {
+                fresh = save(ticket::turn)
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e
+            } finally {
+                // Every way out: what is shown is what the room holds.
+                ticket.end(fresh)
+            }
+            if (failed != null) {
+                log("room notifications failed: ${failed.javaClass.simpleName}")
+                say(NotifyRules.failure(failed))
+                reload()
+            }
+        }
+    }
+
+    /** [NotifyGate.Watcher]: another screen's changes of this room too. */
+    private fun settingsChanged(pending: RoomNotificationsChanges, fresh: RoomDetails?) {
+        synchronized(lock) {
+            if (closed) return
+            stateFlow.update { if (fresh == null) it.copy(pending = pending) else it.copy(pending = pending, details = fresh, error = null) }
+            // A change made elsewhere since [fresh] was read is not lost.
+            if (fresh != null) reload()
+        }
+    }
+
+    /** A failure's sentence: the screen's own line while it is open and shows them, else a notice. */
+    private fun say(sentence: LocalizedText) {
+        val shown = failureInPlace && synchronized(lock) {
+            if (!closed) stateFlow.update { it.copy(failure = sentence) }
+            !closed
+        }
+        if (!shown) post(sentence)
+    }
+
+    override fun close() {
+        // Before [lock]: the gate calls the model under its own.
+        notifyGate.unwatch(key, watcher)
+        synchronized(lock) {
+            closed = true
+            reads++
+            scope.cancel()
+        }
     }
 }

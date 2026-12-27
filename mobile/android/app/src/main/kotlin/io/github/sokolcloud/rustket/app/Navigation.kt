@@ -57,6 +57,8 @@ enum class PanelKind {
     ADD_PEOPLE,
     /** The room's settings form ("Edit"), over the details. */
     EDIT,
+    /** The room's notification settings, over the details (whose model it shares). */
+    NOTIFICATIONS,
 }
 
 /**

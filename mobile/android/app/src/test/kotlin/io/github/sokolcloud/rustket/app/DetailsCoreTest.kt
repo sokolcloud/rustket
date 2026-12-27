@@ -9,9 +9,11 @@ import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.MessageListKind
 import io.github.sokolcloud.rustket.ffi.NameCheck
 import io.github.sokolcloud.rustket.ffi.NewRoom
+import io.github.sokolcloud.rustket.ffi.PhoneAlert
 import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.Reveal
 import io.github.sokolcloud.rustket.ffi.RoomClosedReason
+import io.github.sokolcloud.rustket.ffi.RoomNotificationsChanges
 import io.github.sokolcloud.rustket.ffi.RoomObserver
 import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.ffi.SearchPage
@@ -469,6 +471,69 @@ class DetailsCoreTest {
         core.closeRoomSheet()
         waitUntil("T detached") { sheetRooms["T"]!!.calls.contains("detach") }
         assertEquals(1, sheetRooms["T"]!!.calls.count { it == "detach" })
+    }
+
+    /**
+     * "Mute" in the room list's sheet: shown at once, sent on a handle of its own, so that a change
+     * waiting behind another goes out also when the sheet was closed meanwhile; a refusal is taken
+     * back and said, in the sheet while it is open, else as a notice.
+     */
+    @Test
+    fun muteFromTheSheetOutlivesIt() = runBlocking<Unit> {
+        val id = signedIn()
+        val fake = FakeRoom().apply { roomId = "S" }
+        sheetRooms["S"] = fake
+        var held = roomNotifications()
+        fake.detailsAnswer = { roomDetails(notifications = held) }
+        val sent = CopyOnWriteArrayList<RoomNotificationsChanges>()
+        val gate = CompletableDeferred<Unit>()
+        fake.notifyAnswer = { c ->
+            sent += c
+            if (sent.size == 1) gate.await()
+            held = NotifyRules.over(held, c)
+        }
+        core.openRoomSheet(id, row("S"))
+        val sheet = core.roomSheet.await("the sheet") { it != null }!!
+        val m = sheet.model
+        val shown = m.state.await("read") { it.details != null }.notifications!!
+        assertEquals(text("mobile.room_notify.mute"), NotifyRules.menuLabel(shown))
+        m.notify(NotifyRules.menuChange(shown))
+        assertFalse(m.state.value.notifications!!.on)
+        assertEquals(text("mobile.room_notify.unmute"), NotifyRules.menuLabel(m.state.value.notifications!!))
+        waitUntil("asked") { sent.size == 1 }
+        m.notify(RoomNotificationsChanges(phones = PhoneAlert.MENTIONS))
+        core.closeRoomSheet()
+        gate.complete(Unit)
+        waitUntil("both sent") { sent.size == 2 }
+        assertEquals(listOf(RoomNotificationsChanges(on = false), RoomNotificationsChanges(phones = PhoneAlert.MENTIONS)), sent.toList())
+        // Each handle opened is detached: the sheet's and one for each change.
+        waitUntil("detached") { fake.calls.count { it == "detach" } == 3 }
+        assertEquals(3, sheetOpens.get())
+
+        fake.notifyAnswer = { throw FfiException.Refused(Refusal.NOT_ALLOWED) }
+        core.openRoomSheet(id, row("S"))
+        val next = core.roomSheet.await("the next sheet") { it != null }!!
+        next.model.state.await("read") { it.notifications?.on == false }
+        next.model.notify(RoomNotificationsChanges(on = true))
+        next.model.state.await("said") { it.failure == text("admin.not_allowed") && it.notifications?.on == false }
+        assertEquals(0, said(text("admin.not_allowed")))
+    }
+
+    /** The page is part of the details (their model): Back returns to them; restored, it is there again. */
+    @Test
+    fun theNotificationsOpenOverTheDetails() = runBlocking<Unit> {
+        val id = signedIn()
+        val key = OpenRoom(id, "A")
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        onScreen(id, "A")
+        room("A").detailsAnswer = { roomDetails(notifications = roomNotifications()) }
+        core.openDetails(key)
+        details(key).state.await("read") { it.notifications != null }
+        core.openPanel(key, DetailsRules.panel(DetailsEntry.NOTIFICATIONS)!!)
+        assertEquals(Screen.Panel(id, "A", PanelKind.NOTIFICATIONS), screen())
+        assertEquals(setOf(PanelKey(key, PanelKind.DETAILS)), core.panels.value.keys)
+        core.back(screen())
+        assertEquals(Screen.Panel(id, "A", PanelKind.DETAILS), screen())
     }
 
     @Test

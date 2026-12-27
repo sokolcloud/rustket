@@ -24,6 +24,7 @@ import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.Reveal
 import io.github.sokolcloud.rustket.ffi.Room
 import io.github.sokolcloud.rustket.ffi.RoomClosedReason
+import io.github.sokolcloud.rustket.ffi.RoomNotificationsChanges
 import io.github.sokolcloud.rustket.ffi.RoomObserver
 import io.github.sokolcloud.rustket.ffi.RoomSettings
 import io.github.sokolcloud.rustket.ffi.RoomSettingsChanges
@@ -183,6 +184,9 @@ interface RoomHandle {
     /** Favourites ([on]) or unfavourites the room (`Room.set_favorite`); answers once the room list shows it. */
     suspend fun setFavorite(on: Boolean)
 
+    /** Changes the user's notification settings of the room (`Room.save_notifications`); answers once [details] shows it. */
+    suspend fun saveNotifications(changes: RoomNotificationsChanges)
+
     /** Hides the room (`Room.hide`); answers once it is out of the room list. */
     suspend fun hide()
 
@@ -321,6 +325,8 @@ class FfiRoomHandle(private val room: Room) : RoomHandle {
     override suspend fun members(query: MembersQuery): MembersPage = room.members(query)
 
     override suspend fun setFavorite(on: Boolean) = room.setFavorite(on)
+
+    override suspend fun saveNotifications(changes: RoomNotificationsChanges) = room.saveNotifications(changes)
 
     override suspend fun hide() = room.hide()
 

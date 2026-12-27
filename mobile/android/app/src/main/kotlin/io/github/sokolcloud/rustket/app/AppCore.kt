@@ -17,8 +17,10 @@ import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.LoginService
 import io.github.sokolcloud.rustket.ffi.MessagePlace
 import io.github.sokolcloud.rustket.ffi.PushNote
+import io.github.sokolcloud.rustket.ffi.RoomDetails
 import io.github.sokolcloud.rustket.ffi.RoomKind
 import io.github.sokolcloud.rustket.ffi.RoomListPrefs
+import io.github.sokolcloud.rustket.ffi.RoomNotificationsChanges
 import io.github.sokolcloud.rustket.ffi.RoomRow
 import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.ffi.SearchBlock
@@ -449,6 +451,9 @@ class AppCore(
     private val leaving = HashSet<OpenRoom>()
     /** The rooms' actions under way (one at a time per room, whichever screen started it). */
     private val roomActions = RoomActionGate()
+
+    /** The changes of rooms' notification settings under way (the details' page, the room list's sheet). */
+    private val notifyGate = NotifyGate()
     private val roomSheetFlow = MutableStateFlow<RoomSheet?>(null)
     /** The user's card open as a sheet ([openCard]). */
     private val cardFlow = MutableStateFlow<UserCardModel?>(null)
@@ -1544,6 +1549,8 @@ class AppCore(
                 log = log,
                 actionScope = scope,
                 gate = roomActions,
+                notifyGate = notifyGate,
+                save = { turn -> saveNotifications(room, turn) },
             )
             PanelKind.FILES -> RoomFiles(
                 room,
@@ -1599,7 +1606,8 @@ class AppCore(
                     }
                 }
             }
-            PanelKind.PINNED, PanelKind.STARRED, PanelKind.MENTIONS -> null
+            // The notification settings are part of the details: their model is the details'.
+            PanelKind.PINNED, PanelKind.STARRED, PanelKind.MENTIONS, PanelKind.NOTIFICATIONS -> null
         }
     }
 
@@ -1687,6 +1695,28 @@ class AppCore(
     }
 
     /**
+     * Saves a change of [room]'s notification settings in its [turn] and reads the details after
+     * it (null: nothing left to send, or they could not be read), on a handle opened for it alone:
+     * the screens of the room closing meanwhile do not take a waiting change with them.
+     */
+    private suspend fun saveNotifications(room: OpenRoom, turn: suspend () -> RoomNotificationsChanges?): RoomDetails? {
+        val entry = entry(room.serverId) ?: throw FfiException.NotSignedIn()
+        val handle = startCalls.openRoom(entry.account, room.rid, io.github.sokolcloud.rustket.RoomFlows())
+        try {
+            val changes = turn() ?: return null
+            handle.saveNotifications(changes)
+            return try {
+                handle.details()
+            } catch (e: FfiException) {
+                log("room details failed: ${e.javaClass.simpleName}")
+                null
+            }
+        } finally {
+            handle.detach()
+        }
+    }
+
+    /**
      * The facade carried out [action] of [room]: a hidden, left or deleted room's screens close (the
      * room under it on the stack shows, else the room list; after a leave or a delete the facade
      * ends its handles too), the room list's sheet of it closes; then the room's end is no longer one's own leave.
@@ -1766,6 +1796,8 @@ class AppCore(
             gate = roomActions,
             // The sheet covers the notices: a failure is its own line while it is open.
             failureInPlace = true,
+            notifyGate = notifyGate,
+            save = { turn -> saveNotifications(room, turn) },
         )
         val sheet = RoomSheet(room, row.name, model, handle)
         roomSheetFlow.value = sheet

@@ -207,8 +207,9 @@ private fun RoomTextField(
     )
 }
 
+/** A switch of a room's settings; not [open]: disabled, [locked]: with its lock mark. */
 @Composable
-private fun SettingSwitch(label: String, help: String?, checked: Boolean, open: Boolean, locked: Boolean, lockedText: String, onChange: (Boolean) -> Unit) {
+internal fun SettingSwitch(label: String, help: String?, checked: Boolean, open: Boolean, locked: Boolean = false, lockedText: String = "", onChange: (Boolean) -> Unit) {
     val enabled = open && !locked
     Row(
         verticalAlignment = Alignment.CenterVertically,

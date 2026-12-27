@@ -13,14 +13,16 @@ import io.github.sokolcloud.rustket.ffi.JoinOffer
 import io.github.sokolcloud.rustket.ffi.MentionRef
 import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.MessageRow
+import io.github.sokolcloud.rustket.ffi.PhoneAlert
 import io.github.sokolcloud.rustket.ffi.ReactionStub
 import io.github.sokolcloud.rustket.ffi.RichText
 import io.github.sokolcloud.rustket.ffi.RoomActions
 import io.github.sokolcloud.rustket.ffi.RoomDetails
-import io.github.sokolcloud.rustket.ffi.RoomHeader
 import io.github.sokolcloud.rustket.ffi.RoomEncryption
+import io.github.sokolcloud.rustket.ffi.RoomHeader
 import io.github.sokolcloud.rustket.ffi.RoomKeyState
 import io.github.sokolcloud.rustket.ffi.RoomKind
+import io.github.sokolcloud.rustket.ffi.RoomNotifications
 import io.github.sokolcloud.rustket.ffi.RoomReading
 import io.github.sokolcloud.rustket.ffi.RoomSettings
 import io.github.sokolcloud.rustket.ffi.SendAvailability
@@ -180,10 +182,21 @@ fun roomDetails(
     favorite: Boolean = false,
     dmUsername: String? = null,
     actions: RoomActions = roomActions(),
+    notifications: RoomNotifications? = null,
 ) = RoomDetails(
     "R", name, roomName, kind, "https://chat.example.com/avatar/room/R", topic, announcement, description, memberCount,
-    readOnly, archived, encrypted, broadcast, joined, favorite, dmUsername, actions,
+    readOnly, archived, encrypted, broadcast, joined, favorite, dmUsername, notifications, actions,
 )
+
+/** A room's notification settings: a room without any of its own, the account's "All messages" for phones. */
+fun roomNotifications(
+    on: Boolean = true,
+    phones: PhoneAlert? = PhoneAlert.DEFAULT,
+    default: PhoneAlert? = PhoneAlert.ALL,
+    muteGroupMentions: Boolean = false,
+    showCounter: Boolean = true,
+    showMentions: Boolean = true,
+) = RoomNotifications(on, phones, default, muteGroupMentions, showCounter, showMentions)
 
 fun settingLocks(
     name: Boolean = false,

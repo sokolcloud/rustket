@@ -770,6 +770,14 @@
     <string name="mobile_room_mark_not_sent">Не отправлено</string>
     <string name="mobile_room_mark_thread">Есть непрочитанные сообщения в тредах</string>
     <string name="mobile_room_mark_unread">Есть непрочитанные сообщения</string>
+    <string name="mobile_room_notify_default_now">По умолчанию (сейчас: %1$s)</string>
+    <string name="mobile_room_notify_mute">Выключить уведомления</string>
+    <string name="mobile_room_notify_off">Выключены</string>
+    <string name="mobile_room_notify_on">Уведомления в этой комнате</string>
+    <string name="mobile_room_notify_on_hint">Если выключить, ни одно ваше устройство не будет сообщать о сообщениях этой комнаты.</string>
+    <string name="mobile_room_notify_phones">На телефонах</string>
+    <string name="mobile_room_notify_unmute">Включить уведомления</string>
+    <string name="mobile_room_notify_unsure">Неизвестно, сохранено ли изменение. Показано то, что сейчас известно о комнате.</string>
     <string name="mobile_rooms_collapsed">Свёрнуто</string>
     <string name="mobile_rooms_expanded">Развёрнуто</string>
     <string name="mobile_rooms_none_match">В вашем списке нет подходящих комнат. Искать людей и сообщения пока нельзя.</string>
@@ -1062,6 +1070,10 @@
     <string name="room_header_search">Поиск сообщений</string>
     <string name="room_header_threads">Треды</string>
     <string name="room_panel_add_users">Добавить пользователей</string>
+    <string name="room_panel_alert_all">Все сообщения</string>
+    <string name="room_panel_alert_default">По умолчанию</string>
+    <string name="room_panel_alert_mentions">Упоминания</string>
+    <string name="room_panel_alert_nothing">Ничего</string>
     <string name="room_panel_all">Все</string>
     <string name="room_panel_announcement">Объявление</string>
     <string name="room_panel_archived">В архиве</string>
@@ -1132,6 +1144,7 @@
     <string name="room_panel_members">Участники</string>
     <string name="room_panel_members_count">Участников: %1$s</string>
     <string name="room_panel_mentions">Упоминания</string>
+    <string name="room_panel_mute_group_mentions">Заглушить упоминания @all и @here</string>
     <string name="room_panel_mute_user">Заглушить</string>
     <string name="room_panel_name">Название</string>
     <string name="room_panel_no_files">Файлов нет</string>
@@ -1141,6 +1154,7 @@
     <string name="room_panel_no_results">Сообщения не найдены</string>
     <string name="room_panel_no_starred">Отмеченных сообщений нет</string>
     <string name="room_panel_no_threads">Тредов нет</string>
+    <string name="room_panel_not_member">Вы не участник этой комнаты</string>
     <string name="room_panel_pinned">Закреплённые сообщения</string>
     <string name="room_panel_private">Приватная</string>
     <string name="room_panel_private_hint">Вступить могут только приглашённые</string>
@@ -1169,6 +1183,8 @@
     <string name="room_panel_set_leader">Назначить лидером</string>
     <string name="room_panel_set_moderator">Назначить модератором</string>
     <string name="room_panel_set_owner">Назначить владельцем</string>
+    <string name="room_panel_show_counter">Показывать счётчик непрочитанных</string>
+    <string name="room_panel_show_mentions">Показывать значки упоминаний</string>
     <string name="room_panel_size_b">Б</string>
     <string name="room_panel_size_gb">ГБ</string>
     <string name="room_panel_size_kb">КБ</string>

@@ -743,6 +743,14 @@
     <string name="mobile_room_mark_not_sent">未发送</string>
     <string name="mobile_room_mark_thread">讨论串中有未读消息</string>
     <string name="mobile_room_mark_unread">有未读消息</string>
+    <string name="mobile_room_notify_default_now">默认（当前：%1$s）</string>
+    <string name="mobile_room_notify_mute">静音</string>
+    <string name="mobile_room_notify_off">关闭</string>
+    <string name="mobile_room_notify_on">此聊天室的通知</string>
+    <string name="mobile_room_notify_on_hint">关闭后，你的任何设备都不会再收到此聊天室的消息通知。</string>
+    <string name="mobile_room_notify_phones">在手机上</string>
+    <string name="mobile_room_notify_unmute">取消静音</string>
+    <string name="mobile_room_notify_unsure">不确定更改是否已保存。当前显示的是目前已知的聊天室状态。</string>
     <string name="mobile_rooms_collapsed">已收起</string>
     <string name="mobile_rooms_expanded">已展开</string>
     <string name="mobile_rooms_none_match">你的列表中没有匹配的聊天室。暂时无法搜索用户和消息。</string>
@@ -996,6 +1004,10 @@
     <string name="room_header_search">搜索消息</string>
     <string name="room_header_threads">讨论串</string>
     <string name="room_panel_add_users">添加用户</string>
+    <string name="room_panel_alert_all">所有消息</string>
+    <string name="room_panel_alert_default">默认</string>
+    <string name="room_panel_alert_mentions">提及</string>
+    <string name="room_panel_alert_nothing">无</string>
     <string name="room_panel_all">全部</string>
     <string name="room_panel_announcement">公告</string>
     <string name="room_panel_archived">已归档</string>
@@ -1057,6 +1069,7 @@
     <string name="room_panel_members">成员</string>
     <string name="room_panel_members_count">成员：%1$s</string>
     <string name="room_panel_mentions">提及</string>
+    <string name="room_panel_mute_group_mentions">静音 @all 和 @here 提及</string>
     <string name="room_panel_mute_user">禁言用户</string>
     <string name="room_panel_name">名称</string>
     <string name="room_panel_no_files">没有文件</string>
@@ -1066,6 +1079,7 @@
     <string name="room_panel_no_results">未找到消息</string>
     <string name="room_panel_no_starred">没有星标消息</string>
     <string name="room_panel_no_threads">没有讨论串</string>
+    <string name="room_panel_not_member">你不是此聊天室的成员</string>
     <string name="room_panel_pinned">已固定的消息</string>
     <string name="room_panel_private">私有</string>
     <string name="room_panel_private_hint">只有受邀者才能加入</string>
@@ -1094,6 +1108,8 @@
     <string name="room_panel_set_leader">设为负责人</string>
     <string name="room_panel_set_moderator">设为版主</string>
     <string name="room_panel_set_owner">设为所有者</string>
+    <string name="room_panel_show_counter">显示未读计数</string>
+    <string name="room_panel_show_mentions">显示提及标记</string>
     <string name="room_panel_size_b">B</string>
     <string name="room_panel_size_gb">GB</string>
     <string name="room_panel_size_kb">KB</string>

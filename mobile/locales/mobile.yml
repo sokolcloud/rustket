@@ -3214,3 +3214,52 @@ mobile.refusal.call_over:
   es: "Esta llamada ha finalizado o ya no está disponible."
   th: "การโทรนี้สิ้นสุดแล้วหรือไม่พร้อมใช้งานอีกต่อไป"
   zh: "此通话已结束或不再可用。"
+# A room's notification settings and the room menu's switch of them.
+mobile.room_notify.on:
+  en: "Notifications in this room"
+  ru: "Уведомления в этой комнате"
+  es: "Notificaciones en esta sala"
+  th: "การแจ้งเตือนในห้องนี้"
+  zh: "此聊天室的通知"
+mobile.room_notify.on_hint:
+  en: "When off, no message of this room is announced on any of your devices."
+  ru: "Если выключить, ни одно ваше устройство не будет сообщать о сообщениях этой комнаты."
+  es: "Si se desactivan, ninguno de tus dispositivos avisará de los mensajes de esta sala."
+  th: "เมื่อปิด อุปกรณ์ทั้งหมดของคุณจะไม่แจ้งเตือนข้อความจากห้องนี้"
+  zh: "关闭后，你的任何设备都不会再收到此聊天室的消息通知。"
+mobile.room_notify.phones:
+  en: "On phones"
+  ru: "На телефонах"
+  es: "En los teléfonos"
+  th: "บนโทรศัพท์"
+  zh: "在手机上"
+mobile.room_notify.default_now:
+  en: "Default (now: %{level})"
+  ru: "По умолчанию (сейчас: %{level})"
+  es: "Por defecto (ahora: %{level})"
+  th: "ค่าเริ่มต้น (ขณะนี้: %{level})"
+  zh: "默认（当前：%{level}）"
+mobile.room_notify.off:
+  en: "Off"
+  ru: "Выключены"
+  es: "Desactivadas"
+  th: "ปิด"
+  zh: "关闭"
+mobile.room_notify.mute:
+  en: "Mute"
+  ru: "Выключить уведомления"
+  es: "Silenciar"
+  th: "ปิดการแจ้งเตือน"
+  zh: "静音"
+mobile.room_notify.unmute:
+  en: "Unmute"
+  ru: "Включить уведомления"
+  es: "Dejar de silenciar"
+  th: "เปิดการแจ้งเตือน"
+  zh: "取消静音"
+mobile.room_notify.unsure:
+  en: "It is not known whether the change was saved. You see what is known of the room now."
+  ru: "Неизвестно, сохранено ли изменение. Показано то, что сейчас известно о комнате."
+  es: "No se sabe si el cambio se guardó. Se muestra lo que se sabe ahora de la sala."
+  th: "ไม่ทราบว่าบันทึกการเปลี่ยนแปลงแล้วหรือไม่ ที่แสดงอยู่คือข้อมูลล่าสุดของห้องเท่าที่ทราบ"
+  zh: "不确定更改是否已保存。当前显示的是目前已知的聊天室状态。"

@@ -23,6 +23,7 @@ import io.github.sokolcloud.rustket.ffi.MessagePlace
 import io.github.sokolcloud.rustket.ffi.Reveal
 import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.RoomClosedReason
+import io.github.sokolcloud.rustket.ffi.RoomNotificationsChanges
 import io.github.sokolcloud.rustket.ffi.RoomObserver
 import io.github.sokolcloud.rustket.ffi.RoomSettings
 import io.github.sokolcloud.rustket.ffi.RoomSettingsChanges
@@ -261,6 +262,15 @@ class FakeRoom : RoomHandle {
         calls += "favorite:$on"
         check()
         actionAnswer("favorite:$on")
+    }
+
+    /** What a save of the notification settings does (each call; may throw or wait); recorded as "notify". */
+    var notifyAnswer: suspend (RoomNotificationsChanges) -> Unit = {}
+
+    override suspend fun saveNotifications(changes: RoomNotificationsChanges) {
+        calls += "notify"
+        check()
+        notifyAnswer(changes)
     }
 
     override suspend fun hide() {

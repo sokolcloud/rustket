@@ -244,7 +244,7 @@ pub fn menu_entries_counted(
         panel::Kind::Files,
     ));
     v.push(MenuEntry::Separator);
-    if ws.subscription(rid).is_some() {
+    if rustket_core::room_notify::offered(ws, rid) {
         v.push(item(
             Icon::Bell,
             "room_header.notification_prefs",

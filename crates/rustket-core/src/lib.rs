@@ -67,6 +67,7 @@ pub mod reminders;
 pub mod room_admin;
 pub mod room_details;
 pub mod room_list;
+pub mod room_notify;
 pub mod scheduled;
 pub mod search;
 pub mod secrets;

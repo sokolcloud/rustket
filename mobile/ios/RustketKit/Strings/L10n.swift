@@ -2420,6 +2420,32 @@ public enum L10n {
     /// Unread messages
     public static let mobile_room_mark_unread = LocalizedText(key: "mobile.room_mark.unread", args: [])
 
+    /// Default (now: %{level})
+    public static func mobile_room_notify_default_now(level: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.room_notify.default_now", args: [TextArg(name: "level", value: level.textValue)])
+    }
+
+    /// Mute
+    public static let mobile_room_notify_mute = LocalizedText(key: "mobile.room_notify.mute", args: [])
+
+    /// Off
+    public static let mobile_room_notify_off = LocalizedText(key: "mobile.room_notify.off", args: [])
+
+    /// Notifications in this room
+    public static let mobile_room_notify_on = LocalizedText(key: "mobile.room_notify.on", args: [])
+
+    /// When off, no message of this room is announced on any of your devices.
+    public static let mobile_room_notify_on_hint = LocalizedText(key: "mobile.room_notify.on_hint", args: [])
+
+    /// On phones
+    public static let mobile_room_notify_phones = LocalizedText(key: "mobile.room_notify.phones", args: [])
+
+    /// Unmute
+    public static let mobile_room_notify_unmute = LocalizedText(key: "mobile.room_notify.unmute", args: [])
+
+    /// It is not known whether the change was saved. You see what is known of the room now.
+    public static let mobile_room_notify_unsure = LocalizedText(key: "mobile.room_notify.unsure", args: [])
+
     /// Collapsed
     public static let mobile_rooms_collapsed = LocalizedText(key: "mobile.rooms.collapsed", args: [])
 
@@ -3210,6 +3236,18 @@ public enum L10n {
     /// Add users
     public static let room_panel_add_users = LocalizedText(key: "room_panel.add_users", args: [])
 
+    /// All messages
+    public static let room_panel_alert_all = LocalizedText(key: "room_panel.alert_all", args: [])
+
+    /// Default
+    public static let room_panel_alert_default = LocalizedText(key: "room_panel.alert_default", args: [])
+
+    /// Mentions
+    public static let room_panel_alert_mentions = LocalizedText(key: "room_panel.alert_mentions", args: [])
+
+    /// Nothing
+    public static let room_panel_alert_nothing = LocalizedText(key: "room_panel.alert_nothing", args: [])
+
     /// All
     public static let room_panel_all = LocalizedText(key: "room_panel.all", args: [])
 
@@ -3420,6 +3458,9 @@ public enum L10n {
     /// Mentions
     public static let room_panel_mentions = LocalizedText(key: "room_panel.mentions", args: [])
 
+    /// Mute @all and @here mentions
+    public static let room_panel_mute_group_mentions = LocalizedText(key: "room_panel.mute_group_mentions", args: [])
+
     /// Mute user
     public static let room_panel_mute_user = LocalizedText(key: "room_panel.mute_user", args: [])
 
@@ -3446,6 +3487,9 @@ public enum L10n {
 
     /// No threads
     public static let room_panel_no_threads = LocalizedText(key: "room_panel.no_threads", args: [])
+
+    /// You are not a member of this room
+    public static let room_panel_not_member = LocalizedText(key: "room_panel.not_member", args: [])
 
     /// Pinned messages
     public static let room_panel_pinned = LocalizedText(key: "room_panel.pinned", args: [])
@@ -3532,6 +3576,12 @@ public enum L10n {
 
     /// Set as owner
     public static let room_panel_set_owner = LocalizedText(key: "room_panel.set_owner", args: [])
+
+    /// Show unread counter
+    public static let room_panel_show_counter = LocalizedText(key: "room_panel.show_counter", args: [])
+
+    /// Show mention badges
+    public static let room_panel_show_mentions = LocalizedText(key: "room_panel.show_mentions", args: [])
 
     /// B
     public static let room_panel_size_b = LocalizedText(key: "room_panel.size_b", args: [])

@@ -762,6 +762,23 @@ fn an_unjoined_room_opens_as_a_preview() {
     );
     assert_eq!(header.name, PUBLIC_NAME);
     assert!(!listed(&s.account.room_list(), PUBLIC));
+    // The settings of a room stand in the user's subscription: none here.
+    let r = room.clone();
+    let details = call("details", async move { r.details().await }).unwrap();
+    assert_eq!(details.notifications, None);
+    let (r, mute) = (
+        room.clone(),
+        rustket_ffi::RoomNotificationsChanges {
+            on: Some(false),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        call("save", async move { r.save_notifications(mute).await }),
+        Err(FfiError::Refused {
+            refusal: Refusal::NotAllowed
+        })
+    );
     let infos = s.mock.requests_to("GET", "/api/v1/rooms.info");
     assert_eq!(
         infos[0].query_param("roomName").as_deref(),

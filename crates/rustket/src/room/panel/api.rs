@@ -3,12 +3,11 @@
 
 pub use rocketchat::models::FileItem;
 pub use rocketchat::models::admin::CustomSound;
-use rocketchat::models::{Message, Paginated, Subscription};
+use rocketchat::models::{Message, Paginated};
 use rocketchat::{RestClient, Result};
 pub use rustket_core::room_details::{
     FILE_TYPES, MessageList, PAGE, RoomRole, files, members, message_list, prefix, room_roles,
 };
-use serde_json::{Value, json};
 
 // ---- lists ---------------------------------------------------------------
 
@@ -85,102 +84,7 @@ fn search_page(page: Paginated<Message>, offset: u64) -> Paginated<Message> {
 
 // ---- notification preferences ----------------------------------------------
 
-/// Alert level of a notification channel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Alert {
-    #[default]
-    Default,
-    All,
-    Mentions,
-    Nothing,
-}
-
-impl Alert {
-    pub const ALL: [Alert; 4] = [Self::Default, Self::All, Self::Mentions, Self::Nothing];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::All => "all",
-            Self::Mentions => "mentions",
-            Self::Nothing => "nothing",
-        }
-    }
-
-    /// The web client's rule: the subscription value counts only when its
-    /// origin is `subscription`.
-    pub fn from_sub(origin: Option<&str>, value: Option<&str>) -> Self {
-        if origin != Some("subscription") {
-            return Self::Default;
-        }
-        match value {
-            Some("all") => Self::All,
-            Some("mentions") => Self::Mentions,
-            Some("nothing") => Self::Nothing,
-            _ => Self::Default,
-        }
-    }
-}
-
-/// The notification form, as loaded from the subscription.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct NotificationPrefs {
-    pub turn_on: bool,
-    pub mute_group_mentions: bool,
-    pub show_counter: bool,
-    pub show_mentions: bool,
-    pub desktop: Alert,
-    pub mobile: Alert,
-    pub email: Alert,
-    /// `none`, `default` or a custom sound id.
-    pub sound: String,
-}
-
-impl NotificationPrefs {
-    pub fn from_subscription(s: &Subscription) -> Self {
-        Self {
-            turn_on: s.disable_notifications != Some(true),
-            mute_group_mentions: s.mute_group_mentions == Some(true),
-            show_counter: s.hide_unread_status != Some(true),
-            show_mentions: s.hide_mention_status != Some(true),
-            desktop: Alert::from_sub(
-                s.desktop_pref_origin.as_deref(),
-                s.desktop_notifications.as_deref(),
-            ),
-            mobile: Alert::from_sub(
-                s.mobile_pref_origin.as_deref(),
-                s.mobile_push_notifications.as_deref(),
-            ),
-            email: Alert::from_sub(
-                s.email_pref_origin.as_deref(),
-                s.email_notifications.as_deref(),
-            ),
-            sound: s
-                .audio_notification_value
-                .clone()
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "default".into()),
-        }
-    }
-
-    /// Body of `rooms.saveNotification` (flags are `"0"`/`"1"` strings).
-    pub fn payload(&self, rid: &str) -> Value {
-        let flag = |b: bool| if b { "1" } else { "0" };
-        json!({
-            "roomId": rid,
-            "notifications": {
-                "disableNotifications": flag(!self.turn_on),
-                "muteGroupMentions": flag(self.mute_group_mentions),
-                "hideUnreadStatus": flag(!self.show_counter),
-                "hideMentionStatus": flag(!self.show_mentions),
-                "desktopNotifications": self.desktop.as_str(),
-                "audioNotificationValue": self.sound,
-                "mobilePushNotifications": self.mobile.as_str(),
-                "emailNotifications": self.email.as_str(),
-            }
-        })
-    }
-}
+pub use rustket_core::room_notify::{Alert, NotificationPrefs};
 
 /// The server's custom sounds (administrator data), at most about 1,000.
 pub async fn custom_sounds(rest: RestClient) -> Result<Vec<CustomSound>> {
@@ -204,8 +108,7 @@ pub async fn save_notifications(
     rid: String,
     prefs: NotificationPrefs,
 ) -> Result<()> {
-    rest.post_ok("rooms.saveNotification", &prefs.payload(&rid))
-        .await
+    rustket_core::room_notify::save(rest, prefs.payload(&rid)).await
 }
 
 // ---- room settings, members, invites -------------------------------------------
@@ -221,6 +124,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use rocketchat::models::{RoomType, lenient};
+    use serde_json::{Value, json};
 
     /// A search page with a refused and a dropped message still counts
     /// them: the next page starts after them and a full page has more.
@@ -396,41 +300,5 @@ mod tests {
                 "GET /api/v1/custom-sounds.list?count=100&offset=0 HTTP/1.1",
             ]
         );
-    }
-
-    #[test]
-    fn notification_prefs_roundtrip() {
-        let sub: Subscription = serde_json::from_value(json!({
-            "_id": "s", "rid": "r", "name": "n", "t": "c", "u": {"_id": "u"},
-            "disableNotifications": false, "hideMentionStatus": true,
-            "audioNotificationValue": "none", "muteGroupMentions": true,
-            "desktopNotifications": "mentions", "desktopPrefOrigin": "subscription",
-            "emailNotifications": "nothing", "emailPrefOrigin": "user",
-            "mobilePushNotifications": "all"
-        }))
-        .unwrap();
-        let p = NotificationPrefs::from_subscription(&sub);
-        assert!(p.turn_on && p.mute_group_mentions && p.show_counter && !p.show_mentions);
-        assert_eq!(p.desktop, Alert::Mentions);
-        assert_eq!(p.email, Alert::Default, "origin user is not the room's");
-        assert_eq!(p.mobile, Alert::Default, "no origin");
-        assert_eq!(
-            p.payload("r"),
-            json!({"roomId": "r", "notifications": {
-                "disableNotifications": "0", "muteGroupMentions": "1",
-                "hideUnreadStatus": "0", "hideMentionStatus": "1",
-                "desktopNotifications": "mentions", "audioNotificationValue": "none",
-                "mobilePushNotifications": "default", "emailNotifications": "default"
-            }})
-        );
-    }
-
-    #[test]
-    fn alert_from_sub() {
-        assert_eq!(
-            Alert::from_sub(Some("subscription"), Some("all")),
-            Alert::All
-        );
-        assert_eq!(Alert::from_sub(None, Some("all")), Alert::Default);
     }
 }

@@ -38,7 +38,9 @@
 //! account at the bound) but are not sent while the app is suspended, and a
 //! connection that could not be made is `NotConnected`. A delete's settle
 //! removes the room whatever copy the account holds: the server confirmed
-//! it is gone, and no later copy of it can come.
+//! it is gone, and no later copy of it can come. The room's notification
+//! settings (`Room.save_notifications`) run by the same rules; they stand in
+//! the user's subscription alone.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
@@ -47,6 +49,7 @@ use rocketchat::RestClient;
 use rustket_core::Change;
 use rustket_core::moderation::direct_with;
 use rustket_core::room_details::{RoomAction, room_action_allowed};
+use rustket_core::room_notify::{self, Changes};
 use tokio::task::AbortHandle;
 
 use super::super::Account;
@@ -81,6 +84,8 @@ pub(crate) enum Job {
     },
     /// `Room.set_archived`.
     Archive { archived: bool, reply: Reply<()> },
+    /// `Room.save_notifications`.
+    Notify { changes: Changes, reply: Reply<()> },
     /// `Room.set_encrypted` (its rules: `e2e::keys`).
     Encrypted { on: bool, reply: Reply<()> },
     /// `Room.member_action` with `Block` (`on`) or `Unblock`, or a step of
@@ -98,6 +103,7 @@ enum Call {
     Room(RoomAction),
     Settings(RoomSettingsChanges),
     Archive(bool),
+    Notify(Changes),
     Encrypted(bool),
     /// A member action whose change the account's state shows (mute and
     /// ignore: `people::shown_by_state`).
@@ -121,6 +127,7 @@ impl Job {
             Self::Room { action, reply } => Ok((Call::Room(action), reply)),
             Self::Settings { changes, reply } => Ok((Call::Settings(changes), reply)),
             Self::Archive { archived, reply } => Ok((Call::Archive(archived), reply)),
+            Self::Notify { changes, reply } => Ok((Call::Notify(changes), reply)),
             Self::Encrypted { on, reply } => Ok((Call::Encrypted(on), reply)),
             Self::Block {
                 user_id,
@@ -160,6 +167,8 @@ enum Act {
     Core(RoomAction),
     Settings(Sent),
     Archive(bool),
+    /// The room's notification settings: the fields sent.
+    Notify(Changes),
     /// The room's encryption switched on or off.
     Encrypted(bool),
     Member {
@@ -315,6 +324,12 @@ fn shown(actor: &Actor, rid: &str, action: &Act) -> Option<Result<(), FfiError>>
         Act::Core(a) => *a,
         Act::Settings(sent) => return settings::shows(&actor.ws, rid, sent),
         Act::Archive(a) => return settings::archive_shows(&actor.ws, rid, *a),
+        Act::Notify(c) => {
+            return match actor.ws.subscription(rid) {
+                None => Some(Err(FfiError::UnknownRoom)),
+                Some(s) => c.differing(s).is_empty().then_some(Ok(())),
+            };
+        }
         Act::Encrypted(on) => return keys::encrypted_shows(&actor.ws, rid, *on),
         Act::Member {
             user_id,
@@ -368,6 +383,7 @@ fn settle(actor: &mut Actor, rid: &str) {
                     settings::settle(&mut actor.ws, rid, Some(sent), false, before)
                 }
                 Act::Archive(a) => settings::settle(&mut actor.ws, rid, None, *a, before),
+                Act::Notify(c) => notify_settle(&mut actor.ws, rid, *c, before),
                 Act::Encrypted(on) => keys::encrypted_settle(&mut actor.ws, rid, *on, before.room),
                 Act::Member {
                     user_id,
@@ -456,6 +472,17 @@ fn step(
                 return Err(not_allowed());
             }
             Act::Archive(archived)
+        }
+        Call::Notify(changes) => {
+            let Some(sub) = actor
+                .ws
+                .subscription(rid)
+                .filter(|_| room_notify::offered(&actor.ws, rid))
+            else {
+                return Err(not_allowed());
+            };
+            // Only what differs now: the other settings stay as they are.
+            Act::Notify(changes.differing(sub))
         }
         Call::Encrypted(on) => {
             if let Some(e) = keys::toggle_refusal(actor, rid) {
@@ -558,6 +585,7 @@ fn enqueue(actor: &mut Actor, rid: String, handle: Option<u64>, job: Job) {
                 Job::Room { reply, .. }
                 | Job::Archive { reply, .. }
                 | Job::Settings { reply, .. }
+                | Job::Notify { reply, .. }
                 | Job::Encrypted { reply, .. }
                 | Job::Block { reply, .. },
             ) if joins => r.waiters.push(reply),
@@ -614,6 +642,7 @@ enum Request {
     Core(RoomAction),
     Settings(Box<admin::RoomSettings>, Box<admin::RoomSettings>),
     Archive(bool),
+    Notify(serde_json::Value),
     Encrypted(bool),
     Member(admin::Call),
     Block {
@@ -637,6 +666,7 @@ fn run(
         Act::Core(a) => Request::Core(*a),
         Act::Settings(sent) => Request::Settings(sent.want.clone(), sent.before.clone()),
         Act::Archive(a) => Request::Archive(*a),
+        Act::Notify(c) => Request::Notify(c.payload(&rid)),
         Act::Encrypted(on) => Request::Encrypted(*on),
         Act::Member { call, .. } => Request::Member(call.clone()),
         Act::Block { user_id, on } => Request::Block {
@@ -669,6 +699,7 @@ fn run(
             Request::Core(a) => a.run(rest, rid.clone()).await,
             Request::Settings(want, before) => Sent::send(rest, rid.clone(), want, before).await,
             Request::Archive(a) => admin::set_archived(rest, rid.clone(), a).await,
+            Request::Notify(body) => room_notify::save(rest, body).await,
             // What the core's `E2eManager::toggle_room` sends.
             Request::Encrypted(on) => rest.e2e_set_room_encrypted(&rid, on).await,
             Request::Member(call) => admin::run_call(rest, call).await,
@@ -901,6 +932,7 @@ fn failure(action: &Act, e: &rocketchat::Error) -> Option<FfiError> {
         Act::Core(a) if !action.admin() => *a,
         Act::Member { action, .. } => return Some(people::member_failure(action, e)),
         Act::Block { .. } => return Some(block_failure(e)),
+        Act::Notify(_) => return Some(notify_failure(e)),
         _ => return Some(settings::failure(e)),
     };
     match (action, e.api_error_code()) {
@@ -929,6 +961,32 @@ fn block_failure(e: &rocketchat::Error) -> FfiError {
         };
     }
     settings::failure(e)
+}
+
+/// A failed save of the room's notification settings. The server knows no
+/// subscription of the user: a refusal, as for a favourite.
+fn notify_failure(e: &rocketchat::Error) -> FfiError {
+    if people::codes(e).any(|c| c == "error-invalid-subscription") {
+        return FfiError::Refused {
+            refusal: Refusal::NotAllowed,
+        };
+    }
+    settings::failure(e)
+}
+
+/// The server saved `changes` of the room's notification settings and the
+/// subscription that shows them did not come: applied to the copy the
+/// request started from (`before`), never to a newer one.
+fn notify_settle(ws: &mut rustket_core::Workspace, rid: &str, changes: Changes, before: Before) {
+    let Some(mut sub) = ws
+        .subscription(rid)
+        .filter(|s| s.updated_at == before.sub)
+        .cloned()
+    else {
+        return;
+    };
+    changes.apply(&mut sub);
+    ws.apply_subscription(Change::Updated, sub);
 }
 
 /// The server blocked (`on`) or unblocked the partner of `rid` and its

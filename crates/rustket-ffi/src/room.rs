@@ -19,6 +19,7 @@ use crate::dto::details::{
 use crate::dto::encryption::UnencryptedReason;
 use crate::dto::people::{InviteLink, InviteOutcome, MemberAction, check_invites};
 use crate::dto::room_list::RoomKind;
+use crate::dto::room_notify::RoomNotificationsChanges;
 use crate::dto::search::{LinkTarget, MessagePlace, Reveal, SearchPage};
 use crate::dto::settings::{RoomSettings, RoomSettingsChanges, check_changes};
 use crate::dto::suggest::Suggestions;
@@ -1630,6 +1631,33 @@ impl Room {
     pub async fn set_archived(&self, archived: bool) -> Result<(), FfiError> {
         self.room_job(|reply| QueueJob::Archive { archived, reply })
             .await
+    }
+
+    /// Changes the user's notification settings of the room
+    /// (`rooms.saveNotification`), where `RoomDetails.notifications` is set.
+    /// Pass in `changes` the fields the user changed and `None` for the
+    /// others: the request names only those that differ from what the
+    /// account holds at the call's turn, and the server keeps the rest (the
+    /// settings for computers and e-mail among them). A call that leaves
+    /// nothing to send answers `Ok` at once. When this returns `Ok`,
+    /// `details().notifications` and `RoomRow.muted` show the change, or a
+    /// newer copy of the server that came meanwhile. The queue, the wait for
+    /// the change (at most 5 seconds after the server's answer),
+    /// cancellation and the refusals as for `save_settings`: `Refused {
+    /// NotAllowed }` with nothing asked in a room the user is not in, and
+    /// for the server's `error-invalid-subscription`; `UnknownRoom` when the
+    /// user left the room meanwhile. After `Network`, `Timeout`, `Server`,
+    /// `RateLimited` or `Internal` the change may have happened:
+    /// `details()` shows it when it did.
+    pub async fn save_notifications(
+        &self,
+        changes: RoomNotificationsChanges,
+    ) -> Result<(), FfiError> {
+        self.room_job(|reply| QueueJob::Notify {
+            changes: changes.into(),
+            reply,
+        })
+        .await
     }
 
     /// Switches the room's end-to-end encryption on or off

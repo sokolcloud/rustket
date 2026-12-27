@@ -328,7 +328,10 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   difference and only the fields that differ, texts sent exactly as typed, the question before a
   type change, each outcome rebuilt from the record read again with the user's edits kept after a
   refusal or an unknown outcome, one save at a time, "Discard changes?", a form left while it
-  saves, a restored form, the saved state and no text in a `toString`), `RoomAdminActionsTest`
+  saves, a restored form, the saved state and no text in a `toString`), `RoomNotifyTest`
+  (a room's notification settings: the word and the entry, a change shown at once, kept once saved
+  and taken back with its sentence, changes made while one runs, also from a closed screen, a change
+  from elsewhere), `RoomAdminActionsTest`
   (archive, unarchive and delete offered by the record and only on the details, their
   confirmations and buttons, busy while running, each outcome's sentence), `SettingsCoreTest`
   (`AppCore` over the REST stub: the form saved on the room's handle and closed after `Ok`, Back
@@ -449,7 +452,8 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   a row can carry, the selection's bar and copy, its keys and its saved state), the bar over unread messages
   in one line, with pictures (`UnreadBarScreenTest`), the encryption banner of each kind in one row, with
   pictures (`EncryptionBannerScreenTest`), the questions before a sign-out and a removal, with pictures
-  (`LeaveDialogTest`), the real picture process (`PictureServiceTest`: its pixels
+  (`LeaveDialogTest`), a room's notification settings 320 dp wide in five languages, with pictures
+  (`RoomNotifyScreenTest`), the real picture process (`PictureServiceTest`: its pixels
   against a decode in the app, the viewer's and the send sheet's too, what it cannot reach, and that
   its crash, hang, memory or lie ends only itself; `ObedientPictureService` of the debug build does
   those on a word), a TLS handshake with a
@@ -622,8 +626,7 @@ state does not, nor does the direct message's screen (the room list shows). A fo
 before its account is back gets its model once the account is there, and its name is checked
 once the account is signed in again.
 
-Not there yet: teams and discussions, encrypted rooms, and a room's
-notification preferences.
+Not there yet: teams and discussions, and encrypted rooms.
 
 ## Showing a message
 
@@ -971,7 +974,31 @@ text or search text is logged or saved.
 closes the card's sheet (the card on a direct message's details stays) and opens the report sheet
 (Reports and blocks below).
 
-Not there yet: a room's notification preferences.
+## Room notifications
+
+"Notifications" is the last of the details' entries where `RoomDetails.notifications` says so (not
+in a preview), with what is set now in a word (`NotifyRules.word`: "Off", "All messages",
+"Mentions", "Nothing", of the default what it means now where that is known). It opens a page
+(`PanelKind.NOTIFICATIONS`; `app/RoomNotify`, `ui/RoomNotify`) with the switch "Notifications in
+this room", the choice "On phones" (Default, with what it means now, All messages, Mentions,
+Nothing) and the desktop's "Mute @all and @here mentions", "Show unread counter" and "Show mention
+badges". The settings for computers and e-mail are the desktop's; a save here never names them. A
+value of the server that this version does not know has no choice marked.
+
+The page has no model of its own: it shows the details' (`RoomDetailsModel.notify`,
+`DetailsState.notifications`), so a change made elsewhere arrives with the next
+`details_digest`. There is no Save: each tap is a change of one field, shown at once and sent by
+itself. The changes of a room go through one `NotifyGate`, whichever screen made them: one at a
+time, in the order made, without the fields a later one sets again; each on a handle opened for it
+alone, in the app's scope, so that none is lost when the page, the sheet or the room is closed. Once
+saved, the details read after it take its place; one that failed is taken back and said in a notice
+("Not connected to the server: nothing was changed.", a refusal's sentence, or that it is not known
+whether it was saved). Without a connection the page shows what is known, disabled, with the reason
+above.
+
+The room list's sheet (Room details, above) has the switch as "Mute" or "Unmute", after the
+favourite; the row's muted mark follows the facade's list. A failure is the sheet's own line, as an
+action's. A notification of the room that is shown already stays until the room is read.
 
 ## Managing a room's people
 

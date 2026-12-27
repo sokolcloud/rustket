@@ -783,3 +783,12 @@ videoconf.start
 videoconf.cancel
 videoconf.close
 admin.loading
+# A room's notification settings on Android (the entry in the details and its page).
+room_panel.mute_group_mentions
+room_panel.show_counter
+room_panel.show_mentions
+room_panel.alert_default
+room_panel.alert_all
+room_panel.alert_mentions
+room_panel.alert_nothing
+room_panel.not_member

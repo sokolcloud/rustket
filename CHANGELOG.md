@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   itself, once and in order, when the connection is back and the app is open, also after
   the app was closed and opened again. While it waits it can be sent now or deleted, and
   the room list shows where a message waits or was not sent.
+- Android app: a room can be muted from the room list's menu, and its notifications set
+  from its details: what phones are told, @all and @here, the unread counter and the
+  mention badges.
 - Desktop app: "Reply in direct message" in a message's menu opens the direct message
   with its author and quotes the message there. A draft in it stays.
 

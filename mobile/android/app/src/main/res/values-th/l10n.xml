@@ -743,6 +743,14 @@
     <string name="mobile_room_mark_not_sent">ส่งไม่สำเร็จ</string>
     <string name="mobile_room_mark_thread">มีข้อความที่ยังไม่ได้อ่านในเธรด</string>
     <string name="mobile_room_mark_unread">มีข้อความที่ยังไม่ได้อ่าน</string>
+    <string name="mobile_room_notify_default_now">ค่าเริ่มต้น (ขณะนี้: %1$s)</string>
+    <string name="mobile_room_notify_mute">ปิดการแจ้งเตือน</string>
+    <string name="mobile_room_notify_off">ปิด</string>
+    <string name="mobile_room_notify_on">การแจ้งเตือนในห้องนี้</string>
+    <string name="mobile_room_notify_on_hint">เมื่อปิด อุปกรณ์ทั้งหมดของคุณจะไม่แจ้งเตือนข้อความจากห้องนี้</string>
+    <string name="mobile_room_notify_phones">บนโทรศัพท์</string>
+    <string name="mobile_room_notify_unmute">เปิดการแจ้งเตือน</string>
+    <string name="mobile_room_notify_unsure">ไม่ทราบว่าบันทึกการเปลี่ยนแปลงแล้วหรือไม่ ที่แสดงอยู่คือข้อมูลล่าสุดของห้องเท่าที่ทราบ</string>
     <string name="mobile_rooms_collapsed">ยุบอยู่</string>
     <string name="mobile_rooms_expanded">ขยายอยู่</string>
     <string name="mobile_rooms_none_match">ไม่มีห้องที่ตรงกันในรายการของคุณ ยังค้นหาผู้คนและข้อความไม่ได้</string>
@@ -996,6 +1004,10 @@
     <string name="room_header_search">ค้นหาข้อความ</string>
     <string name="room_header_threads">เธรด</string>
     <string name="room_panel_add_users">เพิ่มผู้ใช้</string>
+    <string name="room_panel_alert_all">ทุกข้อความ</string>
+    <string name="room_panel_alert_default">ค่าเริ่มต้น</string>
+    <string name="room_panel_alert_mentions">การกล่าวถึง</string>
+    <string name="room_panel_alert_nothing">ไม่แจ้งเตือน</string>
     <string name="room_panel_all">ทั้งหมด</string>
     <string name="room_panel_announcement">ประกาศ</string>
     <string name="room_panel_archived">เก็บถาวรแล้ว</string>
@@ -1057,6 +1069,7 @@
     <string name="room_panel_members">สมาชิก</string>
     <string name="room_panel_members_count">สมาชิก: %1$s</string>
     <string name="room_panel_mentions">การกล่าวถึง</string>
+    <string name="room_panel_mute_group_mentions">ปิดเสียงการกล่าวถึง @all และ @here</string>
     <string name="room_panel_mute_user">ปิดเสียงผู้ใช้</string>
     <string name="room_panel_name">ชื่อ</string>
     <string name="room_panel_no_files">ไม่มีไฟล์</string>
@@ -1066,6 +1079,7 @@
     <string name="room_panel_no_results">ไม่พบข้อความ</string>
     <string name="room_panel_no_starred">ไม่มีข้อความที่ติดดาว</string>
     <string name="room_panel_no_threads">ไม่มีเธรด</string>
+    <string name="room_panel_not_member">คุณไม่ได้เป็นสมาชิกของห้องนี้</string>
     <string name="room_panel_pinned">ข้อความที่ปักหมุด</string>
     <string name="room_panel_private">ส่วนตัว</string>
     <string name="room_panel_private_hint">เฉพาะผู้ที่ได้รับเชิญเท่านั้นที่เข้าร่วมได้</string>
@@ -1094,6 +1108,8 @@
     <string name="room_panel_set_leader">ตั้งเป็นผู้นำ</string>
     <string name="room_panel_set_moderator">ตั้งเป็นผู้ดูแล</string>
     <string name="room_panel_set_owner">ตั้งเป็นเจ้าของ</string>
+    <string name="room_panel_show_counter">แสดงจำนวนที่ยังไม่ได้อ่าน</string>
+    <string name="room_panel_show_mentions">แสดงป้ายการกล่าวถึง</string>
     <string name="room_panel_size_b">B</string>
     <string name="room_panel_size_gb">GB</string>
     <string name="room_panel_size_kb">KB</string>

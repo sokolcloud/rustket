@@ -81,7 +81,7 @@ const TAKES_ANYTHING: &[(&str, &[(&str, usize)])] = &[
         ".post_ok(",
         &[
             ("rustket-core/src/room_admin.rs", 4),
-            ("rustket/src/room/panel/api.rs", 1),
+            ("rustket-core/src/room_notify.rs", 1),
             ("rustket/src/room/timeline/interact.rs", 1),
             ("rustket/src/screens/account/api.rs", 2),
             ("rustket/src/screens/account/security.rs", 1),

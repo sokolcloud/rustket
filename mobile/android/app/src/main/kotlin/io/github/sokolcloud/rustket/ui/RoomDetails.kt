@@ -99,6 +99,7 @@ import io.github.sokolcloud.rustket.app.MembersModel
 import io.github.sokolcloud.rustket.app.MembersRules
 import io.github.sokolcloud.rustket.app.MessageSearch
 import io.github.sokolcloud.rustket.app.MessageSearchRules
+import io.github.sokolcloud.rustket.app.NotifyRules
 import io.github.sokolcloud.rustket.app.OpenMedia
 import io.github.sokolcloud.rustket.app.OpenRoom
 import io.github.sokolcloud.rustket.app.PanelKey
@@ -178,6 +179,8 @@ fun PanelScreen(core: AppCore, entry: AccountEntry, screen: Screen.Panel, paddin
         PanelKind.MEMBERS -> MembersScreen(core, entry, screen, padding)
         PanelKind.ADD_PEOPLE -> (model as? AddPeopleModel)?.let { AddPeopleScreen(core, entry, it, padding) }
         PanelKind.EDIT -> (model as? RoomSettingsForm)?.let { SettingsScreen(core, screen, it, padding) }
+        // Part of the details, whose model it shares.
+        PanelKind.NOTIFICATIONS -> (models[PanelKey(screen.room, PanelKind.DETAILS)] as? RoomDetailsModel)?.let { NotifyScreen(entry, it, padding) }
     }
 }
 
@@ -235,7 +238,8 @@ private fun DetailsScreen(core: AppCore, entry: AccountEntry, screen: Screen.Pan
         for (e in DetailsRules.entries(d, threads, search = true, call = header?.videoCall)) {
             item(key = e) {
                 val off = call?.takeIf { e == DetailsEntry.CALL && !it.enabled }
-                EntryRow(entryIcon(e), entryLabel(e), enabled = off == null, below = off?.reason?.let { tr(it) }) {
+                val set = state.notifications?.takeIf { e == DetailsEntry.NOTIFICATIONS }?.let(NotifyRules::word)
+                EntryRow(entryIcon(e), entryLabel(e), enabled = off == null, below = off?.reason?.let { tr(it) } ?: set?.let { tr(it) }) {
                     val kind = DetailsRules.panel(e)
                     when {
                         kind != null -> core.openPanel(screen.room, kind)
@@ -334,6 +338,7 @@ private fun entryIcon(e: DetailsEntry): ImageVector = when (e) {
     DetailsEntry.FILES -> AppIcons.File
     DetailsEntry.THREADS -> AppIcons.Thread
     DetailsEntry.SEARCH -> AppIcons.Search
+    DetailsEntry.NOTIFICATIONS -> AppIcons.Bell
 }
 
 @Composable
@@ -346,6 +351,7 @@ private fun entryLabel(e: DetailsEntry): String = when (e) {
     DetailsEntry.FILES -> str(R.string.room_panel_files)
     DetailsEntry.THREADS -> str(R.string.room_header_threads)
     DetailsEntry.SEARCH -> str(R.string.room_header_search)
+    DetailsEntry.NOTIFICATIONS -> str(R.string.settings_notifications)
 }
 
 /** An entry's row; not [enabled]: read out as disabled, with [below] saying why. */
@@ -491,14 +497,21 @@ fun RoomSheetHost(core: AppCore) {
             when {
                 d != null -> {
                     val actions = DetailsRules.actions(d)
-                    if (actions.isEmpty()) {
+                    val notifications = state.notifications
+                    if (actions.isEmpty() && notifications == null) {
                         Text(
                             str(R.string.room_panel_err_not_allowed),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(16.dp),
                         )
                     }
-                    for (a in actions) ActionRow(a, d, state.busy) { if (DetailsRules.confirms(a)) asking = a else s.model.run(a) }
+                    val (favourite, others) = actions.partition { it == RoomAction.FAVORITE || it == RoomAction.UNFAVORITE }
+                    for (a in favourite) ActionRow(a, d, state.busy) { s.model.run(a) }
+                    // Shown at once: no wait, unlike the actions.
+                    notifications?.let { n ->
+                        EntryRow(if (n.on) AppIcons.BellSilent else AppIcons.Bell, tr(NotifyRules.menuLabel(n))) { s.model.notify(NotifyRules.menuChange(n)) }
+                    }
+                    for (a in others) ActionRow(a, d, state.busy) { if (DetailsRules.confirms(a)) asking = a else s.model.run(a) }
                 }
                 state.error != null -> Column(Modifier.padding(16.dp)) {
                     ErrorLine(tr(state.error!!))

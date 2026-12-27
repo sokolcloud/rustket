@@ -20,6 +20,7 @@ pub mod people;
 pub mod push;
 pub mod rich;
 pub mod room_list;
+pub mod room_notify;
 pub mod search;
 pub mod settings;
 pub mod suggest;
