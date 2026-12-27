@@ -162,6 +162,10 @@ extension Walk {
                 // Said three times, by iOS 26.5. The button comes and goes with the text size, which the audit changes.
                 // The number does grow: `NewestTextSizeTests`.
                 try note(name, type, issue.words, "\(place) (the button to the newest message, before iOS 27)")
+            } else if issue.type == .dynamicType, Self.isBefore27, issue.place?.id == "room.typing" {
+                // Said by iOS 26.5 in some audits and not in others: the line comes and goes with who is typing. Its words
+                // do grow: `TypingTextSizeTests`.
+                try note(name, type, issue.words, "\(place) (who is typing, before iOS 27)")
             } else if issue.type == .dynamicType, shown.hasAlert {
                 // Its words grow, but not at every size.
                 try note(name, type, issue.words, "\(place) (the system's alert)")

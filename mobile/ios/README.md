@@ -947,7 +947,7 @@ what does not grow with the text: the title and the buttons of the rooms' bar, "
 its bar and the letter of an avatar. The bar draws that title once more without an identifier: known by its
 place and its words, so that a text cut off in the list still fails. Before iOS 27 the audit also says that a
 field with the keyboard and a text in it ignores the text size, which it does not: the walks measure the field
-instead. Five more have a likely cause, not a proven one:
+instead. Six more have a likely cause, not a proven one:
 
 - The texts of the strip "Connection lost" that ignore the text size, before iOS 27 only: iOS 26.5 says so of all
   three at once in some audits and not in others. The strip's countdown draws them anew each second while the
@@ -958,6 +958,9 @@ instead. Five more have a likely cause, not a proven one:
   three times. The button comes and goes with the text size, which the audit changes. A hosted test stands in for
   it: the number grows with each of the twelve sizes, and so does the button's place on the page, up to where it
   has no room.
+- The line that says who is typing and ignores the text size, before iOS 27 only: iOS 26.5 says so in some audits and
+  not in others. The line comes and goes while the audit changes the size. A hosted test stands in for it: its words
+  grow with each of the twelve sizes and are whole in their line.
 - Clipped text and text that ignores the text size, both without an element, in a picture with lines of the
   list: the audit changes the text size, the list gives its cells to other lines meanwhile, and the element
   is gone. A hosted test stands in for it: at each text size every line looks as one made anew at that size,
