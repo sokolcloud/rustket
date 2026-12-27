@@ -590,16 +590,15 @@ impl Workspace {
         &self.changes
     }
 
-    /// Monotonic counter of an area (the max over the bits of `area`). Use it to
-    /// memoise derived views without consuming [`Self::take_changes`].
+    /// Monotonic counter of `area` (the sum over its bits: a change of any of
+    /// them moves it). Use it to memoise derived views without consuming
+    /// [`Self::take_changes`].
     pub fn revision(&self, area: Dirty) -> u64 {
         self.revisions
             .iter()
             .enumerate()
             .filter(|(i, _)| area.0 & (1 << i) != 0)
-            .map(|(_, r)| *r)
-            .max()
-            .unwrap_or(0)
+            .fold(0, |sum, (_, r)| sum.wrapping_add(*r))
     }
 
     // --- read access ----------------------------------------------------------

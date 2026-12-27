@@ -904,6 +904,30 @@ fn thread_index_is_marked_only_on_real_changes() {
     assert!(Dirty::ALL.contains(Dirty::THREAD_INDEX));
 }
 
+/// A change of either area shows in the counter of both, however far apart they
+/// are.
+#[test]
+fn the_revision_of_several_areas_moves_with_each() {
+    let both = Dirty::SETTINGS | Dirty::PERMISSIONS;
+    let mut ws = Workspace::new();
+    for _ in 0..3 {
+        ws.mark(Dirty::SETTINGS);
+    }
+    let mut last = ws.revision(both);
+    for d in [
+        Dirty::PERMISSIONS,
+        Dirty::SETTINGS,
+        Dirty::PERMISSIONS,
+        both,
+    ] {
+        ws.mark(d);
+        assert!(ws.revision(both) > last, "{d:?}");
+        last = ws.revision(both);
+    }
+    ws.mark(Dirty::ROOMS);
+    assert_eq!(ws.revision(both), last);
+}
+
 #[test]
 fn reserved_dirty_bits_have_their_own_revisions() {
     let all = [
