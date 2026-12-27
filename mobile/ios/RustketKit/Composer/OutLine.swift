@@ -15,7 +15,9 @@ protocol RoomWatch: AnyObject {
 }
 
 /// The one line of a room for all that goes out of it: a send or a retry starts only when the one before it has
-/// settled, or two of them could overtake each other in the core. It outlives the room's page and is the same for
+/// settled. The core itself puts a new message behind the one before it (`send_queue::ahead_of`), but it lets a retry go
+/// beside a new message that is on its way. By the line a tap also acts on what became of the one before, and a room that
+/// is left knows what it waits for. It outlives the room's page and is the same for
 /// every handle of the room, each of which has a `RoomExit`.
 @MainActor
 @Observable

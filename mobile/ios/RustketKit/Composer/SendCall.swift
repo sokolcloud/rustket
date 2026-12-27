@@ -6,7 +6,8 @@ struct NotWritable: Error {}
 /// The room does not ask this question any more: no request was made. The line says what holds now.
 struct NotAsked: Error {}
 
-/// A message of ours is still on its way in the room as it is now: no request was made.
+/// A message of ours is still on its way in the room as it is now: no request was made. The core would take a new message
+/// and send it after that one, but a retry it would send beside it (`OutLine`).
 struct NotYet: Error, Unprinted {
     let room: TimelineSnapshot
 }

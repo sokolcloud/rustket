@@ -660,14 +660,19 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
   comes to the place of the discarded one, its "Discard" under the finger. "Retry" does not wait.
 - Several messages are told by ear by their numbers, "not sent" first, then "may have been sent", then those that wait.
 - **One line for each room** (`OutLine`): a send or a retry starts only when no message of ours is on its way in the
-  newest timeline, or two of them could overtake each other in the core. The place in the line is taken at the tap and
-  given back when the row is known, so there is no gap before the first timeline that shows it. `SendCall` looks once
-  more directly before the call. While the line is busy the button waits; a retry waits in it, in the order of the taps.
+  newest timeline. For a new message the core has an order of its own by now: it puts one behind the one before it that
+  is on its way or waits (`send_queue::ahead_of`). The line is still needed for a retry, which the core lets go beside a
+  new message that is on its way; so that whether one may write is asked with what became of the message before; and to
+  know what a room that is left still waits for. The place in the line is taken at the tap and given back when the row
+  is known, so there is no gap before the first timeline that shows it. `SendCall` looks once more directly before the
+  call. While the line is busy the button waits; a retry waits in it, in the order of the taps.
 - **No tap that waits in the line acts hours later.** When its turn comes more than `OutLine.longest` (95 s) after the last start
   in the line, or after its own tap if that was later, no call is made. A retry is given up without a word: its row is as
   before, with its buttons. A text comes back as "not sent". The clock decides at the moment of the turn. 95 s is what one
   retry can take in the core and a little more: 2 s for the disk, 10 s each to ask for the message and for its
   deletion, 60 s for the request, 10 s to look into a refusal.
+- Known: on a bad network "Send" stays off until the message before has settled, for up to 95 s, although the core could
+  take the next one at once. A later step.
 - `Composers` holds a composer and a line for each room of an account: both outlive the page. `RoomExit` is the way out
   of one handle; a room that is left and opened again has two, in the same line.
 - **A room that is left** while its line is busy keeps its handle (`LeftRooms`, by `RoomModel.handOver`) until its
@@ -709,6 +714,9 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
 - **It is written** at most half a second after a change, when the app is not in front any more (`.inactive`, and
   `.background`, whose time lasts until it is written), and around each send. A write takes the texts at its last moment
   (`LatestTexts`), so what may not be on the disk any more is not in a write that has waited.
+- **A disk that refuses** (`TextStore.isRefused`): from the first look, read or write that fails until one succeeds, what is
+  typed lives only in memory, and the composers say so (`ComposerModel.keptNote`). A failed deletion is no reason for that.
+  When the app comes to the front a read and a write are tried again, a write also with the next change.
 - **Around a send** the message is written before its call, for which the call waits at most a second: a full or slow disk
   stops no message. A message that the store knows is in one of three states: on its way; failed or waiting; or left
   behind by a process or a session that ended. The app does not use the core's own keeping of unsent messages
@@ -716,9 +724,6 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
 - **Whose it is.** `TextOwners` decides: the texts belong to a user id. Nothing of them is shown, marked or
   written over before the core has said who is signed in; only the question before leaving counts them. Another user
   id deletes the file. What was typed before the file was read stands behind what it holds. A deletion that the disk
-- **A disk that refuses** (`TextStore.isRefused`): from the first look, read or write that fails until one succeeds, what is
-  typed lives only in memory, and the composers say so (`ComposerModel.keptNote`). A failed deletion is no reason for that.
-  When the app comes to the front a read and a write are tried again, a write also with the next change.
   refuses is made up for when the app is in front and when somebody signs in, whoever it is. After every deletion what
   is theirs is written again.
 - **After a start** a draft is in its field and has its mark in the room list. A message comes back only when somebody
@@ -776,7 +781,11 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   not understood is deleted, and the log says why; one that cannot be read stays, is not written over, and is read again
   when the app is in front. At a start the files of workspaces that the core does not know are deleted, unless it knows
   none.
-- Known: when the file of a removed workspace cannot be deleted, nobody tries again before the next start.
+- Known: when the file of a removed workspace cannot be deleted, it is tried again only at a start at which the core knows
+  another workspace (`TextFolder.sweep`). The file of the only workspace stays until one is added, and goes at the start
+  after that.
+- Known: a message that may have been sent, was sent, and was deleted on another device before the server is asked comes
+  back into the field with "This message is not in the room."
 - Known: when the disk refuses the deletion at a sign-out and the app ends before it is made up for, nobody tries again
   after the start. The same person who signs in again finds the drafts; for somebody else the file is deleted unseen.
 - Known: when the system kills the app with the field open, the last half second of typing may be gone.
