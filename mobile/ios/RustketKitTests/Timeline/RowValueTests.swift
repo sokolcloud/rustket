@@ -240,7 +240,7 @@ final class RowValueTests: XCTestCase {
             XCTAssertEqual(face.failed?.text, Texts.english.resolve(L10n.cache_waiting_key), "case \(index)")
             XCTAssertEqual(face.failed?.reason, why.map(Texts.english.resolve), "case \(index)")
             XCTAssertEqual(face.failed?.actions.map(\.isOn), [false, true], "case \(index)")
-            XCTAssertEqual(face.spoken.actions.map(\.name), ["Discard"], "case \(index)")
+            XCTAssertEqual(face.spoken.actions.map(\.name), ["Discard", "Copy text", "Select text…"], "case \(index)")
             XCTAssertFalse(strings(in: face).contains { $0.contains("Send now") && $0 != "Send now" }, "case \(index)")
         }
     }

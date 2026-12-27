@@ -286,7 +286,7 @@ final class DiskRefusalTests: XCTestCase {
         encrypt()
         await store.idle()
         XCTAssertNil(files.stored)
-        XCTAssertTrue(store.draft("r1") == "Walnuts" && store.draft("r2") == "Pecans")
+        XCTAssertTrue(store.draft("r1")?.text == "Walnuts" && store.draft("r2")?.text == "Pecans")
         says(L10n.mobile_composer_kept_memory)
         says(kept, "r2")
         XCTAssertEqual(log.taken().count, 1)
